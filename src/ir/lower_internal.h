@@ -2001,6 +2001,40 @@ private:
     // Takes the RAW `lower_expr` result and decays it itself.
     IrNodePtr own_aggregate_element(IrNodePtr val, TypePtr target,
                                     const Node& src);
+    // #1000 — the same D2 table for one ARM of a prvalue conditional
+    // (`c ? a : C(9)`). [expr.cond]/4: when the arms disagree on value
+    // category the conditional is a PRVALUE and a glvalue arm is
+    // COPY-INITIALISED into the result object — so the arm must become
+    // an object of its own instead of a bitwise image of the caller's
+    // live one (which every consumer then destroys: the return object,
+    // the initialised variable, the by-value parameter). Yields the
+    // arm's `Construct` (or `Materialize`) in a REGISTERED
+    // full-expression slot, so that the conditional as a whole is the
+    // prvalue shape `elide_prvalue_into` / `classify_arg` already
+    // recognise. A prvalue arm, a non-class arm and a bitwise-copied
+    // class pass through untouched.
+    IrNodePtr own_conditional_arm(IrNodePtr val, TypePtr target,
+                                  const Node& src);
+    // #1000 — [class.copy.elision]/1 for a class-PRVALUE conditional.
+    // Each arm computes its result object in a registered temp of its
+    // own, and `Return::var_ref` / the `Construct` slot-reuse carve-out
+    // can each name only ONE slot to adopt — a conditional's answer is
+    // arm-dependent. So retarget EVERY arm at `slot` and revoke the
+    // per-arm registrations: whichever arm runs, it constructs `slot`
+    // directly and `slot` is the object's one owner. Fires only when
+    // every leaf is an elidable prvalue of `slot`'s type (an arm that
+    // merely yields somebody else's object would leave `slot`
+    // unwritten on its path). Returns the slot, or null when the
+    // conditional is not an all-prvalue one — nothing is minted then.
+    Variable* elide_conditional_into_slot(IrNode& tern, TypePtr t,
+                                          const Node& src, bool reg);
+    // #1000 (round 2) — the second half of the above: an arm that is a
+    // by-value class-returning CALL is a prvalue whose object the
+    // CALLEE built, so it cannot be retargeted at `slot`; wrap it in
+    // `Materialize(call)` aimed at `slot` instead. Called only from
+    // `elide_conditional_into_slot`, after the retargeting pass.
+    void materialize_call_arms_into(IrNode& tern, Variable* slot,
+                                    const TypePtr& t, const Node& src);
     // The shared copy/move core of the two above (lower_byval.cpp);
     // `shape_i` is a lower_byval-private `ArgShape` as an int.
     IrNodePtr copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
@@ -2761,6 +2795,24 @@ private:
             && rvalue->var_ref->type == underlying) {
             auto mat = make_node(IrKind::Materialize, src);
             mat->var_ref = rvalue->var_ref;
+            mat->type = underlying;
+            mat->children.push_back(std::move(rvalue));
+            return mat;
+        }
+        // #1000 — the same fact for a class-PRVALUE CONDITIONAL, which
+        // owns one registered slot PER ARM and so cannot be adopted by
+        // the single-slot carve-out above. Minting a second temp here
+        // and letting it take a bitwise copy of the arm's object gave
+        // the one constructed object two destructor entries —
+        // `(c ? a : T(9)).get()` freed the same buffer twice once the
+        // lvalue arm became a real copy ([expr.cond]/4). Elide every
+        // arm into THIS slot instead: whichever arm runs constructs it
+        // directly and the per-arm registrations are revoked, so the
+        // scope's cleanup tail holds exactly one entry again.
+        if (Variable* slot = elide_conditional_into_slot(
+                *rvalue, underlying, src, /*reg=*/true)) {
+            auto mat = make_node(IrKind::Materialize, src);
+            mat->var_ref = slot;
             mat->type = underlying;
             mat->children.push_back(std::move(rvalue));
             return mat;

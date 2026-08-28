@@ -1,0 +1,181 @@
+// #1000 — [expr.cond]/4: a conditional whose arms disagree on value
+// category is a PRVALUE, and the glvalue arm is COPY-INITIALISED into
+// the result object. cpplet read the lvalue arm out as a bitwise image
+// of the live object; every consumer of the class prvalue (the return
+// object, an initialised variable, a by-value parameter) then destroyed
+// somebody else's heap. Counts the constructor traffic so an extra or a
+// missing copy is caught too, not just the crash.
+int ctors = 0, copies = 0, dtors = 0;
+struct C {
+    int* p;
+    C(int v) : p(new int(v)) { ++ctors; }
+    C(const C& o) : p(new int(*o.p)) { ++copies; }
+    ~C() { delete p; ++dtors; }
+    int get() const { return *p; }
+};
+
+C a(3);
+
+C pick(bool c) { return c ? a : C(9); }
+int take(C x) { return *x.p; }
+int byref(const C& x) { return *x.p; }
+
+// A class passed by address for its DESTRUCTOR only: no user copy or
+// move constructor anywhere in its subobject graph.
+int d_made = 0, d_gone = 0;
+struct D { int v; D(int x) : v(x) { ++d_made; } ~D() { ++d_gone; } };
+D gd(1);
+
+// A string-like class with an OWNING buffer, a user copy AND move
+// constructor, BOTH assignment operators and a by-value-returning
+// member — the shape `std::string` has, and the one
+// `std::filesystem::path::filename()` is written in. The first round
+// of this fix regressed exactly here: with the conditional as the RHS
+// of an ASSIGNMENT nothing adopted the arm's copy, so `x` was filled
+// bitwise from a temporary that the full-expression then destroyed.
+int b_ctor = 0, b_copy = 0, b_move = 0, b_dtor = 0, b_asg = 0, b_masg = 0;
+struct Buf {
+    char* d; int n;
+    Buf() { d = new char[1]; d[0] = 0; n = 0; ++b_ctor; }
+    Buf(const char* s) { int k = 0; while (s[k]) ++k; d = new char[k + 1];
+        for (int i = 0; i < k; ++i) d[i] = s[i]; d[k] = 0; n = k; ++b_ctor; }
+    Buf(const Buf& o) { d = new char[o.n + 1];
+        for (int i = 0; i < o.n; ++i) d[i] = o.d[i]; d[o.n] = 0; n = o.n;
+        ++b_copy; }
+    Buf(Buf&& o) noexcept { d = o.d; n = o.n;
+        o.d = new char[1]; o.d[0] = 0; o.n = 0; ++b_move; }
+    ~Buf() { delete[] d; ++b_dtor; }
+    Buf& operator=(const Buf& o) { if (this == &o) return *this;
+        delete[] d; d = new char[o.n + 1];
+        for (int i = 0; i < o.n; ++i) d[i] = o.d[i]; d[o.n] = 0; n = o.n;
+        ++b_asg; return *this; }
+    Buf& operator=(Buf&& o) noexcept { if (this == &o) return *this;
+        delete[] d; d = o.d; n = o.n;
+        o.d = new char[1]; o.d[0] = 0; o.n = 0; ++b_masg; return *this; }
+    Buf tail(int k) const { Buf r; delete[] r.d; int m = n - k;
+        r.d = new char[m + 1];
+        for (int i = 0; i < m; ++i) r.d[i] = d[k + i]; r.d[m] = 0; r.n = m;
+        return r; }
+    int size() const { return n; }
+    char at(int i) const { return d[i]; }
+};
+struct Holder {
+    Buf s_;
+    // The `filename()` shape exactly: a MIXED conditional whose lvalue
+    // arm is a member of `*this` in a CONST member function and whose
+    // other arm is a by-value-returning call, consumed by ASSIGNMENT.
+    Holder name(bool whole) const {
+        Holder r;
+        r.s_ = whole ? s_ : s_.tail(1);
+        return r;
+    }
+};
+
+int main() {
+    // (1) return, lvalue arm taken: the caller's object is a COPY of
+    //     `a`, and `a` must survive the caller destroying it.
+    {
+        C r = pick(true);
+        if (*r.p != 3) return 50;   // 50: returned the wrong value
+    }
+    if (*a.p != 3) return 51;       // 51: `a` freed under the alias
+
+    // (2) return, prvalue arm taken.
+    {
+        C r = pick(false);
+        if (*r.p != 9) return 52;   // 52: prvalue arm lost
+    }
+    if (*a.p != 3) return 53;       // 53: `a` disturbed by the other arm
+
+    // (3) initializer site: `C x = c ? a : C(9);`
+    {
+        C x = true ? a : C(9);
+        if (*x.p != 3) return 54;   // 54: init took the wrong arm
+        *x.p = 30;                  // must not write through to `a`
+    }
+    if (*a.p != 3) return 55;       // 55: init aliased `a`
+
+    // (4) by-value argument site (already covered by D2, pinned here).
+    if (take(true ? a : C(9)) != 3) return 56;   // 56: arg took the wrong arm
+    if (*a.p != 3) return 57;                    // 57: arg aliased `a`
+
+    // (5) nested conditional, mixed at both levels.
+    {
+        C r = pick(true) . p ? pick(false) : a;
+        if (*r.p != 9) return 58;   // 58: nested conditional wrong arm
+    }
+    if (*a.p != 3) return 59;       // 59: nested conditional aliased `a`
+
+    // (6) both arms lvalues of the same type: [expr.cond]/3 keeps the
+    //     conditional a GLVALUE, so `y` is one copy of `a` and no
+    //     temporary is involved.
+    C b(4);
+    {
+        const int before = copies;
+        C y = false ? a : b;
+        if (*y.p != 4) return 60;               // 60: glvalue arm wrong
+        if (copies != before + 1) return 61;    // 61: extra/missing copy
+    }
+    if (*a.p != 3 || *b.p != 4) return 62;      // 62: glvalue arm aliased
+
+    // (7) the conditional as a plain full-expression, and bound to a
+    //     `const C&` (the temporary the lvalue arm now mints must live
+    //     to the end of the full-expression, no longer).
+    if ((true ? a : C(9)).get() != 3) return 63;    // 63: discarded-value arm
+    if (*a.p != 3) return 64;                       // 64: discarded use aliased `a`
+    if (byref(true ? a : C(9)) != 3) return 65;     // 65: const& bind wrong arm
+    if (*a.p != 3) return 66;                       // 66: const& bind aliased `a`
+    { const C& r = false ? a : C(9); if (*r.p != 9) return 67; }  // 67
+
+    // (8) a class whose implicit copy constructor IS the bitwise copy
+    //     (a user destructor, no user copy/move anywhere): the arm is
+    //     built by the `Materialize` leg of the D2 core, and that slot
+    //     has to be elided into `d` too — otherwise one declaration
+    //     makes two D objects and `~D` runs twice.
+    {
+        D d = true ? gd : D(9);
+        if (d.v != 1) return 69;                // 69: dtor-only arm wrong
+    }
+    // Only `d` was destroyed — `gd` is still alive, and the implicit
+    // copy constructor is not counted (there is none to instrument).
+    if (d_gone != 1) return 70;                 // 70: extra/missing ~D
+
+    // (9) every object made here was destroyed exactly once: `a` and
+    //     `b` are still alive, so ctors + copies - dtors == 2.
+    if (ctors + copies - dtors != 2) return 68; // 68: dtor count skewed
+
+    // (10) the conditional as the RHS of an ASSIGNMENT, lvalue arm
+    //      taken. `x` must end up owning a buffer of its own; the
+    //      re-allocating read through `tail` is what catches a `d`
+    //      still pointing into freed storage (stale bytes compare
+    //      equal, so a plain read would not).
+    {
+        Buf x("aaa"); Buf y("zzzz");
+        x = true ? y : y.tail(1);
+        if (x.size() != 4) return 71;               // 71: assign lost the arm
+        if (x.at(0) != 'z') return 72;              // 72: assign wrong value
+        Buf t = x.tail(0);
+        if (t.size() != 4 || t.at(3) != 'z') return 73;  // 73: x's buffer freed
+        if (y.size() != 4 || y.at(0) != 'z') return 74;  // 74: source disturbed
+    }
+
+    // (11) the `filename()` shape: a const-member lvalue arm against a
+    //      by-value-returning call arm, consumed by assignment, the
+    //      whole thing returned by value.
+    {
+        Holder h; h.s_ = Buf("abcdef");
+        Holder w = h.name(true);                    // lvalue arm
+        if (w.s_.size() != 6) return 75;            // 75: member arm lost
+        Buf t = w.s_.tail(0);
+        if (t.size() != 6 || t.at(0) != 'a' || t.at(5) != 'f') return 76;  // 76
+        Holder p = h.name(false);                   // call arm
+        if (p.s_.size() != 5) return 77;            // 77: call arm lost
+        Buf u = p.s_.tail(0);
+        if (u.size() != 5 || u.at(0) != 'b') return 78;   // 78: call arm freed
+        if (h.s_.size() != 6 || h.s_.at(0) != 'a') return 79;  // 79: *this hurt
+    }
+
+    // (12) every Buf built above was destroyed exactly once.
+    if (b_ctor + b_copy + b_move - b_dtor != 0) return 80;  // 80: Buf leak/dup
+    return 42;
+}

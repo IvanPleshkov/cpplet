@@ -1,6 +1,7 @@
 #include "ir/lower_internal.h"
 #include "ir/callable_select.h"
 #include "semantics/canonical_name.h"
+#include "semantics/value_category.h"
 
 // Two-pass refactor — binding pass.
 //
@@ -217,6 +218,18 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
         case NodeKind::NullPtrLit:
         case NodeKind::NewExpr:
             return 2;
+        case NodeKind::TernaryExpr:
+            // #1000 — [expr.cond]/4: a conditional is an lvalue only
+            // when BOTH result arms are; one prvalue arm makes the
+            // whole thing a prvalue that must bind `T&&` over
+            // `const T&`. Without this arm the category stayed 0
+            // ("can't tell"), the `const T&` / `T&&` tie-break above
+            // was skipped, no target was picked and the assignment
+            // degraded to a memberwise `Assign` — a bitwise copy of a
+            // temporary that is destroyed at the end of the full
+            // expression. The shared [expr.cond] predicate is the one
+            // in value_category.h, so the two halves cannot drift.
+            return value_category::is_lvalue_expr_shape(*x) ? 1 : 2;
         case NodeKind::CallExpr:
             // A call is a prvalue unless it returns a reference.
             if (!inferred_type) return 0;
@@ -456,6 +469,33 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                                           : TypePtr{};
                 if (rhs_t && rhs_t->kind == TypeKind::Reference)
                     rhs_t = rhs_t->pointee;
+                // #1000 (round 2) — a CONDITIONAL right operand whose
+                // arms `infer_type` cannot both spell (one arm is a
+                // call whose argument has no inferable type, e.g.
+                // `s_.substr(pos + 1)` with an untyped `pos`) leaves
+                // `rhs_t` null, the exact-match pass below never runs,
+                // and the #788 carve-out then reads "no user operator
+                // takes this" and emits a memberwise `Assign` — a
+                // BITWISE copy out of a temporary that is destroyed at
+                // the end of the full expression. Recover the type
+                // from the IR by lowering the operand speculatively,
+                // the same trick #225/#788 already use two blocks
+                // down. Narrowed to a conditional operand: every other
+                // shape keeps the resolution it has today.
+                if (!rhs_t && op_name == "operator=" && n.children[1]) {
+                    const Node* cx = n.children[1].get();
+                    while (cx && cx->kind == NodeKind::ParenExpr
+                           && !cx->children.empty()) {
+                        cx = cx->children[0].get();
+                    }
+                    if (cx && cx->kind == NodeKind::TernaryExpr) {
+                        IrNodePtr probe = lower_expr(*n.children[1]);
+                        TypePtr pt = probe ? probe->type : TypePtr{};
+                        while (pt && pt->kind == TypeKind::Reference)
+                            pt = pt->pointee;
+                        if (pt && pt->kind == TypeKind::Struct) rhs_t = pt;
+                    }
+                }
                 // Value category of the RHS. The PARAMETER's form is
                 // now on its type, but an ARGUMENT's value category
                 // still is not carried by any IR node (#894), so it is

@@ -403,6 +403,37 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
     return cn;
 }
 
+// #1000 — see lower_internal.h. The conditional-arm half of D2.
+IrNodePtr Lowerer::own_conditional_arm(IrNodePtr val, TypePtr target,
+                                       const Node& src) {
+    if (!val || !target || target->kind != TypeKind::Struct
+        || !target->class_def) {
+        return val;
+    }
+    if (val->kind == IrKind::Placeholder) return val;
+    Class* cls = target->class_def;
+    if (!class_passed_by_address(cls)) return val;
+    peel_forwarded_addrof(val);
+    TypePtr vt = val->type;
+    if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
+    if (!vt || vt->kind != TypeKind::Struct || vt->class_def != cls) {
+        // A derived arm, or some other type: the conversion routes own
+        // whatever they build, and a slice here would be a second
+        // policy for [expr.cond]/6. Leave it to the consumer.
+        return val;
+    }
+    const ArgShape shape = classify_arg(*val);
+    // A prvalue arm already computes its result object in a slot of its
+    // own — [class.copy.elision]/1 makes that object the conditional's
+    // result. Nothing to do.
+    if (shape == ArgShape::Prvalue) return val;
+    IrNodePtr built = copy_or_move_into_slot(std::move(val), target, src,
+                                             static_cast<int>(shape),
+                                             /*reg=*/true,
+                                             "conditional operand of ");
+    return built;
+}
+
 // #1004 — see lower_internal.h. The element half of D2: same
 // classification as a by-value parameter, but the object is built in an
 // UNREGISTERED slot and its VALUE is what the aggregate stores, so the

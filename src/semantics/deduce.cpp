@@ -2703,6 +2703,31 @@ NodePtr infer_type(const Node& expr,
                 && t->type_modifiers == e->type_modifiers) {
                 return t;
             }
+            // #1000 — the same sentence of [expr.cond]/7 for a
+            // NON-arithmetic conditional: two arms of the same type
+            // give the conditional THAT type, no conversion involved.
+            // The ladder below only knows arithmetic, so a CLASS
+            // conditional answered null — and an argument with no
+            // inferable type is invisible to overload ranking, which
+            // is why `x = c ? a : b;` never found `S::operator=` at
+            // all and lowered to a memberwise `Assign` (the #788
+            // carve-out in bind_callsites.cpp reads a null RHS type as
+            // "no user operator takes this"). That bitwise assign
+            // copies a temporary's owning members out and then the
+            // temporary is destroyed at the end of the full
+            // expression, which is how `r.s_ = c ? s_ : s_.substr(n);`
+            // left `r.s_` pointing at freed memory once the lvalue arm
+            // became a real copy ([expr.cond]/4).
+            //
+            // Deliberately AFTER the peels: an alias arm (`string_type`
+            // vs `basic_string<char>`) and a `const S&` arm must reach
+            // the same spelling as a bare `S` arm. Value CATEGORY is
+            // not part of this answer — `value_category::
+            // is_lvalue_expr_shape` already has the [expr.cond]/4 arm
+            // and every consumer asks it separately.
+            if (t->kind != NodeKind::BuiltinType && types_equal(*t, *e)) {
+                return t;
+            }
             // Otherwise the usual arithmetic conversions decide, on the
             // one shared ladder. Anything they do not cover
             // ([expr.cond]/4-6 — class conversions, the composite

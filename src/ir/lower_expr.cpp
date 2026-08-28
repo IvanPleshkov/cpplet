@@ -1173,6 +1173,40 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 out->children.push_back(std::move(else_lv));
                 return out;
             }
+            // #1000 — [expr.cond]/4. Reaching here the arms did NOT
+            // agree on one glvalue shape, so the conditional is a
+            // PRVALUE and every glvalue arm is COPY-INITIALISED into
+            // the result object. Nothing did that: `to_rvalue` below
+            // read the glvalue arm out as a bitwise IMAGE of a live
+            // object, and each consumer of a class prvalue then took
+            // ownership of somebody else's heap — `C r = c ? a : C(9);`
+            // and `return c ? a : C(9);` both handed back an alias of
+            // `a` whose destructor freed `a`'s buffer (a HEAP_POISON
+            // trap on the next read of `a`). The by-value ARGUMENT site
+            // was already safe: `init_by_value_param` classifies the
+            // image as `AliasImage` and copies it. Do the copy HERE
+            // instead, once, so all three sites see one prvalue —
+            // and the argument site stops paying the extra copy its
+            // `force_copy` deviation costs on the prvalue arm.
+            //
+            // The result type is not settled yet (the arithmetic
+            // ladder below), but a class conditional never reaches it:
+            // both arms are the same class type or the composite is
+            // not modelled, so each arm's own type is the target.
+            if (!then_throws && !else_throws) {
+                if (then_is_lv) {
+                    TypePtr t = then_lv ? then_lv->type : nullptr;
+                    if (t && t->kind == TypeKind::Reference) t = t->pointee;
+                    then_lv = own_conditional_arm(std::move(then_lv), t,
+                                                  *n.children[1]);
+                }
+                if (else_is_lv) {
+                    TypePtr t = else_lv ? else_lv->type : nullptr;
+                    if (t && t->kind == TypeKind::Reference) t = t->pointee;
+                    else_lv = own_conditional_arm(std::move(else_lv), t,
+                                                  *n.children[2]);
+                }
+            }
             auto then_e = to_rvalue(std::move(then_lv));
             auto else_e = to_rvalue(std::move(else_lv));
             auto out = make_node(IrKind::Ternary, n);

@@ -557,9 +557,34 @@ static void elide_prvalue_into(IrNode& init, Variable* dst,
     }
     if (init.kind == IrKind::Ternary && init.children.size() >= 3) {
         for (std::size_t k = 1; k < 3; ++k) {
-            if (init.children[k]) {
-                elide_prvalue_into(*init.children[k], dst, elided);
+            // #1000 — `lower_expr` runs each arm of a PRVALUE
+            // conditional through `to_rvalue`, which wraps an arm of
+            // lvalue KIND (the `Materialize` below) in an
+            // `LValueToRValue`. Look through that wrapper so the arm's
+            // own slot is what gets retargeted; the wrapper then reads
+            // `dst` back, which is what the conditional yields anyway.
+            IrNode* arm = init.children[k].get();
+            while (arm && arm->kind == IrKind::LValueToRValue
+                   && arm->children.size() == 1 && arm->children[0]) {
+                arm = arm->children[0].get();
             }
+            if (arm) elide_prvalue_into(*arm, dst, elided);
+        }
+        return;
+    }
+    // #1000 — `Materialize` is the fourth class-prvalue shape: it is
+    // what `copy_or_move_into_slot` builds for a class whose implicit
+    // copy constructor IS the bitwise copy (a user destructor, no
+    // user copy/move anywhere in the subobject graph — `struct D { int
+    // v; ~D(); }`). Such a slot is a distinct OBJECT with its own
+    // registered destructor, so leaving it out of the elision made
+    // `D d = c ? g : D(9);` build two D objects for one declaration
+    // and run `~D` twice.
+    if (init.kind == IrKind::Materialize) {
+        if (init.var_ref && init.var_ref->is_temp && init.var_ref != dst
+            && init.var_ref->type == dst->type) {
+            elided.push_back(init.var_ref);
+            init.var_ref = dst;
         }
         return;
     }
@@ -573,6 +598,100 @@ static void elide_prvalue_into(IrNode& init, Variable* dst,
         elided.push_back(tmp);
         retarget_var(init, tmp, dst);
         return;
+    }
+}
+
+// #1000 — is EVERY arm of this conditional a class prvalue that
+// `elide_prvalue_into` can retarget at one destination slot of type
+// `t`? Only then may a `return`'s conditional operand be rewritten to
+// build straight into the return object: an arm that is NOT elidable
+// (a by-value call result, a read of somebody else's object) still
+// yields its own value, and retargeting the others would leave the
+// destination slot unwritten on that arm's path.
+static bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t) {
+    // The `to_rvalue` wrapper `elide_prvalue_into` looks through.
+    if (n.kind == IrKind::LValueToRValue && n.children.size() == 1
+        && n.children[0]) {
+        return ternary_arms_all_elidable(*n.children[0], t);
+    }
+    if (n.kind == IrKind::Ternary) {
+        return n.children.size() >= 3 && n.children[1] && n.children[2]
+            && ternary_arms_all_elidable(*n.children[1], t)
+            && ternary_arms_all_elidable(*n.children[2], t);
+    }
+    if (n.kind == IrKind::Construct || n.kind == IrKind::Materialize) {
+        return n.var_ref && n.var_ref->is_temp && n.var_ref->type == t;
+    }
+    if (n.kind == IrKind::ExprBlock) {
+        Variable* v = expr_block_owned_temp(n);
+        return v && v->is_temp && v->type == t;
+    }
+    // #1000 (round 2) — a by-value class-returning CALL is a prvalue
+    // too. Its result object is built by the CALLEE and handed back as
+    // a value, so it cannot be RETARGETED at the shared slot the way a
+    // `Construct` can — but it can be copied INTO it
+    // (`materialize_call_arms_into` below). Admitting it is what makes
+    // the MIXED conditional `c ? s_ : s_.substr(n)` — the shape
+    // `std::filesystem::path::filename` is written in — reach one
+    // owner: without it the whole conditional fell out of the elision,
+    // `make_materialize` minted a SECOND registered temp holding a
+    // bitwise alias of the lvalue arm's copy, and the two cleanup
+    // entries destroyed one object twice. A call returning `T&` has a
+    // Reference type and is excluded by the exact type test: it names
+    // somebody else's object and must keep copying.
+    if (n.kind == IrKind::Call) return n.type == t;
+    return false;
+}
+
+// #1000 — see lower_internal.h. Point every arm of a class-prvalue
+// conditional at ONE destination slot and revoke the per-arm slots'
+// cleanup entries, so the conditional as a whole computes its result
+// object exactly once, in `slot`.
+Variable* Lowerer::elide_conditional_into_slot(IrNode& tern, TypePtr t,
+                                              const Node& src, bool reg) {
+    if (tern.kind != IrKind::Ternary || !t || t->kind != TypeKind::Struct
+        || !t->class_def || !ternary_arms_all_elidable(tern, t)) {
+        return nullptr;
+    }
+    Variable* slot = mint_temp(t, src, reg);
+    if (!slot) return nullptr;
+    std::vector<Variable*> elided;
+    elide_prvalue_into(tern, slot, elided);
+    for (Variable* e : elided) unregister_temp(e);
+    materialize_call_arms_into(tern, slot, t, src);
+    return slot;
+}
+
+// #1000 (round 2) — see lower_internal.h. The arms `elide_prvalue_into`
+// cannot retarget: a by-value class-returning call builds its result
+// object inside the CALLEE and yields it as a value. Wrap such an arm
+// in `Materialize(call)` aimed at the shared slot, so that arm writes
+// the returned image into the same result object every other arm
+// constructs, and the conditional keeps exactly one owner.
+void Lowerer::materialize_call_arms_into(IrNode& tern, Variable* slot,
+                                         const TypePtr& t, const Node& src) {
+    if (tern.kind != IrKind::Ternary || tern.children.size() < 3) return;
+    for (std::size_t k = 1; k < 3; ++k) {
+        // Peel the `to_rvalue` wrapper the same way `elide_prvalue_into`
+        // does, and rewrite through the OWNING pointer so the wrapper
+        // still reads the slot back.
+        IrNodePtr* hole = &tern.children[k];
+        while (*hole && (*hole)->kind == IrKind::LValueToRValue
+               && (*hole)->children.size() == 1 && (*hole)->children[0]) {
+            hole = &(*hole)->children[0];
+        }
+        IrNode* arm = hole->get();
+        if (!arm) continue;
+        if (arm->kind == IrKind::Ternary) {
+            materialize_call_arms_into(*arm, slot, t, src);
+            continue;
+        }
+        if (arm->kind != IrKind::Call || arm->type != t) continue;
+        auto mat = make_node(IrKind::Materialize, src);
+        mat->var_ref = slot;
+        mat->type = t;
+        mat->children.push_back(std::move(*hole));
+        *hole = std::move(mat);
     }
 }
 
@@ -1915,6 +2034,54 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                     owned && owned->is_temp && owned->type == ret_t) {
                     out->var_ref = owned;
                 }
+            }
+            // #1000 — the same fact one shape further out again, for a
+            // CONDITIONAL prvalue: `return c ? a : C(9);` and
+            // `return c ? Agg{1,{}} : Agg{2,{}};`. Each arm now
+            // computes its result object in a registered
+            // full-expression temp (the lvalue arm because
+            // `own_conditional_arm` copy-constructs it per
+            // [expr.cond]/4, the prvalue arms because that is what
+            // every class-prvalue builder does), and the Return reads
+            // the chosen arm's slot out as a bitwise image — then the
+            // block's cleanup destroys that very slot on the way out,
+            // freeing the buffers the caller just received. The
+            // `Construct` / ExprBlock legs above cannot express it:
+            // `Return::var_ref` names ONE variable to skip and a
+            // conditional has an arm-dependent answer.
+            //
+            // [class.copy.elision]/1 says the prvalue's result object
+            // IS the return object, so do what the `T t = c ? T(1) :
+            // T(2);` initializer does — point EVERY arm at one
+            // unregistered slot and hand that slot out. Only when all
+            // arms are elidable; otherwise fall through and let the
+            // #469 copy leg (or the raw read) decide.
+            // The slot is UNREGISTERED: it IS the return object and
+            // the caller owns it, exactly like the NRVO / `Construct`
+            // stamps this leg stands beside.
+            Variable* slot =
+                (!out->var_ref && expr && ret_t)
+                    ? elide_conditional_into_slot(*expr, ret_t, n,
+                                                  /*reg=*/false)
+                    : nullptr;
+            if (slot) {
+                auto blk = make_node(IrKind::ExprBlock, n);
+                blk->type = ret_t;
+                auto vd = make_node(IrKind::VarDecl, n);
+                vd->var_ref = slot;
+                blk->children.push_back(std::move(vd));
+                auto stmt = make_node(IrKind::ExprStmt, n);
+                stmt->children.push_back(std::move(expr));
+                blk->children.push_back(std::move(stmt));
+                auto rd = make_node(IrKind::LValueToRValue, n);
+                rd->type = ret_t;
+                auto tref = make_node(IrKind::VarRef, n);
+                tref->var_ref = slot;
+                tref->type = ret_t;
+                rd->children.push_back(std::move(tref));
+                blk->children.push_back(std::move(rd));
+                out->children.push_back(std::move(blk));
+                return wrap_return_with_post_checks(std::move(out), n);
             }
             // #469 (return leg) — a by-value class return whose
             // source is an EXISTING object (param, member, deref,
@@ -4227,6 +4394,32 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // object and are remapped at access time instead.
             if (!is_ref) {
                 slice_to_base_subobject(init, v_ptr->type, n);
+            }
+            // #1000 (the both-arms-lvalue half) — `C y = c ? a : b;`.
+            // [expr.cond]/3 keeps THAT conditional a glvalue, so it
+            // names one of two live objects and `y` is copy-initialised
+            // from the chosen one. The copy-ctor legs above are all
+            // AST-shape driven (a bare NameRef, a reference-returning
+            // CallExpr, a NamedCast) and none of them spells a
+            // TernaryExpr, so the initializer fell through to the raw
+            // `to_rvalue` below — a bitwise image of `b` whose
+            // destructor then freed `b`'s buffer. `own_aggregate_element`
+            // is the D2 core that turns a glvalue into a real
+            // constructed object in an UNREGISTERED slot, which is
+            // exactly the ownership `y` needs; the #662 elision right
+            // below then points that slot at `y` itself, so the copy
+            // ctor constructs `y` in place. Deliberately narrowed to
+            // the glvalue conditional: a PRVALUE conditional already
+            // owns its arms' objects (`own_conditional_arm`) and must
+            // keep taking the elision path unchanged.
+            if (!is_ref && init && init->kind == IrKind::Ternary
+                && is_glvalue_ternary(*init)
+                && v_ptr->type
+                && v_ptr->type->kind == TypeKind::Struct
+                && v_ptr->type->class_def
+                && n.children.size() >= 3 && n.children[2]) {
+                init = own_aggregate_element(std::move(init), v_ptr->type,
+                                             *n.children[2]);
             }
             // #662 — guaranteed copy elision ([dcl.init]/16.6.1,
             // [class.temporary]/1) for `T t = <class prvalue>;`. The

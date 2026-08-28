@@ -1,0 +1,45 @@
+// #1000 (sibling shape, from the #1011 review) —
+// `return c ? Agg{1,{}} : Agg{2,{}};`. Both arms are class prvalues
+// built by the block route, each in a temp the enclosing
+// full-expression frame registered for destruction. The Return read the
+// chosen arm's slot out as a bitwise image and the block's cleanup then
+// destroyed that very slot on the way out, so the caller received an
+// object whose owning member had already been freed.
+// `Return::var_ref` names ONE variable to skip (#460/#1011) and a
+// conditional's answer is arm-dependent, so the fix elides every arm
+// into one unregistered return slot instead ([class.copy.elision]/1).
+int inner_ctors = 0, inner_copies = 0, inner_dtors = 0;
+struct Inner {
+    int* q;
+    Inner() : q(new int(7)) { ++inner_ctors; }
+    Inner(const Inner& o) : q(new int(*o.q)) { ++inner_copies; }
+    ~Inner() { delete q; ++inner_dtors; }
+};
+struct Agg { int v; Inner i; };
+
+Agg mk(bool c) { return c ? Agg{1, {}} : Agg{2, {}}; }
+
+struct S {
+    int* p;
+    S(int v) : p(new int(v)) {}
+    S(const S& o) : p(new int(*o.p)) {}
+    ~S() { delete p; }
+};
+// Both arms are `Construct` prvalues — the elision has to reach both,
+// not only the one the Construct leg would have stamped.
+S two(bool c) { return c ? S(1) : S(2); }
+// A nested conditional: every leaf must reach the same return slot.
+S three(int k) { return k == 0 ? S(10) : (k == 1 ? S(11) : S(12)); }
+
+int main() {
+    { Agg g = mk(true);  if (g.v != 1 || *g.i.q != 7) return 50; }  // 50
+    { Agg g = mk(false); if (g.v != 2 || *g.i.q != 7) return 51; }  // 51
+    { S s = two(true);   if (*s.p != 1) return 52; }                // 52
+    { S s = two(false);  if (*s.p != 2) return 53; }                // 53
+    { S s = three(0);    if (*s.p != 10) return 54; }               // 54
+    { S s = three(1);    if (*s.p != 11) return 55; }               // 55
+    { S s = three(2);    if (*s.p != 12) return 56; }               // 56
+    // Every Inner built above is destroyed exactly once.
+    if (inner_ctors + inner_copies != inner_dtors) return 57;       // 57
+    return 42;
+}
