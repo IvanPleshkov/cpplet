@@ -8,6 +8,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
+#include "semantics/key_id.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
@@ -4908,6 +4909,7 @@ void resolve_callee(SymbolTable& st,
             } else {
                 continue;
             }
+            keydbg::Context kctx(rt, &st, "scope-walk strip-filled (CB-135)");
             const Instance* spec = registry.find(outer_canon);
             if (!spec) {
                 // Retry with trailing template-param defaults
@@ -5278,6 +5280,7 @@ void resolve_member_call(SymbolTable& st,
     if (base.kind == NodeKind::TemplateId) {
         std::string instance_canon;
         spell_tid_canonical(base, instance_canon);
+        keydbg::Context kctx(&base, &st, "scope-walk (member-call receiver)");
         const Instance* inst = nullptr;
         if (!instance_canon.empty()) inst = registry.find(instance_canon);
         static const bool dbg_pick = std::getenv("CPPLET_DBG_PICK") != nullptr;
@@ -5525,6 +5528,7 @@ void resolve_member_call(SymbolTable& st,
         // the qualified spelling misses.
         std::string outer_canon;
         spell_tid_canonical(base, outer_canon);
+        keydbg::Context kctx(&base, &st, "scope-walk (member-template outer)");
         const Instance* spec = nullptr;
         if (!outer_canon.empty()) {
             spec = registry.find(outer_canon);
@@ -7519,3 +7523,15 @@ bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
                                       std::string& out) {
     return spell_tid_canonical_fill_defaults(receiver_tid, out);
 }
+
+namespace keydbg {
+// #1049 A7 — the SCOPE-WALK contract, exported for the CPPLET_DBG_KEYS
+// miss explainer and nothing else. It stays hand-rolled and private
+// (the a09d620 landmine: delegating it to the engine peels class-scope
+// aliases and regresses cb105); this wrapper only lets the explainer
+// ASK it what it would have spelled, so a drift names its own speller.
+bool spell_scope_walk(const Node& n, bool allow_ns_prefix, std::string& out) {
+    return spell_tid_canonical(n, out, /*allow_owner_prefix=*/true,
+                               allow_ns_prefix);
+}
+}  // namespace keydbg

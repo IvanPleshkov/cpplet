@@ -2381,9 +2381,26 @@ bool template_arg_is_default_filled(const Node& arg) {
     return is_default_filled(arg) || arg.is_default_filled_arg;
 }
 
+InstanceRegistry::~InstanceRegistry() {
+    if (!keydbg::enabled()) return;
+    std::fprintf(stderr, "[key-stat] %zu instances, %zu distinct keys\n",
+                 entries_.size(), keys_.size());
+}
+
 const Instance* InstanceRegistry::find(std::string_view canonical_name) const {
+    // #1049 A7 — the CPPLET_DBG_KEYS miss explainer. Only the by-NAME
+    // view is hooked: a `find_for_template` bucket miss is the ordinary
+    // "this overload has not been materialised yet" answer that
+    // `materialize_one` asks on every instantiation, so reporting it
+    // would bury the real drifts. Both arms are one branch on a cached
+    // static bool when the env var is unset.
     auto it = by_name_.find(canonical_name);
-    return it == by_name_.end() ? nullptr : it->second;
+    if (it != by_name_.end()) {
+        if (keydbg::enabled()) keydbg::note_hit();
+        return it->second;
+    }
+    if (keydbg::enabled()) keydbg::report_miss(*this, canonical_name);
+    return nullptr;
 }
 
 const Instance* InstanceRegistry::find_for_template(
@@ -2408,6 +2425,7 @@ Instance* InstanceRegistry::add(std::string name, NodePtr tree, int depth,
                                  const Node* template_decl) {
     auto entry = std::make_unique<Instance>();
     entry->name = std::move(name);
+    entry->key = keys_.intern(entry->name);
     entry->tree = std::move(tree);
     entry->depth = depth;
     Instance* raw = entry.get();
@@ -4516,6 +4534,8 @@ int instantiate_all(SymbolTable& st,
             // `= Id<T>` default) — silently skipping the CB-214
             // local-template swap.
             spell_with_st(*req.outer_use_site, outer_canon, st);
+            keydbg::Context kctx(req.outer_use_site, &st,
+                                 "engine spell_with_st (CB-214 outer use site)");
             if (!outer_canon.empty()) {
                 if (const Instance* o = registry.find(outer_canon)) {
                     if (o->decl && o->decl->is_specialization) {

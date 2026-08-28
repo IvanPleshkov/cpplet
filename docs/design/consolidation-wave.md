@@ -75,8 +75,18 @@ ladder/rungs where the report says so; Fable-only steps run in the day
 sessions, delegable steps in the night runs):
 
 1. **Instruments first, no behaviour change** — B1 census widening, C0
-   `CPPLET_DBG_UNTYPED` census, A7 `KeyId` + `CPPLET_DBG_KEYS` miss-explainer.
-   They give every later step a before/after number. Delegable.
+   `CPPLET_DBG_UNTYPED` census, ~~A7 `KeyId` + `CPPLET_DBG_KEYS`
+   miss-explainer~~ **(done)**. They give every later step a before/after
+   number. Delegable. A7 landed as `src/semantics/key_id.{h,cpp}`: the
+   registry interns every key it files (`Instance::key`, `KeyInterner::
+   same_head` — the head bucket no map offered before), and
+   `CPPLET_DBG_KEYS=1` explains a lookup ladder that ends without an
+   instance by re-spelling the node under all four contracts and marking
+   the one that would have hit. Verified by reverting e1de0c1b in a
+   scratch build: the explainer prints `scope-walk ns=0/1:
+   allocator<const Variable*> miss` beside `engine spell: allocator<const
+   ir::Variable*> HIT` — #1043 named, not bisected. `[key-stat]` reports
+   the 449-distinct-key measure directly.
 2. **Hoists that cannot change output** — D1, ~~D2~~, ~~D5~~
    (`ctor_has_runtime_body`),
    A1 (`Pos`/`Contract` with the engine re-expressed, byte-identical),

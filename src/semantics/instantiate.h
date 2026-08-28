@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
+#include "semantics/key_id.h"
 #include "semantics/substitute.h"
 
 #include <iosfwd>
@@ -25,6 +26,11 @@ struct Instance {
     // Owned by the registry; references in declarations point into
     // this string.
     std::string name;
+    // #1049 A7 — `name` interned. Equal ids mean equal keys without a
+    // string compare, and the interner is what `same_head` (and so the
+    // CPPLET_DBG_KEYS explainer) buckets on. Purely additive: the
+    // by-name index below is still the lookup path.
+    KeyId key = KeyId::None;
     // The substituted AST subtree (FuncDef / ClassDecl / FuncDecl).
     NodePtr tree;
     // The Declaration the instantiator added to the symbol table.
@@ -71,6 +77,11 @@ struct Instance {
 // the compilation unit.
 class InstanceRegistry {
 public:
+    // #1049 A7 — under CPPLET_DBG_KEYS, reports the distinct-key
+    // count the consolidation wave measures against (449 on the
+    // spellers-probes `keys.in`). Nothing else.
+    ~InstanceRegistry();
+
     // Returns nullptr if no instance with this canonical name exists.
     const Instance* find(std::string_view canonical_name) const;
 
@@ -104,8 +115,14 @@ public:
     void set_root_ast(const Node* root) { root_ast_ = root; }
     const Node* root_ast() const { return root_ast_; }
 
+    // #1049 A7 — every key this registry filed, interned. Read-only
+    // for consumers: only `add` interns, so a probe for a key that was
+    // never registered cannot create one.
+    const KeyInterner& keys() const { return keys_; }
+
 private:
     std::vector<std::unique_ptr<Instance>> entries_;
+    KeyInterner keys_;
     std::unordered_map<std::string_view, Instance*> by_name_;
     // Per-template-decl name buckets. Each template_decl maps to
     // the set of instances it produced, keyed by their canonical

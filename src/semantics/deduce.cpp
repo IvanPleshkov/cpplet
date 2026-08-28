@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/instantiate.h"
+#include "semantics/key_id.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
@@ -6087,3 +6088,18 @@ bool deduce_pattern_public(
                            /*under_reference=*/false,
                            out_pack_mapping);
 }
+
+namespace keydbg {
+// #1049 A7 — the AS-REGISTERED contract (#405: never peel an alias,
+// the key must match the filed string verbatim), exported for the
+// CPPLET_DBG_KEYS miss explainer and nothing else. The speller itself
+// stays private to this TU.
+bool spell_as_registered(const Node& n, bool strip_defaults,
+                         std::string& out) {
+    return spell_instance_key(n,
+                              InstanceKeyStyle{/*full_head=*/false,
+                                               /*full_args=*/false,
+                                               strip_defaults},
+                              out);
+}
+}  // namespace keydbg
