@@ -1,0 +1,73 @@
+(Module
+  (Class Box
+    (Field p (Pointer (Int 32 signed)))
+    (Methods ~Box))
+  (Class Wrap
+    (Field b (Struct Box))
+    (Methods ~Wrap))
+  (Class Bad<Box>
+    (Methods ~Bad<Box>))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block)))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local h (Struct Box))
+    (Body
+      (Block
+        (VarDecl h)
+        (ExprStmt
+          (Call run<Box>
+            (UnaryOp AddrOf
+              (VarRef h))))
+        (Return
+          (IntConst 42))
+        (Cleanup
+          (ExprStmt
+            (Call ~Box
+              (UnaryOp AddrOf
+                (VarRef h))))))))
+  (Function run<Box>
+    (Returns (Void))
+    (Param c (Reference (Struct Box)))
+    (Local r (Reference ?))
+    (Local w (Struct Wrap))
+    (Body
+      (Block
+        (VarDecl r
+          (UnaryOp AddrOf
+            (VarRef c)))
+        (Block
+          (VarDecl w)
+          (ExprStmt
+            (Assign
+              (FieldAccess Wrap.b
+                (VarRef w))
+              (Placeholder "aggregate element of Box: argument has no type (r)" @22:12))))
+        (ExprStmt
+          (LValueToRValue
+            (VarRef w)))
+        (Cleanup
+          (ExprStmt
+            (Call ~Wrap
+              (UnaryOp AddrOf
+                (VarRef w))))))))
+  (Function Wrap::~Wrap
+    (Returns (Void))
+    (Param this (Pointer (Struct Wrap)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Box
+            (UnaryOp AddrOf
+              (FieldAccess Wrap.b
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function Bad<Box>::~Bad<Box>
+    (Returns (Void))
+    (Param this (Pointer (Struct Bad<Box>)))
+    (Body
+      (Block)))
+  (Entry main))

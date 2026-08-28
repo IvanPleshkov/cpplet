@@ -221,6 +221,37 @@ ArgShape classify_arg(const IrNode& n) {
     }
 }
 
+// #1023 — the D2 table has no row for "the argument has no type". An
+// argument whose lowered IR type is absent — a call through a callee
+// that stayed an unresolved template (`move<auto&>`), a variable whose
+// own declared type never resolved (`(Reference ?)`) — cannot be
+// classified, cannot pick a constructor, and used to fall through to
+// `to_rvalue`: a BITWISE IMAGE of a by-address class. That is the #977
+// double free with no diagnostic in front of it (the #1018 shape:
+// `push_back(std::move(c))` inside a range-for whose `auto&` never
+// resolved handed the callee an image of a `unique_ptr` the caller
+// still owned, and both freed it). A by-address class has no honest
+// value image, so this is a Placeholder — loud at lowering, and a trap
+// with #980's backtrace if the site is ever reached.
+//
+// Only a MISSING type qualifies. A KNOWN type that is simply not `cls`
+// is the "conversion declined" row and keeps its existing behaviour.
+bool arg_type_unusable(const IrNode& arg) {
+    TypePtr t = arg.type;
+    if (t && t->kind == TypeKind::Reference) t = t->pointee;
+    return !t;
+}
+
+std::string untyped_arg_reason(const char* what, Class* cls,
+                               const Node& src) {
+    std::string reason = what;
+    reason.append(cls->name);
+    reason.append(": argument has no type (");
+    reason.append(spell_ast_expr(src));
+    reason.append(")");
+    return reason;
+}
+
 }  // namespace
 
 IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
@@ -239,6 +270,12 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
         // Trivial copy, trivial destructor: the bitwise `Value` copy
         // is the semantics, and the callee's slot is its own object.
         return to_rvalue(std::move(arg));
+    }
+    if (arg_type_unusable(*arg)) {
+        // #1023 — no type at all: never an image of a by-address class.
+        return placeholder(src,
+                           untyped_arg_reason("by-value parameter of ", cls,
+                                              src));
     }
     TypePtr arg_t = arg->type;
     if (arg_t && arg_t->kind == TypeKind::Reference) arg_t = arg_t->pointee;
@@ -383,6 +420,13 @@ IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
     Class* cls = target->class_def;
     if (!class_passed_by_address(cls)) return to_rvalue(std::move(val));
     peel_forwarded_addrof(val);
+    if (arg_type_unusable(*val)) {
+        // #1023 — same rule at an aggregate element: an untyped value
+        // stored into a by-address field is the same unowned image.
+        return placeholder(src,
+                           untyped_arg_reason("aggregate element of ", cls,
+                                              src));
+    }
     TypePtr vt = val->type;
     if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
     if (!vt || vt->kind != TypeKind::Struct || vt->class_def != cls) {

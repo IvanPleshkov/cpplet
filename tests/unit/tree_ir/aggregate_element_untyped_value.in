@@ -1,0 +1,30 @@
+// #1023, the aggregate half (#1004's `own_aggregate_element`): a value with
+// NO IR type stored into a `passed_by_address` class ELEMENT is the same
+// unowned bitwise image — the field and whoever the image came from both
+// think they own it. It must be a Placeholder too, not a silent `Assign` of
+// `(LValueToRValue (VarRef r))` into `Wrap.b`.
+//
+// `Bad<C>` is never defined, so `r`'s declared type stays `(Reference ?)`
+// while its initializer is fine — see byval_param_untyped_arg.in.
+
+struct Box {
+    int* p;
+    ~Box() {}
+};
+
+struct Wrap { Box b; };
+
+template <class T> struct Bad;
+
+template <class C>
+void run(C& c) {
+    typename Bad<C>::type& r = c;
+    Wrap w{r};
+    (void)w;
+}
+
+int main() {
+    Box h;
+    run(h);
+    return 42;
+}

@@ -1,0 +1,54 @@
+(Module
+  (Class Box
+    (Field p (Pointer (Int 32 signed)))
+    (Methods ~Box))
+  (Class Bad<Box>
+    (Methods ~Bad<Box>))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block)))
+  (Function take
+    (Returns (Void))
+    (Param b (Struct Box))
+    (Body
+      (Block
+        (ExprStmt
+          (LValueToRValue
+            (VarRef b))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local h (Struct Box))
+    (Body
+      (Block
+        (VarDecl h)
+        (ExprStmt
+          (Call run<Box>
+            (UnaryOp AddrOf
+              (VarRef h))))
+        (Return
+          (IntConst 42))
+        (Cleanup
+          (ExprStmt
+            (Call ~Box
+              (UnaryOp AddrOf
+                (VarRef h))))))))
+  (Function run<Box>
+    (Returns (Void))
+    (Param c (Reference (Struct Box)))
+    (Local r (Reference ?))
+    (Body
+      (Block
+        (VarDecl r
+          (UnaryOp AddrOf
+            (VarRef c)))
+        (ExprStmt
+          (Call take
+            (Placeholder "by-value parameter of Box: argument has no type (r)" @23:10))))))
+  (Function Bad<Box>::~Bad<Box>
+    (Returns (Void))
+    (Param this (Pointer (Struct Bad<Box>)))
+    (Body
+      (Block)))
+  (Entry main))

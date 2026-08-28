@@ -1,0 +1,30 @@
+// #1023 — an argument with NO IR type at a by-value class parameter of a
+// `passed_by_address` class must lower to a Placeholder, never to a bitwise
+// image (`LValueToRValue (VarRef r)`) of an object the caller still owns.
+//
+// `Bad<C>` is never defined, so `typename Bad<C>::type&` does not resolve and
+// `r` gets `(Reference ?)` — while its INITIALIZER is perfectly good, so the
+// declaration lowers and the call is reached at run time. Before the fix
+// `take(r)` handed the callee an image of `h.v`: two owners of one `Box`,
+// with no diagnostic anywhere (the #977 double free, the #1018 shape).
+
+struct Box {
+    int* p;
+    ~Box() {}
+};
+
+void take(Box b) { (void)b; }
+
+template <class T> struct Bad;
+
+template <class C>
+void run(C& c) {
+    typename Bad<C>::type& r = c;
+    take(r);
+}
+
+int main() {
+    Box h;
+    run(h);
+    return 42;
+}

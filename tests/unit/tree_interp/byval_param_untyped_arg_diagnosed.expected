@@ -1,0 +1,3 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "by-value parameter of Box: argument has no type (r)" (at 23:10)
+  #0 run<Box> called from 28:5
+  #1 main called from <entry>
