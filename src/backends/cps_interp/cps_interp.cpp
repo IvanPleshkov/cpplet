@@ -2230,9 +2230,23 @@ private:
     }
 
     // --- New / Delete (heap) ---
+    // `inert_prefix` (#1047): the caller initialises the first N
+    // elements WHOLESALE (the explicit per-element stores a braced
+    // array-new emits), so their storage must not be initialised here
+    // at all — `NsdmiMode::None` all the way down, the same reasoning
+    // #787 gives for a slot an `NsdmiInit` is about to replace. Eager
+    // NSDMI evaluation on such an element is a side effect the program
+    // never asked for, and for an owning member it is a leak: the
+    // value it built is overwritten without ever being destroyed.
     Value* alloc_block(TypePtr pointee, std::size_t count,
-                       bool ctor_follows = false) {
+                       bool ctor_follows = false,
+                       std::size_t inert_prefix = 0) {
         const std::size_t n = (count == 0 ? 1 : count);
+        auto elem_init = [&](std::size_t i) {
+            return i < inert_prefix
+                       ? default_value_m(pointee, NsdmiMode::None)
+                       : default_value(pointee, ctor_follows);
+        };
         // Issue #451 — reuse a block a previous `delete` handed back.
         // Same element count, so the vector keeps its buffer and the
         // base pointer stays put.
@@ -2242,7 +2256,7 @@ private:
             fit->second.pop_back();
             auto& blk = *shared_->heap[idx];
             for (std::size_t i = 0; i < n; ++i)
-                blk[i] = default_value(pointee, ctor_follows);
+                blk[i] = elem_init(i);
             Value* base = blk.data();
             shared_->heap_index[base] = idx;
             shared_->block_extent[base] = n;   // #452 — re-register on reuse
@@ -2251,7 +2265,7 @@ private:
         auto block = std::make_unique<std::vector<Value>>();
         block->reserve(n);
         for (std::size_t i = 0; i < n; ++i)
-            block->push_back(default_value(pointee, ctor_follows));
+            block->push_back(elem_init(i));
         Value* base = block->data();
         shared_->heap.push_back(std::move(block));
         shared_->heap_index[base] = shared_->heap.size() - 1;
@@ -2888,18 +2902,34 @@ private:
                         // #704 — same condition as the per-element
                         // ctor loop below: when it runs, every
                         // element's sibling NSDMIs are re-evaluated.
+                        // #1047 — the leading elements a braced
+                        // initializer covers are stored WHOLESALE by
+                        // the lowerer, so neither the per-element
+                        // default ctor below nor the storage build
+                        // here may initialise them. The count can be a
+                        // runtime value, so clamp.
+                        std::int64_t skip =
+                            static_cast<std::int64_t>(nn.new_array_init_count);
+                        if (skip > cnt) skip = cnt;
                         Value* base = alloc_block(nn.type->pointee,
                                                   static_cast<std::size_t>(cnt),
                                                   nn.callee && nn.callee->body
-                                                      && cnt > 0);
+                                                      && cnt > skip,
+                                                  static_cast<std::size_t>(skip));
                         shared_->heap_array_count[base] = static_cast<std::size_t>(cnt);
                         // #426 — array-of-class with a user default
                         // ctor: run it per element (KNewArrayCtor
                         // loop), then yield the base pointer.
-                        if (nn.callee && nn.callee->body && cnt > 0) {
+                        // #1047 — `skip` (above) is how many leading
+                        // elements a braced initializer covers: the
+                        // lowerer stores a copy/move-CONSTRUCTED value
+                        // into each of them, so default-constructing
+                        // them here would be a second construction that
+                        // no destructor ever matches.
+                        if (nn.callee && nn.callee->body && cnt > skip) {
                             Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = c.node;
                             Value tv; tv.payload = base; k.held = tv;
-                            k.idx = 0;
+                            k.idx = static_cast<std::size_t>(skip);
                             k.base_idx = static_cast<std::size_t>(cnt);
                             push(std::move(k));
                             break;

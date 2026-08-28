@@ -26,7 +26,7 @@ lines), declared at `lower_internal.h:1964-2103`.
 | `lower_internal.h:2332` `bind_ref` | address production | lvalue→`AddrOf`; glvalue ternary distributes; prvalue→`make_materialize`; `expr_block_owns_tail` (#853) | duplicates `classify_arg`'s prvalue/glvalue split as `is_lvalue_kind` |
 | `lower_stmt.cpp:3160` `emit_array_assigns` (+ its namespace-scope twin `lower_collect.cpp:2632`) | array element (`T a[2]={x,y}`) | `own_converted_aggregate_element` | **#1046 FIXED**: was `to_rvalue` + `maybe_convert_arg_via_ctor`, no copy ctor; probe `arr2.cpp` cpplet=UAF trap, now 76 = clang |
 | `lower_expr.cpp:793`, `:936` (closure `Construct` built at `:685`) | lambda capture | `to_rvalue(VarRef outer)` / `to_rvalue(init_ir)` | **BYPASS**: `[x]` of an owning class is an image; `cap2.cpp` cpplet=UAF trap, clang=73 |
-| `lower_call.cpp:809` | element (array-new) | `to_rvalue` into a `Subscript` `Assign` | **BYPASS**: `new T[2]{a,b}`; `newarr.cpp` cpplet=UAF trap, clang=76 |
+| `lower_call.cpp:837` | element (array-new) | `own_converted_aggregate_element` | **#1047 FIXED**: was `to_rvalue` into a `Subscript` `Assign`; `newarr.cpp` cpplet=UAF trap, now 76 = clang. The `New`'s #426 per-element default ctor now skips the brace-covered prefix (`new_array_init_count`) — it used to construct a second object over each covered element that no destructor matched |
 | `lower_stmt.cpp:4598` `lower_structured_binding_decl` | structured binding | `wants_ref ? bind_ref : to_rvalue` | **BYPASS**: by-value `auto [x,y]=s`; `sb.cpp` cpplet traps, clang=42 |
 | `lower_class_init.cpp:1077` `emit_il_backing_elem` | initializer_list backing | `to_rvalue(lower_aggregate_element)`; the conversion now runs inside that helper (#1042), the outer tail at `:1099` is dead (always declines) | **BYPASS** (the outer `to_rvalue` over the funnel's output — element image) + **#1002** (`__il_arr` never destroyed) |
 | `lower_class_init.cpp:3259` | base subobject (brace elision into base fields) | `to_rvalue(lower_expr)` | **BYPASS**: the leg #1013 did not reach; **#1039** is its converting twin |
@@ -45,7 +45,7 @@ Closed, each one site of this family: **#977/#965** (params), **#983** (forwardi
 `new`), **#1004** (aggregate element), **#1006** (converting ctor at a return), **#1011**
 (`return T{…}` temp), **#1012** (probe temps / array-member dtors), **#1013** (brace-elided
 array, derived→base), **#1023** (untyped arg → image), **#1000** (conditional arms),
-**#960/#958/#959** (move-only aggregate member), **#1007**, **#1046** (local + global class array from lvalues), **#1042** (converting-ctor
+**#960/#958/#959** (move-only aggregate member), **#1007**, **#1046** (local + global class array from lvalues), **#1047** (array-new elements), **#1042** (converting-ctor
 element: the tail moved INSIDE the funnel as `own_converted_aggregate_element`, so the
 converted prvalue's registration is revoked; the brace-elided PRVALUE loop got the tail it
 never had), and #765/#469 — the ancestors of
@@ -54,9 +54,9 @@ never had), and #765/#469 — the ancestors of
 constructing), **#1003**, **#1002**, **#1001**, **#966**, **#972**. Three bypasses above are
 **live and unfiled** — three-way probes in `run/local/consolidation/ownership-probes/` (cpplet
 under `CPPLET_HEAP_POISON=1` vs clang): lambda by-value capture (`cap2.cpp`, UAF trap / 73),
-array-new elements (`newarr.cpp`, trap /
-76), by-value structured binding (`sb.cpp`, trap / 42); the local class array from lvalues
-(`arr2.cpp`) was the fourth and is #1046, now fixed. This is the recon doc's fifth root-cause
+by-value structured binding (`sb.cpp`, trap / 42); the local class array from lvalues
+(`arr2.cpp`) was the third and is #1046, and array-new elements (`newarr.cpp`) the fourth,
+now #1047 — both fixed. This is the recon doc's fifth root-cause
 family, "one predicate, N hand-written copies" (docs/self-interp-recon.md §4): N = 5 classifiers
 and 5 lifetime mechanisms, and every issue listed is one site missing from the copy someone last
 edited.

@@ -1,0 +1,29 @@
+// #1047 — the elements of a braced ARRAY-NEW of an owning std type.
+// `new std::string[2]{"a", b}` stored each element as a bitwise image
+// outside the ownership funnel: the heap element shared its buffer with
+// the live source `b`, and `delete[]` freed it under `b`. Visible under
+// `CPPLET_HEAP_POISON=1`, where the read of `b` after `delete[]` trapped.
+// Success returns 42; each failing check has its own code from 50.
+
+#include <string>
+
+int main() {
+    std::string b = "beta";
+    std::string* q = new std::string[2]{"alpha", b};
+    if (q[0] != "alpha") return 50;   // 50: converting element wrong
+    if (q[1] != "beta") return 51;    // 51: lvalue element wrong
+    q[1] += "!";                      // the element is its own object …
+    if (b != "beta") return 52;       // 52: … the source shares its buffer
+    delete[] q;
+    if (b != "beta") return 53;       // 53: source freed by delete[] (UAF)
+    if (b.size() != 4) return 54;     // 54: source damaged
+
+    // A short list: the tail is value-initialised (empty strings).
+    std::string* r = new std::string[3]{b};
+    if (r[0] != "beta") return 55;    // 55: covered element wrong
+    if (!r[1].empty()) return 56;     // 56: tail not value-initialised
+    if (!r[2].empty()) return 57;     // 57: tail not value-initialised
+    delete[] r;
+    if (b != "beta") return 58;       // 58: source freed by delete[] (UAF)
+    return 42;
+}

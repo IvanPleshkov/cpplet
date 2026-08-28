@@ -779,6 +779,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             elems.resize(static_cast<std::size_t>(count_ir->int_value));
         }
         if (elems.empty()) return out;
+        // #1047 — the elements below are COPY-INITIALISED from the
+        // brace list ([expr.new]/24), so the per-element default ctor
+        // the `New` carries for #426 must not also run on them: it
+        // constructed an object nothing ever destroyed (the store
+        // below overwrites it), which for an owning class leaks the
+        // default ctor's resource on every covered element. Only the
+        // TAIL (`new T[3]{x}`) is value-initialised.
+        out->new_array_init_count =
+            static_cast<std::uint32_t>(elems.size());
         TypePtr ptr_t = out->type;
         IrNodePtr mat = make_materialize(std::move(out), ptr_t, n);
         Variable* tmp = (mat && mat->kind == IrKind::Materialize)
@@ -806,7 +815,27 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             } else {
                 val = lower_expr(*elems[e]);
             }
-            val = to_rvalue(std::move(val));
+            // #1047 — this used to be a bare `to_rvalue`, i.e. the
+            // element landed in the `Subscript` `Assign` below entirely
+            // outside the ownership funnel. For a class element that
+            // means a BITWISE IMAGE: `new T[2]{a, b}` ran no copy
+            // constructor, so the heap slot and the still-live `a`
+            // owned the same resource and `delete[]` freed it under
+            // `a` (a use-after-free the POISON build traps on). Route
+            // it through `own_converted_aggregate_element` (#1042), the
+            // same entry the array-VARIABLE twin uses since #1046: a
+            // same-class lvalue is copy-constructed, an xvalue is
+            // move-constructed, a converting element becomes a `T`
+            // prvalue FIRST and then goes through the funnel, and a
+            // prvalue (`new T[2]{T(1), 2}`, `new S[2]{{4},{5}}`) keeps
+            // its own result object with its full-expression
+            // registration REVOKED — the heap element is the one owner
+            // and `delete[]` is what ends its life. `reg=false` is the
+            // right policy here for exactly that reason. Non-class
+            // element types are a pass-through, so `new int[3]{7,8,9}`
+            // is unchanged.
+            val = own_converted_aggregate_element(std::move(val), elem,
+                                                  *elems[e]);
             if (!val) return placeholder(n, "array new: initializer didn't lower");
             auto sub = make_node(IrKind::Subscript, *elems[e]);
             sub->type = elem;

@@ -607,6 +607,20 @@ struct IrNodePayload {
     // class has base slots carrying state (#667); the interpreter's
     // `assemble_construct` reads it to place the children.
     bool construct_covers_bases = false;
+    // #1047 — on an array `New` carrying a braced initializer
+    // (`new T[3]{x}`): how many LEADING elements the brace list
+    // initialises. The lowerer emits an explicit store per covered
+    // element (lower_call.cpp), so the interpreter's per-element
+    // default-constructor loop (#426, `KNewArrayCtor`) must start
+    // AFTER them: [expr.new]/24 copy-initialises a covered element
+    // from its initializer and value-initialises only the tail, and
+    // running the default ctor first meant two constructions and one
+    // destruction per covered element — for an owning class, the
+    // default ctor's resource leaked under the store. Zero means "no
+    // brace list", the pre-#1047 behaviour (every element gets the
+    // ctor). It is a COUNT, not an index, and it is clamped against
+    // the runtime element count by the consumer.
+    std::uint32_t new_array_init_count = 0;
     // [except.ctor]/2 (#696) — construction-progress tracking for
     // block-scope objects. A constructor-call STATEMENT carries
     // `(ctor_progress_var, ctor_progress_index)` with
