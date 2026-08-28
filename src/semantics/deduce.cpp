@@ -673,6 +673,9 @@ const Node* strip_wrappers_and_aliases(const Node* t, SymbolTable& st,
                                        const InstanceRegistry* registry);
 const Scope* class_scope_of(const Declaration& d);
 const Node* tid_head_leaf(const Node& head);
+const Declaration* peel_alias_decl_to_class(
+        const Declaration* d, SymbolTable& st,
+        const InstanceRegistry* registry);
 
 // Alias peel that survives copies: prefer the node's own
 // resolved_decl (via unwrap_alias), fall back to name lookup, and
@@ -1014,6 +1017,42 @@ const Declaration* resolve_class_decl_for_type(
         return d;
     }
     if (dbg) std::fprintf(stderr, "[rcd] no registry\n");
+    return nullptr;
+}
+
+// #997 — a name whose `resolved_decl` is a class-scope ALIAS
+// (`using iter = iterator;`, `using It = typename Base<T>::iterator;`)
+// is a Type declaration with NO `introduced_scope`, so every consumer
+// that asks "which class is this?" answers null. Neither can its target
+// be reached by name from the USE site: it is filed under its bare name
+// inside a class-template INSTANCE's own scope, and no ordinary lookup
+// from the call site walks that scope. The alias declaration itself
+// knows where to look — `owning_scope` IS that scope — so resolve the
+// alias's target node THERE. Aliases chain (`iter` -> `iterator`), hence
+// the loop and its bound; a peel that does not land on a class returns
+// null, so the caller keeps a NULL pin, never a wrong one.
+const Declaration* peel_alias_decl_to_class(
+        const Declaration* d, SymbolTable& st,
+        const InstanceRegistry* registry) {
+    for (int i = 0; d && i < 8; ++i) {
+        if (d->kind != DeclKind::Type) return nullptr;
+        if (d->introduced_scope) return d;
+        if (!d->ast_node || !d->owning_scope) return nullptr;
+        const Node& decl = *d->ast_node;
+        const Node* target = nullptr;
+        if (decl.kind == NodeKind::UsingAliasDecl
+            && decl.children.size() >= 2) {
+            target = decl.children[1].get();
+        } else if (decl.kind == NodeKind::TypedefDecl
+                   && !decl.children.empty()) {
+            target = decl.children[0].get();
+        }
+        if (!target) return nullptr;
+        const Declaration* next = resolve_class_decl_for_type(
+            target, st, d->owning_scope, registry);
+        if (!next || next == d) return nullptr;
+        d = next;
+    }
     return nullptr;
 }
 
@@ -3454,11 +3493,24 @@ NodePtr infer_type(const Node& expr,
             // instance's nested class), so trust it as a LAST resort —
             // after every existing lookup has failed to reach a class
             // scope, which keeps the cb105 spelling contract intact.
+            //
+            // #997 — the same pin can land on a class-scope ALIAS of
+            // that nested class (`using iter = iterator;`) or on one
+            // naming a type of a DEPENDENT BASE (`using It = typename
+            // Base<T>::iterator;`). Such a declaration has no
+            // `introduced_scope` of its own, so peel it to the class it
+            // names first; the peel resolves the target in the scope the
+            // ALIAS was declared in, the only scope where the instance's
+            // bare nested name is findable.
             if ((base->kind == NodeKind::NameRef
                  || base->kind == NodeKind::QualifiedName)
                 && base->resolved_decl
-                && base->resolved_decl->kind == DeclKind::Type
-                && base->resolved_decl->introduced_scope) {
+                && base->resolved_decl->kind == DeclKind::Type) {
+                const Declaration* pin =
+                    base->resolved_decl->introduced_scope
+                        ? base->resolved_decl
+                        : peel_alias_decl_to_class(base->resolved_decl, st,
+                                                   registry);
                 bool have_scope = false;
                 if (res.found_any() && !res.is_ambiguous) {
                     for (const Declaration* d : res.candidates) {
@@ -3469,9 +3521,9 @@ NodePtr infer_type(const Node& expr,
                         }
                     }
                 }
-                if (!have_scope) {
+                if (pin && !have_scope) {
                     res = LookupResult{};
-                    res.candidates.push_back(base->resolved_decl);
+                    res.candidates.push_back(pin);
                 }
             }
             if (!res.found_any() || res.is_ambiguous) return nullptr;

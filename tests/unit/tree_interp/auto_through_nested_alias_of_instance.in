@@ -1,0 +1,45 @@
+// #997 leg 1 (follow-up to #987): the member's return type is spelled
+// through a class-scope USING-ALIAS of the primary's nested class
+// (`using iter = iterator; iter afind();`). The receiver's type node is
+// pinned at the ALIAS declaration, which has no `introduced_scope`, so
+// the #987 last resort refused it and `auto& b = it->bag;` stayed
+// `(Reference ?)` — the range-for over it lowered to
+// `Placeholder "(Reference ?).begin"`.
+struct Cell { int x; };
+struct Bag {
+    Cell d[3];
+    Cell* begin() { return d; }
+    Cell* end() { return d + 3; }
+};
+struct Holder { Bag bag; int tag; };
+
+template <class V> struct Map {
+    struct iterator {
+        V* p;
+        V* operator->() const { return p; }
+    };
+    using iter = iterator;
+    V storage;
+    iter afind() { return iterator{&storage}; }
+};
+
+int main() {
+    Map<Holder> m;
+    m.storage.tag = 5;
+    m.storage.bag.d[0] = Cell{1};
+    m.storage.bag.d[1] = Cell{2};
+    m.storage.bag.d[2] = Cell{3};
+
+    auto b = m.afind();
+    auto& r = b->bag;
+    int s = 0;
+    for (const Cell& c : r) s += c.x;
+    if (s != 6) return 50;             // 50: range-for over the aliased nested type
+
+    auto& t = b->tag;
+    if (t != 5) return 51;             // 51: scalar member through the same alias
+    t = 9;
+    if (m.storage.tag != 9) return 52; // 52: the reference must alias the original
+
+    return 42;
+}
