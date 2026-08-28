@@ -449,8 +449,18 @@ IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
     }
     if (val->kind == IrKind::Placeholder) return val;
     Class* cls = target->class_def;
-    if (!class_passed_by_address(cls)) return to_rvalue(std::move(val));
     peel_forwarded_addrof(val);
+    // #1013 — a DERIVED element at a base-class slot (`struct SB { B b;
+    // int k; }; SB s{d, 1}` with `struct D : B`, and the C++17
+    // aggregate-with-base form `struct DA : B { int k; }; DA da{src,
+    // 8}`) narrows to its base subobject FIRST, exactly as #475 does at
+    // a by-value parameter. Without it the classification below sees
+    // `vt->class_def != cls`, passes the value through, and the field
+    // took a bitwise image of the WHOLE `D` — no copy ctor ran, the
+    // source kept owning what the aggregate held (double free at exit)
+    // and, for a base at a non-zero offset, the field read garbage.
+    slice_to_base_subobject(val, target, src);
+    if (!class_passed_by_address(cls)) return to_rvalue(std::move(val));
     if (arg_type_unusable(*val)) {
         // #1023 — same rule at an aggregate element: an untyped value
         // stored into a by-address field is the same unowned image.

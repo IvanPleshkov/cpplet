@@ -552,9 +552,18 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         // Construct of the array.
         auto inner = make_node(IrKind::Construct, init_list);
         inner->type = single_field_type;
+        TypePtr elided_elem_t = single_field_type->array.elem;
         for (const auto& elem : init_list.children) {
             if (!elem) continue;
-            auto val_ir = to_rvalue(lower_expr(*elem));
+            // #1013 — a brace-ELIDED element lands in the array member
+            // and is an aggregate element like any other: the #1004
+            // funnel copy/move-constructs a same-class glvalue instead
+            // of storing a bitwise image. `to_rvalue` here meant
+            // `std::array<T,2>{a, b}` bit-copied both sources, which
+            // then double-freed at scope exit. Every other shape is
+            // decayed by the helper exactly as `to_rvalue` did.
+            auto val_ir = own_aggregate_element(lower_expr(*elem),
+                                                elided_elem_t, *elem);
             if (!val_ir) return nullptr;
             inner->children.push_back(std::move(val_ir));
         }
@@ -723,7 +732,17 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
         TypePtr slot_type = cls->fields[slot].type;
         const Node* elem = elems[cursor];
         if (slot_is_base && elem->kind != NodeKind::InitList) {
-            IrNodePtr probe = to_rvalue(lower_expr(*elem));
+            // #1013 — a BASE slot is an aggregate element too. The
+            // funnel slices a DERIVED source to its base subobject and
+            // copy/move-constructs it; `to_rvalue` stored the whole
+            // derived image into the base slot, so `DA{d, 8}` (with
+            // `struct DA : B`, `struct D : B`) never matched the
+            // same-class test below and fell into the ELISION arm,
+            // handing a class value to `B`'s first scalar member. A
+            // non-class element still decays exactly as before, so the
+            // real elision shape `X{5}` is untouched.
+            IrNodePtr probe =
+                own_aggregate_element(lower_expr(*elem), slot_type, *elem);
             if (probe && probe->type && slot_type
                 && probe->type->kind == TypeKind::Struct
                 && probe->type->class_def == slot_type->class_def) {
@@ -3131,8 +3150,20 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 idx_const->type = module_->types.int_t(32, true);
                 subscript->children.push_back(std::move(idx_const));
             }
-            auto value_ir = to_rvalue(lower_expr(*elem));
+            // #1013 — declaration half of the same gap: `Pair pr{c,
+            // mv(d)}` with `struct Pair { T a[2]; }` distributes its
+            // elements into the array member through THIS loop, which
+            // the #1004 element funnel never reached (it was added to
+            // the array-FIELD loop in `emit_class_aggregate_assigns`).
+            // Same tail as that loop: own, then convert.
+            auto value_ir = own_aggregate_element(lower_expr(*elem),
+                                                  elem_type, *elem);
             if (!value_ir) return false;
+            if (elem_type && elem_type->kind == TypeKind::Struct
+                && elem_type->class_def) {
+                maybe_convert_arg_via_ctor(value_ir, elem_type, *elem,
+                                           /*bind_reference=*/false);
+            }
             auto assign = make_node(IrKind::Assign, *elem);
             assign->type = elem_type;
             assign->children.push_back(std::move(subscript));
@@ -3185,7 +3216,9 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         // (no sub-bases, no virtual bases) — deeper shapes still bail
         // loudly rather than emit a silently mistyped store (#677).
         if (slot_is_base && value_ast->kind != NodeKind::InitList) {
-            IrNodePtr probe = to_rvalue(lower_expr(*value_ast));
+            // #1013, declaration half of the base-slot rule above.
+            IrNodePtr probe = own_aggregate_element(lower_expr(*value_ast),
+                                                    field_type, *value_ast);
             if (probe && probe->type && field_type
                 && probe->type->kind == TypeKind::Struct
                 && probe->type->class_def == field_type->class_def) {

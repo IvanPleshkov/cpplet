@@ -1,0 +1,37 @@
+// #1013, std half — `std::array<T, 2>{a, std::move(b)}` is the
+// canonical brace-elided aggregate (one `T elems[N]` member), so it
+// took the same bitwise-image path as `Pair pr{c, mv(d)}`: no copy or
+// move constructor ran, `b` was NOT emptied, and both the array and
+// the sources destroyed the same heap cells.
+#include <array>
+#include <utility>
+
+static int ctor_n = 0, copy_n = 0, move_n = 0, dtor_n = 0, live_n = 0;
+
+struct T {
+    int* p;
+    T() : p(new int(0)) { ++ctor_n; ++live_n; }
+    T(int x) : p(new int(x)) { ++ctor_n; ++live_n; }
+    T(const T& o) : p(new int(*o.p)) { ++copy_n; ++live_n; }
+    T(T&& o) : p(o.p) { o.p = nullptr; ++move_n; ++live_n; }
+    ~T() { delete p; p = nullptr; ++dtor_n; --live_n; }
+};
+
+int main() {
+    {
+        T a(3), b(4);
+        std::array<T, 2> ar{a, std::move(b)};
+        if (ar[0].p == nullptr) return 50;   // 50: element 0 empty
+        if (*ar[0].p != 3) return 51;        // 51: element 0 wrong
+        if (ar[1].p == nullptr) return 52;   // 52: element 1 empty
+        if (*ar[1].p != 4) return 53;        // 53: element 1 wrong
+        if (a.p == nullptr) return 54;       // 54: lvalue source stolen
+        if (*a.p != 3) return 55;            // 55: lvalue source damaged
+        if (b.p != nullptr) return 56;       // 56: xvalue source not moved
+        if (copy_n != 1) return 57;          // 57: not exactly one copy
+        if (move_n != 1) return 58;          // 58: not exactly one move
+    }
+    if (live_n != 0) return 59;              // 59: leaked / double freed
+    if (ctor_n + copy_n + move_n != dtor_n) return 60;  // 60: unbalanced
+    return 42;
+}

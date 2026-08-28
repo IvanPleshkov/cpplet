@@ -1,0 +1,87 @@
+// #1013 — an aggregate element whose static class is not the target's
+// (a DERIVED object at a base-class field, or at a C++17 aggregate's
+// BASE slot) routed around the #1004 ownership funnel: `vt->class_def
+// != cls`, so the value passed through as a bitwise image of the WHOLE
+// derived object. `SB s{d, 1}` left `d` owning what `s.b` held; the
+// base-slot form `DA da{d, 8}` did not even match the same-class test
+// and fell into the brace-ELISION arm, handing a class value to the
+// base's first scalar member. Fix: slice to the base subobject first
+// (#475's rule at a by-value parameter), then copy/move-construct.
+static int ctor_n = 0, copy_n = 0, move_n = 0, dtor_n = 0, live_n = 0;
+
+struct B {
+    int* p;
+    B() : p(new int(0)) { ++ctor_n; ++live_n; }
+    B(int x) : p(new int(x)) { ++ctor_n; ++live_n; }
+    B(const B& o) : p(new int(*o.p)) { ++copy_n; ++live_n; }
+    B(B&& o) : p(o.p) { o.p = nullptr; ++move_n; ++live_n; }
+    ~B() { delete p; p = nullptr; ++dtor_n; --live_n; }
+};
+
+struct D : B {
+    int extra;
+    D(int x) : B(x), extra(x * 2) {}
+};
+
+struct SB { B b; int k; };      // derived -> base-typed MEMBER
+struct DA : B { int k; };       // derived -> BASE slot (C++17 aggregate)
+
+struct FlatBase { int x; int y; };
+struct FA : FlatBase { int z; };   // #677 brace elision into a base
+
+int main() {
+    {
+        D d(7);
+        SB s{d, 1};
+        if (s.b.p == nullptr) return 50;   // 50: member empty
+        if (*s.b.p != 7) return 51;        // 51: member value wrong
+        if (s.k != 1) return 52;           // 52: trailing scalar lost
+        if (d.p == nullptr) return 53;     // 53: lvalue source stolen
+        if (*d.p != 7) return 54;          // 54: lvalue source damaged
+        if (copy_n != 1) return 55;        // 55: not exactly one copy
+    }
+    if (live_n != 0) return 56;            // 56: leaked / double freed
+    {
+        D d2(5);
+        SB s2{static_cast<D&&>(d2), 2};
+        if (s2.b.p == nullptr) return 57;  // 57: member empty
+        if (*s2.b.p != 5) return 58;       // 58: member value wrong
+        if (d2.p != nullptr) return 59;    // 59: xvalue source not moved
+        if (move_n != 1) return 60;        // 60: not exactly one move
+    }
+    if (live_n != 0) return 61;            // 61: leaked / double freed
+    {
+        D d3(4);
+        DA da{d3, 8};
+        if (da.p == nullptr) return 62;    // 62: base slot empty
+        if (*da.p != 4) return 63;         // 63: base slot value wrong
+        if (da.k != 8) return 64;          // 64: own member lost
+        if (d3.p == nullptr) return 65;    // 65: source stolen
+        if (*d3.p != 4) return 66;         // 66: source damaged
+        if (copy_n != 2) return 67;        // 67: base slot not copied once
+    }
+    if (live_n != 0) return 68;            // 68: leaked / double freed
+    {
+        // A plain BASE-typed source at a base slot is the same rule
+        // without the slice; it was a bitwise image before too.
+        B b(6);
+        DA da2{b, 9};
+        if (*da2.p != 6) return 69;        // 69: base slot value wrong
+        if (da2.k != 9) return 70;         // 70: own member lost
+        if (b.p == nullptr) return 71;     // 71: source stolen
+        if (copy_n != 3) return 72;        // 72: not exactly one more copy
+    }
+    if (live_n != 0) return 73;            // 73: leaked / double freed
+    {
+        // Brace ELISION into a stateful AGGREGATE base must still
+        // work: the scalars fill the base's own members (#677), and a
+        // non-class element must keep decaying exactly as before.
+        FA fa{2, 5, 9};
+        if (fa.x != 2) return 74;          // 74: elision regressed
+        if (fa.y != 5) return 75;          // 75: elision regressed
+        if (fa.z != 9) return 76;          // 76: own member lost
+    }
+    if (live_n != 0) return 77;            // 77: leaked / double freed
+    if (ctor_n + copy_n + move_n != dtor_n) return 78;  // 78: unbalanced
+    return 42;
+}
