@@ -1,0 +1,79 @@
+// #1006 siblings — copy-initialising the return object through a
+// CONVERTING constructor, once per parameter form and once per source
+// kind. Each leg counts constructions so an extra or a missing copy is
+// a distinct exit code rather than "still exits 42".
+int g_cc = 0, g_mc = 0, g_live = 0;
+struct T {
+    int* p;
+    T(int v) { p = new int(v); ++g_live; }
+    T(const T& o) { p = new int(*o.p); ++g_cc; ++g_live; }
+    T(T&& o) { p = o.p; o.p = 0; ++g_mc; ++g_live; }
+    ~T() { if (p) delete p; --g_live; }
+};
+struct Hv { T m; Hv(T v) : m(static_cast<T&&>(v)) {} };      // by value
+struct Hc { T m; Hc(const T& v) : m(v) {} };                 // by const&
+struct Hr { T m; Hr(T&& v) : m(static_cast<T&&>(v)) {} };    // by rvalue ref
+
+Hc from_lvalue_constref(T& r) { return r; }
+Hr from_xvalue(T& r) { return static_cast<T&&>(r); }
+Hv from_local() { T t(3); return t; }        // local source, needs a convert
+Hv from_byval_param(T r) { return r; }       // by-value param source
+Hc brace_constref(T& r) { return {r}; }
+Hr brace_xvalue(T& r) { return {static_cast<T&&>(r)}; }
+
+int main() {
+    { // (A) const& ctor: one copy into `m`, source intact
+        T b(1); Hc h = from_lvalue_constref(b);
+        if (*h.m.p != 1) return 50;
+        if (b.p == 0 || *b.p != 1) return 51;
+        if (g_cc != 1 || g_mc != 0) return 52;
+        if (g_live != 2) return 53;
+    }
+    if (g_live != 0) return 54;
+    g_cc = 0; g_mc = 0;
+    { // (B) T&& ctor from an xvalue: no copy at all, source emptied
+        T b(2); Hr h = from_xvalue(b);
+        if (*h.m.p != 2) return 55;
+        if (b.p != 0) return 56;
+        if (g_cc != 0) return 57;
+        if (g_live != 2) return 58;
+    }
+    if (g_live != 0) return 59;
+    g_cc = 0; g_mc = 0;
+    { // (C) a LOCAL of the argument type: the local moves into `v`
+        Hv h = from_local();
+        if (*h.m.p != 3) return 60;
+        if (g_cc != 0) return 61;
+        if (g_live != 1) return 62;
+    }
+    if (g_live != 0) return 63;
+    g_cc = 0; g_mc = 0;
+    { // (D) a BY-VALUE parameter source: one copy at the call, then moves
+        T b(4); Hv h = from_byval_param(b);
+        if (*h.m.p != 4) return 64;
+        if (b.p == 0 || *b.p != 4) return 65;
+        if (g_cc != 1) return 66;
+        if (g_live != 2) return 67;
+    }
+    if (g_live != 0) return 68;
+    g_cc = 0; g_mc = 0;
+    { // (E) the BRACE spelling of (A): a reference parameter must still
+      //     bind, not copy — one copy total, into `m`
+        T b(5); Hc h = brace_constref(b);
+        if (*h.m.p != 5) return 69;
+        if (b.p == 0 || *b.p != 5) return 70;
+        if (g_cc != 1 || g_mc != 0) return 71;
+        if (g_live != 2) return 72;
+    }
+    if (g_live != 0) return 73;
+    g_cc = 0; g_mc = 0;
+    { // (F) the BRACE spelling of (B)
+        T b(6); Hr h = brace_xvalue(b);
+        if (*h.m.p != 6) return 74;
+        if (b.p != 0) return 75;
+        if (g_cc != 0) return 76;
+        if (g_live != 2) return 77;
+    }
+    if (g_live != 0) return 78;
+    return 42;
+}

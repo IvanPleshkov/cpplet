@@ -363,7 +363,32 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
     arg_irs.reserve(elems.size());
     for (std::size_t i = 0; i < elems.size(); ++i) {
         TypePtr pt = param_type(i);
-        IrNodePtr ir = lower_aggregate_element(*elems[i], pt);
+        IrNodePtr ir;
+        if (elems[i]->kind == NodeKind::InitList) {
+            // A NESTED brace element is the one shape plain
+            // `lower_expr` cannot lower — it needs the destination
+            // type in hand (#272). That is what routing here was for.
+            ir = lower_aggregate_element(*elems[i], pt);
+        } else {
+            // #1006 — a plain element is a constructor ARGUMENT, not
+            // an aggregate FIELD value, and the two have different
+            // ownership rules. `lower_aggregate_element` ends in
+            // `own_aggregate_element` (#1004), which copy-constructs a
+            // glvalue into an UNREGISTERED slot because a field value
+            // has no full-expression frame to die in. At a parameter
+            // that copy is `pass_arg`'s job below, into a REGISTERED
+            // slot — so running both copied the argument TWICE and
+            // leaked the first copy: `H f(T& r) { return {r}; }` with
+            // `H(T v)` ran two `T` copy ctors and one fewer dtor,
+            // while the same initialisation spelled `H h{r};` (which
+            // reaches the ordinary ctor-call path) ran one of each.
+            // Use that same route here: lower, convert, then funnel.
+            ir = lower_expr(*elems[i]);
+            if (ir) {
+                maybe_convert_arg_via_ctor(ir, pt, *elems[i],
+                                           /*bind_reference=*/true);
+            }
+        }
         if (!ir || ir->kind == IrKind::Placeholder) return nullptr;
         arg_irs.push_back(std::move(ir));
     }

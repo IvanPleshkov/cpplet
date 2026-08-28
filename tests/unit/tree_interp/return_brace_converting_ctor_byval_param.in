@@ -1,0 +1,47 @@
+// #1006 — `return {r};` from a function returning a class whose only
+// constructor is a CONVERTING one with a BY-VALUE class parameter ran
+// the argument's copy constructor TWICE and leaked the first copy:
+// `build_forced_ctor_construct` lowered the brace element through
+// `lower_aggregate_element`, which owns an element for a FIELD slot
+// (an unregistered temp, #1004), and then handed the result to
+// `pass_arg`, which owns it again for the PARAMETER (a registered
+// temp). The same initialisation spelled `H h{r};` always ran one
+// copy, so the two spellings of one initialisation disagreed.
+int g_cc = 0, g_mc = 0, g_dt = 0, g_live = 0;
+struct T {
+    int* p;
+    T(int v) { p = new int(v); ++g_live; }
+    T(const T& o) { p = new int(*o.p); ++g_cc; ++g_live; }
+    T(T&& o) { p = o.p; o.p = 0; ++g_mc; ++g_live; }
+    ~T() { if (p) delete p; ++g_dt; --g_live; }
+};
+struct H { T m; H(T v) : m(static_cast<T&&>(v)) {} };
+
+H brace(T& r) { return {r}; }   // the #1006 spelling
+H plain(T& r) { return r; }     // the issue's own spelling (already worked)
+int main() {
+    {
+        T b(8);
+        H h = brace(b);
+        if (*h.m.p != 8) return 50;  // (a) the return object is initialised
+        if (b.p == 0) return 51;     // (b) the source still owns its buffer
+        if (*b.p != 8) return 52;    // (c) ... with its value intact
+        if (g_cc != 1) return 53;    // (d) EXACTLY one copy of `r`
+        if (g_mc != 1) return 54;    // (e) one move, `v` into `m`
+        if (g_live != 2) return 55;  // (f) b + h.m only: no leaked temp
+    }
+    if (g_live != 0) return 56;      // (g) every T destroyed
+    g_cc = 0; g_mc = 0; g_live = 0; g_dt = 0;
+    {
+        T b(9);
+        H h = plain(b);
+        if (*h.m.p != 9) return 57;  // (h) same counts for the plain form
+        if (b.p == 0) return 58;     // (i)
+        if (*b.p != 9) return 59;    // (j)
+        if (g_cc != 1) return 60;    // (k)
+        if (g_mc != 1) return 61;    // (l)
+        if (g_live != 2) return 62;  // (m)
+    }
+    if (g_live != 0) return 63;      // (n)
+    return 42;
+}
