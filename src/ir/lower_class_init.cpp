@@ -305,8 +305,7 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     // (`return {2, std::move(rep)}` left `rep` owning the node the
     // aggregate now held — the remaining #964 mechanism). Everything
     // else is decayed by the helper exactly as `to_rvalue` did here.
-    IrNodePtr out = own_aggregate_element(lower_expr(val_ast), target,
-                                          val_ast);
+    //
     // #959 — the element may need a CONVERTING constructor to become
     // the field's type: `nullptr` into a `unique_ptr<T>` slot, `"ab"`
     // into a `std::string` one. The block path already runs this exact
@@ -321,11 +320,13 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     // class-typed source, so an element that is already the field's
     // class keeps today's copy path, and it declines when no viable
     // converting ctor exists.
-    if (target && target->kind == TypeKind::Struct && target->class_def) {
-        maybe_convert_arg_via_ctor(out, target, val_ast,
-                                   /*bind_reference=*/false);
-    }
-    return out;
+    //
+    // #1042 — the conversion runs INSIDE the funnel (on the way in), so
+    // the prvalue it builds is classified and its full-expression
+    // registration revoked; the tail used to run here, after the funnel
+    // had already passed the raw value through.
+    return own_converted_aggregate_element(lower_expr(val_ast), target,
+                                           val_ast);
 }
 
 // #882 — build the `IrKind::Construct` that CALLS `ctor` with the
@@ -562,8 +563,15 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             // `std::array<T,2>{a, b}` bit-copied both sources, which
             // then double-freed at scope exit. Every other shape is
             // decayed by the helper exactly as `to_rvalue` did.
-            auto val_ir = own_aggregate_element(lower_expr(*elem),
-                                                elided_elem_t, *elem);
+            //
+            // #1042 — and it needs the CONVERTING half too: this loop
+            // was the one element site with no conversion at all, so
+            // `Pair{1, 2}` as a PRVALUE (`f(Pair{1, 2})`,
+            // `return Pair{1, 2};`) stored the raw `int` into the `T`
+            // slot and the first member access on it trapped with
+            // "FieldAccess parent is not a struct value".
+            auto val_ir = own_converted_aggregate_element(
+                lower_expr(*elem), elided_elem_t, *elem);
             if (!val_ir) return nullptr;
             inner->children.push_back(std::move(val_ir));
         }
@@ -3155,15 +3163,17 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             // elements into the array member through THIS loop, which
             // the #1004 element funnel never reached (it was added to
             // the array-FIELD loop in `emit_class_aggregate_assigns`).
-            // Same tail as that loop: own, then convert.
-            auto value_ir = own_aggregate_element(lower_expr(*elem),
-                                                  elem_type, *elem);
+            // Same tail as that loop, and since #1042 the same ORDER as
+            // every other element site: convert on the way IN, so the
+            // funnel classifies the `T` prvalue a converting `T(int)`
+            // builds for `Pair p{1, 2}` and revokes the registration on
+            // its result slot. Converting AFTER the funnel left the
+            // slot registered — the array element took the object over
+            // and the declaration's full-expression frame destroyed it
+            // anyway (2 ctors / 4 dtors, a use-after-free read).
+            auto value_ir = own_converted_aggregate_element(
+                lower_expr(*elem), elem_type, *elem);
             if (!value_ir) return false;
-            if (elem_type && elem_type->kind == TypeKind::Struct
-                && elem_type->class_def) {
-                maybe_convert_arg_via_ctor(value_ir, elem_type, *elem,
-                                           /*bind_reference=*/false);
-            }
             auto assign = make_node(IrKind::Assign, *elem);
             assign->type = elem_type;
             assign->children.push_back(std::move(subscript));
@@ -3336,21 +3346,19 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 // #1004 — an array-field element is an aggregate
                 // element too: copy/move-constructed when it names a
                 // live object of the element class, decayed otherwise.
-                auto val_ir = own_aggregate_element(lower_expr(*el),
-                                                    arr_elem_type, *el);
+                //
+                // #924, array-FIELD half: `struct W { V a[2]; };
+                // W w = {{1, 2}};` reaches an array field's element
+                // through a bare expression, matching neither the
+                // nested-InitList arm just above nor anything else, and
+                // stored the raw value into a `Struct` slot. #1042 —
+                // the conversion moved INSIDE the funnel; running it
+                // after left the converted prvalue's slot registered
+                // with the full-expression frame while the element
+                // owned the same object (`Q q{{1, 2}, 3}` double-freed).
+                auto val_ir = own_converted_aggregate_element(
+                    lower_expr(*el), arr_elem_type, *el);
                 if (!val_ir) return false;
-                // #924, array-FIELD half. Third and last copy of the
-                // same tail: `struct W { V a[2]; }; W w = {{1, 2}};`
-                // reaches an array field's element through a bare
-                // expression, matching neither the nested-InitList arm
-                // just above nor anything else, and stored the raw
-                // value into a `Struct` slot.
-                if (arr_elem_type
-                    && arr_elem_type->kind == TypeKind::Struct
-                    && arr_elem_type->class_def) {
-                    maybe_convert_arg_via_ctor(val_ir, arr_elem_type, *el,
-                                               /*bind_reference=*/false);
-                }
                 auto assn = make_node(IrKind::Assign, *el);
                 assn->type = arr_elem_type;
                 assn->children.push_back(std::move(subs));
@@ -3429,25 +3437,24 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             // other element is decayed as before. Runs before the #960
             // `operator=` route, which then sees a fresh prvalue and
             // lets the plain `Assign` below store it.
-            value_ir = own_aggregate_element(lower_expr(*value_ast),
-                                             field_type, *value_ast);
+            //
+            // #924, member half — same gap as `emit_array_assigns`'
+            // element tail. The branches above recognise a class field
+            // spelled with a nested brace list and an array field; a
+            // class field given a BARE EXPRESSION that needs a
+            // converting ctor (`struct W { V v; int k; }; W w = {1,
+            // 5};`, `struct W { std::string s; }; W w = {"ab"};`) fell
+            // through to the generic `Assign` below and stored the
+            // unconverted value into a `Struct` slot. One-sided: it
+            // declines a class-typed source, so `W w = {other_v, 5}`
+            // keeps today's copy path. #1042 moved it inside the funnel
+            // (the two branches above are a Reference member and a
+            // SCALAR `{}`, neither of which the conversion ever fired
+            // for).
+            value_ir = own_converted_aggregate_element(
+                lower_expr(*value_ast), field_type, *value_ast);
         }
         if (!value_ir) return false;
-        // #924, member half — same gap as `emit_array_assigns`' element
-        // tail. The branches above recognise a class field spelled with
-        // a nested brace list and an array field; a class field given a
-        // BARE EXPRESSION that needs a converting ctor
-        // (`struct W { V v; int k; }; W w = {1, 5};`,
-        // `struct W { std::string s; }; W w = {"ab"};`) fell through to
-        // this generic `Assign` and stored the unconverted value into a
-        // `Struct` slot. Same one-sided helper as the element half; it
-        // declines a class-typed source, so `W w = {other_v, 5}` keeps
-        // today's copy path.
-        if (field_type && field_type->kind == TypeKind::Struct
-            && field_type->class_def) {
-            maybe_convert_arg_via_ctor(value_ir, field_type, *value_ast,
-                                       /*bind_reference=*/false);
-        }
 
         // #960 — a class-typed element whose class declares its own
         // `operator=` must be stored THROUGH it, not by the field-wise

@@ -2004,6 +2004,25 @@ private:
     // Takes the RAW `lower_expr` result and decays it itself.
     IrNodePtr own_aggregate_element(IrNodePtr val, TypePtr target,
                                     const Node& src);
+    // #1042 — the CONVERTING entry to the element funnel, and the one
+    // an aggregate ELEMENT site should call. A non-class element at a
+    // class-typed slot (`Pair p{1, 2}` with `struct Pair { T a[2]; }`
+    // and a converting `T(int)`) first becomes a `T` prvalue through
+    // `maybe_convert_arg_via_ctor`, and only then goes through the
+    // funnel — the order `init_by_value_param` already documents ("the
+    // conversions run BEFORE this funnel"). Four element sites ran that
+    // tail AFTER `own_aggregate_element` instead, so the funnel never
+    // saw the converted prvalue and never revoked the registration the
+    // converting route puts on its result slot (#1012): the field took
+    // the object over AND the full-expression frame destroyed the slot
+    // behind it — 2 ctors / 4 dtors and a use-after-free read under
+    // `CPPLET_HEAP_POISON=1`. A fifth site (the brace-elided PRVALUE
+    // loop in `build_class_init_prvalue`) had no tail at all and stored
+    // the raw `int` into a `T` slot. Non-class targets, and elements
+    // for which no converting constructor is viable, are exactly
+    // `own_aggregate_element`.
+    IrNodePtr own_converted_aggregate_element(IrNodePtr val, TypePtr target,
+                                              const Node& src);
     // #1000 — the same D2 table for one ARM of a prvalue conditional
     // (`c ? a : C(9)`). [expr.cond]/4: when the arms disagree on value
     // category the conditional is a PRVALUE and a glvalue arm is

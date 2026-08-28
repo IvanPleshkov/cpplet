@@ -1,0 +1,29 @@
+// #1042 — the initializer_list backing array is an aggregate element
+// site too: `std::vector<T> v = {1, 2}` with a converting `T(int)` ran
+// the conversion AFTER the element funnel, so the `T` prvalue kept the
+// full-expression registration it was minted with and the backing
+// array's element and the frame both destroyed it (2 ctors / 4 dtors).
+
+#include <vector>
+
+static int ctors = 0;
+static int dtors = 0;
+
+struct T {
+    int v;
+    T(int x) : v(x) { ++ctors; }
+    T(const T& o) : v(o.v) { ++ctors; }
+    ~T() { ++dtors; }
+};
+
+int main() {
+    {
+        std::vector<T> v = {1, 2};
+        if (v.size() != 2) return 50;  // 50: size wrong
+        if (v[0].v != 1) return 51;    // 51: element 0 wrong
+        if (v[1].v != 2) return 52;    // 52: element 1 wrong
+    }
+    if (ctors != dtors) return 53;     // 53: ctor/dtor imbalance (#1042)
+    if (ctors == 0) return 54;         // 54: nothing ever constructed
+    return 42;
+}

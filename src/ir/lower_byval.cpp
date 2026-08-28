@@ -471,8 +471,11 @@ IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
     TypePtr vt = val->type;
     if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
     if (!vt || vt->kind != TypeKind::Struct || vt->class_def != cls) {
-        // Some other type at a class-typed element: the converting
-        // routes run after this call and own the value they build.
+        // Some other type at a class-typed element: not ours to own.
+        // A converting-ctor source must reach this funnel through
+        // `own_converted_aggregate_element` (#1042), which converts
+        // FIRST and then hands the prvalue back here; a caller that
+        // converts after this call keeps a registered slot alive.
         return to_rvalue(std::move(val));
     }
     const ArgShape shape = classify_arg(*val);
@@ -521,6 +524,26 @@ IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
     eb->children.push_back(std::move(stmt));
     eb->children.push_back(to_rvalue(std::move(read)));
     return eb;
+}
+
+// #1042 — see lower_internal.h. Convert FIRST, then own: the funnel's
+// [class.copy.elision]/1 arm is what revokes the registration the
+// converting route stamps on the prvalue it builds, so the tail has to
+// run on the way IN, not after.
+IrNodePtr Lowerer::own_converted_aggregate_element(IrNodePtr val,
+                                                   TypePtr target,
+                                                   const Node& src) {
+    if (val && val->kind != IrKind::Placeholder && target
+        && target->kind == TypeKind::Struct && target->class_def) {
+        // One-sided, exactly as at the four tail sites it replaces: it
+        // declines a class-typed source (so a same-class element keeps
+        // the copy/move path below) and declines when no viable
+        // converting constructor exists. `bind_reference=false` — an
+        // element is a VALUE, never an address (#1004).
+        maybe_convert_arg_via_ctor(val, target, src,
+                                   /*bind_reference=*/false);
+    }
+    return own_aggregate_element(std::move(val), target, src);
 }
 
 // ---------------------------------------------------------------------

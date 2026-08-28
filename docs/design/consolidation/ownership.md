@@ -17,6 +17,7 @@ lines), declared at `lower_internal.h:1964-2103`.
 | `lower_byval.cpp:131` `pass_arg` | param (Call/VirtualCall/ctor `Construct`/`New` 3-4) | D2′: ref→`bind_ref`, by-address class→`init_by_value_param` (ADDRESS), else decay | the reference contract |
 | `lower_byval.cpp:257` `init_by_value_param` | param | D2 table via `classify_arg` + `copy_or_move_into_slot(reg=true)` | agrees |
 | `lower_byval.cpp:441` `own_aggregate_element` | field / element / array element / base subobject | same table, `reg=false`, yields VALUE; `unregister_temp(prvalue_result_slot)` | deliberate: an aggregate `Construct` child is a field value, never an address (#1004) |
+| `lower_byval.cpp:530` `own_converted_aggregate_element` | element (5 sites in lower_class_init.cpp) | `maybe_convert_arg_via_ctor` then `own_aggregate_element` — the same order `init_by_value_param` documents | #1042: the five sites ran the conversion AFTER the funnel (or, in the prvalue elision loop, not at all) |
 | `lower_byval.cpp:407` `own_conditional_arm` | conditional arm | same table, `reg=true` | agrees |
 | `lower_stmt.cpp:2032-2296` return leg | return object | its OWN `lvalue_shape` list + OWN `implicit_move` (#621/#653/#648) + `pick_constructor` + raw `__retcpy_` mint + `bind_ref`; tail `to_rvalue(expr)` at `:2296` | 2nd hand-rolled D2 table: no `classify_arg`, no `AliasImage` row, no `mint_temp`; the tail is a bitwise image (**#1019**) |
 | `lower_stmt.cpp:3413`, `:3848`, `:3924`, `:4421`, `:4455` (`lower_var_decl`) | declared object | FOUR AST-shape-keyed copy-init legs (`S b{a}` #469, CB-126 NameRef, CB-188 ref-returning call, CB-187 `NamedCast`), each with its own `pick_constructor` + `build_class_ctor_call_block`; #1000 added `own_aggregate_element` for a glvalue ternary only; tail `to_rvalue(init)` | 3rd hand-rolled table, keyed on AST SHAPE — any shape not in the list falls to the bitwise tail |
@@ -27,7 +28,7 @@ lines), declared at `lower_internal.h:1964-2103`.
 | `lower_expr.cpp:793`, `:936` (closure `Construct` built at `:685`) | lambda capture | `to_rvalue(VarRef outer)` / `to_rvalue(init_ir)` | **BYPASS**: `[x]` of an owning class is an image; `cap2.cpp` cpplet=UAF trap, clang=73 |
 | `lower_call.cpp:809` | element (array-new) | `to_rvalue` into a `Subscript` `Assign` | **BYPASS**: `new T[2]{a,b}`; `newarr.cpp` cpplet=UAF trap, clang=76 |
 | `lower_stmt.cpp:4598` `lower_structured_binding_decl` | structured binding | `wants_ref ? bind_ref : to_rvalue` | **BYPASS**: by-value `auto [x,y]=s`; `sb.cpp` cpplet traps, clang=42 |
-| `lower_class_init.cpp:1077` `emit_il_backing_elem` | initializer_list backing | `to_rvalue(lower_aggregate_element)` + convert tail | **BYPASS** (element image) + **#1002** (`__il_arr` never destroyed) |
+| `lower_class_init.cpp:1077` `emit_il_backing_elem` | initializer_list backing | `to_rvalue(lower_aggregate_element)`; the conversion now runs inside that helper (#1042), the outer tail at `:1099` is dead (always declines) | **BYPASS** (the outer `to_rvalue` over the funnel's output — element image) + **#1002** (`__il_arr` never destroyed) |
 | `lower_class_init.cpp:3259` | base subobject (brace elision into base fields) | `to_rvalue(lower_expr)` | **BYPASS**: the leg #1013 did not reach; **#1039** is its converting twin |
 | `lower_class_init.cpp:466` `build_class_init_prvalue` | prvalue element | same-class single element → `to_rvalue(ir)` | **BYPASS** at the builder; masked for `T t{a}` by `lower_stmt.cpp:3413`, live for `f(T{a})` |
 | `lower_bodies.cpp:1219` | mem-init | when `pick_constructor` declines: `to_rvalue(arg_irs[0])` into a bitwise field `Assign` | **BYPASS**: exactly `copy_or_move_into_slot`'s dtor-only row, hand-rolled without the fresh slot |
@@ -44,9 +45,11 @@ Closed, each one site of this family: **#977/#965** (params), **#983** (forwardi
 `new`), **#1004** (aggregate element), **#1006** (converting ctor at a return), **#1011**
 (`return T{…}` temp), **#1012** (probe temps / array-member dtors), **#1013** (brace-elided
 array, derived→base), **#1023** (untyped arg → image), **#1000** (conditional arms),
-**#960/#958/#959** (move-only aggregate member), **#1007**, and #765/#469 — the ancestors of
-#1019. Still **OPEN**: **#1042** (converting-ctor element registered after the funnel),
-**#1039**, **#1035** (three converting-ctor residues incl. a mem-init leak at a by-value param),
+**#960/#958/#959** (move-only aggregate member), **#1007**, **#1042** (converting-ctor
+element: the tail moved INSIDE the funnel as `own_converted_aggregate_element`, so the
+converted prvalue's registration is revoked; the brace-elided PRVALUE loop got the tail it
+never had), and #765/#469 — the ancestors of
+#1019. Still **OPEN**: **#1039**, **#1035** (three converting-ctor residues incl. a mem-init leak at a by-value param),
 **#1033**, **#1028**, **#1019**, **#1009**, **#1005** (coroutine ramp assigns instead of
 constructing), **#1003**, **#1002**, **#1001**, **#966**, **#972**. Four bypasses above are
 **live and unfiled** — three-way probes in `run/local/consolidation/ownership-probes/` (cpplet
