@@ -1,0 +1,175 @@
+# Family B — the ownership funnel for class values
+
+## Inventory
+
+Enumerated over `src/ir/*.cpp` + `lower_internal.h` with four greps, every hit classified by
+hand (window read at each site): `\bto_rvalue(` **109** (10 inside the funnel, 2 in the header →
+**97 consumer sites**); `make_node(IrKind::Assign` **27**, `…::Construct` **19**,
+`…::Materialize` **5**, `…::{Call,VirtualCall,New}` **57**; `make_unique<Variable>` **41** (only
+4 via `mint_temp`); `block_locals_.back().push_back` **39**; funnel entries `pass_arg(` **31**,
+`own_aggregate_element(` **8**, `own_conditional_arm(` **2**. Of the 97 `to_rvalue` consumer
+sites **24 can receive a class-typed value**: 14 are class-value-into-slot routes (rows below),
+10 are address/pointer/bool contexts that cannot own. Funnel = `src/ir/lower_byval.cpp` (641
+lines), declared at `lower_internal.h:1964-2103`.
+
+| site (file:line) | consumer kind | contract today | deviation |
+|---|---|---|---|
+| `lower_byval.cpp:131` `pass_arg` | param (Call/VirtualCall/ctor `Construct`/`New` 3-4) | D2′: ref→`bind_ref`, by-address class→`init_by_value_param` (ADDRESS), else decay | the reference contract |
+| `lower_byval.cpp:257` `init_by_value_param` | param | D2 table via `classify_arg` + `copy_or_move_into_slot(reg=true)` | agrees |
+| `lower_byval.cpp:441` `own_aggregate_element` | field / element / array element / base subobject | same table, `reg=false`, yields VALUE; `unregister_temp(prvalue_result_slot)` | deliberate: an aggregate `Construct` child is a field value, never an address (#1004) |
+| `lower_byval.cpp:407` `own_conditional_arm` | conditional arm | same table, `reg=true` | agrees |
+| `lower_stmt.cpp:2032-2296` return leg | return object | its OWN `lvalue_shape` list + OWN `implicit_move` (#621/#653/#648) + `pick_constructor` + raw `__retcpy_` mint + `bind_ref`; tail `to_rvalue(expr)` at `:2296` | 2nd hand-rolled D2 table: no `classify_arg`, no `AliasImage` row, no `mint_temp`; the tail is a bitwise image (**#1019**) |
+| `lower_stmt.cpp:3413`, `:3848`, `:3924`, `:4421`, `:4455` (`lower_var_decl`) | declared object | FOUR AST-shape-keyed copy-init legs (`S b{a}` #469, CB-126 NameRef, CB-188 ref-returning call, CB-187 `NamedCast`), each with its own `pick_constructor` + `build_class_ctor_call_block`; #1000 added `own_aggregate_element` for a glvalue ternary only; tail `to_rvalue(init)` | 3rd hand-rolled table, keyed on AST SHAPE — any shape not in the list falls to the bitwise tail |
+| `lower_stmt.cpp:548-663` `elide_prvalue_into` / `elide_conditional_into_slot` / `materialize_call_arms_into` | elision (return + declared object) | 4 prvalue shapes retargeted at one slot, `unregister_temp` on the elided | 4th classifier (`ternary_arms_all_elidable`) with a different shape list from `classify_arg` |
+| `lower_internal.h:2781` `make_materialize` | temp identity | #652 `Construct` slot reuse, #1000 conditional elision, #965 alias image refused registration | 5th classifier (`value_aliases_glvalue`); sole home of the alias-safety predicate |
+| `lower_internal.h:2332` `bind_ref` | address production | lvalue→`AddrOf`; glvalue ternary distributes; prvalue→`make_materialize`; `expr_block_owns_tail` (#853) | duplicates `classify_arg`'s prvalue/glvalue split as `is_lvalue_kind` |
+| `lower_stmt.cpp:3160` `emit_array_assigns` | array element (`T a[2]={x,y}`) | `to_rvalue` + `maybe_convert_arg_via_ctor` | **BYPASS**: no copy ctor; probe `arr2.cpp` cpplet=UAF trap, clang=76 |
+| `lower_expr.cpp:793`, `:936` (closure `Construct` built at `:685`) | lambda capture | `to_rvalue(VarRef outer)` / `to_rvalue(init_ir)` | **BYPASS**: `[x]` of an owning class is an image; `cap2.cpp` cpplet=UAF trap, clang=73 |
+| `lower_call.cpp:809` | element (array-new) | `to_rvalue` into a `Subscript` `Assign` | **BYPASS**: `new T[2]{a,b}`; `newarr.cpp` cpplet=UAF trap, clang=76 |
+| `lower_stmt.cpp:4598` `lower_structured_binding_decl` | structured binding | `wants_ref ? bind_ref : to_rvalue` | **BYPASS**: by-value `auto [x,y]=s`; `sb.cpp` cpplet traps, clang=42 |
+| `lower_class_init.cpp:1077` `emit_il_backing_elem` | initializer_list backing | `to_rvalue(lower_aggregate_element)` + convert tail | **BYPASS** (element image) + **#1002** (`__il_arr` never destroyed) |
+| `lower_class_init.cpp:3259` | base subobject (brace elision into base fields) | `to_rvalue(lower_expr)` | **BYPASS**: the leg #1013 did not reach; **#1039** is its converting twin |
+| `lower_class_init.cpp:466` `build_class_init_prvalue` | prvalue element | same-class single element → `to_rvalue(ir)` | **BYPASS** at the builder; masked for `T t{a}` by `lower_stmt.cpp:3413`, live for `f(T{a})` |
+| `lower_bodies.cpp:1219` | mem-init | when `pick_constructor` declines: `to_rvalue(arg_irs[0])` into a bitwise field `Assign` | **BYPASS**: exactly `copy_or_move_into_slot`'s dtor-only row, hand-rolled without the fresh slot |
+| `lower_operators.cpp:665` (`=`), `:882/:896/:939` | assignment RHS | `to_rvalue(rhs)` + `maybe_convert_arg_via_ctor` (#823); a user `operator=` routes elsewhere | a class with only an implicit copy-assign gets a bitwise field copy; only `lower_class_init.cpp:3432` (#960) uses `pick_same_class_assign` |
+| `lower_call.cpp:492`, `:1031` (`New` 5), `:875` (`New` 2) | new-expr | `to_rvalue(arg_irs[0])` / `to_rvalue(lower_expr)` | reachable when `pick_constructor` declines (dtor-only classes); the verifier's `New` arm checks modes 3/4 only |
+| `lower_collect.cpp:2632`, `:2671`, `:3981`, `:3988` | global init / `field_init_ir` NSDMI | `to_rvalue` + convert tail | outside the funnel BY DESIGN — `mint_temp:87` documents that `__ginit_` temps are never destroyed: a named hole |
+| `lower_class_init.cpp:2945`, `lower_bodies.cpp:964` | field (NSDMI at ctor time) | `to_rvalue(lower_expr)`; `:964` excludes `Struct`/`Array` | `:2945` has no such guard |
+| `lower_byval.cpp:73` `mint_temp(reg)` · `:95` `unregister_temp` · `lower_internal.h:2077` `SpeculativeTemps` · `Return::var_ref` · `elide_*` | lifetime | FIVE mechanisms deciding who destroys: a bool at mint, a revoke, an RAII frame, a stamp, a retarget | one policy expressed five ways; 37 of 41 `Variable` mints never see `mint_temp` |
+| `lower_byval.cpp:534-638` `ByValVerifier` | measurement | walks `Call`/`VirtualCall`/`Construct`-with-callee/`New` 3-4; asserts "child is Reference-typed or Placeholder" | sees NONE of the 12 bypass rows: aggregate `Construct` (`callee==nullptr`), `Assign`, `Materialize`, `VarDecl` init, `Return`, `New` 2/5 |
+
+## Evidence
+
+Closed, each one site of this family: **#977/#965** (params), **#983** (forwarding pack → bare
+`new`), **#1004** (aggregate element), **#1006** (converting ctor at a return), **#1011**
+(`return T{…}` temp), **#1012** (probe temps / array-member dtors), **#1013** (brace-elided
+array, derived→base), **#1023** (untyped arg → image), **#1000** (conditional arms),
+**#960/#958/#959** (move-only aggregate member), **#1007**, and #765/#469 — the ancestors of
+#1019. Still **OPEN**: **#1042** (converting-ctor element registered after the funnel),
+**#1039**, **#1035** (three converting-ctor residues incl. a mem-init leak at a by-value param),
+**#1033**, **#1028**, **#1019**, **#1009**, **#1005** (coroutine ramp assigns instead of
+constructing), **#1003**, **#1002**, **#1001**, **#966**, **#972**. Four bypasses above are
+**live and unfiled** — three-way probes in `run/local/consolidation/ownership-probes/` (cpplet
+under `CPPLET_HEAP_POISON=1` vs clang): lambda by-value capture (`cap2.cpp`, UAF trap / 73),
+local class array from lvalues (`arr2.cpp`, trap / 76), array-new elements (`newarr.cpp`, trap /
+76), by-value structured binding (`sb.cpp`, trap / 42). This is the recon doc's fifth root-cause
+family, "one predicate, N hand-written copies" (docs/self-interp-recon.md §4): N = 5 classifiers
+and 5 lifetime mechanisms, and every issue listed is one site missing from the copy someone last
+edited.
+
+## Target design
+
+One mechanism, `own_into(raw, target, ConsumerKind, SlotPolicy)`, becomes the ONLY producer of a
+class value that lands in a slot, handing back a token (`OwnedValue`) the builders cannot
+fabricate — the funnel stops being a function you may forget to call. `to_rvalue` splits:
+`decay()` for the 83 sites that can never own, and a `to_rvalue` that REFUSES a
+`passed_by_address` class outside the funnel (lowering error in debug, Placeholder otherwise),
+so a new route cannot regress silently the way #1004 / #1013 / #1042 each did. Ownership becomes
+one enum instead of a bool + a revoke + an RAII frame + a stamp; `mint_temp` becomes the single
+minter; the five classifiers collapse into `classify_arg`, called once and carried in the token.
+
+```c++
+enum class ConsumerKind { Param, Field, Element, ArrayElement, BaseSubobject,
+                          ReturnObject, CondArm, AssignRhs, MemInit, NewExpr,
+                          IlBacking, CoroFrame, Capture, StructuredBinding };
+enum class SlotPolicy { FullExpr,      // registered: caller destroys at the ; (params, cond arms)
+                        ConsumerOwns,  // unregistered: the field/aggregate is the one owner
+                        ElidedInto,    // retargeted at a caller-named slot (NRVO, T t = T(...))
+                        ModuleStatic };// __ginit_: never destroyed, by decision
+struct OwnedValue {                    // only lower_byval.cpp can construct one
+    IrNodePtr node; Variable* slot; ArgShape shape; SlotPolicy policy;
+    IrNodePtr as_address(Lowerer&, const Node&) &&;           // Param
+    IrNodePtr as_value(Lowerer&, const Node&) &&;             // Field/Element/Capture
+    IrNodePtr into(Lowerer&, Variable* dst, const Node&) &&;  // ReturnObject / declared obj
+};
+OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
+                             ConsumerKind, SlotPolicy);
+IrNodePtr  Lowerer::pass_arg(IrNodePtr, TypePtr, const Node&); // own_into(..,Param).as_address()
+IrNodePtr  Lowerer::decay(IrNodePtr);                          // non-class only; asserts
+void       Lowerer::verify_owned_slots();                      // CPPLET_DBG_OWNERSHIP=1, all kinds
+```
+
+Behaviour that must survive, encoded as parameters instead of copies: (a) an aggregate
+`Construct` child is a field VALUE, never an address (#1004) — `ConsumerKind::{Field,Element}` +
+`ConsumerOwns`, not a second function; (b) a trivially-copyable class keeps its bitwise copy:
+`class_passed_by_address` stays the one gate, asked by the funnel and by the verifier separately
+(never the memo, #965 review 1); (c) the deliberate extra copy on a mixed conditional's prvalue
+arm ([expr.cond]/4, safe over exact) stays `ArgShape::AliasImage ⇒ force_copy`; (d)
+`make_materialize`'s refusal to register an alias image (#965) and `elide_prvalue_into`'s
+refusal to shorten a non-`Construct` temp (#652 alias safety) become the two predicates OF
+`SlotPolicy`, implemented once; (e) the implicit-move rules at a return ([class.copy.elision]/3,
+#621/#653/#648, `param_is_rvalue_ref`) become a `ValueCategory` computed once by
+`value_category::` and PASSED IN; (f) `__ginit_` values keep having no destructor —
+`ModuleStatic` names that decision. The verifier gains the invariant it cannot state today —
+**at most one owning copy between the source glvalue and the slot**: for every class-typed
+destination of a by-address class (`Assign` LHS, `Construct` child, `VarDecl` init, `Return`
+operand, `New` init, call argument) the value must be an address of a funnel-minted slot, or an
+`OwnedValue` registered in exactly one lifetime authority. Today it asks only the argument
+question — which is why #1004, #1006, #1013 and #1042 all landed with the census reading 0.
+
+## Migration
+
+1. **Widen the census first**, no behaviour change: `verify_owned_slots` gains
+   arms for aggregate `Construct`, `Assign`, `VarDecl` init, `Return`, `New` 2/5,
+   `Materialize`, per `ConsumerKind`; land with a recorded non-zero baseline.
+   Pins: harness self-test + unit. Goldens: none (env-gated stderr).
+2. **Introduce `OwnedValue`/`SlotPolicy`/`own_into`**; re-express the three
+   existing entry points on it. Byte-identical IR. Pins: `tree_interp`
+   `byval_param_*`/`aggregate_*` (86), `tree_ir` (14), full std. Goldens: none.
+3. **Element/field bypasses**: `emit_array_assigns`, `emit_il_backing_elem`, base
+   brace-elision `:3259`, `build_class_init_prvalue:466`, closure capture
+   children, `emit_unsupplied_sibling_nsdmi`. Closes the four unfiled probes and
+   half of #1039. Goldens: `tree_ir`, new `tree_interp` `.exit`s.
+4. **Return object**: delete `lower_stmt.cpp:2032-2296`'s table for
+   `own_into(.., ReturnObject, ElidedInto)`. Closes #1019, #1006's residue, part
+   of #1035. Goldens: `tree_ir`, some `tree_interp`.
+5. **Declared object**: collapse `lower_var_decl`'s four AST-shape legs into one
+   `own_into(.., ElidedInto)`. Top golden churn (`tree_ir`); full std mandatory.
+6. **New-expr / assignment RHS / mem-init fallback / structured binding /
+   coroutine ramp**. Closes #1005, the `New` 2/5 rows, #1042.
+7. **One lifetime authority**: `block_locals_` + `unregister_temp` +
+   `SpeculativeTemps` + `Return::var_ref` + `elide_*` → a `FullExprFrame`
+   carrying `SlotPolicy`; generalise D4 to `Return` / `for` parts / mem-inits /
+   default args. Closes #1001, #1002; makes #1003 and #966 expressible. Goldens:
+   `tree_ir` broadly (cleanup order is printed).
+8. **Close the door**: `to_rvalue` refuses by-address class inputs, `mint_temp`
+   becomes the only `Variable` minter, census 0 across all consumer kinds — a new
+   bypass is then a lowering error, not a silent image.
+
+Each step gates alone: `./cpplet-test --suite tests/unit` + full `tests/std` +
+`tools/self-interp-rung.sh parser scopes`, plus one ladder run after 4, 5 and 7 (ownership/key
+changes have shown whole-program-only regressions — #1040).
+
+## Risk
+
+- **Silent images become loud Placeholders**: expect the ladder count to RISE at steps 3-6, as
+  #1023 added +5 "argument has no type". Accept only NEW reason strings (`…: no callable copy
+  constructor`, `…: argument has no type`) in code a real compiler would reject or never
+  instantiate, with no existing reason growing — `tools/placeholder-census.sh` by reason.
+- **Double destruction / leaks** from a mis-set `SlotPolicy`: a `CPPLET_HEAP_POISON=1` trap or a
+  negative RAII counter in the 86 ownership `tree_interp` tests and
+  `tests/std/memory/byval_param_sink_moves`.
+- **Elision regressions** at 4-5: extra ctor counts in the 83 three-way probes of
+  `run/local/965-trail/`, plus `tree_ir` diffs. **Whole-program-only drift**: only the ladder
+  can see it.
+
+Measure before/after each step: `CPPLET_DBG_OWNERSHIP=1` checked/bad **per ConsumerKind**
+(baseline: 0 bad over call-shaped nodes, UNKNOWN elsewhere); ladder rc + total + top-8 reason
+histogram (baseline 911 / 65 988 functions / 608 with Placeholders at 9200749b); sweep 196/196;
+rungs p1-p7 = 42, `parser` = 42, `scopes` at #1041. The failure mode to watch is the one this
+family already produced twice: a step that makes the census read 0 while a consumer kind it does
+not walk still hands out images.
+
+## Size
+
+| step | LOC | sites | Opus h | who |
+|---|---|---|---|---|
+| 1 census widening | ~180 (lower_byval.cpp) | 6 walk arms | 2-3 | delegable |
+| 2 `OwnedValue`/`SlotPolicy` | ~250 (lower_byval.cpp, lower_internal.h) | 3 rewritten | 3-4 | delegable w/ brief |
+| 3 elements/fields | ~200, 4 files | 7 | 4-6 | delegable |
+| 4 return object | ~300 (lower_stmt.cpp 2032-2300) | 1 route, 5 predicates deleted | 6-8 | **Fable-only** ([class.copy.elision]/3 + NRVO + the #765 net) |
+| 5 declared object | ~350 (lower_stmt.cpp 3370-4470) | 5 legs → 1 | 6-8 | **Fable-only** (four CB-era legs, top golden churn) |
+| 6 new-expr/assign/mem-init/SB/coro | ~250, 4 files | 9 | 5-7 | delegable per site |
+| 7 one lifetime authority | ~400 (lower_stmt.cpp, lower_internal.h, lower_bodies.cpp) | 39 registrations + 41 mints | 8-12 | **Fable-only** (D4 generalisation; unwind order) |
+| 8 close the door | ~150 + fallout | 97 `to_rvalue` sites triaged | 4-6 | delegable after 1-7 |
+| **total** | **~2100** | **~70 sites; 5 classifiers → 1, 5 lifetime mechanisms → 1** | **38-54 h** | 3 steps Fable-only |

@@ -1,0 +1,180 @@
+# Family C — untyped values flowing silently through lowering
+
+Probes in `run/local/consolidation/untyped-probes/` (4 src/ TUs,
+`--dump-tree-ir -I std -I src`, binary at 57424578). Over the 4 dumps: **968
+Placeholders, 474 (49%) with an untyped-family reason**, and **1120
+`(Reference ?)` + 395 `(Pointer ?)`** half-typed declarations — the SILENT
+half is bigger than the loud half (`(Struct ?)`/`(Array ?)`: 0). Silent, not
+fatal, because `ir::Value` (src/ir/ir.h:151) is a self-describing `variant`:
+untyped scalars still run. The type only decides class-vs-scalar — copy/move,
+member lookup, operator selection, destructor scheduling — so an untyped
+operand yields a wrong-but-running program exactly there.
+
+## Inventory
+
+**How enumerated.** Producers: all 38 `return nullptr` exits of
+src/ir/lower_type.cpp (read individually); all 99 arena-constructor call sites
+outside ir.cpp (`pointer_to|reference_to|array_of|struct_of`); 103 `return
+nullptr` in deduce.cpp; 22 `return false` in resolve_auto.cpp; plus the
+issue-named producers. Consumers: `grep -rn -- '->type\b' src/ir/*.cpp
+src/ir/*.h` = **1123 reads, 422 null-tolerant**, of which **51** decide
+class-vs-non-class (`TypeKind::Struct` same or next line — lower_stmt 25,
+lower_call 8, lower_operators 5, lower_class_init 4, lower_collect 4,
+lower_expr 3): the consumer set proper. `grep -rn 'placeholder(' src/ir/*.cpp`
+= 107 emission sites, 30 reasons naming a missing type. All 38+51+107 are
+classified below, not sampled.
+
+### Producers
+
+| site | role | contract today | deviation |
+|---|---|---|---|
+| lower_type.cpp:261 `PointerType`, :321 `ReferenceType` | AST type → IR type | `a.pointer_to(lower_type(child))` / `a.reference_to(lower_type(child), …)`, **no null check** | mint `(Pointer ?)` / `(Reference ?)` — the 1515-site majority producer |
+| lower_type.cpp:331 `ArrayType`, :269/:277 `FunctionType` | same | `if (!elem) return nullptr;` | propagates the null — **the two above disagree with it** |
+| ir.cpp:62/73/99/113 `TypeArena` | interning | accepts a `nullptr` inner type and interns a half-type | no guard; any of the 99 callers can mint one |
+| semantics/deduce.cpp:1688 `infer_type` | AST-level inference | 103 `return nullptr` exits; 56 call sites in 20 files | #1000, #1032 — a gap is indistinguishable from "not a type" |
+| semantics/resolve_auto.cpp:365/366/373/408 | `auto` deduction | 22 `return false` = leave un-deduced; :404 says *"so downstream lowering surfaces a clean diagnostic"* | **the contract it assumes does not exist** |
+| semantics/bind_capture_types.cpp:156 `pin_local_type_names` | capture-field types | re-pins function-local + class-scope names only | #1031, #997 — anything else stays `(Reference ?)` |
+| semantics/instantiate.cpp:3421 `mapping_binds_dependent_arg` | #854 dependent-key gate | one-sided: `materialize_one` only | `min<T>`, `array<T,…>` bodies still reach IR with `(Reference ?)` params (#991 #992 #1027) |
+| ir/lower_collect.cpp:343 | class/field collection | dependent array extent stays untyped | #1036 (`std::array::elems`) |
+
+### Consumers — LOUD today (6)
+
+lower_byval.cpp:274 / :464 (by-value class param, aggregate element — via
+`arg_type_unusable` :239 + `untyped_arg_reason` :245, the #1023 prototype);
+lower_call.cpp:3218 `member-call on non-class type: (Reference ?).begin` (218
+sites / 4 TUs); lower_operators.cpp:1949 `member-access …` (94), :2302
+`subscript: base has no type: elems` (75), :794 `compound-assign: child didn't
+lower` (64) — **LHS only, `rhs->type` at :797 is unchecked**. The two helpers
+are `static` in lower_byval.cpp's anonymous namespace, so the other five
+hand-roll their own null test: §4's "one predicate, N copies" again.
+
+### Consumers — SILENT today (the debt)
+
+| site | position | what a null type does |
+|---|---|---|
+| lower_internal.h:2220 `to_rvalue` (111 call sites) | universal value read | copies the null type onto the `LValueToRValue` wrap → a **bitwise image** (#1018 → #1023) |
+| lower_operators.cpp:1120 | binary operator | no `target` ⇒ builtin `BinaryOp`; null `lt`/`rt` read as "not a pointer" ⇒ arithmetic (#1008) |
+| lower_operators.cpp:1806 `Lowerer::class_of` | central class predicate | `if (!expr.type) return nullptr` — **conflates "provably not a class" with "unknown"**; 7 callers |
+| lower_stmt.cpp:4464, :2744 `emit_local_dtor_call` | scope-exit ownership | untyped local is **not registered for its destructor**, and the dtor call returns `nullptr` |
+| lower_stmt.cpp:1797/1817/1963/1978/1999/2032/2097 | return copy/elision | 7 `ret_t && …Struct` guards; null ⇒ scalar return path |
+| lower_internal.h:2199 `promote_integral_if_needed` | conversion | `if (!expr->type) return expr;` — no Convert, payload verbatim |
+| lower_stmt ×25, lower_call ×8, lower_class_init ×4, lower_collect ×4, lower_expr ×3 | init / ctor / member / aggregate | the `X->type && X->type->kind == TypeKind::Struct` idiom: null ⇒ non-class arm |
+| lower_byval.cpp:542 | the DBG_OWNERSHIP census itself | `if (!param->type) return;` — **the census skips untyped params**, which is why #1018 was invisible to it |
+
+## Evidence
+
+Closed, each an instance: **#1023** (the only consumer made loud so far),
+**#1031** (capture of a nested-class ref param untyped), **#1024**/**#1027**
+(decoy / dependent-key instance ⇒ untyped range-for var ⇒ #1018's freed
+children), **#1000** (`infer_type` gap on TernaryExpr), **#854**, **#1004**,
+**#977/#965**. Open: **#1008** (lower_operators.cpp:1120, builtin `Eq` on
+class values), **#1032** (`(Local pos ?)`), **#1036** (dependent array
+extent), **#997** (`auto&` through a nested alias / dependent base), **#991**,
+**#992**; **#877** (`stderr`/varargs) is a false-positive source, not a bug of
+this family. Whole-program footprint in the 911-Placeholder ladder at
+9200749b: the 55 `(Reference ?).begin/.end`, 31 `compound-assign`, 44 `member
+is not a data field` rows.
+
+## Target design
+
+One header, `src/ir/require_typed.h`, owning the predicate AND the reason
+spelling, plus one census counting what it lets through. The predicate turns
+THREE-valued so "unknown" can no longer fold into "not a class" — that fold is
+the entire debt, and a `Class*` return cannot express it. `require_typed`
+hands back the Placeholder to emit: a consumer's migration is two lines.
+
+```cpp
+namespace ir::detail {
+enum class TypePos { ByValueClassParam, AggregateElement, MemberCall,
+                     MemberAccess, Subscript, BinaryOperand, AssignOperand,
+                     InitCopy, ReturnCopy, Conversion, ScopeExitOwner };
+enum class ClassAnswer { No, Yes, Unknown };     // Unknown is the point
+struct ClassOf { ClassAnswer a; Class* cls; };
+ClassOf class_of_operand(const IrNode&);         // replaces Lowerer::class_of
+IrNodePtr require_typed(Lowerer&, const IrNode&, TypePos,
+                        std::string_view what, const Node& src);  // null => ok
+bool pos_exempt(const IrNode&, TypePos);         // the false-positive list
+void Lowerer::verify_typed_operands();           // CPPLET_DBG_UNTYPED=1
+}
+```
+
+Behaviour preserved, as parameters not copies: *(a)* lower_byval.cpp:281's
+"conversion declined" row — a KNOWN type that is simply not `cls` keeps
+`to_rvalue`, only a MISSING type is a Placeholder: `ClassAnswer::No` vs
+`Unknown`, not a null test. *(b)* the scalar pseudo-destructor exemption at
+lower_call.cpp:3209 becomes `pos_exempt(MemberCall)`, not a branch copied into
+every caller. *(c)* `peel_lvalue_to_rvalue`'s restamp guard
+(lower_internal.h:2275): an `LValueToRValue` whose type deliberately differs
+from its operand's is not a defect. *(d)* `promote_integral_if_needed`'s
+null-target early-out stays a no-op. *(e)* dependent-key bodies keep lowering,
+counted in a separate bucket, never diagnosed.
+
+Legitimate "unknown but harmless" positions `pos_exempt` must encode: **(1)**
+uninstantiated primaries and dependent-key instance bodies — **334 of 360**
+`?`-declaring functions in driver.ir (93%: `min<T>`, `array<T,…>`,
+`basic_fixed_string<CharT,…>`), so without this gate the census is 93% noise;
+**(2)** the `va_list` C stubs (#877); **(3)** discarded-value expression
+statements and `(void)e`; **(4)** unevaluated operands (`sizeof`, `decltype`,
+`noexcept`, `requires`); **(5)** a node already under a Placeholder; **(6)**
+an all-literal operand pair — no class reachable, builtin op right regardless.
+
+## Migration
+
+0. **Census only** — `verify_typed_operands()` beside `verify_by_value_args()`
+   (lower_internal.h:332), env-gated `CPPLET_DBG_UNTYPED=1`, no behaviour
+   change. Pins: unit unchanged. Baseline: the 4 probe TUs + a ladder.
+1. **Lift the funnel** — `arg_type_unusable`/`untyped_arg_reason` out of the
+   anonymous namespace into `require_typed.h`; `class_of` → `class_of_operand`.
+   No new Placeholders. Pins: `tree_ir` goldens must NOT move; unit.
+2. **Stop minting half-types** — lower_type.cpp:261 and :321 return nullptr
+   on a null inner, like :331 already does; assert in `TypeArena`. Turns
+   ~1500 half-types per TU into honest nulls the 6 loud consumers report.
+   Pins: full std + ladder + both rungs. Goldens: `tree_ir` (reason tails
+   `(Reference ?)` → `<untyped>`), possibly `tree_interp`. **Fable-only**:
+   some sites may rely today on the half-type surviving.
+3. **Top 3 producers** — #1036, #997, #1032; they own the named clusters
+   (`elems` subscript, 55 `.begin/.end`, `(Local pos ?)`). One issue/commit.
+4. **Dependent-key hygiene** — #991 #992, extending #854's gate past
+   `materialize_one`, plus a `Function::key_is_dependent` stamp for the
+   census bucket. Removes 93% of the noise. **Fable-only** (key changes are
+   whole-program regressions — #1040; re-ladder after each).
+5. **Make the 51 consumers loud** — one commit per file: lower_byval (done) →
+   lower_call → lower_operators → lower_stmt → lower_class_init /
+   lower_collect. Gate per commit: unit + that kind + full std + `parser` /
+   `scopes` rungs + ladder delta. lower_stmt (25 sites) is the big one.
+6. **Promote the census to a check** — once the non-exempt count is 0, run it
+   before `lower_to_ir` (src/compiler.cpp:1177). The 13 `validate_*` passes
+   all run in the PRE segment, BEFORE `resolve_auto`, so none can host it.
+
+## Risk
+
+Direction, not breakage: every step turns a program that RAN (wrongly, or by
+luck) into one that emits a Placeholder and traps. Intended, but it can
+regress a rung. Instruments by sensitivity: `./cpplet-test` liveness verdicts
+(a test that silently stopped running is what goldens cannot see); the
+`p1–p7` (42) and `parser` (42) rungs; the `scopes` rung (rc=1 at #1041 — must
+not regress to an earlier mechanism); then the ladder. Measure before/after
+each step: ladder rc + total (**911**, 65 988 fns / **608** with Placeholders
+at 9200749b) and these reason counts over the 4 probe TUs — `member-call on
+non-class type` 218, `member-access` 94, `subscript: base has no type` 75,
+`compound-assign` 64, `array new: elem didn't lower` 14 — plus the new
+`CPPLET_DBG_UNTYPED` total split exempt/non-exempt, and
+`CPPLET_DBG_OWNERSHIP`, which must stay at 0 bypasses — expect it to go
+non-zero the moment lower_byval.cpp:542's `!param->type` skip is removed (a
+disclosure, not a regression; measure it before step 5). Step 2 can move the
+ladder the wrong way (a `(Pointer ?)` today carrying working pointer
+arithmetic becomes a null); if the total rises, the delta is attributable
+per-reason from the histogram.
+
+## Size
+
+New code ≈ 270 LOC (`require_typed.h/.cpp` ~180, census ~90), modelled line
+for line on `verify_by_value_args`. Sites migrated: **51** class-decision
+consumers + **6** loud consumers re-pointed at the shared helper + **2**
+producer wrappers + **4** arena guards + 1 census skip = **64**, ~350 lines
+touched, nearly all one- or two-line substitutions. Opus-speed hours: step 0
+≈ 2, 1 ≈ 3, 2 ≈ 4 + a ladder, 3 ≈ 4 × 3 issues, 4 ≈ 8, 5 ≈ 3 × 5 files, 6 ≈ 2
+— **≈ 46 agent-hours**. Steps **2 and 4 are Fable-only** (which half-types are
+load-bearing; registry-key changes #1040 proved are whole-program
+regressions); 0, 1, 3, 5, 6 delegate to Opus fix-agents via
+`tools/agent-brief.sh`, one commit each with the reviewer gate.

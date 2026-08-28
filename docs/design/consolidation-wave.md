@@ -1,0 +1,133 @@
+# Consolidation wave — one speller, one ownership funnel, loud untyped
+
+Milestone: https://github.com/IvanPleshkov/cpplet/milestone/1 (2026-08-28).
+Research reports (read-only inventories with file:line evidence, one per
+family): [spellers](consolidation/spellers.md) ·
+[ownership](consolidation/ownership.md) · [untyped](consolidation/untyped.md)
+· [duplicated predicates](consolidation/dups.md).
+
+## 1. Why a wave, not another bug night
+
+Two night runs (08-27, 08-28) closed 21 issues and filed 43. Of the 28 filed
+on 08-28, three were regressions we introduced (#1040, #1033-1, #1042); the
+rest were pre-existing bugs the adversarial reviews *found*. So the count
+is not decay — but the SHAPE is: every fix of the night sat on one of three
+shared contracts, and each fix touched one more copy / one more route of
+the same contract:
+
+| family | contract | 08-27/28 fixes on it | still open on it |
+|---|---|---|---|
+| A — instance-key spellers | "spell a type into the registry key" exists 4× (engine, overload walk, deduce, five IR heads) + 6 frame copies + 4 fill / 3 strip impls | #989 (3 rounds) #1040 #1043 #1024 #1027 | #1021 #1025 #1026 #1029 #1030 #1037 |
+| B — ownership funnel | "put a class value into a slot" — the funnel exists (`pass_arg`/`own_*`) but 12 of 24 routes bypass it; 5 classifiers, 5 lifetime mechanisms | #1004 #1006 #1011 #1012 #1013 #1000 #1023 | #1042 #1039 #1035 #1033 #1028 #1019 #1005 #1003 #1002 #1001 #966 + **4 unfiled bypasses found by the research: #1045–#1048** |
+| C — untyped operands | semantics leaves `(Reference ?)`/null types; the lowerer's 51 class-deciding consumers fold "unknown" into "not a class" and fall through silently; the ownership census skips untyped params | #1018 (= #1024 + #1027) #1031 #1023 | #1008 #1032 #1036 #997 #991 #992 #1041 #1044 |
+| D — duplicated predicates | 14 clusters (8× `child_at` … ) incl. 2 proven disagreements | #1007 (the precedent) | #1017 #1044 |
+
+Measured footprint (whole-program ladder at 9200749b: 911 Placeholders /
+65 988 functions / 608 with Placeholders; 4-TU probe: 968 Placeholders, 49 %
+untyped-family, plus 1 515 silent half-types): the three families are most
+of what is left between the compiler and running itself. Fixing them
+route-by-route is what the last two nights did; the wave removes the copies.
+
+## 2. Target designs (one paragraph each; details in the reports)
+
+**A.** One recursion, contracts as data: `canonical::spell(node, Contract,
+out, Pos)`. `Pos ∈ {Head, Arg, PathFirst, PathRest, Wrapper}` is threaded by
+the recursion, so "a leg that drops the qualification flag" (#1040, #1043)
+is unrepresentable. `Contract` presets encode the contracts that exist for a
+reason — `scope_walk_path()` = `Alias::PeelNamespaceScope` (cb105: class-
+scope aliases stay bare), `as_registered()` = `Alias::PeelNone` (#405),
+`registry_key()` = `PeelAny` + CB-212 hook. The `bare head + args` frame
+becomes ONE `spell_template_id`. Structural keys are NOT this step (the
+string is the symbol-table bucket, `ir::Class::name` and `type_info::name`);
+a `KeyId` intern + `CPPLET_DBG_KEYS=1` miss-explainer is the cheap middle.
+
+**B.** `own_into(raw, target, ConsumerKind, SlotPolicy) → OwnedValue` — the
+only producer of a class value in a slot; `OwnedValue` cannot be fabricated
+outside lower_byval.cpp; `to_rvalue` splits into `decay()` (non-class) and a
+class-refusing `to_rvalue`; one `SlotPolicy ∈ {FullExpr, ConsumerOwns,
+ElidedInto, ModuleStatic}` replaces the bool-at-mint + revoke + RAII frame +
+`Return::var_ref` stamp + retarget; `classify_arg` becomes the one
+classifier. The census gains the invariant it cannot state today: *at most
+one owning copy between the source glvalue and the slot*, over every
+consumer kind (today it walks call arguments only — which is why #1004,
+#1006, #1013 and #1042 all landed with the census reading 0).
+
+**C.** `ClassAnswer ∈ {No, Yes, Unknown}` replaces the `Class*` predicate
+that folds Unknown into No; `require_typed(node, TypePos, what, src)` at
+every type-deciding consumer returns the #979-spelled Placeholder to emit;
+`pos_exempt` encodes the legitimate unknowns (dependent-key bodies — 93 % of
+the noise —, `va_list` stubs, discarded values, unevaluated operands, nodes
+already under a Placeholder, all-literal operands); `CPPLET_DBG_UNTYPED=1`
+counts what gets through, exempt vs not. Producers: stop minting half-types
+(`lower_type.cpp:261/:321` return null like `:331`), then the top three
+producers (#1036, #997, #1032), then dependent-key hygiene (#991, #992).
+
+**D.** One header per phase for the named predicates (`ast_helpers.h`,
+`rule_helpers.h` extension, `callable_select::ctor_has_runtime_body` as the
+one ctor-callability impl, one `reject_if_untyped_by_address` for the three
+funnels); the alias-dedup pair (merge_program vs scope_builder) reconciled,
+not merged.
+
+## 3. Order and dependencies
+
+Cross-family ordering (each step is a commit gated by unit + full std +
+ladder/rungs where the report says so; Fable-only steps run in the day
+sessions, delegable steps in the night runs):
+
+1. **Instruments first, no behaviour change** — B1 census widening, C0
+   `CPPLET_DBG_UNTYPED` census, A7 `KeyId` + `CPPLET_DBG_KEYS` miss-explainer.
+   They give every later step a before/after number. Delegable.
+2. **Hoists that cannot change output** — D1, D2, D5 (`ctor_has_runtime_body`),
+   A1 (`Pos`/`Contract` with the engine re-expressed, byte-identical),
+   C1 (lift `arg_type_unusable` / `class_of_operand`). Delegable; a moved
+   golden is a bug.
+3. **The known bypass/gap fixes as ordinary issues** — #1044, #1045–#1048,
+   #1017 (D6), #1042. Delegable with review; they are also the tests the
+   later steps must keep green.
+4. **A2** (overload's walk → engine with `scope_walk_path()`; the a09d620
+   shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
+   moves: read every golden), A4/A5 (fill/strip + frames), A6 (IR heads,
+   #1037). Re-ladder after each.
+5. **B2** (`OwnedValue`/`SlotPolicy`, byte-identical), **B3** (element/field
+   bypasses), then **B4/B5** (return object, declared object — Fable-only),
+   B6, **B7** (one lifetime authority — Fable-only), B8 (close the door).
+6. **C2** (stop minting half-types — Fable-only), C3 (top producers), **C4**
+   (dependent-key hygiene — Fable-only), C5 (the 51 consumers, per file),
+   C6 (promote the census to a check before `lower_to_ir`).
+7. D7 (alias dedup reconciliation — Fable-only), A8 policy one-liners
+   (#1025 #1026 #1021 #1029 #1030).
+
+Dependencies: B1 and C0 both touch `ByValVerifier` (lower_byval.cpp) — one
+agent or sequential; A2 before A3 before A4 (each changes what the next's
+byte-identity check compares against); C5's lower_byval part is B's funnel
+— land C1 first; B8 after B1–B7; C6 after C2–C5.
+
+## 4. Gates and measures (before / after every step)
+
+- `./cpplet-test --suite tests/unit` (baseline 1867/0/2 at e1de0c1b) and the
+  FULL std (862/0/1) on the server gate — the full std caught what picked
+  tests missed twice this week.
+- `tools/self-interp-ladder.sh` after every key-spelling or ownership step:
+  rc, total, `placeholder-census.sh` by reason (baseline 911 / 65 988 / 608;
+  watch `member is not a data field`, `allocator_traits<…>::construct`,
+  `(Reference ?).begin/.end`, `subscript: base has no type`, `compound-
+  assign`, `argument has no type`). A rise in an EXISTING reason is a hold;
+  a rise only in the loud reasons (`argument has no type`, `no callable
+  copy`) is the intended silent→loud conversion.
+- Rungs: p1–p7 = 42, `parser` = 42, `scopes` at mechanism 4 (#1041) — must
+  not regress to an earlier mechanism.
+- `CPPLET_DBG_OWNERSHIP=1` per ConsumerKind (expect it to go non-zero the
+  moment C removes the `!param->type` skip — a disclosure, measured before);
+  `CPPLET_DBG_UNTYPED=1` exempt/non-exempt; `[inst-add]` distinct keys on
+  `run/local/consolidation/spellers-probes/keys.in` (449 today) and ONE
+  `vector<…>` key on `run/local/1024-key3.cpp`.
+- Goldens: 57 dump goldens contain a `<`; A3/A6/B4/B5/B7 will move some —
+  bless per step and read every diff (house rule).
+
+## 5. Size
+
+A ≈ 37–41 agent-hours (≈ 16 Fable-only), net ≈ −900 LOC. B ≈ 38–54 (3 steps
+Fable-only), ≈ 2 100 LOC touched, ~70 sites. C ≈ 46 (2 steps Fable-only),
+≈ 270 new + 350 touched, 64 sites. D ≈ 6–8, net negative. Total ≈ 130–150
+agent-hours: roughly four night runs of delegable steps plus four day
+sessions for the Fable-only ones, if the gates stay green.

@@ -1,0 +1,180 @@
+# Family A — canonical-name / instance-key spellers (research, read-only)
+
+Method: greps over `src/`, every anchor re-verified with `sed -n`; two Explore
+sub-sweeps (IR / registry side) plus direct reads. **~200 raw hits classified**
+(`canonical::spell` 44 · `+= '<'` 13 · `spell*(` defs 40 · `registry.find*|add`
+15 · `module_->classes` scans 35 · `Class::name` reads 58 · `"::"` joins in
+`src/ir` 16) → **37 producers, 15 registry key/lookup sites, 12 IR by-name scans,
+11 diagnostic-only (excluded)**. 2 probes (both 42) in `…/spellers-probes/`.
+
+## Inventory
+
+Class: (a) registry key · (b) lookup key · (c) scope-walk path component ·
+(d) IR class/function name · (e) diagnostic (out of scope).
+
+| site | cls | contract today | deviation |
+|---|---|---|---|
+| `semantics/canonical_name.cpp:493` `spell_impl` (+`:12` `spell_owner_class_prefix`, `:164` `peel_alias_target`, `:190` `spell_builtin_type`) | a | **THE ENGINE**: peel any non-dependent alias; owner(#657)+ns(#989) prefix in ARG positions; `allow_ns_prefix` defaults **true** and forwards through every wrapper; `std`/unnamed/inline excluded from the ns walk | reference; the three helpers are shared by all three spellers and agree |
+| `instantiate.cpp:79` `spell_with_st` · `:2367` `alias_reduce_hook` + `:2100 :2132 :2206 :2287` `try_reduce_*` | a | engine + CB-212 hook; the hook is the engine's ONLY default-arg completion (#1027) | agrees |
+| `instantiate.cpp:1682` `spell_canonical` | a | fast-path key: `<`/`, `/`>` frame hand-rolled, head = template's bare `text`, args via `spell_with_st` | head never qualified (deliberate); frame = 1 of 6 copies. The sibling hookless wrapper `instantiate.cpp:49` `spell` has **no callers** (dead) |
+| `instantiate.cpp:3488` (owner) · `:3525` (#357 ns, only on clash) | a | **post-hoc string surgery on the finished key** | no consumer speller can reproduce either — this is why every lookup carries a synthetic-bare retry |
+| `overload.cpp:235` `spell_tid_canonical` | c | hand-rolled mirror of the engine; peels only NAMESPACE/global aliases (cb105); `allow_ns_prefix` defaults **false**, enabled per leg | the #989/#1040/#1043 drift lived in exactly this asymmetry. Its companions `:79` `_fill_defaults` / `:184` `_arg_strip_filled` / `:7518` re-export are 1 of 4 fill impls and 1 of 3 strip impls |
+| `overload.cpp:521-545` (inline, `callee_path`) | c | bare-head + args frame | spells args with the **default** `allow_ns_prefix=false`, unlike its own sibling at `:519` and unlike lookup/resolver — latent #1040-shape asymmetry (probe `qualhead.in` did NOT repro: it is in the code, not yet in a test) |
+| `overload.cpp:5289 :5550 :5952` | b | synthesise a BARE TemplateId, re-spell, retry | 2nd frame copy is `overload.cpp:4877-4907` (CB-135: bare head + strip-filled args); these are 3 copies of a de-qualify retry that exists only because of `:3488`/`:3525` |
+| `deduce.cpp:97` `spell_instance_key` (+`:80 InstanceKeyStyle`) | b | hand-rolled; **never peels aliases** (#405 verbatim); owner prefix gated on a real ClassDecl/EnumDecl | **BuiltinType leg is an 8-case switch (`:263-273`)** — no `type_modifiers`, no `wchar_t`/`char8_t`: `unsigned long` keys as `int` where the engine says `unsigned long`; **no ArrayType leg** (engine and overload both have one) |
+| `lookup.cpp:102` `_with_defaults` | b | recursive fill; head truncated to the bare leaf at `:127-135` **without** `spell_owner_class_prefix` | 2nd fill impl; head leg diverges from the engine's `:578`. The thin engine wrappers `lookup.cpp:45` and `resolver.cpp:22` (name collides with `instantiate.cpp:1682`) agree |
+| `lookup.cpp:314-330` · `:371-414` · `resolver.cpp:440-481` (inline) | b/c | three more bare-head+args frames (the 2nd with defaults) | frame copies 3–5; 3rd fill impl |
+| `ir/lower_type.cpp:2201` `canonicalize_template_id` | d | head hand-rolled in 3 branches (`:2221` outer-TID owner, `:2232` `preserve_ns`, `:2244` bare leaf); args via `spell_arg` | **`preserve_ns=true` is unreachable** — the only caller is the forwarder `:2197` passing false. (`:2260` `spell_arg` — engine + the same `alias_reduce_hook` — agrees: the CB-212 invariant) |
+| `ir/lower_type.cpp:2159` `_with_defaults` · `:2359` `_strip_filled` · `:2306` `spell_arg_strip_filled` (`:2316-2324` emits the FULL `a::b::leaf`) | d | three more head spellings | **five IR heads, three different answers** on whether a qualifier survives; 4th fill impl, 2nd strip impl. Plus two more hand joins at `:1652`/`:1665` — fallbacks 4 and 5 of a 5-spelling retry ladder (`:1564-1680`) |
+| `ir/lower_call.cpp:3423` · `lower_expr.cpp:1452` · `bind_callsites.cpp:1228` | d | `head.text + '<' + args + '>'` for member-template callsites | **three identical copies**, all on the **no-hook** `canonical::spell` — a different arg contract from `spell_arg`; each then suffix-matches with its own `"::"` check (`:3453`/`:1486`/`:1268`) |
+| `ir/lower_collect.cpp:83` `cls->name = name_n.text` | d | the ONLY `ir::Class::name` assignment — inherits the instantiator's string | IR class identity IS the semantics key, and is never namespace-qualified (**#1037**) |
+| consumers: `instantiate.cpp:3527 :3528 :3547 :4055(add) :4520` + `overload.cpp:4911 :4919 :5282 :5304 :5530 :5537 :5565 :5950 :5966` | b | 14 `registry.find*` + 1 `add`, all on `by_name_` (`instantiate.h:109`) | each is a string probe with 1–3 fallback spellings |
+| consumers: `deduce.cpp:996 :1004 :3023 :3113 :3188 :3230 :3265 :3302 :3690 :3694` | b | symbol-table probes; **7 distinct `InstanceKeyStyle` combinations** | the retry ladder IS the drift compensator. Separately, 12 linear scans of `module_->classes` in `src/ir/` — **no string→Class index exists** (`class_ast_to_ir_` is `Node*`-keyed), so the IR never calls `registry.find`: it re-derives the key and scans |
+
+Adjacent, deliberately NOT in the family: `specialize.cpp:554`
+`reduce_arg_once` (structural node matcher — mirrors the engine's reductions but
+spells nothing, so a spec/key disagreement is silent) and `merge_program.cpp:26`
+`spell` (ODR fingerprint). Class (e), 11 excluded: `validate_{void_usage:42,
+narrowing:100,pointer_init:82,189,redefinitions:54}` · `merge_out_of_line_
+template_members.cpp:314,351` · `ir/{lower.cpp:116,lower_stmt.cpp:4743,
+lower_operators.cpp:2444,dump.cpp:376}` · `fold_variable_templates.cpp:581`.
+
+### Positions × contracts (extra question 2)
+
+| axis | registry key (engine) | scope-walk path (overload) | as-registered (deduce) |
+|---|---|---|---|
+| TemplateId HEAD | bare (registry buckets under the leaf) | bare | bare — but `lookup.cpp:127` and all 5 IR heads also drop the #657 owner prefix here |
+| template ARG | owner+ns qualified | owner+ns qualified | owner+ns qualified (all three since #989 r2) |
+| QualifiedName 1st / later comp | owner yes / no; ns never | same | same |
+| declarator wrapper `* & const [] () C::*` | forwards ns (defaults **true**) | forwards ns (defaults **false**) — #1040 was a leg that dropped it | same as overload |
+| alias peel | ANY non-dependent alias | **only namespace/global-scope** — class-scope alias stays bare (cb105; a09d620 regressed on naive unification) | **none** (#405 — must match the filed string, alias names included) |
+| defaults | filled in the AST by `build_mapping` + the CB-212 hook | fill or strip on retry | strip only (`InstanceKeyStyle`) |
+| `std` exclusion | in `spell_owner_class_prefix` only, shared by all three; cost of lifting measured at 3 unit failures (989-appendix-r2) | | |
+
+## Evidence
+
+Closed, each produced by one deviation above: **#989** (3 rounds — engine
+qualified, the walkers did not; then the wrappers dropped the flag; then the
+alias-peel leg), **#1040** (whole-program regression of #989, ladder 976→1048 —
+the `QualifiedType` leg dropped `allow_ns_prefix`), **#1043** (the alias-peel leg
+~`overload.cpp:290`; 28 residual `allocator_traits` sites in `src/ir`), **#1024**
+(redeclared alias → two Declarations → unpinned NameRef → raw-name key),
+**#1027** (document-order default fill → decoy key), **#862 #930 #946 #657 #725
+#828g3 #856**, CB-110/135/140/167/212/214, **#405 / a09d620**. Still **OPEN**:
+**#1021**, **#1025** (`std` exclusion matches ANY scope named `std`), **#1026**
+(two TUs' unnamed-namespace `Tok` share one instance under `--program`),
+**#1029**, **#1030**, **#1037**. Ladder attribution (recon §2): the night's −35
+`member is not a data field` and −~70 `allocator_traits<…>::construct/destroy`
+(vs a 17-site baseline) were all this family; 976 → 1048 → **911**.
+
+## Target design
+
+**One speller, one recursion, contracts as data.** Replace the four independent
+per-kind tables (`canonical_name.cpp:493`, `overload.cpp:235`, `deduce.cpp:97`,
+the five IR heads) with one, moving every axis the copies differed on into (i) a
+`Pos` threaded **by the recursion** and (ii) a `Contract` the caller picks from a
+named preset. Position — not caller identity — decides qualification, and making
+`Pos` a recursion parameter rather than a defaulted bool makes "a leg that
+silently drops the flag" (#1040, #1043) unrepresentable. cb105 becomes
+`Alias::PeelNamespaceScope`, not a copy; #405 becomes `Alias::PeelNone`.
+
+```cpp
+namespace canonical {
+enum class Pos : uint8_t { Head, Arg, PathFirst, PathRest, Wrapper };
+struct Contract {
+    enum class Alias    { PeelAny, PeelNamespaceScope, PeelNone } alias;
+    enum class Defaults { AsWritten, Fill, Strip }                defaults;
+    bool qualify_owner_class;   // #657
+    bool qualify_namespace;     // #989 — applied only where Pos allows
+    const PreSpellHook* reduce; // CB-212 alias_reduce_hook, or null
+};  // presets: registry_key() · scope_walk_path() · as_registered() ·
+    //          registry_key_filled() · registry_key_strip()
+bool spell(const Node&, const Contract&, std::string& out, Pos = Pos::Arg);
+bool spell_template_id(const Node&, const Contract&, std::string& out);
+}   // ^ the one "bare head + args" frame that is copied 6x today
+```
+
+Preserved as parameters, not copies: class-scope aliases bare in the walk;
+deduce's keys alias-verbatim; the head unqualified (`Pos::Head` ignores
+`qualify_namespace`); later QualifiedName components bare; `std`/unnamed/inline
+excluded inside the one prefix helper; the CB-212 hook as the registry key's
+reduction step. Folded in separately: the `instantiate.cpp:3488`/`:3525` post-hoc
+decorations, which force the three synthetic-bare retries and should become
+`Pos`-aware prefixes a use site can reproduce.
+
+**Q1 — a structural key instead of a string? Not as this step.** The key is not
+registry-private: instance Declarations live in ordinary `Scope` buckets keyed
+`std::string_view` (`scope.h:113`), `ir::Class::name` IS that string
+(`lower_collect.cpp:83`), and it surfaces as `type_info::name()`
+(`cps_interp.cpp:2713`) — structural means re-keying the symbol table, all 12 IR
+scans and 57 goldens, and still needing a renderer. Cheap middle step: intern the
+RESULT (`KeyId`) so "two keys that differ" is a comparable value, plus
+`CPPLET_DBG_KEYS=1` — on a lookup MISS, re-spell under the other presets and
+print which one would have hit. That instrument, not a new data structure, is
+what the night lacked. Scale: an 8-line `vector<app::Tok>` probe mints **449
+distinct keys**, avg 31 chars, max 75.
+
+## Migration
+
+Gate per step: unit + the changed kind's directory; full std when a spelling
+moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
+
+1. **`Pos`/`Contract` in; engine re-expressed as `registry_key()`** — pure
+   refactor, byte-identical. Pins `tests/unit/{symbols,instantiations,
+   instance_symbols,tree_ir}`; goldens expected to move: **none** (a moved golden
+   here is a bug).
+2. **`overload.cpp:235`/`:79`/`:184` → engine with `scope_walk_path()`** — the
+   a09d620 step. Pins `tree_interp/cb105_trait_chain_iterator_alias`,
+   `run/local/989rv-*.in`, the #862/#930/#1043 repros; kinds at risk
+   `instance_symbols`, `tree_ir`.
+3. **`deduce.cpp:97` → `as_registered()`** — *will* move output (gains the
+   modifier-aware BuiltinType table and the missing ArrayType leg). Goldens
+   `instantiations`, `instance_symbols`; read every diff.
+4. **Collapse fill/strip** (`overload.cpp:79`/`:184`, `lookup.cpp:102`/`:371`,
+   `ir/lower_type.cpp:2159`/`:2306`/`:2359`) into `Defaults::{Fill,Strip}`. Pins
+   `tree_interp/cb_t45_chrono_seconds_zero`, `cb110_auto_chrono_static_chain`,
+   the searcher/#125 tests.
+5. **Collapse the 5 inline frames** (`lookup.cpp:314`, `:371`, `resolver.cpp:465`,
+   `overload.cpp:521`, `:4877`) into `spell_template_id` — closes the `:521`
+   asymmetry.
+6. **IR side**: one head for the five in `lower_type.cpp`; delete the unreachable
+   `preserve_ns` branch; route the three mangled-name builders through the hooked
+   contract. Goldens `tree_ir`; **#1037** becomes a one-line policy change.
+7. **`KeyId` + `CPPLET_DBG_KEYS=1`** miss-explainer. 8. **Policy follow-ups, now
+   one-liners on `Contract`/the prefix helper**: #1025 #1026 #1021 #1029 #1030.
+
+## Risk
+
+* **cb105 regression** (step 2, the a09d620 shape): `walk_chain` misses instance
+  scopes → `Placeholder "call target unresolved: allocator_traits<…>::construct"`
+  / `"member is not a data field"`. Measure `placeholder-census.sh` reason counts
+  against the dawn dump (44 → −35 over the night for the first; `allocator_traits`
+  −~70 vs a 17-site baseline plus #1043's ≥16). Any rise is this.
+* **Key splitting** (one type, two keys — #1024/#1027): duplicate `[inst-add]
+  key=` lines under `CPPLET_DBG_CHAIN=1`, extra `specialization` entries in
+  `instance_symbols`. Measure distinct `[inst-add]` keys on
+  `spellers-probes/keys.in` (**449** today) and on `run/local/1024-key3.cpp`
+  (must stay ONE `vector<…>` key).
+* **Golden churn hiding a real move**: 57 goldens across the four dump kinds
+  contain a `<`. Bless per step, read every diff (house rule).
+* **Whole-program-only regressions** — #1040 was invisible single-TU; only the
+  ladder sees them. Baseline at 9200749b: **rc=0, 911 Placeholders, 65 988 IR
+  functions, 608 with Placeholders**; sweep **196/196**; rungs p1–p7 **42**,
+  `parser` **42**, `scopes` rc=1 at #1041. Re-ladder after EVERY key-spelling
+  change. Co-gates: `CPPLET_DBG_OWNERSHIP=1` census stays at 0 bypasses;
+  `CPPLET_PHASE_TIMING=1` for the extra branch per node (~450 spells/trivial TU).
+
+## Size
+
+LOC today: engine 348 · overload 383 (243+104+36) · deduce 212 · lookup ~105 ·
+instantiate 102 + hook legs ~250 · `ir/lower_type` head/arg cluster ~230 · 3
+mangled builders ~60 · 5 inline frames ~80 · 2 post-hoc decorations ~45 =
+**≈1815**. After ~800–900 ⇒ **≈ −900 net**. Migrated: **37 producers** + 15
+lookup call sites re-pointed; the 12 IR by-name scans stay until step 7.
+Per step — LOC / Opus agent-hours / delegable: 1 ~350 / 3 / yes · **2 ~420 / 6–8
+/ Fable-only** (cb105 + a09d620, cross-phase) · 3 ~250 / 4 / yes + adversarial
+review · 4 ~350 / 6 / yes · 5 ~120 / 3 / yes · **6 ~300 / 8 / Fable-only**
+(`Class::name` is RTTI-observable; #1037) · 7 ~200 / 4 / yes · 8 ~80 / 5 / yes,
+one issue each. Total **≈37–41 agent-hours**, ~16 Fable-only. Steps 1, 5, 7 can
+run in parallel worktrees; 2→3→4 must be serial — each changes what the next
+one's byte-identity check compares against.
