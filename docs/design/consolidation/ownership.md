@@ -24,7 +24,7 @@ lines), declared at `lower_internal.h:1964-2103`.
 | `lower_stmt.cpp:548-663` `elide_prvalue_into` / `elide_conditional_into_slot` / `materialize_call_arms_into` | elision (return + declared object) | 4 prvalue shapes retargeted at one slot, `unregister_temp` on the elided | 4th classifier (`ternary_arms_all_elidable`) with a different shape list from `classify_arg` |
 | `lower_internal.h:2781` `make_materialize` | temp identity | #652 `Construct` slot reuse, #1000 conditional elision, #965 alias image refused registration | 5th classifier (`value_aliases_glvalue`); sole home of the alias-safety predicate |
 | `lower_internal.h:2332` `bind_ref` | address production | lvalue→`AddrOf`; glvalue ternary distributes; prvalue→`make_materialize`; `expr_block_owns_tail` (#853) | duplicates `classify_arg`'s prvalue/glvalue split as `is_lvalue_kind` |
-| `lower_stmt.cpp:3160` `emit_array_assigns` | array element (`T a[2]={x,y}`) | `to_rvalue` + `maybe_convert_arg_via_ctor` | **BYPASS**: no copy ctor; probe `arr2.cpp` cpplet=UAF trap, clang=76 |
+| `lower_stmt.cpp:3160` `emit_array_assigns` (+ its namespace-scope twin `lower_collect.cpp:2632`) | array element (`T a[2]={x,y}`) | `own_converted_aggregate_element` | **#1046 FIXED**: was `to_rvalue` + `maybe_convert_arg_via_ctor`, no copy ctor; probe `arr2.cpp` cpplet=UAF trap, now 76 = clang |
 | `lower_expr.cpp:793`, `:936` (closure `Construct` built at `:685`) | lambda capture | `to_rvalue(VarRef outer)` / `to_rvalue(init_ir)` | **BYPASS**: `[x]` of an owning class is an image; `cap2.cpp` cpplet=UAF trap, clang=73 |
 | `lower_call.cpp:809` | element (array-new) | `to_rvalue` into a `Subscript` `Assign` | **BYPASS**: `new T[2]{a,b}`; `newarr.cpp` cpplet=UAF trap, clang=76 |
 | `lower_stmt.cpp:4598` `lower_structured_binding_decl` | structured binding | `wants_ref ? bind_ref : to_rvalue` | **BYPASS**: by-value `auto [x,y]=s`; `sb.cpp` cpplet traps, clang=42 |
@@ -34,7 +34,7 @@ lines), declared at `lower_internal.h:1964-2103`.
 | `lower_bodies.cpp:1219` | mem-init | when `pick_constructor` declines: `to_rvalue(arg_irs[0])` into a bitwise field `Assign` | **BYPASS**: exactly `copy_or_move_into_slot`'s dtor-only row, hand-rolled without the fresh slot |
 | `lower_operators.cpp:665` (`=`), `:882/:896/:939` | assignment RHS | `to_rvalue(rhs)` + `maybe_convert_arg_via_ctor` (#823); a user `operator=` routes elsewhere | a class with only an implicit copy-assign gets a bitwise field copy; only `lower_class_init.cpp:3432` (#960) uses `pick_same_class_assign` |
 | `lower_call.cpp:492`, `:1031` (`New` 5), `:875` (`New` 2) | new-expr | `to_rvalue(arg_irs[0])` / `to_rvalue(lower_expr)` | reachable when `pick_constructor` declines (dtor-only classes); the verifier's `New` arm checks modes 3/4 only |
-| `lower_collect.cpp:2632`, `:2671`, `:3981`, `:3988` | global init / `field_init_ir` NSDMI | `to_rvalue` + convert tail | outside the funnel BY DESIGN — `mint_temp:87` documents that `__ginit_` temps are never destroyed: a named hole |
+| `lower_collect.cpp:2671`, `:3981`, `:3988` | global init / `field_init_ir` NSDMI | `to_rvalue` + convert tail | outside the funnel BY DESIGN — `mint_temp:87` documents that `__ginit_` temps are never destroyed: a named hole |
 | `lower_class_init.cpp:2945`, `lower_bodies.cpp:964` | field (NSDMI at ctor time) | `to_rvalue(lower_expr)`; `:964` excludes `Struct`/`Array` | `:2945` has no such guard |
 | `lower_byval.cpp:73` `mint_temp(reg)` · `:95` `unregister_temp` · `lower_internal.h:2077` `SpeculativeTemps` · `Return::var_ref` · `elide_*` | lifetime | FIVE mechanisms deciding who destroys: a bool at mint, a revoke, an RAII frame, a stamp, a retarget | one policy expressed five ways; 37 of 41 `Variable` mints never see `mint_temp` |
 | `lower_byval.cpp:534-638` `ByValVerifier` | measurement | walks `Call`/`VirtualCall`/`Construct`-with-callee/`New` 3-4; asserts "child is Reference-typed or Placeholder" | sees NONE of the 12 bypass rows: aggregate `Construct` (`callee==nullptr`), `Assign`, `Materialize`, `VarDecl` init, `Return`, `New` 2/5 |
@@ -45,17 +45,18 @@ Closed, each one site of this family: **#977/#965** (params), **#983** (forwardi
 `new`), **#1004** (aggregate element), **#1006** (converting ctor at a return), **#1011**
 (`return T{…}` temp), **#1012** (probe temps / array-member dtors), **#1013** (brace-elided
 array, derived→base), **#1023** (untyped arg → image), **#1000** (conditional arms),
-**#960/#958/#959** (move-only aggregate member), **#1007**, **#1042** (converting-ctor
+**#960/#958/#959** (move-only aggregate member), **#1007**, **#1046** (local + global class array from lvalues), **#1042** (converting-ctor
 element: the tail moved INSIDE the funnel as `own_converted_aggregate_element`, so the
 converted prvalue's registration is revoked; the brace-elided PRVALUE loop got the tail it
 never had), and #765/#469 — the ancestors of
 #1019. Still **OPEN**: **#1039**, **#1035** (three converting-ctor residues incl. a mem-init leak at a by-value param),
 **#1033**, **#1028**, **#1019**, **#1009**, **#1005** (coroutine ramp assigns instead of
-constructing), **#1003**, **#1002**, **#1001**, **#966**, **#972**. Four bypasses above are
+constructing), **#1003**, **#1002**, **#1001**, **#966**, **#972**. Three bypasses above are
 **live and unfiled** — three-way probes in `run/local/consolidation/ownership-probes/` (cpplet
 under `CPPLET_HEAP_POISON=1` vs clang): lambda by-value capture (`cap2.cpp`, UAF trap / 73),
-local class array from lvalues (`arr2.cpp`, trap / 76), array-new elements (`newarr.cpp`, trap /
-76), by-value structured binding (`sb.cpp`, trap / 42). This is the recon doc's fifth root-cause
+array-new elements (`newarr.cpp`, trap /
+76), by-value structured binding (`sb.cpp`, trap / 42); the local class array from lvalues
+(`arr2.cpp`) was the fourth and is #1046, now fixed. This is the recon doc's fifth root-cause
 family, "one predicate, N hand-written copies" (docs/self-interp-recon.md §4): N = 5 classifiers
 and 5 lifetime mechanisms, and every issue listed is one site missing from the copy someone last
 edited.
@@ -119,7 +120,8 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
 2. **Introduce `OwnedValue`/`SlotPolicy`/`own_into`**; re-express the three
    existing entry points on it. Byte-identical IR. Pins: `tree_interp`
    `byval_param_*`/`aggregate_*` (86), `tree_ir` (14), full std. Goldens: none.
-3. **Element/field bypasses**: `emit_array_assigns`, `emit_il_backing_elem`, base
+3. **Element/field bypasses**: ~~`emit_array_assigns`~~ (#1046, done — local and
+   global array), `emit_il_backing_elem`, base
    brace-elision `:3259`, `build_class_init_prvalue:466`, closure capture
    children, `emit_unsupplied_sibling_nsdmi`. Closes the four unfiled probes and
    half of #1039. Goldens: `tree_ir`, new `tree_interp` `.exit`s.

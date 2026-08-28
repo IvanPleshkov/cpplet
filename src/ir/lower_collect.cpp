@@ -2629,8 +2629,6 @@ void Lowerer::lower_global_initializers() {
             TypePtr g_elem = gv->type->array.elem;
             for (const auto& e : init_ast.children) {
                 if (!e) continue;
-                auto ir = to_rvalue(lower_expr(*e));
-                if (!ir) continue;
                 // #924, namespace-scope half. The local-array
                 // (`emit_array_assigns`) and member (`emit_class_
                 // aggregate_assigns`) tails got the same treatment: an
@@ -2642,11 +2640,15 @@ void Lowerer::lower_global_initializers() {
                 // array already went through the local path and was
                 // therefore never affected, which is why this one
                 // survived the first pass.
-                if (g_elem && g_elem->kind == TypeKind::Struct
-                    && g_elem->class_def) {
-                    maybe_convert_arg_via_ctor(ir, g_elem, *e,
-                                               /*bind_reference=*/false);
-                }
+                // #1046, namespace-scope half: same funnel entry as the
+                // local array, so an element spelled as an lvalue of
+                // the element class is copy-constructed into the slot
+                // instead of stored as a bitwise image of a live
+                // object. Non-class elements decay exactly as the bare
+                // `to_rvalue` did.
+                auto ir = own_converted_aggregate_element(lower_expr(*e),
+                                                          g_elem, *e);
+                if (!ir) continue;
                 out->children.push_back(std::move(ir));
             }
             gv->init = std::move(out);

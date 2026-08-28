@@ -3157,8 +3157,6 @@ void Lowerer::emit_array_assigns(IrNode& block,
             return;
         }
     }
-    auto rhs = to_rvalue(lower_expr(elem_ast));
-    if (!rhs) return;
     // #924 — the element still has to BECOME an E. The two arms above
     // recognise an element spelled as a brace list (#597) or as a
     // construction of the element class (#705); a BARE EXPRESSION that
@@ -3171,11 +3169,24 @@ void Lowerer::emit_array_assigns(IrNode& block,
     // sites use: it declines a class-typed source, a body-less ctor,
     // and any class whose ctor set has no viable single-argument
     // match, leaving all of those on today's lowering.
-    if (elem_type && elem_type->kind == TypeKind::Struct
-        && elem_type->class_def) {
-        maybe_convert_arg_via_ctor(rhs, elem_type, elem_ast,
-                                   /*bind_reference=*/false);
-    }
+    //
+    // #1046 — that conversion tail used to run AFTER a bare
+    // `to_rvalue`, i.e. entirely outside the ownership funnel, so an
+    // element spelled as an LVALUE of the element class (`T a[2] = {x,
+    // y}`) was stored as a BITWISE IMAGE: no copy constructor ran, the
+    // source object kept owning what the slot held, and the array's
+    // scope-exit destructor freed it under the still-live source (a
+    // use-after-free the POISON build traps on). `own_converted_
+    // aggregate_element` is the same entry #1042 gave the class-member
+    // element sites: it converts first and then runs the D2 table with
+    // `reg=false`, so a same-class lvalue is copy-constructed, an
+    // xvalue is move-constructed, and a prvalue keeps its own result
+    // object with its temp registration revoked. It is a pass-through
+    // (`to_rvalue`) for every non-class element type, so the scalar and
+    // pointer cases below are unchanged.
+    auto rhs = own_converted_aggregate_element(lower_expr(elem_ast),
+                                               elem_type, elem_ast);
+    if (!rhs) return;
     auto assign = make_node(IrKind::Assign, src);
     assign->type = elem_type;
     assign->children.push_back(std::move(lhs_prefix));

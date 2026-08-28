@@ -1,0 +1,78 @@
+// #1046 — `T a[2] = {x, y}` (a local class array initialised from
+// LVALUES) went through `emit_array_assigns`' bare `to_rvalue` +
+// `maybe_convert_arg_via_ctor` tail, entirely outside the ownership
+// funnel: no copy constructor ran, the slot held a bitwise image of a
+// still-live object and the array's scope-exit destructor freed the
+// source's buffer (a use-after-free trap under CPPLET_HEAP_POISON=1;
+// clang exits 76 on the probe, cpplet trapped). The namespace-scope
+// twin in `lower_collect.cpp` had the same tail. Both now route each
+// element through `own_converted_aggregate_element` (#1042's entry).
+
+static int copies = 0, moves = 0, dtors = 0, convs = 0;
+
+struct T {
+    int* p;
+    T() { p = 0; }
+    T(int v) { p = new int(v); ++convs; }
+    T(const T& o) { p = o.p ? new int(*o.p) : 0; ++copies; }
+    T(T&& o) { p = o.p; o.p = 0; ++moves; }
+    ~T() { if (p) delete p; ++dtors; }
+};
+
+static T g_src(7);
+static T g_arr[2] = {g_src, g_src};
+
+int main() {
+    // 1. same-class LVALUE elements must COPY, not take a bitwise image
+    {
+        copies = 0;
+        T a(1), b(2);
+        {
+            T arr[2] = {a, b};
+            if (!arr[0].p || *arr[0].p != 1) return 50;   // 50
+            if (!arr[1].p || *arr[1].p != 2) return 51;   // 51
+        }
+        // the sources survive the array's scope-exit destructors
+        if (!a.p || *a.p != 1) return 52;                 // 52
+        if (!b.p || *b.p != 2) return 53;                 // 53
+        if (copies != 2) return 54;                       // 54
+    }
+    // 2. an XVALUE element moves
+    {
+        copies = 0; moves = 0;
+        T a(3);
+        {
+            T arr[1] = {static_cast<T&&>(a)};
+            if (!arr[0].p || *arr[0].p != 3) return 55;   // 55
+        }
+        if (moves != 1) return 56;                        // 56
+        if (copies != 0) return 57;                       // 57
+        if (a.p != 0) return 58;                          // 58
+    }
+    // 3. converting ctor elements still work (#924 path kept)
+    {
+        convs = 0; copies = 0;
+        T arr[2] = {4, 5};
+        if (!arr[0].p || *arr[0].p != 4) return 59;       // 59
+        if (!arr[1].p || *arr[1].p != 5) return 60;       // 60
+        if (convs != 2) return 61;                        // 61
+    }
+    // 4. a 2-D array of lvalue elements
+    {
+        copies = 0;
+        T x(8), y(9);
+        {
+            T m[2][2] = {{x, y}, {y, x}};
+            if (!m[0][0].p || *m[0][0].p != 8) return 62; // 62
+            if (!m[1][0].p || *m[1][0].p != 9) return 63; // 63
+        }
+        if (!x.p || *x.p != 8) return 64;                 // 64
+        if (!y.p || *y.p != 9) return 65;                 // 65
+        if (copies != 4) return 66;                       // 66
+    }
+    // 5. the namespace-scope twin
+    if (!g_arr[0].p || *g_arr[0].p != 7) return 67;       // 67
+    if (!g_arr[1].p || *g_arr[1].p != 7) return 68;       // 68
+    if (!g_src.p || *g_src.p != 7) return 69;             // 69
+    return 42;
+}

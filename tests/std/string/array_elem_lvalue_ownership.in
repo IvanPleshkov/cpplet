@@ -1,0 +1,36 @@
+// #1046 — a C array of an OWNING std type initialised element-wise.
+// `emit_array_assigns` stored each element as a bitwise image outside
+// the ownership funnel, so a `std::string` element from a converting
+// literal or, worse, from an LVALUE string shared its buffer with the
+// live source and the array's scope-exit destructor freed it twice.
+// The A/B is visible under `CPPLET_HEAP_POISON=1`: before the fix this
+// file trapped on the very first `s[0] != "ab"` (a read of a freed
+// string buffer); the plain run happened to survive the double free.
+
+#include <string>
+
+int main() {
+    // converting `const char*` -> std::string elements
+    {
+        std::string s[2] = {"ab", "c"};
+        if (s[0] != "ab") return 50;      // 50: element 0 wrong
+        if (s[1] != "c") return 51;       // 51: element 1 wrong
+        if (s[0].size() != 2) return 52;  // 52: element 0 size wrong
+    }
+    // same-class LVALUE elements must be COPIED, not imaged
+    {
+        std::string a = "hello world, long enough to heap-allocate";
+        std::string b = "second";
+        {
+            std::string s[2] = {a, b};
+            if (s[0] != a) return 53;     // 53: lvalue element 0 lost
+            if (s[1] != b) return 54;     // 54: lvalue element 1 lost
+            s[0] += "!";
+            if (a.size() + 1 != s[0].size()) return 55; // 55: not independent
+        }
+        // the sources survive the array's destructors
+        if (a != "hello world, long enough to heap-allocate") return 56; // 56
+        if (b != "second") return 57;     // 57: source b clobbered
+    }
+    return 42;
+}
