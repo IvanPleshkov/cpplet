@@ -59,8 +59,11 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     //
     // Three deliberate exclusions:
     //   * the head of a TemplateId and every non-first component of a
-    //     QualifiedName — the caller passes `with_namespace=false`
-    //     there; see the header and `spell_impl`.
+    //     QualifiedName. The engine no longer decides that per caller:
+    //     `Pos` does (#1049 A1 — `pos_takes_ns_prefix` is "is this an
+    //     ARG?"), and overload.cpp / deduce.cpp still pass
+    //     `with_namespace=false` by hand at those positions until A2 /
+    //     A3 move them onto the same recursion.
     //
     // and, inside the walk itself:
     //   * `std` and every namespace nested in it. Nothing in cpplet's
@@ -219,33 +222,101 @@ bool spell_builtin_type(const Node& n, std::string& out) {
 }  // namespace
 
 namespace {
-// `allow_owner_prefix` (#657): whether a NameRef naming a class-
-// nested Type gets its enclosing-class qualification. True
-// everywhere except the non-first components of a QualifiedName —
-// there the qualification is already spelled by the preceding
-// components (`Task::promise_type` must not become
-// `Task::Task::promise_type`).
-bool spell_impl(const Node& n, std::string& out,
-                const PreSpellHook* pre_arg,
-                bool allow_owner_prefix = true,
-                bool allow_ns_prefix = true);
+// #1049 A — the ONE recursion. `pos` says WHERE the node sits (see
+// `Pos` in the header); the two qualification questions are answered
+// from it, so no leg can quietly hand a child the unqualified default
+// the way the #1040 `QualifiedType` leg and the #1043 alias-peel leg
+// did. `c` carries the axes the three spelling contracts differ on.
+bool spell_impl(const Node& n, std::string& out, const Contract& c, Pos pos);
+
+// #657 — a class-NESTED type takes its enclosing-class qualification
+// everywhere except the non-first components of a QualifiedName,
+// where the preceding components already spell it (`Task::
+// promise_type` must not become `Task::Task::promise_type`).
+bool pos_takes_owner_prefix(Pos pos) { return pos != Pos::PathRest; }
+
+// #989 — only an ARG position takes the enclosing-NAMESPACE prefix.
+// A TemplateId head and every QualifiedName component stay bare: the
+// registry buckets instances under the bare leaf name (and
+// `Lowerer::canonicalize_template_id` rebuilds that head by hand), so
+// qualifying there would split every key in two.
+bool pos_takes_ns_prefix(Pos pos) { return pos == Pos::Arg; }
+}  // namespace
+
+Contract registry_key(const PreSpellHook* reduce) {
+    Contract c;
+    c.alias = Contract::Alias::PeelAny;
+    c.defaults = Contract::Defaults::AsWritten;
+    c.qualify_owner_class = true;
+    c.qualify_namespace = true;
+    c.reduce = reduce;
+    return c;
+}
+
+Contract scope_walk_path() {
+    Contract c = registry_key();
+    // cb105 / a09d620: a class-scope alias keeps its literal name in a
+    // scope-walk path component. NOT WIRED YET — overload.cpp still
+    // runs `spell_tid_canonical` (A2).
+    c.alias = Contract::Alias::PeelNamespaceScope;
+    return c;
+}
+
+Contract as_registered() {
+    Contract c = registry_key();
+    // #405: the key must reproduce the string the registry filed,
+    // alias names included. NOT WIRED YET — deduce.cpp still runs
+    // `spell_instance_key` (A3), and `Defaults::Strip` is not
+    // implemented here (A4), which makes this preset refuse loudly
+    // instead of silently spelling defaults as written.
+    c.alias = Contract::Alias::PeelNone;
+    c.defaults = Contract::Defaults::Strip;
+    return c;
+}
+
+bool spell(const Node& n, const Contract& c, std::string& out, Pos pos) {
+    // A4 has not moved the default-arg fill/strip passes into the
+    // engine yet; they still run in the callers. Refuse rather than
+    // spell as-written under a contract that asked for something else
+    // — a silently wrong key is exactly the failure mode this wave is
+    // about.
+    if (c.defaults != Contract::Defaults::AsWritten) return false;
+    return spell_impl(n, out, c, pos);
 }
 
 bool spell(const Node& n, std::string& out) {
-    return spell_impl(n, out, nullptr);
+    return spell_impl(n, out, registry_key(), Pos::Arg);
 }
 
 bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg) {
-    return spell_impl(n, out, pre_arg ? &pre_arg : nullptr);
+    return spell_impl(n, out, registry_key(pre_arg ? &pre_arg : nullptr),
+                      Pos::Arg);
 }
 
 namespace {
-bool spell_impl(const Node& n, std::string& out,
-                const PreSpellHook* pre_arg,
-                bool allow_owner_prefix,
-                bool allow_ns_prefix);
+bool spell_impl(const Node& n, std::string& out, const Contract& c, Pos pos);
 
-// Spell a single template-arg, consulting `pre_arg` first.
+// The alias peel, gated by the contract. `PeelNone` peels nothing;
+// `PeelNamespaceScope` peels only an alias declared at namespace or
+// global scope, because a CLASS-scope alias names a member of the
+// instance the scope walk is about to enter and its member keys use
+// the alias spelling (cb105 — the owning-scope test is the whole
+// gate, see the LANDMINE comment in overload.cpp).
+const Node* peel_under(const Node& head, const Contract& c) {
+    if (c.alias == Contract::Alias::PeelNone) return nullptr;
+    if (c.alias == Contract::Alias::PeelNamespaceScope) {
+        const ::Declaration* d = head.resolved_decl;
+        if (!d || !d->ast_node || !d->owning_scope) return nullptr;
+        if (d->owning_scope->kind != ScopeKind::Namespace
+            && d->owning_scope->kind != ScopeKind::Global) {
+            return nullptr;
+        }
+    }
+    return peel_alias_target(head);
+}
+
+// Spell a single template-arg, consulting the contract's CB-212
+// reduce hook first.
 // Returning the reduced shape's spelling on a successful
 // reduction; otherwise spells the verbatim arg. The reduced shape
 // is recursively passed through the same hook so a chain of
@@ -253,14 +324,14 @@ bool spell_impl(const Node& n, std::string& out,
 // cvref_t<int>>` inside `ref_view<remove_cvref_t<…>>`) keeps
 // reducing.
 bool spell_arg_via_hook(const Node& a, std::string& out,
-                        const PreSpellHook* pre_arg) {
-    if (pre_arg) {
-        if (NodePtr reduced = (*pre_arg)(a)) {
+                        const Contract& c) {
+    if (c.reduce && *c.reduce) {
+        if (NodePtr reduced = (*c.reduce)(a)) {
             // The hook returned a replacement. Spell the
             // replacement THROUGH the same hook so nested arg
             // positions keep reducing.
             const std::size_t pre = out.size();
-            if (spell_impl(*reduced, out, pre_arg) && out.size() > pre) {
+            if (spell_impl(*reduced, out, c, Pos::Arg) && out.size() > pre) {
                 return true;
             }
             out.resize(pre);
@@ -268,7 +339,7 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
             // spelling so the caller still gets a stable key.
         }
     }
-    return spell_impl(a, out, pre_arg);
+    return spell_impl(a, out, c, Pos::Arg);
 }
 }  // namespace
 
@@ -490,10 +561,12 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
     }
 }
 
-bool spell_impl(const Node& n, std::string& out,
-                const PreSpellHook* pre_arg,
-                bool allow_owner_prefix,
-                bool allow_ns_prefix) {
+bool spell_impl(const Node& n, std::string& out, const Contract& c,
+                Pos pos) {
+    // Declarator wrappers and the alias peel are TRANSPARENT: they
+    // spell their child at `pos`, the position the wrapper itself
+    // occupies. That is the #1040 / #1043 fix expressed as a shape
+    // rather than as a flag each leg has to remember to pass on.
     switch (n.kind) {
         case NodeKind::BuiltinType:
             return spell_builtin_type(n, out);
@@ -505,9 +578,9 @@ bool spell_impl(const Node& n, std::string& out,
             // literal alias name. This keeps the canonical key
             // stable when the underlying type isn't yet expressible
             // by this helper, instead of leaking `<expr>` markers.
-            if (const Node* tgt = peel_alias_target(n)) {
+            if (const Node* tgt = peel_under(n, c)) {
                 std::string scratch;
-                if (spell_impl(*tgt, scratch, pre_arg)) {
+                if (spell_impl(*tgt, scratch, c, pos)) {
                     out += scratch;
                     return true;
                 }
@@ -519,10 +592,13 @@ bool spell_impl(const Node& n, std::string& out,
             // declarations — a class-scope ALIAS keeps its bare name
             // (the cb105 contract: instance member keys use the
             // alias spelling).
-            if (allow_owner_prefix && n.resolved_decl
+            if (c.qualify_owner_class && pos_takes_owner_prefix(pos)
+                && n.resolved_decl
                 && n.resolved_decl->kind == DeclKind::Type) {
-                spell_owner_class_prefix(*n.resolved_decl, out,
-                                         /*with_namespace=*/allow_ns_prefix);
+                spell_owner_class_prefix(
+                    *n.resolved_decl, out,
+                    /*with_namespace=*/c.qualify_namespace
+                                       && pos_takes_ns_prefix(pos));
             }
             out.append(n.text.data(), n.text.size());
             return true;
@@ -546,9 +622,9 @@ bool spell_impl(const Node& n, std::string& out,
             if (!n.children.empty()
                 && n.children.back()
                 && n.children.back()->kind == NodeKind::NameRef) {
-                if (const Node* tgt = peel_alias_target(*n.children.back())) {
+                if (const Node* tgt = peel_under(*n.children.back(), c)) {
                     std::string scratch;
-                    if (spell_impl(*tgt, scratch, pre_arg)) {
+                    if (spell_impl(*tgt, scratch, c, pos)) {
                         out += scratch;
                         return true;
                     }
@@ -558,9 +634,8 @@ bool spell_impl(const Node& n, std::string& out,
                 // Non-first components: qualification already spelled
                 // by the preceding path — suppress the #657 prefix.
                 if (!n.children[i]
-                    || !spell_impl(*n.children[i], out, pre_arg,
-                                   /*allow_owner_prefix=*/i == 0,
-                                   /*allow_ns_prefix=*/false)) {
+                    || !spell_impl(*n.children[i], out, c,
+                                   i == 0 ? Pos::PathFirst : Pos::PathRest)) {
                     return false;
                 }
                 if (i + 1 < n.children.size()) out += "::";
@@ -576,9 +651,9 @@ bool spell_impl(const Node& n, std::string& out,
             // which is where the same-name-different-namespace
             // collision lives.
             if (n.children.empty()
-                || !spell_impl(*n.children[0], out, pre_arg,
-                               /*allow_owner_prefix=*/true,
-                               /*allow_ns_prefix=*/false)) return false;
+                || !spell_impl(*n.children[0], out, c, Pos::Head)) {
+                return false;
+            }
             out += '<';
             if (n.children.size() >= 2) {
                 const Node& args = *n.children[1];
@@ -588,7 +663,7 @@ bool spell_impl(const Node& n, std::string& out,
                     // CB-212: arg positions route through the hook
                     // so alias-template TIDs collapse to their
                     // underlying type identity.
-                    if (!spell_arg_via_hook(*args.children[i], out, pre_arg)) {
+                    if (!spell_arg_via_hook(*args.children[i], out, c)) {
                         return false;
                     }
                 }
@@ -598,12 +673,12 @@ bool spell_impl(const Node& n, std::string& out,
         }
         case NodeKind::PointerType:
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos)) return false;
             out += '*';
             return true;
         case NodeKind::ReferenceType:
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos)) return false;
             out += '&';
             return true;
         case NodeKind::MemberPointerType: {
@@ -618,8 +693,8 @@ bool spell_impl(const Node& n, std::string& out,
             if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
                 return false;
             }
-            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
-            if (!spell_impl(*n.children[1], out, pre_arg)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            if (!spell_impl(*n.children[1], out, c, pos)) return false;
             out += "::*";
             return true;
         }
@@ -631,10 +706,10 @@ bool spell_impl(const Node& n, std::string& out,
             // can't be keyed on the user's `unique_ptr<int[]>`.
             // CB-130.
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos)) return false;
             out += '[';
             if (n.children.size() >= 2 && n.children[1]) {
-                if (!spell_impl(*n.children[1], out, pre_arg)) return false;
+                if (!spell_impl(*n.children[1], out, c, pos)) return false;
             }
             out += ']';
             return true;
@@ -648,7 +723,7 @@ bool spell_impl(const Node& n, std::string& out,
             // keys against `Holder<int(int)*>` consistently).
             // CB-129.
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos)) return false;
             out += '(';
             if (n.children.size() >= 2 && n.children[1]
                 && n.children[1]->kind == NodeKind::ParamList) {
@@ -660,7 +735,9 @@ bool spell_impl(const Node& n, std::string& out,
                     if (pc->children.empty() || !pc->children[0]) continue;
                     if (!first) out += ", ";
                     first = false;
-                    if (!spell_impl(*pc->children[0], out, pre_arg)) return false;
+                    if (!spell_impl(*pc->children[0], out, c, pos)) {
+                        return false;
+                    }
                 }
             }
             out += ')';
@@ -686,7 +763,7 @@ bool spell_impl(const Node& n, std::string& out,
                      || dn.kind == NodeKind::FieldDecl)
                     && !dn.children.empty()
                     && dn.children[0]) {
-                    return spell_impl(*dn.children[0], out, pre_arg);
+                    return spell_impl(*dn.children[0], out, c, pos);
                 }
             }
             return false;
@@ -697,7 +774,7 @@ bool spell_impl(const Node& n, std::string& out,
             out += keyword_spelling(n.keyword_id);
             out += ' ';
             if (n.children.empty()) return false;
-            return spell_impl(*n.children[0], out, pre_arg);
+            return spell_impl(*n.children[0], out, c, pos);
         }
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);

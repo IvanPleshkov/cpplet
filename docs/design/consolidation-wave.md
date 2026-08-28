@@ -146,8 +146,7 @@ sessions, delegable steps in the night runs):
    all-literal exemptions are not encoded yet.
 2. **Hoists that cannot change output** — ~~D1~~, ~~D2~~, ~~D5~~
    (`ctor_has_runtime_body`),
-   A1 (`Pos`/`Contract` with the engine re-expressed, byte-identical),
-   C1 (lift `arg_type_unusable` / `class_of_operand`). Delegable; a moved
+   ~~A1~~ **(done)**, C1 (lift `arg_type_unusable` / `class_of_operand`). Delegable; a moved
    golden is a bug. **D1, D2 and D5 are DONE** (#1052, 2026-08-28):
    `src/semantics/ast_helpers.h` now holds the ONE `child_at`, `peel_cv`,
    `peel_parens`, `is_auto_builtin` and `is_synthesised_name`; the 8+3+3+2
@@ -162,6 +161,28 @@ sessions, delegable steps in the night runs):
    load-bearing and stays: a global `child_at` would be found by ADL on
    `Node` beside any future local copy and make the unqualified call
    ambiguous.
+   **A1 is DONE** (2026-08-28):
+   `canonical::{Pos, Contract}` + the `registry_key()` /
+   `scope_walk_path()` / `as_registered()` presets are in
+   canonical_name.h, and the engine's recursion is
+   `spell_impl(node, out, Contract, Pos)` — the two ad-hoc
+   `allow_*_prefix` bools are gone, position answers both
+   qualification questions, and declarator wrappers and the alias peel
+   are TRANSPARENT (they spell their child at their own `Pos`), so the
+   #1040 / #1043 "a leg dropped the flag" shape is unrepresentable
+   rather than merely fixed. One deviation from §2 A: there is no
+   `Pos::Wrapper` — transparency is the stronger form of "forwards",
+   and a value no leg can name is a value no leg can get wrong.
+   `scope_walk_path()` and `as_registered()` are declared and
+   implemented but NOT wired (A2/A3 flip the call sites); the engine
+   still refuses `Defaults::{Fill,Strip}` (A4), which is what makes
+   `as_registered()` fail loudly instead of silently spelling
+   defaults as written. Byte-identical: 6518 `[inst-add]` /
+   `[key-stat]` lines over tests/unit/{instantiations,instance_symbols,
+   symbols,tree_ir} and 10 probes diff clean, `keys.in` still mints
+   449 distinct keys, `1024-key3.cpp` still ONE `vector<…>` key, the
+   Tree IR of four self-interp TUs is byte-identical, and the unit
+   suite is unchanged (1873/0/2 on the tree it landed on).
 3. **The known bypass/gap fixes as ordinary issues** — #1044, #1045–#1048,
    ~~#1017 (D6)~~, #1042. Delegable with review; they are also the tests
    the later steps must keep green. **D6 is DONE** (#1052, 2026-08-28):

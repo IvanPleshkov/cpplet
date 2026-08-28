@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 
+#include <cstdint>
 #include <functional>
 #include <string>
 
@@ -28,6 +29,101 @@ namespace canonical {
 // (held in scratch storage) and freed when spelling returns. The
 // hook MUST NOT mutate the input `n`.
 using PreSpellHook = std::function<NodePtr(const Node& n)>;
+
+// #1049 A — WHERE a node sits in the spelling, threaded by the
+// recursion instead of passed as a defaulted bool by each leg.
+// POSITION decides qualification, not the caller's identity:
+//
+//   Pos::Arg        a template ARGUMENT — takes the #657 enclosing-
+//                   class prefix AND the #989 enclosing-namespace one.
+//                   The same-name-different-namespace collision lives
+//                   here, and this is the ONLY position that qualifies
+//                   with a namespace.
+//   Pos::Head       the head of a TemplateId — owner class yes,
+//                   namespace NO: the registry buckets instances under
+//                   the bare leaf name and
+//                   `Lowerer::canonicalize_template_id` rebuilds that
+//                   head by hand, so a namespace prefix here would
+//                   split every key in two.
+//   Pos::PathFirst  the FIRST component of a QualifiedName — owner
+//                   class yes, namespace no.
+//   Pos::PathRest   every later component — neither: the qualification
+//                   is already spelled by the preceding components
+//                   (`Task::promise_type` must not become
+//                   `Task::Task::promise_type`).
+//
+// There is deliberately NO `Pos::Wrapper`. The design sketch
+// (docs/design/consolidation/spellers.md) gave declarator wrappers
+// (`* & const [] () C::*`) a position of their own that "forwards" the
+// enclosing one; forwarding with no separate value is the stronger
+// form of the same rule — a wrapper leg cannot even NAME a position
+// that drops the qualification, which is exactly the #1040 / #1043 bug
+// shape (the `QualifiedType` leg, then the alias-peel leg, silently
+// reverting to the unqualified default). Wrappers are transparent:
+// they pass their own `Pos` down unchanged, and so does the alias
+// peel, so a peeled alias spells at the position its alias name
+// occupied.
+enum class Pos : std::uint8_t { Head, Arg, PathFirst, PathRest };
+
+// #1049 A — the axes on which the spelling contracts legitimately
+// differ, as DATA instead of as three hand-rolled copies of one
+// recursion (this engine, overload.cpp's `spell_tid_canonical`,
+// deduce.cpp's `spell_instance_key`). Callers pick a PRESET below and
+// never assemble one field by field.
+struct Contract {
+    // Which `using` / `typedef` names disappear from the key.
+    //   PeelAny             every non-dependent alias (the registry-key
+    //                       contract — see the NameRef peel rule
+    //                       documented on `spell` below).
+    //   PeelNamespaceScope  only namespace/global-scope aliases; a
+    //                       CLASS-scope alias keeps its literal name,
+    //                       because a substituted instance's member
+    //                       keys use the alias spelling (cb105 — the
+    //                       a09d620 landmine; the scope-walk contract).
+    //   PeelNone            none at all — the key must match the string
+    //                       the registry filed, alias names included
+    //                       (#405; deduce's contract).
+    enum class Alias : std::uint8_t { PeelAny, PeelNamespaceScope, PeelNone };
+    // What happens to defaulted template args. Only `AsWritten` — the
+    // AST as `build_mapping` plus the CB-212 hook left it — is
+    // implemented in the engine today; `Fill` / `Strip` still live in
+    // the callers (overload.cpp's `_fill_defaults` /
+    // `_arg_strip_filled`, lookup.cpp, ir/lower_type.cpp) and are
+    // collapsed in here by step A4. Asking for one NOW makes `spell`
+    // return false rather than silently spelling as-written.
+    enum class Defaults : std::uint8_t { AsWritten, Fill, Strip };
+
+    Alias    alias    = Alias::PeelAny;
+    Defaults defaults = Defaults::AsWritten;
+    bool qualify_owner_class = true;   // #657, gated by Pos
+    bool qualify_namespace   = true;   // #989, gated by Pos
+    const PreSpellHook* reduce = nullptr;   // CB-212, arg positions only
+};
+
+// The three contracts that exist for a reason. Only `registry_key()`
+// is WIRED today — it is what the `spell(n, out[, hook])` overloads
+// below expand to. The other two exist so that flipping overload.cpp
+// (step A2) and deduce.cpp (step A3) onto this engine is a policy
+// choice at the call site instead of a fourth copy of the recursion.
+//
+// NOT YET WIRED: `scope_walk_path()` — overload.cpp still runs its own
+// `spell_tid_canonical`, and the cb105 gate here is a port of it, not
+// yet the thing under test; `as_registered()` — deduce.cpp still runs
+// its own `spell_instance_key`, and that contract's `Defaults::Strip`
+// is not implemented in the engine (see `Contract::Defaults`), so the
+// preset is deliberately unusable — `spell` returns false — until
+// A3/A4 land.
+Contract registry_key(const PreSpellHook* reduce = nullptr);
+Contract scope_walk_path();
+Contract as_registered();
+
+// #1049 A — the ONE spelling entry point. `pos` is the position the
+// node occupies in the CALLER's context; the recursion threads it from
+// there (see `Pos`). The two overloads below are thin wrappers that
+// say `registry_key()` and `Pos::Arg`, and are byte-identical to the
+// engine as it stood before A1.
+bool spell(const Node& n, const Contract& c, std::string& out,
+           Pos pos = Pos::Arg);
 
 // Spell a template-arg / type-shape node into its canonical string
 // form for use as a template-instance identifier. Two semantically-

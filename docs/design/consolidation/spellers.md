@@ -14,7 +14,7 @@ Class: (a) registry key · (b) lookup key · (c) scope-walk path component ·
 
 | site | cls | contract today | deviation |
 |---|---|---|---|
-| `semantics/canonical_name.cpp:493` `spell_impl` (+`:12` `spell_owner_class_prefix`, `:164` `peel_alias_target`, `:190` `spell_builtin_type`) | a | **THE ENGINE**: peel any non-dependent alias; owner(#657)+ns(#989) prefix in ARG positions; `allow_ns_prefix` defaults **true** and forwards through every wrapper; `std`/unnamed/inline excluded from the ns walk | reference; the three helpers are shared by all three spellers and agree |
+| `semantics/canonical_name.cpp:564` `spell_impl` (+`:12` `spell_owner_class_prefix`, `:167` `peel_alias_target`, `:193` `spell_builtin_type`) | a | **THE ENGINE**: peel any non-dependent alias; owner(#657)+ns(#989) prefix in ARG positions; since A1 the two bools are one `Pos` threaded by the recursion, and wrappers / the alias peel spell their child at their OWN `Pos`; `std`/unnamed/inline excluded from the ns walk | reference; the three helpers are shared by all three spellers and agree |
 | `instantiate.cpp:79` `spell_with_st` · `:2367` `alias_reduce_hook` + `:2100 :2132 :2206 :2287` `try_reduce_*` | a | engine + CB-212 hook; the hook is the engine's ONLY default-arg completion (#1027) | agrees |
 | `instantiate.cpp:1682` `spell_canonical` | a | fast-path key: `<`/`, `/`>` frame hand-rolled, head = template's bare `text`, args via `spell_with_st` | head never qualified (deliberate); frame = 1 of 6 copies. The sibling hookless wrapper `instantiate.cpp:49` `spell` has **no callers** (dead) |
 | `instantiate.cpp:3488` (owner) · `:3525` (#357 ns, only on clash) | a | **post-hoc string surgery on the finished key** | no consumer speller can reproduce either — this is why every lookup carries a synthetic-bare retry |
@@ -119,10 +119,33 @@ distinct keys**, avg 31 chars, max 75.
 Gate per step: unit + the changed kind's directory; full std when a spelling
 moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
 
-1. **`Pos`/`Contract` in; engine re-expressed as `registry_key()`** — pure
-   refactor, byte-identical. Pins `tests/unit/{symbols,instantiations,
-   instance_symbols,tree_ir}`; goldens expected to move: **none** (a moved golden
-   here is a bug).
+1. ~~**`Pos`/`Contract` in; engine re-expressed as `registry_key()`**~~ —
+   **DONE 2026-08-28**, pure refactor, byte-identical. `canonical::Pos`
+   ships with FOUR values, not five: `Head`, `Arg`, `PathFirst`,
+   `PathRest`. There is no `Pos::Wrapper` — declarator wrappers
+   (`* & const [] () C::*`) and the alias peel spell their child at
+   their OWN position, and transparency is the stronger form of the
+   sketch's "forwards": a leg cannot name a position that drops the
+   qualification, which is the #1040 / #1043 shape. `Contract` carries
+   `Alias`, `Defaults`, `qualify_owner_class`, `qualify_namespace` and
+   the CB-212 `reduce` hook; the position gates the two qualify flags
+   (`pos_takes_owner_prefix` = "not `PathRest`",
+   `pos_takes_ns_prefix` = "is `Arg`"), so the table above is now read
+   off two one-line predicates. All three presets are implemented —
+   `registry_key()` is the only one WIRED (the old `spell(n, out)` /
+   `spell(n, out, hook)` overloads expand to it, unchanged for all 37
+   producers), `scope_walk_path()` waits for A2 and `as_registered()`
+   for A3; `Defaults::{Fill,Strip}` are still caller-side, and asking
+   for one makes `spell` return false rather than silently spelling
+   as-written (which is why `as_registered()` is unusable until A4).
+   Evidence: 6518 `[inst-add]`/`[key-stat]` lines over
+   `tests/unit/{instantiations,instance_symbols,symbols,tree_ir}` plus
+   10 probes diff clean between the pre- and post-binaries; `keys.in`
+   449 distinct keys on both; `1024-key3.cpp` ONE `vector<…>` key; the
+   `--dump-tree-ir` of `parser/driver.cpp`, `semantics/lookup.cpp`,
+   `ir/lower_type.cpp` and `backends/cps_interp/cps_interp.cpp`
+   byte-identical; no `[key-miss]` on `tests/unit/tree_interp`; unit
+   suite 1868/0/2, unchanged, no golden moved.
 2. **`overload.cpp:235`/`:79`/`:184` → engine with `scope_walk_path()`** — the
    a09d620 step. Pins `tree_interp/cb105_trait_chain_iterator_alias`,
    `run/local/989rv-*.in`, the #862/#930/#1043 repros; kinds at risk
