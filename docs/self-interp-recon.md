@@ -135,12 +135,12 @@ is — see §3.6. `CPPLET_TRACE_CALLS=1` is inherited; keep the log (§3.5).
 
 | instrument | value | measured |
 |---|---|---|
-| per-TU sweep | **196/196 clean** (a 196th TU appeared with #1014's closure work — none failing). Before: 195/195 at 6c4ce78a (#978 fixed the only failure); a run concurrent with the ladder showed two 45 s timeouts (fold_constants.cpp, overload.cpp) — the §3.11 phantom, re-run alone: clean | 2026-08-27 22:00, 61ad168f, `tools/self-interp-sweep.sh -j8` on the 16-core server after the ladder, 3 min 16 s |
-| whole-program ladder | **rc=0, 976 Placeholders**; **65 759** IR functions of which **614** carry Placeholders — the pre-night baseline. #983/#1004 (bare `new`, aggregate element ownership) did not move the count against the by-value landing (976 / 65 753 / 614 at 17:30): they fix silent wrong runs, which the census cannot see (§3). Night trajectory before that: rc=1 (no IR) → #978 → 1054 → seven src/-touching fixes → 962 (435ad552) → 976 (by-value: +10 loud `no callable copy constructor` in std/unordered_map's never-called copy ctor, +4 drift) | 2026-08-27 22:00, 61ad168f, `tools/self-interp-ladder.sh` on the server: 44 min (2645 s), 196 TUs; dump kept at /root/prep-ladder |
+| per-TU sweep | **196/196 clean** at ff5e134d (end of the 08-28 night; also 196/196 at 61ad168f before it) | 2026-08-28 04:40, `tools/self-interp-sweep.sh -j8` on the server after the ladder |
+| whole-program ladder | **rc=0, 1048 Placeholders**; 65 921 IR functions / 708 with Placeholders — at ff5e134d (end of the 08-28 night). Against the pre-night 976 / 65 759 / 614: **−35** `member is not a data field` (#989), **−14** TokenKw (#1015), **+5** loud `by-value parameter … argument has no type` (#1023 — formerly silent images), **+~90** `allocator_traits<…>::construct/destroy` inside `vector<const ir::Variable*>` / `vector<pair<const ir::Variable*, int>>` / `vector<const ir::Value*>` — a whole-program-only REGRESSION of #989 (pointer-to-namespaced-class and pair-nested arguments; single-TU repro passes), filed **#1040**, fix in flight at dawn. Everything else ±2. | 2026-08-28 04:30, ff5e134d, `tools/self-interp-ladder.sh` on the server: 50 min, 196 TUs; dump kept at /root/night-ladder |
 | — previous good run | rc=0, 1387 Placeholders; 63 625 functions / 611 with Placeholders | 6d65bb9c (2026-08-24) |
 | execution ladder p1–p7 | **42** — unchanged | 2026-08-27 evening, Linux gate box, #1004 tree |
 | execution ladder `parser` | **42** — first pass, 2026-08-27 evening (348 s, 116 TUs): the probe's `int long ;` parses to `kids=2 errs=0 kind0=8` under cpplet-in-cpplet. The #964 trap had THREE stacked mechanisms, each masking the next: #977/#965 (by-value class params aliased), #983 (`new T(args)` with a converting argument lowered to a bare allocation — `make_unique<RuleFixpointPhase>(rules, "main-fixpoint")`), and #1004 (an aggregate element from an xvalue stored bitwise — every rule's `return {consumed, std::move(rep)}` left `rep` owning the node the result held; the skeleton pass then read a freed `Node` cell recycled into a composer `Rule`). | 2026-08-27, #1004 tree |
-| execution ladder `scopes` (#1014) | **rc=1** — traps at the THIRD mechanism, #1031 (`Placeholder "subscript: base has no type: ctx.scan_pos"` at driver.cpp:705 inside a `[&]` lambda in `TreeRewriter::scan_rule_in_block` — an ordinary single-TU lowering hole, oracle in the issue). Mechanisms 1 and 2 are closed: #1015 (parser, 3099c245) and #1018 = TWO roots, #1024 (an identically redeclared alias registered two Declarations, 2bd49c61) + #1027 (a lambda's declared return type through a plain alias minted a document-order DECOY instance key, 9bbcfc35) — under `--program` the decoy hijacked parser.cpp's `for (auto& c : top.children)`: `c` untyped, `std::move(c)` = `move<auto&>`, a bitwise `unique_ptr` image into `push_back`, the group's children freed by `top`. Host: 42. | 2026-08-28 03:00, server, 1056 s, 137 TUs, 9bbcfc35 |
+| execution ladder `scopes` (#1014) | **rc=1** — traps at the FOURTH mechanism, #1041 (`call target unresolved: std::min (2 args: restart_to, <SubscriptExpr>)` at driver.cpp:753, the statement after mechanism 3's lambda; single-TU, oracle in the issue; two hand-written shapes pass — suspect `const auto k = static_cast<size_t>(…)` left untyped). Closed this night, in order: #1015 (parser, 3099c245), #1018 = #1024 + #1027 (2bd49c61, 9bbcfc35 — an identically redeclared alias registered two Declarations; a lambda's declared return type through a plain alias minted a document-order DECOY instance key; under `--program` the decoy hijacked parser.cpp's `for (auto& c : top.children)` → untyped `c` → bitwise `unique_ptr` image → the group's children freed), #1031 (58351a8e — a `[&]` capture of a nested-class reference parameter was untyped inside the closure; driver.cpp 245 → 233 sites). Host: 42. | 2026-08-28 04:35, server, 1248 s, 137 TUs, 58351a8e |
 
 Placeholder histogram at 61ad168f (976 total; unchanged in shape since 435ad552 / 962 — only `stderr` grew 144 → 146), top 8 — by reason only: the
 per-file column is unreliable for header-origin nodes until #993 lands:
@@ -182,10 +182,17 @@ per-file column is unreliable for header-origin nodes until #993 lands:
 * ~~#1004~~ — closed 2026-08-27; the remaining #964 mechanism (see above).
   Follow-ups #1011 (`return T{…}` destroys the returned object), #1012
   (block-route probe temps / array-member elements never destroyed).
-* **#1031** — the `scopes` rung's THIRD mechanism (a `[&]` lambda's
-  `ctx.scan_pos[rj]` has no type; single-TU, oracle in the issue; two
-  hand-written shapes pass, so delta-minimise driver.cpp first). Defence
-  for the silent bitwise image that hid mechanism 2: #1023 (in flight).
+* **#1041** — the `scopes` rung's FOURTH mechanism (`std::min(restart_to,
+  min_higher_prio_for_kind_[…])` unresolved, driver.cpp:753/761; single-TU
+  oracle in the issue). **#1040** — the whole-program REGRESSION of #989
+  (pointer / pair-nested namespaced arguments drift the member-template
+  key; ~90 ladder sites, run-time traps on `push_back` in src/ir) — must
+  land before any rung reaches src/ir.
+* ~~#1031~~ — closed 2026-08-28 (58351a8e): a `[&]` capture of a nested-class
+  reference parameter lost its type inside the closure (`pin_local_type_
+  names` re-pinned function-local names only). Found by a Sonnet ddmin of
+  driver.cpp against the oracle (35 min, 19-line std-only repro) after two
+  hand-written shapes passed. Defence for the silent image: #1023 landed.
 * ~~#1018~~ — closed 2026-08-28: two roots, #1024 + #1027 (see the table).
   Method that found them, in order: instrumented copy of src/parser
   (node addresses at `Node()`/`~Node()`/walk entries → the group's
@@ -375,7 +382,7 @@ narrative for any row is in `git show cd53d3da:docs/self-interp-recon.md`.
 | 08-27 day | (by-value landing) | 195/195 | rc=0, 962 → 976 (+10 loud dead-code row, +4 drift) | p1–p7 = 42; parser rung unchanged, `RuleFixpointPhase` ctor now runs → #983 is the whole mechanism | #977 #965 (design doc D1–D6 + D2') | #1003–#1006 |
 | 08-27 evening | 14d97a20 + #1004 | — | — | **parser rung = 42** (first pass), p1–p7 = 42; unit 1832/0/2, std 862/0/1 on the gate box | #983 (two review rounds) #1004 (one round, ACCEPT, 49 probes) | #1008–#1012 |
 | 08-27 night-prep | 61ad168f → 3099c245 | 196/196 | rc=0, 976 (65 759 / 614) — pre-night baseline | **`scopes` rung built** (#1014, 9ae4f215): host 42; under cpplet mechanism 1 = #1015 (parser, fixed 3099c245; unit 1834/0/2, std 862/0/1), mechanism 2 = #1018 (open) | #1014 #1015 (Opus fix + Opus review, ACCEPT-WITH-NOTES) | #1016 #1017 #1018 |
-| 08-28 night | 3099c245 → 9bbcfc35 | — | — | **`scopes` rung: mechanisms 2 (#1024 + #1027) closed, now at mechanism 3 (#1031, driver.cpp:705)**; unit 1852/0/2, full std 862/0/1 after every landing | #1007 #1011 #989 (2 rounds) #1024 #1012 (2 rounds) #1027 — all Opus fix + Opus review, gate on the server | #1016–#1031 |
+| 08-28 night | 3099c245 → 58351a8e (12 commits) | 196/196 | rc=0, **1048** (65 921 / 708) — −35 −14 +5 loud, **+~90 = #1040 regression of #989** | **`scopes` rung: mechanisms 2 (#1024 + #1027) and 3 (#1031) closed, now at mechanism 4 (#1041)**; unit 1864/0/2, full std 862/0/1 after every landing | #1007 #1011 #989 (2 rounds) #1024 #1012 (2 rounds) #1027 #1023 #1000 (2 rounds) #1006 #1031 #1013 — Opus fix + Opus review + server gate each | #1016–#1041 |
 
 **Root-cause families.** Four recur across the whole history, and none of them
 is "a missing feature".
