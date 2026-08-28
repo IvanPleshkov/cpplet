@@ -730,6 +730,14 @@ struct Variable {
     // constant-evaluation sub-Machine instead of the ordinary
     // runtime descent.
     bool is_constexpr = false;
+    // #1050 B2 — this slot's ownership was decided by the ownership
+    // funnel (`Lowerer::own_into`): either minted by it for a copy /
+    // move, or adopted from a prvalue it elided. Purely a MEASUREMENT
+    // bit — nothing in the lowerer or the interpreter branches on it;
+    // `verify_by_value_args` (CPPLET_DBG_OWNERSHIP=1) uses it to state
+    // the invariant the census could not before, "every class-typed
+    // slot of a kind the funnel serves is a funnel-issued slot".
+    bool owned_by_funnel = false;
     // NOTE: there is deliberately no `is_rvalue_ref_param` here any
     // more (it existed for #466). A parameter's `T&` vs `T&&` form
     // lives in its TYPE — `Type::ref_is_rvalue` — which synthesized

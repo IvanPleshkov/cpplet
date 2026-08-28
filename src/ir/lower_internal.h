@@ -146,7 +146,131 @@ inline std::size_t string_lit_units(const Node& n) {
     return stride ? n.text.size() / stride : n.text.size();
 }
 
+// ---- #1050 B2 — the ownership funnel's vocabulary ------------------
+// docs/design/consolidation/ownership.md §Target design. ONE
+// mechanism decides who owns a class value that lands in a slot:
+// `Lowerer::own_into` classifies the raw lowered expression
+// (`ArgShape`), copies / moves / elides it, and registers the result
+// with the lifetime authority the caller's `SlotPolicy` names. It
+// hands back an `OwnedValue` — a token only the funnel can mint, so a
+// consumer cannot fabricate ownership it never went through.
+//
+// The three entry points (`init_by_value_param`,
+// `own_aggregate_element` + its converting twin, `own_conditional_arm`)
+// are thin adapters over it. What used to be three copies of the same
+// D2 table is now three parameter sets:
+//   * `ConsumerKind` — WHERE the value lands (the `require_typed`
+//     position, the diagnostic prefix, whether the base-slicing and
+//     forwarded-`&` peels apply);
+//   * `SlotPolicy`   — WHO destroys it;
+//   * which accessor the adapter asks for — `as_address` (#1004: a
+//     parameter slot takes `&temp`), `as_value` (an element slot takes
+//     the value) or `release` (a conditional arm takes the object as
+//     built). The address-vs-value distinction is a property of the
+//     consumer, never a fourth code path.
+class Lowerer;
+
+// Where a class value lands. The four `*Arg` positions are the
+// CENSUS's refinement of `ByValueParam`: the funnel cannot tell which
+// node kind will consume the address it returns, while
+// `verify_by_value_args`, walking the finished tree, can. Every other
+// value is shared by both — the census counts the slot today, and the
+// later steps of #1050 B fill it from the funnel side.
+enum class ConsumerKind {
+    // Parameter slots — the address invariant.
+    CallArg, VirtualCallArg, CtorArg, NewCtorArg,
+    // Value slots — the "constructed, not imaged" invariant.
+    AggregateElement, AssignRhs, VarDeclInit, ReturnValue, NewInit,
+    MaterializeInit,
+    // Funnel-side kinds with no single IR position of their own.
+    ByValueParam, CondArm,
+    Count
+};
+
+// Who destroys the object `own_into` produces. Today's five lifetime
+// mechanisms (a bool at `mint_temp`, `unregister_temp`,
+// `SpeculativeTemps`, `Return::var_ref`, `elide_*`) collapse onto this
+// one axis in step B7; B2 expresses the two the three entry points
+// already use, and names the other two so the sites that will produce
+// them (B4/B5 `ElidedInto`, the `__ginit_` hole `ModuleStatic`) have
+// somewhere to land.
+enum class SlotPolicy {
+    FullExpr,      // registered with the enclosing full-expression
+                   // frame: the caller destroys at the `;`
+                   // (by-value parameters, conditional arms)
+    ConsumerOwns,  // unregistered: the field / aggregate that takes
+                   // the value is its one owner (#1004 / #1012)
+    ElidedInto,    // retargeted at a slot the caller named (NRVO,
+                   // `T t = T(...)`) — produced from step B4 on
+    ModuleStatic   // `__ginit_`: never destroyed, by decision (D5 §4)
+};
+
+// What `own_into` decided about the raw value. The accessors below
+// shape the node per this verdict, which is why a Placeholder is never
+// wrapped and a declined value is never given an address.
+enum class OwnDecision {
+    Declined,     // not a by-address class object of `target`'s type:
+                  // nothing to own, the raw node passes through
+    Refused,      // a Placeholder — the loud form, in or out (#1023)
+    Elided,       // [class.copy.elision]/1: the prvalue's result
+                  // object IS the slot's object; no constructor runs
+    Constructed   // a fresh object in `slot`, copy- or move-constructed
+                  // (a `Construct`, or the `Materialize` of a
+                  // dtor-only class's bitwise copy)
+};
+
+// The funnel's token. Only `Lowerer::own_into` can build one (private
+// constructor + friendship), so "this value went through the funnel"
+// is a type rather than a convention.
+//
+// The accessors are deliberately NOT ref-qualified (`&&`): this header
+// is part of the self-interpretation corpus and the funnel's own
+// vocabulary has to stay inside the subset cpplet lowers — the same
+// reason `ByValVerifier` uses a `bool(...)` predicate instead of one
+// returning a pointer (#1056). Each of them moves the node out, so an
+// `OwnedValue` is spent after the first call either way.
+class OwnedValue {
+public:
+    OwnDecision decision() const { return decision_; }
+    SlotPolicy policy() const { return policy_; }
+    ConsumerKind consumer() const { return kind_; }
+    // The slot the funnel minted (`Constructed`) or adopted
+    // (`Elided`); null otherwise.
+    Variable* slot() const { return slot_; }
+
+    // The node exactly as the funnel built it: the `Construct` /
+    // `Materialize` in `slot`, the elided prvalue, the passed-through
+    // raw value, or the Placeholder. What a conditional ARM takes —
+    // its consumer decides the value category ([expr.cond]/4).
+    IrNodePtr release();
+    // The parameter form: the object's ADDRESS, a Reference-typed
+    // child of the `Call` / `Construct` / `New`. A declined value
+    // decays; a Placeholder passes through untouched.
+    IrNodePtr as_address(Lowerer& lw, const Node& src);
+    // The element / field form (#1004): the object's VALUE. A
+    // `Construct` is wrapped as `ExprBlock{ ExprStmt(Construct);
+    // read(slot) }`; a `Materialize` already yields its value.
+    IrNodePtr as_value(Lowerer& lw, const Node& src);
+
+private:
+    friend class Lowerer;
+    OwnedValue(IrNodePtr node, TypePtr target, Variable* slot,
+               OwnDecision decision, SlotPolicy policy, ConsumerKind kind)
+        : node_(std::move(node)), target_(target), slot_(slot),
+          decision_(decision), policy_(policy), kind_(kind) {}
+
+    IrNodePtr node_;
+    TypePtr target_ = nullptr;
+    Variable* slot_ = nullptr;
+    OwnDecision decision_ = OwnDecision::Declined;
+    SlotPolicy policy_ = SlotPolicy::FullExpr;
+    ConsumerKind kind_ = ConsumerKind::ByValueParam;
+};
+
 class Lowerer {
+    // The funnel's token reads `to_rvalue` / `bind_ref` / `make_node`
+    // and the type arena off the Lowerer that minted it.
+    friend class OwnedValue;
     // C1 of #1051 — the shared untyped-operand funnel of
     // require_typed.h mints the Placeholder on its caller's behalf,
     // so it needs the (private) `placeholder` helper. One friend is
@@ -1992,6 +2116,16 @@ private:
     // The D2 predicate, memoised on `Class::passed_by_address` (the
     // one writer; the interpreter reads the stamp).
     bool class_passed_by_address(Class* cls);
+    // #1050 B2 — THE ownership funnel. Takes the RAW `lower_expr`
+    // result and the type of the slot it is to initialise, and returns
+    // the token described above: classify (`ArgShape`) → elide /
+    // copy / move → register with the lifetime `policy` names. Every
+    // consumer-specific behaviour is a parameter, and the three entry
+    // points below are the adapters that supply them. Callers ask the
+    // token for the form their slot takes (`as_address` / `as_value` /
+    // `release`); nothing else in the lowerer may build one.
+    OwnedValue own_into(IrNodePtr raw, TypePtr target, const Node& src,
+                        ConsumerKind kind, SlotPolicy policy);
     // Final binding of one lowered argument to the parameter type it
     // initialises. `src` is the argument's AST — its value category
     // ([expr.call]/7: lvalue → copy, xvalue → move) is read there.
@@ -2000,7 +2134,9 @@ private:
     // prvalue, copy/move construction into a fresh full-expression
     // temp for a glvalue, a copy for an aliasing value image; yields
     // the parameter object's ADDRESS for a by-address class and the
-    // plain rvalue otherwise.
+    // plain rvalue otherwise. #1050 B2 — an adapter: `own_into(..,
+    // ConsumerKind::ByValueParam, SlotPolicy::FullExpr)` asked for
+    // `as_address`.
     IrNodePtr init_by_value_param(IrNodePtr arg, TypePtr param_t,
                                   const Node& src);
     // #1004 — the same D2 table for an AGGREGATE element (`S{a, 1}`,
@@ -2014,7 +2150,9 @@ private:
     // aggregate's field becomes the sole owner of that image — or a
     // Placeholder when the copy/move cannot run. Non-class targets and
     // classes copied bitwise (`!class_passed_by_address`) pass through.
-    // Takes the RAW `lower_expr` result and decays it itself.
+    // Takes the RAW `lower_expr` result and decays it itself. #1050
+    // B2 — an adapter: `own_into(.., ConsumerKind::AggregateElement,
+    // SlotPolicy::ConsumerOwns)` asked for `as_value`.
     IrNodePtr own_aggregate_element(IrNodePtr val, TypePtr target,
                                     const Node& src);
     // #1042 — the CONVERTING entry to the element funnel, and the one
@@ -2047,7 +2185,10 @@ private:
     // full-expression slot, so that the conditional as a whole is the
     // prvalue shape `elide_prvalue_into` / `classify_arg` already
     // recognise. A prvalue arm, a non-class arm and a bitwise-copied
-    // class pass through untouched.
+    // class pass through untouched. #1050 B2 — an adapter:
+    // `own_into(.., ConsumerKind::CondArm, SlotPolicy::FullExpr)`
+    // asked for `release` (the arm keeps the object as built; the
+    // conditional's consumer decides its form).
     IrNodePtr own_conditional_arm(IrNodePtr val, TypePtr target,
                                   const Node& src);
     // #1000 — [class.copy.elision]/1 for a class-PRVALUE conditional.
@@ -2070,8 +2211,10 @@ private:
     // `elide_conditional_into_slot`, after the retargeting pass.
     void materialize_call_arms_into(IrNode& tern, Variable* slot,
                                     const TypePtr& t, const Node& src);
-    // The shared copy/move core of the two above (lower_byval.cpp);
-    // `shape_i` is a lower_byval-private `ArgShape` as an int.
+    // The copy/move stage of `own_into` (lower_byval.cpp); `shape_i`
+    // is a lower_byval-private `ArgShape` as an int. Since #1050 B2 it
+    // has exactly one caller — the funnel — and `reg` is the
+    // `SlotPolicy` in its pre-B7 bool form.
     IrNodePtr copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
                                      const Node& src, int shape_i, bool reg,
                                      const char* what);

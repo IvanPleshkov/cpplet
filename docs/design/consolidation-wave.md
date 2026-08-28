@@ -257,9 +257,35 @@ sessions, delegable steps in the night runs):
    shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
    moves: read every golden), A4/A5 (fill/strip + frames), A6 (IR heads,
    #1037). Re-ladder after each.
-5. **B2** (`OwnedValue`/`SlotPolicy`, byte-identical), **B3** (element/field
-   bypasses), then **B4/B5** (return object, declared object — Fable-only),
-   B6, **B7** (one lifetime authority — Fable-only), B8 (close the door).
+5. ~~**B2** (`OwnedValue`/`SlotPolicy`, byte-identical)~~ **(done)**, **B3**
+   (element/field bypasses), then **B4/B5** (return object, declared object
+   — Fable-only), B6, **B7** (one lifetime authority — Fable-only), B8
+   (close the door).
+
+   **B2 is DONE** (2026-08-28, base 27e5b59e): `ConsumerKind` /
+   `SlotPolicy` / `OwnDecision` / `OwnedValue` are in lower_internal.h and
+   `Lowerer::own_into` is the one classify → elide/copy/move → register
+   body. `init_by_value_param`, `own_aggregate_element` and
+   `own_conditional_arm` are four-line adapters that differ only in their
+   `ConsumerKind`, their `SlotPolicy` and which accessor they ask for —
+   `as_address` / `as_value` / `release`, so #1004's address-vs-value split
+   is an accessor rather than a fourth code path. `ConsumerKind` is ONE
+   enum shared with the B1 census, which is why B3-B6 will name the census
+   rows they close (`AggregateElement`, `AssignRhs`, `VarDeclInit`,
+   `ReturnValue`, `NewInit`) from the funnel side. Only two per-consumer
+   bits survived as data (`OwnTraits`): the derived→base narrowing
+   (#475/#1013) and whether a forwarded `&` is peeled before or after the
+   by-address gate — the two places the three legs really did disagree on
+   order, visible in the node a DECLINED value passes through. Byte-
+   identical: `--dump-tree-ir` over all 15 `tree_ir` + 1247 `tree_interp` +
+   116 `tests/std/{memory,vector,string}` programs, 0 diffs; unit
+   1887/0/2, unchanged; no golden moved. The census gained the arm §2 B
+   asks for — `own_into` stamps `Variable::owned_by_funnel` and
+   `verify_by_value_args` prints `funnel-issued=N` per kind BESIDE the
+   `checked=`/`bad=` rows (which stay byte-identical, so the B1 table
+   above remains the baseline). "funnel-issued == checked for every kind"
+   is what B3-B7 buy; B8's "bad = 0" is the same claim from the other
+   side.
 6. **C2** (stop minting half-types — Fable-only), C3 (top producers), **C4**
    (dependent-key hygiene — Fable-only), C5 (the 51 consumers, per file),
    C6 (promote the census to a check before `lower_to_ir`).

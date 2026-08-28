@@ -221,84 +221,220 @@ ArgShape classify_arg(const IrNode& n) {
     }
 }
 
+// #1050 B2 — everything the D2 table used to say three times, said
+// once per consumer. `slice_to_base` and `peel_early` are the only
+// two places the three entry points genuinely disagreed on the ORDER
+// of the pre-classification rewrites, so they are parameters rather
+// than a merged sequence: merging them would change the node a
+// DECLINED value passes through, which is IR the consumer keeps.
+struct OwnTraits {
+    TypePos     type_pos;       // #1023's guard, per position
+    const char* what;           // the Placeholder reason's prefix
+    bool        slice_to_base;  // #475 / #1013 derived → base narrowing
+    bool        peel_early;     // peel a forwarded `&` BEFORE the
+                                // by-address gate (a parameter and an
+                                // element decay on decline and so must
+                                // peel either way; a conditional arm
+                                // passes its raw node to the consumer,
+                                // so it peels only once the funnel has
+                                // committed to owning it)
+};
+
+OwnTraits traits_for(ConsumerKind kind) {
+    switch (kind) {
+        case ConsumerKind::AggregateElement:
+            return OwnTraits{TypePos::AggregateElement,
+                             "aggregate element of ", true, true};
+        case ConsumerKind::CondArm:
+            return OwnTraits{TypePos::ConditionalArm,
+                             "conditional operand of ", false, false};
+        case ConsumerKind::ByValueParam:
+            return OwnTraits{TypePos::ByValueParam,
+                             "by-value parameter of ", true, true};
+        default:
+            // B2 review nit 1: a consumer kind without traits must not
+            // silently borrow the by-value-parameter row — B3/B6 add a
+            // row per kind they route through `own_into`.
+            std::fprintf(stderr, "own_into: no OwnTraits for consumer "
+                                 "kind %d\n", static_cast<int>(kind));
+            std::abort();
+    }
+}
+
 }  // namespace
+
+// ---------------------------------------------------------------------
+// #1050 B2 — the one funnel. See lower_internal.h for the vocabulary.
+// Reading order below IS the D2 table: is this a class slot at all →
+// is it a Placeholder already → narrow / peel → is the class passed by
+// address → does the value have a usable type (#1023) → is it an
+// object of that class → classify → elide or copy/move → record the
+// lifetime. Every `return` hands back a token; NOTHING here decides
+// the SHAPE the consumer needs, which is why the address-vs-value
+// split (#1004) is an accessor and not a fourth code path.
+// ---------------------------------------------------------------------
+OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
+                             ConsumerKind kind, SlotPolicy policy) {
+    // B2 review nit 2: `ElidedInto` / `ModuleStatic` have no producer
+    // until B4/B5 — with `reg` false and nothing retargeting the slot,
+    // an ElidedInto value would be built into an unregistered temp
+    // nobody destroys. Loud until a step defines their lifetime.
+    if (policy == SlotPolicy::ElidedInto || policy == SlotPolicy::ModuleStatic) {
+        std::fprintf(stderr, "own_into: SlotPolicy %d has no producer yet "
+                             "(B4/B5)\n", static_cast<int>(policy));
+        std::abort();
+    }
+    const OwnTraits tr = traits_for(kind);
+    // Not a class-typed slot: nothing to own. The raw node goes back
+    // untouched and the accessor decides whether it decays.
+    if (!raw || !target || target->kind != TypeKind::Struct
+        || !target->class_def) {
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Declined, policy, kind);
+    }
+    // Already the loud form: never wrapped, never decayed.
+    if (raw->kind == IrKind::Placeholder) {
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Refused, policy, kind);
+    }
+    Class* cls = target->class_def;
+    if (tr.peel_early) peel_forwarded_addrof(raw);
+    // #475 at a by-value parameter, #1013 at an aggregate element: a
+    // DERIVED argument at a base-class slot narrows to its base
+    // subobject FIRST, so the copy below sees a real `cls` object.
+    if (tr.slice_to_base) slice_to_base_subobject(raw, target, src);
+    if (!class_passed_by_address(cls)) {
+        // Trivial copy, trivial destructor: the bitwise `Value` copy IS
+        // the semantics and the consumer's slot is its own object.
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Declined, policy, kind);
+    }
+    if (!tr.peel_early) peel_forwarded_addrof(raw);
+    // #1023 / #1044 — no type at all is never an honest image of a
+    // by-address class. One predicate and one reason spelling for all
+    // three positions (require_typed.h, C1 of #1051).
+    if (IrNodePtr ph = require_typed(*this, *raw, tr.type_pos, tr.what,
+                                     cls, src)) {
+        return OwnedValue(std::move(ph), target, nullptr,
+                          OwnDecision::Refused, policy, kind);
+    }
+    TypePtr vt = raw->type;
+    if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
+    if (!vt || vt->kind != TypeKind::Struct || vt->class_def != cls) {
+        // A value of some other type reaching a `cls` slot. The
+        // conversions that could have made it a `cls` object
+        // (`maybe_convert_arg_via_ctor`, `apply_user_conversion`) run
+        // BEFORE this funnel and declined — an element source reaches
+        // them through `own_converted_aggregate_element` (#1042).
+        // Passing the value keeps today's behaviour; a slice here
+        // would be a second policy for [expr.cond]/6.
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Declined, policy, kind);
+    }
+    const ArgShape shape = classify_arg(*raw);
+    if (shape == ArgShape::Prvalue) {
+        // [class.copy.elision]/1 — the prvalue's result object IS the
+        // slot's object: no constructor runs. Under `ConsumerOwns` the
+        // consumer (a field, an aggregate) becomes that object's one
+        // owner, so the eager registration the prvalue builders stamp
+        // on their result slot has to be revoked (#1012); under
+        // `FullExpr` the enclosing frame stays the owner.
+        Variable* slot = prvalue_result_slot(*raw);
+        if (slot && policy == SlotPolicy::ConsumerOwns) unregister_temp(slot);
+        if (slot) slot->owned_by_funnel = true;
+        return OwnedValue(std::move(raw), target, slot, OwnDecision::Elided,
+                          policy, kind);
+    }
+    // A glvalue, or a value image of one: the slot's object is a
+    // DISTINCT one, constructed from the source. `reg` is the
+    // `SlotPolicy` in its pre-B7 bool form — B7 replaces both with a
+    // `FullExprFrame` carrying the policy itself.
+    IrNodePtr built = copy_or_move_into_slot(
+        std::move(raw), target, src, static_cast<int>(shape),
+        /*reg=*/policy == SlotPolicy::FullExpr, tr.what);
+    if (!built || built->kind == IrKind::Placeholder) {
+        return OwnedValue(std::move(built), target, nullptr,
+                          OwnDecision::Refused, policy, kind);
+    }
+    Variable* slot = built->var_ref;
+    if (slot) slot->owned_by_funnel = true;
+    return OwnedValue(std::move(built), target, slot,
+                      OwnDecision::Constructed, policy, kind);
+}
+
+IrNodePtr OwnedValue::release() { return std::move(node_); }
+
+IrNodePtr OwnedValue::as_address(Lowerer& lw, const Node& src) {
+    switch (decision_) {
+        case OwnDecision::Refused:
+            return std::move(node_);
+        case OwnDecision::Declined:
+            return lw.to_rvalue(std::move(node_));
+        default:
+            break;
+    }
+    // `Construct` + `var_ref` → `ExprBlock{ ExprStmt(Construct);
+    // &tmp }` (bind_ref's #652 carve-out): the object is built in the
+    // slot and its address is what the parameter takes. A
+    // `Materialize` (the dtor-only bitwise copy) binds the same way,
+    // and an ELIDED prvalue is materialised into a frame slot by
+    // `bind_ref` if it does not already live in one.
+    TypePtr addr_t = lw.module_->types.reference_to(target_, RefKind::LValue);
+    return lw.bind_ref(std::move(node_), addr_t, src);
+}
+
+IrNodePtr OwnedValue::as_value(Lowerer& lw, const Node& src) {
+    switch (decision_) {
+        case OwnDecision::Refused:
+            return std::move(node_);
+        case OwnDecision::Declined:
+        case OwnDecision::Elided:
+            return lw.to_rvalue(std::move(node_));
+        default:
+            break;
+    }
+    if (node_->kind == IrKind::Materialize) {
+        // `Materialize` stores into the slot and yields the value.
+        return std::move(node_);
+    }
+    // `ExprBlock{ ExprStmt(Construct); tmp }` — build, then read the
+    // slot back as the consumer's value.
+    Variable* tmp = slot_;
+    auto stmt = lw.make_node(IrKind::ExprStmt, src);
+    stmt->children.push_back(std::move(node_));
+    auto read = lw.make_node(IrKind::VarRef, src);
+    read->var_ref = tmp;
+    read->type = target_;
+    auto eb = lw.make_node(IrKind::ExprBlock, src);
+    eb->type = target_;
+    eb->children.push_back(std::move(stmt));
+    eb->children.push_back(lw.to_rvalue(std::move(read)));
+    return eb;
+}
 
 IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
                                        const Node& src) {
-    if (!arg || !param_t || param_t->kind != TypeKind::Struct
-        || !param_t->class_def) {
-        return to_rvalue(std::move(arg));
-    }
-    if (arg->kind == IrKind::Placeholder) return arg;
-    peel_forwarded_addrof(arg);
-    // #475 — a `D` argument at a `B` by-value parameter slices to the
-    // base subobject FIRST, so the copy below sees a real `B`.
-    slice_to_base_subobject(arg, param_t, src);
-    Class* cls = param_t->class_def;
-    if (!class_passed_by_address(cls)) {
-        // Trivial copy, trivial destructor: the bitwise `Value` copy
-        // is the semantics, and the callee's slot is its own object.
-        return to_rvalue(std::move(arg));
-    }
-    // #1023 — no type at all: never an image of a by-address class.
-    // The predicate and the reason spelling are shared with the other
-    // two ownership funnels (require_typed.h, C1 of #1051).
-    if (IrNodePtr ph = require_typed(*this, *arg, TypePos::ByValueParam,
-                                     "by-value parameter of ", cls, src)) {
-        return ph;
-    }
-    TypePtr arg_t = arg->type;
-    if (arg_t && arg_t->kind == TypeKind::Reference) arg_t = arg_t->pointee;
-    if (!arg_t || arg_t->kind != TypeKind::Struct || arg_t->class_def != cls) {
-        // A value of some other type reaching a class parameter. The
-        // conversions that could have made it a `cls` object
-        // (`maybe_convert_arg_via_ctor`, `apply_user_conversion`) run
-        // BEFORE this funnel and declined; passing the value keeps
-        // today's behaviour — the callee's by-address arm falls
-        // through to value semantics for a non-pointer payload.
-        return to_rvalue(std::move(arg));
-    }
-    TypePtr addr_t = module_->types.reference_to(param_t, RefKind::LValue);
-    const ArgShape shape = classify_arg(*arg);
-    if (shape == ArgShape::Prvalue) {
-        // [class.copy.elision]/1 — the prvalue's result object IS the
-        // parameter object: no constructor runs, and whatever temp the
-        // prvalue lives in is already registered with the enclosing
-        // full-expression frame (or `bind_ref` materialises it into
-        // one now). Pass its address.
-        return bind_ref(std::move(arg), addr_t, src);
-    }
-    // A glvalue, or a value image of one: the parameter is a DISTINCT
-    // object, constructed from the argument. Which constructor is the
-    // argument's value category — read off the AST by
-    // `ctor_pick_arg_type` (lvalue → `C(const C&)`, xvalue →
-    // `C(C&&)`, a const rvalue → the copy, #648/#793) — except for an
-    // image, which is copied from whatever it is an image of: a
-    // mixed conditional `c ? a : T(9)` copy-initialises from the
-    // lvalue arm ([expr.cond]/4), so the caller's `a` must survive.
-    // DEVIATION FROM CLANG, deliberate: on the prvalue arm this costs
-    // one extra copy (clang initialises the parameter from the arm's
-    // temporary directly). Safe beats exact — the alternative is a
-    // per-arm construction into one parameter slot.
-    IrNodePtr built = copy_or_move_into_slot(std::move(arg), param_t, src,
-                                             static_cast<int>(shape),
-                                             /*reg=*/true,
-                                             "by-value parameter of ");
-    if (!built || built->kind == IrKind::Placeholder) return built;
-    // `Construct` + `var_ref` → `ExprBlock{ ExprStmt(Construct);
-    // &tmp }` (bind_ref's #652 carve-out): the object is built in the
-    // registered slot and its address is the argument. A `Materialize`
-    // (the dtor-only bitwise copy) binds the same way.
-    return bind_ref(std::move(built), addr_t, src);
+    // [expr.call]/7 + [class.copy.elision]/1, as parameters: the
+    // parameter object is a temporary of the CALLER's full-expression
+    // (`FullExpr`), and the callee's slot takes its ADDRESS
+    // (D2'/#1004). Which constructor runs — lvalue → copy, xvalue →
+    // move, an alias image → always a copy ([expr.cond]/4) — is the
+    // funnel's `ArgShape`, read off `src` exactly as before.
+    OwnedValue owned = own_into(std::move(arg), param_t, src,
+                                ConsumerKind::ByValueParam,
+                                SlotPolicy::FullExpr);
+    return owned.as_address(*this, src);
 }
 
-// The D2 copy/move core shared by `init_by_value_param` (registered
-// slot, address wanted) and `own_aggregate_element` (unregistered slot,
-// value wanted): construct `arg` — a glvalue or an alias image of class
+// The D2 copy/move stage of `own_into`, and since #1050 B2 its only
+// caller: construct `arg` — a glvalue or an alias image of class
 // `param_t` — into a fresh slot with the constructor its value category
 // selects. Returns the `Construct` (or the `Materialize` of a dtor-only
 // bitwise copy), both carrying `var_ref` = the slot, or a Placeholder
-// prefixed with `what` when the copy/move cannot run.
+// prefixed with `what` when the copy/move cannot run. `reg` is
+// `SlotPolicy` in its pre-B7 bool form: `FullExpr` registers the slot
+// with the enclosing full-expression frame, `ConsumerOwns` leaves it to
+// the field that takes the value.
 IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
                                           const Node& src, int shape_i,
                                           bool reg, const char* what) {
@@ -373,138 +509,33 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
     return cn;
 }
 
-// #1000 — see lower_internal.h. The conditional-arm half of D2.
+// #1000 — see lower_internal.h. The conditional-arm entry to the
+// funnel. [expr.cond]/4: a glvalue arm of a PRVALUE conditional is
+// copy-initialised into the result object, so the arm has to become an
+// object of its own — registered with the full expression, because the
+// conditional as a whole is then the prvalue shape
+// `elide_prvalue_into` / `classify_arg` already recognise. It takes
+// the object as BUILT (`release`): the conditional's own consumer
+// decides whether that becomes an address or a value.
 IrNodePtr Lowerer::own_conditional_arm(IrNodePtr val, TypePtr target,
                                        const Node& src) {
-    if (!val || !target || target->kind != TypeKind::Struct
-        || !target->class_def) {
-        return val;
-    }
-    if (val->kind == IrKind::Placeholder) return val;
-    Class* cls = target->class_def;
-    if (!class_passed_by_address(cls)) return val;
-    peel_forwarded_addrof(val);
-    // #1044 — the third funnel gets #1023's guard. An arm with no
-    // usable type of its own is exactly what the by-value-parameter
-    // and aggregate-element funnels already refuse: `to_rvalue` below
-    // would read it out as a bitwise IMAGE of a by-address class, so
-    // the conditional's result and whatever the arm named would both
-    // own the same heap. There is no honest value image, so this is a
-    // Placeholder — loud at lowering, and a trap with #980's backtrace
-    // if the site is ever reached.
-    if (IrNodePtr ph = require_typed(*this, *val, TypePos::ConditionalArm,
-                                     "conditional operand of ", cls, src)) {
-        return ph;
-    }
-    TypePtr vt = val->type;
-    if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
-    if (!vt || vt->kind != TypeKind::Struct || vt->class_def != cls) {
-        // A derived arm, or some other type: the conversion routes own
-        // whatever they build, and a slice here would be a second
-        // policy for [expr.cond]/6. Leave it to the consumer.
-        return val;
-    }
-    const ArgShape shape = classify_arg(*val);
-    // A prvalue arm already computes its result object in a slot of its
-    // own — [class.copy.elision]/1 makes that object the conditional's
-    // result. Nothing to do.
-    if (shape == ArgShape::Prvalue) return val;
-    IrNodePtr built = copy_or_move_into_slot(std::move(val), target, src,
-                                             static_cast<int>(shape),
-                                             /*reg=*/true,
-                                             "conditional operand of ");
-    return built;
+    OwnedValue owned = own_into(std::move(val), target, src,
+                                ConsumerKind::CondArm, SlotPolicy::FullExpr);
+    return owned.release();
 }
 
-// #1004 — see lower_internal.h. The element half of D2: same
-// classification as a by-value parameter, but the object is built in an
-// UNREGISTERED slot and its VALUE is what the aggregate stores, so the
-// field is the one owner and nothing destroys the slot behind it.
+// #1004 — see lower_internal.h. The element entry to the funnel: the
+// same classification a by-value parameter gets, but the object is
+// built in an UNREGISTERED slot (`ConsumerOwns`) and its VALUE is what
+// the aggregate stores — the field is the one owner, and nothing
+// destroys the slot behind it. Takes the RAW `lower_expr` result;
+// `as_value` decays every pass-through path itself.
 IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
                                          const Node& src) {
-    // `val` is the RAW lowered expression (not yet `to_rvalue`'d): the
-    // classification below reads the same shapes `init_by_value_param`
-    // sees from a call site. Every pass-through path decays it.
-    if (!val || !target || target->kind != TypeKind::Struct
-        || !target->class_def) {
-        return to_rvalue(std::move(val));
-    }
-    if (val->kind == IrKind::Placeholder) return val;
-    Class* cls = target->class_def;
-    peel_forwarded_addrof(val);
-    // #1013 — a DERIVED element at a base-class slot (`struct SB { B b;
-    // int k; }; SB s{d, 1}` with `struct D : B`, and the C++17
-    // aggregate-with-base form `struct DA : B { int k; }; DA da{src,
-    // 8}`) narrows to its base subobject FIRST, exactly as #475 does at
-    // a by-value parameter. Without it the classification below sees
-    // `vt->class_def != cls`, passes the value through, and the field
-    // took a bitwise image of the WHOLE `D` — no copy ctor ran, the
-    // source kept owning what the aggregate held (double free at exit)
-    // and, for a base at a non-zero offset, the field read garbage.
-    slice_to_base_subobject(val, target, src);
-    if (!class_passed_by_address(cls)) return to_rvalue(std::move(val));
-    // #1023 — same rule at an aggregate element: an untyped value
-    // stored into a by-address field is the same unowned image.
-    if (IrNodePtr ph = require_typed(*this, *val, TypePos::AggregateElement,
-                                     "aggregate element of ", cls, src)) {
-        return ph;
-    }
-    TypePtr vt = val->type;
-    if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
-    if (!vt || vt->kind != TypeKind::Struct || vt->class_def != cls) {
-        // Some other type at a class-typed element: not ours to own.
-        // A converting-ctor source must reach this funnel through
-        // `own_converted_aggregate_element` (#1042), which converts
-        // FIRST and then hands the prvalue back here; a caller that
-        // converts after this call keeps a registered slot alive.
-        return to_rvalue(std::move(val));
-    }
-    const ArgShape shape = classify_arg(*val);
-    if (shape == ArgShape::Prvalue) {
-        // [class.copy.elision]/1 — the prvalue's result object IS the
-        // element; whatever slot it lives in is not destroyed behind
-        // the aggregate.
-        //
-        // #1012 — that used to be asserted ("the aggregate builders
-        // never register one") rather than enforced, and it was false:
-        // `T(1)` at an element reaches `lower_call_expr`'s ctor-call
-        // prvalue route (lower_call.cpp), which registers its result
-        // slot with the enclosing full-expression frame the moment it
-        // mints it — before it can know who consumes the value. The
-        // aggregate then STORED that object's image into the field and
-        // the frame ran `~T` on the slot at the end of the declaration
-        // statement, so `One o{T(1), 2}` left `o.t` a destroyed image
-        // (an RAII counter read 0 while `o` was alive; for an owning
-        // member, a freed pointer). Revoke the registration: the field
-        // is now the object's one owner and the enclosing class's
-        // destructor is what ends its life.
-        if (Variable* slot = prvalue_result_slot(*val)) {
-            unregister_temp(slot);
-        }
-        return to_rvalue(std::move(val));
-    }
-    IrNodePtr built = copy_or_move_into_slot(std::move(val), target, src,
-                                             static_cast<int>(shape),
-                                             /*reg=*/false,
-                                             "aggregate element of ");
-    if (!built || built->kind == IrKind::Placeholder) return built;
-    if (built->kind == IrKind::Materialize) {
-        // `Materialize` stores into the slot and yields the value.
-        return built;
-    }
-    // `ExprBlock{ ExprStmt(Construct); tmp }` — build, then read the
-    // slot back as the element's value.
-    Variable* tmp = built->var_ref;
-    auto stmt = make_node(IrKind::ExprStmt, src);
-    stmt->children.push_back(std::move(built));
-    auto read = make_node(IrKind::VarRef, src);
-    read->var_ref = tmp;
-    read->type = target;
-    auto eb = make_node(IrKind::ExprBlock, src);
-    eb->type = target;
-    eb->children.push_back(std::move(stmt));
-    eb->children.push_back(to_rvalue(std::move(read)));
-    return eb;
+    OwnedValue owned = own_into(std::move(val), target, src,
+                                ConsumerKind::AggregateElement,
+                                SlotPolicy::ConsumerOwns);
+    return owned.as_value(*this, src);
 }
 
 // #1042 — see lower_internal.h. Convert FIRST, then own: the funnel's
@@ -556,15 +587,12 @@ IrNodePtr Lowerer::own_converted_aggregate_element(IrNodePtr val,
 // ---------------------------------------------------------------------
 namespace {
 
-enum class ConsumerKind {
-    // Parameter slots — the address invariant.
-    CallArg, VirtualCallArg, CtorArg, NewCtorArg,
-    // Value slots — the "constructed, not imaged" invariant.
-    AggregateElement, AssignRhs, VarDeclInit, ReturnValue, NewInit,
-    MaterializeInit,
-    Count
-};
-
+// `ConsumerKind` itself now lives in lower_internal.h — it is the
+// funnel's vocabulary as much as the census's (#1050 B2). The two
+// funnel-side kinds (`ByValueParam`, `CondArm`) never appear below:
+// this walk sees the four node positions a parameter address can
+// reach, which are the census's refinement of `ByValueParam`, and a
+// conditional arm has no slot of its own to check.
 const char* consumer_name(ConsumerKind k) {
     switch (k) {
         case ConsumerKind::CallArg:          return "Call";
@@ -577,6 +605,8 @@ const char* consumer_name(ConsumerKind k) {
         case ConsumerKind::ReturnValue:      return "ReturnValue";
         case ConsumerKind::NewInit:          return "NewInit";
         case ConsumerKind::MaterializeInit:  return "MaterializeInit";
+        case ConsumerKind::ByValueParam:     return "ByValueParam";
+        case ConsumerKind::CondArm:          return "CondArm";
         default:                             return "?";
     }
 }
@@ -592,6 +622,14 @@ struct ByValVerifier {
     // the self-interpretation corpus; the `bool(...)` shape is the one
     // `by_address` already proved lowerable.
     std::function<bool(const IrNode&)> owned_slot;   // prvalue_result_slot != null
+    // #1050 B2 — does this child name a slot the OWNERSHIP FUNNEL
+    // issued (`Variable::owned_by_funnel`)? `owned_slot` above accepts
+    // any temp, which is all the census could ask before there was one
+    // funnel; this asks the stronger question the target design states,
+    // "a funnel-minted slot or a registered OwnedValue". Additive: it
+    // never changes `checked` / `bad`, so a kind's numbers stay
+    // comparable across the whole B wave.
+    std::function<bool(const IrNode&)> funnel_slot;
     const Function* fn = nullptr;
     std::size_t bad = 0;
     std::size_t checked = 0;
@@ -599,6 +637,7 @@ struct ByValVerifier {
     std::size_t skipped_untyped_slots = 0;    // value slots with no IR type
     std::size_t per_checked[kConsumerCount] = {};
     std::size_t per_bad[kConsumerCount] = {};
+    std::size_t per_funnel[kConsumerCount] = {};
 
     // Is `t` a class this lowering passes / owns by address?
     Class* by_addr_class(TypePtr t) {
@@ -618,6 +657,9 @@ struct ByValVerifier {
         if (!by_addr_class(pt)) return;
         ++checked;
         ++per_checked[static_cast<std::size_t>(kind)];
+        if (funnel_slot && funnel_slot(*child)) {
+            ++per_funnel[static_cast<std::size_t>(kind)];
+        }
         if (child->kind == IrKind::Placeholder) return;
         if (child->type && child->type->kind == TypeKind::Reference) return;
         ++bad;
@@ -648,6 +690,9 @@ struct ByValVerifier {
         Class* cls = by_addr_class(target);
         if (!cls) return;
         ++per_checked[static_cast<std::size_t>(kind)];
+        if (funnel_slot && funnel_slot(*child)) {
+            ++per_funnel[static_cast<std::size_t>(kind)];
+        }
         if (child->kind == IrKind::Placeholder) return;
         // The funnel's own output: `ExprBlock{ ExprStmt(Construct); read }`
         // and the bare `Construct` / `Materialize` both name a temp
@@ -790,6 +835,24 @@ void Lowerer::verify_by_value_args() {
     ByValVerifier v;
     v.by_address = [this](Class* c) { return class_passed_by_address(c); };
     v.owned_slot = [this](const IrNode& n) { return prvalue_result_slot(n) != nullptr; };
+    // The same bool-returning shape as `by_address` and `owned_slot`
+    // (a `std::function` with a POINTER return is mis-lowered by
+    // cpplet itself, #1056, and this file is self-interpreted). Peels
+    // the two wrappers a funnel result reaches a slot through: an
+    // `ExprBlock` tail, and the `&tmp` an address consumer takes.
+    v.funnel_slot = [this](const IrNode& n) {
+        const IrNode* p = &n;
+        if ((p->kind == IrKind::ExprBlock || p->kind == IrKind::Block)
+            && !p->children.empty() && p->children.back()) {
+            p = p->children.back().get();
+        }
+        if (p->kind == IrKind::UnaryOp && p->un_op == UnOp::AddrOf
+            && !p->children.empty() && p->children[0]) {
+            p = p->children[0].get();
+        }
+        Variable* slot = prvalue_result_slot(*p);
+        return slot != nullptr && slot->owned_by_funnel;
+    };
     for (const auto& fn : module_->functions) {
         if (!fn || !fn->body) continue;
         v.fn = fn.get();
@@ -802,6 +865,18 @@ void Lowerer::verify_by_value_args() {
         std::fprintf(stderr, "[ownership] %-16s checked=%zu bad=%zu\n",
                      consumer_name(static_cast<ConsumerKind>(i)),
                      v.per_checked[i], v.per_bad[i]);
+    }
+    // #1050 B2 — the invariant the census could not state before there
+    // was one funnel: of the class-typed slots checked above, how many
+    // hold an object whose ownership `own_into` decided. Printed on its
+    // own lines so the `checked=`/`bad=` rows stay byte-comparable with
+    // the B1 baseline. A kind the funnel does not serve yet reads 0;
+    // driving each of them up to `checked` is what steps B3-B7 do.
+    for (std::size_t i = 0; i < kConsumerCount; ++i) {
+        if (!v.per_funnel[i]) continue;
+        std::fprintf(stderr, "[ownership] %-16s funnel-issued=%zu\n",
+                     consumer_name(static_cast<ConsumerKind>(i)),
+                     v.per_funnel[i]);
     }
     // #1050 C0 disclosure: the parameter arm gives up on a parameter
     // with no IR type at all (the `!param->type` skip above), so an

@@ -117,9 +117,45 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
    arms for aggregate `Construct`, `Assign`, `VarDecl` init, `Return`, `New` 2/5,
    `Materialize`, per `ConsumerKind`; land with a recorded non-zero baseline.
    Pins: harness self-test + unit. Goldens: none (env-gated stderr).
-2. **Introduce `OwnedValue`/`SlotPolicy`/`own_into`**; re-express the three
-   existing entry points on it. Byte-identical IR. Pins: `tree_interp`
-   `byval_param_*`/`aggregate_*` (86), `tree_ir` (14), full std. Goldens: none.
+2. ~~**Introduce `OwnedValue`/`SlotPolicy`/`own_into`**; re-express the three
+   existing entry points on it.~~ **DONE** (#1050 B2, 2026-08-28, base
+   27e5b59e). `ConsumerKind` / `SlotPolicy` / `OwnDecision` / `OwnedValue`
+   live in lower_internal.h — `ConsumerKind` is now ONE enum shared with
+   the B1 census (its four `*Arg` values are the census's refinement of
+   the funnel's `ByValueParam`; `AggregateElement`, `AssignRhs`,
+   `VarDeclInit`, `ReturnValue`, `NewInit` are the slots B3-B6 will fill
+   from the funnel side). `Lowerer::own_into(raw, target, src, kind,
+   policy)` is the single classify → elide/copy/move → register body;
+   `init_by_value_param`, `own_aggregate_element` and
+   `own_conditional_arm` are four-line adapters differing ONLY in their
+   `ConsumerKind`, their `SlotPolicy` and which accessor of the token they
+   ask for — `as_address` (#1004: a parameter takes `&temp`), `as_value`
+   (an element takes the value), `release` (a conditional arm takes the
+   object as built). The address-vs-value distinction is therefore an
+   accessor, not a fourth code path, exactly as §Target design (a)
+   requires. `OwnedValue`'s constructor is private with `Lowerer` its only
+   friend, so a consumer cannot fabricate ownership it never went through.
+   Two per-consumer bits survive as an `OwnTraits` row rather than a
+   merged sequence, because they are the only ORDER the three legs
+   genuinely disagreed on and the order is visible in the node a DECLINED
+   value passes through: `slice_to_base` (#475/#1013 — a parameter and an
+   element narrow a derived source to its base subobject, a conditional
+   arm leaves [expr.cond]/6 to its consumer) and `peel_early` (a
+   forwarded `&` is peeled before the by-address gate for the two legs
+   that decay on decline, after it for the arm that hands its raw node
+   back). `SlotPolicy::{ElidedInto,ModuleStatic}` are declared and
+   unproduced — B4/B5 and the `__ginit_` hole supply them.
+   The census gained the arm the target design asks for: `own_into`
+   stamps `Variable::owned_by_funnel` on every slot it mints or elides
+   into, and `verify_by_value_args` prints a per-kind
+   `funnel-issued=N` line beside the existing `checked=`/`bad=` rows
+   (which stay byte-identical, so the B1 baseline table above is still
+   the comparison). Driving `funnel-issued` up to `checked` for every
+   kind IS steps B3-B7; B8's `bad=0` is the same statement from the
+   other side. Verified byte-identical: `--dump-tree-ir` over all 15
+   `tree_ir` + 1247 `tree_interp` + 116 `tests/std/{memory,vector,string}`
+   programs, 0 diffs; `CPPLET_DBG_OWNERSHIP` checked/bad totals unchanged
+   over the 79 ownership tests and the 9 probes. Goldens: none.
 3. **Element/field bypasses**: ~~`emit_array_assigns`~~ (#1046, done — local and
    global array), `emit_il_backing_elem`, base
    brace-elision `:3259`, `build_class_init_prvalue:466`, closure capture
