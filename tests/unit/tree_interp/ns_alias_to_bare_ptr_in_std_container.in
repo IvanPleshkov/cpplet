@@ -1,0 +1,13 @@
+// E: alias-peel leg, alias target BARE — the residual of A, isolated.
+#include <vector>
+namespace ir {
+struct Variable { int id; };
+using VarPtr = const Variable*;    // target spelled BARE
+int check() {
+    static Variable a{7};
+    std::vector<VarPtr> v;
+    v.push_back(&a);
+    return v[0]->id == 7 ? 42 : 50;
+}
+}
+int main() { return ir::check(); }

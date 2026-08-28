@@ -286,8 +286,13 @@ bool spell_tid_canonical(const Node& n, std::string& out,
                     // Attempt-and-rollback, like the engine: an
                     // unspellable target falls back to the literal
                     // alias name rather than a half-written key.
+                    // The flags travel INTO the peeled target (#1043):
+                    // `using TypePtr = const Type*;` in `namespace ir`
+                    // must key `vector<const ir::Type*>` like the
+                    // engine does, or the walk drifts from the key.
                     std::string scratch;
-                    if (spell_tid_canonical(*tgt, scratch)) {
+                    if (spell_tid_canonical(*tgt, scratch, allow_owner_prefix,
+                                            allow_ns_prefix)) {
                         out += scratch;
                         return true;
                     }
