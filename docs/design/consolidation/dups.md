@@ -18,10 +18,10 @@ file), `spell_type`/`spell_impl` (different signatures per file).
 | `child_at` — object_class.cpp:16, merge_program.cpp:110, validate_{const_correctness:26, member_access:24, pointer_init:26, out_of_line_defs:25, redefinitions:27, subscript_arity:24}.cpp | bounds-checked `n.children[i]` | `return i < n.children.size() ? n.children[i].get() : nullptr;` | **agrees** — all 8 bodies byte-identical. Largest blast radius, zero live risk; pure hoist. |
 | `is_auto_builtin` — abbreviated_templates.cpp:12, bind_capture_types.cpp:18, resolve_auto.cpp:15 | is a type node the bare `auto` builtin | `n.kind==BuiltinType && n.keyword_id==KeywordId::Auto` | agrees — byte-identical x3. |
 | `peel_parens` — validate_{ambiguous_calls:156, narrowing:117, void_usage:57}.cpp | strip enclosing `(...)` wrappers | while ParenExpr with 1 child, descend | agrees — byte-identical x3. |
-| `peel_cv` — object_class.cpp:20, validate_subscript_arity.cpp:28, validate_ambiguous_calls.cpp:166 | strip `QualifiedType` (cv) wrapper | while QualifiedType, take child 0 | object_class.cpp/validate_subscript_arity.cpp route through the shared `child_at` (identical); validate_ambiguous_calls.cpp inlines `t->children[0].get()` directly with its own `!t->children.empty()` guard instead of calling `child_at`. Same output today, but it is a THIRD hand-copy of the guard logic `child_at` exists to centralize — proves the family compounds (a helper gets re-invented even where its own sibling function already uses the canonical one two lines away in the same file). |
+| `peel_cv` — object_class.cpp:20, validate_subscript_arity.cpp:28, validate_ambiguous_calls.cpp:166 | strip `QualifiedType` (cv) wrapper | while QualifiedType, take child 0 | object_class.cpp/validate_subscript_arity.cpp route through the shared `child_at` (identical); validate_ambiguous_calls.cpp inlines `t->children[0].get()` directly with its own `!t->children.empty()` guard instead of calling `child_at`. Same output today, but it is a THIRD hand-copy of the guard logic `child_at` exists to centralize — proves the family compounds (a helper gets re-invented even where its own sibling function already uses the canonical one two lines away in the same file). **DONE in #1052 D2** — one `peel_cv` in `src/semantics/ast_helpers.h`. |
 | `is_synthesised_name` — validate_ambiguous_calls.cpp:20, validate_redefinitions.cpp:35 | is a compiler-synthesized (`__`-prefixed) name | `name.size()>=2 && name[0]=='_' && name[1]=='_'` | agrees — byte-identical x2. |
 | `is_lvalue_arg` — deduce.cpp:27, overload.cpp:770 | thin wrapper | both: `return value_category::is_lvalue_expr_shape(e);` | agrees — byte-identical x2, but both are pure pass-throughs to the SAME shared function already — the duplication is the wrapper itself, not divergent logic. |
-| ctor-callability — `ctor_has_runtime_body` (callable_select.cpp:635, the canonical `[P6] RequireRuntimeBody`), `ctor_callable` lambda (lower_bodies.cpp:395), `spelled_callable` (lower_collect.cpp:3774) | "will this ctor have a body once the pipeline reaches it" (declared-only vs `= default` vs out-of-line #928 `has_pending_definition`) | canonical: early-return on `is_deleted`, then body / pending / CtorDef-not-deleted | functionally equivalent today (verified by hand: the two copies restructure the same 3-fact truth table, output-identical for all 8 boolean combinations) but textually independent — and lower_collect.cpp:3774-3780 computes `spelled_callable` and THEN calls `callable_select::ctor_has_runtime_body(fd)` on the next line (3780), i.e. the canonical predicate is already in scope right next to its own hand-rolled reimplementation. #1012 review named this pair explicitly. |
+| ctor-callability — `ctor_has_runtime_body` (callable_select.cpp:635, the canonical `[P6] RequireRuntimeBody`), `ctor_callable` lambda (lower_bodies.cpp:395), `spelled_callable` (lower_collect.cpp:3774) | "will this ctor have a body once the pipeline reaches it" (declared-only vs `= default` vs out-of-line #928 `has_pending_definition`) | canonical: early-return on `is_deleted`, then body / pending / CtorDef-not-deleted | functionally equivalent today (verified by hand: the two copies restructure the same 3-fact truth table, output-identical for all 8 boolean combinations) but textually independent — and lower_collect.cpp:3774-3780 computes `spelled_callable` and THEN calls `callable_select::ctor_has_runtime_body(fd)` on the next line (3780), i.e. the canonical predicate is already in scope right next to its own hand-rolled reimplementation. #1012 review named this pair explicitly. **DONE in #1052 D5** — both copies deleted, all five call sites route to `ctor_has_runtime_body`. |
 | `own_conditional_arm` (lower_byval.cpp:407) vs `init_by_value_param` (:257) / `own_aggregate_element` (:441) | "is this by-address-class value untyped, and if so refuse it as a Placeholder instead of an unowned image (#1023)" | `init_by_value_param`:274 and `own_aggregate_element`:464 both call `arg_type_unusable(*arg)` and return a `placeholder(...)` before ever reading `->type` further | **PROVEN DISAGREEMENT**: `own_conditional_arm` never calls `arg_type_unusable` at all — it goes straight from `peel_forwarded_addrof` to `TypePtr vt = val->type; ... if (!vt \|\| ...) return val;` (lines 415-420), silently returning the untyped value instead of a Placeholder. The `#1000` conditional-arm path is missing the `#1023` fix its two by-value-funnel siblings both got. |
 | control-keyword walk-back (#1017, open) — expr_stmt.cpp:199-208, cast_unary_ambig.cpp:83-92, unary_prefix.cpp:96-102 | skip left over `AttributeList`/`constexpr`, test if the preceding `TokenKw` is a condition-taking keyword, so `var-decl` defers to the real statement rule | If/For/Switch/While | **PROVEN DISAGREEMENT** (verified by reading, matches the issue): expr_stmt.cpp and cast_unary_ambig.cpp test all four (`If, For, Switch, While`); unary_prefix.cpp:100-102 tests only `While, If, Switch` — `for` is missing, so `for (...) *p = 1;` takes a different code path than the other three statement heads. |
 | alias-duplicate detection — merge_program.cpp:247-256 (Opaque bucket, cross-TU merge) vs scope_builder.cpp:2550-2591 (#1024, within-TU scope build) | "is this alias declaration a duplicate of one already registered" | merge_program: exact **textual** spelling equality of the whole decl (`e.key += spell(top)`), fires when the SAME TU-merge entity list is deduped across TUs | scope_builder's #1024 mechanism instead does within-one-TU **structural** `types_equal` on the alias TARGET only (`find_direct` + `decl_visible_in_tu` + non-template + `types_equal(*prev_target, *target)`), independently reached and independently reasoned about (own review file, run/local/1024-review.md, notes #3: "a same-TYPE different-SPELLING redeclaration … still registers two" — a case merge_program's textual check would also miss, for a different reason). Two independently-maintained notions of "duplicate alias", neither aware of the other's edge cases. |
@@ -110,7 +110,14 @@ suite only where noted.
 2. **Fold `peel_cv`'s inline copy** (validate_ambiguous_calls.cpp:166)
    into the hoisted `child_at`-based one; verify with an empty-children
    probe. Gate: `validate*/`+`tree_interp/` ambiguous-call goldens.
-   ~30 min Opus.
+   ~30 min Opus. **DONE (#1052 D2)** — `src/semantics/ast_helpers.h`
+   created with `child_at` + `peel_cv` (namespace `ast_helpers`, so it
+   cannot collide via ADL with the anon-namespace `child_at` copies step
+   1 still has to remove); all three `peel_cv` definitions deleted and
+   re-pointed at it. The inline copy's only divergence was handing back
+   a CHILDLESS `QualifiedType` where the shared one returns null; both
+   of its call sites feed `classify_arith`, which answers false for
+   null and for any non-`BuiltinType` kind alike. No golden moved.
 3. **Fix `own_conditional_arm`'s missing `#1023` guard** (file a new
    issue first) — real behavior change: untyped by-address arm now
    Placeholders instead of passing through. Land BEFORE step 4. Repro
@@ -127,6 +134,20 @@ suite only where noted.
    output-identical truth table, no golden should move. Gate:
    `tree_interp/` ctor + `dump_instantiations/`. ~40 min Opus,
    delegable; ship the equivalence proof in the commit message.
+   **DONE (#1052 D5)** — both copies deleted; the four
+   `build_ctor_mem_init_prologue` uses and `array_fields_lowerable` now
+   call `callable_select::ctor_has_runtime_body` directly. Proof:
+   `spelled_callable` was ANDed with the shared predicate on the very
+   next line, and the copies could only differ from it on "deleted AND
+   already has a body" (copy: true, shared: false), so the conjunction
+   already WAS the shared predicate; that row is unreachable because
+   `= delete` on a ctor parses to a `CtorDecl` (ctor_decl.cpp:44), which
+   queues no `pending_bodies_` job (lower_collect.cpp:1761) and matches
+   no `fill_*` synthesis (those require `is_defaulted`, the sibling
+   branch of the same `if`). Empirically: `--dump-tree-ir` byte-identical
+   over 1313 programs (unit tree_ir + tree_interp, std/memory,
+   std/utility). Pin test:
+   `tests/unit/tree_interp/ctor_runtime_body_shapes.in`.
 6. **Fix `#1017`**: hoist `is_condition_keyword`/
    `condition_keyword_before` into rule_helpers.h, point the three
    parser rules at it, add the missing `for` case. Gate: `tree_interp/`

@@ -3766,18 +3766,15 @@ bool Lowerer::array_fields_lowerable(Class* c) {
             continue;
         }
         if (total == 0 || total > kArrayMemberUnrollLimit) return false;
-        // The default ctor the prologue emitters would call, under
-        // BOTH callability notions the two of them use.
+        // The default ctor the prologue emitters would call. #1052 D5
+        // — this used to AND the shared predicate with a hand-rolled
+        // `spelled_callable` spelled out right above the call to it;
+        // the two agree on every input (the copy could only differ on
+        // "deleted AND has a body", where it said true and the shared
+        // one false, so the conjunction was the shared one anyway).
         Function* fd = pick_constructor(elem->class_def,
                                         std::vector<TypePtr>{});
         if (!fd) return false;
-        const bool spelled_callable =
-            fd->body
-            || (fd->has_pending_definition
-                && (!fd->ast_back || !fd->ast_back->is_deleted))
-            || (fd->ast_back && fd->ast_back->kind == NodeKind::CtorDef
-                && !fd->ast_back->is_deleted);
-        if (!spelled_callable) return false;
         if (!callable_select::ctor_has_runtime_body(fd)) return false;
         any = true;
     }

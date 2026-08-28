@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "lexer/token.h"
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
@@ -163,12 +164,12 @@ const Node* peel_parens(const Node* e) {
 
 // Top-level cv-qualification on a by-value parameter is not part of the
 // function's signature ([dcl.fct]/5), so `const int` ranks as `int`.
-const Node* peel_cv(const Node* t) {
-    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
-        t = t->children[0].get();
-    }
-    return t;
-}
+// #1052 D2 — one `peel_cv`; the inline copy that stood here differed
+// only in handing back a CHILDLESS `QualifiedType` unchanged where the
+// shared one returns null, and both call sites feed the result straight
+// to `classify_arith`, which answers false for null and for every kind
+// that is not `BuiltinType` alike.
+using ast_helpers::peel_cv;
 
 bool fits_int(std::int64_t v) {
     return v >= -(std::int64_t{1} << 31) && v <= (std::int64_t{1} << 31) - 1;

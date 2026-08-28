@@ -1,5 +1,7 @@
 #include "ir/lower_internal.h"
 
+#include "ir/callable_select.h"
+
 // Body-lowering driver and the per-body setup utilities.
 //
 //   lower_bodies               — the post-collection sweep that
@@ -391,22 +393,22 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     // and leaves it zero-filled (#211). Declared-only / body-less
     // `= default` ctors are filtered out before this by the
     // CtorDecl/is_defaulted guards, so a CtorDef here always grows a
-    // body later.
-    auto ctor_callable = [](const Function* fc) {
-        if (!fc) return false;
-        if (fc->body) return true;
-        if (fc->has_pending_definition) {
-            return !fc->ast_back || !fc->ast_back->is_deleted;
-        }
-        return fc->ast_back
-            && fc->ast_back->kind == NodeKind::CtorDef
-            && !fc->ast_back->is_deleted;
-    };
+    // body later. That question has ONE answer in this compiler:
+    // `callable_select::ctor_has_runtime_body` ([P6]
+    // RequireRuntimeBody). The hand-rolled copy that used to sit here
+    // was output-identical to it on every reachable input (#1052 D5);
+    // it differed only on "deleted AND already has a body", which the
+    // parser makes unreachable — `= delete` yields a `CtorDecl`, so no
+    // `pending_bodies_` job is queued and no `fill_*` synthesis
+    // applies (those require `is_defaulted`, the sibling branch of the
+    // same `if`).
     auto emit_base_ctor_call = [&](Class* base, Function* base_ctor,
                                     std::vector<IrNodePtr>&& arg_irs,
                                     const std::vector<const Node*>& arg_asts,
                                     const Node& src) -> IrNodePtr {
-        if (!ctor_callable(base_ctor)) return nullptr;
+        if (!callable_select::ctor_has_runtime_body(base_ctor)) {
+            return nullptr;
+        }
         std::size_t base_slot = find_base_slot(base);
         if (base_slot == SIZE_MAX) return nullptr;
         auto call = make_node(IrKind::Call, src);
@@ -843,7 +845,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // by nobody.
         if (!cls || !cls->array_fields_ctor_owned) return false;
         Function* fd = pick_constructor(elem->class_def, /*args=*/{});
-        if (!fd || !ctor_callable(fd)) return false;
+        if (!callable_select::ctor_has_runtime_body(fd)) return false;
         std::size_t total = 1;
         for (std::uint32_t d : dims) {
             total *= static_cast<std::size_t>(d);
@@ -915,7 +917,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // Callable now (synthesized / filled `= default` body) or
         // later (user CtorDef whose body is still pending in this
         // phase).
-        if (!ctor_callable(fd)) return;
+        if (!callable_select::ctor_has_runtime_body(fd)) return;
         auto this_ref = make_node(IrKind::VarRef, mem_init_list);
         this_ref->var_ref = this_param;
         this_ref->type = this_param->type;
@@ -1166,7 +1168,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 addr->children.push_back(std::move(fa));
                 return addr;
             };
-            if (ctor_callable(fctor) || fctor_is_freshly_instantiated) {
+            if (callable_select::ctor_has_runtime_body(fctor)
+                || fctor_is_freshly_instantiated) {
                 auto call = make_node(IrKind::Call, *c);
                 call->callee = fctor;
                 call->type = module_->types.void_t();

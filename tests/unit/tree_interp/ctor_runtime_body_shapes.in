@@ -1,0 +1,52 @@
+// #1052 D5 — the ctor-callability shapes that `callable_select::
+// ctor_has_runtime_body` now decides alone for the mem-init prologue
+// (lower_bodies.cpp) and the array-member unroll (lower_collect.cpp):
+// a user CtorDef whose body is still queued, a filled `= default`, an
+// out-of-line definition (#928), a deleted ctor next to a callable
+// overload, and a class-typed array member.
+
+struct Inner {
+    int v;
+    Inner() : v(3) {}          // body still pending when owners collect
+};
+
+struct Defaulted {
+    Inner i;
+    Defaulted() = default;     // memberwise body filled by the lowerer
+};
+
+struct OutOfLine {
+    Inner i;
+    int n;
+    OutOfLine();               // declared in class, defined below
+};
+OutOfLine::OutOfLine() : n(11) {}
+
+struct HasDeleted {
+    int v;
+    HasDeleted() = delete;     // never a call target
+    HasDeleted(int x) : v(x) {}
+};
+
+struct HoldsDeleted {
+    HasDeleted h;
+    HoldsDeleted() : h(5) {}
+};
+
+struct ArrayMember {
+    Inner a[2];
+};
+
+int main() {
+    Defaulted a;
+    if (a.i.v != 3) return 50;      // 1. filled `= default` runs Inner()
+    OutOfLine b;
+    if (b.i.v != 3) return 51;      // 2. out-of-line ctor still inits members
+    if (b.n != 11) return 52;       // 3. its own mem-init ran
+    HoldsDeleted c;
+    if (c.h.v != 5) return 53;      // 4. the non-deleted overload was picked
+    ArrayMember d;
+    if (d.a[0].v != 3) return 54;   // 5. array member element 0 constructed
+    if (d.a[1].v != 3) return 55;   // 6. array member element 1 constructed
+    return 42;                      // ran to the end
+}

@@ -77,10 +77,18 @@ sessions, delegable steps in the night runs):
 1. **Instruments first, no behaviour change** — B1 census widening, C0
    `CPPLET_DBG_UNTYPED` census, A7 `KeyId` + `CPPLET_DBG_KEYS` miss-explainer.
    They give every later step a before/after number. Delegable.
-2. **Hoists that cannot change output** — D1, D2, D5 (`ctor_has_runtime_body`),
+2. **Hoists that cannot change output** — D1, ~~D2~~, ~~D5~~
+   (`ctor_has_runtime_body`),
    A1 (`Pos`/`Contract` with the engine re-expressed, byte-identical),
    C1 (lift `arg_type_unusable` / `class_of_operand`). Delegable; a moved
-   golden is a bug.
+   golden is a bug. **D2 and D5 are DONE** (#1052, 2026-08-28): one
+   `peel_cv` in the new `src/semantics/ast_helpers.h`, one
+   ctor-callability predicate (`ctor_callable` and `spelled_callable`
+   deleted). No golden moved; `--dump-tree-ir` byte-identical over 1313
+   programs. D1 still has the `child_at`/`peel_parens` copies to hoist —
+   `ast_helpers.h` already exists as its landing place, and its
+   `ast_helpers` namespace is what keeps the not-yet-deleted
+   anonymous-namespace `child_at` copies from becoming ADL-ambiguous.
 3. **The known bypass/gap fixes as ordinary issues** — #1044, #1045–#1048,
    #1017 (D6), #1042. Delegable with review; they are also the tests the
    later steps must keep green.

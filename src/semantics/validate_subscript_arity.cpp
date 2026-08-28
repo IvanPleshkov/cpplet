@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -25,12 +26,7 @@ const Node* child_at(const Node& n, std::size_t i) {
     return i < n.children.size() ? n.children[i].get() : nullptr;
 }
 
-const Node* peel_cv(const Node* type) {
-    while (type && type->kind == NodeKind::QualifiedType) {
-        type = child_at(*type, 0);
-    }
-    return type;
-}
+using ast_helpers::peel_cv;   // #1052 D2 — one definition
 
 // The WRITTEN type slot of a variable or parameter declaration; null for
 // anything else (functions, types, structured bindings, …). No alias is
