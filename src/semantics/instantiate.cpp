@@ -3399,6 +3399,61 @@ bool is_bare_dependent_name(const Node& arg) {
             && arg.resolved_decl->kind == DeclKind::TemplateParam);
 }
 
+// #1036 — the IDENTITY mapping (`T -> T`, `N -> N`, …: every parameter
+// bound to a bare dependent name spelled EXACTLY like the parameter it
+// binds) asks to materialise a copy of the primary template under the
+// primary's own spelling (`array<T, N>`). #854's SCOPE 2 lets a bare
+// renaming through on purpose — `U -> T` swaps one unbound name for
+// another and the body still resolves the way the primary's does — but
+// the identity is the degenerate member of that family: the "instance"
+// IS the primary, so it adds nothing a use site could ever want, and no
+// object can have that type because the key names unbound parameters.
+//
+// What it costs is not neutral. The registry entry is collected by
+// src/ir/lower_collect.cpp like any other instance and its member
+// bodies are lowered, with every member type still dependent: `T
+// elems[N]` becomes `(Field elems ?)` and each `elems[i]` becomes
+// `Placeholder "subscript: base has no type: elems"`. On the
+// whole-program ladder that single `std::array<T, N>` entry accounts
+// for 11 `elems` + 17 `ambiguous or unresolved name: N` sites (see
+// docs/design/consolidation/untyped.md, family C: the #854 gate is
+// "one-sided — dependent bodies still reach IR").
+//
+// The cut is deliberately narrower than "reject every bare renaming":
+// a DIFFERENT unbound name (`U -> T`) still passes, because std leans
+// on those (`unique_ptr<T[]>`'s `~unique_ptr` binding `del_(ptr_)` to
+// `default_delete::operator()<T>` — tests/unit/tree_interp/
+// cb130_unique_ptr_array_form.in). Only the no-op is refused.
+bool mapping_is_identity(const SubstitutionMap& mapping,
+                         const SubstitutionPackMap& pack_mapping) {
+    if (mapping.empty() && pack_mapping.empty()) return false;
+    auto renames_itself = [](std::string_view param, const Node& v) {
+        if (v.kind != NodeKind::NameRef || v.text != param) return false;
+        // A bare name spelled like the parameter is the identity only
+        // while it does NOT name something else: `struct T {}; S<::T>`
+        // spells the same key `S<T>` but is a real instantiation, so a
+        // NameRef pinned to a non-`TemplateParam` Declaration is not an
+        // identity. Unpinned / dependent leaves are — that is the shape
+        // `array<remove_cv_t<T>, N>` reduces to inside `to_array`'s
+        // own (uninstantiated) body.
+        return !v.resolved_decl
+            || v.resolved_decl->kind == DeclKind::TemplateParam;
+    };
+    for (const auto& kv : mapping) {
+        if (!kv.second) return false;
+        if (!renames_itself(kv.first, *kv.second)) return false;
+    }
+    for (const auto& kv : pack_mapping) {
+        // A pack that expanded to itself is a single element spelled
+        // like the pack; anything else (empty, several elements, a
+        // concrete one) makes the request a real instantiation.
+        if (kv.second.size() != 1) return false;
+        const Node* elem = kv.second.front();
+        if (!elem || !renames_itself(kv.first, *elem)) return false;
+    }
+    return true;
+}
+
 bool mapping_binds_dependent_arg(const SubstitutionMap& mapping,
                                  const SubstitutionPackMap& pack_mapping) {
     auto bad = [](const Node& v) {
@@ -3439,7 +3494,12 @@ Instance* materialize_one(const Node& template_decl,
     // #854 — mapping-malformed: a still-dependent argument in the KEY.
     // Rejected before the registry is consulted so no phantom entry is
     // ever created, aliased, or offered to a later cache hit.
-    if (mapping_binds_dependent_arg(mapping, pack_mapping)) {
+    const bool reject_dependent =
+        mapping_binds_dependent_arg(mapping, pack_mapping);
+    // #1036 — the degenerate member of SCOPE 2, rejected too.
+    const bool reject_identity =
+        !reject_dependent && mapping_is_identity(mapping, pack_mapping);
+    if (reject_dependent || reject_identity) {
         if (std::getenv("CPPLET_DBG_CHAIN")) {
             std::string key;
             if (!spell_canonical(template_decl, mapping, st, pack_mapping,
@@ -3447,7 +3507,8 @@ Instance* materialize_one(const Node& template_decl,
                 key = "<unspellable>";
             }
             std::fprintf(stderr,
-                          "[DBG-CHAIN] materialize_one reject dependent-key %s\n",
+                          "[DBG-CHAIN] materialize_one reject %s %s\n",
+                          reject_identity ? "identity-key" : "dependent-key",
                           key.c_str());
         }
         return nullptr;

@@ -1514,8 +1514,6 @@
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block)))
-  (Function declval<T>
-    (Returns (RvalueReference ?)))
   (Function declval<U>
     (Returns (RvalueReference ?)))
   (Function declval<Fn>

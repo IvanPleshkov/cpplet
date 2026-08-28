@@ -1,0 +1,61 @@
+(Module
+  (Class Arr<int, 3>
+    (Field e (Array (Int 32 signed) 3))
+    (Methods operator[] size ~Arr<int, 3>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct Arr<int, 3>))
+    (Body
+      (Block
+        (VarDecl a
+          (null))
+        (ExprStmt
+          (Assign
+            (Call operator[]
+              (UnaryOp AddrOf
+                (VarRef a))
+              (IntConst 0))
+            (IntConst 5)))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (Call operator[]
+                  (UnaryOp AddrOf
+                    (VarRef a))
+                  (IntConst 0)))
+              (IntConst 5))
+            (IntConst 42)
+            (IntConst 50)))
+        (Cleanup
+          (ExprStmt
+            (Call ~Arr<int, 3>
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function Arr<int, 3>::operator[]
+    (Returns (Reference (Int 32 signed)))
+    (Param this (Pointer (Struct Arr<int, 3>)))
+    (Param i (Int 64 unsigned))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (Subscript
+              (FieldAccess Arr<int, 3>.e
+                (UnaryOp Deref
+                  (VarRef this)))
+              (LValueToRValue
+                (VarRef i))))))))
+  (Function Arr<int, 3>::size
+    (Returns (Int 64 unsigned))
+    (Param this (Pointer (Struct Arr<int, 3>)))
+    (Body
+      (Block
+        (Return
+          (IntConst 3)))))
+  (Function Arr<int, 3>::~Arr<int, 3>
+    (Returns (Void))
+    (Param this (Pointer (Struct Arr<int, 3>)))
+    (Body
+      (Block)))
+  (Entry main))

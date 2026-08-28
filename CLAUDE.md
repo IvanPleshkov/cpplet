@@ -215,7 +215,9 @@ compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug: CB-200 per-round
 `resolve_overloads pins=N inst_created=M` progress signal (overload.cpp) —
 a `pins=0 inst_created>0` line is the #330 under-iteration shape — plus one
 `materialize_one reject dependent-key <key>` line per instance refused by
-the #854 partially-concrete-key gate (instantiate.cpp), plus one
+the #854 partially-concrete-key gate (and `reject identity-key <key>` for
+the #1036 no-op mapping `T -> T`, whose "instance" is the primary itself)
+(instantiate.cpp), plus one
 `[inst-add] depth=N key=<key>` line per registry add (InstanceRegistry::add)
 — the go-to trace for a DECOY instance keyed through an unresolved alias
 (`vector<NodePtr, allocator<NodePtr>>` next to the engine-spelled key,

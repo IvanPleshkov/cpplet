@@ -35,7 +35,7 @@ classified below, not sampled.
 | semantics/resolve_auto.cpp:365/366/373/408 | `auto` deduction | 22 `return false` = leave un-deduced; :404 says *"so downstream lowering surfaces a clean diagnostic"* | **the contract it assumes does not exist** |
 | semantics/bind_capture_types.cpp:156 `pin_local_type_names` | capture-field types | re-pins function-local + class-scope names only | #1031, #997 — anything else stays `(Reference ?)` |
 | semantics/instantiate.cpp:3421 `mapping_binds_dependent_arg` | #854 dependent-key gate | one-sided: `materialize_one` only | `min<T>`, `array<T,…>` bodies still reach IR with `(Reference ?)` params (#991 #992 #1027) |
-| ir/lower_collect.cpp:343 | class/field collection | dependent array extent stays untyped | #1036 (`std::array::elems`) |
+| ~~ir/lower_collect.cpp:343~~ → semantics/instantiate.cpp `mapping_is_identity` | class/field collection | ~~dependent array extent stays untyped~~ | #1036 CLOSED — the extent was never the producer: the `elems` cluster lived entirely in the **identity** instance `array<T, N>` (mapping `T -> T`, `N -> N`, filed from `to_array`'s `array<remove_cv_t<T>, N> out{}` once the alias reduced to a bare `T`). Its members are dependent by construction, so `(Field elems ?)` and 11 `subscript: base has no type: elems` + 17 `ambiguous or unresolved name: N` were unavoidable downstream. Refusing the no-op mapping in `materialize_one` — the degenerate member of #854's SCOPE 2, which still admits `U -> T` — removes it at the source. |
 
 ### Consumers — LOUD today (6)
 
@@ -67,9 +67,11 @@ Closed, each an instance: **#1023** (the only consumer made loud so far),
 **#1031** (capture of a nested-class ref param untyped), **#1024**/**#1027**
 (decoy / dependent-key instance ⇒ untyped range-for var ⇒ #1018's freed
 children), **#1000** (`infer_type` gap on TernaryExpr), **#854**, **#1004**,
-**#977/#965**. Open: **#1008** (lower_operators.cpp:1120, builtin `Eq` on
-class values), **#1032** (`(Local pos ?)`), **#1036** (dependent array
-extent), **#997** (`auto&` through a nested alias / dependent base), **#991**,
+**#977/#965**, **#1036** (the identity instance `array<T, N>`: −64
+Placeholders and −216 non-exempt untyped operands on the interp_ops.cpp
+probe alone). Open: **#1008** (lower_operators.cpp:1120, builtin `Eq` on
+class values), **#1032** (`(Local pos ?)`),
+**#997** (`auto&` through a nested alias / dependent base), **#991**,
 **#992**; **#877** (`stderr`/varargs) is a false-positive source, not a bug of
 this family. Whole-program footprint in the 911-Placeholder ladder at
 9200749b: the 55 `(Reference ?).begin/.end`, 31 `compound-assign`, 44 `member

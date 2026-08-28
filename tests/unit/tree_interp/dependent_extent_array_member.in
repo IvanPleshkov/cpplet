@@ -1,0 +1,115 @@
+// #1036 — a `std::array`-shaped class template whose data member is an
+// array with a DEPENDENT extent (`T d[N]`), exercised through every way
+// the extent can be spelled. The whole-program symptom was
+// `Placeholder "subscript: base has no type: elems"`; the guard here is
+// that the concrete instances still compute the right values.
+//
+// 42 = every check passed; 50.. = the numbered check that failed.
+
+constexpr unsigned long twice(unsigned long n) { return n * 2; }
+
+template <class T, unsigned long N>
+struct Arr {
+    T d[N];
+    T& operator[](unsigned long i) { return d[i]; }
+    const T& operator[](unsigned long i) const { return d[i]; }
+    unsigned long size() const { return N; }
+    T* begin() { return d; }
+    T* end() { return d + N; }
+    unsigned long bytes() const { return sizeof(d) / sizeof(d[0]); }
+};
+
+// A dependent extent that is an EXPRESSION over the parameter, and a
+// second (constant) dimension: `T g[N][2]`.
+template <class T, unsigned long N>
+struct Grid {
+    T g[N][2];
+    T& at(unsigned long r, unsigned long c) { return g[r][c]; }
+    unsigned long rows() const { return N; }
+};
+
+// The extent comes from a constexpr FUNCTION of the parameter.
+template <class T, unsigned long N>
+struct Doubled {
+    T d[twice(N)];
+    T& operator[](unsigned long i) { return d[i]; }
+    unsigned long size() const { return twice(N); }
+};
+
+// The shape that used to file the identity instance `Arr<T, N>`: a
+// local of the same template inside an uninstantiated function
+// template, spelled through an alias that reduces to a bare `T`.
+template <class T> struct RemoveCv { using type = T; };
+template <class T> using remove_cv_t = typename RemoveCv<T>::type;
+template <class T, unsigned long N>
+Arr<remove_cv_t<T>, N> to_arr(T (&&a)[N]) {
+    Arr<remove_cv_t<T>, N> out{};
+    for (unsigned long i = 0; i < N; ++i) out[i] = a[i];
+    return out;
+}
+
+// The shapes the identity gate must NOT swallow: a class template that
+// names ITSELF (injected-class-name and the explicit `S<T>` spelling),
+// and a variadic one that re-spells its own pack.
+template <class T>
+struct S {
+    T v;
+    S<T>* next;
+    S* self() { return this; }
+    S<T>* self2() { return this; }
+    T get() const { return v; }
+};
+
+template <class... Ts>
+struct Pack {
+    int n = sizeof...(Ts);
+    Pack<Ts...>* self() { return this; }
+    int count() const { return n; }
+};
+
+int main() {
+    Arr<int, 3> a{};
+    a[0] = 5;
+    a[1] = 6;
+    a[2] = 7;
+    if (a[0] != 5) return 50;          // 50: subscript write/read
+    if (a.size() != 3) return 51;      // 51: N as a value
+    if (a.bytes() != 3) return 52;     // 52: sizeof(d)/sizeof(d[0])
+
+    int sum = 0;
+    for (int v : a) sum += v;          // 53: range-for over the member
+    if (sum != 18) return 53;
+
+    const Arr<int, 3>& ca = a;
+    if (ca[2] != 7) return 54;         // 54: const subscript overload
+
+    Grid<int, 2> g{};
+    g.at(0, 0) = 1;
+    g.at(1, 1) = 4;
+    if (g.at(0, 0) != 1) return 55;    // 55: 2-D dependent extent
+    if (g.at(1, 1) != 4) return 56;    // 56: same, second row
+    if (g.rows() != 2) return 57;      // 57: N through the 2-D shape
+
+    Doubled<int, 2> d{};
+    d[3] = 9;
+    if (d[3] != 9) return 58;          // 58: extent from constexpr fn
+    if (d.size() != 4) return 59;      // 59: twice(N) as a value
+
+    // A second instance of the same primary, so the identity entry (if
+    // it ever came back) could not be mistaken for either of them.
+    Arr<long, 2> b{};
+    b[1] = 11;
+    if (b[1] != 11) return 60;         // 60: a second instantiation
+    if (b.size() != 2) return 61;      // 61: N in the second instance
+
+    S<int> s1{1, nullptr};
+    S<int> s2{2, nullptr};
+    s1.next = &s2;
+    if (s1.self()->get() != 1) return 62;        // 62: injected-class-name
+    if (s1.self2()->next->get() != 2) return 63; // 63: explicit `S<T>` self
+
+    Pack<int, char> p{};
+    if (p.self()->count() != 2) return 64;       // 64: `Pack<Ts...>` self
+
+    return 42;
+}

@@ -1,0 +1,34 @@
+// #1036 — an instance request whose mapping is the IDENTITY (`T -> T`,
+// `N -> N`) asks for a copy of the primary template under the primary's
+// own spelling. `to_arr`'s local `Arr<remove_cv_t<T>, N> out{}` is that
+// shape once the alias reduces to a bare `T`: the registry used to gain
+// an `Arr<T, N>` entry, lower_collect lowered its members with every
+// type still dependent, and `e[i]` came out as
+// `Placeholder "subscript: base has no type: e"` (the whole-program
+// `std::array::elems` cluster).
+//
+// The golden asserts the NEGATIVE: no `Arr<T, N>` class or method is
+// emitted at all, and no Placeholder anywhere. Only `Arr<int, 3>` — the
+// instance an object actually has — reaches the IR.
+template <class T> struct RemoveCv { using type = T; };
+template <class T> using remove_cv_t = typename RemoveCv<T>::type;
+
+template <class T, unsigned long N>
+struct Arr {
+    T e[N];
+    T& operator[](unsigned long i) { return e[i]; }
+    unsigned long size() const { return N; }
+};
+
+template <class T, unsigned long N>
+Arr<remove_cv_t<T>, N> to_arr(T (&&a)[N]) {
+    Arr<remove_cv_t<T>, N> out{};
+    for (unsigned long i = 0; i < N; ++i) out[i] = a[i];
+    return out;
+}
+
+int main() {
+    Arr<int, 3> a{};
+    a[0] = 5;
+    return a[0] == 5 ? 42 : 50;
+}
