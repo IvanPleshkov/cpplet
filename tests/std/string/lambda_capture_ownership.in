@@ -1,0 +1,29 @@
+// #1045 — a by-value lambda capture of a `std::string` must be
+// COPY-constructed into the closure. A bitwise image would leave the
+// closure and the outer variable sharing one heap buffer: the
+// closure's destructor frees it and the outer string is left dangling.
+
+#include <string>
+
+int main() {
+    std::string s = "a string long enough to need the heap, not SSO";
+    const char* q = s.data();
+    {
+        auto f = [s, q]() {
+            // The closure's copy owns a DIFFERENT buffer.
+            if (s.size() != 46) return 1;
+            if (s.data() == q) return 2;
+            if (s[0] != 'a') return 3;
+            return 0;
+        };
+        int rc = f();
+        if (rc == 1) return 50;   // 50: captured size wrong
+        if (rc == 2) return 51;   // 51: capture is a bitwise image
+        if (rc == 3) return 52;   // 52: captured contents wrong
+    }
+    // The closure is dead; the outer string must be untouched.
+    if (s.data() != q) return 53;                 // 53: outer buffer moved
+    if (s.size() != 46) return 54;                // 54: outer size clobbered
+    if (s[0] != 'a' || s[45] != 'O') return 55;   // 55: outer buffer freed
+    return 42;
+}

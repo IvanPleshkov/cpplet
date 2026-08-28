@@ -709,6 +709,46 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return k;
                 }();
                 out->children.reserve(own_field_count);
+                // The closure field a capture value initialises, by
+                // position: the i-th own field pairs with the i-th
+                // filled `Construct` child (`bind_capture_types` laid
+                // the fields out in capture order). Both the by-ref
+                // `Reference` test below and the #1045 ownership
+                // funnel read it; it used to be open-coded twice.
+                auto own_field_type_at =
+                    [&](std::size_t idx) -> TypePtr {
+                    std::size_t k = 0;
+                    for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                        if (i < cls->field_origin.size()
+                            && cls->field_origin[i] != cls) continue;
+                        if (k == idx) return cls->fields[i].type;
+                        ++k;
+                    }
+                    return nullptr;
+                };
+                // #1045 — the capture half of D2 (docs/design/
+                // by-value-param-ownership.md). The closure object is
+                // an AGGREGATE `Construct` and a capture value is a
+                // FIELD value, not a parameter (#1004: never
+                // `pass_arg`), so a by-value capture of a
+                // `passed_by_address` class goes through
+                // `own_aggregate_element`: copy/move-CONSTRUCTED into
+                // the field, never a bitwise image of a live object
+                // the enclosing scope keeps owning (closure and outer
+                // variable then free the same heap — the
+                // use-after-free `CPPLET_HEAP_POISON=1` catches).
+                // `src` carries the value category: a capture NAME is
+                // an lvalue (copy), an init-capture's initialiser
+                // answers for itself (`[y = std::move(x)]` moves,
+                // `[t = T{1}]` elides). Non-class fields, reference
+                // fields and bitwise-copied classes pass straight
+                // through to `to_rvalue`.
+                auto own_capture_value =
+                    [&](IrNodePtr v, const Node& src) -> IrNodePtr {
+                    return own_aggregate_element(
+                        std::move(v),
+                        own_field_type_at(out->children.size()), src);
+                };
                 std::size_t filled = 0;
                 for (const auto& cap_ptr : cap_list->children) {
                     if (!cap_ptr) continue;
@@ -790,7 +830,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 vr->var_ref = outer_var;
                                 vr->type = outer_var->type;
                                 out->children.push_back(
-                                    to_rvalue(std::move(vr)));
+                                    own_capture_value(std::move(vr), nm));
                             } else {
                                 out->children.push_back(nullptr);
                             }
@@ -906,23 +946,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     if (cap.children.size() >= 2 && cap.children[1]) {
                         IrNodePtr init_ir = lower_expr(*cap.children[1]);
                         if (cap.is_pack) {
-                            // Same field-type lookup as in plain
-                            // ref capture below.
-                            TypePtr ref_t = nullptr;
-                            std::size_t target_field =
-                                out->children.size();
-                            std::size_t k = 0;
-                            for (std::size_t i = 0;
-                                 i < cls->fields.size(); ++i) {
-                                if (i < cls->field_origin.size()
-                                    && cls->field_origin[i]
-                                         != cls) continue;
-                                if (k == target_field) {
-                                    ref_t = cls->fields[i].type;
-                                    break;
-                                }
-                                ++k;
-                            }
+                            TypePtr ref_t =
+                                own_field_type_at(out->children.size());
                             if (ref_t
                                 && ref_t->kind == TypeKind::Reference) {
                                 out->children.push_back(
@@ -932,8 +957,11 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 continue;
                             }
                         }
+                        // #1045 — the initialiser's own value category
+                        // decides copy vs move vs elision.
                         out->children.push_back(
-                            to_rvalue(std::move(init_ir)));
+                            own_capture_value(std::move(init_ir),
+                                              *cap.children[1]));
                         ++filled;
                         continue;
                     }
@@ -1044,26 +1072,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                             // takes the lvalue's address and types
                             // it as the field's Reference type.
                             if (cap.is_pack) {
-                                TypePtr ref_t = nullptr;
                                 // The matching field's type lives
-                                // on the IR Class. Find it by
+                                // on the IR Class, found by
                                 // position — the i-th own-field
                                 // matches the i-th non-`this`
                                 // capture in order.
-                                std::size_t target_field =
-                                    out->children.size();
-                                std::size_t k = 0;
-                                for (std::size_t i = 0;
-                                     i < cls->fields.size(); ++i) {
-                                    if (i < cls->field_origin.size()
-                                        && cls->field_origin[i]
-                                             != cls) continue;
-                                    if (k == target_field) {
-                                        ref_t = cls->fields[i].type;
-                                        break;
-                                    }
-                                    ++k;
-                                }
+                                TypePtr ref_t =
+                                    own_field_type_at(
+                                        out->children.size());
                                 if (ref_t
                                     && ref_t->kind
                                          == TypeKind::Reference) {
@@ -1072,13 +1088,18 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                   ref_t, n));
                                 } else {
                                     out->children.push_back(
-                                        to_rvalue(std::move(vr)));
+                                        own_capture_value(std::move(vr),
+                                                          cap_name));
                                 }
                                 ++filled;
                                 continue;
                             }
+                            // #1045 — `[x]` of an owning class:
+                            // `cap_name` is a NameRef, so the funnel
+                            // reads an lvalue and copy-constructs.
                             out->children.push_back(
-                                to_rvalue(std::move(vr)));
+                                own_capture_value(std::move(vr),
+                                                  cap_name));
                             ++filled;
                             continue;
                         }

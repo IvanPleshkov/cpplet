@@ -4129,7 +4129,29 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // converting templated ctor like `function<R(Args...)>(F)`
     // fires (F=closure type) instead of dropping the closure value
     // directly into the target's slot.
-    if (v_ptr->type
+    //
+    // #1045 — NOT when `T` IS the closure's own class (`auto f =
+    // [x]{…};`). The picker then finds the closure's own COPY
+    // constructor and builds `Call __lambda_0(&f, &Materialize(
+    // Construct __lambda_0 …))` plus a `~__lambda_0` cleanup on the
+    // temporary, where [dcl.init]/16.6.1 says there is no temporary
+    // at all: the prvalue initialises `f` directly. That extra
+    // closure copy runs the copy constructor of every captured
+    // class member — invisible while a by-value capture was still a
+    // bitwise image (it was the only copy that ran at all, so
+    // `lambda_capture_of_reference_variable` counted 1 and passed),
+    // and a second, spurious copy the moment the capture itself
+    // copies properly. Same one-sided shape as #807 right below:
+    // the reroute stays for every OTHER target class, which is the
+    // converting-ctor case it exists for.
+    const bool init_is_own_closure =
+        v_ptr->type && v_ptr->type->class_def
+        && n.children.size() >= 3 && n.children[2]
+        && n.children[2]->kind == NodeKind::LambdaExpr
+        && !n.children[2]->text.empty()
+        && v_ptr->type->class_def->name == n.children[2]->text;
+    if (!init_is_own_closure
+        && v_ptr->type
         && v_ptr->type->kind == TypeKind::Struct
         && v_ptr->type->class_def
         && n.children.size() >= 3
