@@ -1,0 +1,52 @@
+// #1040 (regression of #989) — the #989 rule "a class-template ARGUMENT's
+// key carries its enclosing NAMESPACE" must survive the DECLARATOR
+// WRAPPERS. `std::vector<const Variable*>` written from INSIDE
+// `namespace ir` reaches the NameRef through a PointerType and a
+// QualifiedType; the two scope-walk spellers propagated the namespace
+// flag through Pointer/Reference but DROPPED it at QualifiedType (and at
+// ArrayType / FunctionType / MemberPointerType), so the registry filed
+// `vector<const ir::Variable*, allocator<const ir::Variable*>>` while the
+// walk asked for `vector<const Variable*, …>`. Every member TEMPLATE of
+// that instance (`allocator_traits<…>::construct` / `::destroy`) then
+// lowered to `Placeholder "call target unresolved"` and `push_back`
+// TRAPPED. Same shape nested one level deeper in `std::pair<…>`.
+#include <vector>
+#include <utility>
+
+namespace ir {
+
+struct Variable {
+    int id;
+};
+
+int check() {
+    static Variable a{7};
+    static Variable b{9};
+
+    // (1) pointer-to-const element, spelled BARE inside `namespace ir`.
+    std::vector<const Variable*> v;
+    v.push_back(&a);
+    v.push_back(&b);
+    if (v.size() != 2) return 50;
+    if (v[0]->id != 7) return 51;
+    if (v[1]->id != 9) return 52;
+
+    // (2) the same pointer nested one level deeper, in a TemplateId arg.
+    std::vector<std::pair<const Variable*, int>> w;
+    w.push_back(std::pair<const Variable*, int>(&a, 3));
+    if (w.size() != 1) return 53;
+    if (w[0].first->id != 7) return 54;
+    if (w[0].second != 3) return 55;
+
+    // (3) a plain (non-const) pointer element, same bare spelling.
+    std::vector<Variable*> u;
+    u.push_back(&b);
+    if (u.size() != 1) return 56;
+    if (u[0]->id != 9) return 57;
+
+    return 42;
+}
+
+}  // namespace ir
+
+int main() { return ir::check(); }

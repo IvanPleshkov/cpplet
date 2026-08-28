@@ -199,7 +199,9 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
         // instantiator registers the instance under.
         case NodeKind::FunctionType: {
             if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+            if (!spell_instance_key(*n.children[0], style, out, in_head,
+                                    /*allow_owner_prefix=*/true,
+                                    allow_ns_prefix)) {
                 return false;
             }
             out += '(';
@@ -214,7 +216,9 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
                     if (!first) out += ", ";
                     first = false;
                     if (!spell_instance_key(*pc->children[0], style, out,
-                                            in_head)) {
+                                            in_head,
+                                            /*allow_owner_prefix=*/true,
+                                            allow_ns_prefix)) {
                         return false;
                     }
                 }
@@ -226,15 +230,27 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
             if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
                 return false;
             }
-            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+            if (!spell_instance_key(*n.children[0], style, out, in_head,
+                                    /*allow_owner_prefix=*/true,
+                                    allow_ns_prefix)) {
                 return false;
             }
-            if (!spell_instance_key(*n.children[1], style, out, in_head)) {
+            if (!spell_instance_key(*n.children[1], style, out, in_head,
+                                    /*allow_owner_prefix=*/true,
+                                    allow_ns_prefix)) {
                 return false;
             }
             out += "::*";
             return true;
         }
+        // #1040 — every declarator wrapper (QualifiedType here,
+        // Pointer/Reference above, FunctionType/MemberPointerType
+        // below) FORWARDS `allow_ns_prefix`. The engine defaults it
+        // true and so qualifies through any depth of wrapper; this
+        // speller defaults it false and only enables it in ARG
+        // positions, so a leg that drops it un-qualifies the argument
+        // and the walk misses the instance the registry filed. See
+        // the long note at overload.cpp's QualifiedType leg.
         case NodeKind::QualifiedType:
             if (n.children.empty() || !n.children[0]) return false;
             switch (n.keyword_id) {
@@ -242,7 +258,9 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
                 case KeywordId::Volatile: out += "volatile "; break;
                 default: return false;
             }
-            return spell_instance_key(*n.children[0], style, out, in_head);
+            return spell_instance_key(*n.children[0], style, out, in_head,
+                                      /*allow_owner_prefix=*/true,
+                                      allow_ns_prefix);
         case NodeKind::BuiltinType:
             switch (n.keyword_id) {
                 case KeywordId::Void:   out += "void"; return true;

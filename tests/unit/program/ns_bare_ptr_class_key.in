@@ -1,0 +1,22 @@
+// #1040 — TU 2. TU 1 (aux_ns_bare_ptr_class_key.cpp) spells the vector's
+// element type BARE inside `namespace ir`; this TU spells it QUALIFIED.
+// One instance key must serve both, so the bare TU's member-template
+// lookups (`allocator_traits<allocator<const ir::Variable*>>::construct`)
+// find the instance the qualified spelling registered.
+#include <vector>
+
+namespace ir {
+struct Variable;
+int tu1_check();
+}  // namespace ir
+
+int main() {
+    int rc = ir::tu1_check();
+    if (rc != 0) return rc;  // 60/61 — see TU 1
+
+    std::vector<const ir::Variable*> w;
+    w.push_back(nullptr);
+    if (w.size() != 1) return 50;
+    if (w[0] != nullptr) return 51;
+    return 42;
+}

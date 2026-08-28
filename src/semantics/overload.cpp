@@ -374,7 +374,9 @@ bool spell_tid_canonical(const Node& n, std::string& out,
             // of a partial specialization was never seeded into the
             // registry (#856).
             if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_tid_canonical(*n.children[0], out)) return false;
+            if (!spell_tid_canonical(*n.children[0], out,
+                                     /*allow_owner_prefix=*/true,
+                                     allow_ns_prefix)) return false;
             out += '(';
             if (n.children.size() >= 2 && n.children[1]
                 && n.children[1]->kind == NodeKind::ParamList) {
@@ -386,7 +388,9 @@ bool spell_tid_canonical(const Node& n, std::string& out,
                     if (pc->children.empty() || !pc->children[0]) continue;
                     if (!first) out += ", ";
                     first = false;
-                    if (!spell_tid_canonical(*pc->children[0], out)) return false;
+                    if (!spell_tid_canonical(*pc->children[0], out,
+                                             /*allow_owner_prefix=*/true,
+                                             allow_ns_prefix)) return false;
                 }
             }
             out += ')';
@@ -401,8 +405,12 @@ bool spell_tid_canonical(const Node& n, std::string& out,
             if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
                 return false;
             }
-            if (!spell_tid_canonical(*n.children[0], out)) return false;
-            if (!spell_tid_canonical(*n.children[1], out)) return false;
+            if (!spell_tid_canonical(*n.children[0], out,
+                                     /*allow_owner_prefix=*/true,
+                                     allow_ns_prefix)) return false;
+            if (!spell_tid_canonical(*n.children[1], out,
+                                     /*allow_owner_prefix=*/true,
+                                     allow_ns_prefix)) return false;
             out += "::*";
             return true;
         }
@@ -410,10 +418,14 @@ bool spell_tid_canonical(const Node& n, std::string& out,
             // `T[]` / `T[N]` — engine leg CB-130; same reasoning as
             // the two above (partial specs like `unique_ptr<T[], D>`).
             if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_tid_canonical(*n.children[0], out)) return false;
+            if (!spell_tid_canonical(*n.children[0], out,
+                                     /*allow_owner_prefix=*/true,
+                                     allow_ns_prefix)) return false;
             out += '[';
             if (n.children.size() >= 2 && n.children[1]) {
-                if (!spell_tid_canonical(*n.children[1], out)) return false;
+                if (!spell_tid_canonical(*n.children[1], out,
+                                         /*allow_owner_prefix=*/true,
+                                         allow_ns_prefix)) return false;
             }
             out += ']';
             return true;
@@ -421,13 +433,29 @@ bool spell_tid_canonical(const Node& n, std::string& out,
         case NodeKind::QualifiedType: {
             // `const T` / `volatile T` — must match the engine's
             // spelling so instance keys line up. CB-72.
+            //
+            // #1040 — `allow_ns_prefix` is FORWARDED, like every other
+            // declarator wrapper below/above. The engine's
+            // `spell_impl` defaults the flag to TRUE, so it qualifies
+            // through any depth of wrapper; here it defaults to FALSE
+            // and is only turned on in ARG positions, so a leg that
+            // drops it silently un-qualifies the argument. That was
+            // the #989 regression: `std::vector<const Variable*>`
+            // written inside `namespace ir` filed as
+            // `vector<const ir::Variable*, …>` but the scope walk
+            // asked for `vector<const Variable*, …>`, so every member
+            // TEMPLATE of the instance
+            // (`allocator_traits<…>::construct`/`::destroy`) went
+            // unresolved and `push_back` trapped.
             if (n.children.empty()) return false;
             switch (n.keyword_id) {
                 case KeywordId::Const:    out += "const "; break;
                 case KeywordId::Volatile: out += "volatile "; break;
                 default: return false;
             }
-            return spell_tid_canonical(*n.children[0], out);
+            return spell_tid_canonical(*n.children[0], out,
+                                       /*allow_owner_prefix=*/true,
+                                       allow_ns_prefix);
         }
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);

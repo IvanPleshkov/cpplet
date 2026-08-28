@@ -1,0 +1,6 @@
+# aux_ns_bare_ptr_class_key.cpp is TU 1 (bare spelling), this .in is TU 2
+# (qualified spelling) — #1040.
+-I
+std
+--program
+tests/unit/program/aux_ns_bare_ptr_class_key.cpp
