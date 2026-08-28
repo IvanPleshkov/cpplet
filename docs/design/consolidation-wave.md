@@ -146,7 +146,7 @@ sessions, delegable steps in the night runs):
    all-literal exemptions are not encoded yet.
 2. **Hoists that cannot change output** — ~~D1~~, ~~D2~~, ~~D5~~
    (`ctor_has_runtime_body`),
-   ~~A1~~ **(done)**, C1 (lift `arg_type_unusable` / `class_of_operand`). Delegable; a moved
+   ~~A1~~ **(done)**, ~~C1~~ **(done)** (lift `arg_type_unusable` / `class_of_operand`). Delegable; a moved
    golden is a bug. **D1, D2 and D5 are DONE** (#1052, 2026-08-28):
    `src/semantics/ast_helpers.h` now holds the ONE `child_at`, `peel_cv`,
    `peel_parens`, `is_auto_builtin` and `is_synthesised_name`; the 8+3+3+2
@@ -183,6 +183,18 @@ sessions, delegable steps in the night runs):
    449 distinct keys, `1024-key3.cpp` still ONE `vector<…>` key, the
    Tree IR of four self-interp TUs is byte-identical, and the unit
    suite is unchanged (1873/0/2 on the tree it landed on).
+   **C1 is DONE** (#1051, 2026-08-28):
+   `src/ir/require_typed.{h,cpp}` now owns `type_unusable` /
+   `untyped_reason` / `require_typed` and the three-valued
+   `class_of_operand` (`ClassAnswer{No,Yes,Unknown}`);
+   `Lowerer::class_of` is deleted and its five callers spell the old
+   "unknown means not a class" fold out loud as
+   `.class_or_null_folding_unknown()` — grep that name for exactly what
+   C5 has left. `TypePos` is one enum shared with the C0 census, and
+   `verify_typed_operands` prints a `require_typed refused <pos> = N`
+   row. Zero behaviour change: unit 1868/0/2, tests/std/{memory,vector}
+   green, no golden moved, `CPPLET_DBG_UNTYPED`/`_OWNERSHIP` totals over
+   the 9 probes byte-identical before/after (`run/local/1051-P-{pre,post}.txt`).
 3. **The known bypass/gap fixes as ordinary issues** — #1044, #1045–#1048,
    ~~#1017 (D6)~~, #1042. Delegable with review; they are also the tests
    the later steps must keep green. **D6 is DONE** (#1052, 2026-08-28):

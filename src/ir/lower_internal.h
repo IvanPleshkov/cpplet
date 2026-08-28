@@ -10,6 +10,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
+#include "ir/require_typed.h"
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
@@ -146,6 +147,14 @@ inline std::size_t string_lit_units(const Node& n) {
 }
 
 class Lowerer {
+    // C1 of #1051 — the shared untyped-operand funnel of
+    // require_typed.h mints the Placeholder on its caller's behalf,
+    // so it needs the (private) `placeholder` helper. One friend is
+    // cheaper than making the whole Placeholder minting public.
+    friend IrNodePtr require_typed(Lowerer& lo, const IrNode& operand,
+                                   TypePos pos, std::string_view what,
+                                   const Class* cls, const Node& src);
+
 public:
     Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg)
         : st_(st), diag_(diag), reg_(reg) {}
@@ -1898,7 +1907,11 @@ private:
     // ambiguous. #609.
     Function* repick_call_operator(Class* cls, const Node& n);
 
-    Class* class_of(const IrNode& expr);
+    // `class_of` was replaced by the three-valued
+    // `ir::detail::class_of_operand` (require_typed.h, C1 of #1051): a
+    // `Class*` return could not say "this operand has no usable type",
+    // so every caller silently read that as "not a class". Ask
+    // `class_of_operand` and decide at the call site.
 
     IrNodePtr lower_member_access(const Node& n);
 

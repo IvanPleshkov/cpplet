@@ -276,7 +276,10 @@ operand reaching a type-deciding consumer with no type or a half type
 (`(Pointer ?)`/`(Reference ?)`), bucketed by consumer position and split
 exempt (dependent-key body / under a Placeholder / discarded value) vs
 NON-EXEMPT, which is the debt of docs/design/consolidation/untyped.md;
-measurement only, lower_byval.cpp).
+measurement only, lower_byval.cpp; since C1 it also prints one
+`require_typed refused <pos> = N` row per position the shared funnel of
+`src/ir/require_typed.h` already turned into a Placeholder — those are
+NOT in the counts above, because a Placeholder is skipped by the walk).
 
 ## Pipeline map (phase → code → dump flag)
 

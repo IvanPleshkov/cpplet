@@ -221,37 +221,6 @@ ArgShape classify_arg(const IrNode& n) {
     }
 }
 
-// #1023 — the D2 table has no row for "the argument has no type". An
-// argument whose lowered IR type is absent — a call through a callee
-// that stayed an unresolved template (`move<auto&>`), a variable whose
-// own declared type never resolved (`(Reference ?)`) — cannot be
-// classified, cannot pick a constructor, and used to fall through to
-// `to_rvalue`: a BITWISE IMAGE of a by-address class. That is the #977
-// double free with no diagnostic in front of it (the #1018 shape:
-// `push_back(std::move(c))` inside a range-for whose `auto&` never
-// resolved handed the callee an image of a `unique_ptr` the caller
-// still owned, and both freed it). A by-address class has no honest
-// value image, so this is a Placeholder — loud at lowering, and a trap
-// with #980's backtrace if the site is ever reached.
-//
-// Only a MISSING type qualifies. A KNOWN type that is simply not `cls`
-// is the "conversion declined" row and keeps its existing behaviour.
-bool arg_type_unusable(const IrNode& arg) {
-    TypePtr t = arg.type;
-    if (t && t->kind == TypeKind::Reference) t = t->pointee;
-    return !t;
-}
-
-std::string untyped_arg_reason(const char* what, Class* cls,
-                               const Node& src) {
-    std::string reason = what;
-    reason.append(cls->name);
-    reason.append(": argument has no type (");
-    reason.append(spell_ast_expr(src));
-    reason.append(")");
-    return reason;
-}
-
 }  // namespace
 
 IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
@@ -271,11 +240,12 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
         // is the semantics, and the callee's slot is its own object.
         return to_rvalue(std::move(arg));
     }
-    if (arg_type_unusable(*arg)) {
-        // #1023 — no type at all: never an image of a by-address class.
-        return placeholder(src,
-                           untyped_arg_reason("by-value parameter of ", cls,
-                                              src));
+    // #1023 — no type at all: never an image of a by-address class.
+    // The predicate and the reason spelling are shared with the other
+    // two ownership funnels (require_typed.h, C1 of #1051).
+    if (IrNodePtr ph = require_typed(*this, *arg, TypePos::ByValueParam,
+                                     "by-value parameter of ", cls, src)) {
+        return ph;
     }
     TypePtr arg_t = arg->type;
     if (arg_t && arg_t->kind == TypeKind::Reference) arg_t = arg_t->pointee;
@@ -461,12 +431,11 @@ IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
     // and, for a base at a non-zero offset, the field read garbage.
     slice_to_base_subobject(val, target, src);
     if (!class_passed_by_address(cls)) return to_rvalue(std::move(val));
-    if (arg_type_unusable(*val)) {
-        // #1023 — same rule at an aggregate element: an untyped value
-        // stored into a by-address field is the same unowned image.
-        return placeholder(src,
-                           untyped_arg_reason("aggregate element of ", cls,
-                                              src));
+    // #1023 — same rule at an aggregate element: an untyped value
+    // stored into a by-address field is the same unowned image.
+    if (IrNodePtr ph = require_typed(*this, *val, TypePos::AggregateElement,
+                                     "aggregate element of ", cls, src)) {
+        return ph;
     }
     TypePtr vt = val->type;
     if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
@@ -850,31 +819,14 @@ void Lowerer::verify_by_value_args() {
 // ---------------------------------------------------------------------
 namespace {
 
-enum class TypePos {
-    CallArg, MemberBase, SubscriptBase, BinaryOperand, AssignOperand,
-    ReturnValue, InitValue, UnaryOperand, ConvertOperand, Condition,
-    ValueRead, DiscardedValue,
-    Count
-};
-
-const char* pos_name(TypePos p) {
-    switch (p) {
-        case TypePos::CallArg:       return "call-arg";
-        case TypePos::MemberBase:    return "member-base";
-        case TypePos::SubscriptBase: return "subscript-base";
-        case TypePos::BinaryOperand: return "binary-operand";
-        case TypePos::AssignOperand: return "assign-operand";
-        case TypePos::ReturnValue:   return "return";
-        case TypePos::InitValue:     return "init";
-        case TypePos::UnaryOperand:  return "unary-operand";
-        case TypePos::ConvertOperand:return "convert-operand";
-        case TypePos::Condition:     return "condition";
-        case TypePos::ValueRead:     return "value-read";
-        case TypePos::DiscardedValue:return "discarded";
-        default:                     return "?";
-    }
-}
-
+// `TypePos` and `pos_name` are SHARED with the untyped-operand
+// funnel (require_typed.h, C1 of #1051): the census's row names and
+// the funnels' positions have to be one vocabulary, or C6's
+// "non-exempt = 0" would be a claim about a different set than the
+// one the funnels guard. The funnel-only positions
+// (`ByValueParam`, `AggregateElement`, `ConditionalArm`) are never
+// assigned by the walk below — they are reported from
+// `require_typed_counts()` instead — and a zero row is not printed.
 constexpr std::size_t kPosCount = static_cast<std::size_t>(TypePos::Count);
 
 // Why an untyped operand is not (yet) a defect. Mirrors the
@@ -1070,6 +1022,17 @@ void Lowerer::verify_typed_operands() {
         if (!v.exempt_ct[i]) continue;
         std::fprintf(stderr, "[untyped] exempt (%s) = %zu\n",
                      exempt_name(static_cast<Exempt>(i)), v.exempt_ct[i]);
+    }
+    // The other side of the same measurement: operands the funnels
+    // ALREADY refused. They are not in the counts above (a Placeholder
+    // is skipped by `check`), so without this row a funnel doing its
+    // job would look like a shrinking census with nothing to show for
+    // it (C1 of #1051).
+    const std::size_t* rq = require_typed_counts();
+    for (std::size_t i = 0; i < kPosCount; ++i) {
+        if (!rq[i]) continue;
+        std::fprintf(stderr, "[untyped] require_typed refused %-18s = %zu\n",
+                     pos_name(static_cast<TypePos>(i)), rq[i]);
     }
     std::fprintf(stderr,
                  "[untyped] %zu untyped operands (%zu null, %zu half), "

@@ -25,8 +25,10 @@
 //   find_method                — name-and-arity lookup with
 //                                 const-vs-non tie-break; delegate
 //                                 into callable_select (#471).
-//   class_of                   — receiver class from an IR
-//                                 expression's type slot.
+//   (class_of                  — moved to `class_of_operand` in
+//                                 ir/require_typed.h, C1 of #1051:
+//                                 three-valued, so "no usable type"
+//                                 stops reading as "not a class".)
 //   ast_*_is_const             — source-level const detection on
 //                                 receivers for `find_method`'s
 //                                 receiver-const filter.
@@ -206,7 +208,11 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         IrNodePtr obj_ir = lower_expr(lhs_n);
         if (!obj_ir) return nullptr;
         obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
-        Class* recv_cls = class_of(*obj_ir);
+        // C1 of #1051: `Unknown` folds to "no receiver class" here,
+        // exactly as the old `class_of` did — `mark_virtual_operator_call`
+        // treats a null class as "not a virtual dispatch".
+        Class* recv_cls =
+            class_of_operand(*obj_ir).class_or_null_folding_unknown();
         TypePtr this_t = module_->types.pointer_to(
             module_->types.struct_of(target->owning_class));
         auto addr = make_node(IrKind::UnaryOp, n);
@@ -1803,17 +1809,6 @@ Function* Lowerer::find_method(Class* cls, std::string_view name,
                                         receiver_is_rvalue);
 }
 
-Class* Lowerer::class_of(const IrNode& expr) {
-    if (!expr.type) return nullptr;
-    if (expr.type->kind == TypeKind::Struct) return expr.type->class_def;
-    if ((expr.type->kind == TypeKind::Pointer
-          || expr.type->kind == TypeKind::Reference)
-         && expr.type->pointee
-         && expr.type->pointee->kind == TypeKind::Struct) {
-        return expr.type->pointee->class_def;
-    }
-    return nullptr;
-}
 
 // Conservative purity probe for `sequence_discarded`. Returns
 // `false` only for shapes that provably do nothing when evaluated
@@ -1942,7 +1937,10 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
         deref->children.push_back(std::move(obj_ir));
         obj_ir = std::move(deref);
     }
-    Class* cls = class_of(*obj_ir);
+    // C1 of #1051 — one of the 51 class-deciding consumers. Today
+    // `Unknown` still takes the same exit as `No` (the Placeholder
+    // below already names the untyped receiver); C5 splits them.
+    Class* cls = class_of_operand(*obj_ir).class_or_null_folding_unknown();
     if (!cls) {
         // #979 — name the receiver's IR type and the field being
         // accessed instead of a bare bucket.
@@ -2198,7 +2196,9 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         if (recv->type) {
             this_addr->type = module_->types.pointer_to(recv->type);
         }
-        Class* recv_cls = class_of(*recv);
+        // C1 of #1051 — `Unknown` folded to "no receiver class", as before.
+        Class* recv_cls =
+            class_of_operand(*recv).class_or_null_folding_unknown();
         this_addr->children.push_back(std::move(recv));
         auto call = make_node(IrKind::Call, n);
         call->callee = multi;
@@ -2261,7 +2261,9 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         if (recv->type) {
             this_addr->type = module_->types.pointer_to(recv->type);
         }
-        Class* recv_cls = class_of(*recv);
+        // C1 of #1051 — `Unknown` folded to "no receiver class", as before.
+        Class* recv_cls =
+            class_of_operand(*recv).class_or_null_folding_unknown();
         this_addr->children.push_back(std::move(recv));
         auto call = make_node(IrKind::Call, n);
         call->callee = method;

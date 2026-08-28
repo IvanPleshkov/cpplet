@@ -3202,7 +3202,12 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             deref->children.push_back(std::move(obj_ir));
             obj_ir = std::move(deref);
         }
-        Class* cls = class_of(*obj_ir);
+        // C1 of #1051 — `Unknown` (an untyped receiver) still takes the
+        // same exit as a KNOWN non-class type, as `class_of` did. Note
+        // that the pseudo-destructor no-op below is therefore reached by
+        // an UNTYPED receiver too: that conflation is exactly what C5
+        // splits, with `pos_exempt(MemberCall)` for the real scalar case.
+        Class* cls = class_of_operand(*obj_ir).class_or_null_folding_unknown();
         if (!cls) {
             // The deferred [expr.call]/5 no-op: a destructor call
             // whose receiver really is non-class (scalar pseudo-

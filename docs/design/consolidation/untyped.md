@@ -123,9 +123,36 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
 0. **Census only** — `verify_typed_operands()` beside `verify_by_value_args()`
    (lower_internal.h:332), env-gated `CPPLET_DBG_UNTYPED=1`, no behaviour
    change. Pins: unit unchanged. Baseline: the 4 probe TUs + a ladder.
-1. **Lift the funnel** — `arg_type_unusable`/`untyped_arg_reason` out of the
-   anonymous namespace into `require_typed.h`; `class_of` → `class_of_operand`.
-   No new Placeholders. Pins: `tree_ir` goldens must NOT move; unit.
+1. **Lift the funnel** — DONE (C1). `arg_type_unusable`/`untyped_arg_reason`
+   left lower_byval.cpp's anonymous namespace for `src/ir/require_typed.{h,cpp}`
+   as `type_unusable` / `untyped_reason` / `require_typed(lo, operand, pos,
+   what, cls, src)` (null return = usable, non-null = the Placeholder to
+   return); `init_by_value_param`, `own_aggregate_element` and — as of
+   #1044 — `own_conditional_arm` are its three callers. `TypePos` is now
+   ONE enum shared with the C0 census, extended with the three funnel
+   positions (`ByValueParam`, `AggregateElement`, `ConditionalArm`), and
+   `verify_typed_operands` prints a `require_typed refused <pos> = N` row
+   so operands a funnel already caught stay visible (a Placeholder is
+   skipped by the census walk). `Lowerer::class_of` is GONE, replaced by
+   the free `class_of_operand` returning `ClassOf{ClassAnswer, Class*}`;
+   its five callers (lower_operators.cpp ×4, lower_call.cpp ×1) spell the
+   old fold out loud as `.class_or_null_folding_unknown()`, so grepping
+   that name is the exact list step 5 has left. `class_of_operand` also
+   answers `Unknown` for a half-type (`(Pointer ?)`) and for a `Struct`
+   with no `class_def`, both of which the old member read as "not a
+   class". No behaviour change: unit 1868/0/2, tests/std/{memory,vector}
+   green, no golden moved, and the `CPPLET_DBG_UNTYPED` /
+   `CPPLET_DBG_OWNERSHIP` totals over the 9 probes are byte-identical
+   before and after.
+
+   1a. **#1044, the third funnel** (landed with C1). The guard alone was
+   NOT enough: `own_conditional_arm`'s target came from the arm's own
+   type, so an untyped arm left it null and the funnel returned at its
+   first line — the operand it was meant to refuse was never shown to it.
+   lower_expr.cpp now takes the composite from the OTHER arm
+   ([expr.cond]/4) when this one has no type, which is the reachability
+   half of the fix. Tests: `tree_ir/conditional_arm_untyped_value`,
+   `tree_interp/conditional_arm_untyped_diagnosed`.
 2. **Stop minting half-types** — lower_type.cpp:261 and :321 return nullptr
    on a null inner, like :331 already does; assert in `TypeArena`. Turns
    ~1500 half-types per TU into honest nulls the 6 loud consumers report.

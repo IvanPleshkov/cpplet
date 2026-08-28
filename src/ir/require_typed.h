@@ -1,0 +1,109 @@
+// require_typed.h — the ONE place that decides "this operand has no
+// usable type, and why", and the ONE three-valued answer to "is this
+// operand a class?".  Step C1 of the consolidation wave
+// (docs/design/consolidation-wave.md §2C, inventory and migration in
+// docs/design/consolidation/untyped.md).
+//
+// Two things live here because they are two halves of the same
+// decision:
+//
+//   `type_unusable` / `untyped_reason` / `require_typed` — the funnel
+//   #1023 introduced inside lower_byval.cpp's anonymous namespace and
+//   #1000/#1004/#1044 then needed at three different consumers. A
+//   consumer's migration is now two lines: ask, and return what comes
+//   back.
+//
+//   `class_of_operand` — the replacement for `Lowerer::class_of`. A
+//   `Class*` return cannot say "I do not know", so every caller of the
+//   old member folded "unknown" into "not a class"; that fold IS the
+//   debt this wave is paying off, and it cannot even be counted while
+//   it is invisible. `ClassAnswer::Unknown` makes it a value, so C5
+//   can flip the 51 class-deciding consumers ONE AT A TIME instead of
+//   in one unreviewable commit.
+//
+// C1 itself changes NO behaviour: every caller maps `Unknown` back to
+// the old answer explicitly, at the call site, where the next step can
+// see it.
+#pragma once
+
+#include <string>
+#include <string_view>
+
+#include "ir/ir.h"
+
+struct Node;
+
+namespace ir {
+namespace detail {
+
+class Lowerer;
+
+// Where an operand sits in its consumer. Shared by the
+// `CPPLET_DBG_UNTYPED` census (`verify_typed_operands`, which walks
+// the finished IR and attributes each untyped operand to a position)
+// and by `require_typed` (which is called at the moment of lowering).
+// ONE enum on purpose: the census's row names and the funnel's
+// positions have to be the same vocabulary, or a "non-exempt = 0"
+// claim in C6 would be about a different set than the one the funnels
+// guard.
+enum class TypePos {
+    // Census positions — read off the lowered tree.
+    CallArg, MemberBase, SubscriptBase, BinaryOperand, AssignOperand,
+    ReturnValue, InitValue, UnaryOperand, ConvertOperand, Condition,
+    ValueRead, DiscardedValue,
+    // Funnel positions — asked at lowering time, before a node exists.
+    ByValueParam, AggregateElement, ConditionalArm,
+    Count
+};
+
+const char* pos_name(TypePos p);
+
+// "This operand cannot be classified at all." Only a MISSING type
+// qualifies: a KNOWN type that is simply not the class wanted is the
+// "conversion declined" row of lower_byval.cpp and keeps its own
+// behaviour. A reference is peeled first — `(Reference ?)`, the
+// half-type C2 will stop minting, is exactly the shape that reaches
+// these funnels from an unresolved `auto&`.
+bool type_unusable(const IrNode& operand);
+
+// The reason text of the Placeholder such an operand becomes. Kept
+// byte-identical to #1023's original spelling: `tree_ir` goldens and
+// `tools/placeholder-census.sh` both cluster on this string.
+std::string untyped_reason(std::string_view what, const Class* cls,
+                           const Node& src);
+
+// The whole consumer-side migration: null means "the operand is
+// usable, carry on"; non-null is the Placeholder to return in place of
+// the value. `what` is the position's prose prefix ("by-value
+// parameter of "), `cls` the class whose object was expected.
+// Under `CPPLET_DBG_UNTYPED=1` every firing is tallied per position
+// and printed by `verify_typed_operands`.
+IrNodePtr require_typed(Lowerer& lo, const IrNode& operand, TypePos pos,
+                        std::string_view what, const Class* cls,
+                        const Node& src);
+
+// Per-position tally of `require_typed` firings (the census reads it).
+const std::size_t* require_typed_counts();
+
+// Three-valued class-ness. `No` = a KNOWN type that is not a class;
+// `Yes` = a class, `cls` non-null; `Unknown` = no usable type, so the
+// question was not answered at all. `cls` is null unless `Yes`.
+enum class ClassAnswer { No, Yes, Unknown };
+
+struct ClassOf {
+    ClassAnswer answer = ClassAnswer::No;
+    Class* cls = nullptr;
+
+    // The pre-C1 reading of `Lowerer::class_of`, spelled out: a null
+    // `Class*` meant BOTH "not a class" and "no idea". Call sites that
+    // still want the old behaviour say so with this, so a grep for it
+    // is the exact list of what C5 has left to do.
+    Class* class_or_null_folding_unknown() const {
+        return answer == ClassAnswer::Yes ? cls : nullptr;
+    }
+};
+
+ClassOf class_of_operand(const IrNode& expr);
+
+}  // namespace detail
+}  // namespace ir
