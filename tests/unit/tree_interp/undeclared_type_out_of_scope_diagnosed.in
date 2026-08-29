@@ -1,0 +1,29 @@
+// #1065 — a type name in a declaration's TYPE position must be
+// REACHABLE by lookup from the use site, not merely spelled somewhere
+// in the translation unit. `validate_undeclared_names` used to gate
+// every report on `all_names` ("does the TU declare this spelling
+// anywhere?"), so a type declared in an unrelated scope was accepted
+// with no diagnostic and the local came out untyped — `(Local x ?)` —
+// which every downstream consumer then folded to Unknown.
+//
+// Three shapes, all ill-formed, all silently accepted before the fix:
+//   (a) an alias declared in a namespace nobody opened here,
+//   (b) a typedef whose scope is another function's block,
+//   (c) an enum two namespaces deep.
+
+namespace ns { using T = int; }
+
+void helper() {
+    typedef int Local_t;
+    Local_t v = 0;
+    (void)v;
+}
+
+namespace outer { namespace inner { enum Color { red = 7 }; } }
+
+int main() {
+    T a = 3;            // (a)
+    Local_t b = 5;      // (b)
+    Color c = red;      // (c)
+    return (int)a + (int)b + (int)c;
+}

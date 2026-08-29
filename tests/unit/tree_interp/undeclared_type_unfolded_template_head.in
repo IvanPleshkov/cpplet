@@ -1,0 +1,40 @@
+// #1065 round 2 — the type slot's undeclared-name check must stay
+// silent for a declaration whose TEMPLATE HEAD the parser failed to
+// fold. A head whose parameter carries a `typename`-qualified default
+// argument is still rejected by `template-decl` (its type-parameter
+// branch demands a type-shaped default and gets a raw `typename`
+// keyword), so the head stays as loose `template` `<` … `>` tokens
+// beside a ClassDecl that was never joined to it: `B` and `Ch` then
+// declare nothing and live in no scope.
+//
+// This is std/regex:1369's `regex_iterator` head verbatim in shape,
+// and every member of it used to be reported as an undeclared
+// identifier — five valid std/regex tests were rejected by it.
+// `validate_undeclared_names` now recognises the unattached head
+// structurally and says nothing about the declaration it lost.
+//
+// 42 = ran to the end and every check passed; 50+ names the check.
+
+template <class T> struct traits { using value_type = int; };
+
+template <class B,
+          class Ch = typename traits<B>::value_type,
+          class Tr = traits<Ch>>
+struct It {
+    B cur;
+    Ch tag;
+    void step() {
+        B from = cur;         // `B` — the lost template parameter
+        Ch t = tag;           // `Ch` — the one with the typename default
+        cur = from;
+        tag = t;
+    }
+};
+
+int probe(int v) { return v + 1; }
+
+int main() {
+    int n = probe(41);
+    if (n != 42) return 50;   // 50 — the program itself must still run
+    return 42;
+}

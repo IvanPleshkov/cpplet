@@ -26,6 +26,10 @@ struct Checker {
     // captures rewritten by `lower_lambdas`, members reached through an
     // instantiated base — at the cost of missing a typo that happens to
     // collide with an unrelated declaration elsewhere.
+    // ONE position no longer consults it: the type slot of an object
+    // declaration goes through `report_type` (#1065), which demands
+    // reachability by lookup. The unattached-head shape is kept out of
+    // that slot structurally instead — see `decl_children`.
     std::unordered_set<std::string_view> all_names;
 
     DiagnosticLocation loc_of(const Node& n) const {
@@ -251,6 +255,30 @@ struct Checker {
 
     // ---- declarations ----------------------------------------------
 
+    // A bare-identifier TYPE slot (#1065). Unlike `report`, this does
+    // NOT consult `all_names`: a type name must be REACHABLE by ordinary
+    // lookup from the use site, not merely spelled somewhere in the TU.
+    // `namespace ns { using T = int; } int main() { T x; }` declares `T`
+    // in the TU and reaches it from nowhere, and the `all_names` gate
+    // turned that into a silent untyped local (`(Local x ?)`) instead of
+    // a diagnostic. The gate stays on every other position. Of the
+    // three shapes it protects, two cannot reach this slot at all —
+    // `decl` never descends into a based class or a lambda body, and a
+    // data member's type is not checked — but the third, a template
+    // parameter of a head the parser failed to attach, DOES reach it
+    // (std/regex's `regex_iterator`, five std tests). It is handled
+    // structurally instead, in `decl_children` below: without that,
+    // dropping the gate here turns those valid programs into errors.
+    void report_type(const Node& t, Scope* s) {
+        if (t.text.empty()) return;
+        // Reserved spellings are the compiler's own; nothing declares
+        // them (same exemption as an intrinsic callee).
+        if (t.text.size() >= 2 && t.text[0] == '_' && t.text[1] == '_') return;
+        if (declared(t.text, s)) return;
+        diag.error(loc_of(t), "use of undeclared identifier '"
+                                  + std::string(t.text) + "'");
+    }
+
     // Children = (Type, NameRef[, Init]). The type slot is checked only
     // for an object declaration written with a bare identifier type;
     // every wrapped form (pointer, reference, array, template-id,
@@ -261,7 +289,7 @@ struct Checker {
     void var_decl(Node& n, Scope* s, bool check_type) {
         if (check_type) {
             if (Node* t = child(n, 0)) {
-                if (t->kind == NodeKind::NameRef) report(*t, s);
+                if (t->kind == NodeKind::NameRef) report_type(*t, s);
             }
         }
         any(child(n, 2), s);
@@ -281,6 +309,66 @@ struct Checker {
         return false;
     }
 
+    // Does `decl` treat this kind as a declaration proper (as opposed
+    // to token debris the switch below drops on the floor)?
+    static bool is_decl_kind(NodeKind k) {
+        switch (k) {
+            case NodeKind::NamespaceDecl:
+            case NodeKind::NamespaceBody:
+            case NodeKind::DeclModifierList:
+            case NodeKind::ClassBody:
+            case NodeKind::ClassDecl:
+            case NodeKind::FuncDef:
+            case NodeKind::CtorDef:
+            case NodeKind::DtorDef:
+            case NodeKind::VarDecl:
+            case NodeKind::FieldDecl:
+            case NodeKind::StaticAssertDecl:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // Walk a declaration container's children, skipping the ONE
+    // declaration that follows an UNFOLDED template head (#1065).
+    //
+    // The parser does not fold every template head. A head whose
+    // parameter carries a `typename`-qualified default argument —
+    // `template<class BidirIt, class CharT = typename
+    // iterator_traits<BidirIt>::value_type, …>` (std/regex:1369,
+    // `regex_iterator`) — is rejected by `template-decl`'s
+    // type-parameter branch, so the head stays as loose `template` `<`
+    // … `>` tokens next to a ClassDecl/FuncDef that was never joined to
+    // it. Its parameters then declare nothing, exist in no scope, and
+    // every use of one inside the body looks like an undeclared name.
+    // That is precisely the shape `all_names` was protecting (see its
+    // comment above) and precisely the shape the type slot can no
+    // longer lean on it for. Recognise it structurally instead: a
+    // `template` keyword or a stray `TemplateParamList` sitting as a
+    // SIBLING of a declaration (in a folded `TemplateDecl` the list is
+    // a CHILD, never a sibling) marks the declaration that follows as
+    // one whose template scope was lost, and this pass has nothing
+    // trustworthy to say about it.
+    void decl_children(Node& n, Scope* inner, bool in_class) {
+        bool pending_head = false;
+        for (auto& c : n.children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::TemplateParamList
+                || (c->kind == NodeKind::TokenKw
+                    && c->keyword_id == KeywordId::Template)) {
+                pending_head = true;
+                continue;
+            }
+            if (!is_decl_kind(c->kind)) continue;
+            if (pending_head) {
+                pending_head = false;
+                continue;
+            }
+            decl(*c, inner, in_class);
+        }
+    }
+
     void decl(Node& n, Scope* s, bool in_class) {
         Scope* inner = scope_in(n, s);
         switch (n.kind) {
@@ -288,14 +376,10 @@ struct Checker {
             case NodeKind::NamespaceDecl:
             case NodeKind::NamespaceBody:
             case NodeKind::DeclModifierList:
-                for (auto& c : n.children) {
-                    if (c) decl(*c, inner, in_class);
-                }
+                decl_children(n, inner, in_class);
                 return;
             case NodeKind::ClassBody:
-                for (auto& c : n.children) {
-                    if (c) decl(*c, inner, /*in_class=*/true);
-                }
+                decl_children(n, inner, /*in_class=*/true);
                 return;
             case NodeKind::ClassDecl:
                 if (has_bases(n)) return;
@@ -343,7 +427,5 @@ void validate_undeclared_names(SymbolTable& st, Diagnostics& diag,
         if (d && !d->name.empty()) ck.all_names.insert(d->name);
     }
     Scope* s = ck.scope_in(root, &st.root());
-    for (auto& c : root.children) {
-        if (c) ck.decl(*c, s, /*in_class=*/false);
-    }
+    ck.decl_children(root, s, /*in_class=*/false);
 }

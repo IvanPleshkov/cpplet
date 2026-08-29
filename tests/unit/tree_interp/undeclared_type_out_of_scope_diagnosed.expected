@@ -1,0 +1,3 @@
+<unknown>:25:5: error: use of undeclared identifier 'T'
+<unknown>:26:5: error: use of undeclared identifier 'Local_t'
+<unknown>:27:5: error: use of undeclared identifier 'Color'
