@@ -2637,6 +2637,53 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         const Node& cb = *ctor->ast_back;
         if ((cb.kind == NodeKind::CtorDecl || cb.is_defaulted)
             && !ctor->body && !ctor->has_pending_definition) {
+            // #1095 — the two "no body" cases are not alike. A
+            // body-less `= default` ctor is the memberwise synthesis
+            // declining to write a body (nothing to construct), and
+            // the bitwise default-init path below IS its meaning. A
+            // DECLARED-ONLY ctor (`P(int, int);` defined in another
+            // translation unit, or never) is a real constructor this
+            // TU cannot run — and its class is not an aggregate
+            // ([dcl.init.aggr]/1: a user-declared ctor disqualifies
+            // it), so declining here sent `P p(7, 3)` down the
+            // aggregate route, which ASSIGNED THE ARGUMENTS TO THE
+            // FIELDS POSITIONALLY: `struct P { int b; int a; P(int,
+            // int); }` came back with `b == 7`, and cpplet's own
+            // `Preprocessor preprocessor(fs, diags, path, contents,
+            // standard)` (ctor in preprocessor.cpp) put the path
+            // string into `cpp_standard_` and the standard into a
+            // `vector<size_t>` — the decoy the #1071 report then
+            // named. The declared object is built and the site says
+            // loudly what it cannot do; whole-program lowering
+            // (`--program`, the ladder and the rungs) never gets
+            // here because the definition is merged in.
+            // (`is_explicitly_defaulted` — either spelling of
+            // `= default`, in-class or out-of-line, #1053.) A DELETED
+            // ctor is neither: its diagnosis is the C8 report above,
+            // which stays one-sided inside eagerly instantiated
+            // template members (`vector<unique_ptr<T>>::push_back(
+            // const T&)` is instantiated though never called), and
+            // this site must not turn that silence into a Placeholder
+            // the whole-program ladder would count.
+            if (cb.kind == NodeKind::CtorDecl && !cb.is_deleted
+                && !callable_select::is_explicitly_defaulted(ctor)) {
+                auto blk = make_node(IrKind::Block, var_decl_ast);
+                auto vd = make_node(IrKind::VarDecl, var_decl_ast);
+                vd->var_ref = v_ptr;
+                blk->children.push_back(std::move(vd));
+                std::string why = "constructor of '";
+                why.append(cls->name.data(), cls->name.size());
+                why += "' (";
+                why += std::to_string(ctor->params.size() >= 1
+                                          ? ctor->params.size() - 1
+                                          : 0);
+                why += " args) is declared but not defined in this "
+                       "translation unit";
+                auto st = make_node(IrKind::ExprStmt, var_decl_ast);
+                st->children.push_back(placeholder(var_decl_ast, why));
+                blk->children.push_back(std::move(st));
+                return blk;
+            }
             return nullptr;
         }
     }

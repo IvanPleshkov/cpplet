@@ -1,0 +1,63 @@
+(Module
+  (Class P
+    (Field b (Int 32 signed))
+    (Field a (Int 32 signed))
+    (Methods P ~P))
+  (Class D
+    (Field v (Int 32 signed))
+    (Methods D ~D))
+  (Function P::P
+    (Returns (Void))
+    (Param this (Pointer (Struct P)))
+    (Param x (Int 32 signed))
+    (Param y (Int 32 signed))
+    (Local __most_derived (Bool)))
+  (Function D::D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Local __most_derived (Bool)))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local p (Struct P))
+    (Local d (Struct D))
+    (Body
+      (Block
+        (Block
+          (VarDecl p)
+          (ExprStmt
+            (Placeholder "constructor of 'P' (2 args) is declared but not defined in this translation unit" @10:14)))
+        (VarDecl d)
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (BinaryOp Mul
+                (LValueToRValue
+                  (FieldAccess P.a
+                    (VarRef p)))
+                (IntConst 10))
+              (LValueToRValue
+                (FieldAccess P.b
+                  (VarRef p))))
+            (LValueToRValue
+              (FieldAccess D.v
+                (VarRef d)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef d))))
+          (ExprStmt
+            (Call ~P
+              (UnaryOp AddrOf
+                (VarRef p))))))))
+  (Function P::~P
+    (Returns (Void))
+    (Param this (Pointer (Struct P)))
+    (Body
+      (Block)))
+  (Function D::~D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block)))
+  (Entry main))

@@ -1,0 +1,10 @@
+// #1095 — a class with a user-DECLARED ctor is not an aggregate, and a
+// ctor defined in another translation unit (or never) cannot be run by
+// this one. `P p(7, 3)` used to decline the ctor route and fall to the
+// aggregate route, which assigned the arguments to the FIELDS
+// POSITIONALLY (`b = 7, a = 3`). Now: the object is declared and the
+// site carries a loud Placeholder naming the ctor. (Whole-program
+// lowering never reaches this: the definition is merged in.)
+struct P { int b; int a; P(int x, int y); };
+struct D { int v; D() = default; };          // body-less `= default`: bitwise default-init, NOT this
+int main() { P p(7, 3); D d; return p.a * 10 + p.b + d.v; }
