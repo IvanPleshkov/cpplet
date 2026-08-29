@@ -735,6 +735,21 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // declared-only / defaulted target has no body for the
             // runtime to enter.
             if (target == &fn) target = nullptr;
+            // #1113 (route 1) — a DECLARED-ONLY delegation target
+            // (`D(int x);` defined in another TU, or never): nulling it
+            // out below DROPPED the delegation and the object ran
+            // zero-filled in silence. The prologue is the same hard
+            // Placeholder every other declared-only route emits; a
+            // body-less `= default` target keeps the fallback.
+            if (callable_select::ctor_is_declared_only(target)) {
+                auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
+                stmt->children.push_back(hard_placeholder(
+                    *delegating_mi,
+                    callable_select::declared_only_ctor_reason(cls, target)));
+                stmt->ctor_inits_slot = kCtorInitsAllSlots;
+                block->children.push_back(std::move(stmt));
+                return block;
+            }
             if (target && target->ast_back) {
                 const Node& tb = *target->ast_back;
                 // #466: a filled `= default` / synthesized target

@@ -1,0 +1,16 @@
+// #1113 CONTROL — the same in-class declaration `D(int x);` DEFINED out of
+// line after the class (and after main for `E`): a pending definition is a
+// call, and a body-less `= default` target keeps its path. 42 = ran and
+// passed.
+struct D { int a; D(int x); D() : D(7) {} };
+D::D(int x) : a(x + 1) {}
+struct E { int a; E(int x); E() : E(2) {} };
+struct F { int a; int b; F() = default; F(int) : F() {} };
+int main() {
+    D d; E e; F f(1);
+    if (d.a != 8) return 50;
+    if (e.a != 5) return 51;
+    if (f.a != 0 || f.b != 0) return 52;
+    return 42;
+}
+E::E(int x) : a(x + 3) {}

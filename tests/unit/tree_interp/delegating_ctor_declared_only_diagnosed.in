@@ -1,0 +1,11 @@
+// #1113 (route 1, found by the #1111 review) — the delegation target
+// `D(int)` is declared but defined in another translation unit (or never).
+// Phase 0 of the mem-init prologue nulled the body-less target out and
+// DROPPED the delegation — `d.a` read 0 in silence. Now the prologue carries
+// the hard Placeholder every other declared-only route emits. clang: a link
+// error. A `*_diagnosed` test: the golden IS the trap.
+struct D { int a; D(int x); D() : D(7) {} };
+int main() {
+    D d;
+    return d.a;
+}
