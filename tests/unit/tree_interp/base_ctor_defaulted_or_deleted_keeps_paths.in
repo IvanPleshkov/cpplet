@@ -1,0 +1,6 @@
+// #1111 CONTROL — body-less = default / deleted base ctors keep their silent paths
+struct B { int a; int b; B() = default; };
+struct K { int a; K(int) = delete; K() : a(3) {} };
+struct D : B { int c; D() : B(), c(3) {} };
+struct E : K { E() : K() {} };
+int main() { D d; E e; if (d.a != 0 || d.c != 3) return 50; if (e.a != 3) return 51; return 42; }

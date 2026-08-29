@@ -417,6 +417,19 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                     std::vector<IrNodePtr>&& arg_irs,
                                     const std::vector<const Node*>& arg_asts,
                                     const Node& src) -> IrNodePtr {
+        // #1111 (the fifth route of #1106) — a DECLARED-ONLY base ctor
+        // (`B(int, int);` defined in another TU, or never): declining
+        // it below DROPPED `: B(1, 2)` and the base subobject ran
+        // zero-filled. The prologue carries the same hard Placeholder
+        // the member routes emit; a body-less `= default` and a deleted
+        // ctor keep their paths (predicate in callable_select).
+        if (callable_select::ctor_is_declared_only(base_ctor)) {
+            auto stmt = make_node(IrKind::ExprStmt, src);
+            stmt->children.push_back(hard_placeholder(
+                src, callable_select::declared_only_ctor_reason(
+                         base, base_ctor)));
+            return stmt;
+        }
         if (!callable_select::ctor_has_runtime_body(base_ctor)) {
             return nullptr;
         }
@@ -605,6 +618,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                 const std::vector<TypePtr>& arg_types)
             -> Function* {
         Function* fc = pick_constructor(base, arg_types);
+        // #1111 — a DECLARED-ONLY pick goes through: `emit_base_ctor_call`
+        // turns it into the loud Placeholder, where nulling it out here
+        // dropped the base's mem-initializer.
+        if (callable_select::ctor_is_declared_only(fc)) return fc;
         if (fc && fc->ast_back) {
             const Node& cb = *fc->ast_back;
             // #466: filled `= default` / synthesized ctors carry a

@@ -1,0 +1,16 @@
+// #1111 (the fifth route of #1106, found by its review) — the BASE ctor
+// `B(int, int)` is declared but defined in another translation unit (or
+// never). `pick_base_ctor` nulled the pick out as body-less and the prologue
+// DROPPED `: B(1, 2)` — the base subobject ran zero-filled (d.a * 10 + d.b
+// = 0). Now the prologue carries the hard Placeholder every other route
+// emits; a virtual base takes the same path. clang: a link error. A
+// `*_diagnosed` test: the golden IS the trap; the program never finishes.
+struct B { int b; int a; B(int x, int y); };
+struct D : B { int c; D() : B(1, 2), c(3) {} };
+struct V { int v; V(int x); };
+struct W : virtual V { W() : V(5) {} };
+int main() {
+    D d;
+    W w;
+    return d.a * 10 + d.b + w.v;
+}

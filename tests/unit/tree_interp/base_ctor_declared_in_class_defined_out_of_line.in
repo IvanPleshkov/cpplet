@@ -1,0 +1,17 @@
+// #1111 CONTROL — the base ctor declared in-class and DEFINED out of line later — every base route must CALL it
+struct B { int b; int a; B(int x, int y); B(); };
+struct V { int v; V(int x); };
+struct D : B { int c; D() : B(1, 2), c(3) {} };
+struct E : B { int c; E() : c(4) {} };
+struct W : virtual V { W() : V(5) {} };
+struct X : W { X() : V(6) {} };
+B::B(int x, int y) : b(x), a(y + 1) {}
+B::B() : b(9), a(9) {}
+V::V(int x) : v(x * 2) {}
+int main() {
+    D d; E e; X x;
+    if (d.a != 3 || d.b != 1) return 50;
+    if (e.a != 9) return 51;
+    if (x.v != 12) return 52;
+    return 42;
+}

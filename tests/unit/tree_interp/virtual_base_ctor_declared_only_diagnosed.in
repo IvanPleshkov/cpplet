@@ -1,0 +1,10 @@
+// #1111 — the VIRTUAL-base twin of base_ctor_declared_only_diagnosed: the
+// virtual base's mem-initializer `: V(5)` runs in the `__most_derived`
+// block of the same prologue and took the same dropped path (w.v read 0).
+// Alone here so the trap is attributable to that block. clang: link error.
+struct V { int v; V(int x); };
+struct W : virtual V { int w; W() : V(5), w(1) {} };
+int main() {
+    W w;
+    return w.v + w.w;
+}
