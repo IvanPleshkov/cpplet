@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "backends/interp_ops.h"
+#include "ir/callable_select.h"
 #include "ir/dump.h"
 
 namespace ir {
@@ -2330,6 +2331,20 @@ private:
     // placement ptr).
     void start_new_ctor(const IrNode& n, Value* base, Value* this_target,
                         std::size_t baseIdx) {
+        // #1102 — a DECLARED-ONLY ctor (a `CtorDecl` with no body, not
+        // `= default` in either spelling, not deleted) can only get here
+        // through a lowering route that bypassed the #1095/#1106
+        // Placeholder: "just yielding the pointer" then ran the program
+        // on a zero-filled object in silence. Trap instead, naming the
+        // class; the body-less `= default` ctor #704/#1101 route here
+        // keeps the yield below.
+        if (n.callee && detail::callable_select::ctor_is_declared_only(n.callee)) {
+            std::string m = "new: ";
+            m += detail::callable_select::declared_only_ctor_reason(
+                n.callee->owning_class, n.callee);
+            m += " (lowering left the call to the interpreter)";
+            boom(m);
+        }
         std::size_t total = construct_arg_count(n);
         if (baseIdx >= total || !n.callee || !n.callee->body) {
             // no ctor args / no body — run a no-arg ctor if present.
