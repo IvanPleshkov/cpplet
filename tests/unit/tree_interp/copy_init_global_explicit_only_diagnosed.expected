@@ -1,0 +1,2 @@
+<unknown>:16:7: error: no viable conversion in copy-initialisation: the only constructor of 'E' that matches is explicit
+<unknown>:17:18: error: no viable conversion in copy-initialisation: the only constructor of 'E' that matches is explicit

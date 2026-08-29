@@ -1,0 +1,47 @@
+// #1092 — namespace-scope and NSDMI copy-initialisation went through a
+// THIRD constructor selector (`build_global_ctor_construct`) that ran
+// the UNFILTERED pick: no [over.match.copy]/1 explicit filter and no
+// ctor-template rescue. So `V g = 5;` and `struct H { V m = 5; };`
+// crowned `explicit V(int)` (tag 5) where clang picks the non-explicit
+// constructor TEMPLATE (tag 6) — while `take(5)` and `V v = 5;` inside
+// a function already picked the template (#1062 / #1071).
+//
+// Direct-initialisation at the same two sites is unchanged: `explicit`
+// constructors ARE candidates there, and the non-template beats the
+// template.
+
+struct V {
+    int tag;
+    explicit V(int) : tag(5) {}
+    template <class T> V(const T&) : tag(6) {}
+};
+
+// Copy-init — the two shapes the issue names.
+V g_copy = 5;
+struct HCopy { V m = 5; };
+
+// Direct-init — must keep picking the explicit non-template ctor.
+V g_paren(5);
+V g_brace{5};
+struct HBrace { V m{5}; };
+struct HParen { V m = V(5); };   // the initializer is a V prvalue
+
+int main() {
+    HCopy hc;
+    HBrace hb;
+    HParen hp;
+
+    // 50 — namespace-scope `V g = 5;` must reach the ctor template.
+    if (g_copy.tag != 6) return 50;
+    // 51 — the NSDMI `V m = 5;` must reach the same one.
+    if (hc.m.tag != 6) return 51;
+    // 52 — `V g(5);` is direct-init: the explicit non-template wins.
+    if (g_paren.tag != 5) return 52;
+    // 53 — `V g{5};` likewise.
+    if (g_brace.tag != 5) return 53;
+    // 54 — the NSDMI `V m{5};` likewise.
+    if (hb.m.tag != 5) return 54;
+    // 55 — `V m = V(5);` builds the V by direct-init, then elides.
+    if (hp.m.tag != 5) return 55;
+    return 42;
+}

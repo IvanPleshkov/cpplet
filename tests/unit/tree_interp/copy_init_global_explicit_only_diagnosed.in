@@ -1,0 +1,22 @@
+// #1092 — the same [over.match.copy]/1 diagnosis #1071 gave the in-body
+// var-decl route, now at the declared-object sites: a namespace-scope
+// global and an NSDMI whose ONLY matching constructor is `explicit`.
+// clang rejects both ("no viable conversion from 'int' to 'E'").
+// Before the fix `build_global_ctor_construct` ran the unfiltered pick,
+// silently constructed through the explicit ctor and the program ran.
+//
+// These are provable sites — unlike the operator paths b4814798's
+// `explicit_report_suppressed_` covers — so they REPORT.
+
+struct E {
+    int v;
+    explicit E(int x) : v(x) {}
+};
+
+E g = 5;
+struct H { E m = 7; };
+
+int main() {
+    H h;
+    return (g.v == 5 && h.m.v == 7) ? 42 : 50;
+}

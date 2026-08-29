@@ -1,0 +1,37 @@
+// #1092, second half — the other declared-object sites that route
+// through `build_global_ctor_construct`, all in COPY-initialisation:
+// a global initialised from a class prvalue of another class, a
+// `static` namespace-scope global, and a function-scope `static`.
+// Every one of them must run the same [over.match.copy]/1 candidate
+// set the in-body var-decl route runs.
+
+struct U { int v; };
+
+struct V {
+    int tag;
+    explicit V(int) : tag(5) {}
+    template <class T> V(const T&) : tag(6) {}
+    V(U u) : tag(u.v + 70) {}
+};
+
+// A global from a class prvalue — the converting ctor, not the
+// template (a non-template beats a template on an equal match).
+V from_prvalue = U{1};
+// A `static` (internal-linkage) global takes the same route.
+static V static_global = 5;
+int probe() {
+    // A function-scope `static` is a GlobalVar too, so its initializer
+    // is lowered by the same pass.
+    static V fn_static = 5;
+    return fn_static.tag;
+}
+
+int main() {
+    // 50 — `V g = U{1};` picks `V(U)`, not the ctor template.
+    if (from_prvalue.tag != 71) return 50;
+    // 51 — a `static` global copy-init reaches the ctor template.
+    if (static_global.tag != 6) return 51;
+    // 52 — so does a function-scope `static`.
+    if (probe() != 6) return 52;
+    return 42;
+}

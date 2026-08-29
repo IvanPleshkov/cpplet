@@ -2422,7 +2422,7 @@ void Lowerer::collect_static_data_members(const Node& root) {
 // back to the aggregate / generic-expression paths below.
 IrNodePtr Lowerer::build_global_ctor_construct(
         const Node& site, TypePtr type,
-        const std::vector<const Node*>& args) {
+        const std::vector<const Node*>& args, ConvInit init_ctx) {
     Class* cls = type ? type->class_def : nullptr;
     if (!cls) return nullptr;
     // Designated init keeps aggregate semantics ([dcl.init.aggr]/3).
@@ -2468,13 +2468,56 @@ IrNodePtr Lowerer::build_global_ctor_construct(
                 return nullptr;         // prvalue — elide
         }
     }
-    Function* ctor = pick_constructor(cls, arg_types);
+    // #1092 — the SHARED selector, the same one the in-body var-decl
+    // route runs (`select_init_ctor`, lower_class_init.cpp). This site
+    // used to call the unfiltered `pick_constructor` directly: a third
+    // copy of the selection with neither [over.match.copy]/1's explicit
+    // filter nor the CB-72/#776 ctor-template rescue, so `V g = 5;` and
+    // `struct H { V m = 5; };` beside `explicit V(int)` +
+    // `template<class T> V(const T&)` crowned the explicit ctor while
+    // every in-body and argument route picked the template.
+    //
+    // `allow_udc_leg=false`: the #544 leg's conversion is run for real
+    // by `maybe_convert_arg_via_ctor`, which gates on `current_fn_` —
+    // there is none at namespace scope, so crowning a ctor that needs a
+    // user-defined conversion would pass the argument unconverted.
+    Node synth_holder;
+    synth_holder.kind = NodeKind::ArgList;
+    synth_holder.start_loc = site.start_loc;
+    synth_holder.end_loc = site.end_loc;
+    for (const Node* a : args) {
+        if (a) synth_holder.children.push_back(deep_copy(*a));
+    }
+    InitCtorPick pick = select_init_ctor(cls, arg_types, arg_irs,
+                                         synth_holder, site, init_ctx,
+                                         /*allow_udc_leg=*/false);
+    Function* ctor = pick.ctor;
+    // #1071's diagnosis reaches the declared-object sites too: a global
+    // or NSDMI whose only viable ctor is `explicit` is ill-formed, and
+    // these are provable sites (unlike the operator paths b4814798's
+    // `explicit_report_suppressed_` covers), so report rather than fall
+    // through to the aggregate path with a raw operand in a class slot.
+    if (!ctor && pick.blocked_explicit) {
+        report_blocked_explicit_init(site, cls);
+    }
     // A body is the callability signal (#466): user `CtorDef`s,
     // filled `= default`s and synthesized implicit ctors all carry
     // one; declared-only and deleted ctors never do. Without a body
     // the interp would trap on the call, so those shapes stay on the
     // default-init paths below.
-    if (!ctor || !ctor->body) return nullptr;
+    //
+    // #1092 — one exception, the same one `emit_member_ctor_call`
+    // carries (#564): a real `CtorDef` freshly minted by the
+    // ctor-template rescue above has its body job still QUEUED, so
+    // `ctor->body` is null right here and filled by the `lower_bodies`
+    // resume that runs after this pass. Refusing it would drop the
+    // very ctor this route just selected.
+    if (!ctor) return nullptr;
+    if (!ctor->body) {
+        if (!ctor->ast_back) return nullptr;
+        const Node& cb = *ctor->ast_back;
+        if (cb.kind != NodeKind::CtorDef || cb.is_defaulted) return nullptr;
+    }
     if (ctor->ast_back && ctor->ast_back->is_deleted) return nullptr;
     auto var = std::make_unique<Variable>();
     std::string nm = "__ginit_";
@@ -2602,6 +2645,12 @@ void Lowerer::lower_global_initializers() {
                                  ? vd.children[2].get() : nullptr;
             std::vector<const Node*> args;
             bool try_ctor = true;
+            // #1092 — `S g = e;` is COPY-initialisation: the
+            // `default:` arm below is exactly that shape, and
+            // [over.match.copy]/1 keeps `explicit` ctors out of its
+            // candidate set. The parenthesised and braced forms stay
+            // direct-init.
+            ConvInit init_ctx = ConvInit::Direct;
             if (init) {
                 switch (init->kind) {
                     case NodeKind::InitList:
@@ -2625,12 +2674,13 @@ void Lowerer::lower_global_initializers() {
                         break;
                     default:
                         args.push_back(init);   // copy-init `S g = e;`
+                        init_ctx = ConvInit::Copy;
                         break;
                 }
             }
             if (try_ctor) {
                 if (auto out = build_global_ctor_construct(
-                        init ? *init : vd, gv->type, args)) {
+                        init ? *init : vd, gv->type, args, init_ctx)) {
                     gv->init = std::move(out);
                     continue;
                 }
@@ -3989,6 +4039,23 @@ void Lowerer::lower_member_initializers() {
                     if (a) args.push_back(a.get());
                 }
                 ir = build_global_ctor_construct(*ast, field_t, args);
+            }
+            // #1092 — the COPY-init NSDMI `struct H { V m = 5; };`.
+            // Only the braced and parenthesised forms above reached
+            // the ctor route, so this shape fell through to the
+            // generic `lower_expr` below and stored the bare `5` in a
+            // class-shaped slot — the same wrong-shape trap #680 fixed
+            // for `R a{1}`, just one initialiser form later. The whole
+            // initialiser is ONE argument here, and `ConvInit::Copy`
+            // keeps `explicit` ctors out of the candidate set
+            // ([over.match.copy]/1).
+            if (!ir && field_cls
+                && ast->kind != NodeKind::InitList
+                && ast->kind != NodeKind::ParenExpr
+                && ast->kind != NodeKind::ParenGroup) {
+                std::vector<const Node*> args{ast};
+                ir = build_global_ctor_construct(*ast, field_t, args,
+                                                 ConvInit::Copy);
             }
             // …and when no ctor claims it, a ONE-element brace list
             // for a class-typed member is still aggregate init:

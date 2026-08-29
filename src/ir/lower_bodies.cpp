@@ -53,7 +53,17 @@ void Lowerer::lower_bodies() {
     // ctor-template fallback in `build_class_ctor_call_block`)
     // can push new jobs onto the queue without invalidating
     // the iterator.
-    for (std::size_t job_idx = 0;
+    //
+    // #1092 — RESUMABLE, and called a second time after the global /
+    // member initializer passes. Those run after this one (an init may
+    // call a function, so every body has to exist first), yet they too
+    // reach `try_instantiate_ctor_template`: a namespace-scope
+    // `V g = 5;` whose match is a ctor TEMPLATE mints a fresh
+    // `Function` and queues its body job here — with nothing left to
+    // drain the queue, the ctor stayed body-less and every caller's
+    // `!ctor->body` gate silently dropped it. Resuming from the
+    // high-water mark lowers exactly the new jobs and re-lowers none.
+    for (std::size_t job_idx = bodies_lowered_upto_;
          job_idx < pending_bodies_.size();
          ++job_idx) {
         // Copy by value — `pending_bodies_` may grow during this
@@ -310,6 +320,7 @@ void Lowerer::lower_bodies() {
         }
         job.fn->body = std::move(body);
     }
+    bodies_lowered_upto_ = pending_bodies_.size();
 }
 
 // Build a Block holding one `Assign(FieldAccess(*this, idx), expr)`

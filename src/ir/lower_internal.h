@@ -464,6 +464,15 @@ public:
                                                // interpreter can apply
                                                // them when constructing
                                                // fresh class Values.
+        lower_bodies();                        // #1092 — RESUME: the two
+                                               // passes above can mint a
+                                               // ctor-template instance
+                                               // (`V g = 5;` beside
+                                               // `template<class T>
+                                               // V(const T&)`), and its
+                                               // body job lands after the
+                                               // first drain. No-op when
+                                               // nothing new was queued.
         append_member_destruction_to_dtors();  // walks every dtor body
                                                // and appends per-field
                                                // dtor calls (in reverse
@@ -735,9 +744,14 @@ private:
     // when the initializer is a same-class prvalue whose copy is
     // elided — the caller then keeps the aggregate / generic-
     // expression lowering.
+    // #1092 — `init_ctx` decides the same one thing it decides for
+    // `build_class_ctor_call_block`: whether `explicit` constructors
+    // are candidates. `ConvInit::Copy` for `V g = e;` and the NSDMI
+    // `V m = e;`, `Direct` for `V g(e)` / `V g{e}` / `V m{e}`.
     IrNodePtr build_global_ctor_construct(
         const Node& site, TypePtr type,
-        const std::vector<const Node*>& args);
+        const std::vector<const Node*>& args,
+        ConvInit init_ctx = ConvInit::Direct);
 
     void synthesize_implicit_destructors();
 
@@ -1702,6 +1716,45 @@ private:
     // instead of silently constructed.
     IrNodePtr build_class_ctor_call_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder,
                                           ConvInit init_ctx = ConvInit::Direct);
+
+    // #1092 — the ONE constructor selector for initialising a class
+    // object from a positional argument list. Shared by the in-body
+    // var-decl route (`build_class_ctor_call_block`) and the
+    // namespace-scope / NSDMI route (`build_global_ctor_construct`),
+    // which used to run its own unfiltered `pick_constructor` and so
+    // crowned an `explicit` ctor for `V g = 5;` and `struct H { V m =
+    // 5; };` and never reached the ctor-template rescue.
+    //
+    // The four steps, in order: [over.match.copy]/1-filtered pick →
+    // remember the ctor the UNFILTERED pick would have crowned when
+    // the filtered one found nothing (so the caller can diagnose
+    // instead of dropping a raw operand into a class slot) →
+    // CB-72/#776 ctor-template rescue → #544 one-UDC-hop pick.
+    struct InitCtorPick {
+        Function* ctor = nullptr;
+        // Set only when `ctor` is null and the sole unfiltered match
+        // was `explicit`: the initialisation is ill-formed and the
+        // caller should call `report_blocked_explicit_init`.
+        Function* blocked_explicit = nullptr;
+        // The pick came from the `allow_udc` leg — the caller must run
+        // `maybe_convert_arg_via_ctor` on the arguments for real.
+        bool needs_conversion = false;
+    };
+    // `arg_irs` is read only for the #801 `nullptr` exception.
+    // `allow_udc_leg` is false at namespace scope: `convert_arg_via_ctor`
+    // gates on `current_fn_` and there is none there, so crowning a ctor
+    // that needs a user-defined conversion would pass the argument
+    // unconverted into a class slot.
+    InitCtorPick select_init_ctor(Class* cls,
+                                  const std::vector<TypePtr>& arg_types,
+                                  const std::vector<IrNodePtr>& arg_irs,
+                                  const Node& args_holder,
+                                  const Node& loc_src,
+                                  ConvInit init_ctx,
+                                  bool allow_udc_leg = true);
+    // The [over.match.copy]/1 diagnosis both routes emit, deduplicated
+    // per site through `deleted_call_reported_`.
+    void report_blocked_explicit_init(const Node& site, Class* cls);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
 
@@ -3221,9 +3274,20 @@ private:
     // reference is bound to the temp (in which case the standard
     // already extends the lifetime to match the reference), so this
     // covers the cases that actually matter for V1.
+    // #1092 — it also works with NO current function. The slot then
+    // lives in `Module::init_temps`, exactly where `mint_temp` parks a
+    // namespace-scope temp. Returning the bare rvalue there was a
+    // silent bypass: `bind_ref` wraps whatever comes back in `AddrOf`,
+    // so a prvalue argument at a `const T&` parameter of a ctor called
+    // from an NSDMI (`struct H { V m = 5; };` with
+    // `template<class T> V(const T&)`) reached the interpreter as
+    // `AddrOf(IntConst)` and trapped with "lvalue kind not yet
+    // supported: IntConst". The global route only escaped it because
+    // `lower_global_initializers` inherits a STALE `current_fn_` from
+    // the last body job; the NSDMI loop nulls it deliberately.
     IrNodePtr make_materialize(IrNodePtr rvalue, TypePtr underlying,
                                const Node& src) {
-        if (!current_fn_ || !rvalue || !underlying) return rvalue;
+        if (!rvalue || !underlying) return rvalue;
         // #652 — a `Construct` carrying `var_ref` ALREADY owns a
         // registered temp slot: KConstructFinish builds the object in
         // that slot and yields a copy of it. Minting a second temp here
@@ -3261,7 +3325,7 @@ private:
             return mat;
         }
         auto var = std::make_unique<Variable>();
-        std::string nm = "__tmp_";
+        std::string nm = current_fn_ ? "__tmp_" : "__ginit_";
         nm.append(std::to_string(temp_counter_++));
         var->name = st_.intern(nm);
         var->type = underlying;
@@ -3269,7 +3333,14 @@ private:
         var->ast_back = &src;
         var->is_temp = true;
         Variable* var_ptr = var.get();
-        current_fn_->locals.push_back(std::move(var));
+        // Same fork as `mint_temp` (lower_byval.cpp): with no current
+        // function the slot belongs to the module. Nothing destroys
+        // those today (D5 table, §4) — a leak, not a use-after-free.
+        if (current_fn_) {
+            current_fn_->locals.push_back(std::move(var));
+        } else {
+            module_->init_temps.push_back(std::move(var));
+        }
 
         // #965 — a Materialize whose operand is an `LValueToRValue` of
         // a glvalue is an ALIAS, not an object: the slot receives a
@@ -3567,6 +3638,10 @@ private:
         Class* owning;
     };
     std::vector<BodyJob> pending_bodies_;
+    // #1092 — high-water mark of `pending_bodies_` entries already
+    // lowered, so `lower_bodies()` can be RESUMED after the global /
+    // member initializer passes queue late ctor-template bodies.
+    std::size_t bodies_lowered_upto_ = 0;
 
     // Per-Block stacks of destructible locals — one frame per
     // enclosing block being lowered. `lower_block` pushes an empty
