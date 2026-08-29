@@ -3412,6 +3412,13 @@ private:
     // conversion rejection routes through the same entry point (which
     // is why it is spelled `report_lowering_error`, not
     // `report_deleted_use`).
+    // #1109 — a class the TU only ever FORWARD-declared (`class F;`):
+    // no `ClassBody` behind this Class and none behind any other Class
+    // of the same head name (a forward declaration and its definition
+    // are two Classes; an instance can carry the bare head as its
+    // name). Template instances (`<` in the name) are never judged
+    // here — the resolver can hand back a mis-resolved primary.
+    bool class_is_incomplete(const Class* cls) const;
     void report_lowering_error(const DiagnosticLocation& loc,
                                std::string msg) {
         // Instance classes are named by the canonical speller, so a

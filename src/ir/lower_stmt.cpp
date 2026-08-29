@@ -3310,6 +3310,35 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
     return any;
 }
 
+bool Lowerer::class_is_incomplete(const Class* cls) const {
+    auto has_body = [](const Class* c) {
+        if (!c || !c->ast_back) return true;   // synthesized — never "incomplete"
+        const Node& d = *c->ast_back;
+        if (d.kind != NodeKind::ClassDecl) return true;
+        for (const auto& ch : d.children) {
+            if (ch && ch->kind == NodeKind::ClassBody) return true;
+        }
+        return false;
+    };
+    if (has_body(cls)) return false;
+    if (cls->name.find('<') != std::string_view::npos) return false;
+    // The scan below compares BARE Class names, so a same-named class
+    // defined in ANOTHER namespace (`namespace a { struct S; }
+    // namespace b { struct S {}; } a::S s;`) counts as a definition —
+    // silent in the safe direction (the #1109 review's rv-q).
+    for (const auto& other : module_->classes) {
+        if (!other || other.get() == cls || !has_body(other.get())) continue;
+        std::string_view on = other->name;
+        if (on == cls->name) return false;
+        if (on.size() > cls->name.size()
+            && on.compare(0, cls->name.size(), cls->name) == 0
+            && on[cls->name.size()] == '<') {
+            return false;
+        }
+    }
+    return true;
+}
+
 IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "var-decl missing parts");
     const Node& name_n = *n.children[1];
@@ -3356,6 +3385,68 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 elem,
                 static_cast<std::uint32_t>(
                     string_lit_units(*n.children[2]) + 1));
+        }
+    }
+    // #1109 — an OBJECT of an incomplete class type (`class F; F f;`).
+    // Keyed on the TYPE NODE's own Declaration, three gates deep, each
+    // one a valid program the previous attempt rejected: (a) a bare
+    // name or a qualified name's leaf whose Declaration is a NON-
+    // template `ClassDecl` (aliases and template-ids excluded — a
+    // class-scope alias through a defaulted template argument resolved
+    // to the bare-named PRIMARY, std/chrono's `clock::time_point`);
+    // (b) that Declaration lives at namespace / function / non-template
+    // class scope — no `TemplateParams` scope up its chain (a member
+    // class of a class template declared inside and defined out of
+    // line carries no `template_decl_node` of its own); (c) the Class
+    // has no body and no other Class of the same head name has one.
+    // Reported and lowered on; the error gate stops the run before the
+    // interpreter reads the slot.
+    if (v->type && v->type->kind == TypeKind::Struct && v->type->class_def
+        && n.children[0]) {
+        const Node* tn = n.children[0].get();
+        if (tn->kind == NodeKind::QualifiedType && !tn->children.empty()
+            && tn->children[0]) {
+            tn = tn->children[0].get();
+        }
+        const Declaration* type_decl = nullptr;
+        if (tn->kind == NodeKind::NameRef) {
+            type_decl = tn->resolved_decl;
+        } else if (tn->kind == NodeKind::QualifiedName && !tn->children.empty()
+                   && tn->children.back()
+                   && tn->children.back()->kind == NodeKind::NameRef) {
+            type_decl = tn->children.back()->resolved_decl;
+            if (!type_decl) type_decl = tn->resolved_decl;
+        }
+        // (b) also refuses a MEMBER class of any class: an instance's
+        // member-class Declaration lives in the instantiated class scope,
+        // whose chain carries no `TemplateParams` scope, so the class
+        // scope itself is the signal (one-sided — `Outer::Inner` forward-
+        // declared and never defined stays silent).
+        bool inside_template = false;
+        if (type_decl) {
+            if (type_decl->owning_scope
+                && type_decl->owning_scope->kind == ScopeKind::Class) {
+                inside_template = true;
+            }
+            for (const Scope* sc = type_decl->owning_scope; sc; sc = sc->parent) {
+                if (sc->kind == ScopeKind::TemplateParams) { inside_template = true; break; }
+            }
+        }
+        if (type_decl && !inside_template
+            && type_decl->kind == DeclKind::Type
+            && !type_decl->template_decl_node && type_decl->ast_node
+            && type_decl->ast_node->kind == NodeKind::ClassDecl
+            && class_is_incomplete(v->type->class_def)) {
+            DiagnosticLocation loc;
+            loc.line = n.start_loc.line;
+            loc.column = n.start_loc.column;
+            std::string msg = "variable '";
+            msg.append(name_n.text.data(), name_n.text.size());
+            msg += "' has incomplete type '";
+            msg.append(v->type->class_def->name.data(),
+                       v->type->class_def->name.size());
+            msg += "' (declared but never defined in this translation unit)";
+            report_lowering_error(loc, std::move(msg));
         }
     }
     v->start_loc = n.start_loc;

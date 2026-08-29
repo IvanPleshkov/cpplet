@@ -1,0 +1,2 @@
+<unknown>:10:5: error: variable 'f' has incomplete type 'F' (declared but never defined in this translation unit)
+<unknown>:11:5: error: variable 'g' has incomplete type 'G' (declared but never defined in this translation unit)

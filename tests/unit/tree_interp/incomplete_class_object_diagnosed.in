@@ -1,0 +1,13 @@
+// #1109 — an OBJECT of an incomplete class type: a NON-template class the
+// TU only ever forward-declared. Before: the raw initializer landed in the
+// class slot silently. One-sided, keyed on the type name's own declaration
+// (a `ClassDecl`, not a template, not inside a template, no definition of
+// that name anywhere in the TU) — see the tree_ir twin for the shapes that
+// must stay silent. A `*_diagnosed` test: the golden IS the diagnostic.
+class F;
+namespace ns { class G; }
+int main() {
+    F f;              // error: incomplete
+    const ns::G g;    // error: incomplete, qualified and const
+    return 42;
+}

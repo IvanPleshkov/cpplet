@@ -1,0 +1,20 @@
+// #1109 — the shapes the incomplete-class diagnostic must NOT fire on,
+// pinned as a dump: (1) a member class of a class template declared inside
+// and defined out of line (its Declaration is a member of a template, not a
+// template, and its instance Class is bare-named `In`); (2) a class-scope
+// alias through a defaulted template argument resolving to the PRIMARY
+// (std/chrono's `clock::time_point`). Both are valid C++ (clang 42); cpplet
+// lowers them with pre-existing Placeholders, which this golden shows —
+// what it must never show is an `incomplete type` error line.
+template<class T> struct W { struct In; };
+template<class T> struct W<T>::In { T x; In(T a) : x(a) {} };
+namespace ch {
+    template<class C, class D = typename C::duration> class time_point;
+    struct clk { using duration = int; using time_point = ch::time_point<clk>; };
+    template<class C, class D> class time_point { public: D d; time_point() : d(0) {} };
+}
+int main() {
+    W<int>::In i(42);
+    ch::clk::time_point t;
+    return i.x + t.d;
+}

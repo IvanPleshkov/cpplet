@@ -1,0 +1,52 @@
+(Module
+  (Class time_point
+    (Methods ~time_point))
+  (Class clk
+    (Methods ~clk))
+  (Class W<int>
+    (Methods ~W<int>))
+  (Class In
+    (Methods ~In))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local i (Struct In))
+    (Local t (Struct time_point))
+    (Body
+      (Block
+        (VarDecl i
+          (IntConst 42))
+        (VarDecl t)
+        (Return
+          (BinaryOp Add
+            (Placeholder "member is not a data field" @19:12)
+            (Placeholder "member is not a data field" @19:18)))
+        (Cleanup
+          (ExprStmt
+            (Call ~time_point
+              (UnaryOp AddrOf
+                (VarRef t))))
+          (ExprStmt
+            (Call ~In
+              (UnaryOp AddrOf
+                (VarRef i))))))))
+  (Function time_point::~time_point
+    (Returns (Void))
+    (Param this (Pointer (Struct time_point)))
+    (Body
+      (Block)))
+  (Function clk::~clk
+    (Returns (Void))
+    (Param this (Pointer (Struct clk)))
+    (Body
+      (Block)))
+  (Function W<int>::~W<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct W<int>)))
+    (Body
+      (Block)))
+  (Function In::~In
+    (Returns (Void))
+    (Param this (Pointer (Struct In)))
+    (Body
+      (Block)))
+  (Entry main))
