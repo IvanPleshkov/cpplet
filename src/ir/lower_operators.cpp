@@ -42,6 +42,47 @@
 namespace ir {
 namespace detail {
 
+namespace {
+
+// C5 of #1051 — the one gate this file's class-deciding consumers ask.
+// `require_typed` (ir/require_typed.h) is the shared funnel and owns
+// both the predicate and the reason spelling; this wrapper only adds
+// the two exemptions a LOWERING-TIME caller can see for itself and the
+// census applies structurally:
+//
+//   * there is no operand at all — the consumer's own "child didn't
+//     lower" exit already owns that shape and names it better;
+//   * the operand IS a Placeholder — item 5 of the `pos_exempt` list in
+//     docs/design/consolidation/untyped.md ("a node already under a
+//     Placeholder"). The defect is reported one level down; a second
+//     report would double-count it and bury the real reason.
+//
+// The other exemptions the design names are not this wrapper's to
+// apply: a dependent-key body is a whole-function property the census
+// reads off `Function::ast_back`, a discarded value is a position not
+// an operand, and an all-literal pair cannot reach here at all — a
+// literal always carries its own type, so `type_unusable` is false on
+// every one of them.
+// C5 of #1051 — the CLASS-operand arm of the built-in binary operator and
+// of the built-in compound assignment (below) is PARKED behind this
+// constant. The arm is right ([over.built] has no candidate for a class
+// operand), but the full std gate showed it trapping four VALID programs
+// that ran correctly by luck, each a PRODUCER that never found the user
+// operator (chrono's defaulted `friend operator==`, `duration==` across a
+// defaults-filled spelling, `time_point + duration`, `type_info::
+// operator==` on a `typeid` prvalue) — #1120 lists them. Flip to `true`
+// when they are fixed; the three `.skip` pins on #1120 come back with it.
+constexpr bool kArmBuiltinOpOnClassOperand = false;
+
+IrNodePtr require_typed_operand(Lowerer& lo, const IrNodePtr& operand,
+                                TypePos pos, std::string_view what,
+                                const Node& src) {
+    if (!operand || operand->kind == IrKind::Placeholder) return nullptr;
+    return require_typed(lo, *operand, pos, what, nullptr, src);
+}
+
+}  // namespace
+
 // Build a FieldAccess chain `Deref(this)`.f[path[0]].f[path[1]]…
 // navigating nested base subobjects to reach the targeted field.
 IrNodePtr Lowerer::synthesize_this_field_access(const Node& src,
@@ -208,9 +249,23 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         IrNodePtr obj_ir = lower_expr(lhs_n);
         if (!obj_ir) return nullptr;
         obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
-        // C1 of #1051: `Unknown` folds to "no receiver class" here,
-        // exactly as the old `class_of` did — `mark_virtual_operator_call`
-        // treats a null class as "not a virtual dispatch".
+        // C5 of #1051 — armed. Until now `Unknown` folded into "no
+        // receiver class" here, exactly as the pre-C1 `class_of` did,
+        // and `mark_virtual_operator_call` reads a null class as "not a
+        // virtual dispatch": a VIRTUAL `operator@` on a receiver whose
+        // type never resolved was static-dispatched, silently. The
+        // `AddrOf` below also stamps `this_t` from the TARGET's owning
+        // class whatever the receiver is, and
+        // `materialize_if_class_prvalue` is a no-op on an untyped
+        // prvalue, so the address taken need not even be of an object.
+        // Zero firings over the 13-TU probe corpus (a resolved `target`
+        // implies a typed receiver today) — this is a guard against the
+        // shape, not a reduction of it.
+        if (IrNodePtr ph = require_typed_operand(
+                *this, obj_ir, TypePos::MemberBase,
+                "receiver of member operator", lhs_n)) {
+            return ph;
+        }
         Class* recv_cls =
             class_of_operand(*obj_ir).class_or_null_folding_unknown();
         TypePtr this_t = module_->types.pointer_to(
@@ -799,6 +854,41 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         if (!lhs_lv || !lhs_lv->type || !rhs) {
             return placeholder(n, "compound-assign: child didn't lower");
         }
+        // C5 of #1051 — the same rule as the built-in binary operator
+        // below, one shape over. Reaching here means no `operator@=`
+        // and no `operator@` was picked, so `a @= b` is lowered as the
+        // BUILT-IN `a = a @ b` and every arm from `is_arith` down reads
+        // only `->kind`. A CLASS operand has no built-in candidate:
+        // `Buf b; b += other;` with no `operator+=` is ill-formed, and
+        // what it lowered to was a payload-wise `Add` over two struct
+        // Values written back into the LHS slot. Reference-peeled, and
+        // pointer-typed operands are left alone — `p += n` is the
+        // built-in the pointer arm below exists for.
+        //
+        // The UNTYPED half of this guard stays unarmed: the line above
+        // demands a typed LHS but only the existence of an RHS, so a
+        // null `rhs_t` still reads as "not arithmetic". Arming it
+        // (`require_typed_operand` at `TypePos::AssignOperand`) trapped
+        // `tree_interp/template_for_tuple`, whose `template for (auto x
+        // : p)` loop variable never gets a type and whose `total += x`
+        // is CORRECT today — a producer defect, listed in
+        // run/local/1051-c5-ops-appendix.md.
+        for (const IrNodePtr* side : {&lhs_lv, &rhs}) {
+            if (!kArmBuiltinOpOnClassOperand) break;   // #1120
+            const IrNodePtr& e = *side;
+            if (!e || e->kind == IrKind::Placeholder) continue;
+            TypePtr peeled = e->type;
+            if (peeled && peeled->kind == TypeKind::Reference
+                && peeled->pointee) {
+                peeled = peeled->pointee;
+            }
+            if (!peeled || peeled->kind != TypeKind::Struct) continue;
+            const ClassOf co = class_of_operand(*e);
+            if (co.answer != ClassAnswer::Yes) continue;
+            return placeholder(n, std::string("builtin compound assignment "
+                                              "on a class operand: ")
+                                      + std::string(co.cls->name));
+        }
         const TypePtr elem_t = lhs_lv->type;
         const TypePtr rhs_t = rhs->type;
 
@@ -1177,6 +1267,51 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     }
     out->children.push_back(to_rvalue(std::move(lhs_lo)));
     out->children.push_back(to_rvalue(std::move(rhs_lo)));
+    // C5 of #1051, and the whole of #1008. `target` was null, so what
+    // is left are the BUILT-IN candidates and #619's
+    // `convert_class_operands_for_builtin` has already had its go at a
+    // class operand's conversion function. An operand that is STILL a
+    // class here has no built-in candidate at all — `x == y` on a
+    // `struct P { int a, b; }` with no `operator==` is ill-formed — and
+    // every arm below reads only `->kind`, so the operand fell through
+    // to a payload-wise `Eq` over two struct Values and answered
+    // `true`. None of the 19 operators `map_bin_op` yields takes a
+    // class operand (the comma operator, the one that would, is not
+    // among them; `&&` / `||` reach `bool` through the #619 conversion
+    // above or not at all), so the rejection is unconditional.
+    //
+    // The DIRECT class shape only. A POINTER to a class is a perfectly
+    // good built-in operand (`p == q`, `p - q`), which is why the probe
+    // peels a Reference and not a Pointer before asking
+    // `class_of_operand` — that answers `Yes` through a pointer too.
+    //
+    // `ClassAnswer::Unknown` deliberately stays folded into "carry on"
+    // here, i.e. an operand with NO type is still guessed at. Arming it
+    // as well (`require_typed_operand` at `TypePos::BinaryOperand`)
+    // turns 16 unit tests that run CORRECTLY today into traps, every
+    // one of them a producer defect one phase up — a lambda /
+    // template call whose return type never resolved (`lam(...)`,
+    // `probe(...)`, `f3(...)`) or a variable whose own type did not
+    // (`it`, `hole`, `pr_first`). The list and the repro are in
+    // run/local/1051-c5-ops-appendix.md; the fix is upstream, and this
+    // site cannot be armed on `Unknown` before it lands.
+    for (std::size_t side = 0; side < 2; ++side) {
+        if (!kArmBuiltinOpOnClassOperand) break;   // #1120
+        const IrNodePtr& e = out->children[side];
+        if (!e || e->kind == IrKind::Placeholder) continue;
+        TypePtr peeled = e->type;
+        if (peeled && peeled->kind == TypeKind::Reference && peeled->pointee) {
+            peeled = peeled->pointee;
+        }
+        if (!peeled || peeled->kind != TypeKind::Struct) continue;
+        const ClassOf co = class_of_operand(*e);
+        if (co.answer != ClassAnswer::Yes) continue;
+        const Node& arg_ast = n.children[side] ? *n.children[side] : n;
+        return placeholder(n, std::string("builtin binary operator on a "
+                                          "class operand: ")
+                                  + std::string(co.cls->name) + " "
+                                  + spell_ast_expr(arg_ast));
+    }
     const TypePtr lt = out->children[0] ? out->children[0]->type : nullptr;
     const TypePtr rt = out->children[1] ? out->children[1]->type : nullptr;
     const bool l_ptr = lt && lt->kind == TypeKind::Pointer;
@@ -2196,7 +2331,16 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         if (recv->type) {
             this_addr->type = module_->types.pointer_to(recv->type);
         }
-        // C1 of #1051 — `Unknown` folded to "no receiver class", as before.
+        // C5 of #1051 — armed, same reason as the member-operator
+        // receiver above: `Unknown` used to fold into "no receiver
+        // class", so a VIRTUAL `operator[]` on an unclassifiable
+        // receiver was static-dispatched and `this_addr` was left
+        // untyped as well. Zero firings on the probe corpus.
+        if (IrNodePtr ph = require_typed_operand(
+                *this, recv, TypePos::MemberBase,
+                "receiver of subscript operator", *n.children[0])) {
+            return ph;
+        }
         Class* recv_cls =
             class_of_operand(*recv).class_or_null_folding_unknown();
         this_addr->children.push_back(std::move(recv));
@@ -2261,7 +2405,16 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         if (recv->type) {
             this_addr->type = module_->types.pointer_to(recv->type);
         }
-        // C1 of #1051 — `Unknown` folded to "no receiver class", as before.
+        // C5 of #1051 — armed, same reason as the member-operator
+        // receiver above: `Unknown` used to fold into "no receiver
+        // class", so a VIRTUAL `operator[]` on an unclassifiable
+        // receiver was static-dispatched and `this_addr` was left
+        // untyped as well. Zero firings on the probe corpus.
+        if (IrNodePtr ph = require_typed_operand(
+                *this, recv, TypePos::MemberBase,
+                "receiver of subscript operator", *n.children[0])) {
+            return ph;
+        }
         Class* recv_cls =
             class_of_operand(*recv).class_or_null_folding_unknown();
         this_addr->children.push_back(std::move(recv));

@@ -211,6 +211,36 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
    `tree_interp/functional_cast_untyped_operand_diagnosed` (both returned a
    silently WRONG value before), and `tree_ir/pseudo_dtor_untyped_receiver`,
    which also pins that a genuine `q->~I()` on an `int*` keeps its no-op.
+
+   **lower_operators (file 2)** — the site table is
+   run/local/1051-c5-ops-appendix.md. Three sites armed on the `Unknown`
+   half (`require_typed_operand` → `TypePos::MemberBase`): the receiver of
+   a member `operator@` and of both `operator[]` paths, where an
+   unclassifiable receiver silently skipped `mark_virtual_operator_call`
+   and static-dispatched a virtual operator. They fire **zero** times over
+   the 13-TU probe corpus — a resolved `target` / `method` implies a typed
+   receiver today — so they are a guard, not a reduction, and the
+   `CPPLET_DBG_UNTYPED` totals are byte-identical before and after.
+
+   The two sites that DO carry the debt could not be armed on `Unknown`,
+   and this is the step's main finding: the debt is upstream, in the
+   producers. Arming lower_operators.cpp:1120 (the built-in binary
+   operator) at `TypePos::BinaryOperand` turns **16** unit tests that run
+   CORRECTLY today into traps, and arming the compound-assignment RHS
+   turns one more (`tree_interp/template_for_tuple`, whose `template for
+   (auto x : p)` loop variable has no type). Every one is a call whose
+   return type never resolved or a variable whose own type did not — the
+   #997 / #1032 cluster. Those two sites are armed on the **`ClassAnswer::
+   Yes`** half instead — and that arm is PARKED (`kArmBuiltinOpOnClassOperand = false`, #1120): the full std gate and the reviewer showed it trapping four VALID chrono / typeinfo programs that ran right by luck, each a producer that never found the user operator, and the compound-assign half fires BEFORE #619's conversion attempt (a class with `operator int()` has a built-in `+=` candidate); it flips on when #1120's list is fixed, which is #1008 in full: past #619's conversion
+   attempt a class operand has no built-in candidate at all, and both
+   operators were lowering to a payload-wise `BinaryOp` over struct
+   Values. That arm cost `tree_interp/iostream_cout_basic` (its golden was
+   pinning a LOST `std::cout << std::endl`) and
+   `tree_interp/cb152_decltype_call_expr_in_template` (`invoke_result<Fi>
+   ::type` folds to `Fi`, so the test passed by comparing struct
+   payloads) — both verified wrong against clang and skipped with the
+   mechanism written out. So `Unknown` on this file's remaining sites is
+   gated on step 3, not on step 5.
 6. **Promote the census to a check** — once the non-exempt count is 0, run it
    before `lower_to_ir` (src/compiler.cpp:1177). The 13 `validate_*` passes
    all run in the PRE segment, BEFORE `resolve_auto`, so none can host it.

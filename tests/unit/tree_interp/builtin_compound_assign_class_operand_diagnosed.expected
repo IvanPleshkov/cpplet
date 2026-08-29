@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "builtin compound assignment on a class operand: Tag" (at 24:5)
+  #0 main called from <entry>

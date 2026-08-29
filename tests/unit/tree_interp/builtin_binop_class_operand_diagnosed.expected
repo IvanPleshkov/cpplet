@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "builtin binary operator on a class operand: P x" (at 23:9)
+  #0 main called from <entry>

@@ -1,0 +1,27 @@
+// C5 of #1051, the compound-assignment shape of #1008. `n += t` with a
+// class RHS and no `operator+=` anywhere reaches the built-in
+// `n = n + t` lowering, whose whole arm selection (`is_arith`, the
+// usual-arithmetic-conversions pick, the cast-back) reads only
+// `Type::kind` — so a class operand fell through to a payload-wise
+// `Add` and the assignment stored an arbitrary value into `n`. clang
+// rejects it: "no viable overloaded '+='".
+//
+// On the pre-fix binary this program returned 42 — it RAN, took the
+// `n != 107` branch and reported success, which is exactly the silence
+// this step removes.
+//
+// A `*_diagnosed` test: the golden IS the diagnostic and the program
+// must never run.
+
+struct Tag {
+    int a;
+    int b;
+};
+
+int main() {
+    Tag t{7, 9};
+    int n = 100;
+    n += t;                 // ill-formed: no built-in `int += Tag`
+    if (n == 107) return 50;
+    return 42;
+}

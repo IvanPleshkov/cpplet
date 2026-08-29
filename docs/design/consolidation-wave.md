@@ -302,6 +302,43 @@ sessions, delegable steps in the night runs):
    silently wrong value on the pre-fix binary — rc 50 — and are rejected
    now), plus `tree_ir/pseudo_dtor_untyped_receiver`, which also pins that a
    real `q->~I()` on an `int*` keeps its no-op.
+
+   **C5 file 2, lower_operators.cpp, is DONE** (2026-08-30). Five sites
+   decided (table: run/local/1051-c5-ops-appendix.md). The three receiver
+   sites — a member `operator@`'s object and both `operator[]` paths — are
+   armed on `Unknown` via `require_typed_operand` at `TypePos::MemberBase`,
+   where an unclassifiable receiver used to skip
+   `mark_virtual_operator_call` and static-dispatch a virtual operator;
+   they fire zero times over the 13-TU corpus, so `CPPLET_DBG_UNTYPED` and
+   `CPPLET_DBG_OWNERSHIP` are byte-identical before and after. The two
+   sites that carry the debt, lower_operators.cpp:1120 and the
+   compound-assignment arm, could NOT be armed on `Unknown`: doing so
+   turns 16 + 1 unit tests that run correctly today into traps, every one
+   a producer defect (an unresolved call return type, an `auto` loop
+   variable) belonging to step 3. They were armed on `ClassAnswer::Yes`
+   — #1008 in full: past #619 a class operand has no built-in candidate,
+   and both were lowering to a payload-wise `BinaryOp` over struct Values
+   that answered `true` for two different objects — and that arm is
+   PARKED at landing (`kArmBuiltinOpOnClassOperand = false`, **#1120**):
+   the full std gate and the reviewer both showed it trapping four VALID
+   chrono / typeinfo programs that ran right by luck (a defaulted `friend
+   operator==`, `duration==` across a defaults-filled spelling,
+   `time_point + duration`, `type_info::operator==` on a `typeid`
+   prvalue), and the compound-assign half fires BEFORE #619's conversion
+   attempt (a class with `operator int()` has a built-in `+=`). Every one
+   is a producer that never found the user operator; #1120 lists them,
+   the three arm pins (`builtin_binop_class_operand_diagnosed`,
+   `builtin_compound_assign_class_operand_diagnosed`,
+   `tree_ir/builtin_op_class_operand_placeholder`) `.skip` on it, and the
+   constant flips when the list is fixed. The arm also exposed two unit
+   tests passing for the wrong reason — a LOST `std::cout << std::endl`
+   (#1118) and `invoke_result<Fi>::type` folding to `Fi` (#1119) — filed,
+   not skipped, since the parked arm no longer reaches them. What lands is
+   the three `Unknown` guards, byte-identical on the whole corpus (they
+   fire nowhere today); the +5 Placeholders the armed build showed on
+   lower_stmt.cpp / cps_interp.cpp (`__deque_iterator` / `string_view`
+   `operator==` unresolved in cpplet's own src/) are the same family and
+   are on #1120's list.
 4. **A2** (overload's walk → engine with `scope_walk_path()`; the a09d620
    shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
    moves: read every golden), A4 (fill/strip), A6 (IR heads,

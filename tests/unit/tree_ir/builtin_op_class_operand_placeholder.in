@@ -1,0 +1,12 @@
+// C5 of #1051 / #1008 — the IR shape both armed consumers of
+// lower_operators.cpp emit. A class operand that survived #619's
+// conversion attempt has no built-in candidate left, so the operator
+// lowers to a Placeholder naming the class instead of to a
+// payload-wise `BinaryOp` over two struct Values.
+struct P {
+    int a;
+};
+
+int eq(P x, P y) { return x == y; }
+
+int add_assign(int n, P t) { n += t; return n; }

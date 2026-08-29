@@ -1,0 +1,28 @@
+// #1008 / C5 of #1051 — a CLASS operand reaching a BUILT-IN binary
+// operator. No `operator==` / `operator<` / `operator+` matches, and
+// #619's `convert_class_operands_for_builtin` finds no conversion
+// function either, so what is left are the built-in candidates — and
+// none of the 19 operators `map_bin_op` yields takes a class operand.
+// Every line below is ill-formed (clang: "invalid operands to binary
+// expression"), and cpplet lowered each to a payload-wise `BinaryOp`
+// over two struct Values: `x == y` on the two DIFFERENT pairs below
+// answered TRUE, so this program returned 50 (`x == y` taken) instead
+// of being refused.
+//
+// A `*_diagnosed` test: the golden IS the diagnostic and the program
+// must never run.
+
+struct P {
+    int a;
+    int b;
+};
+
+int main() {
+    P x{1, 2};
+    P y{1, 3};
+    if (x == y) return 50;      // (1) equality
+    if (x < y) return 51;       // (2) relational
+    int n = 0;
+    if (n < 1) n = 1;
+    return 42;
+}

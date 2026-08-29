@@ -1,0 +1,28 @@
+(Module
+  (Class P
+    (Field a (Int 32 signed))
+    (Methods ~P))
+  (Function eq
+    (Returns (Int 32 signed))
+    (Param x (Struct P))
+    (Param y (Struct P))
+    (Body
+      (Block
+        (Return
+          (Placeholder "builtin binary operator on a class operand: P x" @10:27)))))
+  (Function add_assign
+    (Returns (Int 32 signed))
+    (Param n (Int 32 signed))
+    (Param t (Struct P))
+    (Body
+      (Block
+        (ExprStmt
+          (Placeholder "builtin compound assignment on a class operand: P" @12:30))
+        (Return
+          (LValueToRValue
+            (VarRef n))))))
+  (Function P::~P
+    (Returns (Void))
+    (Param this (Pointer (Struct P)))
+    (Body
+      (Block))))
