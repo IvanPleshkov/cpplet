@@ -305,7 +305,7 @@ inline const Node* peek(const Node& parent, std::size_t i, long delta) {
         while (remaining > 0) {
             ++pos;
             if (pos >= parent.children.size()) return nullptr;
-            if (parent.children.kind_at(pos) < 128) --remaining;
+            if (parent.children.kind_at(pos) < kNodeKindSlots) --remaining;
         }
         return parent.children[pos].get();
     } else {
@@ -315,7 +315,7 @@ inline const Node* peek(const Node& parent, std::size_t i, long delta) {
         while (remaining > 0) {
             if (pos == 0) return nullptr;
             --pos;
-            if (parent.children.kind_at(pos) < 128) --remaining;
+            if (parent.children.kind_at(pos) < kNodeKindSlots) --remaining;
         }
         return parent.children[pos].get();
     }
@@ -331,7 +331,7 @@ inline std::size_t walk_back_alive(const Node& parent,
                                    std::size_t alive_steps) {
     while (alive_steps > 0 && pos > 0) {
         --pos;
-        if (parent.children.kind_at(pos) < 128) --alive_steps;
+        if (parent.children.kind_at(pos) < kNodeKindSlots) --alive_steps;
     }
     return pos;
 }
@@ -341,14 +341,14 @@ inline std::size_t walk_back_alive(const Node& parent,
 // out-of-bounds.
 inline std::size_t index_alive_offset(const Node& parent, std::size_t i, long delta) {
     if (delta == 0)
-        return parent.children.kind_at(i) < 128 ? i : static_cast<std::size_t>(-1);
+        return parent.children.kind_at(i) < kNodeKindSlots ? i : static_cast<std::size_t>(-1);
     if (delta > 0) {
         std::size_t pos = i;
         long remaining = delta;
         while (remaining > 0) {
             ++pos;
             if (pos >= parent.children.size()) return static_cast<std::size_t>(-1);
-            if (parent.children.kind_at(pos) < 128) --remaining;
+            if (parent.children.kind_at(pos) < kNodeKindSlots) --remaining;
         }
         return pos;
     } else {
@@ -358,7 +358,7 @@ inline std::size_t index_alive_offset(const Node& parent, std::size_t i, long de
         while (remaining > 0) {
             if (pos == 0) return static_cast<std::size_t>(-1);
             --pos;
-            if (parent.children.kind_at(pos) < 128) --remaining;
+            if (parent.children.kind_at(pos) < kNodeKindSlots) --remaining;
         }
         return pos;
     }
@@ -1353,7 +1353,7 @@ inline bool paren_group_shows_call_argument_proof(const Node& p) {
         const Node* sole = nullptr;
         std::size_t n = 0;
         for (std::size_t j = 0; j < g.children.size(); ++j) {
-            if (g.children.kind_at(j) >= 128) continue;  // tombstoned
+            if (g.children.kind_at(j) >= kNodeKindSlots) continue;  // tombstoned
             const Node* c = g.children[j].get();
             if (!c) continue;
             ++n;
@@ -1380,7 +1380,7 @@ inline bool paren_group_shows_call_argument_proof(const Node& p) {
         const bool end = (k == p.children.size());
         const Node* c = nullptr;
         if (!end) {
-            if (p.children.kind_at(k) >= 128) continue;  // tombstoned
+            if (p.children.kind_at(k) >= kNodeKindSlots) continue;  // tombstoned
             c = p.children[k].get();
             if (!c) continue;
         }
@@ -1447,7 +1447,7 @@ inline bool paren_group_shows_call_argument_proof(const Node& p) {
 inline bool block_proves_no_declaration(const Node& p) {
     if (p.kind != NodeKind::Block) return false;
     for (std::size_t k = 0; k < p.children.size(); ++k) {
-        if (p.children.kind_at(k) >= 128) continue;  // tombstoned
+        if (p.children.kind_at(k) >= kNodeKindSlots) continue;  // tombstoned
         const Node* c = p.children[k].get();
         if (!c) continue;
         if (c->kind == NodeKind::TokenPunct

@@ -18,7 +18,7 @@ bool is_builtin_cast_head(const Node* pg) {
     if (!pg || pg->kind != NodeKind::ParenGroup) return false;
     bool any = false;
     for (std::size_t k = 0; k < pg->children.size(); ++k) {
-        if (pg->children.kind_at(k) >= 128) continue;  // tombstoned
+        if (pg->children.kind_at(k) >= kNodeKindSlots) continue;  // tombstoned
         const Node* c = pg->children[k].get();
         if (!c) return false;
         any = true;

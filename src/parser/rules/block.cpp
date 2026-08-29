@@ -56,7 +56,7 @@ public:
             // Skip over tombstones (left behind by prior firings that
             // consumed multiple raw children but reused only the first
             // slot). They DON'T count against the alive-walked cap.
-            while (scan > 0 && p.children.kind_at(scan) >= 128) --scan;
+            while (scan > 0 && p.children.kind_at(scan) >= kNodeKindSlots) --scan;
             const Node* x = peek(p, scan);
             if (!x) break;
             ++alive_walked;

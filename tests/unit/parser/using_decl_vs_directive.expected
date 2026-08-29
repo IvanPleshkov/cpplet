@@ -1,0 +1,60 @@
+(Root
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (UsingAliasDecl
+        (NameRef T)
+        (BuiltinType int))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef f)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))))
+  (EnumDecl class
+    (NameRef Color)
+    (Enumerator
+      (NameRef Red))
+    (Enumerator
+      (NameRef Green)))
+  (UsingDirective namespace
+    (NameRef ns))
+  (UsingDecl
+    (QualifiedName
+      (NameRef ns)
+      (NameRef T)))
+  (UsingDecl
+    (QualifiedName
+      (NameRef ns)
+      (NameRef f)))
+  (UsingDecl
+    (NameRef Color))
+  (UsingDecl enum
+    (NameRef Color))
+  (ClassDecl struct
+    (NameRef B)
+    (ClassBody struct
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef m)
+        (ParamList))
+      (CtorDecl
+        (NameRef B)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))))
+  (ClassDecl struct
+    (NameRef D)
+    (BaseSpec
+      (NameRef B))
+    (ClassBody struct
+      (UsingDecl
+        (QualifiedName
+          (NameRef B)
+          (NameRef B)))
+      (UsingDecl
+        (QualifiedName
+          (NameRef B)
+          (NameRef m)))))
+  (UsingDirective namespace
+    (NameRef ns)))

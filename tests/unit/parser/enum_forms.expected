@@ -55,7 +55,7 @@
     (NameRef use)
     (ParamList)
     (Block
-      (UsingDirective enum
+      (UsingDecl enum
         (NameRef Suit))
       (VarDecl
         (BuiltinType auto)

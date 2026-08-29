@@ -51,7 +51,7 @@
           (NameRef G))
         (Enumerator
           (NameRef B)))
-      (UsingDirective enum
+      (UsingDecl enum
         (NameRef Color))))
   (FuncDef
     (BuiltinType void)

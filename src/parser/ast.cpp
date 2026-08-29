@@ -47,7 +47,11 @@ void stamp_tu_index(Node& root, std::uint32_t index) {
 std::uint8_t ChildList::kind_byte(const Node* n) {
     if (!n) return 0xFF;
     const auto k = static_cast<std::size_t>(n->kind);
-    return k < 128 ? static_cast<std::uint8_t>(k) : 0xFF;
+    // 0xFF is the tombstone; any kind at or above `kNodeKindSlots`
+    // would collide with it and read as a dead slot (#1064 — the
+    // bound used to be a bare 128 and `Ambiguous` sat exactly there,
+    // so the last enumerator was invisible to every rule).
+    return k < kNodeKindSlots ? static_cast<std::uint8_t>(k) : 0xFF;
 }
 
 std::uint8_t ChildList::sub_byte(const Node* n) {
@@ -168,6 +172,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::TypedefDecl:  return "TypedefDecl";
         case NodeKind::UsingAliasDecl: return "UsingAliasDecl";
         case NodeKind::UsingDirective: return "UsingDirective";
+        case NodeKind::UsingDecl: return "UsingDecl";
         case NodeKind::ConceptDecl:    return "ConceptDecl";
         case NodeKind::RequiresExpr:   return "RequiresExpr";
         case NodeKind::RequiresClause: return "RequiresClause";
@@ -579,6 +584,7 @@ void dump(const Node& n, std::ostream& out, int indent) {
             }
             break;
         case NodeKind::UsingDirective:
+        case NodeKind::UsingDecl:
             // `using namespace X` / `using enum X` show the kind keyword;
             // plain `using X;` (using-declaration) stays bare.
             if (n.keyword_id != KeywordId::Invalid) {

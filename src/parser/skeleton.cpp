@@ -198,6 +198,7 @@ bool is_decl_terminator(const Node* c) {
         case NodeKind::TypedefDecl:
         case NodeKind::UsingAliasDecl:
         case NodeKind::UsingDirective:
+        case NodeKind::UsingDecl:
         case NodeKind::ConceptDecl:
         case NodeKind::StaticAssertDecl:
         case NodeKind::AccessSpec:

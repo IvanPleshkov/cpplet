@@ -7,11 +7,11 @@
       (NameRef Green))
     (Enumerator
       (NameRef Blue)))
-  (UsingDirective
+  (UsingDecl
     (QualifiedName
       (NameRef Color)
       (NameRef Red)))
-  (UsingDirective enum
+  (UsingDecl enum
     (NameRef Color))
   (UsingDirective namespace
     (NameRef std)))

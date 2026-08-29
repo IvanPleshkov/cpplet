@@ -28,7 +28,7 @@
   (NamespaceDecl
     (NameRef test)
     (NamespaceBody
-      (UsingDirective
+      (UsingDecl
         (QualifiedName
           (NameRef a)
           (NameRef b)

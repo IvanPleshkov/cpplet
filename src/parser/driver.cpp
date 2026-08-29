@@ -30,15 +30,15 @@ constexpr std::size_t kIntervalsScratchReserve = 8;
 template <typename Predicate>
 static void fill_kind_filter(PositionDispatch& slot, Predicate accepts) {
     std::size_t accept_count = 0;
-    for (std::size_t k = 0; k < 128; ++k) {
+    for (std::size_t k = 0; k < kNodeKindSlots; ++k) {
         const bool acc = accepts(static_cast<NodeKind>(k));
         slot.kind_accept[k] = acc ? 1 : 0;
         if (acc) {
             ++accept_count;
-            slot.kind_mask[k >= 64 ? 1 : 0] |= (1ULL << (k & 63));
+            slot.kind_mask[k >> 6] |= (1ULL << (k & 63));
         }
     }
-    slot.has_kind_narrow = (accept_count < 128);
+    slot.has_kind_narrow = (accept_count < kNodeKindSlots);
 }
 
 // Same shape, but for the punct_id sub-narrow of a TokenPunct slot.
@@ -64,7 +64,11 @@ TreeRewriter::TreeRewriter(std::vector<RulePtr> rules) : rules_(std::move(rules)
     // rewriters per process; we'll wrap if anyone hits that.
     static std::atomic<std::uint32_t> next_epoch{1};
     epoch_ = next_epoch.fetch_add(1, std::memory_order_relaxed);
-    kind_count_ = 128;  // NodeKind / PunctuatorId / KeywordId all fit in 7 bits.
+    // Every fixed-width per-rule row is `kNodeKindSlots` wide, and the
+    // driver also uses this as the "not a real kind" sentinel bound
+    // (`ChildIndex`'s 0xFF tombstone compares >= it). Grow it in
+    // parser/ast.h, never here (#1064).
+    kind_count_ = kNodeKindSlots;
     dispatch_.assign(rules_.size(), RuleDispatch{});
     per_rule_apply_calls.assign(rules_.size(), 0);
     per_rule_firings.assign(rules_.size(), 0);
@@ -302,13 +306,19 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
     if (r->is_leaf_conversion()) return false;
 
     Node& node = ctx.node;
-    const std::uint64_t bm_lo = node.children.kind_mask_lo();
-    const std::uint64_t bm_hi = node.children.kind_mask_hi();
+    const std::uint64_t* bm = node.children.kind_mask_words();
+    // Wholesale "does this node contain ANY kind the rule accepts at
+    // this position" test, over all `kNodeKindMaskWords` words.
+    auto no_overlap = [bm](const std::array<std::uint64_t,
+                                            kNodeKindMaskWords>& m) {
+        std::uint64_t any = 0;
+        for (std::size_t w = 0; w < kNodeKindMaskWords; ++w) any |= m[w] & bm[w];
+        return any == 0;
+    };
 
     // Block-mask short-circuits: skip wholesale if the block can't
     // possibly contain a candidate slot for this rule.
-    if (((d.pos[0].kind_mask[0] & bm_lo)
-       | (d.pos[0].kind_mask[1] & bm_hi)) == 0)
+    if (no_overlap(d.pos[0].kind_mask))
         return false;
     if (d.pos[0].has_punct_narrow
         && ((d.pos[0].punct_mask[0] & ctx.block_punct_mask[0])
@@ -319,12 +329,10 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
           | (d.first_kw_mask[1] & ctx.block_kw_mask[1])) == 0)
         return false;
     if (d.pos[2].has_kind_narrow
-        && ((d.pos[2].kind_mask[0] & bm_lo)
-          | (d.pos[2].kind_mask[1] & bm_hi)) == 0)
+        && no_overlap(d.pos[2].kind_mask))
         return false;
     if (d.pos[1].has_kind_narrow
-        && ((d.pos[1].kind_mask[0] & bm_lo)
-          | (d.pos[1].kind_mask[1] & bm_hi)) == 0)
+        && no_overlap(d.pos[1].kind_mask))
         return false;
     if (d.pos[1].has_punct_narrow
         && ((d.pos[1].punct_mask[0] & ctx.block_punct_mask[0])

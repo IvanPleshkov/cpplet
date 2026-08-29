@@ -1,0 +1,14 @@
+// #1064 — the DISCRIMINATOR between a using-directive and a
+// using-declaration is the token right after `using`, never "is the
+// name qualified". Only line 3 below nominates a namespace; every
+// other `using` here introduces ONE name and must fold to `UsingDecl`.
+namespace ns { using T = int; int f(int); }
+enum class Color { Red, Green };
+using namespace ns;
+using ::ns::T;
+using ns::f;
+using ::Color;
+using enum Color;
+struct B { int m(); B(int); };
+struct D : B { using B::B; using B::m; };
+namespace al = ns;

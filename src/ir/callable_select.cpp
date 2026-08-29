@@ -1338,9 +1338,8 @@ std::size_t count_member_using_decls(
     if (!body) return 0;
     std::size_t hits = 0;
     for (const auto& ch : body->children) {
-        if (!ch || ch->kind != NodeKind::UsingDirective) continue;
-        if (ch->keyword_id == KeywordId::Namespace
-            || ch->keyword_id == KeywordId::Enum) continue;
+        if (!ch || ch->kind != NodeKind::UsingDecl) continue;
+        if (ch->keyword_id == KeywordId::Enum) continue;
         if (ch->children.empty() || !ch->children[0]) continue;
         const ::Node& tgt = *ch->children[0];
         if (tgt.kind != NodeKind::QualifiedName) continue;

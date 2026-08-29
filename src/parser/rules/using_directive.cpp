@@ -5,16 +5,22 @@ using namespace rules;
 
 namespace {
 
-// Three using-directive shapes:
-//   `using <Name> ;`                — using-declaration
-//   `using namespace <Name> ;`      — using-directive
-//   `using enum <Name> ;`           — using-enum-declaration (C++20)
+// Three `using`-headed shapes:
+//   `using <Name> ;`                — using-DECLARATION   -> UsingDecl
+//   `using namespace <Name> ;`      — using-DIRECTIVE     -> UsingDirective
+//   `using enum <Name> ;`           — using-enum-decl     -> UsingDecl
 //
-// All produce a `UsingDirective` node. The optional kind keyword
-// (namespace / enum) lands in `keyword_id`; the qualified name lives
-// as the single child. The `using <Name> = Type;` (using-alias)
-// shape is handled by `using_alias.cpp` at higher priority — this
-// rule explicitly refuses when a `=` follows the name.
+// The DISCRIMINATOR is the token right after `using`, never "is the
+// name qualified" (#1064): `using ::ns::T;` is a using-declaration
+// even though its name is a QualifiedName, and it must not fold to
+// the node kind that nominates a whole namespace. The optional kind
+// keyword (namespace / enum) still lands in `keyword_id` — a
+// using-enum-declaration is a DECLARATION, so it keeps the
+// `UsingDecl` kind and is told from the ordinary form by
+// `keyword_id == Enum`. The qualified name lives as the single
+// child. The `using <Name> = Type;` (using-alias) shape is handled
+// by `using_alias.cpp` at higher priority — this rule explicitly
+// refuses when a `=` follows the name.
 class UsingDirectiveRule : public Rule {
 public:
     std::string_view name() const override { return "using-directive"; }
@@ -38,6 +44,12 @@ public:
             kind = peek(p, cur)->keyword_id;
             ++cur;
         }
+        // Only `using namespace` nominates a namespace; everything
+        // else — including `using enum E;` and every qualified
+        // `using ns::f;` — is a using-DECLARATION.
+        const NodeKind node_kind = kind == KeywordId::Namespace
+                                       ? NodeKind::UsingDirective
+                                       : NodeKind::UsingDecl;
         const Node* name = peek(p, cur);
         // Inside a Block, expr-stmt may have already absorbed the
         // trailing `Name;` into an `ExprStmt(NameRef)` before this
@@ -48,7 +60,7 @@ public:
             && name->children.size() == 1
             && (name->children[0]->kind == NodeKind::NameRef
                  || name->children[0]->kind == NodeKind::QualifiedName)) {
-            auto rep = fresh(NodeKind::UsingDirective, *k, *name);
+            auto rep = fresh(node_kind, *k, *name);
             rep->keyword_id = kind;
             rep->children.push_back(std::move(p.children[cur]->children[0]));
             return {cur + 1 - i, std::move(rep)};
@@ -74,7 +86,7 @@ public:
         if (is_punct(term, PunctuatorId::Assign)) return {};
         if (!is_punct(term, PunctuatorId::Semicolon)) return {};
 
-        auto rep = fresh(NodeKind::UsingDirective, *k, *term);
+        auto rep = fresh(node_kind, *k, *term);
         rep->keyword_id = kind;
         if (packed) {
             NodePtr pe = std::move(p.children[cur]);

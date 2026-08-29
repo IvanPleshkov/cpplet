@@ -53,7 +53,8 @@ struct Scope {
     // lookup unions names from the current scope's `by_name` with the
     // direct names of each scope in `using_directives` — see
     // `walk_chain` in lookup.cpp. Populated by scope_builder when it
-    // visits a `UsingDirective` whose keyword_id is `Namespace`.
+    // visits a `UsingDirective` (`using namespace X;`); a
+    // using-DECLARATION is a `UsingDecl` and never lands here.
     std::vector<Scope*> using_directives;
     // `inline namespace Foo { … }` — names declared inside `Foo` are
     // visible from the enclosing namespace as if they had been

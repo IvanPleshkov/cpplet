@@ -252,6 +252,7 @@ const Node* alias_target(const Node& n) {
         return n.children.size() >= 2 ? n.children[1].get() : nullptr;
     case NodeKind::TypedefDecl:
     case NodeKind::UsingDirective:
+    case NodeKind::UsingDecl:
         return n.children.empty() ? nullptr : n.children[0].get();
     default:
         return nullptr;
@@ -760,7 +761,9 @@ void walk(Node& n, SymbolTable& st, int& next_id, Node* current_ns,
         // the same before-the-lambda rule `upto` enforces. A namespace
         // ALIAS is excluded: it introduces exactly one name, which
         // `find_escaped_alias` can already chase and copy.
-        if (n.children[i] && n.children[i]->kind == NodeKind::UsingDirective
+        if (n.children[i]
+            && (n.children[i]->kind == NodeKind::UsingDirective
+                || n.children[i]->kind == NodeKind::UsingDecl)
             && alias_decl_name(*n.children[i]).empty()) {
             opaque = true;
         }

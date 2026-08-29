@@ -115,7 +115,8 @@ bool wraps_ctor(const Node& template_decl) {
 bool collect_ctor_windows(const Node& body, std::vector<ArityWindow>& out) {
     for (const auto& c : body.children) {
         if (!c) continue;
-        if (c->kind == NodeKind::UsingDirective) return false;
+        if (c->kind == NodeKind::UsingDecl
+            || c->kind == NodeKind::UsingDirective) return false;
         if (c->kind == NodeKind::TemplateDecl) {
             if (wraps_ctor(*c)) return false;
             continue;

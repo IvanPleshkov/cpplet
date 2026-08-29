@@ -1,0 +1,67 @@
+// #1064 — a using-DECLARATION (`using ns::x;`, `using ::ns::x;`,
+// `using enum E;`) must introduce exactly ONE name into the current
+// scope: it hides an outer declaration of that name, joins the local
+// overload set, and imports nothing else from the namespace. A
+// using-DIRECTIVE (`using namespace ns;`) keeps nominating the whole
+// namespace. Before the fix both folded to the same `UsingDirective`
+// AST node and were told apart only by `keyword_id`, so any consumer
+// that forgot that test read a declaration as a directive.
+// Exit 42 = every check passed.
+
+namespace a {
+int v() { return 1; }
+int only_in_a() { return 9; }
+int f(int) { return 11; }
+}
+
+namespace b {
+int v() { return 2; }
+}
+
+int v() { return 3; }
+
+// (1) qualified using-declaration hides the enclosing `::v`
+namespace c {
+using a::v;
+int probe() { return v(); }
+}
+
+// (2) `::`-rooted spelling of the same declaration
+namespace d {
+using ::b::v;
+int probe() { return v(); }
+}
+
+// (3) the declaration must NOT import the rest of the namespace, so
+//     the local `f(double)` and the imported `a::f(int)` form one
+//     overload set and `f(1)` picks the int arm.
+namespace e {
+int f(double) { return 22; }
+using a::f;
+int probe_int() { return f(1); }
+int probe_double() { return f(1.5); }
+}
+
+// (4) a real using-directive still nominates the whole namespace
+namespace g {
+using namespace a;
+int probe() { return only_in_a(); }
+}
+
+// (5) using-enum-declaration still introduces the enumerators
+enum class Color { Red = 5, Green = 6 };
+namespace h {
+using enum Color;
+int probe() { return (int)Green; }
+}
+
+int main() {
+    if (c::probe() != 1) return 50;   // (1) hiding failed
+    if (d::probe() != 2) return 51;   // (2) `::`-rooted decl failed
+    if (e::probe_int() != 11) return 52;     // (3) overload set: int arm
+    if (e::probe_double() != 22) return 53;  // (3) overload set: double arm
+    if (g::probe() != 9) return 54;   // (4) using-directive regressed
+    if (h::probe() != 6) return 55;   // (5) using-enum regressed
+    if (v() != 3) return 56;          // global `v` untouched
+    return 42;
+}

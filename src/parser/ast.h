@@ -216,9 +216,22 @@ enum class NodeKind {
     NamespaceBody, // body of a namespace, holding declaration children
     TypedefDecl,   // `typedef Type Name ;`. Children = (Type, NameRef).
     UsingAliasDecl,// `using Name = Type ;`. Children = (NameRef, Type).
-    UsingDirective,// `using <Name>;`, `using namespace <Name>;`, `using enum <Name>;`.
-                   // keyword_id: Invalid (using-decl), Namespace, or Enum.
+    UsingDirective,// `using namespace <Name>;` (keyword_id == Namespace), and
+                   // the namespace ALIAS `namespace al = a::b;` (same
+                   // keyword_id plus the alias name in `text`, #383/#840).
+                   // Nominates a whole namespace for unqualified lookup.
                    // Single child: NameRef or QualifiedName.
+    UsingDecl,     // `using <Name>;` / `using <NNS>::<Name>;` — a
+                   // using-DECLARATION ([namespace.udecl]): introduces ONE
+                   // name into the current scope (and joins its overload
+                   // set), imports nothing else. `using enum E;`
+                   // ([enum.udecl]) is the same node with
+                   // keyword_id == Enum; the ordinary form leaves it
+                   // Invalid. Single child: NameRef or QualifiedName.
+                   // Kept SEPARATE from UsingDirective (#1064) — the two
+                   // used to share a kind and be told apart only by
+                   // `keyword_id`, so any consumer that forgot the test
+                   // silently treated a declaration as a directive.
     ConceptDecl,   // `concept Name = <constraint-Expr> ;`. Children = (NameRef, Expr).
                    // Sits inside (or beneath) a TemplateDecl in C++20.
     RequiresExpr,  // `requires (params) { reqs }`. Stored as an opaque Expr-shape.
@@ -258,6 +271,35 @@ enum class NodeKind {
     Ambiguous,
 };
 
+// Upper bound on `NodeKind` values for every FIXED-WIDTH parser index:
+// `ChildIndex`'s per-kind counters and present-bitmap, and
+// `TreeRewriter`'s per-rule accept rows / wholesale masks
+// (parser/driver.h). A kind at or above this bound is silently dropped
+// from all of them.
+//
+// #1064: this bound used to be a bare `128` spelled at ~20 sites, and
+// the enum above had grown to EXACTLY 128 entries — so the next kind
+// anyone added fell off the end of `kind_present_`, `positions_` and
+// `kind_accept` at once. The symptom was not a diagnostic but a
+// mis-parse: `Ambiguous` (the last enumerator) stopped being seen by
+// the rules that consume it, and cast/unary disambiguation collapsed.
+// The static_assert below turns the next overflow into a COMPILE
+// error. Keep it naming the LAST enumerator. Must stay strictly below
+// 0xFF, which `ChildIndex` uses as its tombstone byte.
+inline constexpr std::size_t kNodeKindSlots = 192;
+static_assert(static_cast<std::size_t>(NodeKind::Ambiguous) < kNodeKindSlots,
+              "NodeKind outgrew the fixed-width parser indexes — raise "
+              "kNodeKindSlots (a multiple of 64, below 0xFF) and widen "
+              "PositionDispatch::kind_mask / ChildIndex::kind_present_ "
+              "to match.");
+static_assert(kNodeKindSlots < 0xFF,
+              "kNodeKindSlots must stay below the 0xFF tombstone byte "
+              "ChildIndex::kind_byte() uses for a dead slot.");
+static_assert(kNodeKindSlots % 64 == 0,
+              "kNodeKindSlots must be a whole number of mask words.");
+inline constexpr std::size_t kNodeKindMaskWords = kNodeKindSlots / 64;
+
+
 // Bit flags attached to `BuiltinType::type_modifiers`. Multiple may
 // combine on the same type — e.g. `unsigned long long` carries
 // kTypeModUnsigned | kTypeModLongLong with `keyword_id = Int`.
@@ -275,7 +317,8 @@ using NodePtr = std::unique_ptr<Node>;
 // fast dispatch:
 //   - `kinds_`: shadow array of NodeKind values (1 byte each). Avoids
 //     the unique_ptr-then-Node dereference in the inner scan loop.
-//   - `kind_present_`: 128-bit mask of kinds present among children.
+//   - `kind_present_`: `kNodeKindSlots`-bit mask of kinds present
+//     among children.
 //   - `kind_count_`: count of children per kind (for incremental
 //     mask updates on erase).
 //
@@ -328,7 +371,7 @@ public:
         kinds_.clear();
         subs_.clear();
         kind_count_.fill(0);
-        kind_present_[0] = kind_present_[1] = 0;
+        kind_present_.fill(0);
     }
 
     void push_back(NodePtr p) {
@@ -337,7 +380,7 @@ public:
         data_.push_back(std::move(p));
         kinds_.push_back(k);
         subs_.push_back(s);
-        if (k < 128) inc_kind(k);
+        if (k < kNodeKindSlots) inc_kind(k);
         if (positions_punct_ || positions_kw_) {
             const auto i32 = static_cast<std::uint32_t>(data_.size() - 1);
             update_sub_idx_insert(k, s, i32);
@@ -348,7 +391,7 @@ public:
         const std::uint8_t k = kinds_.back();
         const std::uint8_t s = subs_.back();
         const auto i32 = static_cast<std::uint32_t>(data_.size() - 1);
-        if (k < 128) dec_kind(k);
+        if (k < kNodeKindSlots) dec_kind(k);
         update_sub_idx_erase(k, s, i32);
         kinds_.pop_back();
         subs_.pop_back();
@@ -362,13 +405,13 @@ public:
         auto it = data_.insert(pos, std::move(p));
         kinds_.insert(kinds_.begin() + idx, k);
         subs_.insert(subs_.begin() + idx, s);
-        if (k < 128) inc_kind(k);
+        if (k < kNodeKindSlots) inc_kind(k);
         if (positions_) {
             const auto idx32 = static_cast<std::uint32_t>(idx);
             for (auto& v : *positions_) {
                 for (auto& p32 : v) if (p32 >= idx32) ++p32;
             }
-            if (k < 128) {
+            if (k < kNodeKindSlots) {
                 auto& v = (*positions_)[k];
                 v.insert(std::upper_bound(v.begin(), v.end(), idx32), idx32);
             }
@@ -393,7 +436,7 @@ public:
             const std::uint8_t kk = kind_byte(data_[idx + k].get());
             kinds_[idx + k] = kk;
             subs_[idx + k] = sub_byte(data_[idx + k].get());
-            if (kk < 128) inc_kind(kk);
+            if (kk < kNodeKindSlots) inc_kind(kk);
         }
         // Drop punct/kw indexes — semantic passes that use range
         // insert don't rely on them, and rebuilding them per range
@@ -411,14 +454,14 @@ public:
         kinds_.assign(data_.size(), 0xFF);
         subs_.assign(data_.size(), 0xFF);
         kind_count_.fill(0);
-        kind_present_[0] = kind_present_[1] = 0;
+        kind_present_.fill(0);
         positions_punct_.reset();
         positions_kw_.reset();
         for (std::size_t i = 0; i < data_.size(); ++i) {
             const std::uint8_t k = kind_byte(data_[i].get());
             kinds_[i] = k;
             subs_[i] = sub_byte(data_[i].get());
-            if (k < 128) inc_kind(k);
+            if (k < kNodeKindSlots) inc_kind(k);
         }
         return *this;
     }
@@ -426,7 +469,7 @@ public:
     iterator erase(iterator pos) {
         const std::size_t idx = static_cast<std::size_t>(pos - data_.begin());
         const std::uint8_t k = kinds_[idx];
-        if (k < 128) dec_kind(k);
+        if (k < kNodeKindSlots) dec_kind(k);
         kinds_.erase(kinds_.begin() + idx);
         subs_.erase(subs_.begin() + idx);
         // Sub-position indexes invalidated by shift; drop them.
@@ -439,7 +482,7 @@ public:
         const std::size_t e = static_cast<std::size_t>(last - data_.begin());
         for (std::size_t i = s; i < e; ++i) {
             const std::uint8_t k = kinds_[i];
-            if (k < 128) dec_kind(k);
+            if (k < kNodeKindSlots) dec_kind(k);
         }
         kinds_.erase(kinds_.begin() + s, kinds_.begin() + e);
         subs_.erase(subs_.begin() + s, subs_.begin() + e);
@@ -456,7 +499,7 @@ public:
     void erase_tomb(std::size_t idx) {
         const std::uint8_t k = kinds_[idx];
         const std::uint8_t s = subs_[idx];
-        if (k < 128) {
+        if (k < kNodeKindSlots) {
             dec_kind(k);
             if (positions_) {
                 auto& v = (*positions_)[k];
@@ -495,7 +538,7 @@ public:
             for (auto& v : *positions_) v.clear();
             for (std::size_t i = 0; i < kinds_.size(); ++i) {
                 const std::uint8_t k = kinds_[i];
-                if (k < 128) (*positions_)[k].push_back(
+                if (k < kNodeKindSlots) (*positions_)[k].push_back(
                     static_cast<std::uint32_t>(i));
             }
         }
@@ -527,8 +570,12 @@ public:
     // Driver fast-path: which kinds are present anywhere among the
     // children. Lower 64 kinds in [0], upper 64 in [1]. Maintained
     // incrementally on every mutation method.
-    std::uint64_t kind_mask_lo() const noexcept { return kind_present_[0]; }
-    std::uint64_t kind_mask_hi() const noexcept { return kind_present_[1]; }
+    // The kinds present among the children, as `kNodeKindMaskWords`
+    // 64-bit words. The driver ANDs these against a rule's
+    // `PositionDispatch::kind_mask` to skip a whole node in one test.
+    const std::uint64_t* kind_mask_words() const noexcept {
+        return kind_present_.data();
+    }
 
 
     // Called by the driver after a rule has performed an in-place
@@ -547,7 +594,7 @@ public:
             --tombstone_count_;
         }
         const auto p32 = static_cast<std::uint32_t>(i);
-        if (kind_changed && old_k < 128) {
+        if (kind_changed && old_k < kNodeKindSlots) {
             dec_kind(old_k);
             if (positions_) {
                 auto& vo = (*positions_)[old_k];
@@ -562,7 +609,7 @@ public:
         update_sub_idx_erase(old_k, old_s, p32);
         kinds_[i] = new_k;
         subs_[i] = new_s;
-        if (kind_changed && new_k < 128) {
+        if (kind_changed && new_k < kNodeKindSlots) {
             inc_kind(new_k);
             if (positions_) {
                 auto& vn = (*positions_)[new_k];
@@ -628,12 +675,12 @@ private:
     }
     void inc_kind(std::uint8_t k) {
         if (++kind_count_[k] == 1) {
-            kind_present_[k >= 64 ? 1 : 0] |= (1ULL << (k & 63));
+            kind_present_[k >> 6] |= (1ULL << (k & 63));
         }
     }
     void dec_kind(std::uint8_t k) {
         if (kind_count_[k] > 0 && --kind_count_[k] == 0) {
-            kind_present_[k >= 64 ? 1 : 0] &= ~(1ULL << (k & 63));
+            kind_present_[k >> 6] &= ~(1ULL << (k & 63));
         }
     }
     std::vector<NodePtr> data_;
@@ -643,8 +690,8 @@ private:
     // sub-position indexes update on refresh_kind without re-reading
     // the OLD node (which has already been replaced).
     std::vector<std::uint8_t> subs_;
-    std::array<std::uint32_t, 128> kind_count_{};
-    std::array<std::uint64_t, 2> kind_present_{0, 0};
+    std::array<std::uint32_t, kNodeKindSlots> kind_count_{};
+    std::array<std::uint64_t, kNodeKindMaskWords> kind_present_{};
     std::size_t tombstone_count_ = 0;
 public:
     // Per-kind sorted vector of current vector indices. Lazily
@@ -661,10 +708,10 @@ public:
     }
     void build_positions_index() {
         if (positions_) return;
-        positions_.reset(new PositionsArray);
+        positions_.reset(new KindPositionsArray);
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
             const std::uint8_t k = kinds_[i];
-            if (k < 128) (*positions_)[k].push_back(static_cast<std::uint32_t>(i));
+            if (k < kNodeKindSlots) (*positions_)[k].push_back(static_cast<std::uint32_t>(i));
         }
     }
     // Sub-position indexes — by PunctuatorId and KeywordId. Built
@@ -686,7 +733,7 @@ public:
     }
     void build_positions_punct_index() {
         if (positions_punct_) return;
-        positions_punct_.reset(new PositionsArray);
+        positions_punct_.reset(new SubPositionsArray);
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
             if (kinds_[i] == kKindPunct && subs_[i] < 128) {
                 (*positions_punct_)[subs_[i]].push_back(
@@ -696,7 +743,7 @@ public:
     }
     void build_positions_kw_index() {
         if (positions_kw_) return;
-        positions_kw_.reset(new PositionsArray);
+        positions_kw_.reset(new SubPositionsArray);
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
             if (kinds_[i] == kKindKw && subs_[i] < 128) {
                 (*positions_kw_)[subs_[i]].push_back(
@@ -705,10 +752,12 @@ public:
         }
     }
 private:
-    using PositionsArray = std::array<std::vector<std::uint32_t>, 128>;
-    std::unique_ptr<PositionsArray> positions_;
-    std::unique_ptr<PositionsArray> positions_punct_;
-    std::unique_ptr<PositionsArray> positions_kw_;
+    using KindPositionsArray =
+        std::array<std::vector<std::uint32_t>, kNodeKindSlots>;
+    using SubPositionsArray = std::array<std::vector<std::uint32_t>, 128>;
+    std::unique_ptr<KindPositionsArray> positions_;
+    std::unique_ptr<SubPositionsArray> positions_punct_;
+    std::unique_ptr<SubPositionsArray> positions_kw_;
 };
 
 // CB-215: monotonic serial assigned to each new Node at construction.

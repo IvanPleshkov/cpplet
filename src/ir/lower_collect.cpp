@@ -3530,9 +3530,8 @@ void Lowerer::synthesize_implicit_constructors() {
         }
         if (!class_body) return;
         for (const auto& ch : class_body->children) {
-            if (!ch || ch->kind != NodeKind::UsingDirective) continue;
-            if (ch->keyword_id == KeywordId::Namespace
-                || ch->keyword_id == KeywordId::Enum) continue;
+            if (!ch || ch->kind != NodeKind::UsingDecl) continue;
+            if (ch->keyword_id == KeywordId::Enum) continue;
             if (ch->children.empty() || !ch->children[0]) continue;
             const Node& tgt = *ch->children[0];
             if (tgt.kind != NodeKind::QualifiedName) continue;

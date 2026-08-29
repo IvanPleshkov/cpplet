@@ -283,6 +283,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
         case NodeKind::TypedefDecl:
         case NodeKind::UsingAliasDecl:
         case NodeKind::UsingDirective:
+        case NodeKind::UsingDecl:
             // Type aliases declared inside a function body have no
             // runtime effect — the alias is consumed by name
             // lookup / scope. Emit an empty Block so lowering

@@ -1965,11 +1965,14 @@ std::vector<PendingUsing>* g_pending_using = nullptr;
 // a miss, park the node and try again when every declaration is in.
 bool apply_using_directive(SymbolTable& st, const Node& node,
                            Scope* current) {
-    // The parser emits a single UsingDirective node for both
-    // `using namespace X;` (keyword_id == Namespace) and the
-    // using-*declaration* `using X::name;`. Both resolve their
-    // target via ordinary lookup of the qualified path; they
-    // differ only in what they do with the result.
+    // Both `UsingDirective` (`using namespace X;` and the namespace
+    // alias `namespace al = a::b;`) and `UsingDecl` (`using X::name;`,
+    // `using enum E;`) land here: they resolve their target via
+    // ordinary lookup of the same qualified path and differ only in
+    // what they do with the result. Since #1064 the two are distinct
+    // node kinds, so the branches below key on `node.kind` first and
+    // use `keyword_id` only to pick the enum flavour of a
+    // declaration / the alias flavour of a directive.
     if (node.children.empty() || !node.children[0]) return true;
     std::vector<std::string_view> path;
     const Node& tgt = *node.children[0];
@@ -2017,7 +2020,8 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
     if (!res.found_any()) return false;
     if (res.is_ambiguous) return true;
 
-    if (node.keyword_id == KeywordId::Enum) {
+    if (node.kind == NodeKind::UsingDecl
+        && node.keyword_id == KeywordId::Enum) {
         // using-enum-declaration `using enum E;`
         // ([enum.udecl], #384) — introduce every enumerator of
         // `E` into the current scope under its own name. The
@@ -2063,7 +2067,7 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
         // ahead of us in the walk.
         return false;
     }
-    if (node.keyword_id == KeywordId::Namespace
+    if (node.kind == NodeKind::UsingDirective
         && !node.text.empty()) {
         // Namespace alias `namespace al = a::b;` (#383/#317)
         // — the parser reuses the UsingDirective shape with
@@ -2102,7 +2106,7 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
         // No namespace candidate carries a body scope yet.
         return false;
     }
-    if (node.keyword_id == KeywordId::Namespace) {
+    if (node.kind == NodeKind::UsingDirective) {
         // `using namespace X;` — union X's direct names into
         // unqualified lookup via `using_directives`.
         for (const Declaration* d : res.candidates) {
@@ -2597,7 +2601,8 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             decl->location = node.start_loc;
             return;
         }
-        case NodeKind::UsingDirective: {
+        case NodeKind::UsingDirective:
+        case NodeKind::UsingDecl: {
             // Body lives in `apply_using_directive` so the whole-tree
             // retry below can re-drive it. A false verdict means the
             // target is not registered YET — park the node instead of

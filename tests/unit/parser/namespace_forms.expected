@@ -61,7 +61,7 @@
     (NamespaceBody
       (UsingDirective namespace
         (NameRef outer))
-      (UsingDirective
+      (UsingDecl
         (QualifiedName
           (NameRef outer)
           (NameRef a))))))

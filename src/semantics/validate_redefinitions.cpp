@@ -376,9 +376,9 @@ struct Checker {
     // DIFFERENT member cannot contribute a candidate for this call and is
     // skipped, so it no longer suppresses the check.
     //
-    // The parser spells `using namespace N;` as a UsingDirective too;
-    // `keyword_id` tells the two apart, and a namespace/enum directive
-    // introduces no members here.
+    // Only a using-DECLARATION (`UsingDecl`, #1064) can name a member;
+    // `using namespace N;` is a `UsingDirective` and never reaches this
+    // loop, and `using enum E;` introduces enumerators, not members.
     bool collect_using_decl_candidates(
             const Node& cls, std::string_view member, Scope* from,
             std::vector<const Declaration*>& out) {
@@ -394,11 +394,8 @@ struct Checker {
                        && inner->children.back()) {
                     inner = inner->children.back().get();
                 }
-                if (inner->kind != NodeKind::UsingDirective) continue;
-                if (inner->keyword_id == KeywordId::Namespace
-                    || inner->keyword_id == KeywordId::Enum) {
-                    continue;
-                }
+                if (inner->kind != NodeKind::UsingDecl) continue;
+                if (inner->keyword_id == KeywordId::Enum) continue;
                 const Node* tgt = child_at(*inner, 0);
                 if (!tgt || tgt->kind != NodeKind::QualifiedName
                     || tgt->children.size() < 2) {

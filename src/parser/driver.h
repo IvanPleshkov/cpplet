@@ -12,7 +12,8 @@
 // Driver hits these tables before any virtual `apply()` call:
 //   - `kind_accept[k]` answers "may this rule fire when the child at
 //     this offset has kind k?"
-//   - `kind_mask` is the same set as a 128-bit bitmask — driver ANDs
+//   - `kind_mask` is the same set as a `kNodeKindSlots`-bit bitmask —
+//     driver ANDs
 //     it against the block's kind mask once per (pass, rule) to short-
 //     circuit a wholesale scan when the relevant kind isn't present
 //     in the block at all.
@@ -22,8 +23,10 @@
 // accepts every kind/punct at this offset, so the per-position check
 // and the wholesale mask are both useless).
 struct PositionDispatch {
-    std::array<std::uint8_t, 128> kind_accept{};
-    std::array<std::uint64_t, 2>  kind_mask{};
+    // Sized by `kNodeKindSlots` (parser/ast.h), NOT by a literal —
+    // these rows and the enum have to grow together (#1064).
+    std::array<std::uint8_t, kNodeKindSlots> kind_accept{};
+    std::array<std::uint64_t, kNodeKindMaskWords> kind_mask{};
     std::array<std::uint8_t, 128> punct_accept{};
     std::array<std::uint64_t, 2>  punct_mask{};
     bool has_kind_narrow = false;
@@ -46,7 +49,7 @@ struct RuleDispatch {
     // Parent-kind acceptance — used once per (step(), rule) to skip
     // the rule entirely under an irrelevant parent (e.g. ctor-decl
     // only ever under ClassBody).
-    std::array<std::uint8_t, 128> parent_accept{};
+    std::array<std::uint8_t, kNodeKindSlots> parent_accept{};
     // lookforward window: SIZE_MAX = unbounded, finite = bounded
     // (scan_pos advances, dirty windows are narrow).
     std::size_t lookforward = static_cast<std::size_t>(-1);
