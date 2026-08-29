@@ -21,7 +21,7 @@ Class: (a) registry key · (b) lookup key · (c) scope-walk path component ·
 | `overload.cpp:235` `spell_tid_canonical` | c | hand-rolled mirror of the engine; peels only NAMESPACE/global aliases (cb105); `allow_ns_prefix` defaults **false**, enabled per leg | the #989/#1040/#1043 drift lived in exactly this asymmetry. Its companions `:79` `_fill_defaults` / `:184` `_arg_strip_filled` / `:7518` re-export are 1 of 4 fill impls and 1 of 3 strip impls |
 | `overload.cpp:521-545` (inline, `callee_path`) | c | bare-head + args frame | spells args with the **default** `allow_ns_prefix=false`, unlike its own sibling at `:519` and unlike lookup/resolver — latent #1040-shape asymmetry (probe `qualhead.in` did NOT repro: it is in the code, not yet in a test) |
 | `overload.cpp:5289 :5550 :5952` | b | synthesise a BARE TemplateId, re-spell, retry | 2nd frame copy is `overload.cpp:4877-4907` (CB-135: bare head + strip-filled args); these are 3 copies of a de-qualify retry that exists only because of `:3488`/`:3525` |
-| `deduce.cpp:97` `spell_instance_key` (+`:80 InstanceKeyStyle`) | b | hand-rolled; **never peels aliases** (#405 verbatim); owner prefix gated on a real ClassDecl/EnumDecl | **BuiltinType leg is an 8-case switch (`:263-273`)** — no `type_modifiers`, no `wchar_t`/`char8_t`: `unsigned long` keys as `int` where the engine says `unsigned long`; **no ArrayType leg** (engine and overload both have one) |
+| `deduce.cpp:97` `spell_instance_key` | b | **DONE A3** — six-line wrapper on the engine under `as_registered(Path, strip_defaults)`; `Alias::PeelNone` (#405 verbatim) + `prefix_real_class_only` (#946: owner prefix only on a real ClassDecl/EnumDecl) | the drift it carried is gone: it now gets the modifier-aware BuiltinType table (`unsigned long` no longer keys as `int`), the ArrayType leg, `decltype` and the NTTP constant fold. `InstanceKeyStyle` is deleted; its three knobs are `Contract::Path` (`Leaf`/`LeafHead`/`Full`) and `Contract::Defaults::Strip` |
 | `lookup.cpp:102` `_with_defaults` | b | recursive fill; head truncated to the bare leaf at `:127-135` **without** `spell_owner_class_prefix` | 2nd fill impl; head leg diverges from the engine's `:578`. The thin engine wrappers `lookup.cpp:45` and `resolver.cpp:22` (name collides with `instantiate.cpp:1682`) agree |
 | `lookup.cpp:314-330` · `:371-414` · `resolver.cpp:440-481` (inline) | b/c | three more bare-head+args frames (the 2nd with defaults) | frame copies 3–5; 3rd fill impl |
 | `ir/lower_type.cpp:2201` `canonicalize_template_id` | d | head hand-rolled in 3 branches (`:2221` outer-TID owner, `:2232` `preserve_ns`, `:2244` bare leaf); args via `spell_arg` | **`preserve_ns=true` is unreachable** — the only caller is the forwarder `:2197` passing false. (`:2260` `spell_arg` — engine + the same `alias_reduce_hook` — agrees: the CB-212 invariant) |
@@ -151,9 +151,26 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    a09d620 step. Pins `tree_interp/cb105_trait_chain_iterator_alias`,
    `run/local/989rv-*.in`, the #862/#930/#1043 repros; kinds at risk
    `instance_symbols`, `tree_ir`.
-3. **`deduce.cpp:97` → `as_registered()`** — *will* move output (gains the
-   modifier-aware BuiltinType table and the missing ArrayType leg). Goldens
-   `instantiations`, `instance_symbols`; read every diff.
+3. ~~**`deduce.cpp:97` → `as_registered()`**~~ — **DONE 2026-08-29** (A3).
+   `spell_instance_key` is a six-line wrapper: `canonical::spell(n,
+   as_registered(path, strip_defaults), out, Pos::Head)`. Two knobs had
+   no home in `Contract` and became fields rather than globals:
+   **`Contract::Path`** (`Full` / `LeafHead` / `Leaf`) is the old
+   `full_head`/`full_args` pair — `Pos::PathFirst`/`PathRest` only order
+   components INSIDE a full expansion and cannot say "truncate to the
+   leaf" — and **`Contract::prefix_real_class_only`** is the #946
+   narrowing (prefix a real `ClassDecl`/`EnumDecl` only), which only
+   `as_registered()` may set because under `Alias::PeelNone` every alias
+   reaches the prefix leg while the peeling contracts prefix any
+   `DeclKind::Type` and A1 pinned that. `strip_defaults` became
+   `Defaults::Strip`, implemented here at every TemplateId depth (the
+   Strip half of step 4; `Fill` is still refused). One recursion change:
+   a TemplateId's head spells at `pos == Pos::Head ? Pos::Head :
+   Pos::PathFirst`, so `Pos::Head` names the head of THE key and a
+   nested head stays a path component — a no-op under the two peeling
+   contracts (identical qualification answers), and what lets
+   `Holder<std::vector<int>>` truncate only its own head. −108 LOC net
+   in `src/`. Evidence in `run/local/1049-a3-appendix.md`.
 4. **Collapse fill/strip** (`overload.cpp:79`/`:184`, `lookup.cpp:102`/`:371`,
    `ir/lower_type.cpp:2159`/`:2306`/`:2359`) into `Defaults::{Fill,Strip}`. Pins
    `tree_interp/cb_t45_chrono_seconds_zero`, `cb110_auto_chrono_static_chain`,

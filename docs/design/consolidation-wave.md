@@ -174,10 +174,11 @@ sessions, delegable steps in the night runs):
    `Pos::Wrapper` — transparency is the stronger form of "forwards",
    and a value no leg can name is a value no leg can get wrong.
    `scope_walk_path()` and `as_registered()` are declared and
-   implemented but NOT wired (A2/A3 flip the call sites); the engine
-   still refuses `Defaults::{Fill,Strip}` (A4), which is what makes
-   `as_registered()` fail loudly instead of silently spelling
-   defaults as written. Byte-identical: 6518 `[inst-add]` /
+   implemented but NOT wired *as of A1* (A2 and A3 flipped the call
+   sites; both are DONE below); the engine still refused
+   `Defaults::{Fill,Strip}` at that point (A3 landed `Strip`, `Fill`
+   is A4), which is what made `as_registered()` fail loudly instead of
+   silently spelling defaults as written. Byte-identical: 6518 `[inst-add]` /
    `[key-stat]` lines over tests/unit/{instantiations,instance_symbols,
    symbols,tree_ir} and 10 probes diff clean, `keys.in` still mints
    449 distinct keys, `1024-key3.cpp` still ONE `vector<…>` key, the
@@ -330,6 +331,45 @@ sessions, delegable steps in the night runs):
    std 868/0/1. Five stale "hand-rolled" mentions rewritten
    (overload.cpp keydbg, canonical_name.h ×3, CLAUDE.md landmine,
    docs/maps/resolve.md, spellers.md step 2).
+   **A3 is DONE** (2026-08-30, night): `deduce.cpp`'s `spell_instance_key`,
+   the last hand-rolled copy of the recursion, is six lines —
+   `canonical::spell(n, as_registered(path, strip), out, Pos::Head)` —
+   and its ten call sites name the preset. Two knobs had no home in
+   `Contract` and are now FIELDS (not globals): `Contract::Path`
+   (`Full`/`LeafHead`/`Leaf`) for the old `full_head`/`full_args` pair,
+   because `Pos::PathFirst`/`PathRest` only order components inside a
+   full expansion and cannot say "truncate to the leaf"; and
+   `Contract::prefix_real_class_only` for the #946 narrowing, which only
+   `as_registered()` may set — under `Alias::PeelNone` every alias
+   reaches the prefix leg, while the peeling contracts prefix any
+   `DeclKind::Type` and A1 pinned that byte-for-byte.
+   `strip_defaults` became `Defaults::Strip`, implemented in the engine
+   at every TemplateId depth (the Strip half of A4; `Fill` still
+   refused). One recursion change: a TemplateId's head spells at
+   `pos == Pos::Head ? Pos::Head : Pos::PathFirst`, so `Pos::Head` names
+   the head of THE key while a nested head stays a path component —
+   behaviourally a no-op under both peeling contracts, and what keeps
+   `Holder<std::vector<int>>` whole inside. −108 LOC net in `src/`.
+   Output MOVED, as designed, and the move is ONE shape: the
+   `basic_string<CharT>::{append,insert,replace,assign}` delegating
+   overloads for `wchar_t`/`char8_t`/`char16_t`/`char32_t` — exactly the
+   four character types deduce's 8-case BuiltinType switch could not
+   spell, so the receiver key bailed, `infer_type` answered null, and
+   the picked candidate was `(const basic_string&, pos, n)` with the
+   `const CharT*` implicitly converted and `pos = size` (an append that
+   copies nothing, and on the prefix binary HANGS). `std::string` was
+   never affected because `char` was in the switch. New pin
+   `tree_interp/wstring_append_whole_string_overload` (42 fixed / TIMEOUT
+   on the prefix binary / 42 clang). Evidence: 1405 unit dump+behavioural
+   tests A/B'd under `CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all
+   --dump-tree-ir`; 1329 byte-identical, the 76 differing all carrying
+   only that shape (stdout re-captured stream-separated and every hunk
+   attributed to a `basic_string<…>` member); `[key-miss]` 4121 → 4121,
+   distinct-key sum 27592 → 27592, `keys.in` 403 → 403, no exit code
+   moved; unit 1964/0/2, std vector+map+string+functional+chrono 143/0;
+   `self-interp-tu.sh` on `parser/driver.cpp`, `semantics/lookup.cpp`,
+   `ir/lower_type.cpp` +0 −0 Placeholders. No golden re-blessed.
+   Details: `run/local/1049-a3-appendix.md`.
    **A5 is DONE** (2026-08-29), out of order — it is a pure hoist that
    depends on neither A2 nor A4. `canonical::spell_template_id` +
    `template_id_head_leaf` + `spell_head_verbatim` (canonical_name.h)

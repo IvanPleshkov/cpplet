@@ -241,6 +241,29 @@ bool pos_takes_owner_prefix(Pos pos) { return pos != Pos::PathRest; }
 // `Lowerer::canonicalize_template_id` rebuilds that head by hand), so
 // qualifying there would split every key in two.
 bool pos_takes_ns_prefix(Pos pos) { return pos == Pos::Arg; }
+
+// #405 / A3 — does a QualifiedName at this position spell its full
+// `a::b::c` path, or only its leaf? See `Contract::Path`.
+bool path_spells_full(const Contract& c, Pos pos) {
+    switch (c.path) {
+        case Contract::Path::Full:     return true;
+        case Contract::Path::LeafHead: return pos != Pos::Head;
+        case Contract::Path::Leaf:     return false;
+    }
+    return true;
+}
+
+// #946 — the as-registered contract prefixes only a REAL class or
+// enum declaration; every alias keeps the bare name the registry
+// filed. The peeling contracts prefix any `DeclKind::Type`, which is
+// the pre-A3 engine behaviour and is pinned byte-for-byte by A1.
+bool decl_takes_owner_prefix(const ::Declaration& d, const Contract& c) {
+    if (d.kind != DeclKind::Type) return false;
+    if (!c.prefix_real_class_only) return true;
+    return d.ast_node
+        && (d.ast_node->kind == NodeKind::ClassDecl
+            || d.ast_node->kind == NodeKind::EnumDecl);
+}
 }  // namespace
 
 Contract registry_key(const PreSpellHook* reduce) {
@@ -262,25 +285,29 @@ Contract scope_walk_path() {
     return c;
 }
 
-Contract as_registered() {
+Contract as_registered(Contract::Path path, bool strip_defaults) {
     Contract c = registry_key();
     // #405: the key must reproduce the string the registry filed,
-    // alias names included. NOT WIRED YET — deduce.cpp still runs
-    // `spell_instance_key` (A3), and `Defaults::Strip` is not
-    // implemented here (A4), which makes this preset refuse loudly
-    // instead of silently spelling defaults as written.
+    // alias names included — so nothing is peeled, and (#946) an
+    // alias takes no enclosing-class prefix either. Wired by A3
+    // (#1049): deduce.cpp's receiver-key probes run the engine under
+    // this preset, and its two parameters are the ladder they walk.
     c.alias = Contract::Alias::PeelNone;
-    c.defaults = Contract::Defaults::Strip;
+    c.prefix_real_class_only = true;
+    c.path = path;
+    c.defaults = strip_defaults ? Contract::Defaults::Strip
+                                : Contract::Defaults::AsWritten;
     return c;
 }
 
 bool spell(const Node& n, const Contract& c, std::string& out, Pos pos) {
-    // A4 has not moved the default-arg fill/strip passes into the
-    // engine yet; they still run in the callers. Refuse rather than
-    // spell as-written under a contract that asked for something else
-    // — a silently wrong key is exactly the failure mode this wave is
-    // about.
-    if (c.defaults != Contract::Defaults::AsWritten) return false;
+    // A4 has not moved the default-arg FILL pass into the engine yet;
+    // it still runs in the callers (overload.cpp's
+    // `spell_receiver_key_fill_defaults`, lookup.cpp, lower_type.cpp).
+    // Refuse rather than spell as-written under a contract that asked
+    // for something else — a silently wrong key is exactly the failure
+    // mode this wave is about. `Strip` landed with A3.
+    if (c.defaults == Contract::Defaults::Fill) return false;
     return spell_impl(n, out, c, pos);
 }
 
@@ -592,9 +619,13 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // declarations — a class-scope ALIAS keeps its bare name
             // (the cb105 contract: instance member keys use the
             // alias spelling).
+            // #946 — the as-registered contract narrows this to a
+            // REAL class/enum declaration (`prefix_real_class_only`):
+            // with no alias peel every alias reaches here, and its
+            // key must stay the bare name the registry filed.
             if (c.qualify_owner_class && pos_takes_owner_prefix(pos)
                 && n.resolved_decl
-                && n.resolved_decl->kind == DeclKind::Type) {
+                && decl_takes_owner_prefix(*n.resolved_decl, c)) {
                 spell_owner_class_prefix(
                     *n.resolved_decl, out,
                     /*with_namespace=*/c.qualify_namespace
@@ -630,6 +661,21 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     }
                 }
             }
+            // #405 / A3 — a contract that says the registry filed
+            // this instance under the LEAF name (`Contract::Path`)
+            // truncates here. The leaf goes out VERBATIM: the
+            // components being dropped WERE the qualification, so
+            // re-deriving one from `resolved_decl` would put back a
+            // different spelling than the one the registry holds.
+            if (!path_spells_full(c, pos)) {
+                if (n.children.empty() || !n.children.back()
+                    || n.children.back()->kind != NodeKind::NameRef) {
+                    return false;
+                }
+                const Node& leaf = *n.children.back();
+                out.append(leaf.text.data(), leaf.text.size());
+                return true;
+            }
             for (std::size_t i = 0; i < n.children.size(); ++i) {
                 // Non-first components: qualification already spelled
                 // by the preceding path — suppress the #657 prefix.
@@ -650,22 +696,45 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // split every key in two. Only ARG positions qualify,
             // which is where the same-name-different-namespace
             // collision lives.
+            //
+            // A3 — `Pos::Head` names the head of THE key. A
+            // TemplateId reached from an ARG is a component of the
+            // enclosing key, so ITS head is `Pos::PathFirst`: the
+            // same two qualification answers (owner class yes,
+            // namespace no), and the distinction
+            // `Contract::Path::LeafHead` needs so that
+            // `Holder<std::vector<int>>` truncates only its own head.
+            // Under the two peeling contracts the two positions are
+            // behaviourally identical, which is why A1's keys do not
+            // move.
             if (n.children.empty()
-                || !spell_impl(*n.children[0], out, c, Pos::Head)) {
+                || !spell_impl(*n.children[0], out, c,
+                               pos == Pos::Head ? Pos::Head
+                                                : Pos::PathFirst)) {
                 return false;
             }
             out += '<';
             if (n.children.size() >= 2) {
                 const Node& args = *n.children[1];
+                bool need_comma = false;
                 for (std::size_t i = 0; i < args.children.size(); ++i) {
-                    if (i) out += ", ";
                     if (!args.children[i]) return false;
+                    // A3 — `Defaults::Strip`: the args `build_mapping`
+                    // appended after the registry keyed the
+                    // user-written shape are skipped (CB-203/CB-205).
+                    // Applies at EVERY depth, as deduce's copy did.
+                    if (c.defaults == Contract::Defaults::Strip
+                        && args.children[i]->is_default_filled_arg) {
+                        continue;
+                    }
+                    if (need_comma) out += ", ";
                     // CB-212: arg positions route through the hook
                     // so alias-template TIDs collapse to their
                     // underlying type identity.
                     if (!spell_arg_via_hook(*args.children[i], out, c)) {
                         return false;
                     }
+                    need_comma = true;
                 }
             }
             out += '>';

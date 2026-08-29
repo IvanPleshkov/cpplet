@@ -1,0 +1,39 @@
+// #1049 A3 — `basic_string<CharT>::append(const basic_string&)` for a
+// NON-`char` character type.
+//
+// The receiver key for `basic_string<wchar_t, …>` was spelled by
+// deduce.cpp's hand-rolled `spell_instance_key`, whose BuiltinType leg
+// was an 8-case switch with no `wchar_t` / `char8_t` / `char16_t` /
+// `char32_t`. The arg would not spell, so the WHOLE key bailed,
+// `infer_type` answered null for the receiver, and the delegating
+// body `return append(s._data, s._size);` no longer had the
+// `(const CharT*, size_type)` overload's data to rank against: the
+// picked candidate became `append(const basic_string&, size_type pos,
+// size_type n)` with `s._data` implicitly converted to a temporary
+// `basic_string` and `pos = s._size` — i.e. an append starting AT the
+// end, which copies nothing. `std::string` was unaffected because
+// `char` WAS in the switch.
+//
+// Since A3 the key goes through `canonical::spell` under
+// `as_registered()`, whose BuiltinType table covers every character
+// type, so the exact-match overload wins and the append copies.
+#include <string>
+
+int main() {
+    std::wstring a = L"xy";
+    std::wstring b = L"zw";
+
+    a.append(b);
+
+    // (50) the whole of `b` must have been appended
+    if (a.size() != 4) return 50;
+    // (51) the appended characters must be b's, in order
+    if (a[2] != L'z') return 51;
+    if (a[3] != L'w') return 52;
+    // (53) the original prefix must survive
+    if (a[0] != L'x') return 53;
+    if (a[1] != L'y') return 54;
+    // (55) the source must be unchanged
+    if (b.size() != 2) return 55;
+    return 42;
+}

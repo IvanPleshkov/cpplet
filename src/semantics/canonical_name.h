@@ -40,12 +40,20 @@ using PreSpellHook = std::function<NodePtr(const Node& n)>;
 //                   The same-name-different-namespace collision lives
 //                   here, and this is the ONLY position that qualifies
 //                   with a namespace.
-//   Pos::Head       the head of a TemplateId — owner class yes,
-//                   namespace NO: the registry buckets instances under
-//                   the bare leaf name and
+//   Pos::Head       the head of THE key's own TemplateId — owner class
+//                   yes, namespace NO: the registry buckets instances
+//                   under the bare leaf name and
 //                   `Lowerer::canonicalize_template_id` rebuilds that
 //                   head by hand, so a namespace prefix here would
-//                   split every key in two.
+//                   split every key in two. A TemplateId nested inside
+//                   an ARG has a head too, but that head is a
+//                   component of the enclosing key rather than the
+//                   key's own head, so it spells at `Pos::PathFirst`
+//                   — the same two qualification answers, and the one
+//                   distinction `Contract::Path::LeafHead` (#405 /
+//                   A3) needs: `Holder<std::vector<int>>` truncates
+//                   its OWN head to `Holder` and keeps `std::vector`
+//                   whole, which is the shape the registry filed.
 //   Pos::PathFirst  the FIRST component of a QualifiedName — owner
 //                   class yes, namespace no.
 //   Pos::PathRest   every later component — neither: the qualification
@@ -69,8 +77,9 @@ enum class Pos : std::uint8_t { Head, Arg, PathFirst, PathRest };
 // #1049 A — the axes on which the spelling contracts legitimately
 // differ, as DATA instead of as three hand-rolled copies of one
 // recursion (this engine, overload.cpp's `spell_tid_canonical`,
-// deduce.cpp's `spell_instance_key`). Callers pick a PRESET below and
-// never assemble one field by field.
+// deduce.cpp's `spell_instance_key` — both now wrappers on the
+// engine). Callers pick a PRESET below and never assemble one field
+// by field.
 struct Contract {
     // Which `using` / `typedef` names disappear from the key.
     //   PeelAny             every non-dependent alias (the registry-key
@@ -85,19 +94,58 @@ struct Contract {
     //                       the registry filed, alias names included
     //                       (#405; deduce's contract).
     enum class Alias : std::uint8_t { PeelAny, PeelNamespaceScope, PeelNone };
-    // What happens to defaulted template args. Only `AsWritten` — the
-    // AST as `build_mapping` plus the CB-212 hook left it — is
-    // implemented in the engine today; `Fill` / `Strip` still live in
-    // the callers (overload.cpp's `_fill_defaults` /
-    // `_arg_strip_filled`, lookup.cpp, ir/lower_type.cpp) and are
-    // collapsed in here by step A4. Asking for one NOW makes `spell`
-    // return false rather than silently spelling as-written.
+    // What happens to defaulted template args.
+    //   AsWritten  the AST as `build_mapping` plus the CB-212 hook
+    //              left it.
+    //   Strip      skip every arg flagged `is_default_filled_arg` —
+    //              the shape the registry keyed before
+    //              `build_mapping` appended the defaults (CB-203 /
+    //              CB-205). Implemented in the engine by A3, at EVERY
+    //              TemplateId depth, because that is what deduce's
+    //              hand-rolled copy did.
+    //   Fill       still lives in the callers (overload.cpp's
+    //              `_fill_defaults`, lookup.cpp, ir/lower_type.cpp)
+    //              and is collapsed in here by step A4. Asking for it
+    //              NOW makes `spell` return false rather than
+    //              silently spelling as-written.
     enum class Defaults : std::uint8_t { AsWritten, Fill, Strip };
+
+    // #405 / A3 — how a QualifiedName spells. A class-template
+    // instance is filed under several shapes depending on the
+    // registration path and era, and deduce.cpp's receiver-key probes
+    // walk that ladder; these are the two axes its `InstanceKeyStyle`
+    // called `full_head` / `full_args`.
+    //   Full      every QualifiedName keeps its `a::b::c` path. The
+    //             registry-key and scope-walk contracts, always.
+    //   LeafHead  the key's OWN head (`Pos::Head`) truncates to its
+    //             leaf, everything else keeps its path — the
+    //             `inst->name` form instantiate.cpp's
+    //             `spell_canonical` writes (bare primary name + `<` +
+    //             engine-spelled args + `>`).
+    //   Leaf      every QualifiedName truncates to its leaf, in head
+    //             and arg position alike — the oldest registration
+    //             shape, and the one `spell_instance_key`'s default
+    //             `InstanceKeyStyle{}` probed with.
+    // A truncated leaf is emitted VERBATIM: no alias peel and no #657
+    // prefix, because the preceding components it dropped were the
+    // qualification.
+    enum class Path : std::uint8_t { Full, LeafHead, Leaf };
 
     Alias    alias    = Alias::PeelAny;
     Defaults defaults = Defaults::AsWritten;
+    Path     path     = Path::Full;
     bool qualify_owner_class = true;   // #657, gated by Pos
     bool qualify_namespace   = true;   // #989, gated by Pos
+    // #946 — restrict the #657 owner-class prefix to a REAL class or
+    // enum declaration, so an ALIAS never takes one. Only the
+    // as-registered contract needs it: under `Alias::PeelNone` an
+    // alias NameRef is never peeled, so it reaches the prefix leg,
+    // and its key must stay the bare name the registry filed (the
+    // cb105 contract). The peeling contracts must NOT set it — under
+    // them a class-scope alias that survives the peel (`using SAlias
+    // = S;`, whose chase bottoms out in a bare name) has always taken
+    // the prefix, and A1 pinned that spelling byte-for-byte.
+    bool prefix_real_class_only = false;
     const PreSpellHook* reduce = nullptr;   // CB-212, arg positions only
 };
 
@@ -108,13 +156,17 @@ struct Contract {
 // flags onto `Pos` and calls `spell` under it, so the cb105 gate in
 // `peel_under` is the thing under test, not a port of it.
 //
-// NOT YET WIRED: `as_registered()` — deduce.cpp still runs its own
-// `spell_instance_key`, and that contract's `Defaults::Strip` is not
-// implemented in the engine (see `Contract::Defaults`), so the preset
-// is deliberately unusable — `spell` returns false — until A3/A4 land.
+// `as_registered()` is WIRED since A3 (#1049) — deduce.cpp's
+// `spell_instance_key` is gone and its ten call sites name this
+// preset. Its two parameters are the axes its `InstanceKeyStyle`
+// carried: which QualifiedName shape the registry filed
+// (`Contract::Path`) and whether the default-filled args
+// `build_mapping` appended are stripped back off. `Defaults::Fill`
+// is still unimplemented and still refused (A4).
 Contract registry_key(const PreSpellHook* reduce = nullptr);
 Contract scope_walk_path();
-Contract as_registered();
+Contract as_registered(Contract::Path path = Contract::Path::Leaf,
+                       bool strip_defaults = false);
 
 // #1049 A — the ONE spelling entry point. `pos` is the position the
 // node occupies in the CALLER's context; the recursion threads it from
@@ -187,9 +239,9 @@ const Node* peel_alias_target(const Node& head);
 // appends `Outer::[Inner::…]` — outermost first — and returns true.
 // Namespaces are NOT part of this prefix (the #357 namespace
 // decoration is a separate, deliberate mechanism). Shared by the
-// engine's NameRef leg (every contract, since A2 wired the scope
-// walk onto it) and deduce.cpp's `spell_instance_key` (until A3), so
-// all spell a nested class identically:
+// engine's NameRef leg, which since A3 is the ONLY implementation —
+// A2 wired the scope walk onto it and A3 the as-registered keys — so
+// all three contracts spell a nested class identically:
 // without it, `Task::promise_type` and `Gen::promise_type` both
 // spelled bare `promise_type` and collapsed to ONE
 // `coroutine_handle<promise_type>` registry instance.
@@ -204,11 +256,13 @@ const Node* peel_alias_target(const Node& head);
 // by hand) and every non-first component of a QualifiedName (which
 // already spells its own path).
 //
-// All THREE spellers pass it on the same rule (round 2 of #989):
-// canonical::spell, overload.cpp's `spell_tid_canonical` and
-// deduce.cpp's `spell_instance_key`. They still differ on ALIASES —
-// the #405 / cb105 contract, where a scope-walk key keeps a
-// class-scope alias's bare name — but they may not differ here: the
+// All THREE contracts pass it on the same rule (round 2 of #989),
+// and since A3 through the same code: `registry_key`,
+// `scope_walk_path` and `as_registered`. They still differ on
+// ALIASES — the #405 / cb105 contract, where a scope-walk key keeps a
+// class-scope alias's bare name, and where an as-registered key takes
+// no prefix on an alias at all (`prefix_real_class_only`, #946) —
+// but they may not differ here: the
 // walk has to spell the same string the registry filed, and with
 // only the engine qualifying, `namespace drv { std::vector<Tok> }`
 // lost `allocator_traits<...>::construct` to the mismatch. See the

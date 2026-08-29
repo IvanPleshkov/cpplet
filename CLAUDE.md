@@ -233,7 +233,7 @@ registry lookup ladder ends WITHOUT an instance, re-spell the same node
 under every other contract in the tree — engine `canonical::spell` ±the
 CB-212 hook, overload.cpp's scope-walk `spell_tid_canonical` at both
 `allow_ns_prefix` values plus its fill-defaults retry, deduce.cpp's
-as-registered `spell_instance_key` — and print each with `HIT`/`miss`
+as-registered `spell_as_registered` — and print each with `HIT`/`miss`
 plus the registered keys sharing that head; a `>>> DRIFT` line names the
 speller that would have hit, which is the answer #989/#1024/#1027/#1040/
 #1043 each cost a bisection to get. Quiet on a healthy run: dependent
@@ -340,8 +340,9 @@ docs/pipeline-inventory.md.
 ## Landmines (violating these breaks distant code silently)
 
 - **Canonical template names are string-matched across files, and there
-  are TWO spelling contracts — both run in ONE engine** (`canonical::
-  spell(node, Contract, out, Pos)`, canonical_name.cpp; #1049 A1/A2).
+  are THREE spelling contracts — all run in ONE engine** (`canonical::
+  spell(node, Contract, out, Pos)`, canonical_name.cpp; #1049 A1/A2/A3
+  — THREE contracts now, all one engine).
   `registry_key()` spells TYPE IDENTITY (peels ANY non-dependent alias;
   instantiate.cpp, lookup.cpp, lower_type.cpp, resolver.cpp);
   `scope_walk_path()` spells SCOPE-WALK PATH COMPONENTS (overload.cpp's
@@ -349,8 +350,13 @@ docs/pipeline-inventory.md.
   and differs in exactly one datum, `Alias::PeelNamespaceScope`: a
   CLASS-scope alias stays literal because instance member keys use the
   alias name (cb105 — spelling the walk with `registry_key()` regressed
-  it, a09d620). deduce.cpp's `spell_instance_key` is the last
-  hand-rolled copy (A3). Registry keys must go through
+  it, a09d620). `as_registered()` spells INSTANCE KEYS AS FILED
+  (`Alias::PeelNone` — #405: alias names included, and #946: no
+  enclosing-class prefix on an alias; deduce.cpp's
+  `spell_instance_key` is a six-line wrapper on it since A3, plus
+  `Contract::Path` for the leaf-vs-full-path shape the registry used
+  and `Defaults::Strip` for the default-filled args). There is no
+  hand-rolled copy left. Registry keys must go through
   `alias_reduce_hook`. Never "fix" a spelling in one place; change a
   contract by changing its preset. The split is about ALIASES only: the
   enclosing-CLASS (#657) and enclosing-NAMESPACE (#989) qualification

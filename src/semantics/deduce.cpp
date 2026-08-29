@@ -57,254 +57,47 @@ NodePtr make_size_t_builtin(const Node& loc_src) {
     return n;
 }
 
-// #405 — infer_type's MemberAccess receiver lookup must reproduce the
-// several key shapes a class-template instance may be registered
-// under (they differ by registration path and era). Those
-// reconstructions used to be six copy-pasted lambdas whose shared
-// leaf cases drifted independently (#517's spell_qual_args and
-// #532's spell_bare_full each re-hand-rolled the same table); they
-// are now this ONE parameterized speller. The knobs are the only
-// axes the shapes ever differed on:
-//   full_head      — spell a QualifiedName in HEAD position with its
-//                    full `a::b` path instead of its leaf;
-//   full_args      — the same choice for QualifiedName paths in ARG
-//                    position;
-//   strip_defaults — skip `is_default_filled_arg` args (appended by
-//                    build_mapping AFTER the registry keyed the
-//                    user-written shape).
-// LANDMINE (#405 / a09d620): do NOT delegate this to
-// `canonical::spell` — the engine peels aliases and spells builtin
-// modifiers, but these keys must match the as-registered spelling
-// VERBATIM, alias names included. Same two-contract split as
-// overload.cpp's spell_tid_canonical.
-struct InstanceKeyStyle {
-    bool full_head = false;
-    bool full_args = false;
-    bool strip_defaults = false;
-};
+// #1049 A3 — the AS-REGISTERED receiver-key speller IS the engine.
+//
+// `infer_type`'s MemberAccess receiver lookup has to reproduce the
+// several key shapes a class-template instance may be filed under
+// (#405 — they differ by registration path and era). That used to be
+// six copy-pasted lambdas, then ONE 240-line `spell_instance_key`
+// that mirrored canonical_name.cpp's recursion leg for leg and drifted
+// from it anyway: an 8-case BuiltinType switch that keyed `unsigned
+// long` as `int`, no ArrayType leg, no `decltype`, no NTTP constant
+// fold. It is now a six-line wrapper on `canonical::spell` under the
+// `as_registered()` preset, and the knobs are that contract's data:
+//
+//   InstanceKeyStyle::full_head / full_args -> Contract::Path
+//        Leaf     = both false (leaf everywhere)
+//        LeafHead = full_head false, full_args true (only the key's
+//                   OWN head truncates — `Pos::Head`)
+//        Full     = both true
+//   InstanceKeyStyle::strip_defaults        -> Contract::Defaults::Strip
+//   allow_owner_prefix (#946)               -> `pos_takes_owner_prefix`
+//        (off at `Pos::PathRest`), narrowed to a REAL class/enum decl
+//        by `Contract::prefix_real_class_only`, which the preset sets:
+//        under `Alias::PeelNone` every alias reaches the prefix leg and
+//        must keep the bare name the registry filed (the cb105 contract)
+//   allow_ns_prefix (#989)                  -> `pos_takes_ns_prefix`
+//        (`Pos::Arg` only)
+//
+// The entry position is `Pos::Head`: the node handed in IS the key's
+// own head, which is exactly what the old `in_head = true` default
+// meant, and what makes `Path::LeafHead` truncate the outer head while
+// `Holder<std::vector<int>>` keeps its inner one whole.
+//
+// LANDMINE (#405 / a09d620): the CONTRACT, not the code, is what must
+// not move — these keys match the as-registered spelling VERBATIM,
+// alias names included. Change it by changing the preset in
+// canonical_name.cpp, never by re-hand-rolling a walk here.
+using KeyPath = canonical::Contract::Path;
 
-// `allow_owner_prefix` (#946): whether a bare NameRef naming a
-// class-NESTED class/enum spells with its enclosing-class
-// qualification. True everywhere a fresh type is spelled; false for
-// the components of a QualifiedName, which already carry their own
-// path — the same axis, and the same `i == 0` convention, both other
-// spellers use.
-// `allow_ns_prefix` (#989): the enclosing-NAMESPACE chain of a
-// class/enum, spelled in ARG positions only — same axis, same
-// placement and same gate as the other two spellers, so
-// `unordered_map<K, drv::Tok>` here is the string the instantiator
-// filed. Heads and QualifiedName components stay bare.
-bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
-                        std::string& out, bool in_head = true,
-                        bool allow_owner_prefix = true,
-                        bool allow_ns_prefix = false) {
-    switch (n.kind) {
-        case NodeKind::NameRef:
-            // #946 — a NESTED class spelled BARE from inside its
-            // enclosing class (`unordered_map<K, Def>` written in
-            // `Host`'s own body) must reach the same key the
-            // instantiator filed it under, and that key carries the
-            // #657 qualification: `unordered_map<K, Host::Def, …>`.
-            // Without the prefix the receiver's instance was never
-            // found, `m_.find(k)`'s iterator type came back unknown,
-            // and `find(k) != end()` degraded to a BUILTIN struct
-            // compare — no trap, no diagnostic, just a permanent
-            // "not found".
-            //
-            // Narrower than the other two spellers on purpose. The
-            // #405 landmine on this function is that its keys match
-            // the as-registered spelling VERBATIM, *alias names
-            // included*, so the prefix is restricted to a real
-            // class/enum declaration; every alias keeps the bare
-            // spelling the registry used (the cb105 contract).
-            if (allow_owner_prefix && n.resolved_decl
-                && n.resolved_decl->kind == DeclKind::Type
-                && n.resolved_decl->ast_node
-                && (n.resolved_decl->ast_node->kind == NodeKind::ClassDecl
-                     || n.resolved_decl->ast_node->kind
-                            == NodeKind::EnumDecl)) {
-                canonical::spell_owner_class_prefix(
-                    *n.resolved_decl, out,
-                    /*with_namespace=*/allow_ns_prefix);
-            }
-            out.append(n.text.data(), n.text.size());
-            return true;
-        case NodeKind::QualifiedName: {
-            const bool full = in_head ? style.full_head : style.full_args;
-            if (!full) {
-                if (n.children.empty() || !n.children.back()
-                    || n.children.back()->kind != NodeKind::NameRef) {
-                    return false;
-                }
-                const Node& leaf = *n.children.back();
-                out.append(leaf.text.data(), leaf.text.size());
-                return true;
-            }
-            for (std::size_t i = 0; i < n.children.size(); ++i) {
-                if (!n.children[i]) return false;
-                if (!spell_instance_key(*n.children[i], style, out,
-                                        /*in_head=*/false,
-                                        /*allow_owner_prefix=*/i == 0,
-                                        /*allow_ns_prefix=*/false)) {
-                    return false;
-                }
-                if (i + 1 < n.children.size()) out += "::";
-            }
-            return true;
-        }
-        case NodeKind::IntegerLit:
-            out += std::to_string(n.int_value);
-            return true;
-        case NodeKind::BoolLit:
-            // Same encoding split as the engine: fold-synthesized
-            // BoolLits carry the value in `int_value` with
-            // `keyword_id` unset.
-            out += (n.keyword_id == KeywordId::True
-                    || n.int_value != 0) ? "true" : "false";
-            return true;
-        // #725 — pointer / reference / cv-qualified ARGUMENTS
-        // (`unordered_set<const int*>`, `C<int*>`). Without these
-        // legs the speller bailed on the whole key, `infer_type`
-        // returned null for every `obj.method()` on such a receiver,
-        // and the call's result type went unknown: `auto it =
-        // s.begin()` stayed `auto` and `s.begin() == s.end()`
-        // degraded to a bitwise struct compare instead of the free
-        // `operator==` template. Spellings mirror
-        // overload.cpp's `spell_tid_canonical` byte-for-byte.
-        case NodeKind::PointerType:
-            if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_instance_key(*n.children[0], style, out, in_head,
-                                    /*allow_owner_prefix=*/true,
-                                    allow_ns_prefix)) {
-                return false;
-            }
-            out += '*';
-            return true;
-        case NodeKind::ReferenceType:
-            if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_instance_key(*n.children[0], style, out, in_head,
-                                    /*allow_owner_prefix=*/true,
-                                    allow_ns_prefix)) {
-                return false;
-            }
-            out += '&';
-            return true;
-        // #828 gap 3 — function-type and pointer-to-member ARGUMENTS
-        // (`Box<int (S::*)()>`, `Holder<int(*)(int)>`). Same story as
-        // the #725 legs above: without them the speller bailed on the
-        // whole key, so `infer_type` answered null for every
-        // `b.member` on such a receiver and `(s.*b.f)()` degraded to a
-        // Placeholder. Spellings mirror `canonical::spell`
-        // (canonical_name.cpp) byte-for-byte — that is what the
-        // instantiator registers the instance under.
-        case NodeKind::FunctionType: {
-            if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_instance_key(*n.children[0], style, out, in_head,
-                                    /*allow_owner_prefix=*/true,
-                                    allow_ns_prefix)) {
-                return false;
-            }
-            out += '(';
-            if (n.children.size() >= 2 && n.children[1]
-                && n.children[1]->kind == NodeKind::ParamList) {
-                const Node& params = *n.children[1];
-                bool first = true;
-                for (const auto& pc : params.children) {
-                    if (!pc) continue;
-                    if (pc->kind != NodeKind::ParamDecl) continue;
-                    if (pc->children.empty() || !pc->children[0]) continue;
-                    if (!first) out += ", ";
-                    first = false;
-                    if (!spell_instance_key(*pc->children[0], style, out,
-                                            in_head,
-                                            /*allow_owner_prefix=*/true,
-                                            allow_ns_prefix)) {
-                        return false;
-                    }
-                }
-            }
-            out += ')';
-            return true;
-        }
-        case NodeKind::MemberPointerType: {
-            if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
-                return false;
-            }
-            if (!spell_instance_key(*n.children[0], style, out, in_head,
-                                    /*allow_owner_prefix=*/true,
-                                    allow_ns_prefix)) {
-                return false;
-            }
-            if (!spell_instance_key(*n.children[1], style, out, in_head,
-                                    /*allow_owner_prefix=*/true,
-                                    allow_ns_prefix)) {
-                return false;
-            }
-            out += "::*";
-            return true;
-        }
-        // #1040 — every declarator wrapper (QualifiedType here,
-        // Pointer/Reference above, FunctionType/MemberPointerType
-        // below) FORWARDS `allow_ns_prefix`. The engine defaults it
-        // true and so qualifies through any depth of wrapper; this
-        // speller defaults it false and only enables it in ARG
-        // positions, so a leg that drops it un-qualifies the argument
-        // and the walk misses the instance the registry filed. See
-        // the long note at overload.cpp's QualifiedType leg.
-        case NodeKind::QualifiedType:
-            if (n.children.empty() || !n.children[0]) return false;
-            switch (n.keyword_id) {
-                case KeywordId::Const:    out += "const "; break;
-                case KeywordId::Volatile: out += "volatile "; break;
-                default: return false;
-            }
-            return spell_instance_key(*n.children[0], style, out, in_head,
-                                      /*allow_owner_prefix=*/true,
-                                      allow_ns_prefix);
-        case NodeKind::BuiltinType:
-            switch (n.keyword_id) {
-                case KeywordId::Void:   out += "void"; return true;
-                case KeywordId::Bool:   out += "bool"; return true;
-                case KeywordId::Int:    out += "int"; return true;
-                case KeywordId::Char:   out += "char"; return true;
-                case KeywordId::Float:  out += "float"; return true;
-                case KeywordId::Double: out += "double"; return true;
-                case KeywordId::Long:   out += "long"; return true;
-                case KeywordId::Short:  out += "short"; return true;
-                default: return false;
-            }
-        case NodeKind::TemplateId: {
-            if (n.children.size() < 2) return false;
-            if (!spell_instance_key(*n.children[0], style, out, in_head,
-                                    /*allow_owner_prefix=*/true,
-                                    /*allow_ns_prefix=*/false)) {
-                return false;
-            }
-            out += '<';
-            const Node& args = *n.children[1];
-            if (args.kind != NodeKind::TemplateArgList) return false;
-            bool need_comma = false;
-            for (std::size_t i = 0; i < args.children.size(); ++i) {
-                if (!args.children[i]) return false;
-                if (style.strip_defaults
-                    && args.children[i]->is_default_filled_arg) {
-                    continue;
-                }
-                if (need_comma) out += ", ";
-                if (!spell_instance_key(*args.children[i], style, out,
-                                        /*in_head=*/false,
-                                        /*allow_owner_prefix=*/true,
-                                        /*allow_ns_prefix=*/true)) {
-                    return false;
-                }
-                need_comma = true;
-            }
-            out += '>';
-            return true;
-        }
-        default:
-            return false;
-    }
+bool spell_instance_key(const Node& n, KeyPath path, bool strip_defaults,
+                        std::string& out) {
+    return canonical::spell(n, canonical::as_registered(path, strip_defaults),
+                            out, canonical::Pos::Head);
 }
 
 // Extract a NameRef's owning declaration, used by infer_type when the
@@ -996,7 +789,7 @@ const Declaration* resolve_class_decl_for_type(
     };
     static const bool dbg = std::getenv("CPPLET_DBG_PEEL") != nullptr;
     std::string key;
-    if (spell_instance_key(*t, InstanceKeyStyle{}, key)) {
+    if (spell_instance_key(*t, KeyPath::Leaf, /*strip_defaults=*/false, key)) {
         if (const Declaration* d = by_key(key)) {
             if (dbg) std::fprintf(stderr, "[rcd] key1 hit '%s'\n", key.c_str());
             return d;
@@ -3125,7 +2918,8 @@ NodePtr infer_type(const Node& expr,
                 // not in `class_ast_to_ir_`).
                 // Leaf-everywhere shape: QualifiedNames truncate to
                 // their leaf in head AND arg position, defaults kept.
-                if (!spell_instance_key(*base, InstanceKeyStyle{},
+                if (!spell_instance_key(*base, KeyPath::Leaf,
+                                        /*strip_defaults=*/false,
                                         tid_canonical)) {
                     return nullptr;
                 }
@@ -3216,11 +3010,8 @@ NodePtr infer_type(const Node& expr,
                 // Bare head, full-path args; the loop tries the
                 // default-stripped shape first, then as-written.
                 bool ok = spell_instance_key(
-                    *base,
-                    InstanceKeyStyle{/*full_head=*/false,
-                                     /*full_args=*/true,
-                                     /*strip_defaults=*/strip_defaults != 0},
-                    full_arg_key);
+                    *base, KeyPath::LeafHead,
+                    /*strip_defaults=*/strip_defaults != 0, full_arg_key);
                 if (ok && full_arg_key != tid_canonical) {
                     LookupResult full_res =
                         try_lookup({st.intern(full_arg_key)});
@@ -3290,12 +3081,8 @@ NodePtr infer_type(const Node& expr,
                 // name followed by spell()'d args. Nested QualifiedName
                 // ARG paths are emitted in FULL so they line up with
                 // the canonical_name.cpp `spell` used at registration.
-                if (spell_instance_key(*base,
-                                       InstanceKeyStyle{
-                                           /*full_head=*/false,
-                                           /*full_args=*/true,
-                                           /*strip_defaults=*/true},
-                                       stripped)
+                if (spell_instance_key(*base, KeyPath::LeafHead,
+                                       /*strip_defaults=*/true, stripped)
                     && stripped != tid_canonical) {
                     res = try_lookup({st.intern(stripped)});
                     // Also try qpath when the base's head is a
@@ -3332,11 +3119,8 @@ NodePtr infer_type(const Node& expr,
                 if (!res.found_any()
                     && base->kind == NodeKind::TemplateId) {
                     std::string stripped_full;
-                    if (spell_instance_key(*base,
-                                           InstanceKeyStyle{
-                                               /*full_head=*/true,
-                                               /*full_args=*/true,
-                                               /*strip_defaults=*/true},
+                    if (spell_instance_key(*base, KeyPath::Full,
+                                           /*strip_defaults=*/true,
                                            stripped_full)
                         && stripped_full != tid_canonical
                         && stripped_full != stripped) {
@@ -3367,12 +3151,8 @@ NodePtr infer_type(const Node& expr,
             if ((!res.found_any() || res.is_ambiguous || only_primary)
                 && base->kind == NodeKind::TemplateId) {
                 std::string full;
-                if (spell_instance_key(*base,
-                                       InstanceKeyStyle{
-                                           /*full_head=*/true,
-                                           /*full_args=*/true,
-                                           /*strip_defaults=*/false},
-                                       full)
+                if (spell_instance_key(*base, KeyPath::Full,
+                                       /*strip_defaults=*/false, full)
                     && full != tid_canonical) {
                     LookupResult full_res = try_lookup({st.intern(full)});
                     bool got_concrete = false;
@@ -3404,12 +3184,8 @@ NodePtr infer_type(const Node& expr,
             if ((!res.found_any() || res.is_ambiguous)
                 && base->kind == NodeKind::TemplateId) {
                 std::string bare_full;
-                if (spell_instance_key(*base,
-                                       InstanceKeyStyle{
-                                           /*full_head=*/false,
-                                           /*full_args=*/true,
-                                           /*strip_defaults=*/false},
-                                       bare_full)
+                if (spell_instance_key(*base, KeyPath::LeafHead,
+                                       /*strip_defaults=*/false, bare_full)
                     && bare_full != tid_canonical) {
                     res = try_lookup({st.intern(bare_full)});
                     // The instance is parked in the primary
@@ -3805,16 +3581,13 @@ NodePtr infer_type(const Node& expr,
                     std::vector<std::string> keys;
                     {
                         std::string k;
-                        if (spell_instance_key(*t, InstanceKeyStyle{}, k)) {
+                        if (spell_instance_key(*t, KeyPath::Leaf,
+                                               /*strip_defaults=*/false, k)) {
                             keys.push_back(k);
                         }
                         std::string kf;
-                        if (spell_instance_key(*t,
-                                               InstanceKeyStyle{
-                                                   /*full_head=*/false,
-                                                   /*full_args=*/true,
-                                                   /*strip_defaults=*/false},
-                                               kf)
+                        if (spell_instance_key(*t, KeyPath::LeafHead,
+                                               /*strip_defaults=*/false, kf)
                             && (keys.empty() || kf != keys.front())) {
                             keys.push_back(kf);
                         }
@@ -6213,10 +5986,6 @@ namespace keydbg {
 // stays private to this TU.
 bool spell_as_registered(const Node& n, bool strip_defaults,
                          std::string& out) {
-    return spell_instance_key(n,
-                              InstanceKeyStyle{/*full_head=*/false,
-                                               /*full_args=*/false,
-                                               strip_defaults},
-                              out);
+    return spell_instance_key(n, KeyPath::Leaf, strip_defaults, out);
 }
 }  // namespace keydbg
