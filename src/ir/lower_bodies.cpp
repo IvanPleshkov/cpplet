@@ -423,11 +423,17 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // zero-filled. The prologue carries the same hard Placeholder
         // the member routes emit; a body-less `= default` and a deleted
         // ctor keep their paths (predicate in callable_select).
-        if (callable_select::ctor_is_declared_only(base_ctor)) {
+        // A DELETED base ctor reached by `: B(1)` (#1113) is the same
+        // drop, with its own text.
+        if (callable_select::ctor_is_declared_only(base_ctor)
+            || callable_select::ctor_is_deleted(base_ctor)) {
             auto stmt = make_node(IrKind::ExprStmt, src);
             stmt->children.push_back(hard_placeholder(
-                src, callable_select::declared_only_ctor_reason(
-                         base, base_ctor)));
+                src, callable_select::ctor_is_deleted(base_ctor)
+                         ? callable_select::deleted_ctor_reason(
+                               base, base_ctor)
+                         : callable_select::declared_only_ctor_reason(
+                               base, base_ctor)));
             return stmt;
         }
         if (!callable_select::ctor_has_runtime_body(base_ctor)) {
@@ -668,7 +674,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // #1111 — a DECLARED-ONLY pick goes through: `emit_base_ctor_call`
         // turns it into the loud Placeholder, where nulling it out here
         // dropped the base's mem-initializer.
-        if (callable_select::ctor_is_declared_only(fc)) return fc;
+        if (callable_select::ctor_is_declared_only(fc)
+            || callable_select::ctor_is_deleted(fc)) {
+            return fc;
+        }
         if (fc && fc->ast_back) {
             const Node& cb = *fc->ast_back;
             // #466: filled `= default` / synthesized ctors carry a
@@ -741,11 +750,18 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // zero-filled in silence. The prologue is the same hard
             // Placeholder every other declared-only route emits; a
             // body-less `= default` target keeps the fallback.
-            if (callable_select::ctor_is_declared_only(target)) {
+            // …and a DELETED target (`D(int) = delete; D() : D(1) {}`,
+            // clang rejects) took the same silent drop: the C8 report
+            // covers argument conversions, never a mem-initializer.
+            if (callable_select::ctor_is_declared_only(target)
+                || callable_select::ctor_is_deleted(target)) {
                 auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
                 stmt->children.push_back(hard_placeholder(
                     *delegating_mi,
-                    callable_select::declared_only_ctor_reason(cls, target)));
+                    callable_select::ctor_is_deleted(target)
+                        ? callable_select::deleted_ctor_reason(cls, target)
+                        : callable_select::declared_only_ctor_reason(
+                              cls, target)));
                 stmt->ctor_inits_slot = kCtorInitsAllSlots;
                 block->children.push_back(std::move(stmt));
                 return block;

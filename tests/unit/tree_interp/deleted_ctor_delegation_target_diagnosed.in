@@ -1,0 +1,11 @@
+// #1113 — a DELETED delegation target: `D(int) = delete; D() : D(1) {}` is
+// ill-formed (clang rejects), but Phase 0 of the mem-init prologue nulled
+// the deleted pick out as body-less and DROPPED the delegation — the object
+// ran zero-filled in silence (the C8 deleted-ctor report covers argument
+// conversions, never a mem-initializer). Now the prologue is a hard
+// Placeholder naming the deleted ctor. A `*_diagnosed` test.
+struct D { int a; D(int) = delete; D() : D(1) {} };
+int main() {
+    D d;
+    return d.a;
+}

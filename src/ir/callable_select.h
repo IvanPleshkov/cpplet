@@ -385,6 +385,12 @@ bool ctor_is_declared_only(const Function* f);
 // not because the program left it out.
 std::string declared_only_ctor_reason(const Class* cls, const Function* ctor);
 
+// #1113 — a mem-initializer (delegating or base) whose pick is a DELETED
+// ctor: the C8 argument-route report never sees a mem-init, so those two
+// sites carry this reason themselves.
+std::string deleted_ctor_reason(const Class* cls, const Function* ctor);
+bool ctor_is_deleted(const Function* f);
+
 // #1053 — "the user wrote `= default` for this special member", in
 // EITHER spelling. The in-class form (`A() = default;`) puts the flag
 // on `ast_back`, the declaration node the Function was built from; the

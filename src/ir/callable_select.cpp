@@ -698,6 +698,20 @@ static bool ctor_decl_is_templated(const Function* f) {
     return saw_body;
 }
 
+bool ctor_is_deleted(const Function* f) {
+    return f && f->ast_back && f->ast_back->is_deleted;
+}
+
+std::string deleted_ctor_reason(const Class* cls, const Function* ctor) {
+    std::string why = "constructor of '";
+    if (cls) why.append(cls->name.data(), cls->name.size());
+    why += "' (";
+    why += std::to_string(ctor && ctor->params.size() >= 1
+                              ? ctor->params.size() - 1 : 0);
+    why += " args) is deleted";
+    return why;
+}
+
 std::string declared_only_ctor_reason(const Class* cls, const Function* ctor) {
     const std::size_t argc =
         ctor && ctor->params.size() >= 1 ? ctor->params.size() - 1 : 0;

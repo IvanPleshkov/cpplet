@@ -1,0 +1,12 @@
+// #1113 — the BASE twin: `B(int) = delete;` reached by `E() : B(1) {}`
+// (clang rejects) was dropped by `pick_base_ctor` and the base subobject
+// ran zero-filled. Now the prologue carries the deleted-ctor Placeholder;
+// a deleted ctor NOT reached (`B()` is the one called for `F`) stays silent.
+struct B { int b; B(int) = delete; B() : b(2) {} };
+struct F : B { F() : B() {} };
+struct E : B { E() : B(1) {} };
+int main() {
+    F f;
+    E e;
+    return f.b + e.b;
+}
