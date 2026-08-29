@@ -365,6 +365,19 @@ Function* pick_constructor_by_types(Class* cls,
 // this pipeline). Declared-only and deleted ctors stay uncallable.
 bool ctor_has_runtime_body(const Function* f);
 
+// #1053 — "the user wrote `= default` for this special member", in
+// EITHER spelling. The in-class form (`A() = default;`) puts the flag
+// on `ast_back`, the declaration node the Function was built from; the
+// out-of-line form (`A::A() = default;`) is a SEPARATE definition node
+// that `collect_out_of_line_*` binds afterwards, so it can only report
+// itself through `Function::defaulted_out_of_line` (ctors and
+// `operator=`; a defaulted out-of-line DTOR keeps its empty body and
+// gets member destruction patched in like every dtor). Every memberwise
+// synthesis must ask THIS predicate rather than either half, or the two
+// spellings get different bodies — the out-of-line one an EMPTY body
+// that runs no member constructor at all.
+bool is_explicitly_defaulted(const Function* f);
+
 // Site 6 — ambiguity-recovery re-pick over same-name member
 // overloads (`hits`), scored against the call's arg ASTs +
 // pre-lowered arg types. Arity gate: [required, total] window

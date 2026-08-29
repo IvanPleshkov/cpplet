@@ -32,7 +32,9 @@ public:
         return k == NodeKind::NameRef || k == NodeKind::TemplateId
                || k == NodeKind::QualifiedName;
     }
-    std::size_t lookforward() const override { return 7; }
+    // 8: the `= default ;` tail (#1053) reaches offset 7 from the
+    // qualifier — `A :: ~ A () = default ;`.
+    std::size_t lookforward() const override { return 8; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* q = peek(p, i);
         const Node* colon = peek(p, i, 1);
@@ -54,13 +56,31 @@ public:
         body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         const Node* b = p.children[body_idx].get();
-        if (!b || (b->kind != NodeKind::Block
-                    && b->kind != NodeKind::TryStmt)) return {};
+        if (!b) return {};
+        // #1053 — `A::~A() = default;` wears `= default ;` where every
+        // other out-of-line destructor wears a Block. Fold it to the
+        // same OutOfLineDtorDef with an EMPTY Block and the flag, so
+        // the definition stops stranding as loose siblings at Root and
+        // `collect_out_of_line_destructor` can bind it.
+        std::size_t defaulted_semi = static_cast<std::size_t>(-1);
+        if (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt) {
+            defaulted_semi = match_defaulted_tail(p, body_idx);
+            if (defaulted_semi == static_cast<std::size_t>(-1)) return {};
+        }
+        const bool is_defaulted =
+            (defaulted_semi != static_cast<std::size_t>(-1));
+        const Node& end_node =
+            is_defaulted ? *p.children[defaulted_semi] : *b;
 
-        auto rep = fresh(NodeKind::OutOfLineDtorDef, *q, *b);
+        auto rep = fresh(NodeKind::OutOfLineDtorDef, *q, end_node);
         rep->is_noexcept = spec_noexcept;
+        rep->is_defaulted = is_defaulted;
         rep->children.push_back(std::move(p.children[i]));
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
+        if (is_defaulted) {
+            rep->children.push_back(fresh(NodeKind::Block, end_node, end_node));
+            return {defaulted_semi + 1 - i, std::move(rep)};
+        }
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};
     }

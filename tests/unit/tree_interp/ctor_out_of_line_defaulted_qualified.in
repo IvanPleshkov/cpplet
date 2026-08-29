@@ -1,0 +1,42 @@
+// #1053 — the qualifier variants of the out-of-line `= default`: a
+// class inside a NAMESPACE (`ns::N::N() = default;`, whose qualified
+// name has three flat components) and a class TEMPLATE
+// (`template <class T> Vec<T>::Vec() = default;`, whose qualifier is a
+// TemplateId). Both reach the same fold as the plain `A::A()` form; all
+// three stranded as unfolded tokens before the fix.
+
+struct Counted {
+    int v;
+    Counted() : v(3) {}
+};
+
+namespace ns {
+struct N {
+    Counted c;
+    int n = 9;
+    N();
+    ~N();
+};
+}
+ns::N::N() = default;
+ns::N::~N() = default;
+
+template <class T>
+struct Vec {
+    Counted c;
+    T t;
+    Vec();
+};
+template <class T>
+Vec<T>::Vec() = default;
+
+int main() {
+    ns::N n;
+    if (n.c.v != 3) return 50;          // 50: namespace form, member ctor
+    if (n.n != 9) return 51;            // 51: namespace form, NSDMI
+
+    Vec<int> v;
+    if (v.c.v != 3) return 52;          // 52: class-template form
+
+    return 42;
+}

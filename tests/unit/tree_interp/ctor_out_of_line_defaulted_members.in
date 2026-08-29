@@ -1,0 +1,82 @@
+// #1053 — an OUT-OF-LINE `X::X() = default;` must get the SAME
+// memberwise body as the in-class `X() = default;`: every member with a
+// user-written constructor is constructed, and every NSDMI runs.
+// Before the fix the whole definition stranded as unfolded tokens at
+// namespace scope, the class kept the body-less ctor its in-class
+// DECLARATION seeded, and no member constructor ran at all.
+
+struct Counted {
+    int v;
+    Counted() : v(3) {}
+};
+
+struct Base {
+    int b;
+    Base() : b(7) {}
+};
+
+// (1) member with a user ctor
+struct OnlyMember {
+    Counted c;
+    OnlyMember();
+};
+OnlyMember::OnlyMember() = default;
+
+// (2) NSDMIs alongside a user-ctor member
+struct WithNsdmi {
+    Counted c;
+    int n = 11;
+    int m = 12;
+    WithNsdmi();
+};
+WithNsdmi::WithNsdmi() = default;
+
+// (3) base class + member
+struct Derived : Base {
+    Counted c;
+    Derived();
+};
+Derived::Derived() = default;
+
+// (4) the in-class form is the NEGATIVE: it must keep working
+struct InClass {
+    Counted c;
+    int n = 11;
+    InClass() = default;
+};
+
+// (5) NOTHING to construct + a same-name overload the fold must not
+//     steal. The memberwise synthesis legitimately produces no body
+//     here, so this ctor must stay exactly as callable as the in-class
+//     `Empty() = default;` — claiming a runtime body it does not have
+//     made the interpreter trap with "function 'Empty' has no body".
+struct Empty {
+    Empty();
+    Empty(int);
+};
+Empty::Empty() = default;
+Empty::Empty(int) {}
+
+int main() {
+    OnlyMember a;
+    if (a.c.v != 3) return 50;          // 50: member ctor never ran
+
+    WithNsdmi w;
+    if (w.c.v != 3) return 51;          // 51: member ctor never ran
+    if (w.n != 11) return 52;           // 52: first NSDMI never ran
+    if (w.m != 12) return 53;           // 53: second NSDMI never ran
+
+    Derived d;
+    if (d.b != 7) return 54;            // 54: base ctor never ran
+    if (d.c.v != 3) return 55;          // 55: member ctor never ran
+
+    InClass i;
+    if (i.c.v != 3) return 56;          // 56: in-class form regressed
+    if (i.n != 11) return 57;           // 57: in-class NSDMI regressed
+
+    Empty e;
+    Empty e2(1);
+    (void)e; (void)e2;
+
+    return 42;
+}

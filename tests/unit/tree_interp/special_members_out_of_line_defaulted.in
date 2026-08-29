@@ -1,0 +1,80 @@
+// #1053 — the rest of the out-of-line `= default` family: the copy
+// constructor, the copy-assignment operator and the destructor. Each
+// must get the SAME memberwise body as its in-class spelling.
+// Before the fix the copy ctor got an EMPTY body (a bitwise image
+// instead of the member's copy ctor), `T& X::operator=(const X&) =
+// default;` folded to a body-less FuncDecl nobody consumed and the
+// first assignment trapped with "function 'operator=' has no body",
+// and `X::~X() = default;` stranded as unfolded tokens.
+
+int g_dtors = 0;
+
+struct Counted {
+    int v;
+    Counted() : v(3) {}
+    Counted(const Counted& o) : v(o.v + 10) {}
+    Counted& operator=(const Counted& o) { v = o.v + 100; return *this; }
+    ~Counted() { ++g_dtors; }
+};
+
+// (1) out-of-line defaulted COPY ctor — memberwise copy, so the
+//     member's own copy ctor must run (v + 10), not a bitwise image.
+struct Copyable {
+    Counted c;
+    Copyable() {}
+    Copyable(const Copyable&);
+};
+Copyable::Copyable(const Copyable&) = default;
+
+// (2) out-of-line defaulted COPY ASSIGNMENT — memberwise assign.
+struct Assignable {
+    Counted c;
+    Assignable& operator=(const Assignable&);
+};
+Assignable& Assignable::operator=(const Assignable&) = default;
+
+// (3) out-of-line defaulted DESTRUCTOR — member dtors must run.
+struct Owner {
+    Counted c;
+    ~Owner();
+};
+Owner::~Owner() = default;
+
+// (4) the in-class forms are the NEGATIVES.
+struct InClassAll {
+    Counted c;
+    InClassAll() {}
+    InClassAll(const InClassAll&) = default;
+    InClassAll& operator=(const InClassAll&) = default;
+    ~InClassAll() = default;
+};
+
+int main() {
+    Copyable a;
+    if (a.c.v != 3) return 50;          // 50: default ctor broken
+    Copyable b(a);
+    if (b.c.v != 13) return 51;         // 51: member COPY ctor never ran
+
+    Assignable x;
+    Assignable y;
+    y.c.v = 5;
+    x = y;
+    if (x.c.v != 105) return 52;        // 52: member operator= never ran
+
+    g_dtors = 0;
+    { Owner o; }
+    if (g_dtors != 1) return 53;        // 53: member dtor never ran
+
+    InClassAll p;
+    InClassAll q(p);
+    if (q.c.v != 13) return 54;         // 54: in-class copy ctor regressed
+    InClassAll r;
+    r.c.v = 5;
+    p = r;
+    if (p.c.v != 105) return 55;        // 55: in-class operator= regressed
+    g_dtors = 0;
+    { InClassAll s; }
+    if (g_dtors != 1) return 56;        // 56: in-class dtor regressed
+
+    return 42;
+}

@@ -653,6 +653,14 @@ bool ctor_has_runtime_body(const Function* f) {
     return f->ast_back && f->ast_back->kind == NodeKind::CtorDef;
 }
 
+// #1053 — see the header. The two spellings of `= default` live on two
+// different nodes; this is the only place that knows both.
+bool is_explicitly_defaulted(const Function* f) {
+    if (!f) return false;
+    if (f->defaulted_out_of_line) return true;
+    return f->ast_back && f->ast_back->is_defaulted;
+}
+
 // #591 — a non-capturing closure converts to a function pointer via
 // [conv.fctptr]'s synthesized conversion function, whose target type
 // is EXACTLY the closure's `operator()` signature — not "any function

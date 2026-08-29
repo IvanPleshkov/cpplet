@@ -988,6 +988,24 @@ struct Function {
     // correctly with the definition above `main` and silently wrong
     // with it below.
     bool has_pending_definition = false;
+    // #1053 — an OUT-OF-LINE `A::A() = default;` / `A::~A() = default;`
+    // / `T& A::operator=(const A&) = default;` was found for this
+    // Function. `ast_back` stays the in-class DECLARATION, which
+    // carries no `is_defaulted` (the `= default` is on the definition,
+    // a different node), so the memberwise synthesis in
+    // `synthesize_implicit_constructors` / `_destructors` — keyed on
+    // `ast_back->is_defaulted && !body` — never fired and the class got
+    // an EMPTY body instead of the member walk. This flag is the
+    // out-of-line half of that key; read it through
+    // `callable_select::is_explicitly_defaulted`, never on its own, so
+    // the in-class and out-of-line forms stay ONE synthesis. Set by
+    // `collect_out_of_line_constructor` and the out-of-line branch of
+    // `collect_one_function` (copy/move ctor, `operator=`); NOT by
+    // `collect_out_of_line_destructor` — a defaulted out-of-line dtor
+    // still queues its empty Block, which is correct because member
+    // destruction is patched into every dtor body afterwards (#1053
+    // review finding 1).
+    bool defaulted_out_of_line = false;
     // Set on Functions synthesised from `CtorDef` / `CtorDecl`. The
     // ctor has a hidden `this` first param and returns void.
     // `lower_var_decl` reads this when picking which Function to

@@ -741,6 +741,32 @@ inline std::size_t absorb_cv_qualifier_seq(const Node& parent,
     return idx;
 }
 
+// `= default ;` — the tail an OUT-OF-LINE explicitly-defaulted special
+// member wears where an inline definition wears a Block (#1053):
+// `A::A() = default;`, `A::A(const A&) = default;`, `A::~A() = default;`.
+// Returns the index of the `;`, or -1 when `idx` does not start that
+// tail. `= delete` is deliberately NOT accepted here:
+// [dcl.fct.def.delete]/1 requires a deleted definition to be the FIRST
+// declaration, so an out-of-line one is ill-formed and must keep
+// falling through to whatever claims it today.
+inline std::size_t match_defaulted_tail(const Node& parent,
+                                        std::size_t idx) {
+    constexpr auto kNone = static_cast<std::size_t>(-1);
+    if (idx == kNone || idx >= parent.children.size()) return kNone;
+    if (!is_punct(parent.children[idx].get(), PunctuatorId::Assign)) {
+        return kNone;
+    }
+    const std::size_t kw = index_alive_offset(parent, idx, 1);
+    if (kw == kNone) return kNone;
+    if (!is_kw(parent.children[kw].get(), KeywordId::Default)) return kNone;
+    const std::size_t semi = index_alive_offset(parent, kw, 1);
+    if (semi == kNone) return kNone;
+    if (!is_punct(parent.children[semi].get(), PunctuatorId::Semicolon)) {
+        return kNone;
+    }
+    return semi;
+}
+
 inline std::size_t absorb_exception_spec(const Node& parent,
                                           std::size_t idx,
                                           bool* out_is_noexcept = nullptr) {

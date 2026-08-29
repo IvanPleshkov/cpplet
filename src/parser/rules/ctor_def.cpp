@@ -136,12 +136,40 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     }
     const Node* b = p.children[body_idx].get();
+    if (!b) return std::nullopt;
+    // #1053 — an out-of-line explicitly-defaulted constructor
+    // (`A::A() = default;`) wears `= default ;` where every other
+    // out-of-line ctor wears a Block. Without this the whole
+    // definition stranded as loose siblings at Root, so the class kept
+    // the body-less ctor its in-class DECLARATION seeded and no member
+    // constructor ever ran. Fold it to the same CtorDef the inline
+    // form produces, flagged `is_defaulted` with an EMPTY Block, so
+    // every consumer downstream (scope-builder, the out-of-line
+    // collect) keeps seeing one shape; `collect_out_of_line_
+    // constructor` reads the flag and routes it to the ONE memberwise
+    // synthesis in `synthesize_implicit_constructors` instead of
+    // lowering the empty block.
+    std::size_t defaulted_semi = static_cast<std::size_t>(-1);
+    if (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt) {
+        // The in-class form is `ctor-decl`'s (it also handles
+        // `= delete` and P2573's reason string); a mem-init-list and
+        // `= default` are mutually exclusive.
+        if (in_class || mil_idx != static_cast<std::size_t>(-1)) {
+            return std::nullopt;
+        }
+        defaulted_semi = match_defaulted_tail(p, body_idx);
+        if (defaulted_semi == static_cast<std::size_t>(-1)) {
+            return std::nullopt;
+        }
+    }
+
     // Function-try-block on a constructor is legal and special:
     // the `try` wraps the mem-init-list too.
-    if (!b || (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt)) return std::nullopt;
-
-    auto rep = fresh(NodeKind::CtorDef, *n, *b);
+    const bool is_defaulted = (defaulted_semi != static_cast<std::size_t>(-1));
+    const Node& end_node = is_defaulted ? *p.children[defaulted_semi] : *b;
+    auto rep = fresh(NodeKind::CtorDef, *n, end_node);
     rep->is_noexcept = spec_noexcept;
+    rep->is_defaulted = is_defaulted;
     if (folded) {
         // Unfuse the call back into (name, ParamList). Only now that the
         // whole shape has matched — a rule must not mutate before it
@@ -160,6 +188,10 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     }
     if (mil_idx != static_cast<std::size_t>(-1)) {
         rep->children.push_back(std::move(p.children[mil_idx]));
+    }
+    if (is_defaulted) {
+        rep->children.push_back(fresh(NodeKind::Block, end_node, end_node));
+        return Match{std::move(rep), defaulted_semi + 1 - i};
     }
     rep->children.push_back(std::move(p.children[body_idx]));
     return Match{std::move(rep), body_idx + 1 - i};
@@ -185,9 +217,13 @@ public:
         // Block / MemInitList / TryStmt / TokenKw (`noexcept`): the
         // folded `R::R()` head occupies only ONE sibling, so what sits
         // at position 1 is already the ctor's tail.
+        // TokenPunct (`=`): the folded `R::R() = default;` head also
+        // occupies one sibling, and what follows it is the `= default`
+        // tail rather than a body. #1053.
         return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr
             || k == NodeKind::Block || k == NodeKind::MemInitList
-            || k == NodeKind::TryStmt || k == NodeKind::TokenKw;
+            || k == NodeKind::TryStmt || k == NodeKind::TokenKw
+            || k == NodeKind::TokenPunct;
     }
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::ClassBody

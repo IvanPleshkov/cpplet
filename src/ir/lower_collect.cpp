@@ -1085,6 +1085,17 @@ bool same_param_shapes(const Node* a, const Node* b) {
 void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::DeclMods mods) {
     if (fn_ast.children.size() < 3) return;
     const Node& name_n = *fn_ast.children[1];
+    // #1053 — `T& C::operator=(const C&) = default;`. Unlike the ctor
+    // and dtor forms, this one already FOLDS: `func-decl` claims it and
+    // stamps `is_defaulted`, but it lands at namespace scope as a
+    // body-less FuncDecl that nothing consumed, so the in-class
+    // declaration kept no body at all and the first assignment trapped
+    // with "function 'operator=' has no body". It is a DEFINITION, so
+    // it takes the same bind as a body-carrying out-of-line method
+    // below — it just hands the Function to the memberwise synthesis
+    // instead of queueing a body.
+    const bool out_of_line_defaulted =
+        fn_ast.kind == NodeKind::FuncDecl && fn_ast.is_defaulted;
     // Out-of-line member definition — `int Cls::method(...) { ... }`.
     // Name parses as `QualifiedName(Cls, method)`. The in-class
     // declaration already produced a Function*; here we just
@@ -1099,9 +1110,10 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         // picks it out of the class's method list differs. #552.
         && (name_n.children.back()->kind == NodeKind::NameRef
             || name_n.children.back()->kind == NodeKind::OperatorName)
-        && fn_ast.children.size() >= 4
-        && fn_ast.children[3]
-        && fn_ast.children[3]->kind == NodeKind::Block) {
+        && (out_of_line_defaulted
+            || (fn_ast.children.size() >= 4
+                && fn_ast.children[3]
+                && fn_ast.children[3]->kind == NodeKind::Block))) {
         // Resolve the class component to a `Class*` we already built.
         const Node* class_n = name_n.children[name_n.children.size() - 2].get();
         Class* target_class =
@@ -1209,6 +1221,15 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             }
             if (target_fn) {
                 fn_ast_to_ir_.emplace(NodeKey{&fn_ast}, target_fn);
+                if (out_of_line_defaulted) {
+                    // #1053 — there is no body to lower; the ONE
+                    // memberwise synthesis fills it, keyed on
+                    // `callable_select::is_explicitly_defaulted`. No
+                    // `has_pending_definition` here either — see
+                    // `collect_out_of_line_constructor`.
+                    target_fn->defaulted_out_of_line = true;
+                    return;
+                }
                 pending_bodies_.push_back(
                     {target_fn, &fn_ast, target_class});
                 return;
@@ -2033,13 +2054,35 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
     // A tie leaves the body unbound rather than attaching it to the
     // wrong constructor.
     if (!target) return;
+    fn_ast_to_ir_.emplace(NodeKey{&n}, target);
+    // #1053 — `A::A() = default;`. The parser hands this over with the
+    // same CtorDef shape as any other out-of-line ctor, only flagged
+    // and carrying an EMPTY Block (there is no user body to spell).
+    // Lowering that block would install exactly the empty body this
+    // issue is about, so hand the ctor to the ONE memberwise synthesis
+    // in `synthesize_implicit_constructors` instead — it runs after
+    // this collect and fills the body iff `is_explicitly_defaulted`
+    // and `!body`, which is precisely what the in-class `= default`
+    // gets. No second copy of the memberwise walk.
+    //
+    // Deliberately WITHOUT `has_pending_definition`: that flag promises
+    // a body is queued, and the synthesis legitimately produces NONE
+    // for a class with nothing to construct (`struct A { A(); };`
+    // + `A::A() = default;`). Claiming a runtime body there made
+    // `ctor_has_runtime_body` emit a Call the interpreter then trapped
+    // on as "function 'A' has no body". Leaving it unset is what makes
+    // this form indistinguishable from the in-class `= default` at
+    // every callability predicate, which is the whole point.
+    if (n.is_defaulted) {
+        target->defaulted_out_of_line = true;
+        return;
+    }
     // #928 — from here on this ctor IS defined; the body just isn't
     // lowered yet. Say so, or every callability predicate keeps
     // reading `target`'s in-class `CtorDecl` ast_back as
     // declared-only and routes the call site to a positional
     // field-write instead.
     target->has_pending_definition = true;
-    fn_ast_to_ir_.emplace(NodeKey{&n}, target);
     pending_bodies_.push_back({target, &n, cls});
 }
 
@@ -2907,8 +2950,9 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (m->name == "operator="
                     && m->params.size() == 2 && m->params[1]
                     && ctor_param_is_selfref(*m->params[1], c)) {
+                    // #1053 — either spelling of `= default`.
                     const bool defaulted_no_body_assign =
-                        m->ast_back && m->ast_back->is_defaulted
+                        callable_select::is_explicitly_defaulted(m)
                         && !m->body;
                     if (callable_select::param_is_rvalue_ref(*m->params[1])) {
                         has_move_assign = true;
@@ -2928,7 +2972,7 @@ void Lowerer::synthesize_implicit_constructors() {
             const std::size_t user_params =
                 m->params.size() >= 1 ? m->params.size() - 1 : 0;
             const bool defaulted_no_body =
-                m->ast_back && m->ast_back->is_defaulted && !m->body;
+                callable_select::is_explicitly_defaulted(m) && !m->body;
             if (user_params == 0) {
                 if (defaulted_no_body) fill_default = m;
                 continue;
