@@ -2433,7 +2433,20 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // program is diagnosed rather than silently falling through to the
     // bare-init path (a raw operand in a class slot).
     Function* blocked_explicit = nullptr;
-    if (!ctor && !allow_explicit) {
+    // One-sided (found by the self-interp sweep after #1071): the report
+    // is provable only for NON-class arguments (the `V v = 5;` shapes).
+    // A class-typed source can reach here through a DECOY instance —
+    // src/compiler.cpp's `const std::vector<PreprocessedToken> tokens =
+    // preprocessor.run(…)` was refused naming `vector<std::size_t>`'s
+    // explicit ctor (#1095) — so a class/untyped source keeps the
+    // accepting pre-#1071 selection.
+    bool args_all_scalar = !arg_types.empty();
+    for (TypePtr t : arg_types) {
+        TypePtr u = t;
+        if (u && u->kind == TypeKind::Reference) u = u->pointee;
+        if (!u || u->kind == TypeKind::Struct) { args_all_scalar = false; break; }
+    }
+    if (!ctor && !allow_explicit && args_all_scalar) {
         blocked_explicit = pick_constructor(cls, arg_types);
         if (blocked_explicit && !blocked_explicit->is_explicit) {
             blocked_explicit = nullptr;
