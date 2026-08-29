@@ -468,7 +468,23 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 out->children.push_back(std::move(place_ir));
                 return out;
             }
-            if (ok && !ctor && arg_irs.size() == 1) {
+            // A picked `= default` copy/move ctor that has NO body is
+            // the memberwise synthesis declining to write one because
+            // no subobject needs a ctor call (`build_body` returns
+            // null for a trivially-copyable class — `string_view`,
+            // `chrono::duration`, any `{ptr, len}` struct). Every
+            // declared-object route already reads that as "bitwise
+            // copy"; a mode-4/3 `New` with that callee instead ran
+            // `start_new_ctor` on an empty body and yielded a slot
+            // nothing was copied into — `vector<string_view>::
+            // push_back` (its `construct(p, static_cast<T&&>(tmp))`)
+            // stored empty views (#1101). Same-class single argument
+            // + such a ctor takes the implicit-copy route below.
+            const bool ctor_is_bitwise_default =
+                ctor && callable_select::is_explicitly_defaulted(ctor)
+                && !callable_select::ctor_has_runtime_body(ctor);
+            if (ok && (!ctor || ctor_is_bitwise_default)
+                && arg_irs.size() == 1) {
                 TypePtr arg_t = arg_types[0];
                 if (arg_t && arg_t->kind == TypeKind::Reference) {
                     arg_t = arg_t->pointee;
@@ -1025,7 +1041,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // by `std::thread`'s ctor lowers to a bare `(New)`
             // whose slot stays default-initialised — `this->f`
             // reads null and the worker indirect-call faults.
-            if (!ctor && ok && arg_irs.size() == 1) {
+            // #1101 — see the placement twin: a body-less `= default`
+            // copy/move ctor is a bitwise copy, not a mode-3 call.
+            const bool ctor_is_bitwise_default =
+                ctor && callable_select::is_explicitly_defaulted(ctor)
+                && !callable_select::ctor_has_runtime_body(ctor);
+            if ((!ctor || ctor_is_bitwise_default) && ok
+                && arg_irs.size() == 1) {
                 TypePtr arg_t = arg_types[0];
                 if (arg_t && arg_t->kind == TypeKind::Reference) {
                     arg_t = arg_t->pointee;

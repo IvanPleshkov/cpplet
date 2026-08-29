@@ -1,0 +1,26 @@
+// #1101 — push_back of a class whose copy ctor is `= default` and
+// trivially copyable (std::string_view is the library case): the
+// element went through `new`-style construction with a body-less ctor
+// and came back empty. Exit 42 on success; failures from 50.
+#include <vector>
+#include <string_view>
+struct SV { const char* p; unsigned long n; SV(const char* q) : p(q), n(3) {} SV(const SV&) = default; };
+int main() {
+    std::vector<std::string_view> v;
+    v.push_back("xyz");                       // 1. literal → string_view prvalue
+    if (v[0].size() != 3) return 50;
+    std::string_view s("abcd");
+    v.push_back(s);                           // 2. lvalue
+    if (v[1].size() != 4 || v[1].data() != s.data()) return 51;
+    v.emplace_back("qq");                     // 3. control: emplace already worked
+    if (v[2].size() != 2) return 52;
+    std::vector<SV> w;
+    SV a("xyz");
+    w.push_back(a);                           // 4. hand-made trivially-copyable class
+    w.push_back(SV("pq"));
+    if (w[0].n != 3 || w[0].p != a.p || w[1].n != 3) return 53;
+    const std::vector<std::string_view>& c = v;
+    std::string_view t = c[0];                // 5. the #1089 site shape
+    if (t.size() != 3) return 54;
+    return 42;
+}

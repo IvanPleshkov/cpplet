@@ -1,0 +1,27 @@
+// #1101 — `new T(x)` / `::new (p) T(x)` where T's copy ctor is
+// `= default` and T is trivially copyable. The memberwise synthesis
+// writes NO body for such a ctor (no subobject needs a ctor call), and
+// every declared-object route reads a body-less `= default` ctor as a
+// bitwise copy — but the two new-expression routes picked it as a real
+// ctor (mode 3/4), the interpreter ran the empty body, and the heap
+// object kept its zero-fill: `vector<string_view>::push_back` stored
+// empty views. Exit 42 on success; failures numbered from 50.
+struct SV { const char* p; unsigned long n; SV(const char* q, unsigned long k) : p(q), n(k) {} SV(const SV&) = default; };
+struct MV { int a; int b; MV(int x) : a(x), b(x + 1) {} MV(const MV&) = default; MV(MV&&) = default; };
+int main() {
+    SV s("xyz", 3);
+    SV* h = new SV(s);                              // plain new, lvalue
+    if (h->n != 3 || h->p != s.p) return 50;
+    SV* r = new SV(static_cast<SV&&>(s));           // plain new, xvalue → copy ctor
+    if (r->n != 3) return 51;
+    alignas(SV) unsigned char buf[sizeof(SV)];
+    SV* q = ::new (static_cast<void*>(buf)) SV(s);  // placement new
+    if (q->n != 3 || q->p != s.p) return 52;
+    MV m(7);
+    MV* hm = new MV(m);                             // defaulted copy beside defaulted move
+    if (hm->a != 7 || hm->b != 8) return 53;
+    MV* rm = new MV(static_cast<MV&&>(m));          // defaulted MOVE, body-less too
+    if (rm->a != 7 || rm->b != 8) return 54;
+    delete h; delete r; delete hm; delete rm;
+    return 42;
+}
