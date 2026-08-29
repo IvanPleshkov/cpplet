@@ -1,0 +1,24 @@
+// #1054 — when the brace list of an array member's mem-initializer does
+// NOT cover every element, the remaining slots value-initialise, which
+// needs the element type's default constructor. With that constructor
+// DELETED the program is ill-formed ([dcl.init.aggr]/5): report it at
+// lowering time instead of leaving the tail slot unconstructed and
+// trapping on the first read of it.
+//
+// One-sided: the diagnostic fires only on a user-written `= delete`.
+
+struct E {
+    int v;
+    E() = delete;
+    E(int x) : v(x) {}
+};
+
+struct H {
+    E a[3];
+    H() : a{E(1)} {}   // elements [1] and [2] would need E::E()
+};
+
+int main() {
+    H h;
+    return h.a[0].v;
+}

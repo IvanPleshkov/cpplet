@@ -1,0 +1,1 @@
+<unknown>:18:11: error: no default constructor to value-initialise the remaining elements of array member 'a'

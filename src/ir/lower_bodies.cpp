@@ -987,6 +987,25 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         return true;
     };
 
+    // #1054 — "the tail of this array member CANNOT be value-
+    // initialised, because its element type's default constructor is
+    // deleted". One-sided by construction: it answers true only for a
+    // user-written `= delete` on the picked default ctor, so an
+    // element class whose default ctor merely failed to materialise
+    // keeps the pre-existing silence rather than turning into a
+    // spurious rejection.
+    auto array_member_tail_needs_deleted_default =
+        [&](TypePtr arr_type) -> bool {
+        TypePtr elem = arr_type;
+        while (elem && elem->kind == TypeKind::Array) elem = elem->array.elem;
+        if (!elem || elem->kind != TypeKind::Struct || !elem->class_def) {
+            return false;
+        }
+        Function* fd = pick_constructor(elem->class_def,
+                                        std::vector<TypePtr>{});
+        return fd && fd->ast_back && fd->ast_back->is_deleted;
+    };
+
     for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
         if (fi < cls->field_origin.size()
             && cls->field_origin[fi] != cls) continue;
@@ -1057,6 +1076,88 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         Class* field_cls = (field_type
                               && field_type->kind == TypeKind::Struct)
                                 ? field_type->class_def : nullptr;
+        // #1054 — an ARRAY member named by a mem-initializer
+        // (`struct H { E a[2]; H() : a{E(1), E(2)} {} };`). An array
+        // type is not a Struct, so `field_cls` is null and every arm
+        // below was skipped down to the scalar tail, which takes
+        // `args_n.children[0]` ALONE and bitwise-Assigns that single
+        // value over the WHOLE array field: `h.a` became one `E`
+        // struct value, the second element was dropped, and the very
+        // first `h.a[0].v` read trapped "FieldAccess parent is not a
+        // struct value". Route it through the SAME element machinery
+        // the array-VARIABLE brace-init uses (`emit_array_assigns`,
+        // #597/#705/#924/#1046): each covered element is constructed
+        // IN PLACE in its own slot — a `T(...)` element through
+        // `emit_member_ctor_call`, everything else through
+        // `own_converted_aggregate_element`, so a converting element
+        // converts and a same-class lvalue is copy-CONSTRUCTED
+        // instead of stored as a bitwise image. The elements the
+        // brace list does not reach value-initialise once
+        // ([dcl.init.aggr]/5) via `emit_array_default_ctors`. The
+        // element's default ctor is therefore never invoked for the
+        // COVERED prefix — which is what makes a deleted one
+        // (`E() = delete`) work here at all.
+        if (field_type && field_type->kind == TypeKind::Array
+            && args_n.kind == NodeKind::InitList) {
+            auto build_field_lvalue = [&]() -> IrNodePtr {
+                auto this_ref = make_node(IrKind::VarRef, *c);
+                this_ref->var_ref = this_param;
+                this_ref->type = this_param->type;
+                auto deref = make_node(IrKind::UnaryOp, *c);
+                deref->un_op = UnOp::Deref;
+                deref->type = module_->types.struct_of(cls);
+                deref->children.push_back(std::move(this_ref));
+                auto fa = make_node(IrKind::FieldAccess, *c);
+                fa->class_ref = cls;
+                fa->field_index = field_idx;
+                fa->type = field_type;
+                fa->children.push_back(std::move(deref));
+                return fa;
+            };
+            TypePtr elem_type = field_type->array.elem;
+            const std::size_t arr_len = field_type->array.size;
+            const std::size_t covered =
+                args_n.children.size() < arr_len ? args_n.children.size()
+                                                 : arr_len;
+            for (std::size_t k = 0; k < covered; ++k) {
+                const Node* elem_ast = args_n.children[k].get();
+                if (!elem_ast) continue;
+                auto subscript = make_node(IrKind::Subscript, *c);
+                subscript->type = elem_type;
+                subscript->children.push_back(build_field_lvalue());
+                auto idx_const = make_node(IrKind::IntConst, *c);
+                idx_const->int_value = static_cast<std::int64_t>(k);
+                idx_const->type = module_->types.int_t(32, true);
+                subscript->children.push_back(std::move(idx_const));
+                emit_array_assigns(*block, *elem_ast, std::move(subscript),
+                                   elem_type, *c);
+            }
+            if (covered < arr_len) {
+                auto lv = build_field_lvalue();
+                if (!emit_array_default_ctors(*block, *lv, field_type,
+                                              covered, *c)
+                    && array_member_tail_needs_deleted_default(field_type)) {
+                    // The tail WOULD have to value-initialise an
+                    // element whose default constructor is deleted /
+                    // absent — ill-formed ([dcl.init.aggr]/5 through
+                    // [class.base.init]), not something to trap on at
+                    // run time. One-sided: it fires only when the
+                    // element class provably has no usable default
+                    // ctor, so a class the picker simply could not
+                    // resolve keeps today's silence.
+                    std::string msg =
+                        "no default constructor to value-initialise the "
+                        "remaining element";
+                    if (arr_len - covered > 1) msg += "s";
+                    msg += " of array member '";
+                    msg.append(cls->fields[fi].name.data(),
+                               cls->fields[fi].name.size());
+                    msg += "'";
+                    report_lowering_error(diag_loc(*c), std::move(msg));
+                }
+            }
+            continue;
+        }
         // #872 — `: h{1, 2, 3}` on a class-typed member is LIST-
         // initialisation: route it through the same brace-init
         // member path the aggregate lowering uses

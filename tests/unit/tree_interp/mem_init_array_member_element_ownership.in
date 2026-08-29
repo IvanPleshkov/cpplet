@@ -1,0 +1,85 @@
+// #1054 — every route into a class-typed ARRAY member's mem-initializer
+// goes through the element machinery: a `T(...)` element is constructed
+// IN PLACE, a bare expression converts, an lvalue is copy-CONSTRUCTED
+// (not stored as a bitwise image, which would double-free the source's
+// buffer), and the elements the brace list does not reach are
+// value-initialised exactly once.
+
+int g_def = 0;
+int g_int = 0;
+int g_copy = 0;
+int g_dtor = 0;
+
+struct R {
+    int* p;
+    R() : p(new int(9)) { ++g_def; }
+    R(int v) : p(new int(v)) { ++g_int; }
+    R(const R& o) : p(new int(*o.p)) { ++g_copy; }
+    ~R() { delete p; p = 0; ++g_dtor; }
+    int get() const { return *p; }
+};
+
+struct Elided { R a[2]; Elided() : a{R(1), R(2)} {} };
+struct Converting { R a[2]; Converting() : a{4, 5} {} };
+struct Copies { R a[2]; Copies(const R& x, const R& y) : a{x, y} {} };
+struct AllTail { R a[2]; AllTail() : a{} {} };
+struct PartialTail { R a[2]; PartialTail() : a{R(7)} {} };
+struct Nsdmi { R a[2] = {R(3), R(6)}; Nsdmi() {} };
+
+int main() {
+    {
+        g_def = 0; g_int = 0; g_copy = 0; g_dtor = 0;
+        Elided e;
+        if (e.a[0].get() != 1) return 50;   // 50: in-place element [0]
+        if (e.a[1].get() != 2) return 51;   // 51: in-place element [1]
+        if (g_int != 2) return 52;          // 52: two int ctors
+        if (g_def != 0) return 53;          // 53: no default ctor for a covered slot
+        if (g_copy != 0) return 54;         // 54: no copy — construct in place
+    }
+    {
+        g_def = 0; g_int = 0; g_copy = 0; g_dtor = 0;
+        Converting c;
+        if (c.a[0].get() != 4) return 55;   // 55: converting element [0]
+        if (c.a[1].get() != 5) return 56;   // 56: converting element [1]
+        if (g_int != 2) return 57;          // 57: two converting ctors
+        if (g_def != 0) return 58;          // 58: no default ctor for a covered slot
+    }
+    {
+        g_def = 0; g_int = 0; g_copy = 0; g_dtor = 0;
+        R x(11);
+        R y(12);
+        {
+            Copies c(x, y);
+            if (c.a[0].get() != 11) return 59;  // 59: lvalue element [0]
+            if (c.a[1].get() != 12) return 60;  // 60: lvalue element [1]
+            if (g_copy != 2) return 61;         // 61: lvalues are COPY-CONSTRUCTED
+        }
+        // The sources outlive the member array: a bitwise image would
+        // have let the member's destructor free x's and y's buffers.
+        if (x.get() != 11) return 62;       // 62: source x freed under us
+        if (y.get() != 12) return 63;       // 63: source y freed under us
+    }
+    {
+        g_def = 0; g_int = 0; g_copy = 0; g_dtor = 0;
+        AllTail t;
+        if (t.a[0].get() != 9) return 64;   // 64: value-init element [0]
+        if (t.a[1].get() != 9) return 65;   // 65: value-init element [1]
+        if (g_def != 2) return 66;          // 66: default ctor ONCE per tail slot
+    }
+    {
+        g_def = 0; g_int = 0; g_copy = 0; g_dtor = 0;
+        PartialTail t;
+        if (t.a[0].get() != 7) return 67;   // 67: covered prefix
+        if (t.a[1].get() != 9) return 68;   // 68: value-initialised tail
+        if (g_int != 1) return 69;          // 69: one converting ctor
+        if (g_def != 1) return 70;          // 70: one default ctor, for the tail only
+    }
+    {
+        g_def = 0; g_int = 0; g_copy = 0; g_dtor = 0;
+        Nsdmi n;
+        if (n.a[0].get() != 3) return 71;   // 71: NSDMI element [0]
+        if (n.a[1].get() != 6) return 72;   // 72: NSDMI element [1]
+        if (g_def != 0) return 73;          // 73: NSDMI covers both slots
+    }
+    return 42;
+}

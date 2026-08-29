@@ -1,0 +1,35 @@
+// #1054, scalar half — the same missing array arm in the ctor-prologue
+// lowering also broke a mem-initializer for a NON-class array member.
+// `: a{1,2,3}` assigned the first element's value over the whole field,
+// and a nested `: b{{7,8},{9,10}}` reached `lower_expr(InitList)` and
+// trapped on a Placeholder ("multi-element brace-init not yet
+// supported"). Both now go through the element route, and the elements
+// the brace list does not reach zero-initialise ([dcl.init.aggr]/5).
+
+struct S {
+    int a[3];
+    int b[2][2];
+    S() : a{1, 2, 3}, b{{7, 8}, {9, 10}} {}
+};
+
+struct T {
+    int a[4];
+    T() : a{5, 6} {}
+};
+
+int main() {
+    S s;
+    if (s.a[0] != 1) return 50;      // 50: element [0]
+    if (s.a[1] != 2) return 51;      // 51: element [1] dropped
+    if (s.a[2] != 3) return 52;      // 52: element [2] dropped
+    if (s.b[0][0] != 7) return 53;   // 53: nested [0][0]
+    if (s.b[0][1] != 8) return 54;   // 54: nested [0][1]
+    if (s.b[1][0] != 9) return 55;   // 55: nested [1][0]
+    if (s.b[1][1] != 10) return 56;  // 56: nested [1][1]
+    T t;
+    if (t.a[0] != 5) return 57;      // 57: covered prefix [0]
+    if (t.a[1] != 6) return 58;      // 58: covered prefix [1]
+    if (t.a[2] != 0) return 59;      // 59: elided tail zero-initialises
+    if (t.a[3] != 0) return 60;      // 60: elided tail zero-initialises
+    return 42;
+}

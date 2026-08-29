@@ -1,0 +1,36 @@
+// #1054 — a class-typed ARRAY member brace-initialised in a
+// mem-initializer is built PER ELEMENT, so the element class's DELETED
+// default constructor is never needed for a covered slot.
+//
+// Before the fix an array member was not a Struct, so the mem-init fell
+// through to the scalar tail, which assigned the FIRST element's value
+// over the WHOLE array field: `h.a` became one `E` struct value, the
+// second element was dropped, and `h.a[0].v` trapped with "FieldAccess
+// parent is not a struct value".
+
+struct E {
+    int v;
+    E() = delete;
+    E(int x) : v(x) {}
+};
+
+struct H {
+    E a[2];
+    H() : a{E(1), E(2)} {}
+};
+
+struct H2 {
+    E a[3];
+    H2(int base) : a{E(base), E(base + 1), E(base + 2)} {}
+};
+
+int main() {
+    H h;
+    if (h.a[0].v != 1) return 50;   // 50: first element lost
+    if (h.a[1].v != 2) return 51;   // 51: second element never built
+    H2 g(10);
+    if (g.a[0].v != 10) return 52;  // 52: 3-element prefix, [0]
+    if (g.a[1].v != 11) return 53;  // 53: 3-element prefix, [1]
+    if (g.a[2].v != 12) return 54;  // 54: 3-element prefix, [2]
+    return 42;
+}
