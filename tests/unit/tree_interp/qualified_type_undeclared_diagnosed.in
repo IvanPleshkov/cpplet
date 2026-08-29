@@ -1,0 +1,13 @@
+// #1104 — a QUALIFIED type name whose namespace exists but whose leaf is
+// declared nowhere in the TU (`std::string_view sv("|sv")` with
+// <string_view> never included — std/string only forward-declares
+// `basic_string_view`). Before: an untyped local holding the raw
+// initializer, and a trap inside the first member function that read it.
+// A `*_diagnosed` test: the golden IS the diagnostic; the program never runs.
+namespace ns { struct A { int v; A(int x) : v(x) {} }; }
+int main() {
+    ns::A a(1);          // fine: declared
+    ns::B b(2);          // error: no type named 'B' in 'ns'
+    const ns::C c(3);    // error, under `const` too
+    return a.v + 40;
+}

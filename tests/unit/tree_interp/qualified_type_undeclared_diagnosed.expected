@@ -1,0 +1,2 @@
+<unknown>:10:9: error: no type named 'B' in 'ns'
+<unknown>:11:15: error: no type named 'C' in 'ns'

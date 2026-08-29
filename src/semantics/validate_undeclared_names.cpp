@@ -279,6 +279,44 @@ struct Checker {
                                   + std::string(t.text) + "'");
     }
 
+    // #1104 — a QUALIFIED type slot (`std::string_view sv("|sv");` with
+    // <string_view> never included: std/string only forward-declares
+    // `basic_string_view`, and nothing declares `string_view`). Before
+    // this the local was untyped (`(Local sv ?)`), the raw initializer
+    // sat in the class slot, and `out += sv` trapped inside `append`
+    // reading `_data` off a `const char*`. Three one-sided gates: every
+    // component is a bare name, the PREFIX resolves (a namespace or
+    // class the TU knows), and the leaf is spelled by NO declaration
+    // anywhere in the TU (`all_names`) — so a name reachable through a
+    // using-directive, a re-opened namespace, or a template member the
+    // walk cannot see stays silent, as on every other position.
+    void report_qualified_type(const Node& q, Scope* s) {
+        if (q.children.size() < 2) return;
+        LookupRequest req;
+        for (const auto& c : q.children) {
+            if (!c || c->kind != NodeKind::NameRef || c->text.empty()) return;
+            req.path.push_back(c->text);
+        }
+        const Node& leaf = *q.children.back();
+        if (leaf.text.size() >= 2 && leaf.text[0] == '_' && leaf.text[1] == '_') return;
+        if (all_names.count(leaf.text) != 0) return;
+        req.from_scope = s;
+        req.kind = LookupKind::Ordinary;
+        LookupResult full = lookup(st, req);
+        if (full.found_any() || full.is_ambiguous) return;
+        LookupRequest pre = req;
+        pre.path.pop_back();
+        LookupResult head = lookup(st, pre);
+        if (!head.found_any() && !head.is_ambiguous) return;
+        std::string prefix;
+        for (std::size_t i = 0; i + 1 < q.children.size(); ++i) {
+            if (i) prefix += "::";
+            prefix.append(q.children[i]->text.data(), q.children[i]->text.size());
+        }
+        diag.error(loc_of(leaf), "no type named '" + std::string(leaf.text)
+                                     + "' in '" + prefix + "'");
+    }
+
     // Children = (Type, NameRef[, Init]). The type slot is checked only
     // for an object declaration written with a bare identifier type;
     // every wrapped form (pointer, reference, array, template-id,
@@ -290,6 +328,13 @@ struct Checker {
         if (check_type) {
             if (Node* t = child(n, 0)) {
                 if (t->kind == NodeKind::NameRef) report_type(*t, s);
+                // #1104 — `std::string_view sv(...)`, also under `const`.
+                const Node* q = t;
+                if (q->kind == NodeKind::QualifiedType && !q->children.empty()
+                    && q->children[0]) {
+                    q = q->children[0].get();
+                }
+                if (q->kind == NodeKind::QualifiedName) report_qualified_type(*q, s);
             }
         }
         any(child(n, 2), s);

@@ -1,0 +1,36 @@
+// #1104 controls — every shape the qualified-type validator must leave
+// alone: a forward declaration followed by its definition, the template
+// twin, pointers/references to an incomplete class (objects of an
+// incomplete class are NOT diagnosed yet — the follow-up issue holds the
+// rule), a qualified name reached through a using-directive, a name
+// declared in a RE-OPENED namespace, a nested namespace path.
+// Exit 42 on success; failures numbered from 50.
+class F;
+class F { public: int x; F(int v) : x(v) {} };
+template<class T> class B;
+template<class T> class B { public: T v; B(T t) : v(t) {} };
+class Opaque;
+int take(Opaque* p) { return p ? 1 : 2; }
+int take_ref(Opaque& r) { return &r ? 3 : 4; }
+namespace n1 { struct A { int v = 3; }; }
+namespace n1 { struct Later { int w = 4; }; }
+namespace n2 { namespace inner { struct Deep { int d = 5; }; } }
+namespace n3 { using namespace n1; }
+int main() {
+    F f(7);
+    if (f.x != 7) return 50;
+    B<int> b(8);
+    if (b.v != 8) return 51;
+    Opaque* p = nullptr;
+    if (take(p) != 2) return 52;
+    n1::A a;
+    n1::Later l;
+    if (a.v + l.w != 7) return 53;
+    n2::inner::Deep d;
+    if (d.d != 5) return 54;
+    n3::A via;               // reached through the using-directive
+    if (via.v != 3) return 55;
+    const n1::A ca;
+    if (ca.v != 3) return 56;
+    return 42;
+}
