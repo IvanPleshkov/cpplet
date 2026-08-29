@@ -70,14 +70,13 @@
       (VarDecl
         (NameRef Box -> Box@1:1)
         (NameRef b))
-      (TokenKw return)
-      (CallExpr -> pass<Box>@18:45
-        (NameRef pass -> pass<Box>@18:45)
-        (ArgList
-          (NameRef b -> b@21:5)))
-      (TokenPunct ,)
-      (ExprStmt
-        (IntegerLit 0)))))
+      (ReturnStmt
+        (CommaExpr
+          (CallExpr -> pass<Box>@18:45
+            (NameRef pass -> pass<Box>@18:45)
+            (ArgList
+              (NameRef b -> b@21:5)))
+          (IntegerLit 0))))))
 
 == Instance: pass<Box> ==
 (FuncDef

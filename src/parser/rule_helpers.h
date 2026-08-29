@@ -465,6 +465,34 @@ inline bool opens_braceless_body(const Node& parent,
     return condition_keyword_before(parent, i, off - 1) != nullptr;
 }
 
+// Does the live sibling at offset `off` from `i` open the operand of a
+// keyword that takes a FULL expression — i.e. one whose grammar
+// operand is `expression`, so a top-level comma belongs to it? (#1085)
+//
+// Exactly two keywords qualify, and the [stmt.return] / [stmt.coroutine]
+// grammar is why: `return expr-or-braced-init-list ;` and
+// `co_return expr-or-braced-init-list ;` take an `expression`, so
+// `return p, q;` returns `q`. Every OTHER operand-taking keyword takes
+// something narrower — `throw` and `co_yield` are themselves
+// assignment-expressions, `delete` takes a cast-expression, `co_await`
+// a unary-expression — so `throw a, b;` is `(throw a), b;` and folding
+// the comma into their operand would change the meaning. This helper
+// must therefore stay a two-entry table, NOT the six-keyword
+// "operand position" table the two cast rules carry.
+//
+// Like `opens_braceless_body` this exists for the anti-greedy guards
+// of the form "my left sibling must be a finished statement": a
+// `return` keyword is not a statement, nothing further left will ever
+// claim the comma list, so the guard defers forever and the keyword
+// strands as a bare `TokenKw` (Placeholder, trap at run time).
+inline bool opens_full_expression(const Node& parent,
+                                  std::size_t i,
+                                  long off) {
+    const Node* n = peek(parent, i, off);
+    if (!n) return false;
+    return is_kw(n, KeywordId::Return) || is_kw(n, KeywordId::CoReturn);
+}
+
 // Step past an optional trailing exception specification on a
 // function-shape declarator (after `(params)`, after any `const`).
 // Accepts: `noexcept`, `noexcept(expr)` (as bare keyword + paren, or

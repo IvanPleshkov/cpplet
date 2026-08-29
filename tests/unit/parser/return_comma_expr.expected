@@ -1,0 +1,145 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef plain)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef p))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef q)))
+    (Block
+      (ReturnStmt
+        (CommaExpr
+          (NameRef p)
+          (NameRef q)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef parens)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef p))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef q)))
+    (Block
+      (ReturnStmt
+        (CommaExpr
+          (ParenExpr
+            (NameRef p))
+          (ParenExpr
+            (NameRef q))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef three)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (ReturnStmt
+        (CommaExpr
+          (NameRef a)
+          (NameRef b)
+          (NameRef c)))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef two)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef call_arg)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (NameRef two)
+          (ArgList
+            (NameRef a)
+            (NameRef b))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef thrower)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (ExprStmt
+        (CommaExpr
+          (ThrowExpr
+            (NameRef a))
+          (NameRef b)))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef stmt)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (ExprStmt
+        (CommaExpr
+          (BinaryOp =
+            (NameRef a)
+            (IntegerLit 1))
+          (BinaryOp =
+            (NameRef b)
+            (IntegerLit 2))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef loop)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef t)
+        (IntegerLit 0))
+      (ForStmt
+        (Block
+          (VarDecl
+            (BuiltinType int)
+            (NameRef i)
+            (IntegerLit 0))
+          (VarDecl
+            (BuiltinType int)
+            (NameRef j)
+            (IntegerLit 3)))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef i)
+            (NameRef j)))
+        (UnaryOp ++
+          (NameRef i))
+        (ExprStmt
+          (BinaryOp +=
+            (NameRef t)
+            (NameRef i))))
+      (ReturnStmt
+        (NameRef t)))))

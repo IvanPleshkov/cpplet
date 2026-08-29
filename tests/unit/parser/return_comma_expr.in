@@ -1,0 +1,26 @@
+// #1085: the AST shape of a comma expression in `return`.
+// `comma-stmt` folds a bare CommaExpr (no ExprStmt wrapper, semicolon left
+// behind) so `return-stmt` can take it as its operand.
+int plain(int p, int q) { return p, q; }
+
+int parens(int p, int q) { return (p), (q); }
+
+int three(int a, int b, int c) { return a, b, c; }
+
+// Negative: the call's argument commas are separators.
+int two(int a, int b);
+int call_arg(int a, int b) { return two(a, b); }
+
+// Negative: `throw` takes an assignment-expression, so the top-level comma
+// is NOT part of the thrown operand — `(throw a), b`.
+void thrower(int a, int b) { throw a, b; }
+
+// Negative: a discarded-value comma statement keeps its ExprStmt wrapper.
+void stmt(int a, int b) { a = 1, b = 2; }
+
+// Negative: a for-header's init commas.
+int loop() {
+    int t = 0;
+    for (int i = 0, j = 3; i < j; ++i) t += i;
+    return t;
+}

@@ -54,7 +54,19 @@ public:
         // the keyword strands as a bare `TokenKw` (Placeholder, trap).
         // `opens_braceless_body` is the shared predicate (rule_helpers.h)
         // over the shared keyword table — no second copy of the walk.
-        if (i > 0) {
+        // Exception (#1085): `return` / `co_return` take a full
+        // `expression`, so `return p, q;` is a comma expression in the
+        // return's OPERAND — not a statement of its own. Same stranding
+        // as above (the keyword is no statement either), but a
+        // different handshake: we must hand `return-stmt` an EXPRESSION
+        // and leave the `;` for it, so this leg folds a bare `CommaExpr`
+        // and stops before the semicolon. `throw` / `co_yield` /
+        // `delete` / `co_await` are deliberately NOT in the helper's
+        // table — their operand is narrower than `expression`, so their
+        // top-level comma is not theirs to take.
+        const bool operand_of_return =
+            i > 0 && opens_full_expression(p, i, -1);
+        if (i > 0 && !operand_of_return) {
             const Node* prev = peek(p, i, -1);
             if (prev && !is_stmt_kind(prev->kind)
                 && !opens_braceless_body(p, i, -1)) return {};
@@ -76,6 +88,11 @@ public:
         auto comma = fresh(NodeKind::CommaExpr, *first, *peek(p, i, at.back()));
         for (long off : at) {
             comma->children.push_back(std::move(p.children[index_alive_offset(p, i, off)]));
+        }
+        // The `return` / `co_return` leg: the semicolon was only a shape
+        // check — it belongs to the return statement, which folds next.
+        if (operand_of_return) {
+            return {index_alive_offset(p, i, at.back()) + 1 - i, std::move(comma)};
         }
         auto stmt = fresh(NodeKind::ExprStmt, *comma, *semi);
         stmt->children.push_back(std::move(comma));

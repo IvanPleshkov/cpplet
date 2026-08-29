@@ -1,0 +1,86 @@
+// #1085: a comma expression in `return` stranded the `return` keyword as a
+// bare TokenKw (Placeholder "unsupported statement kind: TokenKw", trap).
+// `return p, q;` yields q per [expr.comma]; the negatives below must keep
+// their old meaning.
+
+int g_order = 0;
+
+int side_a() { g_order = g_order * 10 + 1; return 7; }
+int side_b() { g_order = g_order * 10 + 2; return 9; }
+
+int plain(int p, int q) { return p, q; }
+
+int parens(int p, int q) { return (p), (q); }
+
+int three(int a, int b, int c) { return a, b, c; }
+
+int calls() { return side_a(), side_b(); }
+
+int nested_parens(int p, int q) { return ((p), (q)); }
+
+// A comma expression whose left operand has an effect on the result.
+int effect() {
+    int x = 0;
+    return x = 3, x + 4;
+}
+
+template <typename T>
+T tmpl(T p, T q) { return p, q; }
+
+int two_args(int a, int b) { return a * 100 + b; }
+
+struct Pair { int a; int b; };
+
+Pair braced(int a, int b) { return {a, b}; }
+
+int in_a_loop() {
+    int total = 0;
+    for (int i = 0, j = 5; i < j; ++i) total += i;
+    return total;
+}
+
+int main() {
+    // 1. `return p, q;` returns q.
+    if (plain(1, 42) != 42) return 50;
+    // 2. `return (p), (q);` returns q.
+    if (parens(1, 42) != 42) return 51;
+    // 3. three operands: the last one wins.
+    if (three(1, 2, 3) != 3) return 52;
+    // 4. both calls run, left to right, value is the right one.
+    g_order = 0;
+    if (calls() != 9) return 53;
+    if (g_order != 12) return 54;
+    // 5. the already-working parenthesised form still works.
+    if (nested_parens(1, 42) != 42) return 55;
+    // 6. the left operand's side effect is visible in the right one.
+    if (effect() != 7) return 56;
+    // 7. inside a template instance.
+    if (tmpl<int>(1, 42) != 42) return 57;
+    // 8. inside a lambda body.
+    auto lam = [](int p, int q) { return p, q; };
+    if (lam(1, 42) != 42) return 58;
+    // 9. negative: a call's argument commas are separators, not operators.
+    if (two_args(3, 4) != 304) return 59;
+    // 10. negative: a braced return is an init-list, not a comma expression.
+    Pair pr = braced(6, 7);
+    if (pr.a != 6) return 60;
+    if (pr.b != 7) return 61;
+    // 11. negative: a braceless if-body comma statement still folds (#1075),
+    //     i.e. the new `return` leg did not steal that shape.
+    int a = 1;
+    int b = 2;
+    if (a == 1) a = 5, b = 6;
+    if (a != 5) return 62;
+    if (b != 6) return 63;
+    // 12. negative: a for-header's init commas are unaffected.
+    if (in_a_loop() != 10) return 64;
+    // 13. negative: a discarded-value comma statement still folds.
+    int u = 0;
+    int v = 0;
+    u = 1, v = 2;
+    if (u != 1) return 65;
+    if (v != 2) return 66;
+    // 14. a comma expression in a void function's `return` operand is not
+    //     a shape this fix touches; a bare `return;` still works.
+    return 42;
+}
