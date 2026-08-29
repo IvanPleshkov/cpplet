@@ -3921,7 +3921,14 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // gates below can vet it exactly like a real pick and the program
     // is diagnosed instead of silently passing the operand raw.
     Function* blocked_explicit = nullptr;
-    if (!ctor && !allow_explicit) {
+    // One-sided (found by the self-interp sweep at 59fb9447): an argument
+    // with NO usable type (`type_unusable`, C1 of #1051) cannot prove
+    // that the explicit ctor was the only match — `std::string out; out
+    // += text;` with an untyped `text` reported "only constructor ... is
+    // explicit" and rejected cpplet's own merge_out_of_line_template_
+    // members.cpp. An untyped source stays on the silent pre-#1062 path.
+    if (!ctor && !allow_explicit && !type_unusable(*arg)
+        && !explicit_report_suppressed_) {   // #1089: operator paths
         blocked_explicit = pick_constructor(class_t->class_def, {probe_t});
         if (blocked_explicit && !blocked_explicit->is_explicit) {
             blocked_explicit = nullptr;

@@ -2295,6 +2295,21 @@ private:
     // object over instead of copying it. Searches innermost frame
     // first and removes at most one entry.
     void unregister_temp(Variable* v);
+    // #1089 — the operator-overload picker can rank a candidate that
+    // needs a user conversion above an exact match (`std::string +=
+    // std::string_view` picks `operator+=(const basic_string&)`), so on
+    // the operator paths the #1062 "only constructor that matches is
+    // explicit" report cannot prove what it says: while this is set,
+    // `convert_arg_via_ctor` stays on the silent pre-#1062 path. Set by
+    // the RAII guard below at lower_operators.cpp's five conversion
+    // sites; lifted when #1089 fixes the ranking.
+    bool explicit_report_suppressed_ = false;
+    struct ExplicitReportSuppress {
+        Lowerer& lo; bool prev;
+        explicit ExplicitReportSuppress(Lowerer& l)
+            : lo(l), prev(l.explicit_report_suppressed_) { lo.explicit_report_suppressed_ = true; }
+        ~ExplicitReportSuppress() { lo.explicit_report_suppressed_ = prev; }
+    };
     // #1012 — the slot a prvalue expression computes its result object
     // in, or null when it has none. Peels the block/`Materialize`
     // wrappers the builders produce.
