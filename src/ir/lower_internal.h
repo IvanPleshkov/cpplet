@@ -3516,6 +3516,11 @@ private:
     Class*    current_class_ = nullptr;
     Variable* this_var_ = nullptr;
     Scope*    current_scope_ = nullptr;
+    // #1089 — true while `bind_callsites_in_body` runs; a resolver
+    // that would have to GUESS for lack of a body-block local's type
+    // declines instead of memoising the guess (see the tie-break in
+    // `resolve_binary_op_target`).
+    bool      binding_pass_ = false;
 
     // [over.over] destination type for the operand currently being
     // lowered — see `select_overload_by_target` / `TargetTypeScope`.

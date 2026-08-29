@@ -1,0 +1,61 @@
+// #1089 — `out += text` where `out` is a PARAMETER of class type and `text`
+// a body-block LOCAL, both spelled through aliases of class-template
+// instances with a DEFAULTED trailing parameter (`std::string` /
+// `std::string_view` in the original: `out += text` picked
+// `operator+=(const basic_string&)` — reachable only through the EXPLICIT
+// `basic_string(string_view)` ctor — over the exact `operator+=(
+// basic_string_view)`; an accepts-invalid that rejected cpplet's own src/
+// once the #1062 report was armed). The callsite-binding pass runs at
+// the function scope, so the local had no inferable type, the exact-
+// parameter-match pass never ran, and the lvalue/rvalue tie-break pinned
+// the first `const T&` overload BLINDLY; the pin was then trusted at
+// lowering time, where the same resolver would have picked the exact
+// overload. A guess made for lack of the operand's type is no longer
+// memoised: the site stays unbound and lowering resolves it.
+// Exit 42 on success; failures numbered from 50.
+template<class C> struct Tr {};
+template<class C, class T = Tr<C>> struct SVw {
+    const C* p; unsigned long n;
+    SVw() : p(0), n(0) {}
+    SVw(const C* q) : p(q), n(2) {}
+    SVw(const C* q, unsigned long k) : p(q), n(k) {}
+};
+namespace st { using string_view = SVw<char>; }
+template<class C, class T = Tr<C>> struct Str {
+    int calls_sv = 0, calls_str = 0;
+    Str() {}
+    explicit Str(SVw<C, T>) {}
+    Str& operator+=(const Str& o) { calls_str++; (void)o; return *this; }
+    Str& operator+=(const C* p) { calls_str += 100; (void)p; return *this; }
+    Str& operator+=(C c) { calls_str += 1000; (void)c; return *this; }
+    Str& operator+=(SVw<C, T> v) { calls_sv++; (void)v; return *this; }
+    Str& operator=(const Str& o) { calls_str += 10; (void)o; return *this; }
+    Str& operator=(SVw<C, T> v) { calls_sv += 10; (void)v; return *this; }
+};
+namespace st { using string = Str<char>; }
+// 1. reference parameter receiver, copy-initialised local (the #1089 site)
+static void plus_ref(st::string& out) { st::string_view text = "ab"; out += text; }
+// 2. by-value parameter receiver, direct-initialised local
+static int plus_val(st::string out) { st::string_view text("ab"); out += text; return out.calls_sv * 10 + out.calls_str; }
+// 3. plain assignment, reference parameter receiver, brace-initialised local
+static void assign_ref(st::string& out) { st::string_view text{"cd", 2}; out = text; }
+// 4. control: both locals (never bound by the binding pass)
+static int both_local() { st::string s; st::string_view v = "x"; s += v; return s.calls_sv * 10 + s.calls_str; }
+// 5. control: argument is a parameter too (typed at binding time, exact)
+static int both_params(st::string& out, st::string_view text) { out += text; return out.calls_sv * 10 + out.calls_str; }
+// 6. control: the other overloads stay reachable
+static int others(st::string& out) { out += "zz"; out += 'c'; return out.calls_str; }
+int main() {
+    st::string s;
+    plus_ref(s);
+    if (s.calls_sv != 1 || s.calls_str != 0) return 50;
+    if (plus_val(s) != 20) return 51;   // the by-value copy carries calls_sv=1, then +1
+    assign_ref(s);
+    if (s.calls_sv != 11 || s.calls_str != 0) return 52;
+    if (both_local() != 10) return 53;
+    st::string t; st::string_view v = "q";
+    if (both_params(t, v) != 10) return 54;
+    st::string u;
+    if (others(u) != 1100) return 55;
+    return 42;
+}

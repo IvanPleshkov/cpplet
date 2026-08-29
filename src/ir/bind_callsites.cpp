@@ -37,6 +37,16 @@ namespace detail {
 // CtorDef / DtorDef / LambdaExpr) — those get their own
 // `pending_bodies_` entries and bind themselves.
 void Lowerer::bind_callsites_in_body(const Node& root) {
+    // #1089 — the walk runs at the FUNCTION scope (the #647 note), so
+    // a body-block local has no inferable type here; a resolution
+    // that had to guess because of that must not be memoised, or the
+    // guess outlives the moment the answer becomes knowable. See the
+    // tie-break in `resolve_binary_op_target`.
+    struct BindingPass {
+        Lowerer& lo; bool prev;
+        explicit BindingPass(Lowerer& l) : lo(l), prev(l.binding_pass_) { lo.binding_pass_ = true; }
+        ~BindingPass() { lo.binding_pass_ = prev; }
+    } __bp(*this);
     struct Walker {
         Lowerer& self;
         void visit(const Node& n) {
@@ -536,7 +546,13 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // picks `const T&` over `T&&` for an lvalue operand.
                 const int rhs_vc =
                     rhs_value_category(*n.children[1], rhs_t_ast.get());
-                if (rhs_t) {
+                // The exact-parameter-match pass, as a callable: it
+                // runs on the inferred type here and — #1089 round 2 —
+                // on the type the #788 branch below RECOVERS by
+                // speculative lowering, so a recovered same-class
+                // operand meets the user-declared `operator=` pair
+                // before it is declared an implicit copy.
+                auto exact_pick = [&](TypePtr want_t) -> Function* {
                     std::vector<Function*> exact;
                     for (Function* m : recv_cls->methods) {
                         if (!m || m->name != op_name
@@ -546,11 +562,10 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         if (!p || !p->type) continue;
                         TypePtr pt = p->type;
                         if (pt->kind == TypeKind::Reference) pt = pt->pointee;
-                        if (pt == rhs_t) exact.push_back(m);
+                        if (pt == want_t) exact.push_back(m);
                     }
-                    if (exact.size() == 1) {
-                        target = exact.front();
-                    } else if (exact.size() > 1 && rhs_vc != 0) {
+                    if (exact.size() == 1) return exact.front();
+                    if (exact.size() > 1) {
                         // The canonical `const T&` + `T&&` pair: both
                         // "exactly" match after the IR peel, so pick
                         // the one ordinary overload resolution would —
@@ -558,7 +573,13 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         // A rvalue with no `T&&` overload finds
                         // nothing here and falls through to the
                         // tie-break below, where `const T&` (which
-                        // does bind an rvalue) wins.
+                        // does bind an rvalue) wins. An UNKNOWN
+                        // category (0 — a call result, a class
+                        // subscript) reads as an lvalue here, the
+                        // same default the tie-break below has always
+                        // applied to it (#1089 round 2): before, such
+                        // an operand fell out of this pass and the
+                        // tie-break chose `const T&` for it anyway.
                         const int want = rhs_vc == 2 ? 2 : 1;
                         Function* pick = nullptr;
                         bool pick_ambig = false;
@@ -567,9 +588,11 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                             if (pick) pick_ambig = true;
                             else pick = m;
                         }
-                        if (pick && !pick_ambig) target = pick;
+                        if (pick && !pick_ambig) return pick;
                     }
-                }
+                    return nullptr;
+                };
+                if (rhs_t) target = exact_pick(rhs_t);
                 // #788 — a SAME-CLASS right operand that no user-declared
                 // `operator=` takes (the exact-match pass above found
                 // nothing) gets the IMPLICIT copy / move assignment —
@@ -585,6 +608,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // assignment), the same trick #225 uses below.
                 if (!target && op_name == "operator=") {
                     TypePtr same_t = rhs_t;
+                    const bool recovered = !same_t;
                     if (!same_t) {
                         IrNodePtr probe_rhs = lower_expr(*n.children[1]);
                         same_t = probe_rhs ? probe_rhs->type : TypePtr{};
@@ -593,7 +617,24 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     }
                     if (same_t && same_t->kind == TypeKind::Struct
                         && same_t->class_def == recv_cls) {
-                        return nullptr;
+                        // #1089 round 2 — a RECOVERED same-class type
+                        // never met the exact-match pass above (it
+                        // runs on `rhs_t` only), so a class with a
+                        // user `operator=(const T&)` / `(T&&)` pair
+                        // was declared an implicit copy and bitwise-
+                        // assigned: `std::string& out; out = v[0];`
+                        // shared the destroyed local's buffer (HEAP_
+                        // POISON trap; found by the round-1 review).
+                        // The user pair wins when it takes the class.
+                        if (recovered) {
+                            if (Function* pick = exact_pick(same_t)) {
+                                target = pick;
+                            } else {
+                                return nullptr;
+                            }
+                        } else {
+                            return nullptr;
+                        }
                     }
                 }
                 bool ambig = false;
@@ -656,6 +697,25 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // picks for an lvalue and the only viable
                 // candidate otherwise (#435).
                 if (!target && ambig) {
+                    // #1089 — this pick is BLIND when the right
+                    // operand's type is unknown: `out += text` with
+                    // `std::string& out` a parameter and
+                    // `std::string_view text` a body-block LOCAL had
+                    // no `rhs_t` in the binding pass (the local is not
+                    // in scope there), the exact-match pass never ran,
+                    // and the first `const T&` overload —
+                    // `operator+=(const basic_string&)`, reachable
+                    // only through the EXPLICIT `basic_string(
+                    // string_view)` ctor — was memoised in
+                    // `callsite_target_` and trusted at lowering time,
+                    // where the same resolver (scope and `var_map_`
+                    // both right) picks the exact
+                    // `operator+=(basic_string_view)`. A guess made for
+                    // lack of the operand's type is not a binding:
+                    // leave the site unbound and let lowering resolve
+                    // it. At lowering time an untyped operand still
+                    // takes the tie-break below, unchanged.
+                    if (binding_pass_ && !rhs_t) return nullptr;
                     const int want = rhs_vc == 2 ? 2 : 1;
                     for (int pass = 0; pass < 2 && !target; ++pass) {
                         const int seek = pass == 0 ? want : 1;
