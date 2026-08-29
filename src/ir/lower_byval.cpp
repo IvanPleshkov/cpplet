@@ -556,13 +556,31 @@ IrNodePtr Lowerer::own_converted_aggregate_element(IrNodePtr val,
                                                    const Node& src) {
     if (val && val->kind != IrKind::Placeholder && target
         && target->kind == TypeKind::Struct && target->class_def) {
-        // One-sided, exactly as at the four tail sites it replaces: it
-        // declines a class-typed source (so a same-class element keeps
-        // the copy/move path below) and declines when no viable
-        // converting constructor exists. `bind_reference=false` — an
-        // element is a VALUE, never an address (#1004).
+        // One-sided: declines when no viable converting constructor
+        // exists. `bind_reference=false` — an element is a VALUE,
+        // never an address (#1004).
+        //
+        // #1057 — `allow_class_arg` opens the class → class leg the
+        // four tail sites this funnel replaced did not have. A source
+        // that is an lvalue/prvalue of ANOTHER class (`T a[2] =
+        // {u1, u2}` with `T(const U&)`, and the member route
+        // `S s{u1, u2}`) used to be declined outright by
+        // `maybe_convert_arg_via_ctor`'s Struct gate, so no converting
+        // ctor was ever selected and the element slot took a bitwise
+        // image of the `U` (`a[0].v == 1` instead of `101`, or a
+        // "FieldAccess parent is not a struct value" trap when the
+        // layouts disagree). `convert_arg_via_ctor` already carries
+        // the three exclusions this leg needs and they stay in force:
+        // a source of the SAME class is a copy/move and belongs to the
+        // funnel below, a base/derived-related source is #1013's
+        // slice, and a ctor that does not actually name the source's
+        // class is refused (the #516 exactness gate). Copy-init
+        // context ([dcl.init.aggr]/4), so `ConvInit::Copy` keeps
+        // `explicit` ctors out of the candidate set and #1062's
+        // diagnostics fire for the deleted / explicit-only shapes.
         maybe_convert_arg_via_ctor(val, target, src,
-                                   /*bind_reference=*/false);
+                                   /*bind_reference=*/false,
+                                   /*allow_class_arg=*/true);
     }
     return own_aggregate_element(std::move(val), target, src);
 }

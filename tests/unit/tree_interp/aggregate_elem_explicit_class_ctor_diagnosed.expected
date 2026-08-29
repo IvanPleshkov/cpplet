@@ -1,0 +1,5 @@
+<unknown>:34:17: error: no viable conversion in copy-initialisation: the only constructor of 'T' that matches is explicit
+<unknown>:34:21: error: no viable conversion in copy-initialisation: the only constructor of 'T' that matches is explicit
+<unknown>:35:9: error: no viable conversion in copy-initialisation: the only constructor of 'T' that matches is explicit
+<unknown>:36:9: error: no viable conversion in copy-initialisation: the only constructor of 'T' that matches is explicit
+<unknown>:36:13: error: no viable conversion in copy-initialisation: the only constructor of 'T' that matches is explicit

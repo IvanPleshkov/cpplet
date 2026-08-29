@@ -1,0 +1,38 @@
+// #1057 — the class → class element leg inherits #1062's
+// [over.match.copy]/1 rule: an `explicit T(const U&)` is NOT a candidate
+// for the copy-initialisation of an aggregate element, so each line
+// below is ill-formed (clang rejects all three) and cpplet diagnoses it
+// instead of dropping a raw `U` image into a `T` slot.
+//
+// A `*_diagnosed` test: the golden IS the diagnostic and the program
+// must never run.
+
+struct U {
+    int v;
+    U(int x) : v(x) {}
+};
+
+struct T {
+    int v;
+    explicit T(const U& u) : v(u.v + 100) {}
+    T() : v(0) {}
+};
+
+// (a) aggregate member.
+struct H {
+    T t;
+    int n;
+};
+
+// (b) aggregate member array.
+struct S {
+    T a[2];
+};
+
+int main() {
+    U u1(1), u2(2);
+    T arr[2] = {u1, u2};   // (c) array variable
+    H h{u1, 4};
+    S s{u1, u2};
+    return arr[0].v + h.n + s.a[0].v;
+}

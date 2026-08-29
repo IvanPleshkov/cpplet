@@ -1,0 +1,148 @@
+// #1057 — an aggregate ELEMENT whose initialiser is an lvalue/prvalue of
+// ANOTHER class must select the target's converting constructor
+// `T(const U&)`. `own_converted_aggregate_element` used to call
+// `maybe_convert_arg_via_ctor` without `allow_class_arg`, so a class
+// source was declined at the Struct gate and the element slot took a
+// bitwise image of the `U` (a[0].v == 1 instead of 101, or a trap when
+// the layouts disagree). RAII counters pin that the conversion runs
+// exactly once per element, that no extra copy of the converted prvalue
+// is made, and that everything constructed is destroyed.
+
+int u_live = 0;
+int u_copy = 0;
+int t_live = 0;
+int t_conv = 0;
+int t_copy = 0;
+
+struct U {
+    int v;
+    U(int x) : v(x) { ++u_live; }
+    U(const U& o) : v(o.v) { ++u_live; ++u_copy; }
+    ~U() { --u_live; }
+};
+
+struct T {
+    int v;
+    T(const U& u) : v(u.v + 100) { ++t_live; ++t_conv; }
+    T(const T& o) : v(o.v) { ++t_live; ++t_copy; }
+    ~T() { --t_live; }
+};
+
+// The converting ctor takes its source BY VALUE: the source is copied
+// once into the parameter, then converted.
+struct W {
+    int v;
+    W(U u) : v(u.v + 200) { ++t_live; ++t_conv; }
+    W(const W& o) : v(o.v) { ++t_live; ++t_copy; }
+    ~W() { --t_live; }
+};
+
+struct S { T a[2]; };
+struct P { T t; };
+
+int by_value(T t) { return t.v; }
+
+void reset() { t_conv = 0; t_copy = 0; u_copy = 0; }
+
+int main() {
+    // (1) array VARIABLE — the route the issue names first.
+    {
+        U u1(1), u2(2);
+        reset();
+        T a[2] = {u1, u2};
+        if (a[0].v != 101) return 50;
+        if (a[1].v != 102) return 51;
+        if (t_conv != 2) return 52;
+        if (t_copy != 0) return 53;
+        if (t_live != 2) return 54;
+    }
+    if (t_live != 0) return 55;
+    if (u_live != 0) return 56;
+
+    // (2) aggregate MEMBER array — the already-funnelled member route.
+    {
+        U u1(3), u2(4);
+        reset();
+        S s{u1, u2};
+        if (s.a[0].v != 103) return 57;
+        if (s.a[1].v != 104) return 58;
+        if (t_conv != 2) return 59;
+        if (t_copy != 0) return 60;
+    }
+    if (t_live != 0) return 61;
+
+    // (3) scalar aggregate member.
+    {
+        U u1(5);
+        reset();
+        P p{u1};
+        if (p.t.v != 105) return 62;
+        if (t_conv != 1) return 63;
+        if (t_copy != 0) return 64;
+    }
+    if (t_live != 0) return 65;
+
+    // (4) by-value ARGUMENT — already worked, pinned against regression.
+    {
+        U u1(6);
+        reset();
+        if (by_value(u1) != 106) return 66;
+        if (t_conv != 1) return 67;
+        if (t_copy != 0) return 68;
+    }
+    if (t_live != 0) return 69;
+
+    // (5) PRVALUE source: one conversion, no extra copy.
+    {
+        reset();
+        T t = U{7};
+        if (t.v != 107) return 70;
+        if (t_conv != 1) return 71;
+        if (t_copy != 0) return 72;
+    }
+    if (t_live != 0) return 73;
+    if (u_live != 0) return 74;
+
+    // (6) converting ctor taking the source BY VALUE.
+    {
+        U u1(8), u2(9);
+        reset();
+        W w[2] = {u1, u2};
+        if (w[0].v != 208) return 75;
+        if (w[1].v != 209) return 76;
+        if (t_conv != 2) return 77;
+        if (t_copy != 0) return 78;
+        if (u_copy != 2) return 79;
+    }
+    if (t_live != 0) return 80;
+    if (u_live != 0) return 81;
+
+    // (7) array-NEW with a class-source element list.
+    {
+        U u1(10), u2(11);
+        reset();
+        T* p = new T[2]{u1, u2};
+        if (p[0].v != 110) return 82;
+        if (p[1].v != 111) return 83;
+        if (t_conv != 2) return 84;
+        if (t_copy != 0) return 85;
+        delete[] p;
+        if (t_live != 0) return 86;
+    }
+    if (u_live != 0) return 87;
+
+    // (8) a SAME-class element still takes the copy/move path, never a
+    //     converting pick: `t_copy` moves, `t_conv` does not.
+    {
+        U u1(12);
+        T src(u1);
+        reset();
+        T a[1] = {src};
+        if (a[0].v != 112) return 88;
+        if (t_conv != 0) return 89;
+        if (t_copy != 1) return 90;
+    }
+    if (t_live != 0) return 91;
+
+    return 42;
+}
