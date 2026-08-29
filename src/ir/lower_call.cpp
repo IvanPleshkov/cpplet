@@ -2811,6 +2811,31 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     }
                     if (recv_var || recv_global) break;
                 }
+                // C5 of #1051 — the CPO variable IS in scope but its
+                // own type never lowered. Falling through emitted
+                // `Call(callee = Cls::operator())` with NO `this`
+                // child, and `lower_call_args` then filled the
+                // receiver slot with the FIRST USER ARGUMENT: the
+                // method body reads its `this` fields off, say, an
+                // `int`. That is not a missing optimisation, it is a
+                // silently mis-bound call, so say so. A receiver
+                // variable that simply was not found keeps the old
+                // fall-through (there is no operand to blame), and so
+                // does a STATIC `operator()` (P1169): it takes no
+                // receiver, so the no-`this` fall-through is right.
+                if ((recv_var || recv_global) && !target->is_static) {
+                    auto recv_probe = make_node(
+                        recv_var ? IrKind::VarRef : IrKind::GlobalRef, n);
+                    if (recv_var) recv_probe->var_ref = recv_var;
+                    else          recv_probe->global_ref = recv_global;
+                    recv_probe->type = recv_type;
+                    if (auto ph = require_typed(*this, *recv_probe,
+                                                TypePos::MemberBase,
+                                                "call-operator receiver",
+                                                nullptr, n)) {
+                        return ph;
+                    }
+                }
                 if (recv_type
                     && recv_type->kind == TypeKind::Struct
                     && recv_type->class_def == target->owning_class) {
@@ -3030,6 +3055,32 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                             inner = std::move(conv);
                         }
                     }
+                }
+                // C5 of #1051 — both remaining legs below MINT a
+                // type for the operand: the reference leg wraps it
+                // in an `LValueToRValue` stamped `target_type`, and
+                // the last one RESTAMPS the operand's own node with
+                // it. That is right for `int(x)` where `x` is
+                // already an int-ish value, and wrong for an operand
+                // with NO type — the stamp is then the only thing
+                // that makes the node look typed, so a class value
+                // whose type never resolved reaches `int(...)`,
+                // becomes an `int`-stamped struct payload and the
+                // interpreter flattens it to 0. That is the exact
+                // silent failure the `operator int()` rescue above
+                // was written for ("the fall-through below just
+                // RESTAMPED the struct's payload as `int`, which the
+                // interpreter flattens to 0 — silently"), and the
+                // rescue cannot reach an untyped operand because
+                // every conversion leg needs a KNOWN class. Refuse
+                // it instead of minting a type for it. A `(Reference
+                // ?)` half-type counts as untyped: `type_unusable`
+                // peels one reference first.
+                if (auto ph = require_typed(*this, *inner,
+                                            TypePos::ConvertOperand,
+                                            "functional cast operand",
+                                            nullptr, n)) {
+                    return ph;
                 }
                 const bool inner_is_ref =
                     inner->type
@@ -3275,12 +3326,31 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             obj_ir = std::move(deref);
         }
         // C1 of #1051 — `Unknown` (an untyped receiver) still takes the
-        // same exit as a KNOWN non-class type, as `class_of` did. Note
-        // that the pseudo-destructor no-op below is therefore reached by
-        // an UNTYPED receiver too: that conflation is exactly what C5
-        // splits, with `pos_exempt(MemberCall)` for the real scalar case.
+        // same exit as a KNOWN non-class type, as `class_of` did,
+        // EXCEPT at the pseudo-destructor no-op below, which C5 armed.
         Class* cls = class_of_operand(*obj_ir).class_or_null_folding_unknown();
         if (!cls) {
+            // C5 of #1051 — the [expr.call]/5 no-op is for a receiver
+            // whose type is KNOWN and scalar. An UNTYPED receiver is
+            // not that: `p->~T()` on a variable whose own type never
+            // resolved silently became "destroy nothing", so the
+            // object's destructor never ran and its resource leaked
+            // (or, for a by-address class, was freed twice later by
+            // the owner that outlived it). The non-dtor leg below has
+            // been loud since #979 — "member-call on non-class type" —
+            // and this was the one exit that swallowed the same
+            // evidence. `require_typed` answers null for a KNOWN type
+            // (including a `Struct` with no `class_def`, which
+            // `class_of_operand` also calls `Unknown`), so a genuine
+            // scalar pseudo-destructor keeps the no-op.
+            if (is_dtor_call) {
+                if (auto ph = require_typed(*this, *obj_ir,
+                                            TypePos::MemberBase,
+                                            "pseudo-destructor receiver",
+                                            nullptr, n)) {
+                    return ph;
+                }
+            }
             // The deferred [expr.call]/5 no-op: a destructor call
             // whose receiver really is non-class (scalar pseudo-
             // destructor). See the comment above `method_ast`.

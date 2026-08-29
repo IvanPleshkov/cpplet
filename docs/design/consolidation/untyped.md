@@ -168,9 +168,49 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
    census bucket. Removes 93% of the noise. **Fable-only** (key changes are
    whole-program regressions — #1040; re-ladder after each).
 5. **Make the 51 consumers loud** — one commit per file: lower_byval (done) →
-   lower_call → lower_operators → lower_stmt → lower_class_init /
+   lower_call (done) → lower_operators → lower_stmt → lower_class_init /
    lower_collect. Gate per commit: unit + that kind + full std + `parser` /
    `scopes` rungs + ladder delta. lower_stmt (25 sites) is the big one.
+
+   **lower_call.cpp — 3 of its 8+ sites armed.** The survey (site table in
+   run/local/1051-c5-call-appendix.md) split the file's `X->type && …Struct`
+   idioms three ways. Most are *type-side* — `pointee` / `elem` / `param_t`
+   from `lower_type` or a declaration, already null-checked one line up, and
+   an operand funnel has nothing to say about them. Most of the rest are the
+   **callable-object dispatch ladder** (:1933 :2001 :2072 :3578 :3746 and the
+   `find_method` legs around them): an untyped receiver only means "this
+   reading does not apply", and every one of them bottoms out at
+   `placeholder(n, "call callee shape not yet lowered")` — already loud, no
+   fold to split. Three sites did decide WRONGLY on a missing type and are
+   now `require_typed` exits:
+   - the `is_dtor_call` no-op (`lower_call_expr`, member-call leg): the
+     [expr.call]/5 pseudo-destructor answer requires a KNOWN scalar receiver;
+     an untyped one silently destroyed nothing. `TypePos::MemberBase`.
+     (This is the `pos_exempt(MemberCall)` the "Target design" section
+     names — spelled as "`require_typed` answers null for a known type",
+     which needs no second predicate.)
+   - the builtin functional cast's two type-MINTING legs (`int(e)`): the
+     reference leg's `LValueToRValue` stamp and the final restamp both hand
+     the destination type to an operand that never had one, which is how a
+     class value became an `int`-stamped struct payload the interpreter
+     flattens to 0 — the failure #1069's comment describes.
+     `TypePos::ConvertOperand`.
+   - the CPO leg (callee `NameRef` pinned to some `Cls::operator()`): with
+     the receiver variable in scope but untyped, the fall-through emitted a
+     `Call` with NO `this` child and `lower_call_args` then filled the
+     receiver slot with the first user argument. `TypePos::MemberBase`.
+     Armed on inspection; no corpus shape reaches it (the repros tried
+     bottom out earlier at "call target unresolved").
+
+   Measured: the `--dump-tree-ir` of the 9 `tools/self-interp/probes` and of
+   the 4 census TUs is **byte-identical** before and after, so no producer
+   debt in cpplet's own source reaches these three, the ladder cannot move,
+   and both census tables (`CPPLET_DBG_UNTYPED`, `CPPLET_DBG_OWNERSHIP`) are
+   unchanged. The arms are pinned by constructed repros instead:
+   `tree_interp/pseudo_dtor_untyped_receiver_diagnosed`,
+   `tree_interp/functional_cast_untyped_operand_diagnosed` (both returned a
+   silently WRONG value before), and `tree_ir/pseudo_dtor_untyped_receiver`,
+   which also pins that a genuine `q->~I()` on an `int*` keeps its no-op.
 6. **Promote the census to a check** — once the non-exempt count is 0, run it
    before `lower_to_ir` (src/compiler.cpp:1177). The 13 `validate_*` passes
    all run in the PRE segment, BEFORE `resolve_auto`, so none can host it.

@@ -275,6 +275,32 @@ sessions, delegable steps in the night runs):
    / `CPPLET_DBG_OWNERSHIP` totals over the 79 ownership tests and the 9
    probes are unchanged — the funnel fires on no existing corpus, so this
    is a gap closed, not a behaviour swap.
+   **C5 file 1 of 4 (lower_call.cpp) is DONE** (2026-08-29, base f14786ef):
+   of the file's `X->type && …Struct` idioms, three decided WRONGLY on a
+   missing type and now take a `require_typed` exit — the `is_dtor_call`
+   [expr.call]/5 no-op (an untyped receiver "destroyed" an object whose
+   destructor never ran; `MemberBase`), the builtin functional cast's two
+   type-MINTING legs (`int(e)` stamped the destination type onto an operand
+   that never had one, so a class payload was flattened to 0 — the failure
+   #1069's own comment names; `ConvertOperand`), and the CPO leg, whose
+   fall-through emitted a `Call` with no `this` child so `lower_call_args`
+   filled the receiver slot with the first user argument (`MemberBase`,
+   armed on inspection, no corpus shape reaches it). The rest are either
+   type-side (a `pointee` / `param_t` already null-checked one line up) or
+   the callable-object dispatch ladder, where an untyped receiver only means
+   "this reading does not apply" and every leg already ends at the loud
+   "call callee shape not yet lowered" — per-site table in
+   run/local/1051-c5-call-appendix.md, migration detail in
+   docs/design/consolidation/untyped.md step 5. Unit 1966/0/2 (baseline
+   1963/0/2 + the 3 new tests), tests/std/{vector,string,functional,memory}
+   131/0/0, and the `--dump-tree-ir` of the 9 probes and the 4 census TUs is
+   **byte-identical** before and after, so both census tables are unchanged,
+   `CPPLET_DBG_OWNERSHIP`'s parameter kinds stay bad=0, and the ladder cannot
+   move. Tests: `tree_interp/pseudo_dtor_untyped_receiver_diagnosed` and
+   `tree_interp/functional_cast_untyped_operand_diagnosed` (both returned a
+   silently wrong value on the pre-fix binary — rc 50 — and are rejected
+   now), plus `tree_ir/pseudo_dtor_untyped_receiver`, which also pins that a
+   real `q->~I()` on an `int*` keeps its no-op.
 4. **A2** (overload's walk → engine with `scope_walk_path()`; the a09d620
    shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
    moves: read every golden), A4 (fill/strip), A6 (IR heads,

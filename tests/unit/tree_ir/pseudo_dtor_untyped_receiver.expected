@@ -1,0 +1,58 @@
+(Module
+  (Class Box
+    (Field p (Pointer (Int 32 signed)))
+    (Methods ~Box))
+  (Class Bad<Box>
+    (Methods ~Bad<Box>))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block)))
+  (Function scalar_pseudo_dtor
+    (Returns (Void))
+    (Param q (Pointer (Int 32 signed)))
+    (Body
+      (Block
+        (Block)
+        (ExprStmt
+          (IntConst 0)))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local h (Struct Box))
+    (Body
+      (Block
+        (VarDecl h)
+        (ExprStmt
+          (Assign
+            (FieldAccess Box.p
+              (VarRef h))
+            (IntConst 0)))
+        (ExprStmt
+          (Call destroy<Box>
+            (UnaryOp AddrOf
+              (VarRef h))))
+        (Return
+          (IntConst 0))
+        (Cleanup
+          (ExprStmt
+            (Call ~Box
+              (UnaryOp AddrOf
+                (VarRef h))))))))
+  (Function destroy<Box>
+    (Returns (Void))
+    (Param c (Reference (Struct Box)))
+    (Local r (Reference ?))
+    (Body
+      (Block
+        (VarDecl r
+          (UnaryOp AddrOf
+            (VarRef c)))
+        (ExprStmt
+          (Placeholder "pseudo-destructor receiver: argument has no type (r.Box(...))" @18:5)))))
+  (Function Bad<Box>::~Bad<Box>
+    (Returns (Void))
+    (Param this (Pointer (Struct Bad<Box>)))
+    (Body
+      (Block)))
+  (Entry main))

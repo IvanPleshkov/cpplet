@@ -1,0 +1,39 @@
+// #1051 C5, lower_call.cpp — an explicit destructor call whose RECEIVER has
+// no IR type. [expr.call]/5 makes `p->~T()` a no-op only when the receiver's
+// type is KNOWN and scalar (the pseudo-destructor case); lowering folded
+// "unknown" into that answer, so `r.~Box()` on a variable whose own type
+// never resolved silently destroyed NOTHING — the destructor's side effect
+// was lost, and for an owning class the resource stays live under an object
+// the program believes is dead. The non-destructor leg has reported this
+// since #979 ("member-call on non-class type"); this was the one exit that
+// swallowed the same evidence.
+//
+// `Bad<C>` is never defined, so `typename Bad<C>::type&` does not resolve and
+// `r` gets `(Reference ?)` while its initializer is fine, so the body is
+// reached at run time. Measured on cpplet.prefix: rc 50 — `v` was still 0,
+// i.e. `~Box` never ran. THIS program is not well-formed C++ either (clang:
+// implicit instantiation of undefined template 'Bad<Box>'), exactly as in
+// tree_interp/conditional_arm_untyped_diagnosed (#1044): it pins the
+// REJECTION, which is the honest answer for an operand nothing can type.
+
+struct Box {
+    int* p;
+    ~Box() { *p = 1; }
+};
+
+template <class T> struct Bad;
+
+template <class C>
+void destroy(C& c) {
+    typename Bad<C>::type& r = c;
+    r.~Box();
+}
+
+int main() {
+    int v = 0;
+    Box h;
+    h.p = &v;
+    destroy(h);
+    if (v != 1) return 50;   // 50 — the destructor was silently skipped
+    return 42;
+}

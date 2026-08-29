@@ -1,0 +1,3 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "pseudo-destructor receiver: argument has no type (r.Box(...))" (at 29:5)
+  #0 destroy<Box> called from 36:5
+  #1 main called from <entry>

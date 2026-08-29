@@ -1,0 +1,39 @@
+// #1051 C5, lower_call.cpp — a builtin functional cast `int(e)` whose
+// OPERAND has no IR type. The two remaining legs of that path both MINT a
+// type for the operand: the reference leg wraps it in an `LValueToRValue`
+// stamped with the destination type, the last one restamps the operand's own
+// node with it. For an operand that never had a type the stamp is the only
+// thing making it look typed, so a class value reached `int(...)`, became an
+// `int`-stamped struct payload, and the interpreter flattened it — silently,
+// which is the failure the `operator int()` rescue one branch above was
+// written for (#1069). Nothing can rescue an untyped operand: every
+// conversion leg needs a KNOWN class.
+//
+// Same `Bad<C>` shape as tree_interp/conditional_arm_untyped_diagnosed
+// (#1044): `r` gets `(Reference ?)` while its initializer is fine, so the
+// body runs. Measured on cpplet.prefix: rc 50 — `int(r)` handed back a value
+// that is not `s.a` and not a diagnostic. Ill-formed for clang too (undefined
+// template 'Bad<S>'; and `int(S)` has no conversion), so this pins the
+// REJECTION.
+
+struct S {
+    int a;
+    int b;
+};
+
+template <class T> struct Bad;
+
+template <class C>
+int val(C& c) {
+    typename Bad<C>::type& r = c;
+    return int(r);
+}
+
+int main() {
+    S s;
+    s.a = 7;
+    s.b = 9;
+    int n = val(s);
+    if (n != 7) return 50;   // 50 — the flattened restamp, no diagnostic
+    return 42;
+}

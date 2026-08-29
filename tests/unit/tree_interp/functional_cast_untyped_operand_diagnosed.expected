@@ -1,0 +1,3 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "functional cast operand: argument has no type (<BuiltinType>(...))" (at 29:12)
+  #0 val<S> called from 36:13
+  #1 main called from <entry>

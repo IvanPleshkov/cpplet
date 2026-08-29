@@ -1,0 +1,31 @@
+// #1051 C5 — IR shape behind tree_interp/pseudo_dtor_untyped_receiver_
+// diagnosed: `r.~Box()` on an untyped receiver used to lower to the
+// [expr.call]/5 no-op `(IntConst 0)` typed void — indistinguishable in the
+// dump from a real scalar pseudo-destructor — and is now the Placeholder.
+// The `q.~int()` line below is the genuine scalar pseudo-destructor and MUST
+// stay the no-op: the arm fires on a MISSING type, never on a known one.
+
+struct Box {
+    int* p;
+    ~Box() {}
+};
+
+template <class T> struct Bad;
+
+template <class C>
+void destroy(C& c) {
+    typename Bad<C>::type& r = c;
+    r.~Box();
+}
+
+void scalar_pseudo_dtor(int* q) {
+    using I = int;
+    q->~I();
+}
+
+int main() {
+    Box h;
+    h.p = 0;
+    destroy(h);
+    return 0;
+}
