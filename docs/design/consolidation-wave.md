@@ -346,9 +346,14 @@ sessions, delegable steps in the night runs):
    Selector side (#1062 #1071 #1069 #1086 #1091): `ConvInit{Copy,Direct}`
    threaded through `convert_arg_via_ctor`, `build_class_ctor_call_block`,
    `apply_user_conversion`; the #1062 explicit-ctor REPORT from the
-   argument route is withdrawn (#1095: a ctor argument reached it through
-   a pre-picked overload — cpplet's own src/compiler.cpp was refused) —
-   the diagnostic returns when the selector can prove a single candidate.
+   argument route was withdrawn for a day (#1089, #1095: cpplet's own src/
+   was refused) — both refusals were the report telling the truth about a
+   wrong pick UPSTREAM (the callsite-binding pass memoising a blind
+   `operator+=` pick; a declared-only cross-TU ctor sending a var-decl into
+   the aggregate route, whose positional field assignment reached the
+   report with the wrong target class). Both fixed on 2026-08-29
+   (a4d09141, 48433187); the report is re-armed by #1107 with the fully
+   armed self-interp sweep 198/198 under it.
 
    **B2 is DONE** (2026-08-28, base 27e5b59e): `ConsumerKind` /
    `SlotPolicy` / `OwnDecision` / `OwnedValue` are in lower_internal.h and
