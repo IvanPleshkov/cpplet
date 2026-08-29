@@ -8,6 +8,12 @@ namespace {
 // `[switch, ParenExpr, Block]` → SwitchStmt. The body is a plain
 // Block; `case`/`default` labels live inside it as ordinary children
 // (a flat layout — no nesting per case).
+//
+// A BRACELESS body (`switch (c) v = 9;`, `switch (c) case 1: v = 9;`)
+// is legal too ([stmt.switch]/2 takes any statement) and folds to the
+// same shape: the run is wrapped in a synthetic Block, which is both
+// the substatement's own scope ([stmt.pre]/2) and the one body shape
+// `Lowerer::lower_switch` accepts (#1016).
 class SwitchStmtRule : public Rule {
 public:
     std::string_view name() const override { return "switch-stmt"; }
@@ -46,15 +52,43 @@ public:
 
         // Optional `[[…]]` attribute between the condition and the
         // body (C++20 attributed-statement). Absorbed silently.
-        std::size_t body_idx = i + 2;
+        // Alive offsets, not raw arithmetic: a tombstone left by the
+        // paren-group / block firing that produced the header would
+        // otherwise hide the body until the next compaction (the same
+        // upgrade `if-stmt` already carries).
+        std::size_t body_idx = index_alive_offset(p, i, 2);
+        if (body_idx == static_cast<std::size_t>(-1)) return {};
         while (peek(p, body_idx)
                && peek(p, body_idx)->kind == NodeKind::AttributeList) {
-            ++body_idx;
+            const std::size_t nxt = index_alive_offset(p, body_idx, 1);
+            if (nxt == static_cast<std::size_t>(-1)) return {};
+            body_idx = nxt;
         }
         const Node* body = peek(p, body_idx);
-        if (!body || body->kind != NodeKind::Block) return {};
+        if (!body) return {};
 
-        auto rep = fresh(NodeKind::SwitchStmt, *k, *body);
+        // `body_end` is the slot of the LAST node the body occupies.
+        // Braced: the Block itself. Braceless: the `case`/`default`
+        // labels are FLAT siblings here (see the class comment), so
+        // the body is a run of labels followed by exactly ONE
+        // statement — a trailing label alone is an unfinished shape,
+        // and folding it would leave the labelled statement OUTSIDE
+        // the switch, where it would run unconditionally.
+        const bool braced = (body->kind == NodeKind::Block);
+        std::size_t body_end = body_idx;
+        if (!braced) {
+            while (peek(p, body_end)
+                   && (peek(p, body_end)->kind == NodeKind::CaseLabel
+                       || peek(p, body_end)->kind == NodeKind::DefaultLabel)) {
+                const std::size_t nxt = index_alive_offset(p, body_end, 1);
+                if (nxt == static_cast<std::size_t>(-1)) return {};
+                body_end = nxt;
+            }
+            const Node* last = peek(p, body_end);
+            if (!last || !is_stmt_kind(last->kind)) return {};
+        }
+
+        auto rep = fresh(NodeKind::SwitchStmt, *k, *peek(p, body_end));
         if (init_form) {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[1]));
@@ -72,8 +106,16 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         }
-        rep->children.push_back(std::move(p.children[body_idx]));
-        return {body_idx + 1 - i, std::move(rep)};
+        if (braced) {
+            rep->children.push_back(std::move(p.children[body_idx]));
+        } else {
+            auto blk = fresh(NodeKind::Block, *body, *peek(p, body_end));
+            for (std::size_t s = body_idx; s <= body_end; ++s) {
+                if (p.children[s]) blk->children.push_back(std::move(p.children[s]));
+            }
+            rep->children.push_back(std::move(blk));
+        }
+        return {body_end + 1 - i, std::move(rep)};
     }
 };
 

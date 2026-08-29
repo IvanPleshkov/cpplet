@@ -1,0 +1,233 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef a)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (SwitchStmt
+        (NameRef c)
+        (Block
+          (ExprStmt
+            (BinaryOp =
+              (NameRef v)
+              (IntegerLit 9)))))
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef b)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (SwitchStmt
+        (NameRef c)
+        (Block
+          (CaseLabel
+            (IntegerLit 1))
+          (ExprStmt
+            (BinaryOp =
+              (NameRef v)
+              (IntegerLit 9)))))
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef cc)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (SwitchStmt
+        (NameRef c)
+        (Block
+          (DefaultLabel)
+          (ExprStmt
+            (BinaryOp =
+              (NameRef v)
+              (IntegerLit 7)))))
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef d)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (SwitchStmt
+        (NameRef c)
+        (Block
+          (CaseLabel
+            (IntegerLit 1))
+          (CaseLabel
+            (IntegerLit 2))
+          (ExprStmt
+            (BinaryOp =
+              (NameRef v)
+              (IntegerLit 3)))))
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (SwitchStmt
+        (NameRef c)
+        (Block
+          (CaseLabel
+            (IntegerLit 1))
+          (IfStmt
+            (BinaryOp >
+              (NameRef c)
+              (IntegerLit 0))
+            (ExprStmt
+              (BinaryOp =
+                (NameRef v)
+                (IntegerLit 6))))))
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef k)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (SwitchStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef t)
+          (BinaryOp +
+            (NameRef c)
+            (IntegerLit 1)))
+        (NameRef t)
+        (Block
+          (CaseLabel
+            (IntegerLit 2))
+          (ExprStmt
+            (BinaryOp =
+              (NameRef v)
+              (IntegerLit 4)))))
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef m)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (IfStmt
+        (BinaryOp >
+          (NameRef c)
+          (IntegerLit 0))
+        (SwitchStmt
+          (NameRef c)
+          (Block
+            (DefaultLabel)
+            (ExprStmt
+              (BinaryOp =
+                (NameRef v)
+                (IntegerLit 8))))))
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef q)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (SwitchStmt
+        (NameRef c)
+        (Block
+          (EmptyStmt)))
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef n)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (SwitchStmt
+        (NameRef c)
+        (Block
+          (CaseLabel
+            (IntegerLit 1))
+          (ExprStmt
+            (BinaryOp =
+              (NameRef v)
+              (IntegerLit 1)))
+          (BreakStmt)))
+      (ReturnStmt
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef o)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef c)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 5))
+      (SwitchStmt
+        (NameRef c)
+        (Block))
+      (ReturnStmt
+        (NameRef v)))))

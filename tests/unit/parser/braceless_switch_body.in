@@ -1,0 +1,15 @@
+// #1016 — every braceless `switch` body shape folds to
+// SwitchStmt(cond, Block(...)): the run of flat `case`/`default`
+// labels plus the ONE statement they label is wrapped in a synthetic
+// Block, the same body shape the braced spelling produces.
+int a(int c) { int v = 5; switch (c) v = 9; return v; }
+int b(int c) { int v = 5; switch (c) case 1: v = 9; return v; }
+int cc(int c) { int v = 5; switch (c) default: v = 7; return v; }
+int d(int c) { int v = 5; switch (c) case 1: case 2: v = 3; return v; }
+int f(int c) { int v = 5; switch (c) case 1: if (c > 0) v = 6; return v; }
+int k(int c) { int v = 5; switch (int t = c + 1; t) case 2: v = 4; return v; }
+int m(int c) { int v = 5; if (c > 0) switch (c) default: v = 8; return v; }
+int q(int c) { int v = 5; switch (c) ; return v; }
+// Negatives: the braced spellings are unchanged.
+int n(int c) { int v = 5; switch (c) { case 1: v = 1; break; } return v; }
+int o(int c) { int v = 5; switch (c) { } return v; }

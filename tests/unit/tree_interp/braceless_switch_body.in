@@ -1,0 +1,87 @@
+// #1016 — a braceless `switch` body.
+//
+// [stmt.switch]/2 takes ANY statement as the switch body, not only a
+// compound one. Without a label nothing in it can be reached (the
+// switch jumps straight past it), which is exactly what the first
+// checks pin; the labelled spellings `switch (c) case 1: s;` DO jump
+// and are the interesting half. Before the fix the switch-stmt rule
+// only accepted a Block and the whole statement never folded: the
+// keyword stayed a bare `TokenKw` sibling and lowered to a
+// Placeholder that trapped at run time.
+
+// (a) plain braceless body — unreachable, v keeps its value.
+int a(int c) { int v = 5; switch (c) v = 9; return v; }
+
+// (b) one `case` label — reached only for the matching value.
+int b(int c) { int v = 5; switch (c) case 1: v = 9; return v; }
+
+// (c) `default:` — always reached.
+int cc(int c) { int v = 5; switch (c) default: v = 7; return v; }
+
+// (d) two labels on one statement.
+int d(int c) { int v = 5; switch (c) case 1: case 2: v = 3; return v; }
+
+// (e) the issue's leading-`*` spelling (an lvalue store through a
+//     pointer, which is also the shape #1015 fixed for if/while).
+int g = 0;
+void e(int* p) { switch (g) *p = 1; }
+
+// (f) the body is itself a compound statement — a braceless `if`
+//     nested in a braceless switch body.
+int f(int c) { int v = 5; switch (c) case 1: if (c > 0) v = 6; return v; }
+
+// (g) `break` as the whole labelled body — lowers to the switch's end
+//     label, so the following statement still runs.
+int h(int c) { int v = 5; switch (c) case 1: break; return v; }
+
+// (h) C++17 init-statement header with a braceless body.
+int k(int c) { int v = 5; switch (int t = c + 1; t) case 2: v = 4; return v; }
+
+// (i) a braceless switch as the braceless body of an `if`.
+int m(int c) { int v = 5; if (c > 0) switch (c) default: v = 8; return v; }
+
+// (j) negatives: the braced forms must be untouched.
+int n(int c) { int v = 5; switch (c) { case 1: v = 1; break; default: v = 2; } return v; }
+int o(int c) { int v = 5; switch (c) { } return v; }
+
+// (k) an empty statement as the body.
+int q(int c) { int v = 5; switch (c) ; return v; }
+
+// (l) the label-run boundary: a braceless body is ONE labelled
+//     statement, so the `case 3:` after it belongs to the OUTER
+//     switch (and the inner body falls through into it).
+int r(int a, int b) {
+    int v = 0;
+    switch (a) { case 1: switch (b) case 2: v = v + 1; case 3: v = v + 10; }
+    return v;
+}
+
+int main() {
+    if (a(1) != 5) return 50;   // 50: braceless body ran without a label
+    if (a(0) != 5) return 51;   // 51: same, non-matching value
+    if (b(1) != 9) return 52;   // 52: `case 1:` did not jump
+    if (b(2) != 5) return 53;   // 53: `case 1:` jumped on the wrong value
+    if (cc(7) != 7) return 54;  // 54: `default:` did not jump
+    if (d(1) != 3) return 55;   // 55: first of two labels
+    if (d(2) != 3) return 56;   // 56: second of two labels
+    if (d(3) != 5) return 57;   // 57: neither label matches
+    int v = 0;
+    e(&v);
+    if (g != 0) return 58;      // 58: `switch (g) *p = 1;` touched g
+    if (v != 0) return 59;      // 59: unlabelled `*p = 1` body ran
+    if (f(1) != 6) return 60;   // 60: nested braceless `if` body
+    if (f(2) != 5) return 61;   // 61: nested body reached without a match
+    if (h(1) != 5) return 62;   // 62: `break` as the labelled body
+    if (k(1) != 4) return 63;   // 63: init-statement + braceless body
+    if (k(5) != 5) return 64;   // 64: init-statement, no match
+    if (m(1) != 8) return 65;   // 65: braceless switch inside a braceless if
+    if (m(0) != 5) return 66;   // 66: the outer `if` did not guard it
+    if (n(1) != 1) return 67;   // 67: braced switch regressed (case)
+    if (n(9) != 2) return 68;   // 68: braced switch regressed (default)
+    if (o(1) != 5) return 69;   // 69: empty braced switch regressed
+    if (q(1) != 5) return 70;   // 70: `switch (c) ;` empty-statement body
+    if (r(1, 2) != 11) return 71;  // 71: inner hit then fall into outer case 3
+    if (r(1, 9) != 10) return 72;  // 72: inner missed, outer case 3 still runs
+    if (r(3, 0) != 10) return 73;  // 73: `case 3:` was swallowed by the inner
+    return 42;
+}
