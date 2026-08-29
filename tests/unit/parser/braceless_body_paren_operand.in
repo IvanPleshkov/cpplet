@@ -1,0 +1,20 @@
+// #1055 — the parse shape behind braceless_body_paren_operand:
+// a control-flow condition paren is never a CALLEE, so the body's
+// leading `(` opens a fresh operand instead of an argument list.
+// `(f)(1)` in body position must still be a CallExpr.
+int f(int x) { return x; }
+void g() {
+    int a = 1, b = 0, x = 0;
+    if (a) (b)++;
+    while (b) (b)--;
+    if constexpr (true) (b)++;
+    if (a) (x) = 3;
+    if (a) (x) + 1;
+    if (a) (f)(1);
+    if (a) (b)++; else (b)--;
+    for (int i = 0; i < 3; i = i + 1) (b)++;
+    // negatives: an ordinary parenthesised-callee call, and a call
+    // whose result feeds a binary operator.
+    x = (f)(2);
+    x = f(3) + 1;
+}

@@ -123,15 +123,20 @@ private:
         if (prev->kind != NodeKind::ParenExpr
             && prev->kind != NodeKind::ParenGroup) return false;
         // Hop back over the head's optional parts to the introducing
-        // keyword: `[[likely]]` attributes and `if constexpr`'s
-        // `constexpr`.
-        long back = -2;
-        const Node* head = peek(p, i, back);
-        while (head && (head->kind == NodeKind::AttributeList
-                        || is_kw(head, KeywordId::Constexpr))) {
-            head = peek(p, i, --back);
-        }
-        if (!head || head->kind != NodeKind::TokenKw) return false;
+        // keyword: `[[likely]]` attributes, `if constexpr`'s
+        // `constexpr` and `if consteval`. Table and walk are the
+        // shared ones (`condition_keyword_before`, rule_helpers.h,
+        // #1052 D6) — this was the eighth hand-rolled copy. It is the
+        // one caller that needs the offset the walk landed on, for the
+        // `do while (c) ;` case below, so the helper hands it back.
+        // COUPLING (review of #1055): `body_position` decides the body
+        // of every keyword in the shared table — the `switch` below
+        // absorbs an ADDED keyword, but REMOVING one from
+        // `is_condition_keyword` (unary_prefix's copy once omitted `for`)
+        // would silently kill `for (…) ;` here. Keep the table total.
+        long back = 0;
+        const Node* head = condition_keyword_before(p, i, -2, &back);
+        if (!head) return false;
         switch (head->keyword_id) {
             case KeywordId::If:
             case KeywordId::For:

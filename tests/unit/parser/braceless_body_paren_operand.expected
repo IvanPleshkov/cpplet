@@ -1,0 +1,113 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (NameRef x))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef g)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 1))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (IntegerLit 0))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 0))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (PostfixUnaryOp ++
+            (ParenExpr
+              (NameRef b)))))
+      (WhileStmt
+        (NameRef b)
+        (ExprStmt
+          (PostfixUnaryOp --
+            (ParenExpr
+              (NameRef b)))))
+      (IfStmt
+        (BoolLit true)
+        (ExprStmt
+          (PostfixUnaryOp ++
+            (ParenExpr
+              (NameRef b)))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (BinaryOp =
+            (ParenExpr
+              (NameRef x))
+            (IntegerLit 3))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (BinaryOp +
+            (ParenExpr
+              (NameRef x))
+            (IntegerLit 1))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (CallExpr
+            (ParenExpr
+              (NameRef f))
+            (ArgList
+              (IntegerLit 1)))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (PostfixUnaryOp ++
+            (ParenExpr
+              (NameRef b))))
+        (ExprStmt
+          (PostfixUnaryOp --
+            (ParenExpr
+              (NameRef b)))))
+      (ForStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef i)
+          (IntegerLit 0))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef i)
+            (IntegerLit 3)))
+        (BinaryOp =
+          (NameRef i)
+          (BinaryOp +
+            (NameRef i)
+            (IntegerLit 1)))
+        (ExprStmt
+          (PostfixUnaryOp ++
+            (ParenExpr
+              (NameRef b)))))
+      (ExprStmt
+        (BinaryOp =
+          (NameRef x)
+          (CallExpr
+            (ParenExpr
+              (NameRef f))
+            (ArgList
+              (IntegerLit 2)))))
+      (ExprStmt
+        (BinaryOp =
+          (NameRef x)
+          (BinaryOp +
+            (CallExpr
+              (NameRef f)
+              (ArgList
+                (IntegerLit 3)))
+            (IntegerLit 1)))))))

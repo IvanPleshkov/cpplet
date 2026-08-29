@@ -1,0 +1,70 @@
+// #1055 — a braceless control-flow body whose FIRST token is `(`.
+//
+// `if (a) (b)++;` used to fold `(a) (b)` into one CallExpr (callee =
+// the condition ParenExpr, argument = the body's paren), which
+// stranded the `if` keyword as a bare TokenKw; it lowered to a
+// Placeholder and trapped at run time. The condition-keyword
+// look-behind now guards `func-call` too, so the condition paren is
+// never claimed as a callee.
+//
+// The negatives at the end pin the one-sidedness: a real call whose
+// callee is parenthesised, and a call followed by `++`, must be
+// unaffected.
+
+int id(int x) { return x; }
+int twice(int x) { return x * 2; }
+
+typedef int (*fp_t)(int);
+fp_t pick(int) { return id; }
+
+int main() {
+    int a = 1, b = 0, x = 0, n = 0;
+
+    // 1. the issue's own shape: postfix `++` on a parenthesised body
+    if (a) (b)++;
+    if (b != 1) return 50;
+
+    // 2. the same in a `while` head, with `--`
+    while (b) (b)--;
+    if (b != 0) return 51;
+
+    // 3. `if constexpr` — the walk must hop over `constexpr`
+    if constexpr (true) (b)++;
+    if (b != 1) return 52;
+
+    // 4. an assignment whose LHS is the parenthesised body
+    if (a) (x) = 3;
+    if (x != 3) return 53;
+
+    // 5. a discarded-value binary expression as the body
+    if (a) (x) + 1;
+    if (x != 3) return 54;
+
+    // 6. a genuine call whose CALLEE is parenthesised, in body position
+    if (a) (n) = (id)(7);
+    if (n != 7) return 55;
+
+    // 7. braceless `for` body
+    for (int i = 0; i < 3; i = i + 1) (b)++;
+    if (b != 4) return 56;
+
+    // 8. braceless `else` body
+    if (!a) (b)++; else (b)--;
+    if (b != 3) return 57;
+
+    // 9. negative: `f(a)(b)` is a call through a returned pointer
+    n = pick(0)(9);
+    if (n != 9) return 58;
+
+    // 10. negative: `x(a)++` — a call result is still a postfix operand
+    //     (increment of an rvalue is ill-formed, so use it in an
+    //     expression that only needs the call to stay a call)
+    n = (id)(4) + twice(3);
+    if (n != 10) return 59;
+
+    // 11. the condition itself must still be a condition, not a call
+    if ((a)) (b)++;
+    if (b != 4) return 60;
+
+    return 42;
+}

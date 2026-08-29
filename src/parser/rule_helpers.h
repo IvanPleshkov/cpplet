@@ -407,9 +407,18 @@ inline bool is_condition_keyword(const Node* n) {
 // -2 when the paren sits at `i - 1` (unary-prefix, whose `i` is the
 // `*` / `&` operator). A fixed peek instead of this walk is exactly
 // what #1015's `if constexpr` half got wrong.
+//
+// `landed`, when non-null, receives the offset (relative to `i`) the
+// walk stopped at — i.e. the slot the returned keyword occupies. Only
+// `empty-stmt`'s `body_position` needs it, to look ONE slot further
+// left for the `do` of a `do while (c) ;` (#663); everything else
+// wants the keyword alone. It is written on every path, including the
+// refusing one, so a caller may use it to inspect what the walk
+// actually found.
 inline const Node* condition_keyword_before(const Node& parent,
                                             std::size_t i,
-                                            long start) {
+                                            long start,
+                                            long* landed = nullptr) {
     long back = start;
     const Node* h = peek(parent, i, back);
     while (h && (h->kind == NodeKind::AttributeList
@@ -417,6 +426,7 @@ inline const Node* condition_keyword_before(const Node& parent,
                  || is_kw(h, KeywordId::Consteval))) {
         h = peek(parent, i, --back);
     }
+    if (landed) *landed = back;
     return is_condition_keyword(h) ? h : nullptr;
 }
 

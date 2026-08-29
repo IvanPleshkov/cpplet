@@ -201,6 +201,23 @@ public:
         // invariant lives in the commit path, not here.
         const Node* left_of_call = (i > 0) ? peek(p, i, -1) : nullptr;
         if (left_of_call && is_type_kind(left_of_call->kind)) return {};
+        // Guard: `if (a) (b)++;` — the paren at `i` is the CONDITION of
+        // a control-flow head, and the paren that follows it opens the
+        // braceless BODY. Reading the pair as callee + argument list
+        // strands the keyword (the `TokenKw` then lowers to a
+        // Placeholder and traps at run time — #1055). This is the same
+        // question the other look-behind rules ask about a paren they
+        // are about to claim, so it uses the same table and the same
+        // walk (`condition_keyword_before`, rule_helpers.h, #1017).
+        // One-sided by construction: it only refuses when the callee is
+        // itself a ParenExpr AND a condition keyword sits behind it, so
+        // `f(a)(b)`, `x(a)++` and `if (a) (f)(1)` — whose callee `(f)`
+        // has the CONDITION paren, not the keyword, to its left — all
+        // still fold as calls.
+        if (callee->kind == NodeKind::ParenExpr && i > 0
+            && condition_keyword_before(p, i, -1)) {
+            return {};
+        }
         // Look-behind: a `>` immediately to our left that's the
         // closing punctuator of a still-unfolded template-arg-list
         // also means this is a declarator, not a call. The
