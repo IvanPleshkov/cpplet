@@ -73,7 +73,12 @@ prints the Placeholder delta against the previous run of the same TU —
 and `tools/placeholder-census.sh <dump>` clusters any dump's sites by
 reason and by file so a wave is ordered by impact, not by first sighting.
 Status, method and history: **docs/self-interp-recon.md** — read §3
-before trusting any number from them.
+before trusting any number from them. Two rules learned the hard way on
+2026-08-29: a sweep TIMEOUT (45 s per stage) is NOT a clean TU — re-run
+every timed-out TU alone (`self-interp-tu.sh`) before reading a sweep as
+green (two REJECTS-VALID of cpplet's own src/ hid behind the wall for
+hours, #1089 #1095); and a WIDENING diagnostic needs the sweep in its
+gate, because the unit suite and the full std suite both passed #1062.
 
 Both suites also honour `TIMEOUT=N` (default 60s per test; a hung test
 FAILs with `(TIMEOUT after Ns)` and its process group is SIGKILLed, so
