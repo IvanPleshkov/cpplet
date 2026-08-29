@@ -411,7 +411,6 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // `maybe_convert_arg_via_ctor` yields an ExprBlock already typed
         // as the parameter (reference-bound when the param is a
         // reference), so it must not be re-bound / re-decayed below.
-        ExplicitReportSuppress __ers(*this);  // #1089
         maybe_convert_arg_via_ctor(rhs_ir, rhs_pt, rhs_n,
                                    /*bind_reference=*/true,
                                    /*allow_class_arg=*/true);
@@ -442,7 +441,6 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         }
         // #266 — converting-ctor materialisation, as in the member
         // branch above.
-        ExplicitReportSuppress __ers(*this);  // #1089
         maybe_convert_arg_via_ctor(arg, pt, arg_n,
                                    /*bind_reference=*/true,
                                    /*allow_class_arg=*/true);
@@ -740,9 +738,8 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             }
             if (lhs_class_t && lhs_class_t->kind == TypeKind::Struct
                 && lhs_class_t->class_def) {
-                ExplicitReportSuppress __ers(*this);  // #1089
                 maybe_convert_arg_via_ctor(rhs_rv, lhs_class_t, n,
-                                           /*bind_reference=*/false);
+                                   /*bind_reference=*/false);
             }
         }
         // Bool ↔ Int integral promotion at the assign site
@@ -2179,9 +2176,8 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                           && multi->params[k + poff])
                              ? multi->params[k + poff]->type
                              : nullptr;
-            ExplicitReportSuppress __ers(*this);  // #1089
             maybe_convert_arg_via_ctor(arg, pt, *idx_ast[k],
-                                       /*bind_reference=*/false);
+                                   /*bind_reference=*/false);
             // D3 (lower_byval.cpp) — the index is a call ARGUMENT like
             // any other: `pass_arg` does the `to_rvalue` this line used
             // to do eagerly, binds a reference parameter, and builds
@@ -2240,9 +2236,8 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         if (method->is_static) {
             TypePtr spt = (!method->params.empty() && method->params[0])
                               ? method->params[0]->type : TypePtr{};
-            ExplicitReportSuppress __ers(*this);  // #1089
             maybe_convert_arg_via_ctor(arg, spt, *n.children[1],
-                                       /*bind_reference=*/false);
+                                   /*bind_reference=*/false);
             std::vector<IrNodePtr> one;
             one.push_back(pass_arg(std::move(arg), spt, *n.children[1]));
             return emit_static_subscript(*method, std::move(recv),
@@ -2255,7 +2250,6 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         // Without it the callee's key parameter holds a raw `const
         // char*` and any member call on it reads a field off a scalar.
         const TypePtr idx_pt = subscript_index_param_type(*method);
-        ExplicitReportSuppress __ers(*this);  // #1089
         maybe_convert_arg_via_ctor(arg, idx_pt, *n.children[1],
                                     /*bind_reference=*/false);
         // D3 (lower_byval.cpp) — one funnel: this site used to push the
@@ -2348,9 +2342,8 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             if (method->is_static) {
                 TypePtr spt = (!method->params.empty() && method->params[0])
                                   ? method->params[0]->type : TypePtr{};
-                ExplicitReportSuppress __ers(*this);  // #1089
                 maybe_convert_arg_via_ctor(idx, spt, *n.children[1],
-                                           /*bind_reference=*/false);
+                                   /*bind_reference=*/false);
                 std::vector<IrNodePtr> one;
                 one.push_back(pass_arg(std::move(idx), spt,
                                        *n.children[1]));
@@ -2360,9 +2353,8 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             base = materialize_if_class_prvalue(std::move(base), n);
             // #267 — see the resolved-target path above.
             const TypePtr idx_pt2 = subscript_index_param_type(*method);
-            ExplicitReportSuppress __ers(*this);  // #1089
             maybe_convert_arg_via_ctor(idx, idx_pt2, *n.children[1],
-                                        /*bind_reference=*/false);
+                                    /*bind_reference=*/false);
             // D3 (lower_byval.cpp) — one funnel, as on the pinned
             // path above. `idx` reached here already `to_rvalue`d
             // (the built-in array/pointer form below shares it), so a

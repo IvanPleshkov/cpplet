@@ -607,13 +607,14 @@ IrNodePtr Lowerer::own_class_prvalue(IrNodePtr val, TypePtr target,
 IrNodePtr Lowerer::own_converted_aggregate_element(IrNodePtr val,
                                                    TypePtr target,
                                                    const Node& src) {
-    // NOT armed (#1095): this entry also serves the ARGUMENTS of a
-    // pre-picked constructor call (`Preprocessor p(…, cpp_standard_)` in
-    // src/compiler.cpp reached it for a ctor chosen from an overload set
-    // and was refused naming `vector<std::size_t>`'s explicit ctor), so
-    // "exactly one candidate" is not provable here either. The #1062
-    // explicit report stays withdrawn until the selector can prove it;
-    // the tests that pin it carry a `.skip` citing #1095.
+    // The #1062 explicit report fires here too (through
+    // `convert_arg_via_ctor`). It was withdrawn for a day because this
+    // entry also served the positional field assignments the aggregate
+    // route made for a class whose ctor is DECLARED-ONLY in the TU
+    // (`Preprocessor p(…, cpp_standard_)` in src/compiler.cpp was refused
+    // naming `vector<std::size_t>`'s explicit ctor); #1095 closed that
+    // route, so a class-typed target here is one the program really
+    // initialises element-wise.
     if (val && val->kind != IrKind::Placeholder && target
         && target->kind == TypeKind::Struct && target->class_def) {
         // One-sided: declines when no viable converting constructor

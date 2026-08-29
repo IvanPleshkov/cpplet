@@ -2495,7 +2495,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     // #1071's diagnosis reaches the declared-object sites too: a global
     // or NSDMI whose only viable ctor is `explicit` is ill-formed, and
     // these are provable sites (unlike the operator paths b4814798's
-    // `explicit_report_suppressed_` covers), so report rather than fall
+    // withdrawal covered, since lifted), so report rather than fall
     // through to the aggregate path with a raw operand in a class slot.
     if (!ctor && pick.blocked_explicit) {
         report_blocked_explicit_init(site, cls);

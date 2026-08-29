@@ -3960,8 +3960,15 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // += text;` with an untyped `text` reported "only constructor ... is
     // explicit" and rejected cpplet's own merge_out_of_line_template_
     // members.cpp. An untyped source stays on the silent pre-#1062 path.
-    if (!ctor && !allow_explicit && !type_unusable(*arg)
-        && !explicit_report_suppressed_) {   // #1089: operator paths
+    // The report was WITHDRAWN on 2026-08-29 night (b4814798, 0a0a9e20)
+    // after it refused two more TUs of cpplet's own src/ — both were the
+    // report telling the truth about a wrong pick upstream: #1089 (the
+    // callsite-binding pass memoised a blind `operator+=` pick) and
+    // #1095 (a declared-only cross-TU ctor sent a var-decl into the
+    // aggregate route, whose positional field assignment reached here
+    // with the wrong target class). Both fixed the same day; re-armed
+    // with the full self-interp sweep clean under it.
+    if (!ctor && !allow_explicit && !type_unusable(*arg)) {
         blocked_explicit = pick_constructor(class_t->class_def, {probe_t});
         if (blocked_explicit && !blocked_explicit->is_explicit) {
             blocked_explicit = nullptr;

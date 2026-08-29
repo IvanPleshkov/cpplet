@@ -5,8 +5,10 @@
 // Before the fix `build_global_ctor_construct` ran the unfiltered pick,
 // silently constructed through the explicit ctor and the program ran.
 //
-// These are provable sites — unlike the operator paths b4814798's
-// `explicit_report_suppressed_` covers — so they REPORT.
+// These are provable sites (the var-decl and declared-object selectors
+// carry the #1095 scalar-source guard) — so they REPORT. The operator
+// paths' report was withdrawn for a day (#1089 #1095) and re-armed by
+// #1107.
 
 struct E {
     int v;

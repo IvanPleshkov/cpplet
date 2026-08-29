@@ -2348,36 +2348,6 @@ private:
     // object over instead of copying it. Searches innermost frame
     // first and removes at most one entry.
     void unregister_temp(Variable* v);
-    // #1089 — the operator-overload picker can rank a candidate that
-    // needs a user conversion above an exact match (`std::string +=
-    // std::string_view` picks `operator+=(const basic_string&)`), so on
-    // the operator paths the #1062 "only constructor that matches is
-    // explicit" report cannot prove what it says: while this is set,
-    // `convert_arg_via_ctor` stays on the silent pre-#1062 path. Set by
-    // the RAII guard below at lower_operators.cpp's five conversion
-    // sites; lifted when #1089 fixes the ranking.
-    // Default TRUE since the second sweep finding (#1095): the by-value
-    // ARGUMENT route reaches `convert_arg_via_ctor` after a CALL overload
-    // pick that can be wrong the same way (src/compiler.cpp's
-    // `preprocessor.run(…, cpp_standard_)` was refused naming
-    // `vector<std::size_t>`'s explicit ctor), so the report is ARMED only
-    // where the candidate is provably the only one — today NOWHERE
-    // (`ExplicitReportArm` has no user: the element entry also serves
-    // pre-picked ctor arguments, #1095). The var-decl picker has its own
-    // report with its own scalar-only guard (lower_class_init.cpp).
-    bool explicit_report_suppressed_ = true;
-    struct ExplicitReportArm {
-        Lowerer& lo; bool prev;
-        explicit ExplicitReportArm(Lowerer& l)
-            : lo(l), prev(l.explicit_report_suppressed_) { lo.explicit_report_suppressed_ = false; }
-        ~ExplicitReportArm() { lo.explicit_report_suppressed_ = prev; }
-    };
-    struct ExplicitReportSuppress {
-        Lowerer& lo; bool prev;
-        explicit ExplicitReportSuppress(Lowerer& l)
-            : lo(l), prev(l.explicit_report_suppressed_) { lo.explicit_report_suppressed_ = true; }
-        ~ExplicitReportSuppress() { lo.explicit_report_suppressed_ = prev; }
-    };
     // #1012 — the slot a prvalue expression computes its result object
     // in, or null when it has none. Peels the block/`Materialize`
     // wrappers the builders produce.
