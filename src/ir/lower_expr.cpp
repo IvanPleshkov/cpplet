@@ -392,6 +392,114 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 if (!operand_lv) {
                     return placeholder(n, "cast: operand didn't lower");
                 }
+                // #1091 — a REFERENCE target reaches the source
+                // class's conversion operators too. The two arms that
+                // run one (the scalar arm and the #494 class→class
+                // arm, both below) are gated on `is_scalar_kind` /
+                // `target_type->kind == Struct`, which a `Reference`
+                // satisfies NEITHER — and this arm returns before
+                // either is reached. So `static_cast<int&>(w)` for a
+                // `W` with `operator int&()` degraded to
+                // `AddrOf(w)` restamped `int&`: the struct's own
+                // payload read back through an int reference.
+                //
+                // Matching is on the operator's RETURN TYPE, not its
+                // spelling (the decl is synthesised as
+                // `operator int`, with the `&` only in the return
+                // type). Reference types are canonical in the arena,
+                // so `int&` and `int&&` are distinct and must agree,
+                // while `const int&` IS `int&` — the IR carries no cv
+                // bit, which is also why a const-only binding
+                // (`static_cast<const int&>(w)` off an
+                // `operator int()` prvalue) is not attempted here.
+                // A named cast is direct-initialisation
+                // ([expr.static.cast]/4), so an `explicit` conversion
+                // operator is a candidate.
+                Class* src_cls = nullptr;
+                if (operand_lv->type
+                    && operand_lv->type->kind != TypeKind::Pointer) {
+                    // `class_of_operand` answers Yes for a POINTER to
+                    // a class as well; a pointer operand is not an
+                    // object of that class and must not run its
+                    // conversion operator.
+                    src_cls = class_of_operand(*operand_lv)
+                                  .class_or_null_folding_unknown();
+                }
+                TypePtr referent = target_type->pointee;
+                if (src_cls && referent
+                    && referent->kind == TypeKind::Struct
+                    && referent->class_def) {
+                    // A base ⇄ derived reference cast is a STANDARD
+                    // conversion and outranks any user-defined one, so
+                    // it keeps the plain restamp below even when the
+                    // source happens to declare `operator Base&()`.
+                    std::vector<std::size_t> path;
+                    bool ambig = false;
+                    if (referent->class_def == src_cls
+                        || path_to_subobject(src_cls, referent->class_def,
+                                             path, ambig)
+                        || ambig
+                        || path_to_subobject(referent->class_def, src_cls,
+                                             path, ambig)
+                        || ambig) {
+                        src_cls = nullptr;
+                    }
+                }
+                // `reinterpret_cast<int&>(w)` reinterprets the object
+                // representation — it never runs a conversion function
+                // ([expr.reinterpret.cast]); only static_cast, the
+                // C-style cast and the functional form do (#1091 review).
+                if (n.keyword_id == KeywordId::ReinterpretCast) src_cls = nullptr;
+                if (src_cls) {
+                    Function* op_fn = nullptr;
+                    std::size_t matches = 0;
+                    for (Function* m : src_cls->methods) {
+                        if (!m || m->owning_class != src_cls) continue;
+                        if (!is_conversion_op(m)) continue;
+                        TypePtr rt = m->return_type;
+                        if (!rt || rt->kind != TypeKind::Reference) continue;
+                        if (rt->ref_is_rvalue != target_type->ref_is_rvalue) {
+                            continue;
+                        }
+                        if (rt->pointee != referent) continue;
+                        if (!op_fn) op_fn = m;
+                        ++matches;
+                    }
+                    // Two operators with the same IR return type (the IR
+                    // has no cv bit: `operator int&()` beside
+                    // `operator const int&() const`, #1093) — a pick by
+                    // declaration order would be a silent wrong value;
+                    // keep the plain restamp until the selector ranks
+                    // by `this`-constness.
+                    if (matches > 1) op_fn = nullptr;
+                    if (op_fn) {
+                        // The operator is called on the referent, so
+                        // the receiver is the operand as an LVALUE
+                        // (a prvalue is materialised first) and
+                        // `AddrOf` over it is the `this` argument —
+                        // the same shape the scalar arm below builds.
+                        IrNodePtr recv = materialize_if_class_prvalue(
+                            std::move(operand_lv), n);
+                        if (!recv) {
+                            return placeholder(
+                                n, "cast: operand didn't lower");
+                        }
+                        auto this_addr = make_node(IrKind::UnaryOp, n);
+                        this_addr->un_op = UnOp::AddrOf;
+                        this_addr->type = module_->types.pointer_to(
+                            module_->types.struct_of(src_cls));
+                        this_addr->children.push_back(std::move(recv));
+                        auto call = make_node(IrKind::Call, n);
+                        call->callee = op_fn;
+                        call->type = op_fn->return_type;
+                        call->children.push_back(std::move(this_addr));
+                        // The call yields a `Value*` payload already,
+                        // which is exactly what a reference cell
+                        // stores; `bind_ref` passes such a node
+                        // through untouched.
+                        return call;
+                    }
+                }
                 IrNodePtr ref = bind_ref(std::move(operand_lv), target_type, n);
                 if (ref && ref->kind == IrKind::UnaryOp
                     && ref->un_op == UnOp::AddrOf) {

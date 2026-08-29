@@ -1,0 +1,61 @@
+(Module
+  (Class W
+    (Field p (Pointer (Int 32 signed)))
+    (Methods operator int ~W))
+  (Class B
+    (Field b (Int 32 signed))
+    (Methods ~B))
+  (Class D
+    (Field B (Struct B))
+    (Field d (Int 32 signed))
+    (Methods ~B ~D))
+  (Function W::operator int
+    (Returns (Reference (Int 32 signed)))
+    (Param this (Pointer (Struct W)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (FieldAccess W.p
+                  (UnaryOp Deref
+                    (VarRef this))))))))))
+  (Function conv
+    (Returns (Reference (Int 32 signed)))
+    (Param w (Reference (Struct W)))
+    (Body
+      (Block
+        (Return
+          (Call operator int
+            (UnaryOp AddrOf
+              (VarRef w)))))))
+  (Function slice
+    (Returns (Reference (Struct B)))
+    (Param d (Reference (Struct D)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (VarRef d))))))
+  (Function W::~W
+    (Returns (Void))
+    (Param this (Pointer (Struct W)))
+    (Body
+      (Block)))
+  (Function B::~B
+    (Returns (Void))
+    (Param this (Pointer (Struct B)))
+    (Body
+      (Block)))
+  (Function D::~D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~B
+            (UnaryOp AddrOf
+              (FieldAccess D.B
+                (UnaryOp Deref
+                  (VarRef this))))))))))

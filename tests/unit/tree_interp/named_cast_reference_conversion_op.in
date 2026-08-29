@@ -1,0 +1,66 @@
+// #1091 — a REFERENCE target of a named cast must reach the source
+// class's conversion operators.
+struct W {
+    int* p;
+    operator int&() const { return *p; }
+};
+struct M {
+    int v;
+    operator int&&() { return static_cast<int&&>(v); }
+};
+struct V {
+    int v;
+    operator int() const { return v + 100; }
+};
+struct B { int b; };
+struct D : B { int d; };
+struct T { int t; };
+struct S {
+    T* q;
+    operator T&() const { return *q; }
+};
+
+int main() {
+    // 1. `static_cast<X&>(obj)` runs `operator int&` and the result is
+    //    an LVALUE bound to the reference: writing through it writes
+    //    the referent.
+    int x = 42;
+    W w{&x};
+    int& r = static_cast<int&>(w);
+    if (r != 42) return 50;                       // 50
+    r = 7;
+    if (x != 7) return 51;                        // 51
+    // 2. a `const` reference target is the same IR type.
+    const int& cr = static_cast<const int&>(w);
+    if (cr != 7) return 52;                       // 52
+    // 3. an rvalue-reference target picks `operator int&&`, not
+    //    `operator int` — the reference form is part of the identity.
+    M m{5};
+    int&& rr = static_cast<int&&>(m);
+    if (rr != 5) return 53;                       // 53
+    rr = 9;
+    if (m.v != 9) return 54;                      // 54
+    // 4. a VALUE target is unchanged: `operator int` still runs.
+    V vv{5};
+    if (static_cast<int>(vv) != 105) return 55;   // 55
+    // 5. a class-typed reference target that is a BASE of the operand
+    //    stays the plain restamp — no conversion operator involved.
+    D d{};
+    d.b = 3;
+    d.d = 4;
+    B& br = static_cast<B&>(d);
+    if (br.b != 3) return 56;                     // 56
+    br.b = 11;
+    if (d.b != 11) return 57;                     // 57
+    // 6. an UNRELATED class reference target does run `operator T&`.
+    T t{21};
+    S s{&t};
+    T& tr = static_cast<T&>(s);
+    if (tr.t != 21) return 58;                    // 58
+    tr.t = 22;
+    if (t.t != 22) return 59;                     // 59
+    // 7. the C-style spelling of the same cast.
+    int& r2 = (int&)w;
+    if (r2 != 7) return 60;                       // 60
+    return 42;
+}

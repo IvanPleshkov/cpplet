@@ -1,0 +1,14 @@
+// #1091 — the IR shape of a REFERENCE-target named cast that reaches a
+// conversion operator: a `Call` to `W::operator int` (return type
+// `(Reference (Int 32 signed))`), NOT `AddrOf(VarRef w)` restamped
+// `int&`. The derived → base reference cast beside it must stay the
+// plain `AddrOf` restamp.
+struct W {
+    int* p;
+    operator int&() const { return *p; }
+};
+struct B { int b; };
+struct D : B { int d; };
+
+int& conv(W& w) { return static_cast<int&>(w); }
+B& slice(D& d) { return static_cast<B&>(d); }
