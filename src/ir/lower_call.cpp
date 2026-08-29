@@ -2979,9 +2979,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                                   /*allow_explicit=*/false);
                     if (dst) {
                         IrNodePtr recv = lower_expr(*args.children[0]);
+                        // #1069 — a functional cast is direct-init
+                        // ([expr.type.conv]/2); `dst` was already
+                        // vetted against [over.match.conv]/1 above.
                         IrNodePtr conv = recv
                             ? apply_user_conversion(std::move(recv),
-                                                    dst, n)
+                                                    dst, n,
+                                                    ConvInit::Direct)
                             : nullptr;
                         if (conv && conv->kind == IrKind::Call) {
                             inner = std::move(conv);
@@ -3981,6 +3985,31 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             if (!ctor) ctor_tmpl_conv_misses_.insert(key);
         }
     }
+    // #1069 — the rescue above deduces and instantiates directly; it
+    // never passes through `pick_constructor_by_types`, so it is the
+    // one route by which an `explicit` ctor can still reach a
+    // COPY-initialisation after #1062: `template<class T> explicit
+    // W(const T&)` as W's only ctor makes `take(7)` (parameter `W w`)
+    // compile and run, which clang rejects. The one-line closure is
+    //
+    //     if (ctor && !allow_explicit && ctor->is_explicit) {
+    //         if (!blocked_explicit) blocked_explicit = ctor;
+    //         ctor = nullptr;
+    //     }
+    //
+    // plus propagating the template's `DeclModifierList` into the late
+    // instance (`instantiate_member_template_late` collects it with an
+    // EMPTY `DeclMods`, so the instance's `is_explicit` is always
+    // false). Both are written and verified, and both are held back:
+    // std/string's `operator basic_string_view<CharT, Traits>()` never
+    // FOLDS (a conversion-function-id whose target is a template-id is
+    // left as loose `OperatorName` + `<` … `>` tokens by the parser, so
+    // the operator is absent from basic_string's method list), and
+    // `sv == s` only ever compiled because string_view's `explicit`
+    // range ctor template silently stood in for it. Closing this leg
+    // therefore turns an accepts-invalid into a REJECTS-VALID on
+    // tests/std/string_view/mixed_operand_compare.in. BLOCKED on that
+    // parser gap; 15-line repro in the #1069 report.
     // #1062 — the candidate every gate below vets. It is the real pick
     // unless the only viable ctor was excluded by [over.match.copy]/1,
     // in which case it is that excluded one and the gates decide

@@ -686,8 +686,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 if (!subject) {
                     return placeholder(n, "cast: operand didn't lower");
                 }
+                // #1069 — a named cast is DIRECT-initialisation
+                // ([expr.static.cast]/4), where an `explicit`
+                // conversion function IS a candidate.
                 IrNodePtr conv =
-                    apply_user_conversion(std::move(subject), target_type, n);
+                    apply_user_conversion(std::move(subject), target_type, n,
+                                          ConvInit::Direct);
                 // The helper returns its argument untouched when no
                 // operator matched; it fired iff the result now names
                 // the target class.

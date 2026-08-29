@@ -2917,8 +2917,23 @@ private:
     // unconditionally. Shared by `lower_var_decl` (copy-init) and
     // `lower_call_args` (by-value argument binding) — the same
     // conversion has to fire in both positions.
+    //
+    // #1069 — [over.match.conv]/1 the other way round from #1062: an
+    // `explicit` conversion FUNCTION is a candidate only for
+    // direct-initialisation and contextual conversions, so at a
+    // COPY-init site (`ConvInit::Copy`, the default and what all but
+    // the cast callers are) it must not be selected. Before this the
+    // arm ignored `is_explicit` entirely and `int f(int); S s; f(s);`
+    // with `explicit operator int` ran and returned s.v.
+    //
+    // The contextual-conversion contexts do NOT come through here —
+    // `if (s)` / `while (s)` / `!s` / `s && t` / `s ? a : b` go through
+    // `contextual_to_bool`, and `switch (s)` through
+    // `contextual_to_integral`, neither of which calls this helper —
+    // so `explicit operator bool` keeps working at every one of them.
     IrNodePtr apply_user_conversion(IrNodePtr expr, TypePtr dst,
-                                    const Node& src) {
+                                    const Node& src,
+                                    ConvInit init_ctx = ConvInit::Copy) {
         if (!expr || !expr->type || !dst) return expr;
         // A `const F&` parameter reaches here typed `Reference(Struct)`;
         // the referent's class owns the conversion operator and `AddrOf`
@@ -2931,12 +2946,133 @@ private:
         }
         if (self->kind != TypeKind::Struct || !self->class_def) return expr;
         Class* cls = self->class_def;
+        const bool allow_explicit = init_ctx == ConvInit::Direct;
         Function* op_fn = nullptr;
         if (is_scalar_kind(dst)) {
-            op_fn = find_scalar_conversion_op(cls, dst);
+            op_fn = find_scalar_conversion_op(cls, dst, allow_explicit);
             // #783 — a conversion-operator TEMPLATE has no concrete
             // method until it is instantiated for this target.
-            if (!op_fn) op_fn = try_instantiate_conversion_template(cls, dst, src);
+            if (!op_fn) {
+                op_fn = try_instantiate_conversion_template(cls, dst, src);
+                // #1069 — a conversion-operator template is subject to
+                // the same candidate-set rule; the instance carries the
+                // `explicit` of the template it came from.
+                if (op_fn && !allow_explicit && op_fn->is_explicit) {
+                    op_fn = nullptr;
+                }
+            }
+            if (!op_fn && !allow_explicit) {
+                // #1069 — no NON-explicit operator produces `dst`
+                // EXACTLY. That is not yet a rejection: the class may
+                // still have a non-explicit operator to ANOTHER scalar
+                // that a standard conversion then takes to `dst`
+                // ([over.ics.user] — one user-defined conversion plus a
+                // standard conversion sequence). `pick_builtin_operand_
+                // conversion` with `allow_explicit=false` answers both
+                // questions in one call: it returns that unique
+                // non-explicit destination when there is one, and
+                // otherwise null with `*blocked` naming the explicit
+                // operator whose suppression is then provably the sole
+                // reason no conversion was found.
+                //
+                // So when it returns a destination, LOWER THROUGH IT
+                // and let the scalar conversion follow — the shape
+                // `contextual_to_integral` already builds. `struct X {
+                // explicit operator bool(); operator int(); }; bool b =
+                // x;` is VALID and must run through `operator int`;
+                // returning `expr` untouched here (round 1 of this fix)
+                // dropped a raw struct into a scalar slot, a silent
+                // wrong value on a valid program. The arithmetic guard
+                // keeps that to conversions the standard actually has:
+                // `long` -> `int` / `bool` yes, `long` -> a POINTER
+                // `dst` no, and there the pre-#1069 selection stands
+                // (one-sided in the ACCEPTING direction — no worse than
+                // before, and never a garbage value).
+                //
+                // With no non-explicit operator at all the program is
+                // rejected. `dst` being scalar also means no converting
+                // CONSTRUCTOR can rescue the operand at the caller, so
+                // nothing later will make it valid again.
+                //
+                // Anti-cascade: a class-typed `BinaryOp` / `UnaryOp` is
+                // not a legitimate operand at all — a BUILT-IN operator
+                // never yields a class, so its type says its own
+                // lowering already failed, and
+                // `convert_class_operands_for_builtin` has already
+                // reported that failure at the operator itself. `int a
+                // = o + 1;` with `explicit operator int` is ONE
+                // ill-formed line, and clang reports it once.
+                Function* blocked = nullptr;
+                const bool from_failed_builtin_op =
+                    expr->kind == IrKind::BinaryOp
+                    || expr->kind == IrKind::UnaryOp;
+                const TypePtr via = from_failed_builtin_op
+                    ? nullptr
+                    : pick_builtin_operand_conversion(cls, dst,
+                                                      /*allow_explicit=*/false,
+                                                      &blocked);
+                if (via) {
+                    op_fn = (is_arithmetic_kind(dst) && is_arithmetic_kind(via))
+                        ? find_scalar_conversion_op(cls, via,
+                                                    /*allow_explicit=*/false)
+                        : find_scalar_conversion_op(cls, dst,
+                                                    /*allow_explicit=*/true);
+                }
+                if (!op_fn) {
+                    // `pick_builtin_operand_conversion` returns null with
+                    // `*blocked` set for TWO reasons: the class has no
+                    // non-explicit scalar conversion at all (explicitness
+                    // IS the reason — provable, reported below), or it has
+                    // two with DISTINCT destinations. The second is NOT
+                    // provably ill-formed: cpplet ranks no standard
+                    // conversions, and clang accepts `operator char` +
+                    // `operator long` → `int` by promotion rank (#1069 r2
+                    // review finding 1). So an "ambiguity" keeps the
+                    // pre-#1069 selection — accepting direction only.
+                    bool has_non_explicit_scalar_op = false;
+                    for (Function* m : cls->methods) {
+                        if (!m || m->owning_class != cls) continue;
+                        if (!is_conversion_op(m)) continue;
+                        if (m->is_explicit) continue;
+                        if (!is_scalar_kind(m->return_type)) continue;
+                        has_non_explicit_scalar_op = true;
+                        break;
+                    }
+                    if (has_non_explicit_scalar_op) {
+                        op_fn = find_scalar_conversion_op(cls, dst,
+                                                          /*allow_explicit=*/true);
+                        // No operator to `dst` itself: take the first
+                        // non-explicit ARITHMETIC operator and let the
+                        // standard conversion follow — a plausible value
+                        // (clang's promotion pick for `char`/`long` → `int`)
+                        // instead of the raw struct prefix left in the slot.
+                        if (!op_fn && is_arithmetic_kind(dst)) {
+                            for (Function* m : cls->methods) {
+                                if (!m || m->owning_class != cls) continue;
+                                if (!is_conversion_op(m) || m->is_explicit) continue;
+                                if (!is_arithmetic_kind(m->return_type)) continue;
+                                op_fn = m;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!op_fn) {
+                    if (!from_failed_builtin_op && blocked
+                        && !deleted_call_reported_.count(NodeKey{&src})) {
+                        deleted_call_reported_.insert(NodeKey{&src});
+                        std::string msg =
+                            "no viable conversion in copy-initialisation: "
+                            "the only conversion function of '";
+                        msg.append(cls->name.data(), cls->name.size());
+                        msg += "' that matches is explicit: '";
+                        msg.append(blocked->name.data(), blocked->name.size());
+                        msg += "'";
+                        report_lowering_error(diag_loc(src), std::move(msg));
+                    }
+                    return expr;
+                }
+            }
         } else if (dst->kind == TypeKind::Struct && dst->class_def
                    && dst->class_def != cls) {
             // Same class is a plain copy; base/derived slicing and
@@ -2952,6 +3088,16 @@ private:
             for (Function* m : cls->methods) {
                 if (!m || m->owning_class != cls) continue;
                 if (!is_conversion_op(m)) continue;
+                // #1069 — [over.match.conv]/1 again. Blocking is
+                // SILENT here, unlike the scalar arm: `dst` is a class,
+                // so every caller of this helper runs the mirror
+                // converting-CTOR direction (`maybe_convert_arg_via_
+                // ctor`, #516/#649) right afterwards, and `U(S)` is the
+                // candidate copy-init actually selects once the
+                // explicit `S::operator U` is excluded. That path owns
+                // the diagnosis (#1062's `blocked_explicit`), so
+                // reporting here would reject valid programs.
+                if (!allow_explicit && m->is_explicit) continue;
                 if (m->return_type->kind != TypeKind::Struct
                     || m->return_type->class_def != dst_cls) continue;
                 op_fn = m; break;
@@ -3038,7 +3184,13 @@ private:
                 }
                 return;
             }
-            side = apply_user_conversion(std::move(side), dst, src);
+            // #1069 — `dst` came out of `pick_builtin_operand_
+            // conversion` with this site's own [over.match.conv]/1
+            // policy already applied (`allow_explicit` above, which
+            // the `&&` / `||` contextual carve-out sets), so the
+            // helper must not re-filter and undo it.
+            side = apply_user_conversion(std::move(side), dst, src,
+                                         ConvInit::Direct);
         };
         conv(lhs, lt, rt);
         conv(rhs, rt, lt);

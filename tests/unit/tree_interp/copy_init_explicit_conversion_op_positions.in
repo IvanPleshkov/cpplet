@@ -1,0 +1,76 @@
+// #1069 companion — the two directions the fix must keep apart in
+// `apply_user_conversion`.
+//
+// (a) An `explicit` conversion function stays a candidate everywhere
+//     [over.match.conv]/1 says it is: DIRECT-initialisation
+//     (`T x(e)`, `T x{e}`, `static_cast<T>(e)`, a functional cast) and
+//     the CONTEXTUAL conversions to bool (`if` / `while` / `for` /
+//     `!` / `&&` / `||` / `?:`). The contextual ones do not go through
+//     `apply_user_conversion` at all — `contextual_to_bool` owns them —
+//     and this test is what pins that they stay out of its way.
+//
+// (b) A NON-explicit conversion function still fires at every
+//     copy-initialisation position the fix touches: a by-value
+//     argument, a `T x = e;` initialiser, and a `return e;` operand.
+//
+// Verified against clang: this file exits 42 there too.
+
+struct P {
+    int v;
+    explicit operator bool() const { return v != 0; }
+};
+
+struct Q {
+    int v;
+    explicit operator int() const { return v; }
+};
+
+struct R {
+    int v;
+    operator int() const { return v; }   // NOT explicit
+};
+
+int take(int x) { return x; }
+int give(R r) { return r; }              // copy-init of the return value
+
+int main() {
+    // ---- (a) explicit conversions at their legal positions ----
+    P a{1};
+    P z{0};
+    int n = 0;
+    if (a) n += 1;
+    if (!z) n += 2;
+    while (a.v) { a.v = 0; n += 4; }
+    P b{5};
+    if (b && a.v == 0) n += 8;
+    if (z || b) n += 16;
+    n += b ? 32 : 0;
+    for (P c{3}; c; c.v = 0) n += 64;
+    if (n != 127) return 50;             // 1+2+4+8+16+32+64
+
+    // static_cast / direct-init / brace-direct-init of a scalar
+    if (!static_cast<bool>(b)) return 51;
+    bool d1(b);
+    if (!d1) return 52;
+    bool d2{b};
+    if (!d2) return 53;
+
+    Q q{9};
+    if (static_cast<int>(q) != 9) return 54;
+    int e1(q);
+    if (e1 != 9) return 55;
+    int e2{q};
+    if (e2 != 9) return 56;
+    if (int(q) != 9) return 57;          // functional cast
+
+    // ---- (b) non-explicit conversions at copy-init positions ----
+    R r{11};
+    if (take(r) != 11) return 58;        // by-value argument
+    int c1 = r;                          // `T x = e;`
+    if (c1 != 11) return 59;
+    if (give(r) != 11) return 60;        // `return e;`
+    if (r + 1 != 12) return 61;          // built-in operand (#619)
+    switch (r) { case 11: break; default: return 62; }
+
+    return 42;
+}

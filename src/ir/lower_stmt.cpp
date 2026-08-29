@@ -459,7 +459,12 @@ IrNodePtr Lowerer::contextual_to_integral(IrNodePtr subj, const Node& src) {
         if (!same_scalar_type(only, rt)) return subj;
     }
     if (!only) return subj;
-    return apply_user_conversion(std::move(subj), only, src);
+    // #1069 — `only` was picked from the NON-explicit operators just
+    // above ([stmt.switch]/2's "contextually implicitly converted"),
+    // so the candidate set is already the right one; `Direct` keeps
+    // the helper from filtering the same set twice.
+    return apply_user_conversion(std::move(subj), only, src,
+                                 ConvInit::Direct);
 }
 
 // A controlling condition is a full-expression ([intro.execution]/5):
@@ -4425,8 +4430,27 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // runs at the by-value argument site in
             // `lower_call_args`, so `f(ymd)` converts like
             // `sys_days d = ymd;` does.
+            // #1069 — which INITIALISATION this declarator is decides
+            // whether an `explicit` conversion function is in the
+            // candidate set ([over.match.conv]/1). The AST spells the
+            // three forms apart at this one child: `T x(e)` leaves a
+            // `ParenExpr`, `T x{e}` an `InitList` — both
+            // DIRECT-initialisation, where explicit is a candidate —
+            // while `T x = e;` hands the initialiser over bare, and
+            // that is copy-initialisation, where it is not.
+            //
+            // One-sided in the ACCEPTING direction: `T x = (e);` is
+            // copy-init whose initialiser also happens to be a
+            // ParenExpr, so it keeps the old permissive behaviour
+            // rather than risking a false rejection of a shape the
+            // AST cannot distinguish here.
+            const NodeKind init_kind = n.children[2]->kind;
+            const ConvInit vd_ctx =
+                (init_kind == NodeKind::ParenExpr
+                 || init_kind == NodeKind::InitList)
+                    ? ConvInit::Direct : ConvInit::Copy;
             init = apply_user_conversion(std::move(init),
-                                         v_ptr->type, n);
+                                         v_ptr->type, n, vd_ctx);
             const bool is_ref = v_ptr->type
                 && v_ptr->type->kind == TypeKind::Reference;
             // #649 — copy-init from a class PRVALUE of an unrelated

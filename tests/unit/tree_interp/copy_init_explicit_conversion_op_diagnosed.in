@@ -1,0 +1,24 @@
+// #1069 — [over.match.conv]/1: an `explicit` conversion FUNCTION is
+// not a candidate for COPY-initialisation. #1062 closed the
+// converting-CONSTRUCTOR side of the same rule; this is the mirror
+// leg, in `apply_user_conversion`'s conversion-operator arm.
+//
+// Before the fix `f(s)` below ran and returned 7 (clang: "no matching
+// function for call to 'f'" — "no known conversion from 'S' to
+// 'int'"). The struct reached a scalar parameter through an operator
+// the standard excludes from the candidate set.
+//
+// The program is rejected, so it never runs — the golden is the
+// diagnostic and the exit code is 1.
+
+struct S {
+    int v;
+    explicit operator int() const { return v; }
+};
+
+int f(int x) { return x; }
+
+int main() {
+    S s{7};
+    return f(s);
+}

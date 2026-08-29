@@ -1,0 +1,78 @@
+// #1069 — an `explicit` conversion function is out of the candidate set of a
+// COPY-initialisation ([over.match.conv]/1), but the class's NON-explicit
+// conversion operators still are: the copy-init is well-formed through one of
+// them plus a standard conversion ([over.ics.user]). Dropping the explicit
+// candidate must therefore fall back to the non-explicit operator, never leave
+// the class operand raw in a scalar slot.
+// Exit 42 = all legs passed.
+
+struct X {
+    int v;
+    explicit operator bool() const { return v != 0; }
+    operator int() const { return v; }
+};
+
+struct M {
+    int v;
+    explicit operator int() const { return v; }
+    operator long() const { return 100 + v; }
+};
+
+int take_bool(bool b) { return b ? 10 : 20; }
+long take_long(long l) { return l; }
+
+int pick(int x) { return x; }
+int pick(M m) { return m.v + 1000; }
+
+bool ret_bool(const X& x) { return x; }
+int ret_int(const M& m) { return m; }
+
+int main() {
+    X x{5};
+
+    // 50 — `bool b = x;` is copy-init: `explicit operator bool` is not a
+    // candidate, `operator int` is, and int -> bool follows.
+    bool b = x;
+    if (!b) return 50;
+
+    // 51 — same through a by-value parameter.
+    if (take_bool(x) != 10) return 51;
+
+    // 52 — same in a `return` statement.
+    if (!ret_bool(x)) return 52;
+
+    // 53 — a zero value must still convert to false through `operator int`.
+    X z{0};
+    bool zb = z;
+    if (zb) return 53;
+
+    M m{3};
+
+    // 54 — `int a = m;` must pick `operator long` (103), not the explicit
+    // `operator int` (3), and then narrow long -> int.
+    int a = m;
+    if (a != 103) return 54;
+
+    // 55 — the same at an argument position, no narrowing this time.
+    if (take_long(m) != 103) return 55;
+
+    // 56 — and in a `return`.
+    if (ret_int(m) != 103) return 56;
+
+    // 57 — direct-init still sees the explicit operator (unchanged).
+    int d(m);
+    if (d != 3) return 57;
+
+    // 58 — and so does a named cast.
+    if (static_cast<int>(m) != 3) return 58;
+
+    // 59 — contextual conversion to bool keeps the explicit operator.
+    if (!x) return 59;
+
+    // 60 — an overload taking the class itself is an exact match and must
+    // still win: dropping the explicit candidate may not turn this into a
+    // fresh ambiguity or a rejection.
+    if (pick(m) != 1003) return 60;
+
+    return 42;
+}

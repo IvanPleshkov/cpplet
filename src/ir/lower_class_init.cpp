@@ -2003,6 +2003,17 @@ Function* Lowerer::instantiate_member_template_late(
     auto it = fn_ast_to_ir_.find(NodeKey{inst_decl->ast_node});
     if (it == fn_ast_to_ir_.end()) {
         const Node& inst_ast = *inst_decl->ast_node;
+        // #1069 (held back) — the declaration modifiers of a member
+        // TEMPLATE sit on the `DeclModifierList` that wraps the
+        // ctor/function inside the `TemplateDecl`, and the
+        // instantiated tree is the wrapped CtorDef / FuncDef alone, so
+        // collecting it with this EMPTY `DeclMods` drops every one of
+        // them — `explicit` included, which is why the ctor-template
+        // rescue in `convert_arg_via_ctor` cannot re-apply
+        // [over.match.copy]/1 to a late instance. Reading them off
+        // `member`'s own `DeclModifierList` is the fix; it is BLOCKED
+        // together with that leg (see the #1069 note in
+        // `convert_arg_via_ctor`).
         if (inst_ast.kind == NodeKind::CtorDef
             || inst_ast.kind == NodeKind::CtorDecl) {
             collect_one_constructor(inst_ast, cls, {});

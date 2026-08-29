@@ -1,0 +1,1 @@
+<unknown>:23:14: error: no viable conversion in copy-initialisation: the only conversion function of 'S' that matches is explicit: 'operator int'
