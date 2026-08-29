@@ -2516,6 +2516,25 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     if (!ctor->body) {
         if (!ctor->ast_back) return nullptr;
         const Node& cb = *ctor->ast_back;
+        // #1106 (route 1 of #1095's hole) — a DECLARED-ONLY ctor
+        // (`P(int, int);` defined in another TU, or never): declining
+        // here made the caller DROP the initializer entirely — `P g(7,
+        // 3);` at namespace scope ran with `g` zero-filled, worse than
+        // the positional aggregate the var-decl route fell to. The
+        // global's initializer is now the loud Placeholder the var-decl
+        // route emits (#1095); a body-less `= default` keeps the bitwise
+        // path and a deleted ctor its own report.
+        if (cb.kind == NodeKind::CtorDecl && !cb.is_deleted
+            && !callable_select::is_explicitly_defaulted(ctor)) {
+            std::string why = "constructor of '";
+            why.append(cls->name.data(), cls->name.size());
+            why += "' (";
+            why += std::to_string(ctor->params.size() >= 1
+                                      ? ctor->params.size() - 1 : 0);
+            why += " args) is declared but not defined in this "
+                   "translation unit";
+            return placeholder(site, why);
+        }
         if (cb.kind != NodeKind::CtorDef || cb.is_defaulted) return nullptr;
     }
     if (ctor->ast_back && ctor->ast_back->is_deleted) return nullptr;

@@ -1,0 +1,10 @@
+// #1106 (route 1) — a namespace-scope object whose class's only matching
+// ctor is DECLARED but defined in another translation unit (or never).
+// `build_global_ctor_construct` declined it and the caller dropped the
+// initializer entirely: `g` ran zero-filled. Now the global's initializer
+// is the loud Placeholder the var-decl route emits (#1095), so `--execute`
+// traps at global initialisation with the reason. clang: a link error.
+// A `*_diagnosed` test: the golden IS the trap; the program never reaches main.
+struct P { int b; int a; P(int x, int y); };
+P g(7, 3);
+int main() { return g.a * 10 + g.b; }
