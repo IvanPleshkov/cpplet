@@ -1,0 +1,31 @@
+// #1112 — a base-class mem-initializer spelled with the INJECTED-CLASS-NAME
+// of a class-template base (`F() : TB(5, 6)` inside `struct F : TB<int>`,
+// [temp.local]/1) or with a QUALIFIED name (`E() : ns::B(3, 4)`) was not
+// matched by the prologue's `find_meminit_for` (it compared the NameRef
+// text with the IR class name `TB<int>` / `B`) and silently DROPPED — the
+// base ran zero-filled on a VALID program (clang: 42). Now the injected
+// name matches when exactly one base subobject carries that head, and a
+// qualified name resolves to its class. 42 = ran and passed; 50+ names the
+// shape that regressed.
+template <class T> struct TB { T p, q; TB(T x, T y) : p(x), q(y) {} };
+template <class T> struct VB { T v; VB(T x) : v(x) {} };
+namespace ns {
+    struct B { int a; B(int x, int y) : a(x + y) {} };
+    template <class T> struct TB2 { T r; TB2(T x) : r(x * 2) {} };
+}
+struct F : TB<int> { F() : TB(5, 6) {} };
+struct E : ns::B { E() : ns::B(3, 4) {} };
+struct G : ns::TB2<int> { G() : ns::TB2<int>(7) {} };
+struct H : ns::TB2<int> { H() : TB2(8) {} };
+struct W : virtual VB<int> { W() : VB(9) {} };
+struct X : W { X() : VB(10) {} };
+int main() {
+    F f; E e; G g; H h; W w; X x;
+    if (f.p != 5 || f.q != 6) return 50;
+    if (e.a != 7) return 51;
+    if (g.r != 14) return 52;
+    if (h.r != 16) return 53;
+    if (w.v != 9) return 54;
+    if (x.v != 10) return 55;
+    return 42;
+}

@@ -558,7 +558,54 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     return bt->class_def->name;
                 }
             }
+            // #1112 — the INJECTED-CLASS-NAME of a class-template base
+            // ([temp.local]/1): inside `struct F : TB<int>`, `TB(5, 6)`
+            // names the base `TB<int>`. The instance `Class` is named
+            // with its arguments, so the bare text never matched and
+            // the mem-initializer was DROPPED — the base ran
+            // zero-filled on a valid program. Accept the head match
+            // only when exactly ONE base subobject carries that head,
+            // the same rule the TemplateId path applies below.
+            if (name_n.text.find('<') == std::string_view::npos) {
+                const Class* hit = nullptr;
+                int hits = 0;
+                // (a virtual base is listed under BOTH `bases` and
+                // `virtual_subobjects`; count each class once.)
+                auto consider = [&](Class* b) {
+                    if (!b || b == hit) return;
+                    if (b->name.size() <= name_n.text.size()) return;
+                    if (b->name.compare(0, name_n.text.size(), name_n.text)
+                            == 0
+                        && b->name[name_n.text.size()] == '<') {
+                        ++hits;
+                        hit = b;
+                    }
+                };
+                for (Class* b : cls->bases) consider(b);
+                for (Class* vb : cls->virtual_subobjects) consider(vb);
+                if (hits == 1) return hit->name;
+            }
             return name_n.text;
+        }
+        // #1112 — a QUALIFIED base name (`ns::B(3, 4)`, `ns::TB<int>(…)`):
+        // the IR `Class` carries the unqualified spelling, so resolve
+        // the qualified name to its class and use that class's own
+        // name when it is a base subobject; otherwise fall back to the
+        // last component's text (a NameRef or a TemplateId).
+        if (name_n.kind == NodeKind::QualifiedName
+            && !name_n.children.empty() && name_n.children.back()) {
+            TypePtr bt = lower_type(name_n);
+            if (bt && bt->kind == TypeKind::Struct && bt->class_def
+                && names_direct_base(bt->class_def->name)) {
+                return bt->class_def->name;
+            }
+            const Node& last = *name_n.children.back();
+            if (last.kind == NodeKind::NameRef) return last.text;
+            if (last.kind == NodeKind::TemplateId) {
+                buf.clear();
+                if (canonicalize_template_id(last, buf)) return buf;
+            }
+            return {};
         }
         if (name_n.kind != NodeKind::TemplateId) return {};
         buf.clear();
