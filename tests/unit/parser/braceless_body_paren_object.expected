@@ -1,0 +1,259 @@
+(Root
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef m)
+        (ParamList))
+      (FuncDecl
+        (BuiltinType void)
+        (NameRef bump)
+        (ParamList))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef two)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef p))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef q))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef g)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef S)
+        (NameRef s))
+      (VarDecl
+        (PointerType
+          (NameRef S))
+        (NameRef ps)
+        (UnaryOp &
+          (NameRef s)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 1))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b)
+        (IntegerLit 0))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 0))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (IntegerLit 0))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef z)
+        (IntegerLit 0))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef r)
+        (IntegerLit 0))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (CallExpr
+            (MemberAccess .
+              (ParenExpr
+                (NameRef s))
+              (NameRef bump))
+            (ArgList))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (CallExpr
+            (MemberAccess ->
+              (ParenExpr
+                (NameRef ps))
+              (NameRef bump))
+            (ArgList))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (CommaExpr
+            (ParenExpr
+              (NameRef b))
+            (ParenExpr
+              (NameRef x)))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (CommaExpr
+            (BinaryOp =
+              (ParenExpr
+                (NameRef b))
+              (IntegerLit 3))
+            (BinaryOp =
+              (ParenExpr
+                (NameRef x))
+              (IntegerLit 4)))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (CommaExpr
+            (BinaryOp =
+              (NameRef b)
+              (IntegerLit 5))
+            (BinaryOp =
+              (NameRef x)
+              (IntegerLit 6)))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (CommaExpr
+            (BinaryOp =
+              (ParenExpr
+                (NameRef y))
+              (IntegerLit 5))
+            (BinaryOp =
+              (ParenExpr
+                (NameRef z))
+              (IntegerLit 6))))
+        (ExprStmt
+          (CommaExpr
+            (BinaryOp =
+              (ParenExpr
+                (NameRef y))
+              (IntegerLit 7))
+            (BinaryOp =
+              (ParenExpr
+                (NameRef z))
+              (IntegerLit 8)))))
+      (WhileStmt
+        (NameRef a)
+        (ExprStmt
+          (CallExpr
+            (MemberAccess .
+              (ParenExpr
+                (NameRef s))
+              (NameRef bump))
+            (ArgList))))
+      (ForStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef i)
+          (IntegerLit 0))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef i)
+            (IntegerLit 3)))
+        (BinaryOp =
+          (NameRef i)
+          (BinaryOp +
+            (NameRef i)
+            (IntegerLit 1)))
+        (ExprStmt
+          (CallExpr
+            (MemberAccess ->
+              (ParenExpr
+                (NameRef ps))
+              (NameRef bump))
+            (ArgList))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (CallExpr
+            (MemberAccess .
+              (ParenExpr
+                (NameRef s))
+              (NameRef bump))
+            (ArgList)))
+        (ExprStmt
+          (CallExpr
+            (MemberAccess ->
+              (ParenExpr
+                (NameRef ps))
+              (NameRef bump))
+            (ArgList))))
+      (IfStmt
+        (NameRef a)
+        (ExprStmt
+          (CallExpr
+            (MemberAccess .
+              (ParenExpr
+                (ParenExpr
+                  (NameRef s)))
+              (NameRef bump))
+            (ArgList))))
+      (ForStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef i)
+          (IntegerLit 0))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef i)
+            (IntegerLit 2)))
+        (BinaryOp =
+          (NameRef i)
+          (BinaryOp +
+            (NameRef i)
+            (IntegerLit 1)))
+        (ExprStmt
+          (CommaExpr
+            (BinaryOp =
+              (ParenExpr
+                (NameRef b))
+              (IntegerLit 31))
+            (BinaryOp =
+              (ParenExpr
+                (NameRef x))
+              (IntegerLit 32)))))
+      (DoStmt
+        (ExprStmt
+          (CommaExpr
+            (BinaryOp =
+              (ParenExpr
+                (NameRef b))
+              (IntegerLit 41))
+            (BinaryOp =
+              (ParenExpr
+                (NameRef x))
+              (IntegerLit 42))))
+        (IntegerLit 0))
+      (ExprStmt
+        (CallExpr
+          (MemberAccess .
+            (ParenExpr
+              (NameRef s))
+            (NameRef bump))
+          (ArgList)))
+      (ExprStmt
+        (BinaryOp =
+          (NameRef r)
+          (CallExpr
+            (MemberAccess .
+              (ParenExpr
+                (NameRef s))
+              (NameRef m))
+            (ArgList))))
+      (IfStmt
+        (CallExpr
+          (MemberAccess .
+            (ParenExpr
+              (NameRef s))
+            (NameRef m))
+          (ArgList))
+        (ExprStmt
+          (BinaryOp =
+            (NameRef y)
+            (IntegerLit 21))))
+      (ExprStmt
+        (BinaryOp =
+          (NameRef r)
+          (CallExpr
+            (NameRef two)
+            (ArgList
+              (ParenExpr
+                (NameRef a))
+              (ParenExpr
+                (NameRef b)))))))))

@@ -1,0 +1,30 @@
+// #1075 — the parse shape behind tree_interp/braceless_body_paren_object:
+// a control-flow HEAD (its condition parens, or a bare `else` / `do`) is
+// never a call-arg tail nor a statement, so what follows it opens a fresh
+// braceless BODY. member-access and comma-stmt must fold there.
+struct S { int m(); void bump(); };
+int two(int p, int q);
+void g() {
+    S s;
+    S* ps = &s;
+    int a = 1, b = 0, x = 0, y = 0, z = 0, r = 0;
+    if (a) (s).bump();
+    if (a) (ps)->bump();
+    if (a) (b), (x);
+    if (a) (b) = 3, (x) = 4;
+    if (a) b = 5, x = 6;
+    if (a) (y) = 5, (z) = 6; else (y) = 7, (z) = 8;
+    while (a) (s).bump();
+    for (int i = 0; i < 3; i = i + 1) (ps)->bump();
+    if (a) (s).bump(); else (ps)->bump();
+    if (a) ((s)).bump();
+    for (int i = 0; i < 2; i = i + 1) (b) = 31, (x) = 32;
+    do (b) = 41, (x) = 42; while (0);
+    // negatives: a plain paren-object member call, the same on an rhs, a
+    // paren-object call as the CONDITION, and parenthesised call ARGUMENTS
+    // (an argument list, not a comma statement).
+    (s).bump();
+    r = (s).m();
+    if ((s).m()) y = 21;
+    r = two((a), (b));
+}

@@ -116,9 +116,17 @@ public:
         // `[MemberAccess, ParenExpr]`. Defer when `obj` is a
         // `ParenExpr` whose preceding sibling is itself an Expr —
         // that's the call-arg-tail shape.
+        // Exception (#1075): `if (a) (s).m();` / `if (a) (ps)->m();`.
+        // The Expr to our left is the CONDITION of a control-flow head,
+        // so `(s)` opens the braceless BODY, not a call-arg tail — there
+        // is no outer call for us to defer to and the guard would defer
+        // forever, stranding the keyword as a bare `TokenKw` (which
+        // lowers to a Placeholder and traps). Same question, same table
+        // and same walk as func-call's own paren guard (#1055).
         if (obj->kind == NodeKind::ParenExpr && i > 0) {
             const Node* prev = peek(p, i, -1);
-            if (prev && is_expr_kind(prev->kind)) return {};
+            if (prev && is_expr_kind(prev->kind)
+                && !opens_braceless_body(p, i, -1)) return {};
         }
         // The paren to our left may still BELONG to an unfolded
         // `typeid` — `typeid (D) . name()` must fold as

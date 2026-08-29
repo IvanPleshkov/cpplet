@@ -46,9 +46,18 @@ public:
         // finished statement (or nothing at all). Anything else means
         // we are looking at the tail of a declaration or of a
         // not-yet-folded construct that owns these commas.
+        // Exception (#1075): a control-flow HEAD is not a statement,
+        // but the comma expression right after it IS its braceless
+        // body — `if (a) (b), (x);`, `if (a) b = 5, x = 6;`,
+        // `… else (y) = 7, (z) = 8;`. Without this the guard defers
+        // forever: `expr-stmt` then takes the LAST operand alone and
+        // the keyword strands as a bare `TokenKw` (Placeholder, trap).
+        // `opens_braceless_body` is the shared predicate (rule_helpers.h)
+        // over the shared keyword table — no second copy of the walk.
         if (i > 0) {
             const Node* prev = peek(p, i, -1);
-            if (prev && !is_stmt_kind(prev->kind)) return {};
+            if (prev && !is_stmt_kind(prev->kind)
+                && !opens_braceless_body(p, i, -1)) return {};
         }
 
         // Operand offsets, as live-sibling deltas from `i`.

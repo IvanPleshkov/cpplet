@@ -1,0 +1,113 @@
+// #1075 — a braceless control-flow body that STARTS with a parenthesised
+// object: `if (a) (s).m();`, `if (a) (ps)->m();`, `if (a) (b), (x);`.
+// member-access's call-arg-tail guard and comma-stmt's statement-boundary
+// guard both saw the CONDITION paren as their left operand and deferred
+// forever, so the keyword stranded as a bare TokenKw -> Placeholder trap.
+// Sibling of #1055 (the same shape through the `func-call` rule).
+
+struct S {
+    int v;
+    int m() { return 7; }
+    void bump() { v = v + 1; }
+};
+
+int two_of(int p, int q) { return p * 10 + q; }
+
+// NOTE: the braceless `return (p), (q);` spelling is a SEPARATE, still-open
+// bug (the `return` keyword is not a control-flow HEAD, so the comma never
+// folds); it traps identically on both sides of this fix. Parenthesised is
+// the form that works today.
+int comma_ret(int p, int q) { return ((p), (q)); }
+
+int main() {
+    S s;
+    s.v = 0;
+    S* ps = &s;
+    int a = 1;
+    int b = 0;
+    int x = 0;
+    int y = 0;
+    int z = 0;
+
+    // 1 — the reported shape: `.` on a parenthesised object as the body.
+    if (a) (s).bump();
+    if (s.v != 1) return 50;
+
+    // 2 — the `->` form on a parenthesised pointer.
+    if (a) (ps)->bump();
+    if (s.v != 2) return 51;
+
+    // 3 — the literal reported comma shape; a no-op, but it must not trap.
+    if (a) (b), (x);
+
+    // 4 — an observable comma body.
+    if (a) (b) = 3, (x) = 4;
+    if (b != 3) return 52;
+    if (x != 4) return 53;
+
+    // 5 — comma bodies on BOTH arms of an if/else.
+    if (a) (y) = 5, (z) = 6; else (y) = 7, (z) = 8;
+    if (y != 5) return 54;
+    if (z != 6) return 55;
+    if (b - 3) (y) = 1, (z) = 2; else (y) = 9, (z) = 10;
+    if (y != 9) return 56;
+    if (z != 10) return 57;
+
+    // 6 — an UNparenthesised comma body (same guard, no parens needed).
+    if (a) b = 11, x = 12;
+    if (b != 11) return 58;
+    if (x != 12) return 59;
+
+    // 7 — `while` with a paren-object body.
+    while (s.v < 5) (s).bump();
+    if (s.v != 5) return 60;
+
+    // 8 — `for` with a paren-pointer body.
+    for (int i = 0; i < 3; i = i + 1) (ps)->bump();
+    if (s.v != 8) return 61;
+
+    // 9 — `else` in body position, arrow form.
+    if (b - 11) (s).bump(); else (ps)->bump();
+    if (s.v != 9) return 62;
+
+    // 10 — extra parens around the object: `((s)).m()`.
+    if (a) ((s)).bump();
+    if (s.v != 10) return 63;
+
+    // Negatives — none of these is a braceless body; all must keep parsing
+    // exactly as before.
+    // 11 — a paren-object member call as a plain statement.
+    (s).bump();
+    if (s.v != 11) return 64;
+
+    // 12 — the same on the right of an assignment.
+    int r = 0;
+    r = (s).m();
+    if (r != 7) return 65;
+
+    // 13 — a paren-object member call as the CONDITION itself.
+    if ((s).m()) y = 21;
+    if (y != 21) return 66;
+
+    // 14 — parenthesised call ARGUMENTS, not a comma statement.
+    if (two_of((3), (4)) != 34) return 67;
+
+    // 15 — a comma expression in a `return`.
+    if (comma_ret(3, 4) != 4) return 68;
+
+    // 16 — the call-arg tail chain member-access's guard exists for.
+    S* qs = ps;
+    if ((qs)->m() != 7) return 69;
+
+    // 17 — a comma body under a for-HEADER, which stays a ParenGroup.
+    for (int i = 0; i < 2; i = i + 1) (b) = 31, (x) = 32;
+    if (b != 31) return 70;
+    if (x != 32) return 71;
+
+    // 18 — a comma body under a bare `do`.
+    do (b) = 41, (x) = 42; while (0);
+    if (b != 41) return 72;
+    if (x != 42) return 73;
+
+    return 42;
+}

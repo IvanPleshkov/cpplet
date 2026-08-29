@@ -430,6 +430,41 @@ inline const Node* condition_keyword_before(const Node& parent,
     return is_condition_keyword(h) ? h : nullptr;
 }
 
+// Does the live sibling at offset `off` from `i` END a control-flow
+// HEAD — so that whatever starts at `off + 1` opens its braceless
+// BODY? (#1075)
+//
+// Two legs, mirroring `empty-stmt`'s `body_position` (misc_stmts.cpp):
+//   * `else` / `do`, where the keyword is the whole head; and
+//   * the head's parens — a folded `ParenExpr` condition, or a
+//     for-header still spelled `ParenGroup` — with a control keyword
+//     behind it, found by the SHARED table and walk
+//     (`condition_keyword_before`, #1017/#1052 D6). No second copy of
+//     either.
+//
+// Several rules carry an anti-greedy guard of the form "if my left
+// sibling is not a finished statement, defer: it is a callee, or a
+// declaration tail, that some other rule still has to claim"
+// (member-access's call-arg tail, comma-stmt's statement boundary). A
+// control-flow head is exactly the left context where that premise is
+// false: nothing further left will ever claim us, so the guard defers
+// forever and the keyword strands as a bare `TokenKw` that lowers to a
+// Placeholder and traps at run time.
+//
+// One-sided by construction, and the exact complement of the refusal
+// `func-call` makes for the same shape (#1055): it answers true only
+// for those two shapes and never for an ordinary operand.
+inline bool opens_braceless_body(const Node& parent,
+                                 std::size_t i,
+                                 long off) {
+    const Node* n = peek(parent, i, off);
+    if (!n) return false;
+    if (is_kw(n, KeywordId::Else) || is_kw(n, KeywordId::Do)) return true;
+    if (n->kind != NodeKind::ParenExpr
+        && n->kind != NodeKind::ParenGroup) return false;
+    return condition_keyword_before(parent, i, off - 1) != nullptr;
+}
+
 // Step past an optional trailing exception specification on a
 // function-shape declarator (after `(params)`, after any `const`).
 // Accepts: `noexcept`, `noexcept(expr)` (as bare keyword + paren, or
