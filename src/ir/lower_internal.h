@@ -1689,7 +1689,19 @@ private:
     Function* try_instantiate_conversion_template(Class* cls, TypePtr dst,
                                                   const Node& loc_src);
 
-    IrNodePtr build_class_ctor_call_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
+    // #1071 — `init_ctx` is the initialisation context of the
+    // declaration this block serves, and it decides ONE thing: whether
+    // `explicit` constructors are candidates. `ConvInit::Direct` (the
+    // default, i.e. `T t(…)` / `T t{…}` / value-init) keeps them;
+    // `ConvInit::Copy` — the `T t = <expr>` reroutes in lower_stmt.cpp —
+    // drops them per [over.match.copy]/1, exactly as
+    // `convert_arg_via_ctor` does for an argument, so the two routes of
+    // the SAME copy-initialisation cannot disagree. The ctor-template
+    // rescue below then sees the filtered miss and gets its chance, and
+    // a program whose only match was the explicit one is diagnosed
+    // instead of silently constructed.
+    IrNodePtr build_class_ctor_call_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder,
+                                          ConvInit init_ctx = ConvInit::Direct);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
 

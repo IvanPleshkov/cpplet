@@ -1,0 +1,74 @@
+// #1071 — the VARIABLE copy-initialisation route (`T t = e;`) must use
+// the same candidate set as the argument route: [over.match.copy]/1
+// excludes `explicit` constructors, and the ctor-template rescue then
+// gets its chance. Direct-init keeps `explicit` candidates.
+struct U { int u; };
+
+struct V {
+    int v;
+    explicit V(int x) : v(x) {}                          // explicit non-template
+    template <class T> V(const T& t) : v((int)t + 1) {}  // non-explicit template
+    V() : v(-1) {}
+};
+
+// Only a non-explicit ctor template: copy-init must find it.
+struct W {
+    int w;
+    template <class T> W(const T& t) : w((int)t + 100) {}
+    W() : w(-1) {}
+};
+
+// Explicit int ctor beside a non-explicit class-source ctor.
+struct X {
+    int x;
+    explicit X(int n) : x(n) {}
+    X(const U& u) : x(u.u + 1000) {}
+    X() : x(-1) {}
+};
+
+int main() {
+    // (1) the issue shape — the template wins, not `explicit V(int)`
+    V a = 5;
+    if (a.v != 6) return 50;
+
+    // (2) direct-init keeps the explicit candidate
+    V b(9);
+    if (b.v != 9) return 51;
+
+    // (3) direct-list-init keeps it too
+    V c{11};
+    if (c.v != 11) return 52;
+
+    // (4) the temporary in `V d = V(13);` is DIRECT-initialised, so the
+    //     explicit ctor is a candidate for it even though the outer
+    //     initialisation of `d` is a copy.
+    //     (`V d = static_cast<V>(13);` is the same idea, but that whole
+    //     shape never reaches the ctor route at all — pre-existing, and
+    //     equally broken for a plain non-explicit `S(int)`.)
+    V d = V(13);
+    if (d.v != 13) return 53;
+
+    // (`const V& r = 5;` — a reference bound to a materialised
+    // temporary — is a DIFFERENT var-decl route that never reaches the
+    // ctor funnel at all, for an explicit ctor and a plain `S(int)`
+    // alike; a separate pre-existing bug, not pinned here.)
+
+    // (6) only a non-explicit ctor template exists
+    W w = 7;
+    if (w.w != 107) return 55;
+
+    // (7) class source: the non-explicit `X(const U&)` is reachable
+    U u{4};
+    X x1 = u;
+    if (x1.x != 1004) return 56;
+
+    // (8) same class source as a prvalue
+    X x2 = U{6};
+    if (x2.x != 1006) return 57;
+
+    // (9) direct-init of X still reaches the explicit int ctor
+    X x3(21);
+    if (x3.x != 21) return 58;
+
+    return 42;
+}

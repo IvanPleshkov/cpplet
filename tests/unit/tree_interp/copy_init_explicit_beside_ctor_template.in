@@ -13,8 +13,8 @@ struct Agg { V a; int n; };
 int main() {
     Agg g{9, 1};          // element route: template -> 10
     if (g.a.v != 10) return 53;
-    // `V v = 5;` (the variable-declaration route, not the funnel) still
-    // picks the explicit ctor — #1071; pinned there, not here.
+    V v = 5;              // #1071 — variable route: template -> 6
+    if (v.v != 6) return 54;
     if (take(7) != 8) return 51;
     V d(9);               // direct-init: explicit V(int) -> 9
     if (d.v != 9) return 52;

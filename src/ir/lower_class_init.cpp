@@ -2340,7 +2340,8 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
 
 IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
                                        Variable* v_ptr,
-                                       const Node& args_holder) {
+                                       const Node& args_holder,
+                                       ConvInit init_ctx) {
     Class* cls = v_ptr->type ? v_ptr->type->class_def : nullptr;
     if (!cls) return nullptr;
     // Filter out designated-init shapes — those still want
@@ -2392,7 +2393,41 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // so `H b(a)` with `H(int)` + `H(const H&)` ctors picks the
     // copy ctor (the only one whose first param matches `H`)
     // rather than bailing on "two same-arity matches".
-    Function* ctor = pick_constructor(cls, arg_types);
+    // #1071 — [over.match.copy]/1: in copy-initialisation `T t = e;`
+    // the candidate set excludes `explicit` constructors. The var-decl
+    // route used to run the UNFILTERED pick, so `V v = 5;` beside
+    // `explicit V(int)` + `template<class T> V(const T&)` crowned the
+    // explicit one and never reached the ctor-template rescue below —
+    // while `take(5)` and `Agg{5}`, which go through
+    // `convert_arg_via_ctor` (#1062), correctly picked the template.
+    // Same filter, same rescue, same diagnosis here; the whole
+    // difference between the two routes is now this one flag.
+    //
+    // #801's standing exception rides along: the `nullptr` literal
+    // lowers to a `Pointer(Void)`-typed `NullPtrConst` rather than a
+    // real `nullptr_t`, so what actually matches `Ptr p = nullptr;` is
+    // the EXPLICIT `Ptr(T*)`. Filtering that out would reject a program
+    // [conv.ptr] makes well-formed, so the null constant keeps the
+    // unfiltered candidate set until `nullptr` carries its own type.
+    bool arg_is_null_constant = false;
+    for (const auto& a : arg_irs) {
+        if (a && a->kind == IrKind::NullPtrConst) arg_is_null_constant = true;
+    }
+    const bool allow_explicit =
+        init_ctx == ConvInit::Direct || arg_is_null_constant;
+    Function* ctor = callable_select::pick_constructor_by_types(
+        cls, arg_types, /*allow_udc=*/false, allow_explicit);
+    // The ctor the unfiltered pick would have crowned, when the
+    // filtered one found nothing because it is `explicit`. Kept so the
+    // program is diagnosed rather than silently falling through to the
+    // bare-init path (a raw operand in a class slot).
+    Function* blocked_explicit = nullptr;
+    if (!ctor && !allow_explicit) {
+        blocked_explicit = pick_constructor(cls, arg_types);
+        if (blocked_explicit && !blocked_explicit->is_explicit) {
+            blocked_explicit = nullptr;
+        }
+    }
     // Member-template ctor fallback: when no concrete ctor
     // matches, walk the class's AST for `template<…> Cls(…)`
     // ctors, deduce template args from the arg expressions,
@@ -2416,7 +2451,11 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // not a struct value" at the first member access).
     bool ctor_needs_conversion = false;
     if (!ctor) {
-        ctor = pick_constructor_via_conversion(cls, arg_types);
+        // #1071 — the explicit filter follows the candidate here too;
+        // a user-defined conversion feeding an `explicit` ctor is no
+        // more reachable from copy-initialisation than a direct match.
+        ctor = callable_select::pick_constructor_by_types(
+            cls, arg_types, /*allow_udc=*/true, allow_explicit);
         ctor_needs_conversion = ctor != nullptr;
     }
     // No user-defined ctor matches AND the class has base
@@ -2490,6 +2529,25 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
             spec_args.commit();
             return block;
         }
+    }
+    // #1071 — every route to a constructor failed and the only match
+    // the unfiltered set had was `explicit`: the initialisation is
+    // ill-formed ([over.match.copy]/1). Diagnose it with the same
+    // wording `convert_arg_via_ctor` uses for the argument route
+    // instead of returning null and letting the caller drop the raw
+    // operand into the class slot.
+    if (!ctor && blocked_explicit
+        && !deleted_call_reported_.count(NodeKey{&var_decl_ast})) {
+        deleted_call_reported_.insert(NodeKey{&var_decl_ast});
+        DiagnosticLocation bloc;
+        bloc.line = var_decl_ast.start_loc.line;
+        bloc.column = var_decl_ast.start_loc.column;
+        std::string bmsg =
+            "no viable conversion in copy-initialisation: the only"
+            " constructor of '";
+        bmsg.append(cls->name.data(), cls->name.size());
+        bmsg += "' that matches is explicit";
+        report_lowering_error(bloc, std::move(bmsg));
     }
     if (!ctor) return nullptr;
     // C8 / P2573 — picking a deleted ctor (e.g. `S b = a;` where

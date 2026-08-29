@@ -3999,7 +3999,12 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         args_holder.start_loc = n.start_loc;
         args_holder.end_loc = n.end_loc;
         args_holder.children.push_back(deep_copy(*n.children[2]));
-        if (auto block = build_class_ctor_call_block(n, v_ptr, args_holder)) {
+        // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
+        // not candidates ([over.match.copy]/1) and the ctor-template
+        // rescue runs on the filtered miss, exactly as the argument
+        // route does through `convert_arg_via_ctor`.
+        if (auto block = build_class_ctor_call_block(n, v_ptr, args_holder,
+                                                     ConvInit::Copy)) {
             if (!block_locals_.empty()) {
                 block_locals_.back().push_back(v_ptr);
             }
@@ -4065,8 +4070,13 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             args_holder.start_loc = n.start_loc;
             args_holder.end_loc = n.end_loc;
             args_holder.children.push_back(deep_copy(*n.children[2]));
+            // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
+            // not candidates ([over.match.copy]/1) and the ctor-template
+            // rescue runs on the filtered miss, exactly as the argument
+            // route does through `convert_arg_via_ctor`.
             if (auto block = build_class_ctor_call_block(n, v_ptr,
-                                                          args_holder)) {
+                                                          args_holder,
+                                                          ConvInit::Copy)) {
                 if (!block_locals_.empty()) {
                     block_locals_.back().push_back(v_ptr);
                 }
@@ -4116,8 +4126,13 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             args_holder.start_loc = n.start_loc;
             args_holder.end_loc = n.end_loc;
             args_holder.children.push_back(deep_copy(*n.children[2]));
+            // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
+            // not candidates ([over.match.copy]/1) and the ctor-template
+            // rescue runs on the filtered miss, exactly as the argument
+            // route does through `convert_arg_via_ctor`.
             if (auto block = build_class_ctor_call_block(n, v_ptr,
-                                                          args_holder)) {
+                                                          args_holder,
+                                                          ConvInit::Copy)) {
                 if (!block_locals_.empty()) {
                     block_locals_.back().push_back(v_ptr);
                 }
@@ -4163,8 +4178,13 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         args_holder.start_loc = n.start_loc;
         args_holder.end_loc = n.end_loc;
         args_holder.children.push_back(deep_copy(*n.children[2]));
+        // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
+        // not candidates ([over.match.copy]/1) and the ctor-template
+        // rescue runs on the filtered miss, exactly as the argument
+        // route does through `convert_arg_via_ctor`.
         if (auto block = build_class_ctor_call_block(n, v_ptr,
-                                                      args_holder)) {
+                                                      args_holder,
+                                                      ConvInit::Copy)) {
             if (!block_locals_.empty()) {
                 block_locals_.back().push_back(v_ptr);
             }
@@ -4221,8 +4241,12 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 args_holder.start_loc = n.start_loc;
                 args_holder.end_loc = n.end_loc;
                 args_holder.children.push_back(deep_copy(*n.children[2]));
+                // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
+                // not candidates ([over.match.copy]/1) and the ctor-template
+                // rescue runs on the filtered miss, exactly as the argument
+                // route does through `convert_arg_via_ctor`.
                 if (auto block = build_class_ctor_call_block(
-                        n, v_ptr, args_holder)) {
+                        n, v_ptr, args_holder, ConvInit::Copy)) {
                     if (!block_locals_.empty()) {
                         block_locals_.back().push_back(v_ptr);
                     }

@@ -1,0 +1,25 @@
+// #1071 — the VARIABLE copy-initialisation route (`T t = e;`), the
+// sibling of #1062's argument / element routes. `explicit` is not a
+// candidate for copy-init ([over.match.copy]/1), and when it is the
+// only ctor that matches the declaration is ill-formed. cpplet used to
+// crown it silently and construct the object anyway.
+//
+// A `*_diagnosed` test: the golden IS the diagnostic and the program
+// must never run. clang rejects every line below.
+
+struct B {
+    int x;
+    explicit B(int v) : x(v) {}
+    B() : x(0) {}
+};
+
+enum Col { red = 3 };
+
+int main() {
+    B a = 5;        // literal source (CB-146 reroute)
+    int n = 7;
+    B b = n;        // differently-typed NAME source (CB-183.a reroute)
+    B c = red;      // enumerator source (CB-183.a reroute)
+    B d(9);         // direct-init: fine, `explicit` IS a candidate
+    return a.x + b.x + c.x + d.x;
+}
