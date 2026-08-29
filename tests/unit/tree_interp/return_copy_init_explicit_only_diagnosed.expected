@@ -1,0 +1,1 @@
+<unknown>:19:12: error: no viable conversion in copy-initialisation: the only constructor of 'B' that matches is explicit

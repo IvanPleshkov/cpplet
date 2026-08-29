@@ -3842,7 +3842,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
 // exit — long enough for a `const S&` parameter to keep pointing at it.
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
-                                   ConvInit init_ctx) {
+                                   ConvInit init_ctx, const Node* arg_ast) {
+    // #1086 — the ctor-template rescue below DEDUCES against this node,
+    // so it must be the argument EXPRESSION. At an argument site that is
+    // `src` itself; the RETURN route's site node is the `return`
+    // STATEMENT (it stays `src`, since every location and `pass_arg`'s
+    // value-category read are written against it) and hands the
+    // returned expression here instead.
+    const Node& deduce_src = arg_ast ? *arg_ast : src;
     if (!arg || !arg->type || !class_t || !current_fn_) return false;
     if (class_t->kind != TypeKind::Struct || !class_t->class_def) return false;
     TypePtr probe_t = arg->type;
@@ -3968,9 +3975,9 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             ctor_args.kind = NodeKind::ArgList;
             ctor_args.start_loc = src.start_loc;
             ctor_args.end_loc = src.end_loc;
-            ctor_args.children.push_back(deep_copy(src));
+            ctor_args.children.push_back(deep_copy(deduce_src));
             ctor = try_instantiate_ctor_template(class_t->class_def,
-                                                 ctor_args, src);
+                                                 ctor_args, deduce_src);
             if (!ctor) ctor_tmpl_conv_misses_.insert(key);
         }
     }

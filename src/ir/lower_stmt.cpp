@@ -1846,10 +1846,53 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
         // `bind_reference=false`: a Reference return type never gets a
         // temp minted for it here, that would return a dangling
         // reference rather than fix anything.
+        // #1086 — the site node stays `n` (the `return` STATEMENT):
+        // every location the selector stamps, and the value category
+        // `pass_arg` classifies the operand by, are written against it,
+        // and reading the operand's own AST there would make
+        // `return t;` from a local a COPY instead of the implicit move
+        // (#1006's `return_converting_ctor_family`, leg C). But the
+        // #776 ctor-template rescue DEDUCES against a deep copy of the
+        // argument AST, and a ReturnStmt node deduces nothing: the
+        // rescue never had a candidate to find, so
+        // `V pick() { return 5; }` beside `explicit V(int)` +
+        // `template<class T> V(const T&)` was REJECTED by the #1062
+        // explicit-ctor diagnostic — a rejects-valid clang accepts by
+        // picking the template. Worse, the failed rescue also poisoned
+        // `ctor_tmpl_conv_misses_` for the (class, argument-type) pair,
+        // so a later ARGUMENT site with the same pair inherited the
+        // miss. So the operand goes in as `arg_ast`: deduction sees the
+        // expression, everything else keeps the statement.
+        //
+        // One-sided on purpose: only a NON-CLASS operand hands its AST
+        // over. The class -> class direction of the rescue reaches
+        // unconstrained catch-all `template<class U> C(U&&)` ctors,
+        // whose real-library SFINAE cpplet does not evaluate, and the
+        // live example is `std::cref(std::cref(x))`
+        // (`cb72_cref_of_cref`): `cref(reference_wrapper<T>)` returns
+        // `reference_wrapper<const T>` with T = `const int`, which
+        // cpplet spells `reference_wrapper<const const int>` — a
+        // DISTINCT class from the operand's `reference_wrapper<const
+        // int>`, because the canonical speller does not collapse
+        // duplicate cv-qualifiers — so the rescue crowns
+        // `reference_wrapper(U&&)` for what C++ says is a plain copy,
+        // and its `__builtin_addressof(static_cast<T&>(u))` then stores
+        // the address of the WRAPPER because `static_cast<X&>` does not
+        // run a conversion operator either. Two pre-existing defects,
+        // both out of #1086's scope; until they are fixed the class
+        // direction keeps the statement node and stays as it was.
+        const bool operand_is_class =
+            expr && expr->type
+            && (expr->type->kind == TypeKind::Struct
+                || (expr->type->kind == TypeKind::Reference
+                    && expr->type->pointee
+                    && expr->type->pointee->kind == TypeKind::Struct));
         if (ret_t && expr) {
             maybe_convert_arg_via_ctor(expr, ret_t, n,
                                        /*bind_reference=*/false,
-                                       /*allow_class_arg=*/true);
+                                       /*allow_class_arg=*/true,
+                                       ConvInit::Copy,
+                                       operand_is_class ? nullptr : &operand);
         }
         if (ret_t && ret_t->kind == TypeKind::Reference) {
             // C11 / P2748 / C++26 — diagnose when the returned

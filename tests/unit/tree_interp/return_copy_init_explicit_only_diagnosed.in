@@ -1,0 +1,21 @@
+// #1086 (one-sided companion) — the #1062 diagnosis in the RETURN
+// copy-initialisation route must SURVIVE the ctor-template rescue fix.
+//
+// With no non-explicit candidate at all, `return 7;` from a
+// `B`-returning function is still ill-formed: [over.match.copy]/1 drops
+// `explicit B(int)` and nothing is left. clang rejects it; so must
+// cpplet: #1086 only gave the ctor-template rescue an expression to
+// deduce against, and with no ctor template on the class there is
+// still nothing to rescue. clang rejects it at the same place.
+//
+// A `*_diagnosed` test: the golden IS the diagnostic and the program
+// must never run.
+
+struct B {
+    int x;
+    explicit B(int v) : x(v) {}
+};
+
+B make() { return 7; }
+
+int main() { return make().x; }

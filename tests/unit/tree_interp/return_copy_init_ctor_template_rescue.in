@@ -1,0 +1,70 @@
+// #1086 — REJECTS-VALID in the RETURN copy-initialisation route.
+//
+// `return 5;` from a `V`-returning function is copy-initialisation of
+// the return object, so [over.match.copy]/1 drops the `explicit V(int)`
+// candidate and the non-explicit ctor TEMPLATE is what clang picks.
+// cpplet REFUSED the program with "no viable conversion in
+// copy-initialisation: the only constructor of 'V' that matches is
+// explicit" (#1062's diagnostic) because the return route handed the
+// converting selector the `return` STATEMENT node as the argument AST:
+// the #776 ctor-template rescue deep-copies that node into a
+// one-element ArgList and deduces against it, so with a ReturnStmt
+// there it deduced nothing, found no candidate, and reported. Worse,
+// the failed rescue also poisoned the (class, argument-type) miss
+// cache, so the ARGUMENT route — which was always correct on its own —
+// then inherited the miss and rejected `take(5)` too (leg 52 below).
+//
+// The class-to-class direction of the rescue is deliberately still off
+// in this route (see the comment at the call site in lower_stmt.cpp);
+// leg 51 pins the CONCRETE class-to-class converting ctor, which has
+// always worked and must keep working.
+
+struct U { int u; };
+
+struct V {
+    int x;
+    explicit V(int v) : x(v) {}          // NOT a copy-init candidate
+    template<class T> V(const T&) : x(6) {}
+};
+
+struct W {
+    int x;
+    explicit W(int v) : x(v) {}
+    W(const U& u) : x(u.u + 1) {}        // concrete converting ctor
+};
+
+V pick_int()   { return 5; }             // ctor template, x = 6
+W pick_class() { return U{9}; }          // concrete ctor, x = 10
+
+int take(V v) { return v.x; }            // the route that already worked
+
+struct C {
+    int x;
+    int copies;
+    C(int v) : x(v), copies(0) {}
+    C(const C& o) : x(o.x), copies(o.copies + 1) {}
+};
+
+C pass_through(C c) { return c; }        // same class: a copy, no ctor pick
+
+int main() {
+    // 50 — the return route must pick the ctor template, not the
+    // explicit `V(int)` (which would leave x == 5).
+    if (pick_int().x != 6) return 50;
+    // 51 — the concrete class-to-class converting ctor is unchanged.
+    if (pick_class().x != 10) return 51;
+    // 52 — the argument route, no longer poisoned by the return
+    // route's rescue miss on the same (class, argument-type) pair.
+    if (take(5) != 6) return 52;
+    // 53 — direct-initialisation still reaches the explicit ctor.
+    V d(5);
+    if (d.x != 5) return 53;
+    // 54 — a same-class return is still a copy of the operand, not a
+    // converting-ctor pick.
+    C c(3);
+    C r = pass_through(c);
+    if (r.x != 3) return 54;
+    // 55 — and it really copied (the copy ctor ran at least once).
+    if (r.copies < 1) return 55;
+    return 42;
+}

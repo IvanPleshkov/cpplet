@@ -2371,9 +2371,20 @@ private:
     // one (the block then yields the temp's address), null for a
     // by-value parameter. Returns true when it rewrote `arg`; false
     // leaves it untouched.
+    // #1086 — `arg_ast` is the AST of the ARGUMENT EXPRESSION when it
+    // is not `src` itself. `src` is the site node: it supplies every
+    // location AND the value category `pass_arg` classifies the operand
+    // by, so a route whose site node is a STATEMENT must keep handing
+    // it. But the #776 ctor-template rescue deduces the template's
+    // parameter against a deep copy of the argument AST, and a
+    // statement node deduces nothing — which is how the RETURN route
+    // reached the #1062 explicit-ctor diagnosis with the rescue never
+    // having had a candidate to find. Null means "the argument AST is
+    // `src`", which is true at every argument site.
     bool convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                               TypePtr ref_type, const Node& src,
-                              ConvInit init_ctx = ConvInit::Copy);
+                              ConvInit init_ctx = ConvInit::Copy,
+                              const Node* arg_ast = nullptr);
 
     // Append the ctor's trailing default arguments to a hand-built
     // ctor `Call` / `New` that supplied only `supplied` of them
@@ -2409,7 +2420,8 @@ private:
     bool maybe_convert_arg_via_ctor(IrNodePtr& arg, TypePtr param_t,
                                     const Node& src, bool bind_reference,
                                     bool allow_class_arg = false,
-                                    ConvInit init_ctx = ConvInit::Copy) {
+                                    ConvInit init_ctx = ConvInit::Copy,
+                                    const Node* arg_ast = nullptr) {
         if (!param_t || !arg || !arg->type) return false;
         if (arg->type->kind == TypeKind::Struct && !allow_class_arg) {
             return false;
@@ -2422,7 +2434,8 @@ private:
             class_t = param_t->pointee;
         }
         if (class_t->kind != TypeKind::Struct) return false;
-        return convert_arg_via_ctor(arg, class_t, ref_type, src, init_ctx);
+        return convert_arg_via_ctor(arg, class_t, ref_type, src, init_ctx,
+                                    arg_ast);
     }
 
     // =========================================================================
