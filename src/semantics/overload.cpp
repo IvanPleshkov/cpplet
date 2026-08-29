@@ -224,257 +224,37 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
 // to let the picker walk into instance scopes via the standard
 // `walk_chain` lookup rather than reaching into the registry.
 //
-// LANDMINE — this is deliberately NOT `canonical::spell` (#405): the
-// engine peels ANY non-dependent alias chain, which is right for
-// REGISTRY KEYS (type identity) but wrong for SCOPE-WALK PATH
-// COMPONENTS: an instance's member keys use the alias NAME
-// (`container<int>::const_iterator`), so peeling a CLASS-SCOPE alias
-// to `const int*` makes `walk_chain` miss the instance scope
-// entirely (regressed cb105_trait_chain_iterator_alias when this
-// was delegated to the engine). Owning scope is the ONLY thing that
-// separates the two contracts — see the peel below.
+// #1049 A2 — this IS the shared engine (`canonical::spell`), run under
+// the SCOPE-WALK contract (`canonical::scope_walk_path()`), and the two
+// flags name the position the caller occupies (`canonical::Pos`). The
+// hand-rolled mirror that lived here since a09d620 is gone; what it
+// existed to protect is now data in the contract: `Alias::
+// PeelNamespaceScope` peels a namespace/global-scope alias (CB-110 /
+// #862 / #930 — the registry filed the instance under the PEELED
+// spelling, so the walk must ask for that) and keeps a CLASS-scope
+// alias literal (cb105 — an instance's member keys use the alias NAME,
+// `container<int>::const_iterator`, so peeling it to `const int*`
+// made `walk_chain` miss the instance scope; that is the regression
+// the #405 delegation to the registry-key contract caused). The
+// qualification questions (#657 owner class, #989 namespace) are the
+// engine's `Pos` gating, the same one the registry key uses, so a
+// scope-walk component and the key it must reach cannot drift on a
+// wrapper leg any more (#1040 / #1043 were exactly such legs here).
+//
+// Flag → position: `allow_ns_prefix` is only ever true in an ARG
+// position (`Pos::Arg` — owner AND namespace qualification);
+// `allow_owner_prefix` alone is a path head / first component
+// (`Pos::Head` — owner qualification only); neither is a later
+// QualifiedName component (`Pos::PathRest` — bare). No caller asks
+// for namespace-without-owner, which has no position.
 bool spell_tid_canonical(const Node& n, std::string& out,
                           bool allow_owner_prefix,
                           bool allow_ns_prefix) {
-    switch (n.kind) {
-        case NodeKind::NameRef:
-            // CB-110 / #862 / #930: peel a NAMESPACE-scope alias, so
-            // a TemplateId arg spelling collapses onto the canonical
-            // instance key the registry filed:
-            //   `numeric_limits<int64_t>` → `<long long int>` (CB-110,
-            //       `using int64_t = long long;`),
-            //   `allocator_traits<allocator<SPtr>>` → `<const S*>`
-            //       (#862, `using SPtr = const S*;`), and
-            //   `allocator_traits<allocator<NodePtr>>`
-            //       → `<unique_ptr<Node, default_delete<Node>>>`
-            //       (#930, `using NodePtr = unique_ptr<Node>;`).
-            // The engine (`canonical::spell`) peels all three, so
-            // without this the scope-walk component names an instance
-            // that was never filed under that spelling and
-            // `walk_chain` misses the instance scope entirely —
-            // leaving the std/vector call sites as
-            // `Placeholder "call target unresolved"`.
-            //
-            // The owning-scope test is the WHOLE gate, and it is the
-            // whole cb105 contract: a class-scope alias (`using
-            // iterator = T*;` in a class template body) stays literal,
-            // because the substituted instance's method/field keys
-            // use the alias name; a namespace-scope alias never names
-            // a member of anything, so peeling it cannot cost the walk
-            // a scope no matter what its target's SHAPE is.
-            //
-            // #862 additionally required the target to be a declarator
-            // shape (`const S*`, `long long`, `int(*)(int)`) on the
-            // theory that a nominal target names an entity and so
-            // might be a path component. That was over-restriction,
-            // not a second invariant: what the walk needs is that this
-            // component match the registry key, and for a
-            // namespace-scope alias the engine's key is always the
-            // PEELED spelling. The shape test only made the two
-            // spellers disagree again whenever the target happened to
-            // be nominal — #930, where `using NodePtr =
-            // std::unique_ptr<Node>;` (a TemplateId target) lost the
-            // same `construct`/`destroy` pair #862 was closed for.
-            // The peel CHASE itself is the engine's, shared so the
-            // two contracts cannot drift on which aliases vanish.
-            if (n.resolved_decl && n.resolved_decl->ast_node
-                && n.resolved_decl->owning_scope
-                && (n.resolved_decl->owning_scope->kind
-                        == ScopeKind::Namespace
-                     || n.resolved_decl->owning_scope->kind
-                            == ScopeKind::Global)) {
-                if (const Node* tgt = canonical::peel_alias_target(n)) {
-                    // Attempt-and-rollback, like the engine: an
-                    // unspellable target falls back to the literal
-                    // alias name rather than a half-written key.
-                    // The flags travel INTO the peeled target (#1043):
-                    // `using TypePtr = const Type*;` in `namespace ir`
-                    // must key `vector<const ir::Type*>` like the
-                    // engine does, or the walk drifts from the key.
-                    std::string scratch;
-                    if (spell_tid_canonical(*tgt, scratch, allow_owner_prefix,
-                                            allow_ns_prefix)) {
-                        out += scratch;
-                        return true;
-                    }
-                }
-            }
-            // #657 — enclosing-class qualification for a nested
-            // Type; byte-identical to the engine's NameRef leg.
-            // Class-scope ALIASES stay bare (cb105).
-            if (allow_owner_prefix && n.resolved_decl
-                && n.resolved_decl->kind == DeclKind::Type) {
-                canonical::spell_owner_class_prefix(
-                    *n.resolved_decl, out,
-                    /*with_namespace=*/allow_ns_prefix);
-            }
-            out.append(n.text.data(), n.text.size());
-            return true;
-        case NodeKind::QualifiedName:
-            for (std::size_t i = 0; i < n.children.size(); ++i) {
-                if (i) out += "::";
-                if (!n.children[i]
-                    || !spell_tid_canonical(*n.children[i], out,
-                                            /*allow_owner_prefix=*/i == 0,
-                                            /*allow_ns_prefix=*/false)) {
-                    return false;
-                }
-            }
-            return true;
-        case NodeKind::TemplateId: {
-            // #989 — the HEAD names the template and stays bare (the
-            // registry buckets instances under the leaf name); every
-            // ARG carries its namespace, which is what makes
-            // `allocator_traits<allocator<drv::Tok>>` here the same
-            // string the instantiator filed.
-            if (n.children.empty()
-                || !spell_tid_canonical(*n.children[0], out,
-                                        /*allow_owner_prefix=*/true,
-                                        /*allow_ns_prefix=*/false)) return false;
-            out += '<';
-            if (n.children.size() >= 2) {
-                const Node& args = *n.children[1];
-                for (std::size_t i = 0; i < args.children.size(); ++i) {
-                    if (i) out += ", ";
-                    if (!args.children[i]
-                        || !spell_tid_canonical(*args.children[i], out,
-                                                /*allow_owner_prefix=*/true,
-                                                /*allow_ns_prefix=*/true)) {
-                        return false;
-                    }
-                }
-            }
-            out += '>';
-            return true;
-        }
-        case NodeKind::BuiltinType:
-            // Shared table (canonical_name.cpp) — full keyword set +
-            // modifier handling; matches the engine byte-for-byte on
-            // this shape. CB-89.
-            return canonical::spell(n, out);
-        case NodeKind::PointerType:
-            if (n.children.empty()
-                || !spell_tid_canonical(*n.children[0], out,
-                                        /*allow_owner_prefix=*/true,
-                                        allow_ns_prefix)) return false;
-            out += '*';
-            return true;
-        case NodeKind::ReferenceType:
-            if (n.children.empty()
-                || !spell_tid_canonical(*n.children[0], out,
-                                        /*allow_owner_prefix=*/true,
-                                        allow_ns_prefix)) return false;
-            out += '&';
-            return true;
-        case NodeKind::FunctionType: {
-            // `R(Args...)` — the key a class template partial
-            // specialization on a FUNCTION TYPE is filed under
-            // (`function<int(int)>`). Byte-identical to
-            // `canonical::spell_impl`'s FunctionType leg
-            // (canonical_name.cpp) so the scope-walk key and the
-            // registry key agree. Without it every `Cls<R(Args...)>`
-            // TemplateId hit the `default: return false` below, which
-            // silently disabled each caller that reaches an instance
-            // through this spelling — most visibly
-            // `resolve_templateid_instance`, so a member-template ctor
-            // of a partial specialization was never seeded into the
-            // registry (#856).
-            if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_tid_canonical(*n.children[0], out,
-                                     /*allow_owner_prefix=*/true,
-                                     allow_ns_prefix)) return false;
-            out += '(';
-            if (n.children.size() >= 2 && n.children[1]
-                && n.children[1]->kind == NodeKind::ParamList) {
-                const Node& params = *n.children[1];
-                bool first = true;
-                for (const auto& pc : params.children) {
-                    if (!pc) continue;
-                    if (pc->kind != NodeKind::ParamDecl) continue;
-                    if (pc->children.empty() || !pc->children[0]) continue;
-                    if (!first) out += ", ";
-                    first = false;
-                    if (!spell_tid_canonical(*pc->children[0], out,
-                                             /*allow_owner_prefix=*/true,
-                                             allow_ns_prefix)) return false;
-                }
-            }
-            out += ')';
-            return true;
-        }
-        case NodeKind::MemberPointerType: {
-            // `R (C::*)(Args)` / `T C::*` — children = (pointee, class
-            // qualifier). Mirrors the engine's #828 leg exactly, so a
-            // deduced member-pointer template arg (`__fn_holder<R,
-            // int(C::*)(int), Args...>`) walks to the same instance the
-            // registry filed. #856.
-            if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
-                return false;
-            }
-            if (!spell_tid_canonical(*n.children[0], out,
-                                     /*allow_owner_prefix=*/true,
-                                     allow_ns_prefix)) return false;
-            if (!spell_tid_canonical(*n.children[1], out,
-                                     /*allow_owner_prefix=*/true,
-                                     allow_ns_prefix)) return false;
-            out += "::*";
-            return true;
-        }
-        case NodeKind::ArrayType: {
-            // `T[]` / `T[N]` — engine leg CB-130; same reasoning as
-            // the two above (partial specs like `unique_ptr<T[], D>`).
-            if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_tid_canonical(*n.children[0], out,
-                                     /*allow_owner_prefix=*/true,
-                                     allow_ns_prefix)) return false;
-            out += '[';
-            if (n.children.size() >= 2 && n.children[1]) {
-                if (!spell_tid_canonical(*n.children[1], out,
-                                         /*allow_owner_prefix=*/true,
-                                         allow_ns_prefix)) return false;
-            }
-            out += ']';
-            return true;
-        }
-        case NodeKind::QualifiedType: {
-            // `const T` / `volatile T` — must match the engine's
-            // spelling so instance keys line up. CB-72.
-            //
-            // #1040 — `allow_ns_prefix` is FORWARDED, like every other
-            // declarator wrapper below/above. The engine's
-            // `spell_impl` defaults the flag to TRUE, so it qualifies
-            // through any depth of wrapper; here it defaults to FALSE
-            // and is only turned on in ARG positions, so a leg that
-            // drops it silently un-qualifies the argument. That was
-            // the #989 regression: `std::vector<const Variable*>`
-            // written inside `namespace ir` filed as
-            // `vector<const ir::Variable*, …>` but the scope walk
-            // asked for `vector<const Variable*, …>`, so every member
-            // TEMPLATE of the instance
-            // (`allocator_traits<…>::construct`/`::destroy`) went
-            // unresolved and `push_back` trapped.
-            if (n.children.empty()) return false;
-            switch (n.keyword_id) {
-                case KeywordId::Const:    out += "const "; break;
-                case KeywordId::Volatile: out += "volatile "; break;
-                default: return false;
-            }
-            return spell_tid_canonical(*n.children[0], out,
-                                       /*allow_owner_prefix=*/true,
-                                       allow_ns_prefix);
-        }
-        case NodeKind::IntegerLit:
-            out += std::to_string(n.int_value);
-            return true;
-        case NodeKind::BoolLit:
-            // Match the engine: fold-synthesized BoolLits may carry
-            // the value in int_value with keyword_id unset.
-            out += (n.keyword_id == KeywordId::True
-                    || n.int_value != 0) ? "true" : "false";
-            return true;
-        default:
-            return false;
-    }
+    using canonical::Pos;
+    const Pos pos = allow_ns_prefix    ? Pos::Arg
+                  : allow_owner_prefix ? Pos::Head
+                                       : Pos::PathRest;
+    return canonical::spell(n, canonical::scope_walk_path(), out, pos);
 }
 
 std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
@@ -7550,10 +7330,10 @@ bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
 
 namespace keydbg {
 // #1049 A7 — the SCOPE-WALK contract, exported for the CPPLET_DBG_KEYS
-// miss explainer and nothing else. It stays hand-rolled and private
-// (the a09d620 landmine: delegating it to the engine peels class-scope
-// aliases and regresses cb105); this wrapper only lets the explainer
-// ASK it what it would have spelled, so a drift names its own speller.
+// miss explainer and nothing else. Since A2 it is the engine under
+// `canonical::scope_walk_path()`; this wrapper still lets the
+// explainer ASK it what it would have spelled at each flag value, so
+// a drift between the contracts names its own preset.
 bool spell_scope_walk(const Node& n, bool allow_ns_prefix, std::string& out) {
     return spell_tid_canonical(n, out, /*allow_owner_prefix=*/true,
                                allow_ns_prefix);

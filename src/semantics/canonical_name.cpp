@@ -256,8 +256,8 @@ Contract registry_key(const PreSpellHook* reduce) {
 Contract scope_walk_path() {
     Contract c = registry_key();
     // cb105 / a09d620: a class-scope alias keeps its literal name in a
-    // scope-walk path component. NOT WIRED YET — overload.cpp still
-    // runs `spell_tid_canonical` (A2).
+    // scope-walk path component. Wired by A2 (#1049): overload.cpp's
+    // `spell_tid_canonical` runs the engine under this preset.
     c.alias = Contract::Alias::PeelNamespaceScope;
     return c;
 }

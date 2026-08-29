@@ -101,19 +101,17 @@ struct Contract {
     const PreSpellHook* reduce = nullptr;   // CB-212, arg positions only
 };
 
-// The three contracts that exist for a reason. Only `registry_key()`
-// is WIRED today — it is what the `spell(n, out[, hook])` overloads
-// below expand to. The other two exist so that flipping overload.cpp
-// (step A2) and deduce.cpp (step A3) onto this engine is a policy
-// choice at the call site instead of a fourth copy of the recursion.
+// The three contracts that exist for a reason. `registry_key()` is
+// what the `spell(n, out[, hook])` overloads below expand to;
+// `scope_walk_path()` is WIRED since A2 (#1049) — overload.cpp's
+// `spell_tid_canonical` is a thin wrapper that maps its two position
+// flags onto `Pos` and calls `spell` under it, so the cb105 gate in
+// `peel_under` is the thing under test, not a port of it.
 //
-// NOT YET WIRED: `scope_walk_path()` — overload.cpp still runs its own
-// `spell_tid_canonical`, and the cb105 gate here is a port of it, not
-// yet the thing under test; `as_registered()` — deduce.cpp still runs
-// its own `spell_instance_key`, and that contract's `Defaults::Strip`
-// is not implemented in the engine (see `Contract::Defaults`), so the
-// preset is deliberately unusable — `spell` returns false — until
-// A3/A4 land.
+// NOT YET WIRED: `as_registered()` — deduce.cpp still runs its own
+// `spell_instance_key`, and that contract's `Defaults::Strip` is not
+// implemented in the engine (see `Contract::Defaults`), so the preset
+// is deliberately unusable — `spell` returns false — until A3/A4 land.
 Contract registry_key(const PreSpellHook* reduce = nullptr);
 Contract scope_walk_path();
 Contract as_registered();
@@ -169,10 +167,9 @@ bool spell(const Node& n, std::string& out);
 // returns null for a given node, the arg is spelled verbatim.
 bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg);
 
-// The peel DECISION behind the NameRef rule above, exposed so the
-// second spelling contract (overload.cpp's hand-rolled
-// `spell_tid_canonical`, which spells SCOPE-WALK PATH COMPONENTS)
-// can consult the same predicate instead of re-deriving it. Walks
+// The peel CHASE behind the NameRef rule above (the contract's
+// `peel_under` gates it by owning scope). Exposed because lookup.cpp
+// and the CB-212 hook consult the same chase. Walks
 // `head` through its `using` / `typedef` chain (depth ≤ 4) and
 // returns the first target that is NOT itself a NameRef; returns
 // nullptr when `head` is not an alias, when the chain bottoms out in
@@ -180,10 +177,9 @@ bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg);
 // alias spelling in BOTH contracts), or when the next target still
 // carries an unbound template parameter.
 //
-// Callers decide what to do with the target; the engine spells it,
-// while `spell_tid_canonical` additionally requires the alias to be
-// namespace/global-scope and the target to be declarator-shaped
-// (cb105 — see the LANDMINE comment there).
+// Callers decide what to do with the target; inside the engine that
+// decision is `Contract::Alias` (the scope-walk preset accepts only
+// a namespace/global-scope alias — cb105).
 const Node* peel_alias_target(const Node& head);
 
 // #657 — enclosing-CLASS qualification for a nested type. When `d`
@@ -191,8 +187,9 @@ const Node* peel_alias_target(const Node& head);
 // appends `Outer::[Inner::…]` — outermost first — and returns true.
 // Namespaces are NOT part of this prefix (the #357 namespace
 // decoration is a separate, deliberate mechanism). Shared by the
-// engine's NameRef leg AND overload.cpp's hand-rolled
-// `spell_tid_canonical` so both spell a nested class identically:
+// engine's NameRef leg (every contract, since A2 wired the scope
+// walk onto it) and deduce.cpp's `spell_instance_key` (until A3), so
+// all spell a nested class identically:
 // without it, `Task::promise_type` and `Gen::promise_type` both
 // spelled bare `promise_type` and collapsed to ONE
 // `coroutine_handle<promise_type>` registry instance.

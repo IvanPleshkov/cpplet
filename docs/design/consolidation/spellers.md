@@ -146,7 +146,8 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    `ir/lower_type.cpp` and `backends/cps_interp/cps_interp.cpp`
    byte-identical; no `[key-miss]` on `tests/unit/tree_interp`; unit
    suite 1868/0/2, unchanged, no golden moved.
-2. **`overload.cpp:235`/`:79`/`:184` → engine with `scope_walk_path()`** — the
+2. **`overload.cpp:235` → engine with `scope_walk_path()`** — **DONE 2026-08-29**
+   (A2; `:79`/`:184` fill/strip companions stay for step 4). The
    a09d620 step. Pins `tree_interp/cb105_trait_chain_iterator_alias`,
    `run/local/989rv-*.in`, the #862/#930/#1043 repros; kinds at risk
    `instance_symbols`, `tree_ir`.

@@ -279,6 +279,31 @@ sessions, delegable steps in the night runs):
    shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
    moves: read every golden), A4 (fill/strip), A6 (IR heads,
    #1037). Re-ladder after each.
+   **A2 is DONE** (2026-08-29): `spell_tid_canonical` is a six-line
+   wrapper — its two flags map onto `Pos` (ns → Arg, owner-only →
+   Head, neither → PathRest; no caller asks for ns-without-owner) and
+   it calls `canonical::spell(n, scope_walk_path(), out, pos)`. The
+   cb105 gate is the preset's `Alias::PeelNamespaceScope` in
+   `peel_under`, now the thing under test; a09d620's regression was
+   the `PeelAny` contract, which this preset does not use. −262 LOC.
+   Leg-by-leg the engine differs only by spelling MORE (QualifiedName
+   leaf peel of a namespace-scope alias, `decltype(var)`, NTTP
+   folding), i.e. a scope-walk miss can only turn into a hit.
+   Byte-identical (stdout+stderr under `CPPLET_DBG_CHAIN=1
+   CPPLET_DBG_KEYS=all --dump-tree-ir`, prefix e339c28b): 118/118 dump
+   kinds + `keys.in` (403 keys) + `1024-key3` + 25 `989rv` probes +
+   cb105; 1288/1289 tree_interp — the one diff is
+   `ctad_from_auto_variable`, where the engine spells the `decltype(l)`
+   arg the old speller refused, so the member-call receiver's scope
+   walk HITS (three `[key-miss]` lines gone, `pins` 12 → 13) and the
+   IR of one field access simplifies; the test passes on both; a std
+   sample (vector string memory map functional chrono regex) and nine
+   self-interp TUs identical, +0 −0 Placeholders. Reviewer's four
+   probe families (cb105 chains, class-body aliases, `vector<ns::X>`
+   walks, NTTP/decltype) identical. Unit 1932/0/5 on e339c28b, gate
+   std 868/0/1. Five stale "hand-rolled" mentions rewritten
+   (overload.cpp keydbg, canonical_name.h ×3, CLAUDE.md landmine,
+   docs/maps/resolve.md, spellers.md step 2).
    **A5 is DONE** (2026-08-29), out of order — it is a pure hoist that
    depends on neither A2 nor A4. `canonical::spell_template_id` +
    `template_id_head_leaf` + `spell_head_verbatim` (canonical_name.h)

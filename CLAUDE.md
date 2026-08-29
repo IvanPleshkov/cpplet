@@ -340,15 +340,19 @@ docs/pipeline-inventory.md.
 ## Landmines (violating these breaks distant code silently)
 
 - **Canonical template names are string-matched across files, and there
-  are TWO spelling contracts.** The shared engine (`canonical::spell`,
-  canonical_name.cpp) spells TYPE IDENTITY (registry keys; peels any
-  non-dependent alias; used via wrappers by instantiate.cpp, lookup.cpp,
-  lower_type.cpp, resolver.cpp); overload.cpp's `spell_tid_canonical`
-  spells SCOPE-WALK PATH COMPONENTS and is hand-rolled BY DESIGN — it
-  must NOT peel class-scope aliases (instance member keys use the alias
-  name; delegating it to the engine regressed cb105, see a09d620).
-  Registry keys must go through `alias_reduce_hook`. Never "fix" a
-  spelling in one place. The split is about ALIASES only: the
+  are TWO spelling contracts — both run in ONE engine** (`canonical::
+  spell(node, Contract, out, Pos)`, canonical_name.cpp; #1049 A1/A2).
+  `registry_key()` spells TYPE IDENTITY (peels ANY non-dependent alias;
+  instantiate.cpp, lookup.cpp, lower_type.cpp, resolver.cpp);
+  `scope_walk_path()` spells SCOPE-WALK PATH COMPONENTS (overload.cpp's
+  `spell_tid_canonical` is a wrapper mapping its two flags onto `Pos`)
+  and differs in exactly one datum, `Alias::PeelNamespaceScope`: a
+  CLASS-scope alias stays literal because instance member keys use the
+  alias name (cb105 — spelling the walk with `registry_key()` regressed
+  it, a09d620). deduce.cpp's `spell_instance_key` is the last
+  hand-rolled copy (A3). Registry keys must go through
+  `alias_reduce_hook`. Never "fix" a spelling in one place; change a
+  contract by changing its preset. The split is about ALIASES only: the
   enclosing-CLASS (#657) and enclosing-NAMESPACE (#989) qualification
   of a class/enum ARGUMENT is shared by all three spellers through
   `canonical::spell_owner_class_prefix`, and must stay shared — a key
