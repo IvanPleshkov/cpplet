@@ -1,0 +1,176 @@
+// #1050 B3 — [dcl.init.list]/3.2: a braced list whose single element
+// is already of the class's own type copy-initialises the WHOLE
+// object, it does not initialise field 0. `lower_class_construct`
+// answered that with `to_rvalue(elem)` — a bitwise IMAGE of the source
+// standing in for a copy of it. The consumers that funnel themselves
+// (a by-value parameter, an aggregate element) rescued the image by
+// copying it; `return {a};`, which reaches the same builder through
+// lower_stmt.cpp's InitList arm, bound the image straight to the copy
+// constructor's `const T&` and trapped "use of uninitialised
+// reference". The value now goes through `own_class_prvalue`.
+//
+// Success = 42. Failing checks numbered from 50.
+
+static int ctors = 0;
+static int dtors = 0;
+
+struct M {
+    int* p;
+    M(int v) : p(new int(v)) { ++ctors; }
+    M(const M& o) : p(new int(*o.p)) { ++ctors; }
+    ~M() { delete p; ++dtors; }
+};
+
+// An aggregate whose member owns heap: the copy must run M's copy
+// constructor, never a bitwise image both objects then free.
+struct T { M m; };
+
+static T make_braced(T& a) { return {a}; }     // the trapping shape
+static T make_named(T& a) { return T{a}; }
+static int take(T t) { return *t.m.p; }
+
+template <class... Args>
+static T fwd_make(Args&&... args) { return T{static_cast<Args&&>(args)...}; }
+
+// ---------------------------------------------------------------------
+// #1050 B3 ROUND 2 — the peel must keep the VALUE CATEGORY.
+// `own_into` strips a forwarded `AddrOf(VarRef a)` typed `T&&` down to
+// `VarRef a`, whose `T&` is the declared type of the reference
+// VARIABLE; `copy_or_move_into_slot` read the category off that and
+// scored the COPY constructor, so `T{std::move(a)}` and
+// `return {std::move(a)};` silently deep-copied and left the source
+// live (clang and pre-funnel cpplet both move). Below: every shape
+// through the funnel from an XVALUE must MOVE, and the same shapes
+// from an LVALUE must still COPY.
+// ---------------------------------------------------------------------
+
+static int n_copies = 0;
+static int n_moves = 0;
+
+struct N {
+    int* p;
+    N(int v) : p(new int(v)) {}
+    N(const N& o) : p(o.p ? new int(*o.p) : 0) { ++n_copies; }
+    N(N&& o) : p(o.p) { o.p = 0; ++n_moves; }
+    ~N() { delete p; }
+};
+struct T2 { N n; };
+
+// `std::move` without the header: a `X&&`-returning CALL, the AST
+// shape std/utility's really is (a `static_cast` is the other spelling
+// and leg (7b) covers it separately).
+template <class X> static X&& mv(X& x) { return static_cast<X&&>(x); }
+
+static T2 ret_braced_xv(T2& a) { return {mv(a)}; }
+static T2 ret_braced_cast(T2& a) { return {static_cast<T2&&>(a)}; }
+static T2 ret_braced_lv(T2& a) { return {a}; }
+static int sink2(T2 t) { return t.n.p ? *t.n.p : -1; }
+
+static int xvalue_legs() {
+    // (6) `T{xv}` as a declared object.
+    {
+        T2 a{N(21)};
+        T2 b{mv(a)};
+        if (!b.n.p || *b.n.p != 21) return 62;
+        if (a.n.p != 0) return 63;             // must be moved-from
+    }
+    // (7) `return {xv};` — the shape round 1 turned into a copy.
+    {
+        T2 a{N(22)};
+        T2 b = ret_braced_xv(a);
+        if (!b.n.p || *b.n.p != 22) return 64;
+        if (a.n.p != 0) return 65;
+    }
+    // (7b) the same through `static_cast<T&&>` instead of a call.
+    {
+        T2 a{N(23)};
+        T2 b = ret_braced_cast(a);
+        if (!b.n.p || *b.n.p != 23) return 66;
+        if (a.n.p != 0) return 67;
+    }
+    // (8) the braced prvalue from an xvalue as a by-value ARGUMENT.
+    {
+        T2 a{N(24)};
+        if (sink2(T2{mv(a)}) != 24) return 68;
+        if (a.n.p != 0) return 69;
+    }
+    // (9) #1074 — the by-value PARAMETER entry, which peels the same
+    //     `&&` and had the same loss.
+    {
+        T2 a{N(25)};
+        if (sink2(mv(a)) != 25) return 70;
+        if (a.n.p != 0) return 71;
+    }
+    // (10) NEGATIVES: an LVALUE source must still COPY through every
+    //      one of those shapes and stay intact.
+    {
+        T2 a{N(26)};
+        T2 b{a};
+        if (!b.n.p || *b.n.p != 26) return 72;
+        if (!a.n.p || *a.n.p != 26) return 73;
+        T2 c = ret_braced_lv(a);
+        if (!c.n.p || *c.n.p != 26) return 74;
+        if (!a.n.p || *a.n.p != 26) return 75;
+        if (sink2(T2{a}) != 26) return 76;
+        if (!a.n.p || *a.n.p != 26) return 77;
+        if (sink2(a) != 26) return 78;
+        if (!a.n.p || *a.n.p != 26) return 79;
+    }
+    if (n_moves == 0) return 80;               // nothing moved at all
+    if (n_copies == 0) return 81;              // nothing copied at all
+    return 0;
+}
+
+int main() {
+    {
+        T a{M(5)};
+
+        // (1) `return {a};` — the whole-object copy at a return.
+        {
+            T b = make_braced(a);
+            if (*b.m.p != 5) return 50;
+            *b.m.p = 7;
+            if (*a.m.p != 5) return 51;        // b must not alias a
+        }
+
+        // (2) the same list spelled with the type named.
+        {
+            T c = make_named(a);
+            if (*c.m.p != 5) return 52;
+            *c.m.p = 8;
+            if (*a.m.p != 5) return 53;
+        }
+
+        // (3) the prvalue as a by-value argument.
+        if (take(T{a}) != 5) return 54;
+
+        // (4) the prvalue as a declared object.
+        {
+            T d{a};
+            if (*d.m.p != 5) return 55;
+            *d.m.p = 9;
+            if (*a.m.p != 5) return 56;
+        }
+
+        if (*a.m.p != 5) return 57;
+
+        // (5) the same leg reached through a FORWARDING PACK, which is
+        // how std/'s allocator `construct` spells it: `T(fwd...)` with
+        // one argument already of type `T`. The funnel peels the
+        // forwarded `&` before its by-address gate, so an owning class
+        // is copy-CONSTRUCTED here too.
+        {
+            T e = fwd_make(a);
+            if (*e.m.p != 5) return 60;
+            *e.m.p = 11;
+            if (*a.m.p != 5) return 61;
+        }
+    }
+
+    // Every constructed M is destroyed exactly once.
+    if (ctors == 0) return 58;
+    if (ctors != dtors) return 59;
+
+    if (int rc = xvalue_legs()) return rc;
+    return 42;
+}

@@ -28,14 +28,14 @@ lines), declared at `lower_internal.h:1964-2103`.
 | `lower_expr.cpp:793`, `:936` (closure `Construct` built at `:685`) | lambda capture | `to_rvalue(VarRef outer)` / `to_rvalue(init_ir)` | **BYPASS**: `[x]` of an owning class is an image; `cap2.cpp` cpplet=UAF trap, clang=73 |
 | `lower_call.cpp:837` | element (array-new) | `own_converted_aggregate_element` | **#1047 FIXED**: was `to_rvalue` into a `Subscript` `Assign`; `newarr.cpp` cpplet=UAF trap, now 76 = clang. The `New`'s #426 per-element default ctor now skips the brace-covered prefix (`new_array_init_count`) — it used to construct a second object over each covered element that no destructor matched |
 | `lower_stmt.cpp:4598` `lower_structured_binding_decl` | structured binding | `wants_ref ? bind_ref : to_rvalue` | **BYPASS**: by-value `auto [x,y]=s`; `sb.cpp` cpplet traps, clang=42 |
-| `lower_class_init.cpp:1077` `emit_il_backing_elem` | initializer_list backing | `to_rvalue(lower_aggregate_element)`; the conversion now runs inside that helper (#1042), the outer tail at `:1099` is dead (always declines) | **BYPASS** (the outer `to_rvalue` over the funnel's output — element image) + **#1002** (`__il_arr` never destroyed) |
-| `lower_class_init.cpp:3259` | base subobject (brace elision into base fields) | `to_rvalue(lower_expr)` | **BYPASS**: the leg #1013 did not reach; **#1039** is its converting twin |
-| `lower_class_init.cpp:466` `build_class_init_prvalue` | prvalue element | same-class single element → `to_rvalue(ir)` | **BYPASS** at the builder; masked for `T t{a}` by `lower_stmt.cpp:3413`, live for `f(T{a})` |
+| `lower_class_init.cpp:1108` `emit_il_backing_elem` (+ its namespace twin `build_global_il_object:1355` and `build_global_list_init_element:1490`) | initializer_list backing | `lower_aggregate_element` — the funnel entry — with nothing on top of it | **B3 FIXED**: the outer `to_rvalue` re-imaged the `Materialize` the funnel builds for a dtor-only class's copy, and the #801 converting tail had been dead since #1042; golden `tests/unit/tree_ir/il_backing_elem_funnel_shape`. **#1002** (`__il_arr` never destroyed) still open |
+| `lower_class_init.cpp:3331` (statement route) · `:806` (prvalue route) | base subobject (brace elision into base fields) | `own_converted_aggregate_element` / `lower_aggregate_element` | **FIXED** by #1039 + #1013; re-verified at B3 — both halves of the elision route now funnel |
+| `lower_class_init.cpp:475` `lower_class_construct` (reached from `build_class_init_prvalue`, and from `lower_stmt.cpp:1740` for `return {a};`) | whole-object prvalue ([dcl.init.list]/3.2) | `own_class_prvalue` — `own_into(.., AggregateElement, FullExpr)` asked for `release` | **B3 FIXED**: `to_rvalue(ir)` handed back an IMAGE of the source; the funnelling consumers copied it, the RETURN leg bound it to `const T&` and trapped "use of uninitialised reference". Test `tree_interp/braced_whole_object_copy_ownership` |
 | `lower_bodies.cpp:1219` | mem-init | when `pick_constructor` declines: `to_rvalue(arg_irs[0])` into a bitwise field `Assign` | **BYPASS**: exactly `copy_or_move_into_slot`'s dtor-only row, hand-rolled without the fresh slot |
 | `lower_operators.cpp:665` (`=`), `:882/:896/:939` | assignment RHS | `to_rvalue(rhs)` + `maybe_convert_arg_via_ctor` (#823); a user `operator=` routes elsewhere | a class with only an implicit copy-assign gets a bitwise field copy; only `lower_class_init.cpp:3432` (#960) uses `pick_same_class_assign` |
 | `lower_call.cpp:492`, `:1031` (`New` 5), `:875` (`New` 2) | new-expr | `to_rvalue(arg_irs[0])` / `to_rvalue(lower_expr)` | reachable when `pick_constructor` declines (dtor-only classes); the verifier's `New` arm checks modes 3/4 only |
 | `lower_collect.cpp:2671`, `:3981`, `:3988` | global init / `field_init_ir` NSDMI | `to_rvalue` + convert tail | outside the funnel BY DESIGN — `mint_temp:87` documents that `__ginit_` temps are never destroyed: a named hole |
-| `lower_class_init.cpp:2945`, `lower_bodies.cpp:964` | field (NSDMI at ctor time) | `to_rvalue(lower_expr)`; `:964` excludes `Struct`/`Array` | `:2945` has no such guard |
+| `lower_class_init.cpp:2999` `emit_unsupplied_sibling_nsdmi`, `lower_bodies.cpp:964` | field (NSDMI at ctor time) | `:2999` `own_converted_aggregate_element`; `:964` `to_rvalue`, excludes `Struct`/`Array` | **B3**: `:2999` now funnels — it DECLINES today (its own carve-out skips class / array / reference slots, so the IR is byte-identical), which is the point: lifting that carve-out cannot reintroduce a bitwise field image. `lower_bodies.cpp:964` untouched |
 | `lower_byval.cpp:73` `mint_temp(reg)` · `:95` `unregister_temp` · `lower_internal.h:2077` `SpeculativeTemps` · `Return::var_ref` · `elide_*` | lifetime | FIVE mechanisms deciding who destroys: a bool at mint, a revoke, an RAII frame, a stamp, a retarget | one policy expressed five ways; 37 of 41 `Variable` mints never see `mint_temp` |
 | `lower_byval.cpp:534-638` `ByValVerifier` | measurement | walks `Call`/`VirtualCall`/`Construct`-with-callee/`New` 3-4; asserts "child is Reference-typed or Placeholder" | sees NONE of the 12 bypass rows: aggregate `Construct` (`callee==nullptr`), `Assign`, `Materialize`, `VarDecl` init, `Return`, `New` 2/5 |
 
@@ -143,8 +143,19 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
    arm leaves [expr.cond]/6 to its consumer) and `peel_early` (a
    forwarded `&` is peeled before the by-address gate for the two legs
    that decay on decline, after it for the arm that hands its raw node
-   back). `SlotPolicy::{ElidedInto,ModuleStatic}` are declared and
-   unproduced — B4/B5 and the `__ginit_` hole supply them.
+   back). The peel is LOSSY and the funnel now says so: the reference
+   form it removes (`&&` vs `&`) IS the source's value category, while
+   the node underneath carries the referred-to VARIABLE's declared type
+   — `T&` for a reference parameter. `copy_or_move_into_slot` used to
+   read the category off the peeled node and so scored the COPY ctor for
+   `T{std::move(a)}` / `return {std::move(a)};` / `f(std::move(a))`
+   whenever `a` was itself a reference (B3 round 1's rejected defect;
+   the by-value-parameter leg had had it since D2, #1074). `own_into`
+   carries the peeled reference type past both peel points and past
+   `slice_to_base_subobject` and re-expresses it over the SLOT's type,
+   so the category survives and a sliced source still probes the base's
+   own constructors. `SlotPolicy::{ElidedInto,ModuleStatic}` are
+   declared and unproduced — B4/B5 and the `__ginit_` hole supply them.
    The census gained the arm the target design asks for: `own_into`
    stamps `Variable::owned_by_funnel` on every slot it mints or elides
    into, and `verify_by_value_args` prints a per-kind
@@ -156,11 +167,16 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
    `tree_ir` + 1247 `tree_interp` + 116 `tests/std/{memory,vector,string}`
    programs, 0 diffs; `CPPLET_DBG_OWNERSHIP` checked/bad totals unchanged
    over the 79 ownership tests and the 9 probes. Goldens: none.
-3. **Element/field bypasses**: ~~`emit_array_assigns`~~ (#1046, done — local and
-   global array), `emit_il_backing_elem`, base
-   brace-elision `:3259`, `build_class_init_prvalue:466`, closure capture
-   children, `emit_unsupplied_sibling_nsdmi`. Closes the four unfiled probes and
-   half of #1039. Goldens: `tree_ir`, new `tree_interp` `.exit`s.
+3. **Element/field bypasses**: DONE. ~~`emit_array_assigns`~~ (#1046, local and
+   global array), ~~array-new elements~~ (#1047), ~~closure capture children~~
+   (#1045), ~~structured binding~~ (#1048), ~~base brace-elision~~ (#1039 +
+   #1013, both halves), ~~`emit_il_backing_elem` and its two namespace-scope
+   twins~~, ~~`lower_class_construct`'s whole-object prvalue~~
+   (`own_class_prvalue`, the 4th funnel entry point),
+   ~~`emit_unsupplied_sibling_nsdmi`~~ (declines today, funnels by contract).
+   Goldens: `tree_ir/il_backing_elem_funnel_shape` (new),
+   `tree_interp/braced_whole_object_copy_ownership` (new); no existing golden
+   moved. **#1002** (`__il_arr` never destroyed) is B7, not B3.
 4. **Return object**: delete `lower_stmt.cpp:2032-2296`'s table for
    `own_into(.., ReturnObject, ElidedInto)`. Closes #1019, #1006's residue, part
    of #1035. Goldens: `tree_ir`, some `tree_interp`.

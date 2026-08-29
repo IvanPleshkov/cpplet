@@ -2194,6 +2194,25 @@ private:
     // `own_aggregate_element`.
     IrNodePtr own_converted_aggregate_element(IrNodePtr val, TypePtr target,
                                               const Node& src);
+    // #1050 B3 — the WHOLE-OBJECT entry, for [dcl.init.list]/3.2: a
+    // braced list whose single element is already of the class's own
+    // type copy-initialises the object itself (`T{a}`, `return {a};`),
+    // it does not initialise field 0. `lower_class_construct` answered
+    // that with `to_rvalue(ir)` — a bitwise image of `a` standing in
+    // for a copy of it — which the argument and element consumers then
+    // rescued by copying the image, and the RETURN leg did not
+    // (`return {a};` bound the image to the copy constructor's `const
+    // T&` and trapped "use of uninitialised reference").
+    //
+    // Same table as an aggregate element (`ConsumerKind::
+    // AggregateElement` — the value IS the sole element of a braced
+    // list), but a different lifetime: the object is the result object
+    // of a PRVALUE and its owner is the enclosing full-expression
+    // (`SlotPolicy::FullExpr`), not a field that adopts it. The
+    // consumer takes it as built (`release`), so it stays the prvalue
+    // shape `elide_prvalue_into` can retarget at the consumer's slot.
+    IrNodePtr own_class_prvalue(IrNodePtr val, TypePtr target,
+                                const Node& src);
     // #1000 — the same D2 table for one ARM of a prvalue conditional
     // (`c ? a : C(9)`). [expr.cond]/4: when the arms disagree on value
     // category the conditional is a PRVALUE and a glvalue arm is
@@ -2235,13 +2254,23 @@ private:
     // is a lower_byval-private `ArgShape` as an int. Since #1050 B2 it
     // has exactly one caller — the funnel — and `reg` is the
     // `SlotPolicy` in its pre-B7 bool form.
+    // `peeled_ref_t`, when set, is the reference type `own_into`'s
+    // `peel_forwarded_addrof` took OFF this node: the source's value
+    // category, which the peeled node's own type no longer spells
+    // (#1050 B3 r2). Null means "the node still is the expression".
     IrNodePtr copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
                                      const Node& src, int shape_i, bool reg,
-                                     const char* what);
+                                     const char* what,
+                                     TypePtr peeled_ref_t = nullptr);
     // `static_cast<T&&>(x)` from a forwarding pack lowers to
     // `AddrOf(VarRef x)` typed Reference; at a non-reference parameter
-    // the lvalue inside is what is wanted (CB-183 / CB-175).
-    void peel_forwarded_addrof(IrNodePtr& arg);
+    // the lvalue inside is what is wanted (CB-183 / CB-175). The peel
+    // is LOSSY — the reference form it removes is the expression's
+    // value category and the node underneath carries the referred-to
+    // variable's declared type instead — so a caller that still has to
+    // classify passes `peeled_ref_t` and gets it back (#1050 B3 r2).
+    void peel_forwarded_addrof(IrNodePtr& arg,
+                               TypePtr* peeled_ref_t = nullptr);
     // A fresh `is_temp` slot of type `t`, owned by the current
     // function (or `Module::init_temps` at namespace scope) and, when
     // `reg` is set, registered with the innermost full-expression

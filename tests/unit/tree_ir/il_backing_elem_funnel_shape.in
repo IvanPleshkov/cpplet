@@ -1,0 +1,30 @@
+// #1050 B3 — the `initializer_list` backing array's element slot is an
+// aggregate element, and `lower_aggregate_element` is the ownership
+// funnel's entry for one. Two leftovers of the pre-funnel shape used to
+// sit on top of that call in `emit_il_backing_elem` and in its
+// namespace-scope twin `build_global_il_object`: an outer `to_rvalue`
+// over the funnel's OUTPUT, and the #801 converting tail that has been
+// dead since #1042 moved the conversion inside the funnel.
+//
+// The wrap was a no-op on every shape but the one it must never touch:
+// the `Materialize` the funnel builds for a dtor-only class's bitwise
+// copy. `struct D { int v; ~D(); }` is exactly that class, so both
+// stores below pin the funnel's own node — `Materialize`, not
+// `LValueToRValue(Materialize)`, which turned the object the funnel had
+// just constructed back into an image of it.
+#include <initializer_list>
+
+struct D { int v; ~D() {} };
+
+static D ga{1};
+static D gb{2};
+std::initializer_list<D> g = {ga, gb};        // build_global_il_object
+
+int main() {
+    D a{3}, b{4};
+    std::initializer_list<D> il = {a, b};     // emit_il_backing_elem
+    int s = 0;
+    for (const D* p = il.begin(); p != il.end(); ++p) s += p->v;
+    for (const D* p = g.begin(); p != g.end(); ++p) s += p->v;
+    return s;
+}

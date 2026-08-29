@@ -464,7 +464,15 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             TypePtr t = ir ? ir->type : nullptr;
             while (t && t->kind == TypeKind::Reference) t = t->pointee;
             if (t && t->kind == TypeKind::Struct && t->class_def == cls) {
-                return to_rvalue(std::move(ir));
+                // #1050 B3 — a COPY of `only`, not an image of it.
+                // `to_rvalue` here handed the caller `LValueToRValue(a)`
+                // and called it the new object; every consumer that
+                // itself funnels (a by-value parameter, an aggregate
+                // element) rescued that by copying the image, but
+                // `return {a};` — which reaches this builder through
+                // `lower_stmt.cpp`'s InitList arm — bound it straight to
+                // the copy constructor's `const T&`.
+                return own_class_prvalue(std::move(ir), cls_type, *only);
             }
         }
     }
@@ -1105,23 +1113,31 @@ bool Lowerer::emit_il_backing_elem(IrNode& block, const Node& elem_ast,
         return emit_member_ctor_call(block, elem_type->class_def,
                                      *subs, elem_ast);
     }
-    auto rhs = to_rvalue(lower_aggregate_element(elem_ast, elem_type));
+    // #1050 B3 — the backing array's element slot is an aggregate
+    // element like any other, and `lower_aggregate_element` IS the
+    // funnel entry for one (`own_converted_aggregate_element`, #1042).
+    // Two leftovers of the pre-funnel shape used to sit on top of it:
+    //
+    //   * an outer `to_rvalue` over the funnel's OUTPUT. Every path out
+    //     of `lower_aggregate_element` is already an rvalue — `as_value`
+    //     decays the declined and elided ones itself — so the wrap was a
+    //     no-op except on the one shape it must never touch: the
+    //     `Materialize` the funnel builds for a dtor-only class's
+    //     bitwise copy (`struct D { int v; ~D(); }`). Wrapping THAT in
+    //     `LValueToRValue` turns the object the funnel just constructed
+    //     back into an image of it, which is exactly the census's
+    //     "assignment RHS is not built by the funnel" row.
+    //
+    //   * the #801 converting-constructor tail. Since #1042 the
+    //     conversion runs INSIDE the funnel, on the way in, so this
+    //     copy always declined (its source is already an `E`) — dead
+    //     code that only made the site look like it had a second
+    //     policy of its own.
+    //
+    // `__il_arr` itself is still never destroyed; that is #1002 and is
+    // deliberately out of scope here.
+    auto rhs = lower_aggregate_element(elem_ast, elem_type);
     if (!rhs) return false;
-    // #801 family — the element still has to BECOME an E. A nested
-    // brace element took the ctor path above, but a plain element that
-    // needs a converting constructor (`std::vector<std::string> v =
-    // {"ab", "cde"};` — `const char*` → `basic_string`) was stored RAW
-    // into the backing array's `E` slot, so every later read of that
-    // element trapped "FieldAccess parent is not a struct value". Same
-    // one-sided helper the argument (#516), return (#605), var-decl
-    // (#649) and assignment (#823) sites use: it declines a class-typed
-    // source, a body-less ctor, and any class whose ctor set has no
-    // viable single-argument match, leaving those on today's lowering.
-    if (elem_type && elem_type->kind == TypeKind::Struct
-        && elem_type->class_def) {
-        maybe_convert_arg_via_ctor(rhs, elem_type, elem_ast,
-                                   /*bind_reference=*/false);
-    }
     auto assign = make_node(IrKind::Assign, loc_ast);
     assign->type = elem_type;
     assign->children.push_back(std::move(subs));
@@ -1332,18 +1348,14 @@ IrNodePtr Lowerer::build_global_il_object(
             ++n;
             continue;
         }
-        auto rhs = to_rvalue(lower_aggregate_element(*e, elem));
+        // #1050 B3 — the namespace-scope twin of the two leftovers
+        // `emit_il_backing_elem` documents: the outer `to_rvalue` over
+        // the funnel's output (a no-op except on the `Materialize` a
+        // dtor-only class's copy produces, which it turned back into an
+        // image) and the #801 converting tail, dead since #1042 moved
+        // that conversion inside the funnel.
+        auto rhs = lower_aggregate_element(*e, elem);
         if (!rhs || rhs->kind == IrKind::Placeholder) return nullptr;
-        // #801 family — the element still has to BECOME an E.
-        // `std::vector<std::string> g = {"ab", "cde"};` at namespace
-        // scope stored the `const char*` RAW into the backing array's
-        // `basic_string` slot, and every later read of it trapped
-        // "FieldAccess parent is not a struct value". Same one-sided
-        // helper `emit_il_backing_elem` uses one scope down.
-        if (elem && elem->kind == TypeKind::Struct && elem->class_def) {
-            maybe_convert_arg_via_ctor(rhs, elem, *e,
-                                       /*bind_reference=*/false);
-        }
         arr_init->children.push_back(std::move(rhs));
         ++n;
     }
@@ -1470,7 +1482,11 @@ IrNodePtr Lowerer::build_global_list_init_element(
     // E really is an aggregate — positional decomposition IS the
     // semantics here, not a fallback (`struct P { int a, b; };
     // std::vector<P> g = {{1,2},{3,4}};`).
-    auto out = to_rvalue(lower_aggregate_element(elem_ast, elem));
+    // #1050 B3 — same as the two sites above: `lower_aggregate_element`
+    // is the funnel entry and already yields a value; the outer
+    // `to_rvalue` only ever re-imaged the `Materialize` it hands back
+    // for a dtor-only class.
+    auto out = lower_aggregate_element(elem_ast, elem);
     if (!out || out->kind == IrKind::Placeholder) return nullptr;
     return out;
 }
@@ -2973,7 +2989,18 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
         current_fn_ = nullptr;
         current_class_ = cls;
         this_var_ = self;
-        IrNodePtr rhs = to_rvalue(lower_expr(*init));
+        // #1050 B3 — the value lands in a FIELD of the object being
+        // initialised, so it goes through the element entry of the
+        // ownership funnel like every other field store, rather than
+        // through a private `to_rvalue`. It DECLINES on everything this
+        // loop can reach today: the carve-out above skips class-,
+        // array- and reference-typed slots, so `ft` is always a scalar
+        // here and `own_into` passes the value through decayed —
+        // byte-identical IR. The call is the contract, so that lifting
+        // that carve-out (the class-typed NSDMI this route still leaves
+        // uncovered) cannot reintroduce a bitwise field image.
+        IrNodePtr rhs = own_converted_aggregate_element(lower_expr(*init),
+                                                        ft, *init);
         current_scope_ = saved_scope;
         current_fn_ = saved_fn;
         current_class_ = saved_cls;

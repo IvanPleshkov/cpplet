@@ -59,13 +59,22 @@ bool Lowerer::class_passed_by_address(Class* cls) {
     return by_addr;
 }
 
-void Lowerer::peel_forwarded_addrof(IrNodePtr& arg) {
+void Lowerer::peel_forwarded_addrof(IrNodePtr& arg, TypePtr* peeled_ref_t) {
+    // Answer "no peel" explicitly: `TypePtr` is a raw pointer, so a
+    // caller's uninitialised local would otherwise read as a type.
+    if (peeled_ref_t) *peeled_ref_t = nullptr;
     if (arg && arg->type
         && arg->type->kind == TypeKind::Reference
         && arg->kind == IrKind::UnaryOp
         && arg->un_op == UnOp::AddrOf
         && !arg->children.empty()
         && arg->children[0]) {
+        // #1050 B3 r2 — the reference type coming off IS the value
+        // CATEGORY of the expression (`&&` = xvalue, `&` = lvalue);
+        // the node underneath carries the referred-to VARIABLE's type
+        // instead, so a caller that classifies after the peel must be
+        // handed this, not `arg->type`. See `copy_or_move_into_slot`.
+        if (peeled_ref_t) *peeled_ref_t = arg->type;
         arg = std::move(arg->children[0]);
     }
 }
@@ -298,7 +307,16 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                           OwnDecision::Refused, policy, kind);
     }
     Class* cls = target->class_def;
-    if (tr.peel_early) peel_forwarded_addrof(raw);
+    // #1050 B3 r2 — the peel is the ONE rewrite in this funnel that
+    // destroys a signal the copy/move stage reads: it replaces
+    // `AddrOf(VarRef a)` typed `T&&` with `VarRef a`, whose `T&` is
+    // the declared type of the reference VARIABLE and no longer the
+    // category of the expression, and `copy_or_move_into_slot` then
+    // scored the COPY constructor for `T{static_cast<T&&>(a)}`.
+    // Carry what the peel took off, past both peel points and past
+    // `slice_to_base_subobject`, and let it decide the category.
+    TypePtr peeled_ref_t = nullptr;   // `TypePtr` is a RAW pointer
+    if (tr.peel_early) peel_forwarded_addrof(raw, &peeled_ref_t);
     // #475 at a by-value parameter, #1013 at an aggregate element: a
     // DERIVED argument at a base-class slot narrows to its base
     // subobject FIRST, so the copy below sees a real `cls` object.
@@ -309,7 +327,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }
-    if (!tr.peel_early) peel_forwarded_addrof(raw);
+    if (!tr.peel_early) peel_forwarded_addrof(raw, &peeled_ref_t);
     // #1023 / #1044 — no type at all is never an honest image of a
     // by-address class. One predicate, one reason spelling and one
     // entry guard for all three positions (require_typed.h: C1 of
@@ -360,7 +378,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // `FullExprFrame` carrying the policy itself.
     IrNodePtr built = copy_or_move_into_slot(
         std::move(raw), target, src, static_cast<int>(shape),
-        /*reg=*/policy == SlotPolicy::FullExpr, tr.what);
+        /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t);
     if (!built || built->kind == IrKind::Placeholder) {
         return OwnedValue(std::move(built), target, nullptr,
                           OwnDecision::Refused, policy, kind);
@@ -446,7 +464,8 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
 // the field that takes the value.
 IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
                                           const Node& src, int shape_i,
-                                          bool reg, const char* what) {
+                                          bool reg, const char* what,
+                                          TypePtr peeled_ref_t) {
     Class* cls = param_t->class_def;
     const ArgShape shape = static_cast<ArgShape>(shape_i);
     // An image is copied from whatever it is an image of: a mixed
@@ -460,6 +479,21 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
     TypePtr probe;
     if (force_copy) {
         probe = param_t;
+    } else if (peeled_ref_t && peeled_ref_t->kind == TypeKind::Reference) {
+        // #1050 B3 r2 — `own_into` peeled a forwarded `&`/`&&` off
+        // this node, so the CATEGORY is the type it peeled, not
+        // `arg->type` (which is now the referred-to variable's own
+        // declared type: `T&` for a reference parameter, which scores
+        // the copy ctor above the move ctor in `ctor_param_score`).
+        // Re-expressed over the SLOT's type rather than passed
+        // through, because `slice_to_base_subobject` may since have
+        // narrowed a DERIVED source and `cls`'s own constructors are
+        // what `pick_constructor` is about to be asked for.
+        probe = ctor_pick_arg_type(
+            src, module_->types.reference_to(param_t,
+                                             peeled_ref_t->ref_is_rvalue
+                                                 ? RefKind::RValue
+                                                 : RefKind::LValue));
     } else if (arg->type && arg->type->kind == TypeKind::Reference) {
         probe = ctor_pick_arg_type(src, arg->type);
     } else {
@@ -545,6 +579,25 @@ IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
                                 ConsumerKind::AggregateElement,
                                 SlotPolicy::ConsumerOwns);
     return owned.as_value(*this, src);
+}
+
+// #1050 B3 — see lower_internal.h. The whole-object entry: the value
+// IS the result object of a class prvalue, not a field of one, so the
+// slot's owner is the enclosing full-expression (`FullExpr`) and the
+// consumer takes the object exactly as built (`release`) — the shape
+// `classify_arg` / `elide_prvalue_into` read as a prvalue, so whoever
+// consumes it can still elide the copy away. A DECLINED value decays
+// as it always did: the site's contract is "hand back a prvalue", and
+// `release` is the one accessor that does not decay.
+IrNodePtr Lowerer::own_class_prvalue(IrNodePtr val, TypePtr target,
+                                     const Node& src) {
+    OwnedValue owned = own_into(std::move(val), target, src,
+                                ConsumerKind::AggregateElement,
+                                SlotPolicy::FullExpr);
+    const bool declined = owned.decision() == OwnDecision::Declined;
+    IrNodePtr out = owned.release();
+    if (declined) return to_rvalue(std::move(out));
+    return out;
 }
 
 // #1042 — see lower_internal.h. Convert FIRST, then own: the funnel's
