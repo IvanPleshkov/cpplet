@@ -24,6 +24,18 @@
 //   lower_delete_expr — `delete p` / `delete[] p` → IR Call dtor.
 
 namespace ir {
+
+// #1095 / #1106 — the one spelling of the declared-only-ctor reason, shared by
+// the new-expression sites here (the var-decl and global routes carry the
+// same text in lower_class_init.cpp / lower_collect.cpp).
+static std::string declared_only_ctor_reason(const Class* cls, const Function* ctor) {
+    std::string why = "constructor of '";
+    why.append(cls->name.data(), cls->name.size());
+    why += "' (";
+    why += std::to_string(ctor->params.size() >= 1 ? ctor->params.size() - 1 : 0);
+    why += " args) is declared but not defined in this translation unit";
+    return why;
+}
 namespace detail {
 
 namespace {
@@ -407,6 +419,20 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             Function* ctor = ok
                 ? pick_constructor(cls, arg_types) : nullptr;
+            // #1106 (route 2) / #1102 — a DECLARED-ONLY ctor (defined in
+            // another TU, or never) picked for `::new (p) T(args)`: the
+            // mode-4 call would reach `start_new_ctor` with a body-less
+            // callee, which yields the pointer to a zero-filled slot in
+            // silence. The site says loudly what it cannot do, like the
+            // var-decl (#1095) and global (#1106) routes; a body-less
+            // `= default` (#1101) and a deleted ctor keep their paths.
+            if (ok && ctor && ctor->ast_back && !ctor->body
+                && !ctor->has_pending_definition
+                && ctor->ast_back->kind == NodeKind::CtorDecl
+                && !ctor->ast_back->is_deleted
+                && !callable_select::is_explicitly_defaulted(ctor)) {
+                return placeholder(n, declared_only_ctor_reason(cls, ctor));
+            }
             // #859 — [over.match.list]/1 also governs the placement
             // spelling `::new (p) T{a, b, …}`, and it outranks the
             // per-element `pick_constructor` result above, so the
@@ -983,6 +1009,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             Function* ctor = ok
                 ? pick_constructor(cls, arg_types) : nullptr;
+            // #1106 (route 2) / #1102 — see the placement twin above.
+            if (ok && ctor && ctor->ast_back && !ctor->body
+                && !ctor->has_pending_definition
+                && ctor->ast_back->kind == NodeKind::CtorDecl
+                && !ctor->ast_back->is_deleted
+                && !callable_select::is_explicitly_defaulted(ctor)) {
+                return placeholder(n, declared_only_ctor_reason(cls, ctor));
+            }
             if (!ctor && ok && cls->ast_back) {
                 ctor = try_instantiate_ctor_template(
                     cls, *args_holder, n);

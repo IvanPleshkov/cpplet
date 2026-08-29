@@ -1,0 +1,12 @@
+// #1106 (route 2) / #1102 — `new P(7, 3)` and `::new (p) P(7, 3)` where P's
+// only matching ctor is DECLARED but defined in another translation unit
+// (or never): the new-expression picked it, emitted a mode-3/4 call, and the
+// interpreter's `start_new_ctor` with a body-less callee yielded a
+// zero-filled object in silence. Now the site carries the loud Placeholder
+// the var-decl (#1095) and global (#1106) routes emit. clang: a link error.
+// A `*_diagnosed` test: the golden IS the trap; the program never finishes.
+struct P { int b; int a; P(int x, int y); };
+int main() {
+    P* p = new P(7, 3);
+    return p->a;
+}
