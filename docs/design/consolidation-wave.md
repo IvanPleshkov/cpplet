@@ -298,10 +298,32 @@ sessions, delegable steps in the night runs):
    (`overload.cpp:5288 :5312 :5539 :5578`) — a truncated key can only
    MISS, so this deletes a wasted probe and a bogus `[key-miss] asked=`,
    never a hit.
-5. ~~**B2** (`OwnedValue`/`SlotPolicy`, byte-identical)~~ **(done)**, **B3**
-   (element/field bypasses), then **B4/B5** (return object, declared object
-   — Fable-only), B6, **B7** (one lifetime authority — Fable-only), B8
-   (close the door).
+5. ~~**B2** (`OwnedValue`/`SlotPolicy`, byte-identical)~~ **(done)**, ~~**B3**
+   (element/field bypasses)~~ **(done)**, then **B4/B5** (return object,
+   declared object — Fable-only), B6, **B7** (one lifetime authority —
+   Fable-only), B8 (close the door).
+
+   **B3 is DONE** (2026-08-29, 5ac461dd, round 2): the last element/field
+   bypasses are on the funnel — `own_class_prvalue` (4th entry, the
+   [dcl.init.list]/3.2 whole-object copy), `emit_il_backing_elem` + its
+   namespace twin, `build_global_il_object`, `build_global_list_init_
+   element`, `emit_unsupplied_sibling_nsdmi` — and the funnel keeps the
+   value category across `peel_forwarded_addrof` (round 1 lost the `&&`:
+   `T{std::move(lref)}` copied; the fix also closed #1074's by-value-param
+   copy). The night's bypass issues landed the same way, one commit each:
+   #1042 (`own_converted_aggregate_element`), #1046 (array variables),
+   #1047 (array-new + `new_array_init_count`), #1045 (closure captures),
+   #1048 (structured binding), #1039 (base slot from scalars), #1057
+   (class→class converting element), #1054 (array MEMBER mem-init arm),
+   #1053 (out-of-line `= default` bodies). Census after B3 over the 81
+   ownership tests: `Call`/`AggregateElement`/`NewInit` 0 bad,
+   `ReturnValue bad 52 → 48` (B4's table), `VarDeclInit`/`AssignRhs` = B5/B6.
+   Selector side (#1062 #1071 #1069 #1086 #1091): `ConvInit{Copy,Direct}`
+   threaded through `convert_arg_via_ctor`, `build_class_ctor_call_block`,
+   `apply_user_conversion`; the #1062 explicit-ctor REPORT from the
+   argument route is withdrawn (#1095: a ctor argument reached it through
+   a pre-picked overload — cpplet's own src/compiler.cpp was refused) —
+   the diagnostic returns when the selector can prove a single candidate.
 
    **B2 is DONE** (2026-08-28, base 27e5b59e): `ConsumerKind` /
    `SlotPolicy` / `OwnDecision` / `OwnedValue` are in lower_internal.h and
@@ -327,7 +349,7 @@ sessions, delegable steps in the night runs):
    above remains the baseline). "funnel-issued == checked for every kind"
    is what B3-B7 buy; B8's "bad = 0" is the same claim from the other
    side.
-6. **C2** (stop minting half-types — Fable-only), C3 (top producers), **C4**
+6. **C2** (stop minting half-types — Fable-only), ~~C3 (top producers)~~ **(done: #997 7b0c2f9b, #1036 19b0c2ad — the identity-mapping gate, −130 ladder Placeholders, #1032 50618593; the remaining `.begin/.end` cluster is #1066 = C4, the `current` cluster #1067)**, **C4**
    (dependent-key hygiene — Fable-only), C5 (the 51 consumers, per file),
    C6 (promote the census to a check before `lower_to_ir`).
 7. D7 (alias dedup reconciliation — Fable-only), A8 policy one-liners
