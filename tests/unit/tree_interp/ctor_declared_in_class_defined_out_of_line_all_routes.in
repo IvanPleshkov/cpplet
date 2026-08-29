@@ -1,0 +1,26 @@
+// #1106 — the CONTROL for the declared-only-ctor Placeholders: the same
+// in-class declaration `P(int x, int y);` DEFINED out of line later in the
+// TU is not declared-only (`has_pending_definition` / the bound body), so
+// every route — global, NSDMI, mem-initializer, local, prvalue, by-value
+// argument, new — must still CALL it. 42 = ran and passed; 50+ names the
+// route that regressed.
+struct P { int b; int a; P(int x, int y); };
+P::P(int x, int y) : b(x), a(y + 1) {}
+P g(7, 3);
+P gp = P(2, 2);
+struct H { P p{7, 3}; P t; H() : t(1, 2) {} };
+int f(P q) { return q.a; }
+int main() {
+    H h;
+    P p = P(5, 6);
+    P* np = new P(1, 1);
+    if (g.a != 4 || g.b != 7) return 50;
+    if (gp.a != 3) return 51;
+    if (h.p.a != 4 || h.p.b != 7) return 52;
+    if (h.t.a != 3 || h.t.b != 1) return 53;
+    if (p.a != 7) return 54;
+    if (f(P(0, 8)) != 9) return 55;
+    if (np->a != 2) return 56;
+    delete np;
+    return 42;
+}

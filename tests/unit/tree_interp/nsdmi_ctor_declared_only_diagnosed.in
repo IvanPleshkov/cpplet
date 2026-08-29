@@ -1,0 +1,18 @@
+// #1106 (route 3, NSDMI) — P's only matching ctor is DECLARED but defined in
+// another translation unit (or never). The default member initializer
+// `P p{7, 3}` reached `lower_class_construct`, which wrote 7 and 3 into the
+// fields POSITIONALLY (the aggregate reading of a non-aggregate — `a` got 3
+// instead of whatever the ctor would compute). Now the builder emits the
+// hard Placeholder every other route carries, and the NSDMI store keeps it
+// (an ordinary Placeholder there is dropped for the #466 closure case) —
+// both the ctor-owned (`H`) and the storage-built (`G`) member trap.
+// clang: a link error. A `*_diagnosed` test: the golden IS the trap; the
+// program never finishes.
+struct P { int b; int a; P(int x, int y); };
+struct H { P p{7, 3}; H() {} };
+struct G { P p{7, 3}; };
+int main() {
+    G g;
+    H h;
+    return h.p.a * 10 + h.p.b + g.p.a;
+}

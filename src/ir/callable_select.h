@@ -250,6 +250,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -364,6 +365,25 @@ Function* pick_constructor_by_types(Class* cls,
 // (already has a body) or (is a CtorDef whose body lowers later
 // this pipeline). Declared-only and deleted ctors stay uncallable.
 bool ctor_has_runtime_body(const Function* f);
+
+// #1095 / #1106 — "this ctor can never run in THIS translation unit":
+// a `CtorDecl` with no body and no pending out-of-line definition that
+// is neither `= delete` (its own report) nor `= default` in either
+// spelling (memberwise synthesis leaves a trivial one body-less BY
+// DESIGN, and the bitwise routes are right for it). The one predicate
+// behind every "declared but not defined" Placeholder: the var-decl
+// route (`build_class_ctor_call_block`), the global route
+// (`build_global_ctor_construct`), both new-expression sites, the
+// prvalue / NSDMI builder (`lower_class_construct`) and the ctor
+// mem-init prologue. Whole-program lowering never sees a true answer
+// (definitions are merged), so the ladder counts none of them.
+bool ctor_is_declared_only(const Function* f);
+
+// The ONE spelling of the reason those Placeholders carry. An instance
+// of a constructor TEMPLATE defined out of line gets a different text
+// (#1110): it has no body because cpplet never binds that definition,
+// not because the program left it out.
+std::string declared_only_ctor_reason(const Class* cls, const Function* ctor);
 
 // #1053 — "the user wrote `= default` for this special member", in
 // EITHER spelling. The in-class form (`A() = default;`) puts the flag

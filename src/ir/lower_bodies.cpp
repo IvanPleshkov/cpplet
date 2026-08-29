@@ -1252,6 +1252,22 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // `= default` ctor filled with a memberwise body by
             // `synthesize_implicit_constructors` is a real call
             // target now.
+            // #1106 (route 3 of #1095's hole) — a DECLARED-ONLY ctor
+            // (`P(int, int);` defined in another TU, or never) is the
+            // one case that must NOT fall back: nulling it out here
+            // dropped `: t(x, 0)` from the prologue entirely and the
+            // member ran zero-filled. The prologue carries the loud
+            // Placeholder every other route emits (predicate in
+            // callable_select); a body-less `= default` keeps the
+            // bitwise fallback below.
+            if (callable_select::ctor_is_declared_only(fctor)) {
+                auto stmt = make_node(IrKind::ExprStmt, *c);
+                stmt->children.push_back(hard_placeholder(
+                    *c, callable_select::declared_only_ctor_reason(
+                            field_cls, fctor)));
+                block->children.push_back(std::move(stmt));
+                continue;
+            }
             if (fctor && fctor->ast_back) {
                 const Node& cb = *fctor->ast_back;
                 if ((cb.kind == NodeKind::CtorDecl || cb.is_defaulted)

@@ -1,0 +1,16 @@
+// #1106 (route 4, prvalue) — P's only matching ctor is DECLARED but defined in
+// another translation unit (or never). `P p = P(7, 3)` and `f(P(1, 2))`
+// lowered to a callee-less `(Construct P 7 3)` — positional field writes.
+// Now `lower_class_construct` emits the hard Placeholder when the one ctor
+// the list can reach is declared-only; the namespace-scope `P g = P(7, 3)`
+// keeps it too (the generic global route used to drop any Placeholder and
+// zero-fill).
+// clang: a link error. A `*_diagnosed` test: the golden IS the trap; the
+// program never finishes.
+struct P { int b; int a; P(int x, int y); };
+P g = P(7, 3);
+int f(P q) { return q.a * 10 + q.b; }
+int main() {
+    P p = P(5, 6);
+    return f(P(1, 2)) + p.a + g.b;
+}

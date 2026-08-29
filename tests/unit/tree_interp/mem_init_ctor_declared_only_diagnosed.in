@@ -1,0 +1,16 @@
+// #1106 (route 3, mem-initializer) — P's only matching ctor is DECLARED but defined in
+// another translation unit (or never). The ctor prologue's `: t(x, 0)`
+// picked that ctor, then nulled it out as body-less and DROPPED the
+// mem-initializer — `t` ran zero-filled. Now the prologue carries the hard
+// Placeholder (the braced `t{x, 0}` spelling takes the same path after
+// `emit_member_ctor_call` declines).
+// clang: a link error. A `*_diagnosed` test: the golden IS the trap; the
+// program never finishes.
+struct P { int b; int a; P(int x, int y); };
+struct H { P t; H(int x) : t(x, 0) {} };
+struct B { P t; B(int x) : t{x, 0} {} };
+int main() {
+    B b(9);
+    H h(7);
+    return h.t.a * 10 + h.t.b + b.t.b;
+}

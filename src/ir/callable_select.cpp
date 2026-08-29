@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -659,6 +660,71 @@ bool is_explicitly_defaulted(const Function* f) {
     if (!f) return false;
     if (f->defaulted_out_of_line) return true;
     return f->ast_back && f->ast_back->is_defaulted;
+}
+
+// #1095 / #1106 — see the header.
+bool ctor_is_declared_only(const Function* f) {
+    if (!f || !f->ast_back) return false;
+    if (f->body || f->has_pending_definition) return false;
+    const Node& cb = *f->ast_back;
+    return cb.kind == NodeKind::CtorDecl && !cb.is_deleted
+        && !is_explicitly_defaulted(f);
+}
+
+// Is `f` an instance of a constructor TEMPLATE? Such an instance is a
+// SEPARATE `CtorDecl` node the instantiator produced (`P::P<int>` in
+// `--dump-instantiations`), so its `ast_back` is not held by the class
+// body at all; every other ctor with an `ast_back` — a concrete
+// declaration, a class-template instance's copied member — is a
+// (possibly wrapped) direct child of that body.
+static bool node_holds(const Node& n, const Node* target, int depth) {
+    if (&n == target) return true;
+    if (depth > 4) return false;
+    for (const auto& c : n.children) {
+        if (c && node_holds(*c, target, depth + 1)) return true;
+    }
+    return false;
+}
+static bool ctor_decl_is_templated(const Function* f) {
+    if (!f || !f->ast_back) return false;
+    if (f->is_template_instance) return true;
+    if (!f->owning_class || !f->owning_class->ast_back) return false;
+    bool saw_body = false;
+    for (const auto& bc : f->owning_class->ast_back->children) {
+        if (!bc || bc->kind != NodeKind::ClassBody) continue;
+        saw_body = true;
+        if (node_holds(*bc, f->ast_back, 0)) return false;
+    }
+    return saw_body;
+}
+
+std::string declared_only_ctor_reason(const Class* cls, const Function* ctor) {
+    const std::size_t argc =
+        ctor && ctor->params.size() >= 1 ? ctor->params.size() - 1 : 0;
+    // #1110 — an instance of a constructor TEMPLATE declared in-class
+    // and defined OUT OF LINE (`template <class U> P::P(U u) …`) has no
+    // body for a different reason: `collect_out_of_line_ctor` binds a
+    // definition to the concrete ctors only, so the instance never gets
+    // `has_pending_definition`. Same trap (the object cannot be built
+    // here either), truthful text — "declared but not defined" would
+    // blame the program for cpplet's gap. Hedged, because a ctor
+    // template that was NEVER defined looks identical from here.
+    if (ctor_decl_is_templated(ctor)) {
+        std::string why = "constructor template of '";
+        if (cls) why.append(cls->name.data(), cls->name.size());
+        why += "' (";
+        why += std::to_string(argc);
+        why += " args) has no body here: cpplet binds no out-of-line "
+               "definition to a constructor-template instance (#1110), "
+               "and an in-class definition is absent";
+        return why;
+    }
+    std::string why = "constructor of '";
+    if (cls) why.append(cls->name.data(), cls->name.size());
+    why += "' (";
+    why += std::to_string(argc);
+    why += " args) is declared but not defined in this translation unit";
+    return why;
 }
 
 // #591 — a non-capturing closure converts to a function pointer via

@@ -1,0 +1,23 @@
+// #1106 — the second CONTROL: a body-less `= default` ctor (memberwise
+// synthesis leaves a trivial one body-less BY DESIGN) and a `= delete` ctor
+// are NOT declared-only, so the NSDMI, prvalue, mem-initializer and
+// copy-init routes keep their bitwise / silent paths — none of them may
+// turn into the #1106 Placeholder. 42 = ran and passed.
+struct D { int a; int b; D() = default; };
+struct E { int a; E(const E&) = default; E(int v) : a(v) {} };
+struct K { int a; K(int) = delete; K() : a(3) {} };
+struct H { D d{}; E e{4}; K k{}; H() {} };
+struct M { E e; M(const E& src) : e(src) {} };
+int main() {
+    H h;
+    D d = D();
+    E e2 = E(h.e);
+    K k;
+    M m(e2);
+    if (h.e.a != 4) return 50;
+    if (e2.a != 4) return 51;
+    if (k.a != 3 || h.k.a != 3) return 52;
+    if (d.a != 0 || h.d.b != 0) return 53;
+    if (m.e.a != 4) return 54;
+    return 42;
+}

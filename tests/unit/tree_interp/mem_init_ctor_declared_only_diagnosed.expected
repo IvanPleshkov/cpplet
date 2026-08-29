@@ -1,0 +1,3 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "constructor of 'P' (2 args) is declared but not defined in this translation unit" (at 11:28)
+  #0 B (owner=B) called from 13:5
+  #1 main called from <entry>

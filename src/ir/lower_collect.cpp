@@ -2524,16 +2524,9 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         // global's initializer is now the loud Placeholder the var-decl
         // route emits (#1095); a body-less `= default` keeps the bitwise
         // path and a deleted ctor its own report.
-        if (cb.kind == NodeKind::CtorDecl && !cb.is_deleted
-            && !callable_select::is_explicitly_defaulted(ctor)) {
-            std::string why = "constructor of '";
-            why.append(cls->name.data(), cls->name.size());
-            why += "' (";
-            why += std::to_string(ctor->params.size() >= 1
-                                      ? ctor->params.size() - 1 : 0);
-            why += " args) is declared but not defined in this "
-                   "translation unit";
-            return placeholder(site, why);
+        if (callable_select::ctor_is_declared_only(ctor)) {
+            return hard_placeholder(
+                site, callable_select::declared_only_ctor_reason(cls, ctor));
         }
         if (cb.kind != NodeKind::CtorDef || cb.is_defaulted) return nullptr;
     }
@@ -2783,7 +2776,10 @@ void Lowerer::lower_global_initializers() {
             init_ir = lower_expr(init_ast);
         }
         auto ir = to_rvalue(std::move(init_ir));
-        if (ir && ir->kind != IrKind::Placeholder) {
+        // #1106 — a HARD Placeholder (`hard_placeholder`) is kept: `P g
+        // = P(7, 3);` on a declared-only ctor must trap at startup, not
+        // zero-fill.
+        if (ir && (ir->kind != IrKind::Placeholder || ir->int_value == 1)) {
             gv->init = std::move(ir);
         }
     }
@@ -4127,7 +4123,12 @@ void Lowerer::lower_member_initializers() {
             // (unlowerable outside that function); the capture
             // value arrives via the Construct/ctor path instead,
             // so zero-fill is the right default here. #466.
-            if (ir->kind == IrKind::Placeholder) continue;
+            // #1106 — except a HARD one (`hard_placeholder`): a
+            // declared-only ctor behind `P p{7, 3};` must trap when the
+            // member is built, not zero-fill.
+            if (ir->kind == IrKind::Placeholder && ir->int_value != 1) {
+                continue;
+            }
             cls->field_init_ir[i] = std::move(ir);
             // #704 — sibling-reading scalar slot: the ctor prologue
             // and the aggregate assign route re-evaluate this

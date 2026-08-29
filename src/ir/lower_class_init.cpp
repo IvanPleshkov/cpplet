@@ -509,6 +509,28 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                     return call;
                 }
             }
+            // #1106 (routes 3 and 4 of #1095's hole) — the one ctor the
+            // list can reach is DECLARED-ONLY (`P(int, int);` defined in
+            // another TU, or never). `sole_ctor_for_arity` declined it
+            // for having no body, and everything below would write the
+            // elements into the fields POSITIONALLY — the aggregate
+            // reading of a class that is not an aggregate. That is how
+            // the prvalue `P(7, 3)` / `f(P(1, 2))` and the NSDMI `P p{7,
+            // 3}` (whose default value is built here) ran with the
+            // arguments in the wrong fields. The site says loudly what it
+            // cannot do, like every other route; a body-less `= default`
+            // and a deleted ctor keep their paths (predicate in
+            // callable_select).
+            std::vector<Function*> reach = ctors_accepting(cls, live);
+            if (reach.size() == 1
+                && callable_select::ctor_is_declared_only(reach.front())) {
+                trace_aggregate_gate("value", cls,
+                                      init_list.children.size(),
+                                      "declared-only");
+                return hard_placeholder(
+                    init_list, callable_select::declared_only_ctor_reason(
+                                   cls, reach.front()));
+            }
         }
     }
     trace_aggregate_gate("value", cls, init_list.children.size(),
@@ -2665,22 +2687,15 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
             // const T&)` is instantiated though never called), and
             // this site must not turn that silence into a Placeholder
             // the whole-program ladder would count.
-            if (cb.kind == NodeKind::CtorDecl && !cb.is_deleted
-                && !callable_select::is_explicitly_defaulted(ctor)) {
+            if (callable_select::ctor_is_declared_only(ctor)) {
                 auto blk = make_node(IrKind::Block, var_decl_ast);
                 auto vd = make_node(IrKind::VarDecl, var_decl_ast);
                 vd->var_ref = v_ptr;
                 blk->children.push_back(std::move(vd));
-                std::string why = "constructor of '";
-                why.append(cls->name.data(), cls->name.size());
-                why += "' (";
-                why += std::to_string(ctor->params.size() >= 1
-                                          ? ctor->params.size() - 1
-                                          : 0);
-                why += " args) is declared but not defined in this "
-                       "translation unit";
                 auto st = make_node(IrKind::ExprStmt, var_decl_ast);
-                st->children.push_back(placeholder(var_decl_ast, why));
+                st->children.push_back(hard_placeholder(
+                    var_decl_ast,
+                    callable_select::declared_only_ctor_reason(cls, ctor)));
                 blk->children.push_back(std::move(st));
                 return blk;
             }

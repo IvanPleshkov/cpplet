@@ -1,0 +1,21 @@
+// #1110 (found by the #1106 review) — a constructor TEMPLATE declared
+// in-class and defined OUT OF LINE: cpplet never binds that definition to
+// the instance (`P::P<int>` is a separate CtorDecl the instantiator made),
+// so every route reads the instance as body-less. Before: NSDMI positional
+// (a = 6, not 7), mem-init SEGFAULT, local `P r(8)` a Placeholder that
+// blamed the PROGRAM ("declared but not defined"). Now the same trap on
+// every route with the truthful reason — `declared_only_ctor_reason`
+// recognises a CtorDecl not held by its class body. clang: 42. When #1110
+// is fixed this test must be re-blessed to `[ran]` / exit 42.
+struct P { int a; template <class U> P(U u); };
+template <class U> P::P(U u) : a(u + 1) {}
+struct H { P p{6}; };
+struct M { P p; M(int v) : p(v) {} };
+int main() {
+    H h;
+    M m(1);
+    P r(8);
+    P q = P(2);
+    if (h.p.a != 7 || m.p.a != 2 || r.a != 9 || q.a != 3) return 50;
+    return 42;
+}

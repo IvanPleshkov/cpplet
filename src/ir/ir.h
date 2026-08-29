@@ -522,7 +522,11 @@ enum class IrKind {
     // Carries an AST back-pointer + reason. Lowering pass emits this
     // for anything it can't yet translate. Backends emit an error and
     // halt the current evaluation when they reach one.
-    Placeholder,
+    Placeholder,     // `placeholder_reason` = why; `int_value == 1`
+                     // marks a HARD one (#1106: the site proved the
+                     // program ill-formed), which the initializer
+                     // routes that zero-fill on a Placeholder must
+                     // keep — see `Lowerer::hard_placeholder`.
 };
 
 enum class BinOp {

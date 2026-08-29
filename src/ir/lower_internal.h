@@ -2498,6 +2498,22 @@ private:
         return n;
     }
 
+    // #1106 — a HARD Placeholder: the site proved the program ill-formed
+    // (a declared-only ctor is the one producer today) rather than
+    // "cpplet cannot lower this here". Two initializer routes drop an
+    // ordinary Placeholder and zero-fill instead — an NSDMI
+    // (`field_init_ir`, #466: a closure's init-capture is unlowerable
+    // outside its function and its value arrives through Construct) and
+    // a namespace-scope global's generic init (`int _t = (metafn(), 0);`)
+    // — and a hard one must survive both, or the NSDMI / global routes of
+    // #1106 run zero-filled in silence. `int_value == 1` is the mark;
+    // nothing else reads a Placeholder's `int_value` (ir.h).
+    IrNodePtr hard_placeholder(const Node& src, std::string_view reason) {
+        auto n = placeholder(src, reason);
+        n->int_value = 1;
+        return n;
+    }
+
     // Wrap `expr` in a `Convert` node for an implicit conversion BETWEEN
     // arithmetic categories (bool / integer / floating-point) when the
     // expression's payload representation differs from the target slot's.

@@ -1,0 +1,1 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "constructor template of 'P' (1 args) has no body here: cpplet binds no out-of-line definition to a constructor-template instance (#1110), and an in-class definition is absent" (at 12:15)
