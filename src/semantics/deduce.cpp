@@ -272,9 +272,39 @@ const Node* unwrap_alias(const Node* n) {
 // shape; this is the same verdict on the inference side.
 void peel_arith_operand_type(NodePtr& t, const Node& loc_src) {
     if (!t) return;
-    if (const Node* u = unwrap_alias(t.get()); u && u != t.get()) {
-        t = deep_copy(*u);
+    // #1041 — the usual arithmetic conversions act on PRVALUES: the
+    // lvalue-to-rvalue conversion ([conv.lval]/2) drops the reference
+    // and the TOP-LEVEL cv-qualifiers before [expr.arith.conv] runs,
+    // so `const std::size_t k` is an `unsigned long` operand. Without
+    // this peel `arith_rank_of` saw a `QualifiedType` / `ReferenceType`
+    // node, answered -1, and the whole BinaryOp came back UNTYPED —
+    // `v[i + k]` then ranked identically against both `operator[]`
+    // overloads, `resolve_operator` pinned neither, and the enclosing
+    // `std::min(x, v[i + k])` had no second argument type to deduce
+    // from and lowered to `Placeholder "call target unresolved"`.
+    // The bare `v[k]` form dodged it because a NameRef argument ranks
+    // by conversion_rank, which peels cv itself.
+    //
+    // The peel alternates with the alias unwrap and is bounded: an
+    // alias can expand to a cv-qualified type, and `unwrap_alias` only
+    // fires on a NameRef / QualifiedName at the TOP of the type, so
+    // `const size_type&` hides its alias behind two wrappers.
+    const Node* v = t.get();
+    for (int i = 0; i < 16 && v; ++i) {
+        if (const Node* u = unwrap_alias(v); u && u != v) {
+            v = u;
+            continue;
+        }
+        if ((v->kind == NodeKind::ReferenceType
+             || v->kind == NodeKind::QualifiedType)
+            && !v->children.empty() && v->children[0]) {
+            v = v->children[0].get();
+            continue;
+        }
+        break;
     }
+    if (!v) return;
+    if (v != t.get()) t = deep_copy(*v);
     if (is_sizeof_decltype(*t)) t = make_size_t_builtin(loc_src);
 }
 

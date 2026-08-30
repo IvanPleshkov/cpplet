@@ -1,0 +1,54 @@
+// #1041 — the usual arithmetic conversions act on PRVALUES: a `const`
+// (or reference-bound) operand must still enter the [expr.arith.conv]
+// ladder. Before the fix `infer_type` answered NULL for `ri + k` when
+// `k` was `const std::size_t`, so `tab_[ri + k]` ranked identically
+// against both `operator[]` overloads, was never pinned, and the
+// enclosing `std::min(x, tab_[ri + k])` lowered to
+// `Placeholder "call target unresolved: std::min"`.
+#include <vector>
+#include <algorithm>
+#include <cstddef>
+
+enum class Kind { A = 0, B = 1 };
+
+struct W {
+    std::vector<std::size_t> tab_;
+    std::size_t kind_count_ = 2;
+
+    std::size_t scan(std::size_t ri, Kind kk) const {
+        std::size_t restart_to = 100;
+        const auto k = static_cast<std::size_t>(kk);
+        if (k < kind_count_) {
+            restart_to = std::min(restart_to, tab_[ri * kind_count_ + k]);
+        }
+        return restart_to;
+    }
+};
+
+int main() {
+    W w;
+    w.tab_.push_back(7);
+    w.tab_.push_back(3);
+    w.tab_.push_back(200);
+    w.tab_.push_back(1);
+
+    // 50 — const operand in the index of a member vector subscript
+    if (w.scan(0, Kind::B) != 3) return 50;
+    // 51 — the same index, this time larger than restart_to
+    if (w.scan(1, Kind::A) != 100) return 51;
+
+    const int ci = 2;
+    int i = 3;
+    // 52 — a const operand must not stop the ladder for a plain sum
+    const long sum = i + ci;
+    if (sum != 5) return 52;
+
+    // 53 — a const reference operand goes through the same peel
+    const int& cr = ci;
+    if (std::max(1, i * cr) != 6) return 53;
+
+    // 54 — unary operators run the same ladder
+    if (-ci != -2) return 54;
+
+    return 42;
+}
