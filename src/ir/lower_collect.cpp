@@ -4116,6 +4116,38 @@ void Lowerer::lower_member_initializers() {
             current_class_ = saved_cls;
             this_var_ = saved_this;
             if (!ir) continue;
+            // #1051 C5 — the four class-typed NSDMI routes above are
+            // selected on `field_cls`, i.e. on the SLOT's class, which
+            // is KNOWN here; when every one of them declines, the
+            // generic `to_rvalue(lower_expr(...))` fallback stores its
+            // result into a Struct-shaped slot whatever that result is.
+            // With no usable type on it that is the wrong-shape trap
+            // #680 and #1092 each closed for one initialiser FORM —
+            // a bare payload in a class slot, which `default_value`
+            // then hands to the first `FieldAccess` — reopened here by
+            // a missing type rather than by a missing route. This is
+            // the `ClassAnswer::Yes` half: the decision is the slot's,
+            // and a TYPED value keeps every existing path (a known type
+            // that is simply not `field_cls` is the "conversion
+            // declined" row and is none of this guard's business).
+            //
+            // The refusal must be HARD. The store two comments down
+            // deliberately DROPS a soft Placeholder and zero-fills
+            // (#466: a closure's init-capture is unlowerable outside
+            // its function and arrives through Construct instead), so
+            // a soft one here would be the same silence in a new
+            // spelling. `int_value = 1` is the documented mark
+            // (`hard_placeholder`, lower_internal.h); minting it on the
+            // funnel's own node keeps ONE reason spelling and ONE
+            // census tally for the firing.
+            if (field_cls && ir->kind != IrKind::Placeholder) {
+                if (IrNodePtr ph = require_typed(
+                        *this, *ir, TypePos::InitValue,
+                        "default member initialiser of ", field_cls, *ast)) {
+                    ph->int_value = 1;      // #1106 — survive the drop below
+                    ir = std::move(ph);
+                }
+            }
             // Mirror lower_global_initializers: never store a
             // Placeholder init — `default_value` would evaluate it
             // and boom. The canonical case is a closure class whose

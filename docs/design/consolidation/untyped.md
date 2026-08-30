@@ -168,8 +168,9 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
    census bucket. Removes 93% of the noise. **Fable-only** (key changes are
    whole-program regressions — #1040; re-ladder after each).
 5. **Make the 51 consumers loud** — one commit per file: lower_byval (done) →
-   lower_call (done) → lower_operators → lower_stmt → lower_class_init /
-   lower_collect. Gate per commit: unit + that kind + full std + `parser` /
+   lower_call (done) → lower_operators (done) → lower_stmt →
+   lower_class_init / lower_collect (done).
+   Gate per commit: unit + that kind + full std + `parser` /
    `scopes` rungs + ladder delta. lower_stmt (25 sites) is the big one.
 
    **lower_call.cpp — 3 of its 8+ sites armed.** The survey (site table in
@@ -296,6 +297,61 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
    and answered 51 — the copy ctor never ran — clang rejects) and
    `tree_ir/return_untyped_ret_type_class`, which also pins that a known
    scalar return type keeps its #790 user conversion.
+
+   **lower_class_init / lower_collect (file 4)** — site table in
+   run/local/1051-c5-init-appendix.md. The inventory's "lower_class_init 4,
+   lower_collect 4" does not survive re-verification: of the 37
+   `X->type && …Struct` idioms in the two files, **33 are TYPE-side** (a
+   declared field / base / parameter / global type, or a `lower_type`
+   result the line above already null-checked) and lower_collect's
+   collection passes hold NO operand-typed class decision at all — its
+   `gv->type` / `cls->fields[i].type` / `f.type` reads are the
+   DECLARATION, so a null there is producer debt one phase upstream, not
+   a fold this consumer can split.
+
+   Three sites armed, every one on the **`ClassAnswer::Yes`** half — the
+   SLOT's class is known and it is the operand that has no type, which is
+   the same shape the ownership funnel already refuses and NOT the
+   `Unknown` arm file 2 had to park:
+   - the two **base-subobject aggregate probes** — the prvalue route
+     (`lower_class_construct_with_bases`) and the statement route
+     (`emit_class_aggregate_assigns`). Both gate on `probe->type`, and a
+     Placeholder has none, so the ownership funnel's OWN refusal was
+     dropped on the floor and the value fell through to brace elision
+     ([dcl.init.aggr]/15) — which lands it in the base's first MEMBER and
+     shifts every later element by one subobject. The prvalue route's
+     drop is total (`return nullptr` for a non-flat base hands the whole
+     aggregate to the legacy own-members mapping). Armed at
+     `TypePos::AggregateElement`: an existing Placeholder is PROPAGATED
+     (no second census tally, one reason spelling) and an untyped value
+     at a bitwise-copied base — where the funnel declines and had nothing
+     to say — is refused. A typed non-class element is untouched, so the
+     real elision shape `X{5}` still elides.
+   - the **NSDMI generic fallback** (`lower_member_initializers`). Its
+     four class-typed routes are selected on the slot's `field_cls`;
+     when all four decline, `to_rvalue(lower_expr(...))` stored whatever
+     came back into a Struct-shaped slot — the wrong-shape trap #680 and
+     #1092 each closed for one initialiser FORM, reopened by a missing
+     type instead of a missing route. `TypePos::InitValue`, and the
+     Placeholder must be **HARD** (#1106): the `field_init_ir` store ten
+     lines down deliberately drops a soft one and zero-fills (#466), so a
+     soft refusal here would be the same silence in a new spelling.
+
+   Measured: the `--dump-tree-ir` of the 9 probes and the 4 census TUs is
+   **byte-identical** before and after, so both census tables and the
+   ladder are unchanged — guards, not a reduction, exactly like file 1's
+   three sites. Pin: `tree_interp/aggregate_base_slot_untyped_refused`,
+   where the refusal now names `Base` (the slot that made the class
+   decision) instead of `function<std::string()>` (the elided member it
+   used to leak into).
+
+   One pre-existing bug found and deliberately NOT fixed here: a
+   base-slot element whose type is a REFERENCE to the base
+   (`Guard{std::move(bb), 7}`) fails the same hand-rolled
+   `->type->kind == Struct` test, elides into the base's first member and
+   drops the last element — clang 42, cpplet 50 on both binaries. That is
+   the `class_of_operand` fold (which peels the reference) rather than the
+   untyped one, and belongs to its own commit.
 6. **Promote the census to a check** — once the non-exempt count is 0, run it
    before `lower_to_ir` (src/compiler.cpp:1177). The 13 `validate_*` passes
    all run in the PRE segment, BEFORE `resolve_auto`, so none can host it.

@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "aggregate element of Base: argument has no type (std::move(...))" (at 32:14)
+  #0 main called from <entry>

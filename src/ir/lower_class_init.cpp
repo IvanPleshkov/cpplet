@@ -811,6 +811,40 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
                 ++cursor;
                 continue;
             }
+            // #1051 C5 — the probe's TYPE *is* the class decision at a
+            // base slot, and an absent one silently chose the WRONG
+            // arm: the brace-ELISION path below hands the element to
+            // the base's first scalar MEMBER, which is the very bug
+            // #1013 fixed for a derived source, one missing type away.
+            // Two halves, and the slot's class is KNOWN in both — this
+            // is the `ClassAnswer::Yes` side of the fold, not a guess
+            // about an operand nobody typed:
+            //   * the ownership funnel above already refused an untyped
+            //     value at a BY-ADDRESS base slot
+            //     (`reject_if_untyped_by_address`) and handed back a
+            //     Placeholder — which this site then DROPPED on the
+            //     floor, so the refusal never reached the tree (#1106's
+            //     shape). Propagate it; do NOT mint a second one, the
+            //     census has already counted that firing.
+            //   * for a base the lowerer copies BITWISE the funnel
+            //     declines and has nothing to say, so the untyped value
+            //     went down the elision arm unremarked. `require_typed`
+            //     at `TypePos::AggregateElement` says so instead.
+            // The real elision shape `X{5}` is untouched: a literal —
+            // any TYPED non-class element — makes `type_unusable` false,
+            // so `require_typed` answers null and the arm below runs
+            // exactly as before. A base slot whose own class is unknown
+            // is likewise left alone.
+            if (probe && slot_type && slot_type->kind == TypeKind::Struct
+                && slot_type->class_def) {
+                if (probe->kind == IrKind::Placeholder) return probe;
+                if (IrNodePtr ph = require_typed(
+                        *this, *probe, TypePos::AggregateElement,
+                        "base subobject of ", slot_type->class_def,
+                        *elem)) {
+                    return ph;
+                }
+            }
             // #677 — brace ELISION into a STATEFUL base
             // ([dcl.init.aggr]/15): `X{5}` for `struct X : A { int d; }`
             // hands `5` to A's own first element, NOT to `d`. The
@@ -3479,6 +3513,33 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 base_stmt->children.push_back(std::move(base_assign));
                 block.children.push_back(std::move(base_stmt));
                 continue;
+            }
+            // #1051 C5 — the statement-shaped twin of the prvalue
+            // route's base-slot guard above, same reasoning and same
+            // two halves (funnel refusal propagated, bitwise-copied
+            // base refused here). This function returns `bool`, so the
+            // loud form is EMITTED into the block as its own statement
+            // rather than returned: falling back with `false` would
+            // hand the whole aggregate to the generic var-decl path,
+            // which drops the Placeholder just as silently as the
+            // elision arm did.
+            if (probe && field_type && field_type->kind == TypeKind::Struct
+                && field_type->class_def) {
+                IrNodePtr ph;
+                if (probe->kind == IrKind::Placeholder) {
+                    ph = std::move(probe);
+                } else {
+                    ph = require_typed(*this, *probe,
+                                       TypePos::AggregateElement,
+                                       "base subobject of ",
+                                       field_type->class_def, *value_ast);
+                }
+                if (ph) {
+                    auto ph_stmt = make_node(IrKind::ExprStmt, *value_ast);
+                    ph_stmt->children.push_back(std::move(ph));
+                    block.children.push_back(std::move(ph_stmt));
+                    continue;
+                }
             }
             // Elision: the next children fill the base's own fields
             // through a two-level FieldAccess; `k` then resumes at the

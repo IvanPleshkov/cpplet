@@ -368,6 +368,42 @@ sessions, delegable steps in the night runs):
    TUs, rung `parser` still 42. Per-site table (all 57 `TypeKind::Struct`
    reads), census tables, two measurement traps and four producer
    findings in run/local/1051-c5-stmt-appendix.md.
+
+   **C5 file 4, lower_class_init.cpp + lower_collect.cpp, is DONE**
+   (2026-08-30). The two files' `X->type && …Struct` idioms surveyed — 41 rows in the appendix table, 34 by a plain `kind == TypeKind::Struct` grep (table:
+   run/local/1051-c5-init-appendix.md) and the inventory's "×4 + ×4"
+   count does not survive the re-verification: 33 of them are TYPE-side
+   — a declared field / base / parameter / global type, an
+   `lower_type` result already null-checked one line up — where a null
+   means "this reading does not apply" and an operand funnel has
+   nothing to say. lower_collect.cpp has NO operand-typed class
+   decision at all in its collection passes. Three sites were armed,
+   all on the `ClassAnswer::Yes` half (the SLOT's class is known): the
+   two base-subobject aggregate probes (lower_class_init.cpp, the
+   prvalue route `lower_class_construct_with_bases` and the statement
+   route `emit_class_aggregate_assigns`), which gate on `probe->type`
+   and therefore DROPPED the ownership funnel's own Placeholder —
+   letting a refused value fall through to brace elision
+   ([dcl.init.aggr]/15), where it lands in the base's first MEMBER and
+   shifts every later element by one subobject; and the NSDMI generic
+   fallback (lower_collect.cpp `lower_member_initializers`), whose four
+   class-typed routes are chosen on the slot's class and whose
+   `to_rvalue(lower_expr(...))` tail stored an untyped payload into a
+   Struct-shaped slot — the wrong-shape trap #680 and #1092 each closed
+   for one initialiser FORM, reopened by a missing type. That last
+   refusal is HARD (#1106): the `field_init_ir` store deliberately
+   drops a soft Placeholder and zero-fills. Measured: the 13-TU
+   `--dump-tree-ir` and both census tables are BYTE-IDENTICAL before
+   and after, so these are guards, not a reduction, and the ladder
+   cannot move. Pin: `tree_interp/aggregate_base_slot_untyped_refused`
+   (the refusal now names `Base`, the slot that made the class
+   decision, instead of `function<std::string()>`, the elided member it
+   used to leak into). One pre-existing bug found and NOT fixed: a
+   base-slot element of type `Base&&` (`Guard{std::move(bb), 7}`) fails
+   the same hand-rolled `->type->kind == Struct` test because the type
+   is a Reference, elides into `Base`'s first member and drops the last
+   element — clang 42, cpplet 50; `class_of_operand`, which peels the
+   reference, is the fix and the repro is in the report.
 4. **A2** (overload's walk → engine with `scope_walk_path()`; the a09d620
    shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
    moves: read every golden), A4 (fill/strip), A6 (IR heads,

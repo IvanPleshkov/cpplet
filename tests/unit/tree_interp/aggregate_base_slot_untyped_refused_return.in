@@ -1,0 +1,8 @@
+#include <functional>
+#include <string>
+#include <utility>
+std::function<std::string()> g;
+struct Base { int a; int b; };
+struct D : Base { int c; };
+D make() { return { std::move(g), 5 }; }
+int main() { return make().c == 5 ? 42 : 50; }

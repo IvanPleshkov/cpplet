@@ -1,0 +1,35 @@
+// #1051 C5, file 4 — a BASE-subobject aggregate element whose value has
+// no type is refused AT THE BASE SLOT (`lower_class_init.cpp`), not
+// leaked into the brace-elision arm below it.
+//
+// `std::move(g)` here has no type (`g` is a namespace-scope
+// `std::function` cpplet does not resolve — the #997 / #1032 producer
+// family), so the ownership funnel refuses it. Before this commit the
+// two base-slot consumers DROPPED that refusal on the floor: the
+// same-class test they gate on reads `probe->type`, a Placeholder has
+// none, so the value fell through to brace elision
+// ([dcl.init.aggr]/15) and the refusal re-appeared one level in, named
+// after the base's first MEMBER (`function<std::string()>`) instead of
+// the slot that actually made the class decision. Where the elided
+// slot is one the funnel declines — a scalar, a bitwise-copied class —
+// that same fall-through is SILENT, and shifts every later element by
+// one subobject.
+//
+// Pinned on the reason text: `aggregate element of Base`, not
+// `aggregate element of function<std::string()>`. Exit 1 = the
+// interpreter reached the Placeholder; the program is expected never
+// to return a value of its own.
+#include <functional>
+#include <string>
+#include <utility>
+
+std::function<std::string()> g;
+
+struct Base { std::function<std::string()> prev; };
+struct Guard : Base { int tag; };
+
+int main() {
+    Guard gd{std::move(g), 7};
+    if (gd.tag != 7) return 50;
+    return 42;
+}
