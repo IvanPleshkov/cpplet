@@ -1848,6 +1848,16 @@ NodePtr infer_type(const Node& expr,
                         *const_cast<Declaration*>(d))) {
                     return deep_copy(*et);
                 }
+                // Same synthesis the NameRef arm does: a QUALIFIED
+                // name denoting a free function has no type slot, so
+                // without this the argument reached the picker with NO
+                // type at all and `rank_args_vec` rejected every
+                // concrete candidate (its CB-30 "unknown-typed arg"
+                // guard). `std::cout << std::endl` therefore found no
+                // viable `operator<<(__ostream&, __ostream_manip)` and
+                // degraded to the built-in `<<` — the newline was
+                // silently dropped. #1118.
+                if (NodePtr fnt = synth_function_type(*d, expr)) return fnt;
             }
             return nullptr;
         }

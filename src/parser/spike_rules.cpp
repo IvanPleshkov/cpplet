@@ -324,6 +324,11 @@ RuleSet build_rules() {
     // function-pointer types (`Type (*)(Params)`) — fold before
     // var-decl / cast-builtin / paren-expr would otherwise grab the
     // `(*p)` / `(*)` chunks as expression shapes.
+    // `func-pointer-return-type` composes a DECORATED return type
+    // (`int* (*)(int)`, `T& (*)(T&)`) into a single type sibling so the
+    // four rules below — which all start their window at ONE type node —
+    // can see the shape at all. Must precede them. #1118.
+    rs.add(make_func_pointer_return_type_rule());
     rs.add(make_func_pointer_decl_rule());
     rs.add(make_func_pointer_type_rule());
     // `Type (Class::*Name)(Params) [= Init];` — member function pointer.

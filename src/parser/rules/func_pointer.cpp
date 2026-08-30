@@ -276,6 +276,102 @@ public:
     }
 };
 
+// True when the sibling is the ABSTRACT declarator slot of a
+// function-pointer / pointer-to-member-function TYPE — `(*)` or
+// `(Cls::*)`. Both spellings survive the whole fixpoint as a raw
+// `ParenGroup` (there is no name for `unary-prefix` / `paren-expr` to
+// lift), which is what lets the rule below key on them safely: neither
+// is a well-formed expression in ANY context, so no expression reading
+// competes for the shape.
+bool is_abstract_fn_ptr_declarator(const Node* g) {
+    if (!g || g->kind != NodeKind::ParenGroup) return false;
+    if (g->children.size() == 1) {
+        return is_punct(g->children[0].get(), PunctuatorId::Star);
+    }
+    // `(Cls::*)` — exactly `[Class, ::, *]`, the shape
+    // `member-func-pointer-type` matches.
+    if (g->children.size() == 3) {
+        const Node* cls = g->children[0].get();
+        return cls && is_type_kind(cls->kind)
+            && is_punct(g->children[1].get(), PunctuatorId::ScopeResolution)
+            && is_punct(g->children[2].get(), PunctuatorId::Star);
+    }
+    return false;
+}
+
+// `Type * (*)(Params)` / `Type & (*)(Params)` — a function-pointer TYPE
+// whose RETURN type carries a `*` / `&` / `&&` declarator suffix. #1118.
+//
+// The four `func-pointer-*` rules all start their window at a single
+// type-shaped sibling, so a decorated return type leaves the suffix
+// punctuator stranded between the type and the `(*)` group and every one
+// of them declines — `using F = int* (*)(int);` stayed a run of loose
+// tokens, and with it std/iostream's
+// `using __ostream_manip = __ostream& (*)(__ostream&);`. Its
+// `operator<<(__ostream&, __ostream_manip)` then had an unresolvable
+// parameter type, never ranked viable, and `std::cout << std::endl`
+// silently degraded to the BUILT-IN `<<` — the newline was simply lost.
+//
+// `pointer-type` / `reference-type` cannot claim the suffix themselves:
+// both are `skeleton_only` and their name-less branches only accept a
+// PUNCTUATOR terminator, never a following ParenGroup. So fold just the
+// `[Type, * | & | &&]` prefix here, ahead of the family, and let the
+// existing rules see the composed return type on the next pass. Repeats
+// naturally for `int** (*)(int)` / `int*& (*)(int)`.
+//
+// Deliberately restricted to the ABSTRACT declarator: the NAMED form
+// (`int* (*fp)(int);`) is the classic declaration-vs-expression
+// ambiguity — `a * (*fp)(x)` is a valid multiply — and by the time this
+// fixpoint runs `unary-prefix` has already folded its `*` into a deref,
+// so the shape is not even visible here. That gap is tracked separately
+// (#1138).
+//
+// Not to be confused with `func-pointer-return-decl` below, which is the
+// semantically OPPOSITE shape — a FUNCTION whose return type is a
+// function pointer (`int (*f(int))(int)`); this rule folds the RETURN
+// TYPE of an abstract function-pointer TYPE.
+class FuncPointerReturnTypeRule : public Rule {
+public:
+    std::string_view name() const override { return "func-pointer-return-type"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override {
+        return pid == PunctuatorId::Star || pid == PunctuatorId::Amp
+            || pid == PunctuatorId::LogicalAnd;
+    }
+    std::size_t lookforward() const override { return 4; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        const Node* suffix = peek(p, i, 1);
+        if (!is_punct(suffix, PunctuatorId::Star)
+            && !is_punct(suffix, PunctuatorId::Amp)
+            && !is_punct(suffix, PunctuatorId::LogicalAnd)) return {};
+        if (!is_abstract_fn_ptr_declarator(peek(p, i, 2))) return {};
+        // The parameter list of the function being pointed to.
+        const Node* params_pg = peek(p, i, 3);
+        if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
+        // #748 — an unfolded `E<…> :: type * (*)(…)` must let
+        // `qualified-name` join the prefix first, or the `E<…>::` head
+        // is stranded when we fold `PointerType(type)`.
+        if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::ScopeResolution)) {
+            return {};
+        }
+        NodePtr rep;
+        if (is_punct(suffix, PunctuatorId::Star)) {
+            rep = fresh(NodeKind::PointerType, *t, *suffix);
+        } else {
+            rep = fresh(NodeKind::ReferenceType, *t, *suffix);
+            // `&` vs `&&` lives only in `punct_id` — see the landmine
+            // note in CLAUDE.md; an unstamped ReferenceType is undefined,
+            // not defaulted.
+            rep->punct_id = suffix->punct_id;
+        }
+        rep->children.push_back(std::move(p.children[i]));
+        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+    }
+};
+
 // The declarator suffix a POINTER-TO-MEMBER-FUNCTION type may carry
 // after its parameter list — `cv-qualifier-seq_opt ref-qualifier_opt
 // noexcept-specifier_opt` ([dcl.fct]/1, [dcl.mptr]). Plain function
@@ -1643,6 +1739,9 @@ RulePtr make_func_pointer_decl_rule() {
 }
 RulePtr make_func_pointer_type_rule() {
     return std::make_unique<FuncPointerTypeRule>();
+}
+RulePtr make_func_pointer_return_type_rule() {
+    return std::make_unique<FuncPointerReturnTypeRule>();
 }
 RulePtr make_func_pointer_param_rule() {
     return std::make_unique<FuncPointerParamRule>();

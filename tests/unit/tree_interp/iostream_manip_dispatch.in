@@ -1,0 +1,17 @@
+// #1118 — `std::cout << std::endl` must dispatch the manipulator
+// overload `operator<<(__ostream&, __ostream_manip)`. Two defects made
+// it silently degrade to the BUILT-IN `<<` (a discarded BitShl), so the
+// newline was simply lost: `using __ostream_manip = __ostream& (*)
+// (__ostream&);` did not parse at all (a function-pointer type whose
+// RETURN type carries a `&`), and a QUALIFIED function name reached the
+// overload picker with no inferred type at all.
+#include <iostream>
+
+int main() {
+    std::cout << 1 << std::endl;
+    std::cout << 2 << std::flush;
+    std::cout << '\n';
+    std::cout << std::endl;
+    std::cout << "done" << std::endl;
+    return 42;
+}

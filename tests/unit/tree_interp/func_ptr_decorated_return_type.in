@@ -1,0 +1,43 @@
+// #1118 — a function-pointer TYPE whose return type carries a `*` /
+// `&` / `&&` declarator suffix (`S& (*)(S&)`, `int* (*)(int*)`) never
+// parsed: the four `func-pointer-*` rules all start their window at ONE
+// type-shaped sibling, so the suffix punctuator was stranded between
+// the type and the `(*)` group and every one of them declined. The
+// whole declaration then survived as loose tokens, which is what left
+// std/iostream's `__ostream_manip` unusable.
+//
+// Second half of the same issue: a QUALIFIED function name reaching the
+// overload picker had NO inferred type (the `NameRef` arm of
+// `infer_type` synthesised a `FunctionType`, the `QualifiedName` arm did
+// not), so every concrete candidate was rejected and the `<<` degraded
+// to the built-in operator, silently discarding the call.
+struct S { int x; };
+using MP = S& (*)(S&);        // reference return
+using IP = int* (*)(int*);    // pointer return
+
+namespace ns {
+struct T { int v; };
+using TP = T& (*)(T&);
+inline T& bump(T& t) { t.v += 5; return t; }
+inline T& operator<<(T& t, TP pf) { return pf(t); }
+}
+
+S& add7(S& s) { s.x += 7; return s; }
+int* pass(int* p) { return p; }
+S& apply(S& s, MP pf) { return pf(s); }
+S& operator<<(S& s, MP pf) { return pf(s); }
+
+int main() {
+    S s{1};
+    apply(s, add7);
+    if (s.x != 8) return 50;      // 50: fn name at a fn-pointer param in a CALL
+    s << add7;
+    if (s.x != 15) return 51;     // 51: same, through a free operator<<
+    IP ip = pass;
+    int n = 3;
+    if (ip(&n) != &n) return 52;  // 52: pointer-RETURNING fn-pointer alias
+    ns::T t{0};
+    t << ns::bump;
+    if (t.v != 5) return 53;      // 53: QUALIFIED fn name at a fn-pointer param
+    return 42;
+}
