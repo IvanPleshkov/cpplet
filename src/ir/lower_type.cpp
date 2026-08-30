@@ -2307,13 +2307,26 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
         }
         return false;
     };
-    auto pick_best_class = [&](const std::vector<Declaration*>& hits)
-                              -> const Declaration* {
+    // #1026 — `tu` is the asking TU (`NodePayload::tu_index`, 0 in every
+    // single-TU run). The unnamed namespaces of ALL the TUs of a
+    // `--program` build share ONE Scope on purpose (scope_builder.cpp
+    // :737, #763/#798), so this by-name walk sees BOTH TUs' `namespace {
+    // struct Tok; }` in one bucket and, without the filter, hands every
+    // TU the first one registered. Name lookup already refuses that
+    // (lookup.cpp:71); this walk is the IR-side copy that did not, and
+    // the #989 pin-vs-walk tie-break below cannot separate them either
+    // because their `owning_scope` is literally the same object.
+    // `decl_visible_in_tu` stands down whenever either side is 0, so a
+    // single-TU run is unchanged.
+    const std::uint32_t asking_tu = name.tu_index;
+    auto pick_best_class = [&](const std::vector<Declaration*>& hits,
+                               std::uint32_t tu) -> const Declaration* {
         const Declaration* fallback = nullptr;
         for (const Declaration* d : hits) {
             if (d->kind != DeclKind::Type
                 || !d->ast_node
                 || d->ast_node->kind != NodeKind::ClassDecl) continue;
+            if (!decl_visible_in_tu(d, tu)) continue;
             if (has_class_body(d)) return d;
             if (!fallback) fallback = d;
         }
@@ -2326,7 +2339,7 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
              s; s = s->parent) {
             const auto* hit = s->find_direct(nm);
             if (!hit) continue;
-            if (const Declaration* d = pick_best_class(*hit)) {
+            if (const Declaration* d = pick_best_class(*hit, asking_tu)) {
                 walk_hit = d;
                 break;
             }
@@ -2386,7 +2399,7 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
             // `struct Token;` still yields the defining declaration.
             if (const auto* sib =
                     name.resolved_decl->owning_scope->find_direct(nm)) {
-                if (const Declaration* best = pick_best_class(*sib)) {
+                if (const Declaration* best = pick_best_class(*sib, asking_tu)) {
                     return best;
                 }
             }
@@ -2450,7 +2463,7 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
                                     name.text);
                             if (hit) {
                                 if (const Declaration* better =
-                                        pick_best_class(*hit)) {
+                                        pick_best_class(*hit, asking_tu)) {
                                     return better;
                                 }
                             }
@@ -2466,7 +2479,7 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
                         const auto* hit = s->find_direct(name.text);
                         if (!hit) continue;
                         if (const Declaration* better =
-                                pick_best_class(*hit)) {
+                                pick_best_class(*hit, asking_tu)) {
                             return better;
                         }
                     }
@@ -2481,7 +2494,7 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
                         d->owning_scope->find_direct(name.text);
                     if (hit) {
                         if (const Declaration* better =
-                                pick_best_class(*hit)) {
+                                pick_best_class(*hit, asking_tu)) {
                             return better;
                         }
                     }
@@ -2520,6 +2533,13 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
     req.path = std::move(path);
     req.from_scope = current_scope_ ? current_scope_ : &st_.root();
     req.kind = LookupKind::Ordinary;
+    // #1026 round 2 — tell lookup which TU is asking, the same datum
+    // the NameRef walk above filters with. A qualified TU-local class
+    // (`inner::Tok` inside `namespace { namespace inner { … } }`) lives
+    // in a namespace scope every TU re-opened into ONE, so an unasked
+    // lookup hands back whichever TU registered first and the filter
+    // below then deletes it, leaving the field untyped.
+    req.tu = asking_tu;
     LookupResult res = lookup(st_, req);
     if (!res.found_any() || res.is_ambiguous) return nullptr;
     std::vector<Declaration*> hits;
@@ -2527,7 +2547,7 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
     for (const Declaration* d : res.candidates) {
         hits.push_back(const_cast<Declaration*>(d));
     }
-    return pick_best_class(hits);
+    return pick_best_class(hits, asking_tu);
 }
 
 }  // namespace detail

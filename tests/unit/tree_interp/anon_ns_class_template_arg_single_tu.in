@@ -1,0 +1,29 @@
+// The SINGLE-TU half of #1026: an unnamed-namespace class used as a
+// class-template argument keys exactly as it did before the per-TU
+// marker was added. `stamp_tu_index` runs only when `--program` got
+// more than one input, so `Declaration::tu_local_index` is 0 here and
+// the marker contributes nothing — `Vec<Tok>` stays `Vec<Tok>`, one
+// instance, and both members resolve through it.
+template <class T>
+struct Vec {
+    T d[2];
+    T& operator[](int i) { return d[i]; }
+};
+
+namespace {
+struct Tok {
+    int kind;
+    int line;
+};
+}  // namespace
+
+static int f(Vec<Tok>& v) { return v[0].line; }
+
+int main() {
+    Vec<Tok> v;
+    v.d[0].kind = 1;
+    v.d[0].line = 7;
+    if (f(v) != 7) return 50;      // 50: the instance lost `line`
+    if (v[0].kind != 1) return 51; // 51: the instance lost `kind`
+    return 42;
+}

@@ -1,0 +1,25 @@
+// #1026 round 2, gap 1 — a class in a NAMED namespace NESTED in an
+// unnamed one, used as a class-template argument from two TUs with
+// different layouts. Both `inner::Tok`s are TU-local, so `Vec<inner::
+// Tok>` must mint two instances. Before the round-2 fix the key was one
+// `Vec<inner::Tok>` and this trapped with `member is not a data field`
+// on both binaries (exit 1, the program never ran).
+#include "aux_anon_ns_targ_shared.h"
+
+namespace {
+namespace inner {
+struct Tok {
+    const char* s;
+    int k;
+};
+}  // namespace inner
+}  // namespace
+
+int main() {
+    Vec<inner::Tok> v;
+    v.d[0].s = "q";
+    v.d[0].k = 4;
+    if (v[0].k != 4) return 50;   // this TU's two-field Tok
+    if (side() != 7) return 51;   // TU 1's three-int Tok
+    return 42;
+}

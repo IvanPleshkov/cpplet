@@ -1,0 +1,3 @@
+# aux_anon_ns_class_template_arg_key.cpp is TU 1, this test's .in is TU 2 (#1026).
+--program
+tests/unit/program/aux_anon_ns_class_template_arg_key.cpp

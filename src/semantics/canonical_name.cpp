@@ -5,6 +5,7 @@
 #include "semantics/scope.h"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 // #1049 A4 — the WIDE `Defaults::Strip` predicate. Declared here
@@ -63,6 +64,29 @@ bool is_global_std_namespace(const Scope* s) {
 
 namespace canonical {
 
+// #1026 round 2 — the TU ordinal a key must carry for `d`, or 0 for
+// "not TU-local". `Declaration::tu_local_index` is #798's stamp and
+// covers every entity declared inside an unnamed namespace, however
+// deeply nested the NAMESPACES are (symbol_table.cpp walks the chain).
+// It stops at a class boundary on purpose, so a class NESTED in a
+// TU-local class (`namespace { struct Outer { struct Tok; }; }`) is
+// untagged: its Declaration lives in `Outer`'s own per-TU class scope,
+// where the visibility filter has nothing to separate. The KEY still
+// has to say which TU — otherwise two TUs' `Vec<Outer::Tok>` collapse
+// into one instance — so the enclosing CLASS chain is walked here for
+// the innermost ordinal.
+static std::uint32_t tu_local_ordinal(const ::Declaration& d) {
+    if (d.tu_local_index != 0) return d.tu_local_index;
+    const Scope* s = d.owning_scope;
+    while (s && s->kind == ScopeKind::Class) {
+        const ::Declaration* oc = s->owning_decl;
+        if (!oc) return 0;
+        if (oc->tu_local_index != 0) return oc->tu_local_index;
+        s = oc->owning_scope;
+    }
+    return 0;
+}
+
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                               bool with_namespace) {
     // Collect enclosing classes innermost-first, then emit reversed.
@@ -76,6 +100,7 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     // (`span<span<…>::element_type, …>`, the span-suite timeout).
     // Instance-nested types keep their historical bare spelling.
     std::vector<std::string_view> owners;
+    const std::uint32_t tu_local = tu_local_ordinal(d);
     const Scope* s = d.owning_scope;
     while (s && s->kind == ScopeKind::Class) {
         const ::Declaration* oc = s->owning_decl;
@@ -140,14 +165,12 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     //     spelling on the qualified-static-call path still says
     //     `duration<...>` where the walk now wants the `std::`-carrying
     //     form. Lifting the exclusion means finding that one first.
-    //   * transparent namespaces: an unnamed namespace has no name to
-    //     spell (and NO cross-TU separation reaches the key yet:
-    //     two TUs' `namespace { struct Tok; }` still share one
-    //     instance under --program — #1026)
-    //     and an inline namespace's members are visible in the parent
-    //     as if declared there ([namespace.def]/8), so folding one in
-    //     would make `std::__1::x` and `std::x` — one entity — mint
-    //     two keys.
+    //   * transparent namespaces: an unnamed namespace has no NAME to
+    //     spell — its cross-TU separation is carried by the TU marker
+    //     below instead (#1026) — and an inline namespace's members are
+    //     visible in the parent as if declared there
+    //     ([namespace.def]/8), so folding one in would make
+    //     `std::__1::x` and `std::x` — one entity — mint two keys.
     const bool is_class_or_enum =
         with_namespace
         && d.ast_node
@@ -165,7 +188,42 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
             ns.push_back(p->name);
         }
     }
-    // Namespaces outermost-first, then the enclosing classes.
+    // #1026 (A8 of #1049) — the TU-LOCAL marker. An unnamed namespace
+    // contributes no name, but its members are a DIFFERENT entity in
+    // every TU that writes it ([namespace.unnamed]/1 + [basic.link]/4),
+    // so under `--program` two TUs that each declare `namespace {
+    // struct Tok; }` and use `Vec<Tok>` must mint TWO instances. Before
+    // this, the enclosing-namespace walk above skipped the unnamed
+    // scope and both TUs keyed the bare `Vec<Tok>`: the second TU's
+    // member access missed and lowered to `Placeholder "member is not a
+    // data field"`, the issue's exact shape one level down from #989.
+    //
+    // The ordinal is #798's own stamp, `Declaration::tu_local_index` —
+    // the 1-based argv position of the TU the unnamed-namespace member
+    // was written in, set in symbol_table.cpp:59/110 for exactly the
+    // declarations [namespace.unnamed] makes TU-local. Using THAT and
+    // not a fresh notion of "is this under an unnamed namespace" keeps
+    // the key in step with the visibility filter `decl_visible_in_tu`
+    // that decides which of the two `Tok`s a lookup may even see: a
+    // class the filter merges must never key apart. It is a stable
+    // ordinal, never a pointer and never a path, so the key is the same
+    // in any run with the same argv.
+    //
+    // Zero means "no TU distinction known", which is EVERY single-TU
+    // run — `stamp_tu_index` fires only when `--program` got more than
+    // one input (compiler.cpp:809) — so a single-TU key, including
+    // every existing golden with an anonymous namespace, is
+    // byte-identical to before. All three spellers get the marker
+    // because all three reach it through this one helper.
+    std::string tu_marker;
+    if (is_class_or_enum && tu_local != 0) {
+        tu_marker = "$tu";
+        tu_marker += std::to_string(tu_local);
+        tu_marker += "::";
+    }
+    // TU marker, then namespaces outermost-first, then the enclosing
+    // classes.
+    out += tu_marker;
     for (auto it = ns.rbegin(); it != ns.rend(); ++it) {
         out.append(it->data(), it->size());
         out += "::";
@@ -174,7 +232,7 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
         out.append(it->data(), it->size());
         out += "::";
     }
-    return !owners.empty() || !ns.empty();
+    return !owners.empty() || !ns.empty() || !tu_marker.empty();
 }
 
 namespace {
@@ -1070,6 +1128,34 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 }
                 out.append(leaf.text.data(), leaf.text.size());
                 return true;
+            }
+            // #1026 round 2 — a QualifiedName ARG carries the TU
+            // marker at the FRONT, once. `Vec<inner::Tok>` and
+            // `Vec<Outer::Tok>` spell their components at
+            // `Pos::PathFirst`/`PathRest`, which never take the
+            // enclosing-scope prefix (that is the #989/#657
+            // position rule: the dropped-in path IS the
+            // qualification), so the marker the NameRef leg emits
+            // from `spell_owner_class_prefix` never reached them and
+            // both TUs' qualified TU-local class keyed the same
+            // string. The ordinal comes from the LEAF declaration,
+            // which is the entity the whole path names.
+            const ::Declaration* leaf_pin = n.resolved_decl;
+            if (!leaf_pin && !n.children.empty() && n.children.back()) {
+                leaf_pin = n.children.back()->resolved_decl;
+            }
+            if (c.qualify_namespace && pos_takes_ns_prefix(pos)
+                && leaf_pin) {
+                const ::Declaration& leaf_d = *leaf_pin;
+                if (leaf_d.ast_node
+                    && (leaf_d.ast_node->kind == NodeKind::ClassDecl
+                        || leaf_d.ast_node->kind == NodeKind::EnumDecl)) {
+                    if (const std::uint32_t tu = tu_local_ordinal(leaf_d)) {
+                        out += "$tu";
+                        out += std::to_string(tu);
+                        out += "::";
+                    }
+                }
             }
             for (std::size_t i = 0; i < n.children.size(); ++i) {
                 // Non-first components: qualification already spelled

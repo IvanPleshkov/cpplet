@@ -1,0 +1,27 @@
+// --program: two TUs each declaring `struct Tok` in the UNNAMED
+// namespace at global scope, each using `Vec<Tok>` from one shared
+// primary template (#1026, A8 of #1049). The two `Tok`s are distinct
+// TU-local types with different layouts, so `Vec<Tok>` must key to two
+// distinct instances. #989 qualifies a class ARGUMENT's key with its
+// enclosing NAMED namespaces; an unnamed namespace contributed nothing,
+// so both TUs shared ONE `Vec<Tok>` and this TU's `v[0].line` hit
+// `member is not a data field` (exit 1, the program never ran).
+#include "aux_anon_ns_targ_shared.h"
+
+namespace {
+struct Tok {
+    int kind;
+    int line;
+};
+}  // namespace
+
+static int f(Vec<Tok>& v) { return v[0].line; }
+
+int main() {
+    Vec<Tok> v;
+    v.d[0].kind = 1;
+    v.d[0].line = 7;
+    if (f(v) != 7) return 50;   // this TU's own two-int Tok
+    if (side() != 3) return 51; // TU 1's Tok, whose `kind` is field #2
+    return 42;
+}

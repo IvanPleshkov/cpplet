@@ -1,0 +1,25 @@
+// #1026 round 2, gap 2 — a class NESTED in a TU-local class, used as a
+// class-template argument from two TUs with different layouts. The
+// nested `Tok` is untagged (its owner `Outer` carries the tag), so the
+// key takes the ordinal from the enclosing-class chain. Before the
+// round-2 fix both TUs keyed one `Vec<Outer::Tok>` and this trapped
+// with `member is not a data field` on both binaries.
+#include "aux_anon_ns_targ_shared.h"
+
+namespace {
+struct Outer {
+    struct Tok {
+        const char* s;
+        int k;
+    };
+};
+}  // namespace
+
+int main() {
+    Vec<Outer::Tok> v;
+    v.d[0].s = "q";
+    v.d[0].k = 4;
+    if (v[0].k != 4) return 50;   // this TU's two-field Tok
+    if (side() != 7) return 51;   // TU 1's three-int Tok
+    return 42;
+}

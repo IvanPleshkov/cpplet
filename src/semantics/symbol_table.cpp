@@ -40,6 +40,26 @@ Scope* SymbolTable::make_scope(ScopeKind kind, Scope* parent, const Node* ast_no
     return raw;
 }
 
+// #1026 — [namespace.unnamed]/1 makes every entity declared INSIDE an
+// unnamed namespace TU-local, not only its immediate members. #798
+// tested the IMMEDIATE owning scope only, so a named namespace nested
+// in one (`namespace { namespace inner { struct Tok; } }`) escaped the
+// tag — and under `--program` that inner namespace is re-opened into
+// ONE merged scope by every TU exactly like the unnamed one is, so both
+// TUs' `inner::Tok` landed in a single bucket with nothing to tell them
+// apart. The walk stops at the first NON-namespace scope on purpose: a
+// member of a TU-local CLASS is already separated by that class's own
+// per-TU scope, and its key gets the TU marker from the owner-class
+// chain in `canonical::spell_owner_class_prefix` instead, so tagging it
+// here would only widen the visibility filter over names no other TU
+// can reach anyway.
+static bool scope_inside_unnamed_namespace(const Scope* s) {
+    for (; s && s->kind == ScopeKind::Namespace; s = s->parent) {
+        if (s->is_unnamed_namespace) return true;
+    }
+    return false;
+}
+
 Declaration* SymbolTable::make_declaration(std::string_view name,
                                            DeclKind kind,
                                            Scope* owning_scope,
@@ -56,7 +76,7 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
         // [namespace.unnamed]/1. One merged body scope holds every TU's
         // members, so the tag has to ride the Declaration, not the
         // scope. Zero (single-TU runs, synthesized nodes) = untagged.
-        if (owning_scope->is_unnamed_namespace && ast_node) {
+        if (ast_node && scope_inside_unnamed_namespace(owning_scope)) {
             d->tu_local_index = ast_node->tu_index;
         }
     }
@@ -107,8 +127,7 @@ Declaration* SymbolTable::make_specialization(std::string_view name,
     // consumer from crossing the boundary the primary already respects.
     if (primary && primary->tu_local_index != 0) {
         d->tu_local_index = primary->tu_local_index;
-    } else if (owning_scope && owning_scope->is_unnamed_namespace
-               && ast_node) {
+    } else if (ast_node && scope_inside_unnamed_namespace(owning_scope)) {
         d->tu_local_index = ast_node->tu_index;
     }
     Declaration* raw = d.get();
