@@ -1,0 +1,58 @@
+// #1050 B4, review round 2 — a derived GLVALUE the slice cannot narrow
+// to a place (a conditional of two `D&`, a reference-returning member
+// call) returned as its base, and the same shapes at a by-value `B`
+// parameter. `slice_to_base_subobject` only rewrites place-shaped IR
+// (a name, a member, a subscript, a deref, a reference-returning call);
+// what it cannot rewrite the funnel used to DECLINE as "some other
+// class" and read out as a bitwise image of the live `D`, whose
+// destructor then ran twice (round 2: `return c ? x : y;` clang 42 /
+// prefix 98 / round-2 158). The row is closed now: a value whose class
+// derives from the slot's is copy/move-constructed through `B`'s own
+// constructor with the derived object bound to its base-reference
+// parameter — the derived→base step happens at the bind, as the
+// deleted #469 leg's `bind_ref(expr, const B&)` did — and a derived
+// prvalue (`return D(7);` as a `B`, check 53) is copied from, never
+// elided into an object of the wrong class. Host (clang): 42.
+int lb = 0, copies = 0, moves = 0;
+struct B {
+    int v;
+    B(int x) : v(x) { ++lb; }
+    B(const B& o) : v(o.v) { ++lb; ++copies; }
+    B(B&& o) : v(o.v) { ++lb; ++moves; }
+    ~B() { --lb; }
+};
+struct D : B {
+    int w;
+    D(int x) : B(x), w(x + 1) {}
+    D& ref() { return *this; }
+    const D& cref() const { return *this; }
+};
+struct H { D d; H() : d(7) {} D& ref() { return d; } };
+B r_mem(H& h) { return h.ref(); }
+B r_self(D& d) { return d.cref(); }
+B r_tern(bool c, D& x, D& y) { return c ? x : y; }
+B r_prvalue() { return D(7); }
+int take(B b) { return b.v; }
+int main() {
+    { H h; B b = r_mem(h); if (b.v != 7 || copies != 1 || lb != 2) return 50; }
+    if (lb != 0) return 51;
+    copies = 0;
+    { D d(2); B b = r_self(d); if (b.v != 2 || copies != 1 || lb != 2) return 52; }
+    if (lb != 0) return 53;
+    copies = 0;
+    { B b = r_prvalue(); if (b.v != 7 || lb != 1) return 54; }
+    if (lb != 0) return 55;
+    copies = 0;
+    { D x(3); D y(4); B b = r_tern(false, x, y); if (b.v != 4 || copies != 1 || lb != 3) return 56; }
+    if (lb != 0) return 57;
+    copies = 0;
+    { D x(5); D y(6); B b = r_tern(true, x, y); if (b.v != 5 || copies != 1 || lb != 3) return 58; }
+    if (lb != 0) return 59;
+    copies = 0;
+    { H h; if (take(h.ref()) != 7 || copies != 1) return 60; }
+    if (lb != 0) return 61;
+    copies = 0;
+    { D x(8); D y(9); if (take(false ? x : y) != 9 || copies != 1) return 62; }
+    if (lb != 0) return 63;
+    return 42;
+}

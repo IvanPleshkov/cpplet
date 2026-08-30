@@ -11,12 +11,17 @@
 // caller's first field read trapped ("FieldAccess parent is not a
 // struct value") or segfaulted.
 //
-// The golden pins the shape, not the value: the Return's operand must
-// be `LValueToRValue(UnaryOp AddrOf …)`, i.e. an image of the referent,
-// never the bare `UnaryOp AddrOf`. The legitimate class-temp form
-// `ExprBlock{Construct; &tmp}` is not an `is_ref_bind_shape` match and
-// so is untouched by the net — `keep_copy` below still takes the
-// copy-ctor path.
+// The golden pins the shape, not the value. Under #1007 that shape was
+// `LValueToRValue(UnaryOp AddrOf …)` — an image of the referent, never
+// the bare `UnaryOp AddrOf` — which traded the trap for a SILENT double
+// free (#1019: the image shares the buffers the callee's local then
+// frees). Since #1050 B4 the return object goes through the ownership
+// funnel, and a class whose copy/move constructor cannot run is the
+// loud form: `Placeholder "return object of S: no callable move
+// constructor"`. `keep_copy` pins the funnel's copy shape — an
+// unregistered `__tmp_` slot the ctor is `Construct`ed into, read back
+// as the return value — where the #469 leg used to mint `__retcpy_`
+// and `Call` the constructor by hand.
 
 struct S {
     int a;

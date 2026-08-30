@@ -1704,6 +1704,61 @@ IrNodePtr Lowerer::build_returned_aggregate(const Node& init_list,
     return block;
 }
 
+// #1050 B4 — see lower_internal.h. These are the #621 / #653 predicates
+// the #469 return leg used to compute inline, kept verbatim: a bare name
+// of a by-value parameter or a registered block-local of the class
+// itself (an automatic object, [class.copy.elision]/3), or a NON-const
+// rvalue-reference parameter / automatic local (P1825; `param_is_rvalue_
+// ref` is the shared `&&` probe, #466, because the IR collapses `T&` and
+// `T&&` into one `Reference`). A reference local never enters
+// `block_locals_` (that list tracks objects needing a scope-exit dtor),
+// so automatic storage is read off `current_fn_->locals` minus the
+// `static` / `thread_local` ones that outlive the frame (#594). A
+// `const S&` parameter fails both tests and copies (#469); `const S&&`
+// is implicitly movable but the first round cannot bind a const rvalue
+// to `S(S&&)`, so it copies too (#648).
+static bool variable_is_param_of(const Function& fn, const Variable* v) {
+    for (const auto& p : fn.params) {
+        if (p.get() == v) return true;
+    }
+    return false;
+}
+
+static bool variable_is_automatic_local_of(const Function& fn,
+                                           const Variable* v) {
+    if (v->is_static || v->is_thread_local) return false;
+    for (const auto& l : fn.locals) {
+        if (l.get() == v) return true;
+    }
+    return false;
+}
+
+InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
+    if (!current_fn_ || expr.kind != IrKind::VarRef || !expr.var_ref
+        || !expr.var_ref->type) {
+        return InitCategory::AsWritten;
+    }
+    const Variable* v = expr.var_ref;
+    if (v->type->kind == TypeKind::Struct) {
+        return (variable_is_param_of(*current_fn_, v)
+                || is_registered_block_local(v))
+                   ? InitCategory::Rvalue
+                   : InitCategory::AsWritten;
+    }
+    if (v->type->kind == TypeKind::Reference && v->type->pointee
+        && v->type->pointee->kind == TypeKind::Struct
+        && callable_select::param_is_rvalue_ref(*v)
+        && !(v->ast_back && !v->ast_back->children.empty()
+             && value_category::is_const_qualified_type(
+                    v->ast_back->children[0].get()))) {
+        return (variable_is_param_of(*current_fn_, v)
+                || variable_is_automatic_local_of(*current_fn_, v))
+                   ? InitCategory::Rvalue
+                   : InitCategory::AsWritten;
+    }
+    return InitCategory::AsWritten;
+}
+
 IrNodePtr Lowerer::lower_return(const Node& n) {
     // Bare Return node. Cleanup for every live local on the way
     // out fires automatically: each enclosing Block runs its
@@ -2044,342 +2099,77 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                     return wrap_return_with_post_checks(std::move(out), n);
                 }
             }
-            // #475 — `B mk() { D d; return d; }` slices. Run it
-            // BEFORE the NRVO stamp below: a slice is a real copy of
-            // a subobject, so the local is NOT elided and must keep
-            // its scope-exit dtor. The `#469` copy-ctor leg that
-            // follows then sees a same-class FieldAccess operand.
-            if (ret_t && ret_t->kind == TypeKind::Struct) {
-                slice_to_base_subobject(expr, ret_t, n);
-            }
-            // NRVO-style elision (#460): `return local;` of a class
-            // type hands the local's value out without a copy-ctor
-            // call, so the local's scope-exit dtor must NOT run on
-            // this unwind path — otherwise the one conceptual object
-            // is destroyed twice (once as the callee's local, once
-            // as the caller's variable) and RAII refcounts underflow.
-            // Stamp the Return with the returned Variable; the
-            // interpreter skips that var's cleanup entry while this
-            // Return unwinds. Only genuine block-locals qualify
-            // (params are not in block_locals_ and keep their
-            // semantics).
-            if (expr && expr->kind == IrKind::VarRef && expr->var_ref
-                && ret_t && ret_t->kind == TypeKind::Struct) {
-                for (const auto& frame : block_locals_) {
-                    for (Variable* v : frame) {
-                        if (v == expr->var_ref) {
-                            out->var_ref = expr->var_ref;
-                            break;
-                        }
-                    }
-                    if (out->var_ref) break;
-                }
-            }
-            // `return T(args...);` — the ctor temp (an
-            // `IrKind::Construct` carrying `var_ref`) was registered
-            // for scope-exit destruction; hand its value out and
-            // suppress that cleanup via the same stamp NRVO uses.
-            // Without this the returned value aliases a buffer the
-            // temp's dtor frees on unwind (#451 made that free
-            // real — `string::substr`'s `return basic_string(...)`
-            // was the canonical victim).
-            if (!out->var_ref && expr
-                && expr->kind == IrKind::Construct && expr->var_ref
-                && ret_t && ret_t->kind == TypeKind::Struct) {
-                out->var_ref = expr->var_ref;
-            }
-            // #1011 — the same fact one shape further out. When
-            // `lower_class_construct` declines a `T{…}` prvalue (a
-            // member that only a real constructor CALL can fill, an
-            // `initializer_list` ctor, a converting ctor), the builders
-            // fall back to the STATEMENT form: `ExprBlock{ VarDecl
-            // __tmp_N; <field fills>; VarRef __tmp_N }`, with the temp
-            // registered for scope-exit destruction like any other
-            // full-expression temp. As the operand of a `return` that
-            // is wrong twice over: the block's tail is read out as a
-            // bitwise image, and then `~T(&__tmp_N)` runs on the very
-            // object the caller now holds the image of — an owning
-            // member's buffer was freed under the caller's feet
-            // (`return RR{2, std::move(rep)};` handed back a dangling
-            // `unique_ptr`, and the cell was reused). By
-            // [class.copy.elision]/1 the prvalue's temp IS the return
-            // object, so suppress that cleanup with the same stamp the
-            // `Construct` leg above and NRVO (#460) use.
+            // #1050 B4 — the return object goes through THE funnel.
+            // What used to be this file's own D2 table — the #475
+            // slice, the #460 NRVO stamp, the `Construct` and #1011
+            // ExprBlock stamps, the #1000 conditional elision and the
+            // #469 copy leg with its #621/#653 implicit-move predicates
+            // and raw `__retcpy_` mint — is one `own_into` under
+            // `ConsumerKind::ReturnValue` / `SlotPolicy::ElidedInto`:
+            // the funnel slices, elides a prvalue's result slot or an
+            // NRVO local, or copy/move-constructs a fresh unregistered
+            // slot, and hands the slot back for THIS statement to adopt
+            // as its return object — `Return::var_ref`, the stamp the
+            // interpreter skips on the return unwind, so the one object
+            // is never destroyed as the callee's local AND handed to
+            // the caller. The one datum the funnel cannot read off the
+            // operand is [class.copy.elision]/3 — whether a bare NAME
+            // is implicitly movable — computed once here
+            // (`return_operand_category`) and PASSED IN, never
+            // re-derived inside the funnel. An xvalue operand
+            // (`std::move(s)`, `static_cast<S&&>(s)`, a `T&&`-returning
+            // call) needs no rule: the funnel's own classifier reads it
+            // off the operand AST, #648's const rvalue included.
             //
-            // The brace-elided spelling `return {…};` never had the bug
-            // because it routes through `lower_class_construct` /
-            // `build_returned_aggregate`, whose temp is deliberately
-            // not registered. Only the OUTERMOST temp is the return
-            // object: temps a nested element minted stay registered and
-            // keep their dtors.
-            // The temp must BE the return object: same guards as
-            // `elide_prvalue_into`. A derived prvalue returned as a
-            // base (`B f() { return D{…}; }`) yields a temp of type D
-            // while the return type is B — that temp is not elided,
-            // its `~D` must still run (review of #1011).
-            if (!out->var_ref && expr
-                && ret_t && ret_t->kind == TypeKind::Struct) {
-                if (Variable* owned = expr_block_owned_temp(*expr);
-                    owned && owned->is_temp && owned->type == ret_t) {
-                    out->var_ref = owned;
-                }
-            }
-            // #1000 — the same fact one shape further out again, for a
-            // CONDITIONAL prvalue: `return c ? a : C(9);` and
-            // `return c ? Agg{1,{}} : Agg{2,{}};`. Each arm now
-            // computes its result object in a registered
-            // full-expression temp (the lvalue arm because
-            // `own_conditional_arm` copy-constructs it per
-            // [expr.cond]/4, the prvalue arms because that is what
-            // every class-prvalue builder does), and the Return reads
-            // the chosen arm's slot out as a bitwise image — then the
-            // block's cleanup destroys that very slot on the way out,
-            // freeing the buffers the caller just received. The
-            // `Construct` / ExprBlock legs above cannot express it:
-            // `Return::var_ref` names ONE variable to skip and a
-            // conditional has an arm-dependent answer.
+            // A DECLINED value (a class not passed by address, or an
+            // object of some other class the conversion attempt above
+            // left as it was) goes on to the tail below exactly as
+            // before; a REFUSED one is the loud form (#1019: a class
+            // whose copy/move constructor cannot run is a Placeholder
+            // now, where it used to be a bitwise image whose buffers the
+            // callee's local then freed).
             //
-            // [class.copy.elision]/1 says the prvalue's result object
-            // IS the return object, so do what the `T t = c ? T(1) :
-            // T(2);` initializer does — point EVERY arm at one
-            // unregistered slot and hand that slot out. Only when all
-            // arms are elidable; otherwise fall through and let the
-            // #469 copy leg (or the raw read) decide.
-            // The slot is UNREGISTERED: it IS the return object and
-            // the caller owns it, exactly like the NRVO / `Construct`
-            // stamps this leg stands beside.
-            Variable* slot =
-                (!out->var_ref && expr && ret_t)
-                    ? elide_conditional_into_slot(*expr, ret_t, n,
-                                                  /*reg=*/false)
-                    : nullptr;
-            if (slot) {
-                auto blk = make_node(IrKind::ExprBlock, n);
-                blk->type = ret_t;
-                auto vd = make_node(IrKind::VarDecl, n);
-                vd->var_ref = slot;
-                blk->children.push_back(std::move(vd));
-                auto stmt = make_node(IrKind::ExprStmt, n);
-                stmt->children.push_back(std::move(expr));
-                blk->children.push_back(std::move(stmt));
-                auto rd = make_node(IrKind::LValueToRValue, n);
-                rd->type = ret_t;
-                auto tref = make_node(IrKind::VarRef, n);
-                tref->var_ref = slot;
-                tref->type = ret_t;
-                rd->children.push_back(std::move(tref));
-                blk->children.push_back(std::move(rd));
-                out->children.push_back(std::move(blk));
-                return wrap_return_with_post_checks(std::move(out), n);
-            }
-            // #469 (return leg) — a by-value class return whose
-            // source is an EXISTING object (param, member, deref,
-            // ref-returning call…) must run the copy ctor: the raw
-            // bitwise copy aliases the source's owned buffers, and
-            // once the source is destroyed (#451 makes delete real)
-            // the returned value reads freed memory — the canonical
-            // victim was `return s;` of a `const string&` param.
-            // Genuine locals stay on the NRVO elision path above.
-            // Classes without a callable copy ctor keep the bitwise
-            // status quo.
-            if (!out->var_ref && expr && current_fn_
-                && ret_t && ret_t->kind == TypeKind::Struct
-                && ret_t->class_def) {
-                const bool lvalue_shape =
-                    expr->kind == IrKind::VarRef
-                    || expr->kind == IrKind::GlobalRef
-                    || expr->kind == IrKind::FieldAccess
-                    || expr->kind == IrKind::Subscript
-                    || expr->kind == IrKind::Materialize
-                    || (expr->kind == IrKind::UnaryOp
-                        && expr->un_op == UnOp::Deref)
-                    || (expr->type
-                        && expr->type->kind == TypeKind::Reference);
-                // #621 — [class.copy.elision]/3 implicit move. When
-                // the operand is a bare NAME of an automatic object
-                // (a by-value parameter, or a block-local that did
-                // not take the NRVO stamp above), the copy-init of
-                // the return object first overload-resolves with the
-                // operand treated as an RVALUE — so the move ctor
-                // wins when one exists. `pick_constructor`'s
-                // convention spells that with a `Reference(Struct)`
-                // probe (bare `Struct` = lvalue, see #592); the
-                // scorer falls back to the copy ctor by itself when
-                // the class has no move ctor, which is exactly the
-                // standard's second overload-resolution round.
-                // Deliberately NOT extended to reference-typed
-                // VARIABLES: a `const S&` param returned by value is
-                // an lvalue and must copy (the #469 victim above).
-                bool implicit_move = false;
-                // The test reads the VARIABLE's declared type, not
-                // the expression's: `return static_cast<S&&>(s);`
-                // lowers to the same bare `VarRef s` retyped to
-                // `Reference(Struct)`, and it must move too. A
-                // reference-typed VARIABLE (the `const S&` param)
-                // fails the test and keeps copying.
-                if (expr->kind == IrKind::VarRef && expr->var_ref
-                    && expr->var_ref->type
-                    && expr->var_ref->type->kind == TypeKind::Struct) {
-                    for (const auto& p : current_fn_->params) {
-                        if (p.get() == expr->var_ref) {
-                            implicit_move = true;
-                            break;
-                        }
-                    }
-                    for (const auto& frame : block_locals_) {
-                        if (implicit_move) break;
-                        for (Variable* v : frame) {
-                            if (v == expr->var_ref) {
-                                implicit_move = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                // #653 / P1825 (C++20) — the implicitly-movable set
-                // also covers entities of RVALUE-REFERENCE type:
-                // `S take(S&& s) { return s; }` moves. The IR
-                // collapses `T&` and `T&&` into one
-                // `TypeKind::Reference`, so the `&&`-ness has to
-                // come from the shared ParamDecl/VarDecl AST probe
-                // (`param_is_rvalue_ref`, #466) — an lvalue-ref
-                // variable (the #469 `const string&` victim) fails
-                // it and keeps copying. Automatic storage duration
-                // is still required — but a REFERENCE local never
-                // enters `block_locals_` (that list only tracks
-                // objects needing a scope-exit dtor), so automatic
-                // storage is read off `current_fn_` directly, minus
-                // the `static`/`thread_local` locals that outlive
-                // the frame (#594).
-                if (!implicit_move && expr->kind == IrKind::VarRef
-                    && expr->var_ref && expr->var_ref->type
-                    && expr->var_ref->type->kind == TypeKind::Reference
-                    && expr->var_ref->type->pointee
-                    && expr->var_ref->type->pointee->kind
-                            == TypeKind::Struct
-                    && callable_select::param_is_rvalue_ref(
-                            *expr->var_ref)
-                    // `const S&&` IS implicitly movable, but the
-                    // first overload-resolution round cannot bind a
-                    // const rvalue to `S(S&&)`, so the standard's
-                    // second round (the copy ctor) is the answer —
-                    // same [dcl.init.ref]/5 gate as #648.
-                    && !(expr->var_ref->ast_back
-                         && !expr->var_ref->ast_back->children.empty()
-                         && value_category::is_const_qualified_type(
-                                expr->var_ref->ast_back
-                                    ->children[0].get()))) {
-                    for (const auto& p : current_fn_->params) {
-                        if (p.get() == expr->var_ref) {
-                            implicit_move = true;
-                            break;
-                        }
-                    }
-                    if (!implicit_move
-                        && !expr->var_ref->is_static
-                        && !expr->var_ref->is_thread_local) {
-                        for (const auto& l : current_fn_->locals) {
-                            if (l.get() == expr->var_ref) {
-                                implicit_move = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                // An operand that is already an XVALUE —
-                // `return std::move(s);` / `return
-                // static_cast<S&&>(s);` — moves for the plain
-                // [expr.call]/[dcl.init] reason, no elision rule
-                // needed. Both lower to a bare `Reference(Struct)`
-                // (an AddrOf, or a call to a `T&&`-returning
-                // function), which the IR cannot tell from an
-                // lvalue-ref bind — so ask the shared SYNTACTIC
-                // classifier about the operand AST instead. It
-                // answers "lvalue" for `static_cast<S&>(x)` and for
-                // a `S&`-returning call, which keeps the #469
-                // `const string&` victim on the copy path.
-                if (!implicit_move && expr->type
-                    && expr->type->kind == TypeKind::Reference
-                    && !value_category::is_lvalue_expr_shape(operand)) {
-                    implicit_move = true;
-                }
-                Function* cc = nullptr;
-                if (lvalue_shape) {
-                    TypePtr self = module_->types.struct_of(ret_t->class_def);
-                    std::vector<TypePtr> probe{
-                        implicit_move
-                            ? module_->types.reference_to(self,
-                                                          RefKind::RValue)
-                            : self};
-                    cc = pick_constructor(ret_t->class_def, probe);
-                    // "Callable at runtime" is the shared [P6]
-                    // predicate, not a body test: a class-template
-                    // INSTANCE's ctor body is lowered from
-                    // `pending_bodies_` after this function, so
-                    // `!cc->body` here read as "declared-only" and the
-                    // return object became a bitwise IMAGE of the
-                    // operand — `return std::move(build().main)` handed
-                    // back a vector whose buffer the temporary's
-                    // destructor then freed (the parser rung's #964,
-                    // after the by-value parameter landing exposed it;
-                    // same gate #977 fixed at the argument site).
-                    if (!callable_select::ctor_has_runtime_body(cc)) {
-                        cc = nullptr;   // not callable
-                    }
-                }
-                if (cc) {
-                    auto var = std::make_unique<Variable>();
-                    std::string nm = "__retcpy_";
-                    nm.append(std::to_string(temp_counter_++));
-                    var->name = st_.intern(nm);
-                    var->type = ret_t;
-                    var->start_loc = n.start_loc;
-                    var->ast_back = &n;
-                    Variable* tmp = var.get();
-                    // Deliberately NOT registered in block_locals_:
-                    // the Return hands the temp's value out by move
-                    // of ownership, exactly like the NRVO path — a
-                    // scope-exit dtor here would free the buffers
-                    // the caller just received.
-                    current_fn_->locals.push_back(std::move(var));
-                    auto blk = make_node(IrKind::ExprBlock, n);
-                    blk->type = ret_t;
-                    auto vd = make_node(IrKind::VarDecl, n);
-                    vd->var_ref = tmp;
-                    blk->children.push_back(std::move(vd));
-                    auto call = make_node(IrKind::Call, n);
-                    call->callee = cc;
-                    call->type = module_->types.void_t();
-                    auto tref = make_node(IrKind::VarRef, n);
-                    tref->var_ref = tmp;
-                    tref->type = ret_t;
-                    auto taddr = make_node(IrKind::UnaryOp, n);
-                    taddr->un_op = UnOp::AddrOf;
-                    taddr->type = module_->types.pointer_to(ret_t);
-                    taddr->children.push_back(std::move(tref));
-                    call->children.push_back(std::move(taddr));
-                    // Bind the argument in the SAME form the probe
-                    // above selected `cc` with, so the callee's
-                    // parameter and the bound reference agree.
-                    call->children.push_back(bind_ref(
-                        std::move(expr),
-                        module_->types.reference_to(
-                            ret_t,
-                            implicit_move ? RefKind::RValue
-                                          : RefKind::LValue),
-                        n));
-                    auto stmt = make_node(IrKind::ExprStmt, n);
-                    stmt->children.push_back(std::move(call));
-                    blk->children.push_back(std::move(stmt));
-                    auto rd = make_node(IrKind::LValueToRValue, n);
-                    rd->type = ret_t;
-                    auto tref2 = make_node(IrKind::VarRef, n);
-                    tref2->var_ref = tmp;
-                    tref2->type = ret_t;
-                    rd->children.push_back(std::move(tref2));
-                    blk->children.push_back(std::move(rd));
-                    out->children.push_back(std::move(blk));
-                    return wrap_return_with_post_checks(std::move(out), n);
+            // Entered on the `ClassAnswer::Yes` half ONLY — the rule C5
+            // file 3 settled for this position: an operand that is
+            // itself untyped (a conditional one of whose arms is a
+            // Placeholder, an `auto` local nothing resolved) is
+            // producer debt, and refusing the WHOLE return for it would
+            // trap the typed arm a program takes today
+            // (`conditional_arm_sibling_typed`). Such an operand keeps
+            // the tail below, the arm-level Placeholder it may carry,
+            // and its row in the `CPPLET_DBG_UNTYPED` census. Nothing
+            // is lost on that half: the NRVO stamp needs a REGISTERED
+            // local, and a local whose type never lowered was never
+            // registered.
+            if (expr && ret_t && ret_t->kind == TypeKind::Struct
+                && ret_t->class_def
+                && class_of_operand(*expr).answer == ClassAnswer::Yes) {
+                const InitCategory cat = return_operand_category(*expr);
+                OwnedValue owned =
+                    own_return_object(std::move(expr), ret_t, operand, cat);
+                switch (owned.decision()) {
+                    case OwnDecision::Refused:
+                        out->children.push_back(owned.release());
+                        return wrap_return_with_post_checks(std::move(out), n);
+                    case OwnDecision::Elided:
+                        // The slot IS the return object: skip its
+                        // cleanup on this unwind path (a prvalue's
+                        // registered temp, or the NRVO local — which
+                        // other return paths of the same function still
+                        // destroy normally).
+                        if (owned.slot()) out->var_ref = owned.slot();
+                        expr = owned.release();
+                        break;
+                    case OwnDecision::Constructed:
+                        // A fresh, UNREGISTERED slot (`ElidedInto` mints
+                        // without a cleanup entry): the value form is
+                        // `ExprBlock{ ExprStmt(Construct); read(slot) }`,
+                        // and the read is what the caller receives.
+                        expr = owned.as_value(*this, n);
+                        break;
+                    case OwnDecision::Declined:
+                        expr = owned.release();
+                        break;
                 }
             }
             IrNodePtr rv = to_rvalue(std::move(expr));

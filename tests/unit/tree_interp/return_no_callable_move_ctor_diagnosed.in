@@ -1,0 +1,18 @@
+// #1019 (from the #1007 review) — a class-type return whose copy/move
+// constructor cannot run must be the LOUD form, never a bitwise image.
+//
+// `H(H&&)` is declared but never defined and the copy ctor is deleted,
+// so nothing can construct the return object of `take`. #1007 turned
+// the old trap (a raw address handed out as the object) into
+// `LValueToRValue(AddrOf r)` — an image of `h` that SHARES its buffer;
+// `t` then freed it, and `h.p[0]` read freed memory (only
+// `CPPLET_HEAP_POISON=1` saw it). Since #1050 B4 the return object goes
+// through the ownership funnel, whose copy/move stage refuses with
+// `Placeholder "return object of H: no callable move constructor"` —
+// this golden pins that trap, with #980's backtrace.
+//
+// Ill-formed on a host (the move ctor never links), so no host run to
+// compare against; the exit code 1 is the trap's.
+struct H { int* p; int n; H() { p = new int[2]; p[0]=1; p[1]=2; n=2; } H(H&& o); H(const H&) = delete; ~H() { delete[] p; } };
+static H take(H& r) { return static_cast<H&&>(r); }
+int main() { H h; { H t = take(h); } return h.p[0] == 1 ? 42 : 50; }

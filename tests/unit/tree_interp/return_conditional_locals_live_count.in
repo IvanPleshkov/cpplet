@@ -1,0 +1,30 @@
+// #1123 (from the C5 file-3 review of #1051) — `return c ? x : y` of two
+// class LOCALS must copy-construct the return object from the chosen
+// local and destroy BOTH locals at scope exit: one object per
+// constructor call, `live` back to 0 once the caller's copy dies.
+//
+// Before #1050 B4 the conditional operand fell out of every leg of
+// `lower_return`'s hand-rolled table (not a bare local for NRVO, not a
+// prvalue for the #1000 elision, not an `lvalue_shape` for the #469
+// copy) and reached the `to_rvalue` tail as an IMAGE of the chosen
+// local: the caller's `r` was a bitwise alias, its destructor ran once
+// more than a constructor had, and `live` ended at -1 / 1 depending on
+// the arm. The funnel classifies the conditional as an alias image and
+// copies from it.
+//
+// Host (clang): 42.
+int live = 0;
+struct Box {
+    int v;
+    Box(int x) : v(x) { ++live; }
+    Box(const Box& o) : v(o.v) { ++live; }
+    ~Box() { --live; }
+};
+Box pick(bool c) { Box x(1); Box y(2); return c ? x : y; }
+int main() {
+    { Box r = pick(false); if (r.v != 2) return 50; }
+    if (live != 0) return 51;
+    { Box r = pick(true); if (r.v != 1) return 52; }
+    if (live != 0) return 53;
+    return 42;
+}

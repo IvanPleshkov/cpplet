@@ -148,9 +148,24 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
     if (!expr || !expr->type || !target_t) return false;
     if (target_t->kind != TypeKind::Struct || !target_t->class_def)
         return false;
-    if (expr->type->kind != TypeKind::Struct || !expr->type->class_def)
+    // #1050 B4 (review finding) — a REFERENCE-typed glvalue designates
+    // the derived object exactly as a bare lvalue does: a `D&` / `D&&`
+    // parameter named in a `return`, a `D&`-returning call, the
+    // `static_cast<D&&>(d)` the funnel peels to a reference-typed
+    // `VarRef`. Before the funnel, `lower_return`'s #469 leg bound such
+    // an operand with `bind_ref(expr, const B&)` and the derived→base
+    // step happened at the bind; the funnel slices FIRST and then asks
+    // "is this an object of `cls`?", so a reference-typed `D` that is
+    // not sliced here is DECLINED as some other class and read out as a
+    // bitwise image of the live `D` (run/local/b4rv-05b: clang 21 /
+    // prefix 21 / unsliced 121). The FieldAccess chain built below is a
+    // place either way: the interpreter's place path auto-derefs a
+    // reference-typed `VarRef` and a reference-returning `Call`.
+    TypePtr et = expr->type;
+    if (et->kind == TypeKind::Reference && et->pointee) et = et->pointee;
+    if (et->kind != TypeKind::Struct || !et->class_def)
         return false;
-    Class* from = expr->type->class_def;
+    Class* from = et->class_def;
     Class* to = target_t->class_def;
     if (from == to) return false;
     switch (expr->kind) {
@@ -163,6 +178,13 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
             break;
         case IrKind::UnaryOp:
             if (expr->un_op != UnOp::Deref) return false;
+            break;
+        case IrKind::Call:
+        case IrKind::VirtualCall:
+            // Only a reference-returning call names a place; a by-value
+            // class-returning call is a prvalue the front end never
+            // hands to a base-typed slot (see the comment above).
+            if (expr->type->kind != TypeKind::Reference) return false;
             break;
         default:
             return false;

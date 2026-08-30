@@ -539,9 +539,20 @@ sessions, delegable steps in the night runs):
    never a hit.
 5. ~~**B2** (`OwnedValue`/`SlotPolicy`, byte-identical)~~ **(done)**, ~~**B3**
    (element/field bypasses)~~ **(done)**, **B6** (new-expr / mem-init
-   fallback) **PARTIAL**, then **B4/B5** (return object, declared object —
-   Fable-only), **B7** (one lifetime authority — Fable-only), B8 (close
-   the door).
+   fallback) **PARTIAL**, ~~**B4** (return object)~~ **(done)**, then
+   **B5** (declared object — Fable-only), **B7** (one lifetime authority —
+   Fable-only), B8 (close the door).
+   **B4 is DONE** (2026-08-30, base 56d497e0, Fable): the return object is
+   `own_into(.., ConsumerKind::ReturnValue, SlotPolicy::ElidedInto, cat)`;
+   `lower_return`'s 338-line table (the #475 / #460 / #1011 / #1000 / #469
+   legs) is gone, NRVO and the conditional elision are two `OwnTraits`
+   rows, and [class.copy.elision]/3 is the design's clause (e) —
+   `InitCategory`, computed once by `return_operand_category` and passed
+   in. Census `ReturnValue bad 904 → 6, funnel-issued 0 → 1194` over the
+   114-file corpus; closes #1019 and #1123, and fixes #648 at a return
+   (`return std::move(const_local)` copied by reading the operand AST);
+   entered on the `Yes` half only (C5's rule). Detail in
+   `consolidation/ownership.md` step 4 and run/local/1050-b4-appendix.md.
 
    **B6 is PARTIAL** (2026-08-30): the `AssignRhs` / `NewInit` `OwnTraits`
    rows + the `own_new_init` / `own_assign_rhs` adapters exist, the two

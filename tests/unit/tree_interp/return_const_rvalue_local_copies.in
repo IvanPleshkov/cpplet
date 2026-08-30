@@ -1,0 +1,33 @@
+// #648 at a `return` — `return static_cast<const S&&>(cs);` (what
+// `std::move` on a const local spells) cannot bind `S(S&&)`: [dcl.init.
+// ref]/5 lets an rvalue reference bind only a NON-const rvalue, so the
+// second overload-resolution round picks `S(const S&)` and the object
+// is COPIED, which is exactly why `std::move` on a const object is
+// silently a copy.
+//
+// Before #1050 B4 `lower_return`'s own implicit-move leg read the
+// operand's `Reference(Struct)` type as "an xvalue, prefer the move
+// ctor" (#621's rule 3) and moved out of the const local: `moves == 1`.
+// The funnel's copy/move stage classifies the operand AST instead
+// (`ctor_pick_arg_type`, the shared #648/#793 const-rvalue rule), and
+// the non-const spelling `g` still moves.
+//
+// Host (clang): 42.
+int copies = 0, moves = 0;
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v) { ++copies; }
+    S(S&& o) : v(o.v) { ++moves; }
+};
+S f() { const S cs(3); return static_cast<const S&&>(cs); }
+S g() { S s(4); return static_cast<S&&>(s); }
+int main() {
+    S a = f();
+    if (a.v != 3) return 50;
+    if (copies != 1 || moves != 0) return 51;
+    S b = g();
+    if (b.v != 4) return 52;
+    if (moves != 1) return 53;
+    return 42;
+}

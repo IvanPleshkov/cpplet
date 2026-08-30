@@ -1,0 +1,44 @@
+// #1050 B4 — the return object goes through the ownership funnel
+// (`own_into(.., ConsumerKind::ReturnValue, SlotPolicy::ElidedInto)`).
+// One function per shape the funnel decides, so a change in any arm
+// shows here before it shows in a step count:
+//   nrvo     — `return local;`: the local IS the return object
+//              (`LValueToRValue(VarRef l)`, no constructor; the Return
+//              carries the #460 stamp the unwind skips — not printed)
+//   from_par — `return p;` of a by-value parameter: [class.copy.
+//              elision]/3 implicit move, `Construct S` with the MOVE
+//              ctor into an unregistered `__tmp_`, read back
+//   from_ref — `return r;` of a `const S&`: the COPY ctor (#469)
+//   prvalue  — `return S(9);`: the prvalue's own `Construct` slot is
+//              elided into the return object
+//   cond     — `return c ? S(1) : S(2);`: both arms retargeted at ONE
+//              slot (`ExprBlock{ VarDecl __tmp; ExprStmt(Ternary);
+//              read }`, #1000)
+//   dtor_only— a class passed by address for its DESTRUCTOR only
+//              (`D`): the bitwise copy is parked in a `Materialize`
+//              slot of its own that IS the return object
+int n = 0;
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v) { ++n; }
+    S(S&& o) : v(o.v) { n += 10; }
+    ~S() { --n; }
+};
+struct D { int v; ~D() { ++n; } };
+S nrvo() { S l(1); return l; }
+S from_par(S p) { return p; }
+S from_ref(const S& r) { return r; }
+S prvalue() { return S(9); }
+S cond(bool c) { return c ? S(1) : S(2); }
+D dtor_only(D& r) { return r; }
+int main() {
+    S a = nrvo();
+    S b = from_par(a);
+    S c = from_ref(a);
+    S d = prvalue();
+    S e = cond(true);
+    D x{5};
+    D y = dtor_only(x);
+    return a.v + b.v + c.v + d.v + e.v + y.v;
+}

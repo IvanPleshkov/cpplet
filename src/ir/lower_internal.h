@@ -200,10 +200,28 @@ enum class SlotPolicy {
                    // (by-value parameters, conditional arms)
     ConsumerOwns,  // unregistered: the field / aggregate that takes
                    // the value is its one owner (#1004 / #1012)
-    ElidedInto,    // retargeted at a slot the caller named (NRVO,
-                   // `T t = T(...)`) — produced from step B4 on
+    ElidedInto,    // the slot IS the consumer's object: the funnel
+                   // hands `slot()` back for the consumer to ADOPT and
+                   // neither registers a fresh slot nor revokes an
+                   // existing registration — the consumer's adoption
+                   // mechanism decides (B4: a `Return` stamps it as the
+                   // #460 NRVO / elided object the return unwind skips;
+                   // B5: the declared object retargets)
     ModuleStatic   // `__ginit_`: never destroyed, by decision (D5 §4)
 };
+
+// #1050 B4 — the value category the funnel scores its copy/move pick
+// with. `AsWritten` reads it off the source AST through the shared
+// syntactic classifier (`ctor_pick_arg_type`); `Rvalue` is what
+// [class.copy.elision]/3 grants a `return` whose operand is a bare
+// NAME of an automatic object (a by-value parameter, a block-local,
+// a non-const rvalue-reference variable): the copy-initialisation
+// first overload-resolves as if the name were an rvalue. It is
+// computed ONCE by the consumer that owns the rule and PASSED IN —
+// the funnel never re-derives it from the AST, which is why a `const
+// S&` parameter returned by value still copies (#469) and a `S&&`
+// one moves (#653) without the funnel knowing either rule.
+enum class InitCategory { AsWritten, Rvalue };
 
 // What `own_into` decided about the raw value. The accessors below
 // shape the node per this verdict, which is why a Placeholder is never
@@ -2214,7 +2232,8 @@ private:
     // token for the form their slot takes (`as_address` / `as_value` /
     // `release`); nothing else in the lowerer may build one.
     OwnedValue own_into(IrNodePtr raw, TypePtr target, const Node& src,
-                        ConsumerKind kind, SlotPolicy policy);
+                        ConsumerKind kind, SlotPolicy policy,
+                        InitCategory cat = InitCategory::AsWritten);
     // Final binding of one lowered argument to the parameter type it
     // initialises. `src` is the argument's AST — its value category
     // ([expr.call]/7: lvalue → copy, xvalue → move) is read there.
@@ -2312,6 +2331,28 @@ private:
     // lower_collect.cpp are NOT on the funnel (B7/B8: copy-ASSIGNMENT
     // semantics it does not have).
     IrNodePtr own_new_init(IrNodePtr val, TypePtr target, const Node& src);
+    // #1050 B4 — see lower_internal.h §funnel. The return-object entry:
+    // `own_into(.., ConsumerKind::ReturnValue, SlotPolicy::ElidedInto,
+    // cat)`. Returns the TOKEN rather than a node, because the `return`
+    // statement needs two things off it — the node, and the slot to
+    // adopt as its return object (`Return::var_ref`). `operand` is the
+    // operand's AST (locations, and the syntactic category for
+    // `AsWritten`); `cat` is [class.copy.elision]/3, decided by
+    // `return_operand_category` in lower_stmt.cpp.
+    OwnedValue own_return_object(IrNodePtr val, TypePtr ret_t,
+                                 const Node& operand, InitCategory cat);
+    // #1050 B4 — [class.copy.elision]/3 for a `return` operand that is
+    // a bare NAME: `Rvalue` when it names a by-value parameter or a
+    // registered block-local of the class itself (#621), or a non-const
+    // rvalue-reference parameter / automatic local (#653, P1825; the
+    // const rvalue keeps copying, #648); `AsWritten` otherwise, which
+    // is also every non-name operand — an xvalue (`std::move(s)`) is
+    // read off the operand AST by the funnel's own classifier.
+    InitCategory return_operand_category(const IrNode& expr) const;
+    // #1050 B4 — is `v` in some frame of `block_locals_` (a local whose
+    // scope-exit destructor this lowering registered)? The NRVO
+    // question (#460) and the implicit-move one (#621) both ask it.
+    bool is_registered_block_local(const Variable* v) const;
     // #1000 — [class.copy.elision]/1 for a class-PRVALUE conditional.
     // Each arm computes its result object in a registered temp of its
     // own, and `Return::var_ref` / the `Construct` slot-reuse carve-out
@@ -2343,7 +2384,8 @@ private:
     IrNodePtr copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
                                      const Node& src, int shape_i, bool reg,
                                      const char* what,
-                                     TypePtr peeled_ref_t = nullptr);
+                                     TypePtr peeled_ref_t = nullptr,
+                                     InitCategory cat = InitCategory::AsWritten);
     // `static_cast<T&&>(x)` from a forwarding pack lowers to
     // `AddrOf(VarRef x)` typed Reference; at a non-reference parameter
     // the lvalue inside is what is wanted (CB-183 / CB-175). The peel

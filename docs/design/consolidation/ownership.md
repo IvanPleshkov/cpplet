@@ -177,9 +177,62 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
    Goldens: `tree_ir/il_backing_elem_funnel_shape` (new),
    `tree_interp/braced_whole_object_copy_ownership` (new); no existing golden
    moved. **#1002** (`__il_arr` never destroyed) is B7, not B3.
-4. **Return object**: delete `lower_stmt.cpp:2032-2296`'s table for
-   `own_into(.., ReturnObject, ElidedInto)`. Closes #1019, #1006's residue, part
-   of #1035. Goldens: `tree_ir`, some `tree_interp`.
+4. **Return object**: DONE (#1050 B4, 2026-08-30, base 56d497e0).
+   `lower_return`'s by-value class branch is one call —
+   `own_return_object(expr, ret_t, operand, cat)` = `own_into(..,
+   ConsumerKind::ReturnValue, SlotPolicy::ElidedInto, cat)` — and a
+   four-way switch on the token (Refused → the Placeholder is the
+   operand; Elided → `Return::var_ref = slot()`, the #460 stamp; Constructed
+   → `as_value()`; Declined → the old `to_rvalue` + #765 tail). The 338
+   deleted lines were the #475 slice, the #460 / `Construct` / #1011
+   stamps, the #1000 conditional elision and the #469 copy leg with its
+   #621 / #653 predicates and raw `__retcpy_` mint. Two return-only
+   elisions became `OwnTraits` rows (`nrvo`, `elide_conditional`) — NRVO
+   fires only on the BARE name (`!peeled_ref_t`: `return std::move(l)`
+   moves, it is not elided), and a prvalue conditional the retargeting
+   cannot reach is copied as an alias image instead of handed out raw.
+   Clause (e) of the target design is `InitCategory {AsWritten, Rvalue}`:
+   [class.copy.elision]/3 is computed once by `return_operand_category`
+   (the #621/#653 predicates verbatim) and PASSED IN; the funnel's
+   `copy_or_move_into_slot` otherwise reads the operand AST through
+   `ctor_pick_arg_type`, which is how #648 (`return static_cast<const
+   S&&>(cs)` copies) fell out for free. Entered on the `ClassAnswer::Yes`
+   half only, C5 file 3's rule — an untyped conditional keeps its
+   arm-level Placeholder and the typed arm keeps running. `ElidedInto`
+   now has a producer; the B2 abort guard keeps `ModuleStatic` only.
+   Closes #1019 (a class with no callable copy/move ctor is loud) and
+   #1123 (`return c ? x : y` over two locals copies from the chosen one).
+   Census over the 114-file corpus: `ReturnValue bad 904 → 6, funnel-issued
+   0 → 1194`; the 6 are `build_returned_aggregate`'s unregistered temp
+   (`return {};`, honest but outside the funnel — B8) and an `auto`
+   if-init local of UNKNOWN type (C5's parked half). IR shape moved for
+   every `return <glvalue>;` copy (`__retcpy_` + `Call ctor(&tmp, …)` →
+   `__tmp_` + `Construct ctor`), for a dtor-only class (a `Materialize`
+   slot that IS the return object) and for a prvalue conditional of a
+   class NOT passed by address (declined before the conditional arm: two
+   arm temps with trivial cleanup instead of one slot — semantics
+   identical). Goldens: `tree_ir/return_struct_no_callable_ctor` (the
+   #1007 image → Placeholder), `tree_ir/return_object_funnel_shapes` (new,
+   one function per arm); tests `return_no_callable_move_ctor_diagnosed`,
+   `return_conditional_locals_live_count`, `return_const_rvalue_local_
+   copies`. #1035's three residues are NOT this step's (a `return {…}`
+   brace route, a mem-init leak, a nested brace element). Three review
+   rounds (fresh Fable): round 1 REJECT — a derived object reached
+   through a REFERENCE (`B g(D& d) { return d; }`) was declined by the
+   slice and read out as an image → `slice_to_base_subobject` looks
+   through one `Reference` and accepts a reference-returning call, and
+   `own_into` slices again after the late peel; round 2 REJECT — a
+   glvalue conditional of two `D&` → the derived ROW is closed instead
+   of the slice's shape list extended: a class deriving from the slot's
+   is copy/move-constructed through the slot class's own ctor with the
+   derived object bound to its base-reference parameter (the probe
+   re-expressed over the slot class, a derived image materialised in its
+   own layout), a derived prvalue copied, never elided; the shared slice
+   fixed the by-value PARAMETER and aggregate-element sites too. Round
+   3 ACCEPT-WITH-NITS; producer gaps filed: #1141 (out-of-line
+   `= default` copy ctor has no runtime body), #1142 (a class with a
+   virtual base gets no synthesized copy ctor — wrong values before,
+   loud now), #1143 (comma with a reference operand traps in the bind).
 5. **Declared object**: collapse `lower_var_decl`'s four AST-shape legs into one
    `own_into(.., ElidedInto)`. Top golden churn (`tree_ir`); full std mandatory.
 6. **New-expr / assignment RHS / mem-init fallback / structured binding /

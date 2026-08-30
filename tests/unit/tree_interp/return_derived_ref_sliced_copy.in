@@ -1,0 +1,57 @@
+// #1050 B4, review finding — a derived object reached through a
+// REFERENCE and returned (or passed) as its base must be SLICED and
+// copy-constructed as a `B`, never read out as a bitwise image of the
+// live `D`. Before the funnel the #469 return leg bound such an operand
+// with `bind_ref(expr, const B&)` and the derived→base step happened at
+// the bind; the funnel slices first (`slice_to_base_subobject`), and
+// that slice used to decline a reference-typed operand — so `B g(D& d)
+// { return d; }` handed the caller an image sharing `d`'s buffer, and
+// both destructors ran on it. Now the slice looks through one level of
+// reference: a `D&` / `D&&` parameter, a `D&`-returning call, the
+// `static_cast<D&&>(d)` the funnel peels. The by-value PARAMETER site
+// shares the slice and gains the same fix (`take(d)` with a `D&`).
+//
+// Live counts: `lb` counts B objects, `ld` counts D objects. Host
+// (clang): 42.
+int lb = 0, ld = 0, copies = 0, moves = 0;
+struct B {
+    int v;
+    B(int x) : v(x) { ++lb; }
+    B(const B& o) : v(o.v) { ++lb; ++copies; }
+    B(B&& o) : v(o.v) { ++lb; ++moves; }
+    ~B() { --lb; }
+};
+struct D : B {
+    int w;
+    D(int x) : B(x), w(x + 1) { ++ld; }
+    ~D() { --ld; }
+};
+D& pick(D& d) { return d; }
+B from_lref(D& d) { return d; }
+B from_rref(D&& d) { return static_cast<D&&>(d); }
+B from_call(D& d) { return pick(d); }
+int take(B b) { return b.v; }
+int main() {
+    {
+        D d(2);
+        B b = from_lref(d);
+        if (b.v != 2) return 50;
+        if (copies != 1 || moves != 0) return 51;
+        if (lb != 2 || ld != 1) return 52;
+        B c = from_call(d);
+        if (c.v != 2 || copies != 2) return 53;
+        if (take(d) != 2) return 54;
+        if (copies != 3) return 55;
+        if (d.w != 3) return 56;
+    }
+    if (lb != 0 || ld != 0) return 57;
+    {
+        D d(7);
+        B m = from_rref(static_cast<D&&>(d));
+        if (m.v != 7) return 58;
+        if (moves != 1) return 59;
+        if (lb != 2 || ld != 1) return 60;
+    }
+    if (lb != 0 || ld != 0) return 61;
+    return 42;
+}

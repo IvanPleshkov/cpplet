@@ -261,6 +261,18 @@ struct OwnTraits {
     // arms (a real copy/move ctor, and the loud refusal when there is
     // none) are what they are there for.
     bool        materialize_bitwise = true;
+    // #1050 B4 — the two elisions only a RETURN owns. `nrvo`: a bare
+    // `VarRef` naming a registered block-local of the slot's class is
+    // the return object itself ([class.copy.elision]/1.1, #460) — no
+    // constructor runs, the consumer adopts the local. `elide_
+    // conditional`: a prvalue conditional (`return c ? T(1) : T(2);`)
+    // computes its result object in ONE slot every arm is retargeted
+    // at (#1000), instead of the per-arm temps the return would read
+    // out as an image and then destroy. B5 turns both on for the
+    // declared object; every other row keeps them off, so the node a
+    // parameter / element passes through is unchanged.
+    bool        nrvo = false;
+    bool        elide_conditional = false;
 };
 
 OwnTraits traits_for(ConsumerKind kind) {
@@ -287,6 +299,19 @@ OwnTraits traits_for(ConsumerKind kind) {
             return OwnTraits{TypePos::InitValue,
                              "new-expression initializer of ", true, true,
                              false};
+        // #1050 B4 — the return object. Slices a derived operand to
+        // the base subobject first (#475: a slice is a real copy, the
+        // local keeps its destructor); peels a forwarded `&` only once
+        // the funnel has committed to owning the value (`peel_early`
+        // false), because a DECLINED operand goes back to the return
+        // statement's own tail, whose #765 read-through net is written
+        // against the unpeeled `AddrOf` shape; parks a dtor-only
+        // class's bitwise copy in a slot of its own (the slot IS the
+        // return object); and owns the two return-only elisions.
+        case ConsumerKind::ReturnValue:
+            return OwnTraits{TypePos::ReturnValue,
+                             "return object of ", true, false, true,
+                             true, true};
         default:
             // B2 review nit 1: a consumer kind without traits must not
             // silently borrow the by-value-parameter row — B3/B6 add a
@@ -310,14 +335,16 @@ OwnTraits traits_for(ConsumerKind kind) {
 // split (#1004) is an accessor and not a fourth code path.
 // ---------------------------------------------------------------------
 OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
-                             ConsumerKind kind, SlotPolicy policy) {
-    // B2 review nit 2: `ElidedInto` / `ModuleStatic` have no producer
-    // until B4/B5 — with `reg` false and nothing retargeting the slot,
-    // an ElidedInto value would be built into an unregistered temp
-    // nobody destroys. Loud until a step defines their lifetime.
-    if (policy == SlotPolicy::ElidedInto || policy == SlotPolicy::ModuleStatic) {
+                             ConsumerKind kind, SlotPolicy policy,
+                             InitCategory cat) {
+    // B2 review nit 2: `ModuleStatic` has no producer until the
+    // `__ginit_` hole is closed — with `reg` false and nothing adopting
+    // the slot, such a value would be built into an unregistered temp
+    // nobody destroys. Loud until a step defines its lifetime.
+    // (`ElidedInto` has had one since B4: the return object.)
+    if (policy == SlotPolicy::ModuleStatic) {
         std::fprintf(stderr, "own_into: SlotPolicy %d has no producer yet "
-                             "(B4/B5)\n", static_cast<int>(policy));
+                             "(B5)\n", static_cast<int>(policy));
         std::abort();
     }
     const OwnTraits tr = traits_for(kind);
@@ -355,6 +382,17 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                           OwnDecision::Declined, policy, kind);
     }
     if (!tr.peel_early) peel_forwarded_addrof(raw, &peeled_ref_t);
+    // #1050 B4 (review finding, second shape) — a LATE peel can expose
+    // a derived reference the slice above never saw: `return
+    // static_cast<D&&>(d);` is `AddrOf(VarRef d)` typed `D&&` at the
+    // first slice (not a place the slice accepts) and a reference-typed
+    // `VarRef d` after it. Slice again — idempotent when the first one
+    // already narrowed, and the peeled reference type still decides the
+    // category (`copy_or_move_into_slot` re-expresses it over the
+    // slot's own class, so `B(B&&)` is what a `D&&` moves through).
+    if (tr.slice_to_base && !tr.peel_early && peeled_ref_t) {
+        slice_to_base_subobject(raw, target, src);
+    }
     // #1023 / #1044 — no type at all is never an honest image of a
     // by-address class. One predicate, one reason spelling and one
     // entry guard for all three positions (require_typed.h: C1 of
@@ -374,25 +412,120 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // Reference is non-null — which is the very derivation these two
     // lines repeat, on an unmodified `raw`. A KNOWN type that is not
     // `cls` is a different answer and keeps its own row below.
-    if (vt->kind != TypeKind::Struct || vt->class_def != cls) {
-        // A value of some other type reaching a `cls` slot. The
-        // conversions that could have made it a `cls` object
-        // (`maybe_convert_arg_via_ctor`, `apply_user_conversion`) run
-        // BEFORE this funnel and declined — an element source reaches
-        // them through `own_converted_aggregate_element` (#1042).
-        // Passing the value keeps today's behaviour; a slice here
-        // would be a second policy for [expr.cond]/6.
+    // #1050 B4 (review round 3) — a value of a DERIVED class that the
+    // slice above could not narrow: a glvalue conditional of two `D&`,
+    // a comma / block tail, a `D` prvalue or image at a `B` slot. Never
+    // an image of the live `D` (round 1 and 2 each found one shape the
+    // slice's place list lacked). The row is closed instead of the
+    // list extended: the value is copy/move-constructed through `cls`'s
+    // OWN constructor with the derived object bound to its
+    // base-reference parameter — the derived→base step happens at the
+    // bind, exactly as the deleted #469 leg's `bind_ref(expr, const B&)`
+    // did — and a derived prvalue / image is copied FROM (an elision
+    // would hand out an object of the wrong class). Only an unrelated
+    // class still declines: the conversions that could have made it a
+    // `cls` object (`maybe_convert_arg_via_ctor`, `apply_user_
+    // conversion`) run before this funnel and declined, and passing
+    // the value keeps today's behaviour there.
+    bool derived_unsliced = false;
+    if (vt->kind != TypeKind::Struct || !vt->class_def) {
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }
-    const ArgShape shape = classify_arg(*raw);
+    if (vt->class_def != cls) {
+        std::vector<std::size_t> path;
+        bool ambiguous = false;
+        if (!path_to_subobject(vt->class_def, cls, path, ambiguous)
+            || ambiguous || path.empty()) {
+            return OwnedValue(std::move(raw), target, nullptr,
+                              OwnDecision::Declined, policy, kind);
+        }
+        derived_unsliced = true;
+    }
+    // #1050 B4 — NRVO ([class.copy.elision]/1.1, #460): `return local;`
+    // of a registered block-local hands the local itself out — no
+    // constructor runs, and the consumer adopts it (`Return::var_ref`,
+    // which the interpreter's return unwind skips so the one object is
+    // not destroyed as the callee's local AND as the caller's value).
+    // Only a genuine block-local qualifies: a parameter is not in
+    // `block_locals_` and keeps its semantics (it is implicitly MOVED
+    // instead — `InitCategory::Rvalue`, below). Before `classify_arg`
+    // because to it a bare `VarRef` is a glvalue to copy from. And only
+    // when the operand WAS the bare name: `peel_forwarded_addrof` above
+    // has already turned `return static_cast<S&&>(l);` / `return
+    // std::move(l);` into the same `VarRef l`, and [class.copy.elision]
+    // /1.1 grants NRVO to the name alone — an xvalue of the local is
+    // moved from (or, for `const S&&`, copied — #648), never elided.
+    // `peeled_ref_t` is exactly the record of that peel.
+    if (tr.nrvo && policy == SlotPolicy::ElidedInto && !peeled_ref_t
+        && !derived_unsliced
+        && raw->kind == IrKind::VarRef && raw->var_ref
+        && is_registered_block_local(raw->var_ref)) {
+        Variable* local = raw->var_ref;
+        local->owned_by_funnel = true;
+        return OwnedValue(std::move(raw), target, local, OwnDecision::Elided,
+                          policy, kind);
+    }
+    ArgShape shape = classify_arg(*raw);
+    // A derived PRVALUE at a base slot is copied from, never elided
+    // (its result object is a `D`, the slot wants a `B`).
+    if (derived_unsliced && shape == ArgShape::Prvalue) {
+        shape = ArgShape::AliasImage;
+    }
     if (shape == ArgShape::Prvalue) {
+        // #1050 B4 — a prvalue CONDITIONAL (#1000): each arm computed
+        // its result object in a registered temp of its own, and the
+        // conditional as a whole names no single slot
+        // (`prvalue_result_slot` answers null for a `Ternary`), so an
+        // adopting consumer would read the chosen arm's slot out as an
+        // image and then destroy that very slot at scope exit. Point
+        // every arm at ONE slot (`elide_conditional_into_slot`, which
+        // also revokes the arms' registrations and materialises a
+        // by-value call arm into it) and yield that slot:
+        // `ExprBlock{ VarDecl slot; ExprStmt(tern); read(slot) }`. An
+        // arm the retargeting cannot reach (`ternary_arms_all_elidable`
+        // false) makes the whole conditional an alias image of some
+        // arm's temp — copied below, never handed out raw.
+        if (tr.elide_conditional && raw->kind == IrKind::Ternary) {
+            if (Variable* slot = elide_conditional_into_slot(
+                    *raw, target, src, /*reg=*/policy == SlotPolicy::FullExpr)) {
+                auto blk = make_node(IrKind::ExprBlock, src);
+                blk->type = target;
+                auto vd = make_node(IrKind::VarDecl, src);
+                vd->var_ref = slot;
+                blk->children.push_back(std::move(vd));
+                auto stmt = make_node(IrKind::ExprStmt, src);
+                stmt->children.push_back(std::move(raw));
+                blk->children.push_back(std::move(stmt));
+                auto tref = make_node(IrKind::VarRef, src);
+                tref->var_ref = slot;
+                tref->type = target;
+                blk->children.push_back(to_rvalue(std::move(tref)));
+                slot->owned_by_funnel = true;
+                return OwnedValue(std::move(blk), target, slot,
+                                  OwnDecision::Elided, policy, kind);
+            }
+            IrNodePtr built = copy_or_move_into_slot(
+                std::move(raw), target, src,
+                static_cast<int>(ArgShape::AliasImage),
+                /*reg=*/policy == SlotPolicy::FullExpr, tr.what, nullptr, cat);
+            if (!built || built->kind == IrKind::Placeholder) {
+                return OwnedValue(std::move(built), target, nullptr,
+                                  OwnDecision::Refused, policy, kind);
+            }
+            Variable* slot = built->var_ref;
+            if (slot) slot->owned_by_funnel = true;
+            return OwnedValue(std::move(built), target, slot,
+                              OwnDecision::Constructed, policy, kind);
+        }
         // [class.copy.elision]/1 — the prvalue's result object IS the
         // slot's object: no constructor runs. Under `ConsumerOwns` the
         // consumer (a field, an aggregate) becomes that object's one
         // owner, so the eager registration the prvalue builders stamp
         // on their result slot has to be revoked (#1012); under
-        // `FullExpr` the enclosing frame stays the owner.
+        // `FullExpr` the enclosing frame stays the owner, and under
+        // `ElidedInto` the registration stays for the ADOPTING consumer
+        // to skip (B4: the return unwind's #460 stamp).
         Variable* slot = prvalue_result_slot(*raw);
         if (slot && policy == SlotPolicy::ConsumerOwns) unregister_temp(slot);
         if (slot) slot->owned_by_funnel = true;
@@ -415,7 +548,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     }
     IrNodePtr built = copy_or_move_into_slot(
         std::move(raw), target, src, static_cast<int>(shape),
-        /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t);
+        /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t, cat);
     if (!built || built->kind == IrKind::Placeholder) {
         return OwnedValue(std::move(built), target, nullptr,
                           OwnDecision::Refused, policy, kind);
@@ -502,7 +635,8 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
 IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
                                           const Node& src, int shape_i,
                                           bool reg, const char* what,
-                                          TypePtr peeled_ref_t) {
+                                          TypePtr peeled_ref_t,
+                                          InitCategory cat) {
     Class* cls = param_t->class_def;
     const ArgShape shape = static_cast<ArgShape>(shape_i);
     // An image is copied from whatever it is an image of: a mixed
@@ -516,6 +650,15 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
     TypePtr probe;
     if (force_copy) {
         probe = param_t;
+    } else if (cat == InitCategory::Rvalue) {
+        // #1050 B4 — [class.copy.elision]/3, decided by the consumer
+        // and passed in: the first overload-resolution round treats
+        // the named automatic object as an rvalue. `pick_constructor`
+        // spells that with a `Reference(Struct)` probe (bare `Struct`
+        // = lvalue, #592) and falls back to the copy ctor by itself
+        // when the class has no move ctor — the standard's second
+        // round.
+        probe = module_->types.reference_to(param_t, RefKind::RValue);
     } else if (peeled_ref_t && peeled_ref_t->kind == TypeKind::Reference) {
         // #1050 B3 r2 — `own_into` peeled a forwarded `&`/`&&` off
         // this node, so the CATEGORY is the type it peeled, not
@@ -536,6 +679,21 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
     } else {
         probe = ctor_pick_arg_type(
             src, module_->types.reference_to(param_t, RefKind::RValue));
+    }
+    // #1050 B4 (round 3) — the probe may still spell a DERIVED class
+    // (a derived glvalue the slice could not narrow): re-express it
+    // over the slot's own class, category kept, so `cls`'s copy/move
+    // constructor is what is asked for and `pass_arg` below binds the
+    // derived object to that constructor's base-reference parameter.
+    if (probe) {
+        TypePtr pc = probe->kind == TypeKind::Reference ? probe->pointee
+                                                         : probe;
+        if (pc && pc->kind == TypeKind::Struct && pc->class_def
+            && pc->class_def != cls) {
+            probe = probe->kind == TypeKind::Reference
+                        ? module_->types.reference_to(param_t, RefKind::RValue)
+                        : param_t;
+        }
     }
     Function* ctor = pick_constructor(cls, std::vector<TypePtr>{probe});
     if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) {
@@ -564,7 +722,9 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
         // cannot run has no honest value image.
         std::string reason = what;
         reason.append(cls->name);
-        reason.append(force_copy || value_category::is_lvalue_expr_shape(src)
+        reason.append(force_copy
+                              || (cat != InitCategory::Rvalue
+                                  && value_category::is_lvalue_expr_shape(src))
                           ? ": no callable copy constructor"
                           : ": no callable move constructor");
         return placeholder(src, reason);
@@ -572,8 +732,19 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
     if (force_copy) {
         // Give the image an addressable identity — an UNREGISTERED
         // slot (`make_materialize` refuses an alias a destructor) —
-        // for the copy constructor's reference to bind.
-        arg = make_materialize(std::move(arg), param_t, src);
+        // for the copy constructor's reference to bind. A DERIVED
+        // image keeps its own class's layout (round 3): the bind
+        // below narrows it to the base; relabelling the payload as
+        // `cls` would index the base subobject as its first field
+        // (#475's original bug).
+        TypePtr mat_t = param_t;
+        TypePtr at = arg->type;
+        if (at && at->kind == TypeKind::Reference) at = at->pointee;
+        if (at && at->kind == TypeKind::Struct && at->class_def
+            && at->class_def != cls) {
+            mat_t = at;
+        }
+        arg = make_materialize(std::move(arg), mat_t, src);
     }
     Variable* tmp = mint_temp(param_t, src, reg);
     auto cn = make_node(IrKind::Construct, src);
@@ -649,6 +820,27 @@ IrNodePtr Lowerer::own_new_init(IrNodePtr val, TypePtr target,
                                 ConsumerKind::NewInit,
                                 SlotPolicy::ConsumerOwns);
     return owned.as_value(*this, src);
+}
+
+// #1050 B4 — see lower_internal.h. The return-object entry: the slot
+// the funnel elides into or constructs IS the function's return
+// object (`ElidedInto`), so the token goes back whole — the `return`
+// statement adopts `slot()` (the #460 stamp) and takes the node in
+// the form its own tail expects.
+OwnedValue Lowerer::own_return_object(IrNodePtr val, TypePtr ret_t,
+                                      const Node& operand, InitCategory cat) {
+    return own_into(std::move(val), ret_t, operand, ConsumerKind::ReturnValue,
+                    SlotPolicy::ElidedInto, cat);
+}
+
+bool Lowerer::is_registered_block_local(const Variable* v) const {
+    if (!v) return false;
+    for (const auto& frame : block_locals_) {
+        for (const Variable* w : frame) {
+            if (w == v) return true;
+        }
+    }
+    return false;
 }
 
 // #1050 B6 — see lower_internal.h. The assignment-RHS entry: an
@@ -819,6 +1011,16 @@ struct ByValVerifier {
                      static_cast<int>(child->kind));
     }
 
+    // #1050 B4 — does this `Return` read out the local it stamped?
+    static bool returns_adopted_local(const IrNode& ret) {
+        const IrNode* c = ret.children[0].get();
+        while (c && c->kind == IrKind::LValueToRValue
+               && c->children.size() == 1 && c->children[0]) {
+            c = c->children[0].get();
+        }
+        return c && c->kind == IrKind::VarRef && c->var_ref == ret.var_ref;
+    }
+
     // A VALUE slot: the stored object must be one this lowering built.
     void check_slot(const IrNode& parent, const IrNode* child, TypePtr target,
                     ConsumerKind kind, std::string_view what) {
@@ -948,6 +1150,23 @@ struct ByValVerifier {
                 break;
             case IrKind::Return:
                 if (!n.children.empty() && fn) {
+                    // #1050 B4 — an NRVO return: the child reads the
+                    // block-local the statement ADOPTED (`var_ref`, the
+                    // #460 stamp the return unwind skips). The funnel
+                    // elided it (`owned_by_funnel`), so the read is the
+                    // return object itself, not an image of a live
+                    // object; `prvalue_result_slot` cannot say so
+                    // because the local is not a temp.
+                    if (n.var_ref && n.var_ref->owned_by_funnel
+                        && returns_adopted_local(n)) {
+                        if (by_addr_class(fn->return_type)) {
+                            ++per_checked[static_cast<std::size_t>(
+                                ConsumerKind::ReturnValue)];
+                            ++per_funnel[static_cast<std::size_t>(
+                                ConsumerKind::ReturnValue)];
+                        }
+                        break;
+                    }
                     check_slot(n, n.children[0].get(), fn->return_type,
                                ConsumerKind::ReturnValue, "return object");
                 }

@@ -40,9 +40,7 @@
     (Body
       (Block
         (Return
-          (LValueToRValue
-            (UnaryOp AddrOf
-              (VarRef r)))))))
+          (Placeholder "return object of S: no callable move constructor" @34:29)))))
   (Function C::C
     (Returns (Void))
     (Param this (Pointer (Struct C)))
@@ -73,20 +71,17 @@
   (Function keep_copy
     (Returns (Struct C))
     (Param r (Reference (Struct C)))
-    (Local __retcpy_0 (Struct C))
+    (Local __tmp_0 (Struct C))
     (Body
       (Block
         (Return
           (ExprBlock
-            (VarDecl __retcpy_0)
             (ExprStmt
-              (Call C
-                (UnaryOp AddrOf
-                  (VarRef __retcpy_0))
+              (Construct C
                 (UnaryOp AddrOf
                   (VarRef r))))
             (LValueToRValue
-              (VarRef __retcpy_0)))))))
+              (VarRef __tmp_0)))))))
   (Function main
     (Returns (Int 32 signed))
     (Local s (Struct S))
