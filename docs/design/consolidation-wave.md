@@ -613,8 +613,16 @@ sessions, delegable steps in the night runs):
 6. **C2** (stop minting half-types — Fable-only), ~~C3 (top producers)~~ **(done: #997 7b0c2f9b, #1036 19b0c2ad — the identity-mapping gate, −130 ladder Placeholders, #1032 50618593; the remaining `.begin/.end` cluster is #1066 = C4, the `current` cluster #1067)**, **C4**
    (dependent-key hygiene — Fable-only), C5 (the 51 consumers, per file),
    C6 (promote the census to a check before `lower_to_ir`).
-7. D7 (alias dedup reconciliation — Fable-only), A8 policy one-liners
-   (#1025 #1026 #1021 #1029 #1030).
+7. D7 (alias dedup reconciliation — Fable-only), ~~A8 policy one-liners
+   (#1025 #1026 #1021 #1029 #1030)~~ **(done, night 2026-08-29/30)**: #1029
+   a1b3d581 (two alias-peel gaps in the engine), #1030 b0104236 (not an
+   alias leg — the instantiator's default-arg fill vs a short pattern;
+   residual #1131), #1021 de53f74c (already closed by #989's landed commit,
+   pinned), #1025 5be756ee (the `std` limit by scope IDENTITY — #1029 had
+   doubled the name test), #1026 d25c53e4 (TU-local classes carry `$tu<N>::`
+   under `--program`, five stacked mechanisms; residuals #1136 #1137).
+   What A remains: A6 (Fable-only, owner call on #1037) and **A9** (delete
+   the A4 data, `Reach` first — see the A4 paragraph).
 
 Dependencies: B1 and C0 both touch `ByValVerifier` (lower_byval.cpp) — one
 agent or sequential; A2 before A3 before A4 (each changes what the next's
