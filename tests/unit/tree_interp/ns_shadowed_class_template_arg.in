@@ -12,9 +12,13 @@
 // argument is what the key was dropping.
 //
 // Scope note: this pins DIRECT member access through the instance's
-// fields. A METHOD RETURN type in the same instance (`T& get()`) is
-// still resolved from the wrong class — a separate, still-open defect
-// reported alongside this fix as its own issue (`Box<P>::get()`).
+// fields. A METHOD RETURN type in the same instance (`T& get()`) was
+// reported alongside this fix as a still-open residual (#1021); it is
+// in fact closed by this same commit — the residual was measured on an
+// earlier round of the patch. The signature shapes (reference /
+// pointer / by-value / static / out-of-line return, by-value
+// parameter, nested class, dependent nested type, member template) are
+// pinned by ns_shadowed_class_template_arg_return.in.
 namespace a {
 namespace b {
 

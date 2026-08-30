@@ -1,0 +1,136 @@
+// #1021 (A8 of #1049) — the RETURN TYPE, PARAMETER TYPE and NESTED
+// CLASS of a method in a class-template instance keyed on a
+// namespace-shadowed class must resolve to the class the key names.
+//
+// `a::P` (fields x, y) and the global `P` (field x only) are different
+// classes with the same name. `Box<P>` written inside `namespace a` and
+// `Box<P>` written at global scope are different instances since #989;
+// this file pins the shapes #989's own pin
+// (ns_shadowed_class_template_arg.in) deliberately left out, which were
+// reported as still broken in #1021 and are in fact closed by the same
+// commit (232b632d): every use of the template parameter `T` in a
+// member's SIGNATURE — reference return, member-alias return, pointer
+// return, static by-value return, out-of-line definition, by-value
+// parameter, a nested class whose field is `T`, a dependent
+// `typename Box<T>::Inner`, and a member template's own argument.
+//
+// A wrong resolution shows up as `Placeholder "member is not a data
+// field"` on `.y` inside `namespace a` (the global `P` has no `y`),
+// which traps at run time, or as a silent read of the wrong field.
+
+namespace a {
+struct P {
+    int x;
+    int y;
+};
+}  // namespace a
+
+struct P {
+    int x;
+};
+
+template <class T>
+struct Box {
+    using value_type = T;
+
+    T v;
+
+    T& get() { return v; }
+    value_type& get_alias() { return v; }
+    T* ptr() { return &v; }
+    int take(T p) { return p.x; }
+    static T make(int n) {
+        T t;
+        t.x = n;
+        return t;
+    }
+    T& out();
+
+    struct Inner {
+        T w;
+    };
+    Inner wrap() {
+        Inner i;
+        i.w = v;
+        return i;
+    }
+    typename Box<T>::Inner wrap_dependent() {
+        Inner i;
+        i.w = v;
+        return i;
+    }
+
+    template <class U>
+    U conv() {
+        U u;
+        u.x = v.x;
+        return u;
+    }
+};
+
+// A dependent member type of the same instance, named from outside it.
+template <class T>
+struct Outer {
+    typename Box<T>::Inner i;
+};
+
+template <class T>
+T& Box<T>::out() {
+    return v;
+}
+
+namespace a {
+// Inside `namespace a` the bare `P` is `a::P`, so every `T` below must
+// be `a::P` and `.y` must be a real field.
+int f() {
+    Box<P> b;
+    b.v.x = 1;
+    b.v.y = 2;
+    if (b.get().y != 2) return 50;        // 50: reference return type
+    if (b.get_alias().y != 2) return 51;  // 51: return through a member alias
+    if (b.ptr()->y != 2) return 52;       // 52: pointer return type
+    if (b.take(b.v) != 1) return 53;      // 53: by-value parameter type
+    if (Box<P>::make(9).x != 9) return 54; // 54: static by-value return
+    if (b.out().y != 2) return 55;        // 55: out-of-line definition
+    if (b.wrap().w.y != 2) return 56;     // 56: nested class field
+    if (b.wrap_dependent().w.y != 2) return 57;  // 57: dependent nested return
+    if (b.template conv<P>().x != 1) return 58;  // 58: member template argument
+    Outer<P> o;
+    o.i.w.y = 7;
+    if (o.i.w.y != 7) return 59;          // 59: dependent member type
+    Box<P>::Inner n;
+    n.w.y = 3;
+    if (n.w.y != 3) return 70;            // 70: nested class named directly
+    return 0;
+}
+}  // namespace a
+
+// At global scope the bare `P` is `::P`, which has only `x`.
+int h() {
+    Box<P> b;
+    b.v.x = 5;
+    if (b.get().x != 5) return 60;         // 60: reference return type
+    if (b.get_alias().x != 5) return 61;   // 61: return through a member alias
+    if (b.ptr()->x != 5) return 62;        // 62: pointer return type
+    if (b.take(b.v) != 5) return 63;       // 63: by-value parameter type
+    if (Box<P>::make(9).x != 9) return 64; // 64: static by-value return
+    if (b.out().x != 5) return 65;         // 65: out-of-line definition
+    if (b.wrap().w.x != 5) return 66;      // 66: nested class field
+    if (b.wrap_dependent().w.x != 5) return 67;  // 67: dependent nested return
+    if (b.conv<P>().x != 5) return 68;     // 68: member template argument
+    Outer<P> o;
+    o.i.w.x = 7;
+    if (o.i.w.x != 7) return 69;           // 69: dependent member type
+    Box<P>::Inner n;
+    n.w.x = 3;
+    if (n.w.x != 3) return 71;             // 71: nested class named directly
+    return 0;
+}
+
+int main() {
+    int r = a::f();
+    if (r != 0) return r;
+    int s = h();
+    if (s != 0) return s;
+    return 42;
+}
