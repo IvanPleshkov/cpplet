@@ -66,7 +66,7 @@ three separate instruments, NOT by the suites: `tools/self-interp-sweep.sh
 [-j N] [tu…]` (per-TU compile-clean; runs `--dump-tree-ir` first and the
 earlier stages only on failure; ≈6 min at `-j4`), `tools/self-interp-ladder.sh`
 (whole-program Tree IR + Placeholder census; 20 min, 6 GB — once per
-wave, orchestrator only) and `tools/self-interp-rung.sh <p1..p7|parser>`
+wave, orchestrator only) and `tools/self-interp-rung.sh <p1..p7|parser|scopes> [outdir]`
 (`--execute` a module under cpplet itself). The INNER loop of a
 self-interp fix is `tools/self-interp-tu.sh <tu>` — one TU in seconds,
 prints the Placeholder delta against the previous run of the same TU —
