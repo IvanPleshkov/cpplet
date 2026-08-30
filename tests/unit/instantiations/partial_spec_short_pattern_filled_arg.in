@@ -1,0 +1,15 @@
+// #1030 — the spec PICK itself, not just its observable value: the
+// materialised `Trait<Box<int, Del<int>>>` must carry the PARTIAL
+// SPECIALIZATION's body (`return 2;`), because the instantiator
+// default-filled `Box<int>` before the matcher compared it against
+// the one-argument pattern `Box<T>`. On the pre-#1030 binary this
+// golden shows `(IntegerLit 1)` — the primary's body.
+template <class T> struct Del { void operator()(T* p) { delete p; } };
+template <class T, class D = Del<T>> struct Box { T* p; D d; int tag; };
+template <class T> struct Trait { int id() { return 1; } };
+template <class T> struct Trait<Box<T>> { int id() { return 2; } };
+
+int main() {
+    Trait<Box<int>> t;
+    return t.id();
+}

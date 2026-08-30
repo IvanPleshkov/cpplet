@@ -1,0 +1,36 @@
+// #1030 — the shape the issue was reported through: the argument is
+// an ALIAS to a class-template specialization whose trailing default
+// the instantiator fills in. `NP` peels (#1029's engine legs) to the
+// very TemplateId that carries the appended `Del<N1>`, so the peel
+// alone left the same arity mismatch against the pattern `Box<T>`
+// and `Trait<NP>` ran the PRIMARY. Reduced from the #1027 review
+// probe (run/local/1027rv-c-dep.in), which returned 67. clang: 42.
+template <class T> struct Del { void operator()(T* p) { delete p; } };
+template <class T, class D = Del<T>> struct Box { T* p; D d; int tag; };
+template <class T, class A = Del<T>> struct Vec { T v; int n; };
+template <class T> struct Trait { int id() { return 1; } };
+template <class T> struct Trait<Box<T>> { int id() { return 2; } };
+
+struct N1;
+using NP = Box<N1>;            // alias declared on an INCOMPLETE type
+struct N1 { int x; };
+
+// A dependent alias inside a template body reaching the same shape.
+template <class T>
+struct Wrap {
+    using P = Box<T>;
+    int f() { Trait<P> t; return t.id(); }
+};
+
+Vec<NP> free_fn() { Vec<NP> r; r.n = 4; return r; }
+
+int main() {
+    Trait<NP> t;
+    if (t.id() != 2) return 50;          // 50: alias to a filled TemplateId
+
+    Wrap<N1> w;
+    if (w.f() != 2) return 51;           // 51: dependent alias in a body
+
+    if (free_fn().n != 4) return 52;     // 52: the probe's return-type leg
+    return 42;
+}

@@ -16,6 +16,13 @@
 // mismatched tags warn.
 const Scope* class_scope_of(const Declaration& cls);
 
+// #1030 — the instantiator's "this template argument was synthesised
+// from a parameter DEFAULT" predicate (instantiate.cpp; the live
+// pointer-set OR the CB-201(a) node flag). Forward-declared rather
+// than included for the same reason as `class_scope_of` above, and
+// exactly as canonical_name.cpp declares it.
+bool template_arg_is_default_filled(const Node& arg);
+
 namespace {
 
 // A type shape still carrying an undeduced `auto` placeholder.
@@ -400,6 +407,104 @@ const Node* dependent_member_root(const Node& n,
 // tail fixed-positions match user args at the end; the pack absorbs
 // the middle. Multiple PackExpansion entries in the same spec arg-
 // list are ill-formed.
+// ---- #1030: undo the instantiator's default-arg fill on the ARG ----
+//
+// A partial specialization's PATTERN is never default-filled — it is
+// part of a template declaration, and nothing instantiates it — while
+// the REQUESTED argument reaching this matcher already is: CB-120's
+// `build_mapping` and #845's `prefill_nested_arg_defaults` append the
+// substituted trailing defaults into the use-site TemplateArgList in
+// place, depth-first, BEFORE the spec pick runs. So
+//
+//   template<class T, class D = Del<T>> struct Box { … };
+//   template<class T> struct Trait<Box<T>> { … };   // pattern: 1 arg
+//   Trait<Box<int>>                                 // arg: 2 args
+//
+// missed on a pure ARITY mismatch (`Box<T>` vs `Box<int, Del<int>>`)
+// and fell through to the primary — #1030, and the residue of the
+// #1027 probe once #1029 fixed its alias legs (the alias `NP =
+// Box<int>` peels to the very same filled TemplateId).
+//
+// [temp.class.spec.match]/2 reads the pattern with its own defaults
+// completed, which is the same relation the other way round: strip
+// from the ARG exactly what the instantiator put there. That keeps
+// this a NODE reduction like the other `reduce_arg_once` legs — no
+// new speller, no string patch — and it asks the ONE engine predicate
+// (`template_arg_is_default_filled`, the same one
+// `canonical::Defaults::Strip` uses) rather than re-deriving "was
+// this defaulted".
+//
+// HAZARD (from the #1030 review): that predicate's pointer-set half,
+// `default_filled_tids()`, is OVERLOADED — instantiate.cpp's
+// `build_mapping` also inserts the PARENT TemplateId as its re-entry
+// marker, a different meaning from "this ARG was synthesised". This
+// leg asks the predicate on ARG nodes, so a trailing arg that is itself
+// a filled TemplateId is in principle strippable as if synthesised. It
+// does not fire today only because those markers sit on the transient
+// CB-212 `deep_copy` that `ScopeCleaner` erases — a lifetime accident,
+// not an invariant. Splitting the marker set from the synthesised set is
+// the right fix (A8 of #1049); until then, keep this leg LAST.
+//
+// Cannot widen a match wrongly: only args the instantiator itself
+// appended are dropped, a user-written `Box<int, Other>` keeps both,
+// and `match_at` tries the direct match FIRST, so a pattern that
+// spells the defaults out (`Trait<Box<T, Del<T>>>`) still matches the
+// filled arg on the unreduced form.
+//
+// Walks the ORIGINAL and its `deep_copy` in parallel because the
+// predicate's pointer-set half is keyed on the original node
+// addresses (CB-120: the set is NOT propagated across `deep_copy`).
+void strip_filled_args_parallel(const Node& orig, Node& copy,
+                                bool& changed) {
+    const std::size_t k =
+        std::min(orig.children.size(), copy.children.size());
+    for (std::size_t i = 0; i < k; ++i) {
+        if (orig.children[i] && copy.children[i]) {
+            strip_filled_args_parallel(*orig.children[i], *copy.children[i],
+                                       changed);
+        }
+    }
+    if (orig.kind != NodeKind::TemplateId) return;
+    if (orig.children.size() < 2 || !orig.children[1]) return;
+    if (orig.children[1]->kind != NodeKind::TemplateArgList) return;
+    if (copy.children.size() < 2 || !copy.children[1]) return;
+    if (copy.children[1]->kind != NodeKind::TemplateArgList) return;
+    const auto& oargs = orig.children[1]->children;
+    auto& cargs = copy.children[1]->children;
+    std::size_t n = std::min(oargs.size(), cargs.size());
+    while (n > 0 && oargs[n - 1]
+           && template_arg_is_default_filled(*oargs[n - 1])) {
+        --n;
+    }
+    while (cargs.size() > n) {
+        cargs.pop_back();
+        changed = true;
+    }
+}
+
+// Cheap pre-test so the common case (nothing was filled) costs a walk
+// instead of a `deep_copy`: this leg runs for every arg whose direct
+// match failed, which is most of the candidate set.
+bool has_default_filled_arg(const Node& n) {
+    for (const auto& c : n.children) {
+        if (c && has_default_filled_arg(*c)) return true;
+    }
+    if (n.kind != NodeKind::TemplateArgList) return false;
+    return !n.children.empty() && n.children.back()
+           && template_arg_is_default_filled(*n.children.back());
+}
+
+// nullptr when the argument carries no default-filled arg anywhere.
+NodePtr strip_default_filled_args(const Node& arg) {
+    if (!has_default_filled_arg(arg)) return nullptr;
+    NodePtr copy = deep_copy(arg);
+    if (!copy) return nullptr;
+    bool changed = false;
+    strip_filled_args_parallel(arg, *copy, changed);
+    if (!changed) return nullptr;
+    return copy;
+}
+
 bool try_match_spec(const SymbolTable& st,
                     const Declaration& spec,
                     const std::vector<const Node*>& requested_args,
@@ -568,6 +673,16 @@ bool try_match_spec(const SymbolTable& st,
                 out.mapping_storage.push_back(std::move(folded));
                 return raw;
             }
+        }
+        // #1030 — LAST, so every existing reduction keeps priority:
+        // undo the instantiator's default-arg fill so a pattern that
+        // spells only the non-defaulted prefix (`Box<T>`) can still
+        // deduce against `Box<int, Del<int>>`. See
+        // `strip_default_filled_args` above.
+        if (NodePtr stripped = strip_default_filled_args(a)) {
+            const Node* raw = stripped.get();
+            out.mapping_storage.push_back(std::move(stripped));
+            return raw;
         }
         return nullptr;
     };

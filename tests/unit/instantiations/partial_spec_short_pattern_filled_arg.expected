@@ -1,0 +1,149 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Del)
+      (ClassBody struct
+        (FuncDef
+          (BuiltinType void)
+          (OperatorName operator())
+          (ParamList
+            (ParamDecl
+              (PointerType
+                (NameRef T dependent))
+              (NameRef p)))
+          (Block
+            (ExprStmt
+              (DeleteExpr
+                (NameRef p -> p@7:49))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class
+        (NameRef D dependent)
+        (TemplateId
+          (NameRef Del -> Del@7:20)
+          (TemplateArgList
+            (NameRef T dependent)))))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (PointerType
+            (NameRef T dependent))
+          (NameRef p))
+        (VarDecl
+          (NameRef D dependent)
+          (NameRef d))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef tag)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Trait)
+      (ClassBody struct
+        (FuncDef
+          (BuiltinType int)
+          (NameRef id)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (IntegerLit 1)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef Trait -> Trait@9:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Box -> Box@8:38)
+            (TemplateArgList
+              (NameRef T dependent)))))
+      (ClassBody struct
+        (FuncDef
+          (BuiltinType int)
+          (NameRef id)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (IntegerLit 2)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Trait -> Trait@9:20)
+          (TemplateArgList
+            (TemplateId
+              (NameRef Box -> Box@8:38)
+              (TemplateArgList
+                (BuiltinType int)
+                (TemplateId
+                  (NameRef Del -> Del@7:20)
+                  (TemplateArgList
+                    (BuiltinType int)))))))
+        (NameRef t))
+      (ReturnStmt
+        (CallExpr -> id@10:43
+          (MemberAccess .
+            (NameRef t -> t@13:5)
+            (NameRef id -> id@10:43))
+          (ArgList))))))
+
+== Instance: Trait<Box<int, Del<int>>> ==
+(ClassDecl struct
+  (NameRef Trait<Box<int, Del<int>>>)
+  (ClassBody struct
+    (FuncDef
+      (BuiltinType int)
+      (NameRef id)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 2))))))
+
+== Instance: Box<int, Del<int>> ==
+(ClassDecl struct
+  (NameRef Box<int, Del<int>>)
+  (ClassBody struct
+    (VarDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef p))
+    (VarDecl
+      (TemplateId
+        (NameRef Del -> Del@7:20)
+        (TemplateArgList
+          (BuiltinType int)))
+      (NameRef d))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef tag))))
+
+== Instance: Del<int> ==
+(ClassDecl struct
+  (NameRef Del<int>)
+  (ClassBody struct
+    (FuncDef
+      (BuiltinType void)
+      (OperatorName operator())
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (BuiltinType int))
+          (NameRef p)))
+      (Block
+        (ExprStmt
+          (DeleteExpr
+            (NameRef p -> p@7:49)))))))
+

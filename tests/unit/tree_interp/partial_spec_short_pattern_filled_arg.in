@@ -1,0 +1,40 @@
+// #1030 — a partial specialization whose PATTERN spells only the
+// non-defaulted prefix of a class template must still be selected for
+// an argument the instantiator has already default-filled.
+// `Trait<Box<int>>` reaches the spec matcher as `Trait<Box<int,
+// Del<int>>>` (CB-120 `build_mapping` / #845
+// `prefill_nested_arg_defaults` append the trailing default in
+// place), while the pattern `Box<T>` still carries ONE argument, so
+// the match missed on pure arity and the PRIMARY ran. clang: 42.
+template <class T> struct Del { void operator()(T* p) { delete p; } };
+template <class T, class D = Del<T>> struct Box { T* p; D d; int tag; };
+
+template <class T> struct Trait { int id() { return 1; } };
+template <class T> struct Trait<Box<T>> { int id() { return 2; } };
+
+// A spec that spells the default OUT must keep matching the filled
+// arg on the DIRECT (unreduced) comparison — the new reduction runs
+// only after that one has failed.
+template <class T> struct Other { int id() { return 1; } };
+template <class T> struct Other<Box<T, Del<T>>> { int id() { return 2; } };
+
+// An explicitly written NON-default second argument must NOT match a
+// one-argument pattern: nothing was default-filled there to strip.
+struct Keep { void operator()(int*) {} };
+template <class T> struct Pick2 { int id() { return 1; } };
+template <class T> struct Pick2<Box<T>> { int id() { return 2; } };
+
+int main() {
+    Trait<Box<int>> a;
+    if (a.id() != 2) return 50;          // 50: spec missed on the filled arg
+
+    Other<Box<int>> b;
+    if (b.id() != 2) return 51;          // 51: direct match regressed
+
+    Pick2<Box<int, Keep>> c;
+    if (c.id() != 1) return 52;          // 52: a user-written arg was stripped
+
+    Trait<int> d;
+    if (d.id() != 1) return 53;          // 53: primary lost for a plain arg
+    return 42;
+}
