@@ -1,0 +1,32 @@
+// #1001 (#1050 B7) — a temporary created inside a constructor's
+// mem-initializer is destroyed at the end of THAT mem-initializer: each
+// mem-initializer is a full-expression of its own ([intro.execution]/5,
+// D4 in docs/design/by-value-param-ownership.md). Before B7 the
+// prologue was built after `block_locals_` had been cleared, so nothing
+// registered the temporary and its destructor never ran (`dtors == 0`,
+// exit 51). `SpanFrame` gives every mem-initializer its own frame and
+// wraps the statements it appended in `Block{ …; cleanup }`.
+//
+// Order is pinned too: `a`'s temporary dies before `b`'s initializer
+// runs (the log reads 7 then 9 then the members' own lifetimes). Host
+// (clang): 42.
+static int dtors = 0;
+static int log_[8];
+static int n = 0;
+struct T {
+    int* p;
+    T(int v) : p(new int(v)) {}
+    T(const T& o) : p(new int(*o.p)) {}
+    ~T() { log_[n++] = *p; delete p; ++dtors; }
+};
+struct X {
+    int a;
+    int b;
+    X() : a(*T(7).p), b(*T(9).p) {}
+};
+int main() {
+    { X x; if (x.a != 7 || x.b != 9) return 50; }
+    if (dtors != 2) return 51;
+    if (log_[0] != 7 || log_[1] != 9) return 52;
+    return 42;
+}

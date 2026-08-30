@@ -2435,7 +2435,15 @@ private:
     // function (or `Module::init_temps` at namespace scope) and, when
     // `reg` is set, registered with the innermost full-expression
     // frame so its destructor runs at the end of that full-expression.
-    Variable* mint_temp(TypePtr t, const Node& src, bool reg);
+    // #1050 B7 — registration follows the `SlotPolicy`: `FullExpr`
+    // registers with the innermost frame, `ConsumerOwns` / `ElidedInto`
+    // leave the slot to its consumer, `ModuleStatic` parks it in
+    // `Module::init_temps` (and so does any namespace-scope mint).
+    Variable* mint_temp(TypePtr t, const Node& src, SlotPolicy policy);
+    // #1050 B7 — THE registration: `v`'s destructor runs when the
+    // innermost open frame closes. Every former
+    // `block_locals_.back().push_back(v)` goes through here.
+    void register_with_frame(Variable* v);
     // #1012 — undo a `block_locals_` registration. A slot registered
     // when it was minted (the class-prvalue builders in lower_call.cpp
     // register eagerly, before they know who consumes the value) must
@@ -2448,41 +2456,105 @@ private:
     // wrappers the builders produce.
     Variable* prvalue_result_slot(const IrNode& n);
 
-    // #1012 — a builder that lowers its operands BEFORE it knows
-    // whether it will use them (the ctor-route probes: they lower the
-    // whole argument list, then discover no constructor matches and
-    // hand the shape back to the aggregate route, which lowers it
-    // again) runs those lowerings under a private `block_locals_`
-    // frame. `commit()` splices the frame into the enclosing one — the
-    // IR survives, so its temporaries must still be destroyed at the
-    // end of the full-expression. Without a commit the frame is
-    // DROPPED: a discarded lowering's slot is never constructed by any
-    // surviving statement, and a `~T` on it runs on indeterminate
-    // storage (a free of garbage for an owning type) and drives an
-    // RAII counter negative. Same "register only once the builder
-    // commits" rule as the #853 sites, one level up.
-    class SpeculativeTemps {
+    // #1050 B7 — THE lifetime authority. Every full-expression, every
+    // scope and every speculative lowering is one `FullExprFrame`:
+    // it opens a `block_locals_` frame on construction, and closes it
+    // ONE way per kind —
+    //   * `FullExpr` (an expression statement, a declaration's
+    //     initializer, a condition, a `for` part, a `return` operand,
+    //     a mem-initializer — [intro.execution]/5): `close()` hands
+    //     back the frame's TEMPORARIES in registration order and
+    //     re-registers its DECLARED objects with the enclosing frame
+    //     ([basic.stc.auto]: a declaration outlives its own
+    //     initializer); `close_around(stmt)` builds the D4 form,
+    //     `Block{ stmt; cleanup(temps, reversed) }`, or hands `stmt`
+    //     back untouched when there is nothing to destroy. `extend`
+    //     (reference extension, [class.temporary]/6) keeps the temps
+    //     with the enclosing frame instead; `give_back` re-registers
+    //     temps a caller decided not to shorten after all (#652's alias
+    //     safety) — both predicates are the CONSUMER's, which is why
+    //     they are arguments, not detection inside the frame;
+    //   * `Scope` (a block, an `if`/`while`/`for`/`switch` head that
+    //     declares): `close_scope(block)` emits a cleanup for EVERY
+    //     registered object, temps and declared alike, in reverse;
+    //   * `Speculative` (a probe that lowers before it knows whether it
+    //     keeps the IR, #1012): dropped on destruction unless
+    //     `commit()`ed, in which case the frame splices into the
+    //     enclosing one — the IR survives, so its temporaries must
+    //     still die at the end of the full-expression.
+    // A frame destroyed while still open is spliced into the enclosing
+    // frame (never dropped, except a Speculative one): an early `return`
+    // through a lowering can lose a wrapper, never a destructor.
+    // Before B7 this was five mechanisms — the `reg` bool at
+    // `mint_temp`, `unregister_temp`, `SpeculativeTemps`,
+    // `Return::var_ref` and the `elide_*` retargets — and the
+    // FullExpr idiom was written out by hand ten times in
+    // lower_stmt.cpp. `Return::var_ref` survives for NRVO alone (a
+    // declared local skipped on one return path only).
+    enum class FrameKind { FullExpr, Scope, Speculative };
+    class FullExprFrame {
     public:
-        explicit SpeculativeTemps(Lowerer& lw) : lw_(lw) {
+        FullExprFrame(Lowerer& lw, FrameKind kind) : lw_(lw), kind_(kind) {
             lw_.block_locals_.emplace_back();
         }
-        SpeculativeTemps(const SpeculativeTemps&) = delete;
-        SpeculativeTemps& operator=(const SpeculativeTemps&) = delete;
+        FullExprFrame(const FullExprFrame&) = delete;
+        FullExprFrame& operator=(const FullExprFrame&) = delete;
+        ~FullExprFrame() { if (open_) abandon(); }
         void commit() { committed_ = true; }
-        ~SpeculativeTemps() {
-            if (lw_.block_locals_.empty()) return;
-            std::vector<Variable*> frame =
-                std::move(lw_.block_locals_.back());
-            lw_.block_locals_.pop_back();
-            if (!committed_ || lw_.block_locals_.empty()) return;
-            for (Variable* v : frame) {
-                lw_.block_locals_.back().push_back(v);
-            }
-        }
+        // FullExpr: the temporaries, in registration order; declared
+        // objects (and, with `extend`, the temps too) go to the
+        // enclosing frame.
+        std::vector<Variable*> close(bool extend = false);
+        IrNodePtr close_around(IrNodePtr stmt, const Node& src,
+                               bool extend = false);
+        // Scope: every registered object's cleanup onto `block`.
+        void close_scope(IrNode& block, const Node& src);
+        // After `close()`: hand temps back to the enclosing frame.
+        void give_back(const std::vector<Variable*>& temps);
+        // Close WITHOUT re-registering anything — the lowering that
+        // opened the frame is being replaced by a Placeholder, and a
+        // destructor on a slot no surviving statement constructs
+        // would run on indeterminate storage (#1012).
+        void drop();
+        // Close and hand EVERYTHING back to the caller, registered
+        // nowhere: the `static` / `thread_local` promotion consumes
+        // the frame's objects itself.
+        std::vector<Variable*> take();
+        bool open() const { return open_; }
 
     private:
+        void abandon();
         Lowerer& lw_;
+        FrameKind kind_;
+        bool open_ = true;
         bool committed_ = false;
+    };
+    // #1050 B7 — a full-expression whose statements are APPENDED to a
+    // block by a builder (a constructor's mem-initializers, #1001): the
+    // frame remembers where the span starts and, on `close()` or
+    // destruction, wraps `block.children[before..]` into `Block{ …;
+    // cleanup }` when the span minted temporaries. RAII on purpose —
+    // the prologue's loops `continue` from a dozen places, and a frame
+    // that closed on every path is what D4 asks for ("each
+    // mem-initializer is its own full-expression"). The `ctor_inits_
+    // slot` stamp the #764 unwind ladder reads off the block's DIRECT
+    // children is carried onto the wrapper.
+    class SpanFrame {
+    public:
+        SpanFrame(Lowerer& lw, IrNode& block, const Node& src)
+            : frame_(lw, FrameKind::FullExpr), lw_(lw), block_(block),
+              before_(block.children.size()), src_(src) {}
+        SpanFrame(const SpanFrame&) = delete;
+        SpanFrame& operator=(const SpanFrame&) = delete;
+        ~SpanFrame() { close(); }
+        void close();
+
+    private:
+        FullExprFrame frame_;
+        Lowerer& lw_;
+        IrNode& block_;
+        std::size_t before_;
+        const Node& src_;
     };
     // CPPLET_DBG_OWNERSHIP=1 — walk every lowered body and report each
     // argument at a by-address class parameter that is NOT an address

@@ -102,29 +102,31 @@
             (Call C
               (UnaryOp AddrOf
                 (VarRef c)))))
-        (Return
-          (BinaryOp Add
-            (LValueToRValue
-              (FieldAccess S.b
-                (Materialize
-                  (Call get
-                    (UnaryOp AddrOf
-                      (VarRef s))))))
-            (LValueToRValue
-              (FieldAccess C.a
-                (Materialize
-                  (Call keep_copy
-                    (UnaryOp AddrOf
-                      (VarRef c))))))))
+        (Block
+          (Return
+            (BinaryOp Add
+              (LValueToRValue
+                (FieldAccess S.b
+                  (Materialize
+                    (Call get
+                      (UnaryOp AddrOf
+                        (VarRef s))))))
+              (LValueToRValue
+                (FieldAccess C.a
+                  (Materialize
+                    (Call keep_copy
+                      (UnaryOp AddrOf
+                        (VarRef c))))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~C
+                (UnaryOp AddrOf
+                  (VarRef __tmp_1))))
+            (ExprStmt
+              (Call ~S
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0))))))
         (Cleanup
-          (ExprStmt
-            (Call ~C
-              (UnaryOp AddrOf
-                (VarRef __tmp_1))))
-          (ExprStmt
-            (Call ~S
-              (UnaryOp AddrOf
-                (VarRef __tmp_0))))
           (ExprStmt
             (Call ~C
               (UnaryOp AddrOf

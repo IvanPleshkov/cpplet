@@ -79,7 +79,7 @@ void Lowerer::peel_forwarded_addrof(IrNodePtr& arg, TypePtr* peeled_ref_t) {
     }
 }
 
-Variable* Lowerer::mint_temp(TypePtr t, const Node& src, bool reg) {
+Variable* Lowerer::mint_temp(TypePtr t, const Node& src, SlotPolicy policy) {
     auto var = std::make_unique<Variable>();
     std::string nm = current_fn_ ? "__tmp_" : "__ginit_";
     nm.append(std::to_string(temp_counter_++));
@@ -89,15 +89,126 @@ Variable* Lowerer::mint_temp(TypePtr t, const Node& src, bool reg) {
     var->ast_back = &src;
     var->is_temp = true;
     Variable* v = var.get();
-    if (current_fn_) {
+    if (current_fn_ && policy != SlotPolicy::ModuleStatic) {
         current_fn_->locals.push_back(std::move(var));
-        if (reg && !block_locals_.empty()) block_locals_.back().push_back(v);
+        if (policy == SlotPolicy::FullExpr) register_with_frame(v);
     } else {
         // A namespace-scope initialiser: the slot lives with the
         // module. Nothing destroys these today (D5 table, §4).
         module_->init_temps.push_back(std::move(var));
     }
     return v;
+}
+
+void Lowerer::register_with_frame(Variable* v) {
+    if (v && !block_locals_.empty()) block_locals_.back().push_back(v);
+}
+
+// #1050 B7 — see lower_internal.h.
+std::vector<Variable*> Lowerer::FullExprFrame::close(bool extend) {
+    std::vector<Variable*> temps;
+    if (!open_ || lw_.block_locals_.empty()) return temps;
+    open_ = false;
+    std::vector<Variable*> frame = std::move(lw_.block_locals_.back());
+    lw_.block_locals_.pop_back();
+    for (Variable* v : frame) {
+        if (!v) continue;
+        if (v->is_temp && !v->lives_with_declaration && !extend
+            && kind_ == FrameKind::FullExpr) {
+            temps.push_back(v);
+        } else {
+            lw_.register_with_frame(v);
+        }
+    }
+    return temps;
+}
+
+IrNodePtr Lowerer::FullExprFrame::close_around(IrNodePtr stmt,
+                                               const Node& src,
+                                               bool extend) {
+    std::vector<Variable*> temps = close(extend);
+    if (temps.empty() || !stmt) return stmt;
+    // Only a temporary with something to DESTROY earns the wrapper: an
+    // `int` backing array (#1002 registers every `__il_arr`) has no
+    // destructor, and a `Block{ stmt }` with an empty cleanup would be
+    // IR noise in every `f({1, 2, 3})`.
+    std::vector<IrNodePtr> dtors;
+    for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
+        if (auto dtor = lw_.emit_local_dtor_call(*it, src)) {
+            dtors.push_back(std::move(dtor));
+        }
+    }
+    if (dtors.empty()) return stmt;
+    auto wrap = lw_.make_node(IrKind::Block, src);
+    wrap->children.push_back(std::move(stmt));
+    for (auto& d : dtors) wrap->cleanup.push_back(std::move(d));
+    return wrap;
+}
+
+void Lowerer::FullExprFrame::close_scope(IrNode& block, const Node& src) {
+    if (!open_ || lw_.block_locals_.empty()) return;
+    open_ = false;
+    std::vector<Variable*> frame = std::move(lw_.block_locals_.back());
+    lw_.block_locals_.pop_back();
+    for (auto it = frame.rbegin(); it != frame.rend(); ++it) {
+        if (auto dtor = lw_.emit_local_dtor_call(*it, src)) {
+            block.cleanup.push_back(std::move(dtor));
+        }
+    }
+}
+
+void Lowerer::FullExprFrame::give_back(const std::vector<Variable*>& temps) {
+    for (Variable* v : temps) lw_.register_with_frame(v);
+}
+
+void Lowerer::SpanFrame::close() {
+    if (!frame_.open()) return;
+    std::vector<Variable*> temps = frame_.close();
+    if (temps.empty() || block_.children.size() <= before_) return;
+    std::vector<IrNodePtr> dtors;
+    for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
+        if (auto dtor = lw_.emit_local_dtor_call(*it, src_)) {
+            dtors.push_back(std::move(dtor));
+        }
+    }
+    if (dtors.empty()) return;
+    auto wrap = lw_.make_node(IrKind::Block, src_);
+    for (std::size_t i = before_; i < block_.children.size(); ++i) {
+        wrap->children.push_back(std::move(block_.children[i]));
+    }
+    block_.children.resize(before_);
+    // The unwind ladder (#764) reads the slot stamp off the prologue's
+    // direct children: carry the span's last stamp onto the wrapper.
+    if (!wrap->children.empty() && wrap->children.back()) {
+        wrap->ctor_inits_slot = wrap->children.back()->ctor_inits_slot;
+    }
+    for (auto& d : dtors) wrap->cleanup.push_back(std::move(d));
+    block_.children.push_back(std::move(wrap));
+}
+
+void Lowerer::FullExprFrame::drop() {
+    if (!open_) return;
+    open_ = false;
+    if (!lw_.block_locals_.empty()) lw_.block_locals_.pop_back();
+}
+
+std::vector<Variable*> Lowerer::FullExprFrame::take() {
+    std::vector<Variable*> frame;
+    if (!open_) return frame;
+    open_ = false;
+    if (lw_.block_locals_.empty()) return frame;
+    frame = std::move(lw_.block_locals_.back());
+    lw_.block_locals_.pop_back();
+    return frame;
+}
+
+void Lowerer::FullExprFrame::abandon() {
+    open_ = false;
+    if (lw_.block_locals_.empty()) return;
+    std::vector<Variable*> frame = std::move(lw_.block_locals_.back());
+    lw_.block_locals_.pop_back();
+    if (kind_ == FrameKind::Speculative && !committed_) return;
+    for (Variable* v : frame) lw_.register_with_frame(v);
 }
 
 // #1012 — see lower_internal.h.
@@ -831,7 +942,10 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
             // `LValueToRValue` image a registration, which is right for
             // an image that merely stands in for a live object, and
             // wrong for one that IS the copy.
-            Variable* copy = into ? into : mint_temp(param_t, src, reg);
+            Variable* copy = into ? into
+                                  : mint_temp(param_t, src,
+                                              reg ? SlotPolicy::FullExpr
+                                                  : SlotPolicy::ConsumerOwns);
             auto mat = make_node(IrKind::Materialize, src);
             mat->var_ref = copy;
             mat->type = param_t;
@@ -874,7 +988,10 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
     // constructed straight into `t`, the shape #662's elision already
     // gives `T t = T(1);` — so a copy and an elided prvalue are one IR
     // form, and `t`'s own declaration is the object's one owner.
-    Variable* tmp = into ? into : mint_temp(param_t, src, reg);
+    Variable* tmp = into ? into
+                         : mint_temp(param_t, src,
+                                     reg ? SlotPolicy::FullExpr
+                                         : SlotPolicy::ConsumerOwns);
     auto cn = make_node(IrKind::Construct, src);
     cn->class_ref = cls;
     cn->callee = ctor;

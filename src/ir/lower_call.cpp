@@ -1347,9 +1347,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                     // the builder has committed, so a failed build
                     // can't leave a never-constructed local behind
                     // for the dtor pass to walk.
-                    if (!block_locals_.empty()) {
-                        block_locals_.back().push_back(tmp);
-                    }
+                    register_with_frame(tmp);
                     // The var-decl-shaped Block becomes an ExprBlock
                     // whose trailing expression is the constructed
                     // temp's lvalue — the exact shape lower_stmt.cpp's
@@ -1458,9 +1456,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 var->is_temp = true;
                 Variable* tmp = var.get();
                 current_fn_->locals.push_back(std::move(var));
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(tmp);
-                }
+                register_with_frame(tmp);
                 auto cn = make_node(IrKind::Construct, n);
                 cn->class_ref = cls_type->class_def;
                 cn->callee = ctor;
@@ -1614,9 +1610,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             // builder has committed, so a failed build can't leave a
             // never-constructed local behind for the dtor pass to walk
             // — same order as the initializer_list route above.
-            if (!block_locals_.empty()) {
-                block_locals_.back().push_back(tmp);
-            }
+            register_with_frame(tmp);
             auto eb = make_node(IrKind::ExprBlock, n);
             eb->type = cls_type;
             for (auto& ch : blk->children) {
@@ -2562,9 +2556,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     var->is_temp = true;  // #630 — full-expression temp
                     Variable* tmp = var.get();
                     current_fn_->locals.push_back(std::move(var));
-                    if (!block_locals_.empty()) {
-                        block_locals_.back().push_back(tmp);
-                    }
+                    register_with_frame(tmp);
                     auto cn = make_node(IrKind::Construct, n);
                     cn->class_ref = tcls;
                     cn->callee = picked;
@@ -4292,7 +4284,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
 
     // Only now is the temp really constructed — register it for
     // scope-exit destruction after the ctor call is committed.
-    if (!block_locals_.empty()) block_locals_.back().push_back(tmp);
+    register_with_frame(tmp);
 
     auto result = make_node(IrKind::VarRef, src);
     result->var_ref = tmp;
@@ -4492,9 +4484,7 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                         // after the builder commits, so a failed
                         // build doesn't leave a never-initialised
                         // local for the dtor pass to walk.
-                        if (!block_locals_.empty()) {
-                            block_locals_.back().push_back(tmp);
-                        }
+                        register_with_frame(tmp);
                         // The var-decl-shaped Block becomes an
                         // ExprBlock whose trailing expression is
                         // the constructed temp's lvalue.

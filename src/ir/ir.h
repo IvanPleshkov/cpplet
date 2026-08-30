@@ -742,6 +742,15 @@ struct Variable {
     // the invariant the census could not before, "every class-typed
     // slot of a kind the funnel serves is a funnel-issued slot".
     bool owned_by_funnel = false;
+    // #1050 B7 (#1002) — a temporary that OUTLIVES its full-expression
+    // because a DECLARED object of the same statement refers into it: the
+    // backing array of a declared `initializer_list<E> il = {…}`
+    // ([dcl.init.list]/6). Still `is_temp` (it is not the declared
+    // object — `declared_object_of`, #929, keys on that), but the frame
+    // hands it to the enclosing scope like a declared object, and the
+    // static / thread_local promotion carries it along with the object
+    // instead of destroying it at the end of the initializer.
+    bool lives_with_declaration = false;
     // NOTE: there is deliberately no `is_rvalue_ref_param` here any
     // more (it existed for #466). A parameter's `T&` vs `T&&` form
     // lives in its TYPE — `Type::ref_is_rvalue` — which synthesized

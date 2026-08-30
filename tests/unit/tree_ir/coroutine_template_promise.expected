@@ -432,20 +432,21 @@
     (Local __tmp_0 (Struct partial_ordering))
     (Body
       (Block
-        (Return
-          (Construct partial_ordering
-            (UnaryOp Neg
+        (Block
+          (Return
+            (Construct partial_ordering
+              (UnaryOp Neg
+                (LValueToRValue
+                  (FieldAccess partial_ordering.value
+                    (VarRef v))))
               (LValueToRValue
-                (FieldAccess partial_ordering.value
-                  (VarRef v))))
-            (LValueToRValue
-              (FieldAccess partial_ordering.is_ordered
-                (VarRef v)))))
-        (Cleanup
-          (ExprStmt
-            (Call ~partial_ordering
-              (UnaryOp AddrOf
-                (VarRef __tmp_0))))))))
+                (FieldAccess partial_ordering.is_ordered
+                  (VarRef v)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~partial_ordering
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
   (Function weak_ordering::weak_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct weak_ordering)))
@@ -650,17 +651,18 @@
     (Local __tmp_0 (Struct weak_ordering))
     (Body
       (Block
-        (Return
-          (Construct weak_ordering
-            (UnaryOp Neg
-              (LValueToRValue
-                (FieldAccess weak_ordering.value
-                  (VarRef v))))))
-        (Cleanup
-          (ExprStmt
-            (Call ~weak_ordering
-              (UnaryOp AddrOf
-                (VarRef __tmp_0))))))))
+        (Block
+          (Return
+            (Construct weak_ordering
+              (UnaryOp Neg
+                (LValueToRValue
+                  (FieldAccess weak_ordering.value
+                    (VarRef v))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~weak_ordering
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
   (Function strong_ordering::strong_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct strong_ordering)))
@@ -893,17 +895,18 @@
     (Local __tmp_0 (Struct strong_ordering))
     (Body
       (Block
-        (Return
-          (Construct strong_ordering
-            (UnaryOp Neg
-              (LValueToRValue
-                (FieldAccess strong_ordering.value
-                  (VarRef v))))))
-        (Cleanup
-          (ExprStmt
-            (Call ~strong_ordering
-              (UnaryOp AddrOf
-                (VarRef __tmp_0))))))))
+        (Block
+          (Return
+            (Construct strong_ordering
+              (UnaryOp Neg
+                (LValueToRValue
+                  (FieldAccess strong_ordering.value
+                    (VarRef v))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~strong_ordering
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
   (Function is_eq constexpr
     (Returns (Bool))
     (Param c (Struct partial_ordering))

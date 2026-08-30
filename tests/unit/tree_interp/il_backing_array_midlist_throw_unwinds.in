@@ -1,0 +1,25 @@
+// #1050 B7 (review) — [except.ctor]/2 per ELEMENT of a braced
+// `initializer_list`'s backing array: when `E(99)` throws in the middle
+// of `{E(1), E(99), E(3)}`, exactly the elements already built are
+// destroyed (one), the never-constructed cells are not. Now that the
+// array is destroyed at all (#1002), each element's assignment carries
+// the #764 progress mark and `emit_array_dtor_calls`' per-element guard
+// reads it; B7 round 1 ran `~E` on all three cells (dtors 3). Host
+// (clang): 42 — ctors 1, dtors 1.
+#include <initializer_list>
+static int ctors = 0, dtors = 0;
+struct E {
+    int* p;
+    E(int v) : p(new int(v)) { if (v == 99) throw 9; ++ctors; }
+    E(const E& o) : p(new int(*o.p)) { ++ctors; }
+    ~E() { delete p; ++dtors; }
+};
+int sum(std::initializer_list<E> il) { int s = 0; for (const E& e : il) s += *e.p; return s; }
+int main() {
+    try { sum({E(1), E(99), E(3)}); return 50; } catch (int e) { if (e != 9) return 51; }
+    if (ctors != 1) return 52;
+    if (dtors != 1) return 53;
+    if (sum({E(4), E(5)}) != 9) return 54;
+    if (ctors != 3 || dtors != 3) return 55;
+    return 42;
+}

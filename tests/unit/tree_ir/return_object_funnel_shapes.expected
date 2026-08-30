@@ -144,14 +144,15 @@
     (Local __tmp_0 (Struct S))
     (Body
       (Block
-        (Return
-          (Construct S
-            (IntConst 9)))
-        (Cleanup
-          (ExprStmt
-            (Call ~S
-              (UnaryOp AddrOf
-                (VarRef __tmp_0))))))))
+        (Block
+          (Return
+            (Construct S
+              (IntConst 9)))
+          (Cleanup
+            (ExprStmt
+              (Call ~S
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
   (Function cond
     (Returns (Struct S))
     (Param c (Bool))

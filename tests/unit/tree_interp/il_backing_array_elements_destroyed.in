@@ -1,0 +1,36 @@
+// #1002 (#1050 B7) — the hidden backing array `__il_arr` a braced
+// `std::initializer_list<E>` is built over is a temporary of the
+// full-expression containing the braced list ([dcl.init.list]/6,
+// [class.temporary]/4): its elements are destroyed at the end of that
+// full-expression. Before B7 the array was never registered for
+// destruction — three `E`s leaked (`dtors == 0`, exit 51). The array is
+// now registered with the innermost full-expression frame, and
+// `emit_local_dtor_call`'s array arm runs `~E` per element in reverse.
+//
+// A DECLARED `std::initializer_list<E> il = {…};` keeps its array alive
+// as long as `il` ([dcl.init.list]/6's extension): its elements die at
+// the end of the enclosing block, after `il` is used, and exactly once.
+// Host (clang): 42.
+#include <initializer_list>
+static int dtors = 0;
+struct E {
+    int* p;
+    E(int v) : p(new int(v)) {}
+    E(const E& o) : p(new int(*o.p)) {}
+    ~E() { delete p; ++dtors; }
+};
+int sum(std::initializer_list<E> il) { int s = 0; for (const E& e : il) s += *e.p; return s; }
+int main() {
+    int s = sum({E(1), E(2), E(3)});
+    if (s != 6) return 50;
+    if (dtors != 3) return 51;
+    {
+        std::initializer_list<E> il = {E(4), E(5)};
+        if (dtors != 3) return 52;            // still alive: `il` refers to them
+        int t = 0;
+        for (const E& e : il) t += *e.p;
+        if (t != 9) return 53;
+    }
+    if (dtors != 5) return 54;
+    return 42;
+}

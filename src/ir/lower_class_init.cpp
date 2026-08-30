@@ -448,7 +448,7 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
         // declaration statement instead of at block exit.
         var->is_temp = true;
         current_fn_->locals.push_back(std::move(var));
-        if (!block_locals_.empty()) block_locals_.back().push_back(tmp);
+        register_with_frame(tmp);
     } else {
         module_->init_temps.push_back(std::move(var));
     }
@@ -1121,7 +1121,7 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
         // destruction while no surviving IR ever constructs it (the
         // same "register only once the builder commits" rule the
         // #853 sites follow, one level up).
-        block_locals_.emplace_back();
+        FullExprFrame probe(*this, FrameKind::Speculative);   // dropped
         for (const auto& c : args.children) {
             if (!c) continue;
             // A nested brace element is judged by SHAPE in
@@ -1135,7 +1135,6 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
             IrNodePtr ir = lower_expr(*c);
             probed.push_back(ir ? ir->type : nullptr);
         }
-        block_locals_.pop_back();
         arg_types = &probed;
     }
     if (!il_elems_convertible(args, *arg_types, il_cls)) return nullptr;
@@ -1243,6 +1242,12 @@ bool Lowerer::emit_il_backing_elem(IrNode& block, const Node& elem_ast,
     assign->children.push_back(std::move(rhs));
     auto stmt = make_node(IrKind::ExprStmt, loc_ast);
     stmt->children.push_back(std::move(assign));
+    // [except.ctor]/2 per ELEMENT (#1050 B7 review): now that the array
+    // is destroyed (#1002), an element the list never reached — the
+    // list's third `E(3)` when `E(99)` threw — must not get a `~E`. The
+    // same progress mark array MEMBERS carry (#764): `emit_array_dtor_
+    // calls` guards element `k` on it.
+    mark_ctor_progress(*stmt, arr_var, k);
     block.children.push_back(std::move(stmt));
     return true;
 }
@@ -1281,7 +1286,15 @@ Variable* Lowerer::emit_il_backing_array(IrNode& container,
     // once-guard around the wrong thing.
     arr_var_owned->is_temp = true;
     Variable* arr_var = arr_var_owned.get();
+    // #1002 (#1050 B7) — the backing array is a temporary of the
+    // full-expression that contains the braced list ([dcl.init.list]/6):
+    // registered with the innermost frame, so `~E` runs on every element
+    // at the end of that full-expression. A DECLARED `initializer_list`
+    // variable's array must outlive the statement instead; that caller
+    // sets `lives_with_declaration` and the declaration's frame hands the
+    // array to the enclosing scope (the static promotion carries it).
     current_fn_->locals.push_back(std::move(arr_var_owned));
+    register_with_frame(arr_var);
     {
         auto vd = make_node(IrKind::VarDecl, loc_ast);
         vd->var_ref = arr_var;
@@ -1378,6 +1391,12 @@ IrNodePtr Lowerer::build_il_var_init_block(const Node& var_decl_ast,
     Variable* arr_var = emit_il_backing_array(*block, init_list, f, arr_type,
                                               "__il_arr", var_decl_ast);
     if (!arr_var) return nullptr;
+    // The variable IS the initializer_list: its backing array lives as
+    // long as it does ([dcl.init.list]/6; #1002 / #1050 B7). Not by
+    // clearing `is_temp` — `declared_object_of` (#929) keys on that to
+    // tell the array from the user's variable under the static once-guard
+    // — but by the flag the frame and the promotion both read.
+    arr_var->lives_with_declaration = true;
 
     // 2. User var — default-init (yields a zero-init IL slot).
     {
@@ -2611,7 +2630,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // registered its result slot for scope-exit destruction, leaving a
     // `~T` on storage no surviving statement ever constructs. Commit
     // the frame on the two paths that KEEP the lowered arguments.
-    SpeculativeTemps spec_args(*this);
+    FullExprFrame spec_args(*this, FrameKind::Speculative);
     std::vector<IrNodePtr> arg_irs;
     std::vector<TypePtr>   arg_types;
     std::vector<const Node*> arg_asts;

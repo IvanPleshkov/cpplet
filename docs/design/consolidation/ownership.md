@@ -329,11 +329,47 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
      found nothing, so the funnel's own pick fails for the same reason.
    Structured binding (#1048) and the converting element (#1042) were
    already done in B3 — verified, not redone.
-7. **One lifetime authority**: `block_locals_` + `unregister_temp` +
-   `SpeculativeTemps` + `Return::var_ref` + `elide_*` → a `FullExprFrame`
-   carrying `SlotPolicy`; generalise D4 to `Return` / `for` parts / mem-inits /
-   default args. Closes #1001, #1002; makes #1003 and #966 expressible. Goldens:
-   `tree_ir` broadly (cleanup order is printed).
+7. **One lifetime authority**: DONE (#1050 B7, 2026-08-30, on B5).
+   `FullExprFrame` (lower_internal.h; implementation in lower_byval.cpp,
+   the funnel file) is the one frame: opened on construction, closed one
+   way per `FrameKind` — `FullExpr` (`close()` hands back the temporaries
+   and re-registers declared objects with the enclosing frame;
+   `close_around(stmt)` builds D4's `Block{ stmt; cleanup }` only when a
+   temporary has a destructor; `extend` = reference extension, `give_back`
+   = #652's alias safety — both the CONSUMER's predicates, so arguments,
+   not detection), `Scope` (`close_scope(block)`: every registered object,
+   reversed), `Speculative` (dropped unless `commit()`ed — the former
+   `SpeculativeTemps`); `drop()` for a Placeholder path, `take()` for the
+   static / thread_local promotion; a frame destroyed open splices into
+   the enclosing one (never a lost destructor). `SpanFrame` is the same
+   frame for statements a builder APPENDS to a block. `mint_temp(t, src,
+   SlotPolicy)` replaces the `reg` bool (`FullExpr` registers,
+   `ConsumerOwns` / `ElidedInto` leave the slot to its consumer,
+   `ModuleStatic` parks it with the module) and `register_with_frame(v)`
+   is the one registration — the 37 `block_locals_.back().push_back`
+   copies and the ten hand-written frame idioms in lower_stmt.cpp are
+   gone, byte-identically (A/B over 225 files, 0 diff). Three frames that
+   did not exist: the `return` operand (D4's kind, with the #460 skip
+   still eliding the return object — `Block{ Return; cleanup }` where the
+   operand made a temporary), every mem-initializer of a constructor
+   (**#1001 closed**: `SpanFrame` per delegating / virtual-base / base /
+   field item — `X() : a(*T(7).p), b(*T(9).p)` destroys 7 then 9, where
+   nothing was destroyed before), and the `__il_arr` backing array
+   (**#1002 closed**: registered with the innermost frame, its elements
+   destroyed at the end of the full-expression; a DECLARED
+   `initializer_list<E> il = {…}` keeps the array as a declared object of
+   its scope). A temporary with nothing to destroy earns no wrapper and
+   no materialised condition slot. `Return::var_ref` survives for NRVO
+   alone; `unregister_temp` stays as the elision's revocation (B8's last
+   door). Fallout named: #1144 — `allocator_traits::construct`'s `p->~T()`
+   on a cell `allocate` never constructed (the #334 model) was cancelled
+   by #1002's leak in `tests/std/vector/converting_elem_ownership`, which
+   is `.skip`ped on #1144. Tests: `ctor_meminit_temp_destroyed`,
+   `il_backing_array_elements_destroyed`; goldens `coroutine_template_
+   promise`, `il_backing_elem_funnel_shape`, `return_object_funnel_shapes`,
+   `return_struct_no_callable_ctor` re-blessed (the wrappers). #1003 and
+   #966 are now expressible on the frame (a `Construct` temp's ctor
+   progress; array members on the unwind ladder) — not this step's.
 8. **Close the door**: `to_rvalue` refuses by-address class inputs, `mint_temp`
    becomes the only `Variable` minter, census 0 across all consumer kinds — a new
    bypass is then a lowering error, not a silent image.

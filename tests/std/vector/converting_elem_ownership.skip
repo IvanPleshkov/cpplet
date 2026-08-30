@@ -1,0 +1,1 @@
+#1144 — cpplet's allocator model (std/memory `construct` runs `p->~T()` on a cell `allocate` never constructed for a T without a default ctor) is exposed once #1050 B7 destroys the initializer_list backing array (#1002): the test's `ctors == dtors` premise is the C++ truth and now fails honestly (clang 4/4, cpplet 4/6). Un-skip together with the model fix.

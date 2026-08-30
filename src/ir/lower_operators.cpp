@@ -409,9 +409,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
                 tmp_var_owned->is_temp = true;
                 Variable* tmp_var = tmp_var_owned.get();
                 current_fn_->locals.push_back(std::move(tmp_var_owned));
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(tmp_var);
-                }
+                register_with_frame(tmp_var);
                 auto eb = make_node(IrKind::ExprBlock, n);
                 eb->type = call->type;
                 {

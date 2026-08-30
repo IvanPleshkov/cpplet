@@ -119,10 +119,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // variable itself is re-registered with the enclosing
             // frame so its dtor stays a block-exit cleanup.
             if (block_locals_.empty()) { out = lower_var_decl(n); break; }
-            block_locals_.emplace_back();
+            FullExprFrame frame(*this, FrameKind::FullExpr);
             out = lower_var_decl(n);
-            std::vector<Variable*> frame = std::move(block_locals_.back());
-            block_locals_.pop_back();
             // Reference declarations (`const T& r = f();`) extend the
             // materialized temp's lifetime to the reference's — keep
             // their temps on the enclosing frame. Class-typed
@@ -133,21 +131,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             const bool ref_decl = out && out->kind == IrKind::VarDecl
                 && out->var_ref && out->var_ref->type
                 && out->var_ref->type->kind == TypeKind::Reference;
-            std::vector<Variable*> temps;
-            for (Variable* v : frame) {
-                if (v && v->is_temp && !ref_decl) temps.push_back(v);
-                else block_locals_.back().push_back(v);
-            }
-            if (!temps.empty()) {
-                auto wrap = make_node(IrKind::Block, n);
-                wrap->children.push_back(std::move(out));
-                for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
-                    if (auto dtor = emit_local_dtor_call(*it, n)) {
-                        wrap->cleanup.push_back(std::move(dtor));
-                    }
-                }
-                out = std::move(wrap);
-            }
+            out = frame.close_around(std::move(out), n, /*extend=*/ref_decl);
             break;
         }
         case NodeKind::DeclModifierList: {
@@ -188,13 +172,14 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 // (#640).
                 const bool fn_static =
                     (has_static_kw || has_thread_local_kw) && current_fn_;
-                if (fn_static) block_locals_.emplace_back();
+                std::unique_ptr<FullExprFrame> promo;
+                if (fn_static) {
+                    promo = std::make_unique<FullExprFrame>(
+                        *this, FrameKind::Speculative);
+                }
                 out = lower_stmt(*w);
                 std::vector<Variable*> decl_locals;
-                if (fn_static) {
-                    decl_locals = std::move(block_locals_.back());
-                    block_locals_.pop_back();
-                }
+                if (promo) decl_locals = promo->take();
                 // `static T x;` inside a function body — promote
                 // the resulting Variable to persistent storage.
                 // The interpreter routes its slot through a per-
@@ -351,7 +336,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
 
 IrNodePtr Lowerer::lower_block(const Node& n) {
     auto out = make_node(IrKind::Block, n);
-    block_locals_.emplace_back();
+    FullExprFrame scope(*this, FrameKind::Scope);
     for (const auto& c : n.children) {
         if (c) append_stmt_flattening_labels(out->children, lower_stmt(*c));
     }
@@ -361,13 +346,7 @@ IrNodePtr Lowerer::lower_block(const Node& n) {
     // Break, Continue — and Throw / Goto once those land) so RAII
     // unwinding is uniform across flow statuses without each jump
     // needing to inline its own cleanup sequence.
-    auto& locals = block_locals_.back();
-    for (auto it = locals.rbegin(); it != locals.rend(); ++it) {
-        if (auto dtor = emit_local_dtor_call(*it, n)) {
-            out->cleanup.push_back(std::move(dtor));
-        }
-    }
-    block_locals_.pop_back();
+    scope.close_scope(*out, n);
     return out;
 }
 
@@ -659,7 +638,8 @@ Variable* Lowerer::elide_conditional_into_slot(IrNode& tern, TypePtr t,
         || !t->class_def || !ternary_arms_all_elidable(tern, t)) {
         return nullptr;
     }
-    Variable* slot = mint_temp(t, src, reg);
+    Variable* slot = mint_temp(t, src, reg ? SlotPolicy::FullExpr
+                                           : SlotPolicy::ConsumerOwns);
     if (!slot) return nullptr;
     std::vector<Variable*> elided;
     elide_prvalue_into(tern, slot, elided);
@@ -702,22 +682,30 @@ void Lowerer::materialize_call_arms_into(IrNode& tern, Variable* slot,
 }
 
 IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
-    block_locals_.emplace_back();
+    FullExprFrame frame(*this, FrameKind::FullExpr);
     IrNodePtr cond = contextual_to_bool(to_rvalue(lower_expr(cond_ast)),
                                          cond_ast);
-    std::vector<Variable*> frame = std::move(block_locals_.back());
-    block_locals_.pop_back();
     // Every temp of the full-expression is the condition's own (see
     // above); a declared object keeps the enclosing frame's lifetime.
-    std::vector<Variable*> temps;
-    for (Variable* v : frame) {
-        if (v && v->is_temp) temps.push_back(v);
-        else if (!block_locals_.empty()) block_locals_.back().push_back(v);
+    std::vector<Variable*> temps = frame.close();
+    // A temporary with nothing to destroy needs no scope of its own —
+    // and no materialised condition slot to make one (#1050 B7: every
+    // `__il_arr` registers now, `int` elements included). The destructor
+    // calls are built ONCE, here, and reused below: `emit_local_dtor_
+    // call` reaches `find_dtor`, which may synthesise, and a second
+    // build would reorder the module's functions.
+    std::vector<IrNodePtr> dtors;
+    {
+        std::vector<Variable*> kept;
+        for (Variable* v : temps) {
+            if (auto d = emit_local_dtor_call(v, cond_ast)) {
+                kept.push_back(v);
+                dtors.push_back(std::move(d));
+            }
+        }
+        temps = std::move(kept);
     }
-    auto give_back = [&]() {
-        if (block_locals_.empty()) return;
-        for (Variable* v : temps) block_locals_.back().push_back(v);
-    };
+    auto give_back = [&]() { frame.give_back(temps); };
     if (temps.empty()) return cond;
     if (!cond || !cond->type) { give_back(); return cond; }
     TypePtr ct = cond->type;
@@ -742,10 +730,8 @@ IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
     stmt->children.push_back(std::move(mat));
     auto scope = make_node(IrKind::Block, cond_ast);
     scope->children.push_back(std::move(stmt));
-    for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
-        if (auto dtor = emit_local_dtor_call(*it, cond_ast)) {
-            scope->cleanup.push_back(std::move(dtor));
-        }
+    for (auto it = dtors.rbegin(); it != dtors.rend(); ++it) {
+        scope->cleanup.push_back(std::move(*it));
     }
     auto blk = make_node(IrKind::ExprBlock, cond_ast);
     blk->type = ct;
@@ -826,7 +812,7 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
     // so push a frame: its dtor belongs on the wrap-Block's cleanup,
     // not on the enclosing block's (same contract as `lower_for`'s
     // for-init).
-    block_locals_.emplace_back();
+    FullExprFrame scope(*this, FrameKind::Scope);
     IrNodePtr init_ir = lower_stmt(*init_ast);
     IrNodePtr cond_ir;
     if (cond_ast) {
@@ -846,7 +832,7 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
             }
         }
         if (!decl_var) {
-            block_locals_.pop_back();
+            scope.drop();
             return placeholder(n, "if condition declaration did not lower");
         }
         auto vr = make_node(IrKind::VarRef, *init_ast);
@@ -863,13 +849,7 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
     auto wrap = make_node(IrKind::Block, n);
     if (init_ir) wrap->children.push_back(std::move(init_ir));
     wrap->children.push_back(std::move(out));
-    auto& init_frame = block_locals_.back();
-    for (auto it = init_frame.rbegin(); it != init_frame.rend(); ++it) {
-        if (auto dtor = emit_local_dtor_call(*it, n)) {
-            wrap->cleanup.push_back(std::move(dtor));
-        }
-    }
-    block_locals_.pop_back();
+    scope.close_scope(*wrap, n);
     return wrap;
 }
 
@@ -900,7 +880,7 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
     // `b`, which is precisely the standard's `goto` back to the label.
     if (n.children[0] && rules::is_stmt_kind(n.children[0]->kind)) {
         const Node& decl_ast = *n.children[0];
-        block_locals_.emplace_back();
+        FullExprFrame scope(*this, FrameKind::Scope);
         IrNodePtr decl_ir = lower_stmt(decl_ast);
         Variable* decl_var = nullptr;
         if (current_fn_) {
@@ -910,7 +890,7 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
             }
         }
         if (!decl_var) {
-            block_locals_.pop_back();
+            scope.drop();
             return placeholder(n, "while condition declaration did not lower");
         }
         auto vr = make_node(IrKind::VarRef, decl_ast);
@@ -936,13 +916,7 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
         if (decl_ir) wrap->children.push_back(std::move(decl_ir));
         wrap->children.push_back(std::move(guard));
         if (body) wrap->children.push_back(std::move(body));
-        auto& frame = block_locals_.back();
-        for (auto it = frame.rbegin(); it != frame.rend(); ++it) {
-            if (auto dtor = emit_local_dtor_call(*it, n)) {
-                wrap->cleanup.push_back(std::move(dtor));
-            }
-        }
-        block_locals_.pop_back();
+        scope.close_scope(*wrap, n);
 
         auto loop = make_node(IrKind::While, n);
         auto always = make_node(IrKind::BoolConst, n);
@@ -994,7 +968,7 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     // block. If the init declares a destructible local, this
     // frame catches it; the enclosing wrap-Block emits its dtor
     // when the For exits (normally or via break).
-    block_locals_.emplace_back();
+    FullExprFrame scope(*this, FrameKind::Scope);
     auto for_node = make_node(IrKind::For, n);
     for_node->children.push_back(lower_for_init(*n.children[0]));
     const Node& cond_ast = *n.children[1];
@@ -1046,7 +1020,7 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
         // a by-value class argument's object above all — die at the
         // end of EACH round, on a wrap-Block's cleanup, not once at
         // the For's exit (which left every round but the last leaked).
-        block_locals_.emplace_back();
+        FullExprFrame stepf(*this, FrameKind::FullExpr);
         IrNodePtr step;
         if (iter_ast.kind == NodeKind::CommaExpr) {
             auto iter_block = make_node(IrKind::Block, iter_ast);
@@ -1062,13 +1036,7 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
         } else {
             step = to_rvalue(lower_expr(iter_ast));
         }
-        std::vector<Variable*> frame = std::move(block_locals_.back());
-        block_locals_.pop_back();
-        std::vector<Variable*> temps;
-        for (Variable* v : frame) {
-            if (v && v->is_temp) temps.push_back(v);
-            else block_locals_.back().push_back(v);
-        }
+        std::vector<Variable*> temps = stepf.close();
         if (!temps.empty() && step) {
             // `KForStep` runs a Block-kinded step slot as a statement.
             auto wrap = make_node(IrKind::Block, iter_ast);
@@ -1092,9 +1060,8 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     for_node->children.push_back(lower_stmt(*n.children[3]));
     break_ctx_.pop_back();
 
-    auto& init_frame = block_locals_.back();
-    if (init_frame.empty()) {
-        block_locals_.pop_back();
+    if (block_locals_.back().empty()) {
+        scope.drop();
         return for_node;
     }
     // Wrap-Block scopes the for-init local to the for-statement.
@@ -1102,12 +1069,7 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     // the For exits normally, via break, or propagates Return out.
     auto wrap = make_node(IrKind::Block, n);
     wrap->children.push_back(std::move(for_node));
-    for (auto it = init_frame.rbegin(); it != init_frame.rend(); ++it) {
-        if (auto dtor = emit_local_dtor_call(*it, n)) {
-            wrap->cleanup.push_back(std::move(dtor));
-        }
-    }
-    block_locals_.pop_back();
+    scope.close_scope(*wrap, n);
     return wrap;
 }
 
@@ -1212,7 +1174,7 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     // subject temp and every local declared in the body all live here
     // and get their dtors in this Block's cleanup tail (same contract
     // as `lower_block`).
-    block_locals_.emplace_back();
+    FullExprFrame scope(*this, FrameKind::Scope);
 
     if (init_ast) out->children.push_back(lower_stmt(*init_ast));
     // The condition-declaration is a local of the switch's own scope,
@@ -1233,7 +1195,7 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
         // around the subject statement — not at the switch's end (#965
         // review 1, probe q04). A condition DECLARATION keeps its own
         // VarDecl frame and leaves this one empty.
-        block_locals_.emplace_back();
+        FullExprFrame subjf(*this, FrameKind::FullExpr);
         IrNodePtr subj;
         if (cond_decl_ast) {
             // Re-find the variable `lower_var_decl` just created: it
@@ -1249,8 +1211,8 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
                 }
             }
             if (!decl_var) {
-                block_locals_.pop_back();
-                block_locals_.pop_back();
+                subjf.drop();
+                scope.drop();
                 return placeholder(n, "switch condition declaration did not lower");
             }
             auto vr = make_node(IrKind::VarRef, subj_src_ast);
@@ -1275,26 +1237,16 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
             stmt->children.push_back(std::move(mat));
             out->children.push_back(std::move(stmt));
         }
-        std::vector<Variable*> frame = std::move(block_locals_.back());
-        block_locals_.pop_back();
-        std::vector<Variable*> temps;
-        for (Variable* v : frame) {
-            if (v && v->is_temp) temps.push_back(v);
-            else block_locals_.back().push_back(v);
-        }
-        if (!temps.empty() && !out->children.empty() && out->children.back()) {
-            auto wrap = make_node(IrKind::Block, subj_src_ast);
-            wrap->children.push_back(std::move(out->children.back()));
-            for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
-                if (auto dtor = emit_local_dtor_call(*it, subj_src_ast)) {
-                    wrap->cleanup.push_back(std::move(dtor));
-                }
-            }
-            out->children.back() = std::move(wrap);
+        if (!out->children.empty() && out->children.back()) {
+            out->children.back() =
+                subjf.close_around(std::move(out->children.back()),
+                                   subj_src_ast);
+        } else {
+            subjf.close();
         }
     }
     if (!subj_var) {
-        block_locals_.pop_back();
+        scope.drop();
         return placeholder(n, "switch condition did not lower");
     }
 
@@ -1425,13 +1377,7 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
 
     out->children.push_back(make_label(end_lbl, n));
 
-    auto& locals = block_locals_.back();
-    for (auto it = locals.rbegin(); it != locals.rend(); ++it) {
-        if (auto dtor = emit_local_dtor_call(*it, n)) {
-            out->cleanup.push_back(std::move(dtor));
-        }
-    }
-    block_locals_.pop_back();
+    scope.close_scope(*out, n);
     current_scope_ = saved_scope;
     return out;
 }
@@ -1769,6 +1715,12 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
     // order, since the dtor must observe the temp's constructed
     // state.
     auto out = make_node(IrKind::Return, n);
+    // #1050 B7 — the operand is a full-expression of its own (D4): its
+    // temporaries die on the way out of THIS statement, in a wrapper
+    // block whose cleanup the return unwind runs with the #460 skip for
+    // the elided return object. Before B7 they sat in the enclosing
+    // block's frame and died there — the same moment, one frame up.
+    FullExprFrame frame(*this, FrameKind::FullExpr);
     if (!n.children.empty() && n.children[0]) {
         // Brace-elided return: `return {a, b};` against a function
         // returning a class type T is copy-list-initialisation of T
@@ -1834,7 +1786,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 // statement that made it, and this one IS the return
                 // value.
                 if (auto blk = build_returned_aggregate(operand, ret_t)) {
-                    return blk;
+                    return frame.close_around(std::move(blk), n);
                 }
                 expr = placeholder(operand,
                                    "return {...}: an unfilled aggregate "
@@ -2096,7 +2048,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                                             class_of_operand(*expr).cls,
                                             n)) {
                     out->children.push_back(std::move(ph));
-                    return wrap_return_with_post_checks(std::move(out), n);
+                    return frame.close_around(wrap_return_with_post_checks(std::move(out), n), n);
                 }
             }
             // #1050 B4 — the return object goes through THE funnel.
@@ -2150,7 +2102,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 switch (owned.decision()) {
                     case OwnDecision::Refused:
                         out->children.push_back(owned.release());
-                        return wrap_return_with_post_checks(std::move(out), n);
+                        return frame.close_around(wrap_return_with_post_checks(std::move(out), n), n);
                     case OwnDecision::Elided:
                         // The slot IS the return object: skip its
                         // cleanup on this unwind path (a prvalue's
@@ -2255,7 +2207,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             out->children.push_back(std::move(rv));
         }
     }
-    return wrap_return_with_post_checks(std::move(out), n);
+    return frame.close_around(wrap_return_with_post_checks(std::move(out), n), n);
 }
 
 // C2 / P2900 — wrap a freshly-built `Return` IR node with the
@@ -2807,6 +2759,23 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
     init->children.push_back(std::move(decl));
     for (auto it = decl_locals.rbegin(); it != decl_locals.rend(); ++it) {
         if (*it == obj) continue;
+        // #1050 B7 (#1002) — a temporary that lives WITH the declared
+        // object (a static `initializer_list`'s backing array) is
+        // promoted alongside it and destroyed with it, never at the end
+        // of the initializer. Its static destructor is registered after
+        // the object's (the object's entry was pushed above this loop);
+        // the module's static-destructor run order is what makes the
+        // array die after the list (`end ~P ~E2 ~E1`, review probe r2e).
+        if ((*it)->lives_with_declaration) {
+            (*it)->is_static = obj->is_static;
+            (*it)->is_thread_local = obj->is_thread_local;
+            if (!has_thread_local) {
+                if (auto d = emit_local_dtor_call(*it, src)) {
+                    module_->static_local_dtors.push_back({*it, std::move(d), gp});
+                }
+            }
+            continue;
+        }
         if (auto d = emit_local_dtor_call(*it, src))
             init->children.push_back(std::move(d));
     }
@@ -2878,25 +2847,12 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
     // dtor; with elision in place an assignment from a by-value call
     // (`p = make_shared<T>(...)`) visibly leaked one strong ref
     // until block exit.
-    block_locals_.emplace_back();
+    FullExprFrame frame(*this, FrameKind::FullExpr);
     auto out = make_node(IrKind::ExprStmt, n);
     if (!n.children.empty() && n.children[0]) {
         out->children.push_back(lower_expr(*n.children[0]));
     }
-    auto& temps = block_locals_.back();
-    if (temps.empty()) {
-        block_locals_.pop_back();
-        return out;
-    }
-    auto wrap = make_node(IrKind::Block, n);
-    wrap->children.push_back(std::move(out));
-    for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
-        if (auto dtor = emit_local_dtor_call(*it, n)) {
-            wrap->cleanup.push_back(std::move(dtor));
-        }
-    }
-    block_locals_.pop_back();
-    return wrap;
+    return frame.close_around(std::move(out), n);
 }
 
 IrNodePtr Lowerer::lower_throw(const Node& n) {
@@ -3340,9 +3296,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         if (n.children[2]->children.empty()) {
             if (auto block = build_class_ctor_call_block(
                     n, v_ptr, *n.children[2])) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
             // Fall through to the generic VarDecl emission below.
@@ -3403,9 +3357,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     mark_ctor_progress(*vd, v_ptr, 0);
                 }
                 vd->children.push_back(to_rvalue(owned.release()));
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return vd;
             }
         }
@@ -3425,9 +3377,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     && cls_name.substr(0, 17) == "initializer_list<") {
                     if (auto block = build_il_var_init_block(
                             n, v_ptr, *n.children[2])) {
-                        if (!block_locals_.empty()) {
-                            block_locals_.back().push_back(v_ptr);
-                        }
+                        register_with_frame(v_ptr);
                         return block;
                     }
                 }
@@ -3458,9 +3408,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                                        /*arg_types=*/nullptr, il_cls)) {
                     if (auto block = build_il_ctor_call_block(
                             n, v_ptr, *n.children[2], ctor, il_cls)) {
-                        if (!block_locals_.empty()) {
-                            block_locals_.back().push_back(v_ptr);
-                        }
+                        register_with_frame(v_ptr);
                         return block;
                     }
                 }
@@ -3478,16 +3426,12 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // ctor runs and the user gets `x=8, y=105`.
             if (auto block = build_class_ctor_call_block(
                     n, v_ptr, *n.children[2])) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
             if (auto block =
                     build_class_brace_init_block(n, v_ptr, *n.children[2])) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
         }
@@ -3542,15 +3486,11 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             && init->children[0]->kind == NodeKind::ArgList) {
             if (auto block = build_class_ctor_call_block(
                     n, v_ptr, *init->children[0])) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
             if (auto block = paren_aggregate(*init->children[0])) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
         } else if (init->kind == NodeKind::ParenExpr
@@ -3563,15 +3503,11 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // sole argument.
             if (auto block = build_class_ctor_call_block(
                     n, v_ptr, *init)) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
             if (auto block = paren_aggregate(*init)) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
         }
@@ -3726,7 +3662,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // registration the generic tail would otherwise do.
             if (array_element_needs_dtor_call(v_ptr->type)
                 && !block_locals_.empty()) {
-                block_locals_.back().push_back(v_ptr);
+                register_with_frame(v_ptr);
             }
         }
         return block;
@@ -3756,7 +3692,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             vd_raw->ctor_init_storage = true;
             if (array_element_needs_dtor_call(v_ptr->type)
                 && !block_locals_.empty()) {
-                block_locals_.back().push_back(v_ptr);
+                register_with_frame(v_ptr);
             }
             return block;
         }
@@ -3783,9 +3719,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         empty_init.end_loc = n.end_loc;
         if (auto block = build_class_ctor_call_block(
                 n, v_ptr, empty_init)) {
-            if (!block_locals_.empty()) {
-                block_locals_.back().push_back(v_ptr);
-            }
+            register_with_frame(v_ptr);
             return block;
         }
     }
@@ -3852,9 +3786,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // route does through `convert_arg_via_ctor`.
         if (auto block = build_class_ctor_call_block(n, v_ptr, args_holder,
                                                      ConvInit::Copy)) {
-            if (!block_locals_.empty()) {
-                block_locals_.back().push_back(v_ptr);
-            }
+            register_with_frame(v_ptr);
             return block;
         }
     }
@@ -3947,9 +3879,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             if (auto block = build_class_ctor_call_block(n, v_ptr,
                                                           args_holder,
                                                           ConvInit::Copy)) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
         }
@@ -4003,9 +3933,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             if (auto block = build_class_ctor_call_block(n, v_ptr,
                                                           args_holder,
                                                           ConvInit::Copy)) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
         }
@@ -4055,9 +3983,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         if (auto block = build_class_ctor_call_block(n, v_ptr,
                                                       args_holder,
                                                       ConvInit::Copy)) {
-            if (!block_locals_.empty()) {
-                block_locals_.back().push_back(v_ptr);
-            }
+            register_with_frame(v_ptr);
             return block;
         }
     }
@@ -4117,9 +4043,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 // route does through `convert_arg_via_ctor`.
                 if (auto block = build_class_ctor_call_block(
                         n, v_ptr, args_holder, ConvInit::Copy)) {
-                    if (!block_locals_.empty()) {
-                        block_locals_.back().push_back(v_ptr);
-                    }
+                    register_with_frame(v_ptr);
                     return block;
                 }
             }
@@ -4179,9 +4103,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             && v_ptr->type->class_def) {
             if (auto block = build_il_var_init_block(
                     n, v_ptr, init_ast)) {
-                if (!block_locals_.empty()) {
-                    block_locals_.back().push_back(v_ptr);
-                }
+                register_with_frame(v_ptr);
                 return block;
             }
         }
@@ -4406,7 +4328,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             || (v_ptr->type->kind == TypeKind::Array
                 && array_element_needs_dtor_call(v_ptr->type)))
         && !block_locals_.empty()) {
-        block_locals_.back().push_back(v_ptr);
+        register_with_frame(v_ptr);
     }
     return out;
 }
@@ -4526,7 +4448,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         && sb_ptr->type->kind == TypeKind::Struct
         && sb_ptr->type->class_def
         && !block_locals_.empty()) {
-        block_locals_.back().push_back(sb_ptr);
+        register_with_frame(sb_ptr);
     }
 
     // `VarDecl(__sb) = bind/copy of init`.

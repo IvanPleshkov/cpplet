@@ -1,0 +1,19 @@
+// #1050 B7 (review) — a `static std::initializer_list<int>` at function
+// scope is built once and read on every call. Its hidden backing array
+// `__il_arr` lives WITH the declared list ([dcl.init.list]/6): under the
+// static once-guard it is promoted to static storage alongside `il`
+// (`Variable::lives_with_declaration`), not destroyed at the end of the
+// initializer and not left an automatic local the second pass never
+// re-binds (B7 round 1 trapped `use of unbound variable` on the second
+// call; the pre-B7 tree leaked the array instead). The `static constexpr
+// auto il = {…}` spelling (#495) is the same shape. Host (clang): 42.
+#include <initializer_list>
+int f() { static std::initializer_list<int> il = {1, 2, 3}; return (int)il.size(); }
+int g() { static constexpr auto il = {4, 5}; int s = 0; for (int v : il) s += v; return s; }
+int main() {
+    if (f() != 3) return 50;
+    if (f() != 3) return 51;
+    if (g() != 9) return 52;
+    if (g() != 9) return 53;
+    return 42;
+}

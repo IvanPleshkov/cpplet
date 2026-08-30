@@ -273,6 +273,19 @@
             (Call ~initializer_list<D>
               (UnaryOp AddrOf
                 (VarRef il))))
+          (Block
+            (ExprStmt
+              (Call ~D
+                (UnaryOp AddrOf
+                  (Subscript
+                    (VarRef __il_arr)
+                    (IntConst 1)))))
+            (ExprStmt
+              (Call ~D
+                (UnaryOp AddrOf
+                  (Subscript
+                    (VarRef __il_arr)
+                    (IntConst 0))))))
           (ExprStmt
             (Call ~D
               (UnaryOp AddrOf

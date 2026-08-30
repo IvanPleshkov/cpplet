@@ -540,8 +540,16 @@ sessions, delegable steps in the night runs):
 5. ~~**B2** (`OwnedValue`/`SlotPolicy`, byte-identical)~~ **(done)**, ~~**B3**
    (element/field bypasses)~~ **(done)**, **B6** (new-expr / mem-init
    fallback) **PARTIAL**, ~~**B4** (return object)~~ **(done)**, ~~**B5**
-   (declared object)~~ **(done)**, then **B7** (one lifetime authority —
-   Fable-only), B8 (close the door).
+   (declared object)~~ **(done)**, ~~**B7** (one lifetime authority)~~
+   **(done)**, then B8 (close the door).
+   **B7 is DONE** (2026-08-30, Fable, on B5): `FullExprFrame` /
+   `SpanFrame` are the one lifetime authority (five mechanisms → one
+   frame with `FrameKind` + `SlotPolicy`); `mint_temp` takes the policy,
+   `register_with_frame` is the one registration; the `return` operand,
+   every mem-initializer (#1001) and the `__il_arr` backing array (#1002)
+   have frames they never had. Byte-identical for the migration, three
+   behaviour fixes after it; #1144 filed for the std allocator model the
+   #1002 fix exposed. Detail in `consolidation/ownership.md` step 7.
    **B5 is DONE** (2026-08-30, Fable, on B4): `own_declared_object` =
    `own_into(.., VarDeclInit, ElidedInto, into = v)`; the four copy-init
    legs (#469 / CB-126 / CB-188 / CB-187) and the #1000 + #662 tail legs

@@ -734,6 +734,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         break;
     }
     if (delegating_mi) {
+        SpanFrame item(*this, *block, *delegating_mi);   // #1001
         std::vector<IrNodePtr> arg_irs;
         std::vector<TypePtr>   arg_types;
         std::vector<const Node*> arg_asts;
@@ -844,6 +845,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         auto vb_block = make_node(IrKind::Block, mem_init_list);
         for (Class* vb : cls->virtual_subobjects) {
             if (!vb) continue;
+            SpanFrame item(*this, *vb_block, mem_init_list);   // #1001
             const Node* mi = find_meminit_for(vb->name);
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
@@ -879,6 +881,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     for (std::size_t bi = 0; bi < cls->bases.size(); ++bi) {
         Class* base = cls->bases[bi];
         if (!base) continue;
+        SpanFrame item(*this, *block, mem_init_list);   // #1001
         // Skip virtual bases — Phase 1 handles them.
         if (bi < cls->base_is_virtual.size()
             && cls->base_is_virtual[bi]) continue;
@@ -1115,6 +1118,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
         if (fi < cls->field_origin.size()
             && cls->field_origin[fi] != cls) continue;
+        SpanFrame item(*this, *block, mem_init_list);   // #1001
         SlotStamp stamp{block.get(), block->children.size(),
                         static_cast<int>(fi)};
         // The mem-initializer naming this field, if any. Only a
