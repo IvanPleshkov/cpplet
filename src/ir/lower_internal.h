@@ -2299,22 +2299,19 @@ private:
     // conditional's consumer decides its form).
     IrNodePtr own_conditional_arm(IrNodePtr val, TypePtr target,
                                   const Node& src);
-    // #1050 B6 — the two VALUE slots this step routes through the
-    // funnel, both `own_into(.., ConsumerOwns)` asked for `as_value`:
-    //   * `own_new_init` — `New` modes 2 / 5 copy `children[0]`'s
-    //     value into the freshly allocated cell (#1047), so the heap
-    //     object is that value's one owner;
-    //   * `own_assign_rhs` — an `Assign` whose LHS is a by-address
-    //     class slot overwrites its payload wholesale, so the value
-    //     stored must be an object this lowering constructed, not an
-    //     image of a live one (the memberwise `operator=` bodies of
-    //     lower_collect.cpp and the mem-init fallback of
-    //     lower_bodies.cpp are its callers).
+    // #1050 B6 — `New` modes 2 / 5 copy `children[0]`'s value into the
+    // freshly allocated cell (#1047), so the heap object is that
+    // value's one owner: `own_into(.., NewInit, ConsumerOwns)` asked for
+    // `as_value`. The other B6 slot, the mem-init FALLBACK of
+    // lower_bodies.cpp (`ConsumerKind::AssignRhs`), calls `own_into`
+    // directly because it needs the `decision()` — a `Refused` keeps
+    // today's image there until #1128 fixes the pick that refuses it.
     // Both DECLINE — byte-identical IR — for a class whose copy is
     // bitwise; the funnel is the contract that keeps them from
-    // regressing when it is not.
+    // regressing when it is not. The memberwise `operator=` bodies of
+    // lower_collect.cpp are NOT on the funnel (B7/B8: copy-ASSIGNMENT
+    // semantics it does not have).
     IrNodePtr own_new_init(IrNodePtr val, TypePtr target, const Node& src);
-    IrNodePtr own_assign_rhs(IrNodePtr val, TypePtr target, const Node& src);
     // #1000 — [class.copy.elision]/1 for a class-PRVALUE conditional.
     // Each arm computes its result object in a registered temp of its
     // own, and `Return::var_ref` / the `Construct` slot-reuse carve-out

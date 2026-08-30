@@ -652,21 +652,6 @@ IrNodePtr Lowerer::own_new_init(IrNodePtr val, TypePtr target,
 }
 
 // #1050 B6 — see lower_internal.h. The assignment-RHS entry: an
-// `Assign` whose LHS is a by-address class slot replaces that slot's
-// payload wholesale, so the value stored has to be an object this
-// lowering CONSTRUCTED (copy or move) and not an image aliasing a live
-// one. `ConsumerOwns` for the same reason an element takes it — the
-// slot written to is the one owner from the store on, and a
-// full-expression destructor behind it would free the payload the LHS
-// now holds.
-IrNodePtr Lowerer::own_assign_rhs(IrNodePtr val, TypePtr target,
-                                  const Node& src) {
-    OwnedValue owned = own_into(std::move(val), target, src,
-                                ConsumerKind::AssignRhs,
-                                SlotPolicy::ConsumerOwns);
-    return owned.as_value(*this, src);
-}
-
 // #1042 — see lower_internal.h. Convert FIRST, then own: the funnel's
 // [class.copy.elision]/1 arm is what revokes the registration the
 // converting route stamps on the prvalue it builds, so the tail has to
