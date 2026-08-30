@@ -201,6 +201,43 @@ NodePtr strip_top_reference(NodePtr t) {
     return t;
 }
 
+// #1122 — reduce every alias-template id inside a freshly INFERRED
+// type, in place, before the deduction rules below look at its shape.
+//
+// This is the declaration-side twin of #818's `reduce_alias_ids_in_type`
+// (intrinsics.cpp): a type cpplet INFERS from an instantiated return
+// slot still carries the alias spelling the template-argument path
+// would have reduced had the same type been WRITTEN. `std::move`'s
+// instantiated return type is `ReferenceType(&&) -> remove_reference_t<
+// vector<P>&>`, never `vector<P>&&`, so `auto local = std::move(v);`
+// stamped `remove_reference_t<vector<P>&>` on the local. That spelling
+// lowers fine (lower_type.cpp reduces it), but the SEMANTIC side never
+// re-asks: a later `auto it = local.begin();` — the shape
+// `desugar_range_for` synthesises for every `for (x : local)` — found
+// no class on the receiver and left `it` (and therefore the loop
+// variable) untyped, which is how `(Reference ?).first` reaches the
+// interpreter as a Placeholder.
+//
+// Two ordering facts matter. Children first, so a nested alias
+// argument is reduced before its parent is asked. And this runs BEFORE
+// `decay_auto_inference` / `strip_top_reference`, because the
+// reference the decay must strip can be *inside* the alias body
+// (`add_lvalue_reference_t<int>` -> `int&` -> `int`).
+//
+// `try_reduce_alias_template_id` commits only on a fully reduced shape
+// and returns null otherwise, so anything it cannot resolve is left
+// byte-identical — this never guesses.
+void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st, int depth) {
+    if (!slot || depth > 8) return;
+    for (auto& c : slot->children) {
+        reduce_inferred_alias_ids(c, st, depth + 1);
+    }
+    if (slot->kind != NodeKind::TemplateId) return;
+    if (NodePtr reduced = try_reduce_alias_template_id(*slot, st)) {
+        slot = std::move(reduced);
+    }
+}
+
 // Apply [dcl.spec.auto.deduct]/(5.1) deduction rules to a freshly-
 // inferred initializer type when the user wrote bare `auto` (no
 // reference / cv-qualifier wrappers around it). Strip top-level
@@ -362,6 +399,10 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     }
     if (!inferred) return false;
     if (mentions_dependent_name(*inferred)) return false;
+    // #1122 — the inferred spelling may still name an alias template
+    // (`remove_reference_t<vector<P>&>&&` from `std::move`). Reduce it
+    // here, before the deduction rules read the shape.
+    reduce_inferred_alias_ids(inferred, st, 0);
     // #577 — an inferred type that still contains an `auto` anchor is
     // a non-answer (e.g. the initializer calls a function whose own
     // return type hasn't been deduced yet). Splicing it would swap

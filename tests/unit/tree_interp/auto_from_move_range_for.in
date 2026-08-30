@@ -1,0 +1,45 @@
+// #1122 — `auto local = std::move(<container>)` deduced the SPELLING of
+// `std::move`'s instantiated return type (`remove_reference_t<vector<P>&>`)
+// instead of the type it names. The semantic side never re-asks, so the
+// `auto __it = __range.begin()` that `desugar_range_for` synthesises found
+// no class on the receiver: the loop variable came out `(Reference ?)` and
+// `w.first` reached the interpreter as a Placeholder. This is the shape the
+// `scopes` self-interp rung traps on (src/parser/driver.cpp:364).
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+struct Ctx {
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>>& dirty;
+};
+
+int main() {
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> dw(2);
+    dw[0].push_back({3u, 7u});
+    dw[0].push_back({1u, 4u});
+    Ctx ctx{dw};
+
+    // 1. range-for over an `auto`-from-`std::move` local, with a member
+    //    access on the element (50 / 51).
+    auto local = std::move(ctx.dirty[0]);
+    unsigned lo = 0;
+    unsigned hi = 0;
+    for (const auto& w : local) {
+        lo += w.first;
+        hi += w.second;
+    }
+    if (lo != 4u) return 50;
+    if (hi != 11u) return 51;
+
+    // 2. the same deduction reached through an explicit iterator local
+    //    (52 / 53).
+    auto it = local.begin();
+    if (it->first != 3u) return 52;
+    if ((*it).second != 7u) return 53;
+
+    // 3. the moved-from vector really was moved out of (54 / 55).
+    if (!ctx.dirty[0].empty()) return 54;
+    if (local.size() != 2u) return 55;
+
+    return 42;
+}

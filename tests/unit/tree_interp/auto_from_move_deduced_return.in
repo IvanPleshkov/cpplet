@@ -1,0 +1,44 @@
+// #1122, second route into the same producer: the alias spelling arrives
+// through a function's DEDUCED return type rather than straight off
+// `std::move`. `take()` deduces `remove_reference_t<vector<P>&>`; the
+// `auto local = take();` below used to stamp that spelling verbatim, and
+// the range-for's synthesised `auto __it = __range.begin()` then found no
+// class on the receiver — `w.a` became a `(Reference ?).a` Placeholder.
+#include <utility>
+#include <vector>
+
+struct P {
+    int a;
+    int twice() const { return a * 2; }
+};
+
+static std::vector<P> g;
+
+auto take() { return std::move(g); }
+
+int main() {
+    g.push_back(P{5});
+    g.push_back(P{6});
+
+    auto local = take();
+
+    // 1. element member access through the range-for variable (50).
+    int total = 0;
+    for (const auto& w : local) total += w.a;
+    if (total != 11) return 50;
+
+    // 2. member CALL on the element, which needs the element's class too (51).
+    int twice = 0;
+    for (const auto& w : local) twice += w.twice();
+    if (twice != 22) return 51;
+
+    // 3. the iterator local itself is typed (52 / 53).
+    auto it = local.begin();
+    if (it->a != 5) return 52;
+    if ((it + 1)->a != 6) return 53;
+
+    // 4. the global really was moved out of (54).
+    if (!g.empty()) return 54;
+
+    return 42;
+}
