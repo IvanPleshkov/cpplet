@@ -241,6 +241,61 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
    payloads) — both verified wrong against clang and skipped with the
    mechanism written out. So `Unknown` on this file's remaining sites is
    gated on step 3, not on step 5.
+
+   **lower_stmt.cpp — 1 of its 57 `TypeKind::Struct` reads armed** (a second was prototyped and is deliberately NOT landed, below). The
+   full site table is in `run/local/1051-c5-stmt-appendix.md`; the
+   inventory's "25 sites" turned out to be two DECISIONS with many legs
+   each, so arming the legs individually would have reported one object
+   up to seventeen times.
+   - `lower_return`'s by-value leg: the seven `ret_t && …Struct` guards
+     (#475 slice, #460 NRVO stamp, `Construct` stamp, #1011 ExprBlock
+     stamp, #1000 conditional elision, #469 copy-ctor) are ONE decision
+     — a null `ret_t` fails all seven at once and the operand falls to
+     `to_rvalue`, handing the caller a bitwise image of a class object
+     whose source still runs its scope-exit dtor. `TypePos::ReturnValue`,
+     armed on `ClassAnswer::Yes`.
+   - `lower_var_decl`'s generic-init tail: the seventeen `v_ptr->type &&
+     …Struct` ctor/aggregate/conversion legs are a LADDER with one exit,
+     and the scope-exit dtor registration twenty lines below reads the
+     same `v_ptr->type`. So a declaration whose own type never lowered
+     gets no constructor AND no destructor for a known class object.
+     Prototyped at `TypePos::InitValue` on `ClassAnswer::Yes` plus
+     `class_passed_by_address` and **NOT LANDED**: it traps the `parser`
+     rung, which was green. `src/parser/driver.cpp:365` declares
+     `auto local_windows = std::move(ctx.dirty_windows[ri]);` — a
+     `pair<uint32_t,uint32_t>` vector element whose local never got a
+     type. The bitwise image is CORRECT there (two scalars, nothing
+     owned), so the debt is the producer, not this consumer. It stays
+     folded until step 3 (#997/#1032) types those declarations.
+   - NOT armed, and why it matters: `emit_local_dtor_call`'s
+     `!local->type` early-out (the inventory's :2744/:4464) is
+     **unreachable for a class** — every one of the 36 `block_locals_`
+     registration sites is itself gated on `v_ptr->type` being `Struct`
+     or `Array`, so an untyped local never enters the list. The missing
+     dtor is decided at the registration, which is the second arm above.
+   - Two gates a future attempt at that site needs, both learned here.
+     The **dependent-key exemption has a hole**: the census's proxy
+     `tree_has_dependent_name_ref(*fn->ast_back)` does not fire inside
+     `subrange<<expr>, <expr>, …>::next`, because the injected-class-name
+     `subrange` in `subrange r = *this;` is not a dependent `NameRef`.
+     Step 4's `Function::key_is_dependent` stamp is the real gate; until
+     it lands, a C5 site that can see a dependent instance body needs a
+     second, independent condition. The second gate is the PRODUCER
+     itself — `auto` deduced from a `unique_ptr`-returning call or from
+     `std::move(subscript)` stays untyped in cpplet's own src/ (#1122),
+     and only the `parser` rung saw it: neither suite nor census did, so a
+     future attempt runs the rungs BEFORE claiming the site.
+
+   Measured: unit 1969/0/2 against a 1967/0/2 baseline (+2 new tests, no
+   verdict changed); `CPPLET_DBG_UNTYPED` over the 9 probes and the 4
+   census TUs is byte-identical, and the `lower_stmt.cpp` TU keeps its
+   158 Placeholders — the armed site does not occur in cpplet's own
+   source, so this closes a gap rather than paying down a measured
+   count, exactly as files 1 and 2 did. Tests:
+   `tree_interp/return_untyped_ret_type_class_diagnosed` (prefix RAN it
+   and answered 51 — the copy ctor never ran — clang rejects) and
+   `tree_ir/return_untyped_ret_type_class`, which also pins that a known
+   scalar return type keeps its #790 user conversion.
 6. **Promote the census to a check** — once the non-exempt count is 0, run it
    before `lower_to_ir` (src/compiler.cpp:1177). The 13 `validate_*` passes
    all run in the PRE segment, BEFORE `resolve_auto`, so none can host it.

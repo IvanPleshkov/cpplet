@@ -339,6 +339,35 @@ sessions, delegable steps in the night runs):
    lower_stmt.cpp / cps_interp.cpp (`__deque_iterator` / `string_view`
    `operator==` unresolved in cpplet's own src/) are the same family and
    are on #1120's list.
+
+   **C5 file 3 of 4 (lower_stmt.cpp) is DONE** (2026-08-30, base
+   92273ed1): the inventory's "25 sites" are really TWO decisions with
+   many legs each, and arming the legs one by one would have reported
+   one object up to seventeen times. `lower_return`'s by-value leg — the
+   seven `ret_t && …Struct` guards (#475 slice, #460 NRVO stamp,
+   `Construct` stamp, #1011 ExprBlock stamp, #1000 conditional elision,
+   #469 copy-ctor) — fails ALL SEVEN at once on a null `ret_t`, so the
+   operand fell to `to_rvalue` and the caller got a bitwise image of a
+   class object whose source still ran its scope-exit destructor;
+   armed on the `ClassAnswer::Yes` half only, per files 1 and 2.
+   The SECOND decision — `lower_var_decl`'s seventeen `v_ptr->type &&
+   …Struct` legs, a ladder with one exit whose dtor registration twenty
+   lines below reads the same `v_ptr->type`, so an untyped declaration
+   gets neither a constructor nor a destructor — was prototyped the same
+   way and **deliberately not landed**: it traps the `parser` rung on
+   `auto local_windows = std::move(ctx.dirty_windows[ri]);`
+   (src/parser/driver.cpp:365), a `pair<uint32_t,uint32_t>` whose
+   bitwise image is CORRECT because nothing is owned. That is the rule
+   working: the debt there is the producer (#997/#1032), not the
+   consumer. `emit_local_dtor_call`'s `!local->type` early-out (the
+   inventory's :2744/:4464) needs no arming either — it is unreachable
+   for a class, because all 36 `block_locals_` registration sites are
+   themselves gated on `v_ptr->type` being `Struct`/`Array`. Unit
+   1969/0/2 against a 1967/0/2 baseline, std vector 55/0 + string 23/0,
+   `CPPLET_DBG_UNTYPED` byte-identical over the 9 probes and 4 census
+   TUs, rung `parser` still 42. Per-site table (all 57 `TypeKind::Struct`
+   reads), census tables, two measurement traps and four producer
+   findings in run/local/1051-c5-stmt-appendix.md.
 4. **A2** (overload's walk → engine with `scope_walk_path()`; the a09d620
    shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
    moves: read every golden), A4 (fill/strip), A6 (IR heads,

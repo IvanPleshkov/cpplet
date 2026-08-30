@@ -2004,6 +2004,46 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // the call result is used as an lvalue.
             out->children.push_back(bind_ref(std::move(expr), ret_t, n));
         } else {
+            // C5 of #1051 — EVERY class-aware leg of this by-value
+            // return path is gated on `ret_t && ret_t->kind ==
+            // TypeKind::Struct`: the #475 slice below, the #460 NRVO
+            // stamp, the `Construct` and #1011 ExprBlock temp stamps,
+            // the #1000 conditional elision and the #469 copy-ctor
+            // leg. So a NULL `ret_t` does not mean "a scalar is being
+            // returned" — it means the function's return type never
+            // lowered, and all seven guards decline at once. The
+            // operand then falls through to `to_rvalue` at the tail
+            // of this branch, which hands the caller a BITWISE IMAGE
+            // of a class object while the source keeps its scope-exit
+            // destructor: the caller's copy and the callee's local
+            // own the same buffers, and #451 makes the second free
+            // real.
+            //
+            // Armed on the `ClassAnswer::Yes` half ONLY, the rule
+            // files 1 and 2 of this step settled on: we refuse only
+            // when the operand is a KNOWN class being sent down the
+            // scalar/bitwise arm. An operand that is itself untyped
+            // (`ClassAnswer::Unknown`) is producer debt — #997 /
+            // #1032 — and refusing it here would trap programs that
+            // are correct today; that half stays folded, and the
+            // census keeps counting it in the `return` row.
+            //
+            // A KNOWN scalar return type is not this guard's business
+            // (`require_typed` answers null for any usable type), and
+            // a reference return took the branch above.
+            if (expr
+                && class_of_operand(*expr).answer == ClassAnswer::Yes) {
+                IrNodePtr ret_probe = make_node(IrKind::Return, n);
+                ret_probe->type = ret_t;
+                if (IrNodePtr ph = require_typed(*this, *ret_probe,
+                                            TypePos::ReturnValue,
+                                            "return object of ",
+                                            class_of_operand(*expr).cls,
+                                            n)) {
+                    out->children.push_back(std::move(ph));
+                    return wrap_return_with_post_checks(std::move(out), n);
+                }
+            }
             // #475 — `B mk() { D d; return d; }` slices. Run it
             // BEFORE the NRVO stamp below: a slice is a real copy of
             // a subobject, so the local is NOT elided and must keep

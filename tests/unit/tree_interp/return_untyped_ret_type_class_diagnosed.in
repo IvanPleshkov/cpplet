@@ -1,0 +1,38 @@
+// C5 of #1051 — a by-value return whose FUNCTION return type never
+// lowered, with a KNOWN class object as the operand.
+//
+// `Handle` is never declared, so `lower_type` hands `Function::
+// return_type` a null and every class-aware leg of `lower_return`'s
+// by-value path — the #475 slice, the #460 NRVO stamp, the `Construct`
+// and #1011 ExprBlock temp stamps, the #1000 conditional elision and
+// the #469 copy-ctor leg — is gated on `ret_t->kind == TypeKind::Struct`
+// and declines at once. The operand then fell through to `to_rvalue`:
+// the caller got a BITWISE IMAGE of `b` while `b`'s scope-exit `~Box`
+// freed the buffer the image points at, so `r` aliased freed storage
+// and no copy constructor ever ran.
+//
+// Before the fix cpplet RAN this and returned 50 (`r.get()` did not
+// read 7). clang rejects the program outright ("unknown type name
+// 'Handle'"). Now cpplet reports the untyped return object instead of
+// handing out an image.
+int live = 0;
+
+struct Box {
+    int* p;
+    Box(int v) { p = new int(v); ++live; }
+    Box(const Box& o) { p = new int(*o.p); ++live; }
+    ~Box() { delete p; --live; }
+    int get() const { return *p; }
+};
+
+struct Sink {
+    Handle mk() { Box b(7); return b; }
+};
+
+int main() {
+    Sink s;
+    Box r = s.mk();
+    if (r.get() != 7) return 50;   // 50: the image did not carry the value
+    if (live != 1) return 51;      // 51: the copy ctor never ran
+    return 42;
+}

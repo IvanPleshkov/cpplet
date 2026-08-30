@@ -1,0 +1,27 @@
+// C5 of #1051 — the by-value return arm, both halves.
+//
+// `bad()`: the return type (`Handle`, never declared) does not lower,
+// and the operand is a KNOWN class — the seven `ret_t && …Struct`
+// guards of `lower_return` all decline at once and the operand used to
+// fall through to `to_rvalue` as a bitwise image. Now a Placeholder.
+//
+// `good()`: a KNOWN scalar return type with a class operand keeps the
+// #790 user-conversion path — `require_typed` answers null for any
+// usable type, so this arm is untouched.
+//
+// `plain()`: a KNOWN class return type is likewise untouched.
+struct Box {
+    int v;
+    Box(int x) : v(x) {}
+    operator int() const { return v; }
+};
+
+struct Sink {
+    Handle bad() { Box b(7); return b; }
+};
+
+int good() { Box b(3); return b; }
+
+Box plain() { Box b(5); return b; }
+
+int main() { return 0; }
