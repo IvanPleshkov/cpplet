@@ -1,0 +1,44 @@
+// [stmt.dcl]/4 at a `static` / `thread_local` declared object built IN
+// PLACE (#1050 B5, review round 2) — if the initializer exits by
+// throwing, the variable is not initialised and the NEXT pass through
+// the declaration retries. The interpreter's `KVarBind` continuation is
+// what resets the once-flag on a throw (#651 / #664), so it is pushed
+// for an in-place initializer too (`VarDecl once (Construct ctor
+// var_ref = once)`) and only its STORE is skipped: round 1 of the fix
+// skipped the whole Ctrl and `once` counted as initialised while holding
+// the half-built image (`f(good)` returned 100, `copies == 0`).
+//
+// `Self` also pins the in-place property for a `static` of a class that
+// points into its own storage, and for a prvalue conditional
+// (`elide_prvalue_into` retargets both arms at the variable —
+// `in_place_init_var`'s `Ternary` arm). Host (clang): 42.
+int copies = 0, dtor = 0;
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v) { if (o.v == 99) throw 8; ++copies; }
+    ~S() { ++dtor; }
+};
+int f(S& src) { static S once = src; ++once.v; return once.v; }
+int g(S& src) { thread_local S once = src; ++once.v; return once.v; }
+struct Self {
+    int v; int* here;
+    Self(int x) : v(x), here(&v) {}
+    Self(const Self& o) : v(o.v), here(&v) {}
+    bool ok() const { return here == &v; }
+};
+int h(bool c) { Self s = c ? Self(4) : Self(5); static Self st = s; return s.ok() && st.ok() ? s.v + st.v : 0; }
+int main() {
+    S bad(99), good(10);
+    try { f(bad); return 50; } catch (int e) { if (e != 8) return 51; }
+    if (copies != 0 || dtor != 0) return 52;
+    if (f(good) != 11) return 53;
+    if (f(good) != 12) return 54;
+    try { g(bad); return 55; } catch (int e) { if (e != 8) return 56; }
+    if (g(good) != 11) return 57;
+    if (g(good) != 12) return 58;
+    if (copies != 2) return 59;
+    if (h(true) != 8) return 60;
+    if (h(false) != 9) return 61;
+    return 42;
+}

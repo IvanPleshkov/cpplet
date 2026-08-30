@@ -1,0 +1,36 @@
+// #1050 B5 (review / parser rung) — a class that points INTO ITS OWN
+// storage (`std::variant`'s `__active_` here modelled by `Self::here`)
+// must be copy-initialised IN PLACE: the funnel's `VarDecl v (Construct
+// ctor var_ref = v (&src))` builds the object in `v`'s own cell, and the
+// interpreter must not then re-bind `v` from the value the initializer
+// yields — that value is a COPY of the just-built object, whose
+// self-pointer aims at the cell the copy replaced. Before the fix that
+// re-bind happened for every funnel-built declaration (and, since #662,
+// for the elided prvalue `Self d = Self(src);` too): the interpreted
+// PARSER (a `Token` holding a `variant` payload) threw
+// `bad_variant_access` from its own `std::get`. `static` / `thread_local`
+// declared objects construct in their own slot as well (`construct_
+// slot`), not in a throw-away local cell. Host (clang): 42.
+struct Self {
+    int v;
+    int* here;                       // always &this->v
+    Self(int x) : v(x), here(&v) {}
+    Self(const Self& o) : v(o.v), here(&v) {}
+    Self(Self&& o) : v(o.v), here(&v) {}
+    bool ok() const { return here == &v; }
+};
+int f() {
+    Self src(1);
+    static Self st = src;            // static, copy
+    Self a = src;                    // copy
+    Self b = static_cast<Self&&>(src);   // move
+    Self c = Self(a);                // elided prvalue (#662's shape)
+    Self d{a};                       // brace copy
+    if (!a.ok() || !b.ok() || !c.ok() || !d.ok() || !st.ok()) return 1;
+    return a.v + b.v + c.v + d.v + st.v;    // 5
+}
+int main() {
+    if (f() != 5) return 50;
+    if (f() != 5) return 51;         // the static is constructed once, stays valid
+    return 42;
+}

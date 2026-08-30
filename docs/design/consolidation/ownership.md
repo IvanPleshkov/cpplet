@@ -233,8 +233,56 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
    `= default` copy ctor has no runtime body), #1142 (a class with a
    virtual base gets no synthesized copy ctor — wrong values before,
    loud now), #1143 (comma with a reference operand traps in the bind).
-5. **Declared object**: collapse `lower_var_decl`'s four AST-shape legs into one
-   `own_into(.., ElidedInto)`. Top golden churn (`tree_ir`); full std mandatory.
+5. **Declared object**: DONE (#1050 B5, 2026-08-30, on top of B4). The
+   four AST-shape copy-init legs of `lower_var_decl` — #469 `S b{a}`,
+   CB-126 `S q = name;`, CB-188 `S t = ref_call();`, CB-187 `S t =
+   static_cast<S&&>(x);` — and the two tail legs (#1000's glvalue
+   conditional via `own_aggregate_element`, #662's `elide_prvalue_into`)
+   are one `own_declared_object(init, v, operand)` = `own_into(..,
+   ConsumerKind::VarDeclInit, SlotPolicy::ElidedInto, AsWritten, into =
+   v)`. `ElidedInto` with a NAMED slot RETARGETS: the prvalue's result
+   slot (`Construct` / `Materialize` / owning `ExprBlock` / every arm of
+   a `Ternary` of those) is pointed at `v` and every registration of the
+   elided temps revoked — decided by the SLOT, not by the node's type,
+   and BEFORE the by-address gate, exactly where #662 ran (a trivially
+   copied `V d = V(13);` elides too; the aggregate and converting-ctor
+   routes hand back untyped blocks). A glvalue is copy/move-CONSTRUCTED
+   straight into `v` — `VarDecl v (Construct ctor var_ref = v (…))`, the
+   node #662's elision already gave `S t = S(1);`, replacing the legs'
+   `Block{ VarDecl v; ExprStmt(Call ctor(&v, …)) }` — with the category
+   read off the operand AST (`std::move` / `static_cast<S&&>` / a
+   `T&&`-returning call move, a name / `T&`-returning call copy). Two
+   `OwnTraits` rows for the declared object: `materialize_bitwise =
+   false` (the binding copies the bits of a dtor-only class itself) and
+   `decline_unconstructible = true` — the CB-126 gate (`ctor &&
+   ctor->ast_back`, else bitwise) kept by NAME: no callable copy/move
+   ctor → decline, because `C callable = *p;` in `std/thread`'s
+   `__thread_entry<C>` copies an INSTANTIATED closure that has no
+   synthesized special members (#1127); a DELETED ctor still gets the C8
+   report (`report_deleted_ctor_pick`, one body shared with the
+   ctor-call route, at the declaration). CB-183.a (a differently-typed
+   NAME) now recognises a same-or-derived-class source by its IR type
+   and leaves it to the funnel. Entered on the `Yes` half or for a
+   prvalue naming a slot; an untyped value that elides nothing declines
+   (C5's rule). Behaviour changes: `B b = d;` (derived name) runs `B`'s
+   copy ctor on the slice (was a bitwise image whose buffer `b` freed
+   under `d`'s feet — `copy_init_slices_derived_through_ctor`, pre-B5
+   56 / now 42 = clang); `S b{S(1)}` lowers its operand ONCE (the #469
+   probe used to re-lower it and leave a registered temp nothing
+   constructed — `copy_init_brace_single_lowers_once`, 51 → 42); `T x =
+   arr[i]` and every same-class copy-init now `Construct` into the
+   variable (`declared_object_funnel_shapes`, eight shapes). Census over
+   the 114-file corpus: `VarDeclInit checked 945 → 1484` (the legs'
+   `VarDecl` had no init child to check), `bad 238 → 200`, `funnel-
+   issued 0 → 584`; the 200 are 195 `T tmp = x;` in `vector::push_back
+   (const T&)` / `insert` instantiated for a move-only `T` (copy deleted,
+   the member never called — eager instantiation, the very reason for
+   `decline_unconstructible`) and 5 dtor-only-class copies the binding
+   stores bitwise by design. A/B: 15 unit + 19 std files differ, every
+   hunk one of: `Block{VarDecl; Call}` → `VarDecl(Construct)`, a
+   `Subscript`/`FieldAccess` glvalue → `Construct` copy, the `FieldAccess
+   D.B` slice, temp renumbering (one lowering instead of two), a
+   ternary retargeted directly at the variable.
 6. **New-expr / assignment RHS / mem-init fallback / structured binding /
    coroutine ramp**. PARTIAL (#1050 B6, 2026-08-30). Landed:
    `ConsumerKind::{AssignRhs,NewInit}` gained their `OwnTraits` rows and

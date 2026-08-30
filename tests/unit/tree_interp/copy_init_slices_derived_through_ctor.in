@@ -1,0 +1,26 @@
+// #1050 B5 — `B b = d;` with `D : B` is copy-initialisation of a `B`
+// from the base subobject of `d`: the COPY CONSTRUCTOR runs on the
+// slice ([dcl.init]/17.6.2), so a resource-owning base is deep-copied
+// and both objects are destroyed exactly once. Before B5 the declared
+// object had no funnel: CB-126 required a SAME-class name, so the
+// derived name fell through to the #475 slice and the raw `to_rvalue`
+// tail — a bitwise image of `d`'s base whose pointer `b` then freed
+// under `d`'s feet (clang 42 / pre-B5 56 = check 56: the copy count).
+// The single-element brace spelling `B c{a}` and a copied prvalue
+// `B e{B(7)}` (elided, no extra copy) are pinned beside it. Host: 42.
+int copies = 0, ctors = 0, dtors = 0;
+struct B {
+    int* p;
+    B(int v) : p(new int(v)) { ++ctors; }
+    B(const B& o) : p(new int(*o.p)) { ++copies; }
+    ~B() { delete p; ++dtors; }
+};
+struct D : B { int extra; D(int v) : B(v), extra(v + 1) {} };
+int main() {
+    { D d(5); B b = d; if (*b.p != 5) return 50; if (copies != 1) return 51; }
+    if (dtors != 2) return 52;
+    { B a(1); B c{a}; if (*c.p != 1) return 53; if (copies != 2) return 54; }
+    { B e{B(7)}; if (*e.p != 7) return 55; if (copies != 2) return 56; }
+    if (dtors != 5) return 57;
+    return 42;
+}

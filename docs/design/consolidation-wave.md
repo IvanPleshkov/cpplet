@@ -539,9 +539,19 @@ sessions, delegable steps in the night runs):
    never a hit.
 5. ~~**B2** (`OwnedValue`/`SlotPolicy`, byte-identical)~~ **(done)**, ~~**B3**
    (element/field bypasses)~~ **(done)**, **B6** (new-expr / mem-init
-   fallback) **PARTIAL**, ~~**B4** (return object)~~ **(done)**, then
-   **B5** (declared object — Fable-only), **B7** (one lifetime authority —
+   fallback) **PARTIAL**, ~~**B4** (return object)~~ **(done)**, ~~**B5**
+   (declared object)~~ **(done)**, then **B7** (one lifetime authority —
    Fable-only), B8 (close the door).
+   **B5 is DONE** (2026-08-30, Fable, on B4): `own_declared_object` =
+   `own_into(.., VarDeclInit, ElidedInto, into = v)`; the four copy-init
+   legs (#469 / CB-126 / CB-188 / CB-187) and the #1000 + #662 tail legs
+   of `lower_var_decl` are gone; a retargeted prvalue and a
+   copy-constructed glvalue are ONE IR form (`VarDecl v (Construct …)`).
+   Two traits name what the legs did silently: `materialize_bitwise =
+   false` and `decline_unconstructible = true` (#1127's closure, B8 flips
+   it). Census `VarDeclInit bad 238 → 200, funnel-issued 0 → 584`; two
+   behaviour fixes (`B b = d;` copies through the ctor; `S b{S(1)}`
+   lowers once). Detail in `consolidation/ownership.md` step 5.
    **B4 is DONE** (2026-08-30, base 56d497e0, Fable): the return object is
    `own_into(.., ConsumerKind::ReturnValue, SlotPolicy::ElidedInto, cat)`;
    `lower_return`'s 338-line table (the #475 / #460 / #1011 / #1000 / #469

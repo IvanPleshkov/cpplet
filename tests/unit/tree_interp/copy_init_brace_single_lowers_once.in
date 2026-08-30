@@ -1,0 +1,32 @@
+// #1050 B5 — `S b{a}` (a single-element brace whose element is a
+// same-class object) lowers its operand ONCE. The #469 leg lowered it
+// twice: a PROBE (`lower_expr` of the element, to learn its class) and
+// then again inside `build_class_ctor_call_block`; when the element is
+// a class PRVALUE (`S b{S(1)}`, `S c{make()}`), the probe's own result
+// slot stayed registered for scope-exit destruction while no statement
+// ever constructed it — a `~S` on storage nothing built (#1012's shape
+// at a declaration). With the funnel the probe IS the operand: a
+// prvalue is retargeted at `b` (no copy, no stray temp), a glvalue
+// copies once. The counts below are exact: every `~S` matches a
+// constructor. Host: 42.
+int live = 0, copies = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++live; }
+    S(const S& o) : v(o.v) { ++live; ++copies; }
+    ~S() { --live; }
+};
+S make() { return S(3); }
+int main() {
+    {
+        S a(1);
+        S b{a};
+        if (b.v != 1 || copies != 1 || live != 2) return 50;
+        S c{S(2)};
+        if (c.v != 2 || copies != 1 || live != 3) return 51;
+        S d{make()};
+        if (d.v != 3 || copies != 1 || live != 4) return 52;
+    }
+    if (live != 0) return 53;
+    return 42;
+}

@@ -273,6 +273,18 @@ struct OwnTraits {
     // parameter / element passes through is unchanged.
     bool        nrvo = false;
     bool        elide_conditional = false;
+    // #1050 B5 — when the copy/move stage finds NO callable constructor
+    // for a class that needs one, DECLINE (the raw value goes back to
+    // the consumer's bitwise tail) instead of refusing with a
+    // Placeholder. True for the declared object only: that is the
+    // exact gate the CB-126 / CB-188 / #469 legs had (`ctor &&
+    // ctor->ast_back`, else the bitwise fallback), and cpplet's own
+    // std/thread depends on it today — `C callable = *p;` in
+    // `__thread_entry<C>` copies an INSTANTIATED closure class that
+    // gets no synthesized special members at all (#1127). The census
+    // still counts every such store as `bad`; B8 flips this to false
+    // once #1127 is fixed. Every other row stays loud (#1019).
+    bool        decline_unconstructible = false;
 };
 
 OwnTraits traits_for(ConsumerKind kind) {
@@ -312,6 +324,19 @@ OwnTraits traits_for(ConsumerKind kind) {
             return OwnTraits{TypePos::ReturnValue,
                              "return object of ", true, false, true,
                              true, true};
+        // #1050 B5 — the declared object (`T t = …;`). Slices a derived
+        // source (#475), peels late like the return (a DECLINED value
+        // goes back to `lower_var_decl`'s own `to_rvalue` tail), and
+        // does NOT park a dtor-only class's bitwise copy in a slot: the
+        // VarDecl's own binding copies the bits into `t`, so the store
+        // IS the implicit copy constructor (same reading as `Assign` /
+        // `New`). No NRVO (a declaration is never a return), and the
+        // conditional is retargeted arm by arm at `into` through
+        // `elide_prvalue_into`, not parked in a fresh slot.
+        case ConsumerKind::VarDeclInit:
+            return OwnTraits{TypePos::InitValue,
+                             "initializer of ", true, false, false,
+                             false, false, true};
         default:
             // B2 review nit 1: a consumer kind without traits must not
             // silently borrow the by-value-parameter row — B3/B6 add a
@@ -336,7 +361,7 @@ OwnTraits traits_for(ConsumerKind kind) {
 // ---------------------------------------------------------------------
 OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                              ConsumerKind kind, SlotPolicy policy,
-                             InitCategory cat) {
+                             InitCategory cat, Variable* into) {
     // B2 review nit 2: `ModuleStatic` has no producer until the
     // `__ginit_` hole is closed — with `reg` false and nothing adopting
     // the slot, such a value would be built into an unregistered temp
@@ -375,6 +400,52 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // DERIVED argument at a base-class slot narrows to its base
     // subobject FIRST, so the copy below sees a real `cls` object.
     if (tr.slice_to_base) slice_to_base_subobject(raw, target, src);
+    // #1050 B5 — `ElidedInto` with a NAMED slot: the prvalue's result
+    // object IS `into`'s object ([dcl.init]/16.6.1, #662). Retarget the
+    // slot the prvalue computes in — a `Construct`, a `Materialize`, an
+    // owning `ExprBlock`, or every arm of a `Ternary` of those — at
+    // `into`, and revoke the temps' own registrations: `into`'s
+    // declaration is the one owner. This sits BEFORE the untyped guard
+    // and BEFORE the by-address gate, exactly where the #662 leg ran
+    // (it elided for ANY class: `V d = V(13);` of a trivially-copied
+    // `V` retargets too, or the temp keeps a cleanup entry the
+    // declaration statement then runs on storage `d` copied bitwise),
+    // for two reasons the corpus pins: (1) the elision is decided by the
+    // SLOT the prvalue names, whose type `elide_prvalue_into` checks,
+    // not by the node's own type — the aggregate / converting-ctor
+    // routes hand back an `ExprBlock` / `Construct` with NO type on the
+    // node, and refusing or declining those would leave the temp
+    // registered, destroyed at the end of the declaration statement,
+    // with the variable an image of it (`copy_init_var_decl_explicit_
+    // filter`, `aggregate_omitted_element_runs_ctor`); (2) a
+    // conditional whose lvalue arm `own_conditional_arm` already
+    // materialised into a slot of the FUNNEL's own reads as
+    // `LValueToRValue(Materialize …)`, which the classifier calls an
+    // alias image, and copying it would make two objects of one
+    // declaration (`conditional_prvalue_lvalue_arm_ownership`, check
+    // 70). Nothing to retarget means a glvalue, an image, or a by-value
+    // call — the rows below decide, on the `ClassAnswer::Yes` half only
+    // (C5's rule; an untyped value keeps the consumer's own tail).
+    if (into) {
+        std::vector<Variable*> elided;
+        elide_prvalue_into(*raw, into, elided);
+        if (!elided.empty()) {
+            // EVERY registration of an elided temp goes, in every frame
+            // (what the #662 leg did): a converting-ctor route's temp can
+            // sit in the statement's full-expression frame as well as
+            // the block's, and one surviving entry is one `~T` on
+            // storage the variable now owns.
+            for (Variable* e : elided) {
+                for (auto& frame : block_locals_) {
+                    frame.erase(std::remove(frame.begin(), frame.end(), e),
+                                frame.end());
+                }
+            }
+            into->owned_by_funnel = true;
+            return OwnedValue(std::move(raw), target, into,
+                              OwnDecision::Elided, policy, kind);
+        }
+    }
     if (!class_passed_by_address(cls)) {
         // Trivial copy, trivial destructor: the bitwise `Value` copy IS
         // the semantics and the consumer's slot is its own object.
@@ -382,6 +453,13 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                           OwnDecision::Declined, policy, kind);
     }
     if (!tr.peel_early) peel_forwarded_addrof(raw, &peeled_ref_t);
+    // #1050 B5 — under a NAMED slot, an untyped value that elided
+    // nothing declines back to the declaration's own tail (C5's rule:
+    // the `Yes` half only is armed; an untyped operand is producer debt).
+    if (into && class_of_operand(*raw).answer != ClassAnswer::Yes) {
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Declined, policy, kind);
+    }
     // #1050 B4 (review finding, second shape) — a LATE peel can expose
     // a derived reference the slice above never saw: `return
     // static_cast<D&&>(d);` is `AddrOf(VarRef d)` typed `D&&` at the
@@ -473,6 +551,14 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         shape = ArgShape::AliasImage;
     }
     if (shape == ArgShape::Prvalue) {
+        // #1050 B5 — a prvalue that names no slot of its own under a
+        // NAMED destination: a by-value `Call`, whose callee builds the
+        // return object and hands it back as a value — the binding
+        // stores it in `into`, which is the elision already.
+        if (into) {
+            return OwnedValue(std::move(raw), target, nullptr,
+                              OwnDecision::Elided, policy, kind);
+        }
         // #1050 B4 — a prvalue CONDITIONAL (#1000): each arm computed
         // its result object in a registered temp of its own, and the
         // conditional as a whole names no single slot
@@ -506,9 +592,14 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                                   OwnDecision::Elided, policy, kind);
             }
             IrNodePtr built = copy_or_move_into_slot(
-                std::move(raw), target, src,
+                raw, target, src,
                 static_cast<int>(ArgShape::AliasImage),
-                /*reg=*/policy == SlotPolicy::FullExpr, tr.what, nullptr, cat);
+                /*reg=*/policy == SlotPolicy::FullExpr, tr.what, nullptr, cat,
+                into, tr.decline_unconstructible);
+            if (!built && tr.decline_unconstructible) {
+                return OwnedValue(std::move(raw), target, nullptr,
+                                  OwnDecision::Declined, policy, kind);
+            }
             if (!built || built->kind == IrKind::Placeholder) {
                 return OwnedValue(std::move(built), target, nullptr,
                                   OwnDecision::Refused, policy, kind);
@@ -539,16 +630,29 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // #1050 B6 — a class passed by address for its DESTRUCTOR only has
     // no copy/move constructor to run: `copy_or_move_into_slot` answers
     // it by parking the bitwise copy in a slot. A consumer that copies
-    // the bits ITSELF (an `Assign`, a `New` init) gains nothing from
-    // that slot and nobody would destroy it, so those rows decline and
-    // the store stays the implicit copy it already was.
+    // the bits ITSELF (an `Assign`, a `New` init, a VarDecl's binding)
+    // gains nothing from that slot and nobody would destroy it, so those
+    // rows decline and the store stays the implicit copy it already was.
+    // B5 moved this test BELOW the Prvalue arm: it is about the COPY
+    // stage only. A dtor-only PRVALUE (`D d = c ? gd : D(9);`, where the
+    // lvalue arm was materialised into a slot of its own) is still
+    // elided — its slot retargeted at the consumer's, the temp's
+    // registration revoked — or one declaration would make two `D`
+    // objects and run `~D` twice (`conditional_prvalue_lvalue_arm_
+    // ownership`, check 70).
     if (!tr.materialize_bitwise && !class_has_nontrivial_copy_or_move(cls)) {
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }
     IrNodePtr built = copy_or_move_into_slot(
-        std::move(raw), target, src, static_cast<int>(shape),
-        /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t, cat);
+        raw, target, src, static_cast<int>(shape),
+        /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t, cat,
+        into, tr.decline_unconstructible);
+    if (!built && tr.decline_unconstructible) {
+        // The CB-126-era bitwise fallback, by name (see `OwnTraits`).
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Declined, policy, kind);
+    }
     if (!built || built->kind == IrKind::Placeholder) {
         return OwnedValue(std::move(built), target, nullptr,
                           OwnDecision::Refused, policy, kind);
@@ -632,11 +736,12 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
 // `SlotPolicy` in its pre-B7 bool form: `FullExpr` registers the slot
 // with the enclosing full-expression frame, `ConsumerOwns` leaves it to
 // the field that takes the value.
-IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
+IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                           const Node& src, int shape_i,
                                           bool reg, const char* what,
                                           TypePtr peeled_ref_t,
-                                          InitCategory cat) {
+                                          InitCategory cat, Variable* into,
+                                          bool decline_unconstructible) {
     Class* cls = param_t->class_def;
     const ArgShape shape = static_cast<ArgShape>(shape_i);
     // An image is copied from whatever it is an image of: a mixed
@@ -696,6 +801,21 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
         }
     }
     Function* ctor = pick_constructor(cls, std::vector<TypePtr>{probe});
+    // #1050 B5 — the declared object keeps the C8 / P2573 diagnostic the
+    // ctor-call route used to emit for it: a DELETED copy/move ctor is
+    // reported at the declaration (the report itself is one-sided — it
+    // is filtered for an instance member nothing calls, which is why
+    // `vector<unique_ptr<T>>::push_back(const T&)` compiles), and the
+    // value then declines as an unconstructible one (below) rather than
+    // minting a Placeholder inside a body that may never run.
+    if (decline_unconstructible && ctor && ctor->ast_back
+        && ctor->ast_back->is_deleted) {
+        // At the DECLARATION (the variable's own AST), where the
+        // ctor-call route reported it, not at the initializer.
+        report_deleted_ctor_pick(into && into->ast_back ? *into->ast_back
+                                                        : src,
+                                 *ctor);
+    }
     if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) {
         if (!class_has_nontrivial_copy_or_move(cls)) {
             // The class is passed by address for its DESTRUCTOR only
@@ -711,13 +831,17 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
             // `LValueToRValue` image a registration, which is right for
             // an image that merely stands in for a live object, and
             // wrong for one that IS the copy.
-            Variable* copy = mint_temp(param_t, src, reg);
+            Variable* copy = into ? into : mint_temp(param_t, src, reg);
             auto mat = make_node(IrKind::Materialize, src);
             mat->var_ref = copy;
             mat->type = param_t;
             mat->children.push_back(to_rvalue(std::move(arg)));
             return mat;
         }
+        // #1050 B5 — the declared object keeps its bitwise fallback
+        // (`OwnTraits::decline_unconstructible`, #1127): answer null
+        // with `arg` untouched and let the funnel decline.
+        if (decline_unconstructible) return nullptr;
         // Loud, never a raw copy: a by-address class whose copy/move
         // cannot run has no honest value image.
         std::string reason = what;
@@ -746,7 +870,11 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
         }
         arg = make_materialize(std::move(arg), mat_t, src);
     }
-    Variable* tmp = mint_temp(param_t, src, reg);
+    // #1050 B5 — a NAMED destination (`T t = u;`): the copy/move is
+    // constructed straight into `t`, the shape #662's elision already
+    // gives `T t = T(1);` — so a copy and an elided prvalue are one IR
+    // form, and `t`'s own declaration is the object's one owner.
+    Variable* tmp = into ? into : mint_temp(param_t, src, reg);
     auto cn = make_node(IrKind::Construct, src);
     cn->class_ref = cls;
     cn->callee = ctor;
@@ -831,6 +959,17 @@ OwnedValue Lowerer::own_return_object(IrNodePtr val, TypePtr ret_t,
                                       const Node& operand, InitCategory cat) {
     return own_into(std::move(val), ret_t, operand, ConsumerKind::ReturnValue,
                     SlotPolicy::ElidedInto, cat);
+}
+
+// #1050 B5 — see lower_internal.h. The declared-object entry: the
+// funnel builds INTO the variable (`into = v`), so the token's node is
+// the initializer the VarDecl carries — nothing to adopt, nothing to
+// read back.
+OwnedValue Lowerer::own_declared_object(IrNodePtr val, Variable* v,
+                                        const Node& operand) {
+    return own_into(std::move(val), v ? v->type : nullptr, operand,
+                    ConsumerKind::VarDeclInit, SlotPolicy::ElidedInto,
+                    InitCategory::AsWritten, v);
 }
 
 bool Lowerer::is_registered_block_local(const Variable* v) const {

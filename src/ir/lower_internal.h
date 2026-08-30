@@ -200,13 +200,18 @@ enum class SlotPolicy {
                    // (by-value parameters, conditional arms)
     ConsumerOwns,  // unregistered: the field / aggregate that takes
                    // the value is its one owner (#1004 / #1012)
-    ElidedInto,    // the slot IS the consumer's object: the funnel
-                   // hands `slot()` back for the consumer to ADOPT and
-                   // neither registers a fresh slot nor revokes an
-                   // existing registration — the consumer's adoption
-                   // mechanism decides (B4: a `Return` stamps it as the
-                   // #460 NRVO / elided object the return unwind skips;
-                   // B5: the declared object retargets)
+    ElidedInto,    // the slot IS the consumer's object. Two forms,
+                   // told apart by `own_into`'s `into` argument: with
+                   // `into` null (B4, a `Return`) the funnel hands
+                   // `slot()` back for the consumer to ADOPT and neither
+                   // registers a fresh slot nor revokes an existing
+                   // registration — the `Return` stamps it as the #460
+                   // object the return unwind skips; with `into` set
+                   // (B5, a declared object `T t = …;`) the funnel
+                   // RETARGETS a prvalue's result slot at `into`
+                   // (#662, revoking the temp's registration) or
+                   // constructs the copy/move straight INTO it, so the
+                   // declaration's own registration is the one owner
     ModuleStatic   // `__ginit_`: never destroyed, by decision (D5 §4)
 };
 
@@ -1777,6 +1782,10 @@ private:
     // The [over.match.copy]/1 diagnosis both routes emit, deduplicated
     // per site through `deleted_call_reported_`.
     void report_blocked_explicit_init(const Node& site, Class* cls);
+    // C8 / P2573 — "call to deleted constructor 'X'" at `site`, once
+    // (`deleted_call_reported_`). One body for the ctor-call route and
+    // the funnel (#1050 B5).
+    void report_deleted_ctor_pick(const Node& site, const Function& ctor);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
 
@@ -2233,7 +2242,8 @@ private:
     // `release`); nothing else in the lowerer may build one.
     OwnedValue own_into(IrNodePtr raw, TypePtr target, const Node& src,
                         ConsumerKind kind, SlotPolicy policy,
-                        InitCategory cat = InitCategory::AsWritten);
+                        InitCategory cat = InitCategory::AsWritten,
+                        Variable* into = nullptr);
     // Final binding of one lowered argument to the parameter type it
     // initialises. `src` is the argument's AST — its value category
     // ([expr.call]/7: lvalue → copy, xvalue → move) is read there.
@@ -2341,6 +2351,25 @@ private:
     // `return_operand_category` in lower_stmt.cpp.
     OwnedValue own_return_object(IrNodePtr val, TypePtr ret_t,
                                  const Node& operand, InitCategory cat);
+    // #1050 B5 — the declared-object entry: `own_into(.., ConsumerKind::
+    // VarDeclInit, SlotPolicy::ElidedInto, AsWritten, into = v)`. The
+    // token's node is the VarDecl's initializer as the funnel built it:
+    // a prvalue retargeted at `v` (#662), a `Construct` of the copy/move
+    // ctor with `var_ref == v`, a Placeholder, or the raw value when the
+    // funnel declined (a class not passed by address — the bitwise store
+    // IS its copy). `operand` is the initializer's AST.
+    OwnedValue own_declared_object(IrNodePtr val, Variable* v,
+                                   const Node& operand);
+    // #662 — retarget a class prvalue's result slot at `dst` so the
+    // prvalue initialises `dst`'s object directly (no temp, no copy):
+    // a `Construct` / `Materialize` carrying a temp `var_ref` of
+    // `dst`'s type, an `ExprBlock` that DECLARES the temp it yields, or
+    // each arm of a `Ternary` of those. Every temp so retargeted is
+    // appended to `elided`; the caller revokes their registrations.
+    // Defined in lower_stmt.cpp; since B5 also the funnel's own
+    // `ElidedInto`-with-`into` arm (lower_byval.cpp).
+    void elide_prvalue_into(IrNode& init, Variable* dst,
+                            std::vector<Variable*>& elided);
     // #1050 B4 — [class.copy.elision]/3 for a `return` operand that is
     // a bare NAME: `Rvalue` when it names a by-value parameter or a
     // registered block-local of the class itself (#621), or a non-const
@@ -2381,11 +2410,18 @@ private:
     // `peel_forwarded_addrof` took OFF this node: the source's value
     // category, which the peeled node's own type no longer spells
     // (#1050 B3 r2). Null means "the node still is the expression".
-    IrNodePtr copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
+    // `arg` is taken by reference since B5: when `decline_unconstructible`
+    // is set and no copy/move constructor can run for a class that
+    // needs one, the stage answers NULL and leaves `arg` untouched for
+    // the funnel to decline (the CB-126-era bitwise fallback of a
+    // declaration, kept alive for #1127); otherwise `arg` is consumed.
+    IrNodePtr copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                      const Node& src, int shape_i, bool reg,
                                      const char* what,
                                      TypePtr peeled_ref_t = nullptr,
-                                     InitCategory cat = InitCategory::AsWritten);
+                                     InitCategory cat = InitCategory::AsWritten,
+                                     Variable* into = nullptr,
+                                     bool decline_unconstructible = false);
     // `static_cast<T&&>(x)` from a forwarding pack lowers to
     // `AddrOf(VarRef x)` typed Reference; at a non-reference parameter
     // the lvalue inside is what is wanted (CB-183 / CB-175). The peel

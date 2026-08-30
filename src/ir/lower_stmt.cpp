@@ -551,8 +551,8 @@ static Variable* expr_block_owned_temp(const IrNode& n) {
     return nullptr;
 }
 
-static void elide_prvalue_into(IrNode& init, Variable* dst,
-                               std::vector<Variable*>& elided) {
+void Lowerer::elide_prvalue_into(IrNode& init, Variable* dst,
+                                 std::vector<Variable*>& elided) {
     if (init.kind == IrKind::Construct) {
         if (init.var_ref && init.var_ref->is_temp && init.var_ref != dst
             && init.var_ref->type == dst->type) {
@@ -3365,8 +3365,9 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // is copy-init from a same-class operand.
         bool copy_init_single = false;
         const Node& il = *n.children[2];
+        IrNodePtr probe;
         if (il.children.size() == 1 && il.children[0]) {
-            IrNodePtr probe = lower_expr(*il.children[0]);
+            probe = lower_expr(*il.children[0]);
             if (probe && probe->type
                 && probe->type->kind == TypeKind::Struct
                 && probe->type->class_def == v_ptr->type->class_def) {
@@ -3375,30 +3376,37 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         }
         if (copy_init_single) {
             // #469 — `S b{a}` is direct-init from a same-class
-            // operand, i.e. the copy/move ctor must run. Falling
-            // through to the generic init path lowers it as a raw
-            // `to_rvalue` of the source: a bitwise Value copy that
-            // skips the ctor entirely, so heap-owning members end
-            // up shared (and a counting copy ctor never fires),
-            // while the equivalent `S b = a;` / `S b(a)` spellings
-            // both go through the picker. Route this shape through
-            // the same `build_class_ctor_call_block` they use; the
-            // gate mirrors the CB-126 NameRef copy-init path below
-            // (a callable same-class ctor must exist), so classes
-            // without one keep the bitwise fallback.
-            // `S b{a}` — the operand is a NAMED same-class object, an
-            // lvalue, so this probes for the COPY ctor.
-            std::vector<TypePtr> probe_args{
-                module_->types.reference_to(v_ptr->type, RefKind::LValue)};
-            Function* ctor =
-                pick_constructor(v_ptr->type->class_def, probe_args);
-            if (ctor && ctor->ast_back) {
-                if (auto block = build_class_ctor_call_block(n, v_ptr, il)) {
-                    if (!block_locals_.empty()) {
-                        block_locals_.back().push_back(v_ptr);
-                    }
-                    return block;
+            // operand: the copy/move ctor must run, not a bitwise
+            // image of `a`. #1050 B5 — the probe above IS the lowered
+            // operand; the funnel classifies it (a glvalue → the
+            // copy/move ctor `Construct`ed straight into `b`; a
+            // prvalue `S b{S(1)}` → its result slot retargeted at
+            // `b`, #662; no callable ctor → a Placeholder) and
+            // DECLINES a class not passed by address, which keeps the
+            // bitwise fallback below exactly as before. Lowered once:
+            // the old route re-lowered the operand through
+            // `build_class_ctor_call_block`, leaving the probe's own
+            // registered temps to a destructor nothing constructed
+            // (#1012's shape).
+            OwnedValue owned =
+                own_declared_object(std::move(probe), v_ptr, *il.children[0]);
+            if (owned.decision() != OwnDecision::Declined) {
+                auto vd = make_node(IrKind::VarDecl, n);
+                vd->var_ref = v_ptr;
+                // [except.ctor]/2 — the object exists only once its
+                // constructor COMPLETED: the same progress mark the
+                // ctor-call route stamped on its `ExprStmt(Call ctor)`
+                // (#696), now on the VarDecl whose initializer is the
+                // `Construct` (B5 review: a throwing copy ctor left a
+                // guarded dtor unarmed — `~S` ran on a never-built `c`).
+                if (owned.decision() != OwnDecision::Refused) {
+                    mark_ctor_progress(*vd, v_ptr, 0);
                 }
+                vd->children.push_back(to_rvalue(owned.release()));
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return vd;
             }
         }
         if (!copy_init_single) {
@@ -3781,146 +3789,16 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             return block;
         }
     }
-    // CB-126 — copy-init form `C<T> q = expr;` where `expr` is a
-    // bare NameRef to a same-class local. The init slot here is a
-    // bare NameRef (not wrapped in InitList / ParenGroup /
-    // ParenExpr — those shapes were handled above). The previous
-    // fallback lowered `q` as a default-init slot with the init
-    // rvalue bit-copied in, skipping the user-defined copy/move
-    // ctor body and forcing every `shared_ptr<T> q = p;` site to
-    // fail at runtime.
-    //
-    // Narrowing rationale:
-    //   - NameRef only: copy-init from a non-NameRef (CallExpr,
-    //     cast, operator chain, etc.) lowers through the generic
-    //     path. Probing the type with `lower_expr` perturbs the
-    //     binding-pass / template-instantiation caches and broke
-    //     std/list's range-for desugaring; reading the source
-    //     variable's IR type via `var_map_[resolved_decl]` avoids
-    //     the side effect entirely.
-    //   - Concrete ctor required: skips when `pick_constructor`
-    //     can only fall back to `try_instantiate_ctor_template`
-    //     (which misfires on templated forwarding-reference
-    //     ctors like `reference_wrapper(U&&)`).
-    if (v_ptr->type
-        && v_ptr->type->kind == TypeKind::Struct
-        && v_ptr->type->class_def
-        && n.children.size() >= 3
-        && n.children[2]
-        && n.children[2]->kind == NodeKind::NameRef) {
-        TypePtr probe_t = nullptr;
-        if (const Declaration* d = n.children[2]->resolved_decl) {
-            if (auto it = var_map_.find(d); it != var_map_.end()) {
-                probe_t = it->second->type;
-            }
-        }
-        if (probe_t && probe_t->kind == TypeKind::Reference) {
-            probe_t = probe_t->pointee;
-        }
-        if (probe_t
-            && probe_t->kind == TypeKind::Struct
-            && probe_t->class_def == v_ptr->type->class_def) {
-            Class* cls = v_ptr->type->class_def;
-            // The source is a NAMED variable (it came out of
-            // `var_map_` via `resolved_decl`), hence an lvalue.
-            TypePtr arg_ref_t =
-                module_->types.reference_to(probe_t, RefKind::LValue);
-            std::vector<TypePtr> probe_args{arg_ref_t};
-            Function* ctor = pick_constructor(cls, probe_args);
-            if (ctor && ctor->ast_back) {
-                Node args_holder;
-                args_holder.kind = NodeKind::ArgList;
-                args_holder.start_loc = n.start_loc;
-                args_holder.end_loc = n.end_loc;
-                args_holder.children.push_back(
-                    deep_copy(*n.children[2]));
-                if (auto block = build_class_ctor_call_block(
-                        n, v_ptr, args_holder)) {
-                    if (!block_locals_.empty()) {
-                        block_locals_.back().push_back(v_ptr);
-                    }
-                    return block;
-                }
-            }
-        }
-    }
-    // CB-188 — copy-init `T t = call(...);` where the call returns
-    // `T&` / `T&&` (the canonical `std::move(x)` shape, or any
-    // factory returning a reference to a same-class object). The
-    // previous fallback dropped the call's value into `t`'s slot
-    // via `LValueToRValue(Call …)` — a raw memcpy of the referent
-    // that skipped the move/copy ctor entirely, so the source and
-    // destination ended up sharing heap-owned fields and tripped a
-    // double-free at dtor time. Route through `pick_constructor` +
-    // `build_class_ctor_call_block` so the right T(T&&) / T(const T&)
-    // ctor fires. Restricted to the case where infer_type yields a
-    // Reference to the SAME class as v_ptr — a different-class call
-    // return goes through the converting-ctor branch below (CB-146 /
-    // CB-183.d) or stays on the bare-copy path.
-    if (v_ptr->type
-        && v_ptr->type->kind == TypeKind::Struct
-        && v_ptr->type->class_def
-        && n.children.size() >= 3
-        && n.children[2]
-        && (n.children[2]->kind == NodeKind::CallExpr
-             // CB-187 — same shape via `static_cast<T&&>(x)` (the
-             // pre-`std::move`-existed move-init idiom). After my
-             // template-id-typed reference-suffix synthesis, the
-             // RHS lowers as `NamedCast(ReferenceType(T), x)`;
-             // `infer_type` peels the ReferenceType wrapper for
-             // value-category purposes, so we have to inspect the
-             // NamedCast's target type directly to recover the
-             // reference-ness here. Same fix as CB-188 — route
-             // through the ctor picker so `T(T&&)` fires.
-             || n.children[2]->kind == NodeKind::NamedCast)) {
-        TypePtr ret_t;
-        if (n.children[2]->kind == NodeKind::NamedCast
-            && !n.children[2]->children.empty()
-            && n.children[2]->children[0]
-            && n.children[2]->children[0]->kind
-                    == NodeKind::ReferenceType) {
-            ret_t = lower_type(*n.children[2]->children[0]);
-        } else {
-            NodePtr ret_t_ast = infer_type(*n.children[2], st_,
-                                             current_scope_);
-            ret_t = ret_t_ast ? lower_type(*ret_t_ast)
-                              : TypePtr{};
-        }
-        if (ret_t && ret_t->kind == TypeKind::Reference) {
-            TypePtr referent = ret_t->pointee;
-            if (referent
-                && referent->kind == TypeKind::Struct
-                && referent->class_def == v_ptr->type->class_def) {
-                Class* cls = v_ptr->type->class_def;
-                // The initializer is a REFERENCE-returning call; carry
-                // its own form through, so a `T&&`-returning call
-                // (`std::move(x)`) probes for the move ctor and a
-                // `T&`-returning one for the copy ctor. The single
-                // collapsed Reference could not tell these apart.
-                TypePtr arg_ref_t = module_->types.reference_to(
-                    referent,
-                    ret_t->ref_is_rvalue ? RefKind::RValue
-                                         : RefKind::LValue);
-                std::vector<TypePtr> probe_args{arg_ref_t};
-                Function* ctor = pick_constructor(cls, probe_args);
-                if (ctor && ctor->ast_back) {
-                    Node args_holder;
-                    args_holder.kind = NodeKind::ArgList;
-                    args_holder.start_loc = n.start_loc;
-                    args_holder.end_loc = n.end_loc;
-                    args_holder.children.push_back(
-                        deep_copy(*n.children[2]));
-                    if (auto block = build_class_ctor_call_block(
-                            n, v_ptr, args_holder)) {
-                        if (!block_locals_.empty()) {
-                            block_locals_.back().push_back(v_ptr);
-                        }
-                        return block;
-                    }
-                }
-            }
-        }
-    }
+    // CB-126 (`T q = name;`), CB-188 (`T t = ref_call();`) and CB-187
+    // (`T t = static_cast<T&&>(x);`) used to be three AST-shape-keyed
+    // copy-init legs here, each with its own `pick_constructor` +
+    // `build_class_ctor_call_block`. #1050 B5 — they are the funnel's
+    // Glvalue row now (`own_declared_object`, at the tail of this
+    // function): any same-class glvalue initializer, whatever its AST
+    // spelling, is copy/move-constructed into the variable, with the
+    // value category read off the operand AST the way every other
+    // consumer reads it.
+
     // CB-146 — copy-init `T a = expr;` where `expr` needs a converting
     // CONSTRUCTOR `T(U)` (e.g. `std::string s = "abc"` → `string(const
     // char*)`, or `S a = 5` → `S(int)`). The InitList / paren / empty /
@@ -4030,7 +3908,30 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
              && src->ast_node->children[0]->resolved_decl
              && src->ast_node->children[0]->resolved_decl
                   == v_ptr->type->class_def->ast_back->resolved_decl);
-        if (!src_is_class_typed
+        // #1050 B5 — a source of the SAME class, or of a class derived
+        // from it, is the funnel's (the tail of this function): the
+        // deleted CB-126 leg used to take those before this one, and
+        // the AST test above misses a plain `struct S` whose type node
+        // carries no `resolved_decl`. Read the variable's IR type, as
+        // CB-126 did.
+        bool src_is_same_or_derived = false;
+        if (src->kind == DeclKind::Variable) {
+            if (auto it = var_map_.find(src); it != var_map_.end()
+                && it->second && it->second->type) {
+                TypePtr st = it->second->type;
+                if (st->kind == TypeKind::Reference) st = st->pointee;
+                if (st && st->kind == TypeKind::Struct && st->class_def) {
+                    std::vector<std::size_t> path;
+                    bool ambiguous = false;
+                    src_is_same_or_derived =
+                        st->class_def == v_ptr->type->class_def
+                        || path_to_subobject(st->class_def,
+                                             v_ptr->type->class_def, path,
+                                             ambiguous);
+                }
+            }
+        }
+        if (!src_is_class_typed && !src_is_same_or_derived
             && (src->kind == DeclKind::Function
                 || src->kind == DeclKind::Variable
                 || src->kind == DeclKind::Enumerator)) {
@@ -4441,58 +4342,50 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             if (!is_ref) {
                 slice_to_base_subobject(init, v_ptr->type, n);
             }
-            // #1000 (the both-arms-lvalue half) — `C y = c ? a : b;`.
-            // [expr.cond]/3 keeps THAT conditional a glvalue, so it
-            // names one of two live objects and `y` is copy-initialised
-            // from the chosen one. The copy-ctor legs above are all
-            // AST-shape driven (a bare NameRef, a reference-returning
-            // CallExpr, a NamedCast) and none of them spells a
-            // TernaryExpr, so the initializer fell through to the raw
-            // `to_rvalue` below — a bitwise image of `b` whose
-            // destructor then freed `b`'s buffer. `own_aggregate_element`
-            // is the D2 core that turns a glvalue into a real
-            // constructed object in an UNREGISTERED slot, which is
-            // exactly the ownership `y` needs; the #662 elision right
-            // below then points that slot at `y` itself, so the copy
-            // ctor constructs `y` in place. Deliberately narrowed to
-            // the glvalue conditional: a PRVALUE conditional already
-            // owns its arms' objects (`own_conditional_arm`) and must
-            // keep taking the elision path unchanged.
-            if (!is_ref && init && init->kind == IrKind::Ternary
-                && is_glvalue_ternary(*init)
-                && v_ptr->type
-                && v_ptr->type->kind == TypeKind::Struct
-                && v_ptr->type->class_def
-                && n.children.size() >= 3 && n.children[2]) {
-                init = own_aggregate_element(std::move(init), v_ptr->type,
-                                             *n.children[2]);
-            }
-            // #662 — guaranteed copy elision ([dcl.init]/16.6.1,
-            // [class.temporary]/1) for `T t = <class prvalue>;`. The
-            // initializer already owns a registered temp slot, and
-            // the fall-through below fills `t` from it with a RAW
-            // value copy — no copy ctor. That left one constructor
-            // call matched by TWO scope-exit dtors (the temp's, on
-            // this statement's full-expression frame, and `t`'s at
-            // block exit): an RAII counter went NEGATIVE and an
-            // owning type released its buffer twice. The standard
-            // says there is no temporary at all here — the prvalue
-            // initialises `t` directly — so retarget the prvalue at
-            // `t`'s own slot and drop the temp's registration. Same
-            // slot-reuse carve-out `make_materialize` took for #652.
+            // #1050 B5 — the declared object goes through THE funnel.
+            // What used to be two legs here — the #1000 both-arms-
+            // lvalue conditional (`own_aggregate_element` into a slot
+            // of its own, then the #662 retarget) and the #662
+            // guaranteed elision (`T t = <class prvalue>;` retargeted
+            // at `t`, the temp's registration revoked) — plus the
+            // three AST-shape copy-init legs deleted above is one
+            // `own_into(.., ConsumerKind::VarDeclInit, SlotPolicy::
+            // ElidedInto, into = t)`: a prvalue's result slot is
+            // retargeted at `t`; a glvalue (a name, a member, a
+            // reference-returning call, a peeled `static_cast<T&&>`,
+            // a glvalue conditional) is copy/move-constructed straight
+            // INTO `t` — `Construct ctor(var_ref = t)`, the same node
+            // #662's elision already gives `T t = T(1);`; an alias
+            // image is copied; a class whose ctor cannot run is a
+            // Placeholder; a class not passed by address DECLINES and
+            // takes the `to_rvalue` tail below, where the binding's
+            // bitwise store IS its copy. Entered on the
+            // `ClassAnswer::Yes` half only (C5's rule).
+            // Entered for a typed class value (`Yes`) OR a prvalue that
+            // names a result slot of its own whatever its node's type
+            // says — the elision reads the slot, not the type; inside,
+            // an untyped value that elides nothing declines back here.
             if (!is_ref && init
                 && v_ptr->type
                 && v_ptr->type->kind == TypeKind::Struct
-                && v_ptr->type->class_def) {
-                std::vector<Variable*> elided;
-                elide_prvalue_into(*init, v_ptr, elided);
-                for (auto& frame : block_locals_) {
-                    for (Variable* e : elided) {
-                        frame.erase(std::remove(frame.begin(),
-                                                frame.end(), e),
-                                    frame.end());
-                    }
+                && v_ptr->type->class_def
+                && n.children.size() >= 3 && n.children[2]
+                && (class_of_operand(*init).answer == ClassAnswer::Yes
+                    || prvalue_result_slot(*init) != nullptr)) {
+                OwnedValue owned =
+                    own_declared_object(std::move(init), v_ptr,
+                                        *n.children[2]);
+                // [except.ctor]/2 — see the #469 leg above: a
+                // constructed OR elided initializer runs a constructor
+                // into `v`; the VarDecl carries the progress mark and
+                // the interpreter records completion after the bind
+                // (`KCtorProgress` on a VarDecl). Declined (a bitwise
+                // store) and Refused (a Placeholder) run no ctor.
+                if (owned.decision() == OwnDecision::Constructed
+                    || owned.decision() == OwnDecision::Elided) {
+                    mark_ctor_progress(*out, v_ptr, 0);
                 }
+                init = owned.release();
             }
             if (is_ref) {
                 out->children.push_back(

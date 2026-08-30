@@ -1,0 +1,42 @@
+// #1050 B5 — the declared object (`T t = …;`) goes through the ownership
+// funnel: `own_into(.., ConsumerKind::VarDeclInit, SlotPolicy::ElidedInto,
+// into = t)`. One declaration per shape the funnel decides, so a change
+// in any arm shows here before it shows in a step count:
+//   copy     — `S c = a;` a same-class NAME: `Construct S(&a)` with the
+//              COPY ctor, `var_ref` = c itself (built in place — the
+//              node #662's elision already gives `S t = S(1);`; the old
+//              CB-126 leg emitted `Block{VarDecl c; Call S(&c, &a)}`)
+//   moved    — `S m = static_cast<S&&>(a);` the MOVE ctor (CB-187)
+//   refcall  — `S r = get(a);` with `S& get(S&)`: the copy ctor (CB-188)
+//   brace    — `S b{a};` a single-element brace of a same-class name:
+//              the copy ctor, operand lowered ONCE (#469)
+//   prvalue  — `S p = S(9);` retargeted at `p`, no temp, no copy (#662)
+//   cond     — `S q = c ? S(1) : S(2);` both arms retargeted at `q`
+//   glcond   — `S g = c ? a : m;` a glvalue conditional: the copy ctor
+//              from the chosen object, straight into `g` (#1000 half)
+//   trivial  — `T u = t0;` a class NOT passed by address: declines, the
+//              binding's bitwise store is its copy (unchanged)
+int n = 0;
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v) { ++n; }
+    S(S&& o) : v(o.v) { n += 10; }
+    ~S() { --n; }
+};
+struct T { int v; };
+S& get(S& s) { return s; }
+int main(int argc, char**) {
+    bool c = argc > 1;
+    S a(1);
+    S cp = a;
+    S m = static_cast<S&&>(a);
+    S r = get(a);
+    S b{a};
+    S p = S(9);
+    S q = c ? S(1) : S(2);
+    S g = c ? a : m;
+    T t0{5};
+    T u = t0;
+    return cp.v + m.v + r.v + b.v + p.v + q.v + g.v + u.v;
+}

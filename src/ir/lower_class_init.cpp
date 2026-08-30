@@ -2548,6 +2548,32 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
 // `convert_arg_via_ctor` uses for the argument route instead of
 // returning null and letting the caller drop the raw operand into the
 // class slot.
+// C8 / P2573 — picking a deleted ctor (e.g. `S b = a;` where
+// `S(const S&) = delete("…")` is the matched overload) is ill-formed;
+// surface the user-supplied reason, once per site. Shared since #1050 B5
+// by `build_class_ctor_call_block` and the funnel's copy/move stage
+// (`copy_or_move_into_slot`), so a declared object picks up the same
+// diagnostic whichever route lowers it.
+void Lowerer::report_deleted_ctor_pick(const Node& site, const Function& ctor) {
+    if (!ctor.ast_back || !ctor.ast_back->is_deleted
+        || deleted_call_reported_.count(NodeKey{&site})) {
+        return;
+    }
+    deleted_call_reported_.insert(NodeKey{&site});
+    DiagnosticLocation loc;
+    loc.line = site.start_loc.line;
+    loc.column = site.start_loc.column;
+    std::string msg = "call to deleted constructor '";
+    msg.append(ctor.name.data(), ctor.name.size());
+    msg += "'";
+    if (!ctor.ast_back->deleted_reason.empty()) {
+        msg += ": ";
+        msg.append(ctor.ast_back->deleted_reason.data(),
+                    ctor.ast_back->deleted_reason.size());
+    }
+    report_lowering_error(loc, std::move(msg));
+}
+
 void Lowerer::report_blocked_explicit_init(const Node& site, Class* cls) {
     if (!cls || deleted_call_reported_.count(NodeKey{&site})) return;
     deleted_call_reported_.insert(NodeKey{&site});
@@ -2705,22 +2731,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // C8 / P2573 — picking a deleted ctor (e.g. `S b = a;` where
     // `S(const S&) = delete("…")` is the matched overload) is
     // ill-formed; surface the user-supplied reason.
-    if (ctor->ast_back && ctor->ast_back->is_deleted
-        && !deleted_call_reported_.count(NodeKey{&var_decl_ast})) {
-        deleted_call_reported_.insert(NodeKey{&var_decl_ast});
-        DiagnosticLocation loc;
-        loc.line = var_decl_ast.start_loc.line;
-        loc.column = var_decl_ast.start_loc.column;
-        std::string msg = "call to deleted constructor '";
-        msg.append(ctor->name.data(), ctor->name.size());
-        msg += "'";
-        if (!ctor->ast_back->deleted_reason.empty()) {
-            msg += ": ";
-            msg.append(ctor->ast_back->deleted_reason.data(),
-                        ctor->ast_back->deleted_reason.size());
-        }
-        report_lowering_error(loc, std::move(msg));
-    }
+    report_deleted_ctor_pick(var_decl_ast, *ctor);
     // Declared-only (`C();`) and BODY-LESS defaulted ctors have no
     // executable body — calling them would later trip "function has
     // no body" in the interp; the plain default-init / bitwise path

@@ -2090,11 +2090,70 @@ private:
     }
     // Once all child rvalues are collected, either run the ctor (ctor-init)
     // or assemble the aggregate ValueList directly.
+    // #1050 B5 — the cell a `Construct` builds into is the VARIABLE's own,
+    // wherever that variable lives: a `static` / `thread_local` declared
+    // object initialised by its copy/move constructor (`static V s = a;`)
+    // is `VarDecl s (Construct ctor var_ref = s (&a))` now, and a fresh
+    // local cell under a static's name would be constructed and thrown
+    // away while the static slot got a bitwise copy of it.
+    Value* construct_slot(const IrNode& n) {
+        if (n.var_ref->is_thread_local) {
+            return thread_local_slot(n.var_ref, n.callee->body != nullptr);
+        }
+        if (n.var_ref->is_static) {
+            return static_slot(n.var_ref, n.callee->body != nullptr);
+        }
+        envs_.back().vars[n.var_ref] =
+            default_value(n.type, n.callee->body != nullptr);  // #704
+        return &envs_.back().vars[n.var_ref];
+    }
+    // #1050 B5 — does this initializer build the object IN the declared
+    // variable itself? A `Construct` / `Materialize` whose `var_ref` is
+    // the variable (the funnel's copy / move / retargeted-prvalue form,
+    // #662's elision included) or an `ExprBlock` that declares the
+    // variable and yields it (the aggregate / converting-ctor routes).
+    // Such a `VarDecl` must NOT re-bind the variable from the value the
+    // initializer yields: that value is a COPY of the just-built object,
+    // and a class that points into its own storage (`std::variant`'s
+    // `__active_`, `optional`'s engaged slot) is left pointing at the
+    // cell the copy replaced — the parser rung's `bad_variant_access`.
+    static const Variable* in_place_init_var(const IrNode& init) {
+        const IrNode* c = &init;
+        while (c && c->kind == IrKind::LValueToRValue && c->children.size() == 1
+               && c->children[0]) {
+            c = c->children[0].get();
+        }
+        if (!c) return nullptr;
+        if ((c->kind == IrKind::Construct && c->callee) || c->kind == IrKind::Materialize) {
+            return c->var_ref;
+        }
+        // A prvalue conditional whose arms `elide_prvalue_into` retargeted
+        // at the variable: in place when EVERY arm is.
+        if (c->kind == IrKind::Ternary && c->children.size() >= 3) {
+            const Variable* a = c->children[1] ? in_place_init_var(*c->children[1]) : nullptr;
+            const Variable* b = c->children[2] ? in_place_init_var(*c->children[2]) : nullptr;
+            return (a && a == b) ? a : nullptr;
+        }
+        if ((c->kind == IrKind::ExprBlock || c->kind == IrKind::Block)
+            && !c->children.empty() && c->children.back()) {
+            const IrNode* tail = c->children.back().get();
+            while (tail && tail->kind == IrKind::LValueToRValue
+                   && tail->children.size() == 1 && tail->children[0]) {
+                tail = tail->children[0].get();
+            }
+            if (tail && tail->kind == IrKind::VarRef && tail->var_ref) {
+                for (const auto& s : c->children) {
+                    if (s && s->kind == IrKind::VarDecl && s->var_ref == tail->var_ref) {
+                        return tail->var_ref;
+                    }
+                }
+            }
+        }
+        return nullptr;
+    }
     void construct_enter(const IrNode& n, std::vector<Value>& childVals) {
         if (n.class_ref && n.callee && n.var_ref) {
-            envs_.back().vars[n.var_ref] =
-                default_value(n.type, n.callee->body != nullptr);  // #704
-            Value* slot = &envs_.back().vars[n.var_ref];
+            Value* slot = construct_slot(n);
             std::vector<Value> args; args.reserve(1 + childVals.size());
             Value this_v; this_v.type = n.type; this_v.payload = slot;
             args.push_back(std::move(this_v));
@@ -3294,6 +3353,11 @@ private:
                 }
 
                 case Ctrl::KVarBind: {
+                    // #1050 B5 — an in-place initializer (`idx` set at the
+                    // VarDecl gate) already built the object in the
+                    // variable's own cell: no store, or a class pointing
+                    // into its own storage would be re-bound from a COPY.
+                    if (c.idx == 1) break;
                     Value val = reg_;
                     const Variable* v = c.node->var_ref;
                     // Reference-rvalue into a non-reference slot → deref.
@@ -4072,7 +4136,11 @@ private:
                     (void)thread_local_slot(n.var_ref,
                                             n.ctor_init_storage);  // #704
                     if (!n.children.empty() && n.children[0]) {
+                        // The Ctrl is ALWAYS pushed: its unwind arm resets `static_inited` /
+                        // `thread_local_inited_` when the initializer throws ([stmt.dcl]/4,
+                        // #651); only its STORE is skipped for an in-place initializer (`idx`).
                         Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
+                        bind.idx = in_place_init_var(*n.children[0]) == n.var_ref;
                         push(std::move(bind));
                         push(ev(n.children[0].get()));
                     }
@@ -4091,7 +4159,11 @@ private:
                     // Touch the slot so it exists before the init runs.
                     (void)static_slot(n.var_ref, n.ctor_init_storage);  // #704
                     if (!n.children.empty() && n.children[0]) {
+                        // The Ctrl is ALWAYS pushed: its unwind arm resets `static_inited` /
+                        // `thread_local_inited_` when the initializer throws ([stmt.dcl]/4,
+                        // #651); only its STORE is skipped for an in-place initializer (`idx`).
                         Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
+                        bind.idx = in_place_init_var(*n.children[0]) == n.var_ref;
                         push(std::move(bind));
                         push(ev(n.children[0].get()));
                     }
@@ -4143,7 +4215,18 @@ private:
                     }
                 }
                 if (!n.children.empty() && n.children[0]) {
+                    // #1050 B5 — [except.ctor]/2 for a declared object
+                    // whose initializer IS its constructor (`VarDecl v
+                    // (Construct ctor var_ref = v)`): record completion
+                    // once the value is bound, exactly as `ExprStmt`
+                    // does for the ctor-call route (#696).
+                    if (n.ctor_progress_var && !n.ctor_progress_guard)
+                        push(mk_node(Ctrl::KCtorProgress, &n));
+                    // The Ctrl is ALWAYS pushed: its unwind arm resets `static_inited` /
+                    // `thread_local_inited_` when the initializer throws ([stmt.dcl]/4,
+                    // #651); only its STORE is skipped for an in-place initializer (`idx`).
                     Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
+                    bind.idx = in_place_init_var(*n.children[0]) == n.var_ref;
                     push(std::move(bind));
                     push(ev(n.children[0].get()));
                 } else {

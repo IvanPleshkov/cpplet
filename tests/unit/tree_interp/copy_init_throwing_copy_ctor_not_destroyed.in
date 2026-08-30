@@ -1,0 +1,31 @@
+// [except.ctor]/2 at a DECLARED object (#1050 B5, review finding) — an
+// object whose constructor did not complete is never destroyed. The
+// declared object's initializer is now `VarDecl c (Construct S::S(&src))`
+// (one IR form for a copy and an elided prvalue), and that node carries
+// the #696 ctor-progress mark the ctor-call route used to stamp on its
+// `ExprStmt(Call ctor)`: the interpreter records completion only after
+// the value is bound (`KCtorProgress` on a VarDecl), and the scope-exit
+// destructor is guarded on it. Before the fix `~S` ran on a `c` no
+// constructor ever finished (`dtor == 1`, exit 55). The elided prvalue
+// spelling `S d = S(src);` (#662) had the SAME hole since before B5 —
+// closed by the same mark (check 57). Host (clang): 42.
+int ctor = 0, dtor = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { if (x < 0) throw 7; ++ctor; }
+    S(const S& o) : v(o.v) { if (o.v == 99) throw 8; ++ctor; }
+    ~S() { ++dtor; }
+};
+int main() {
+    {
+        S src(99);
+        try { S c = src; return 53; } catch (int e) { if (e != 8) return 54; }
+        if (dtor != 0) return 55;
+        try { S b{src}; return 56; } catch (int) {}
+        if (dtor != 0) return 57;
+        try { S d = S(src); return 58; } catch (int) {}
+        if (dtor != 0) return 59;
+    }
+    if (ctor != 1 || dtor != 1) return 60;
+    return 42;
+}
