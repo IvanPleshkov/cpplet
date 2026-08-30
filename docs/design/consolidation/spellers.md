@@ -18,14 +18,14 @@ Class: (a) registry key · (b) lookup key · (c) scope-walk path component ·
 | `instantiate.cpp:79` `spell_with_st` · `:2367` `alias_reduce_hook` + `:2100 :2132 :2206 :2287` `try_reduce_*` | a | engine + CB-212 hook; the hook is the engine's ONLY default-arg completion (#1027) | agrees |
 | `instantiate.cpp:1682` `spell_canonical` | a | fast-path key: `<`/`, `/`>` frame hand-rolled, head = template's bare `text`, args via `spell_with_st` | head never qualified (deliberate); frame = 1 of 6 copies. The sibling hookless wrapper `instantiate.cpp:49` `spell` has **no callers** (dead) |
 | `instantiate.cpp:3488` (owner) · `:3525` (#357 ns, only on clash) | a | **post-hoc string surgery on the finished key** | no consumer speller can reproduce either — this is why every lookup carries a synthetic-bare retry |
-| `overload.cpp:235` `spell_tid_canonical` | c | hand-rolled mirror of the engine; peels only NAMESPACE/global aliases (cb105); `allow_ns_prefix` defaults **false**, enabled per leg | the #989/#1040/#1043 drift lived in exactly this asymmetry. Its companions `:79` `_fill_defaults` / `:184` `_arg_strip_filled` / `:7518` re-export are 1 of 4 fill impls and 1 of 3 strip impls |
+| `overload.cpp:235` `spell_tid_canonical` | c | hand-rolled mirror of the engine; peels only NAMESPACE/global aliases (cb105); `allow_ns_prefix` defaults **false**, enabled per leg | the #989/#1040/#1043 drift lived in exactly this asymmetry. Its companions `_fill_defaults` / `_arg_strip_filled` are **DONE A4** — two three-line wrappers on `canonical::scope_walk_fill()` / `scope_walk_strip()` |
 | `overload.cpp:521-545` (inline, `callee_path`) | c | bare-head + args frame | spells args with the **default** `allow_ns_prefix=false`, unlike its own sibling at `:519` and unlike lookup/resolver — latent #1040-shape asymmetry (probe `qualhead.in` did NOT repro: it is in the code, not yet in a test) |
 | `overload.cpp:5289 :5550 :5952` | b | synthesise a BARE TemplateId, re-spell, retry | 2nd frame copy is `overload.cpp:4877-4907` (CB-135: bare head + strip-filled args); these are 3 copies of a de-qualify retry that exists only because of `:3488`/`:3525` |
 | `deduce.cpp:97` `spell_instance_key` | b | **DONE A3** — six-line wrapper on the engine under `as_registered(Path, strip_defaults)`; `Alias::PeelNone` (#405 verbatim) + `prefix_real_class_only` (#946: owner prefix only on a real ClassDecl/EnumDecl) | the drift it carried is gone: it now gets the modifier-aware BuiltinType table (`unsigned long` no longer keys as `int`), the ArrayType leg, `decltype` and the NTTP constant fold. `InstanceKeyStyle` is deleted; its three knobs are `Contract::Path` (`Leaf`/`LeafHead`/`Full`) and `Contract::Defaults::Strip` |
-| `lookup.cpp:102` `_with_defaults` | b | recursive fill; head truncated to the bare leaf at `:127-135` **without** `spell_owner_class_prefix` | 2nd fill impl; head leg diverges from the engine's `:578`. The thin engine wrappers `lookup.cpp:45` and `resolver.cpp:22` (name collides with `instantiate.cpp:1682`) agree |
+| `lookup.cpp:113` `_with_defaults` | b | **DONE A4** — three lines on `canonical::lookup_fill()`. The head truncated to the bare leaf **without** `spell_owner_class_prefix` is `head_verbatim` + `Path::LeafHeads`; the fill at every depth is `Defaults::Fill` + `DefaultsAt::All` + `FillGap::Exact`; the no-primary escape is `Fallback::AsWritten` | the thin engine wrappers `lookup.cpp:45` and `resolver.cpp:22` (name collides with `instantiate.cpp:1682`) agree |
 | `lookup.cpp:314-330` · `:371-414` · `resolver.cpp:440-481` (inline) | b/c | three more bare-head+args frames (the 2nd with defaults) | frame copies 3–5; 3rd fill impl |
 | `ir/lower_type.cpp:2201` `canonicalize_template_id` | d | head hand-rolled in 3 branches (`:2221` outer-TID owner, `:2232` `preserve_ns`, `:2244` bare leaf); args via `spell_arg` | **`preserve_ns=true` is unreachable** — the only caller is the forwarder `:2197` passing false. (`:2260` `spell_arg` — engine + the same `alias_reduce_hook` — agrees: the CB-212 invariant) |
-| `ir/lower_type.cpp:2159` `_with_defaults` · `:2359` `_strip_filled` · `:2306` `spell_arg_strip_filled` (`:2316-2324` emits the FULL `a::b::leaf`) | d | three more head spellings | **five IR heads, three different answers** on whether a qualifier survives; 4th fill impl, 2nd strip impl. Plus two more hand joins at `:1652`/`:1665` — fallbacks 4 and 5 of a 5-spelling retry ladder (`:1564-1680`) |
+| `ir/lower_type.cpp:2123` `_with_defaults` · `:2261` `_strip_filled` · `:2256` `spell_arg_strip_filled` | d | **DONE A4** — three wrappers on `canonical::ir_fill(hook)` / `ir_strip()`. The three head spellings were ONE rule plus a `Path`: `head_verbatim` + `Path::LeafHead` (bare leaf at the key's own head, the FULL `a::b::leaf` below it). `template_decl_of_head` is deleted (`FillHead::LeafTypeDecl`) | the two remaining IR heads are `canonicalize_template_id`'s branches, A6. Plus two more hand joins at `:1652`/`:1665` — fallbacks 4 and 5 of a 5-spelling retry ladder (`:1564-1680`) |
 | `ir/lower_call.cpp:3423` · `lower_expr.cpp:1452` · `bind_callsites.cpp:1228` | d | `head.text + '<' + args + '>'` for member-template callsites | **three identical copies**, all on the **no-hook** `canonical::spell` — a different arg contract from `spell_arg`; each then suffix-matches with its own `"::"` check (`:3453`/`:1486`/`:1268`) |
 | `ir/lower_collect.cpp:83` `cls->name = name_n.text` | d | the ONLY `ir::Class::name` assignment — inherits the instantiator's string | IR class identity IS the semantics key, and is never namespace-qualified (**#1037**) |
 | consumers: `instantiate.cpp:3527 :3528 :3547 :4055(add) :4520` + `overload.cpp:4911 :4919 :5282 :5304 :5530 :5537 :5565 :5950 :5966` | b | 14 `registry.find*` + 1 `add`, all on `by_name_` (`instantiate.h:109`) | each is a string probe with 1–3 fallback spellings |
@@ -171,10 +171,64 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    contracts (identical qualification answers), and what lets
    `Holder<std::vector<int>>` truncate only its own head. −108 LOC net
    in `src/`. Evidence in `run/local/1049-a3-appendix.md`.
-4. **Collapse fill/strip** (`overload.cpp:79`/`:184`, `lookup.cpp:102`/`:371`,
-   `ir/lower_type.cpp:2159`/`:2306`/`:2359`) into `Defaults::{Fill,Strip}`. Pins
-   `tree_interp/cb_t45_chrono_seconds_zero`, `cb110_auto_chrono_static_chain`,
-   the searcher/#125 tests.
+4. ~~**Collapse fill/strip**~~ — **DONE 2026-08-30** (A4). All SIX copies
+   (`overload.cpp`'s `_fill_defaults` + `_arg_strip_filled`, `lookup.cpp`'s
+   `_with_defaults`, `ir/lower_type.cpp`'s `_with_defaults` +
+   `spell_arg_strip_filled` + `_strip_filled`) are three-line wrappers on
+   `canonical::spell` under four new presets — `scope_walk_fill()`,
+   `scope_walk_strip()`, `lookup_fill()`, `ir_fill(hook)`, `ir_strip()`.
+   `Defaults::Fill` lives in the engine's TemplateId leg beside `Strip`.
+
+   The copies **did not agree**, on seven axes, and this step preserved
+   every disagreement as an explicit `Contract` datum rather than
+   reconciling it — fill/strip decide which registry key is PROBED, so a
+   moved key is a bug:
+
+   | datum | the disagreement it names |
+   |---|---|
+   | `DefaultsAt {All, TopOnly, NestedOnly}` | WHERE the policy acts. `lower_type`'s fill filled the TOP only (its args went to the plain hooked `spell_arg`); `_strip_filled` stripped only BELOW the top (`spell_canonical` walks the primary's full parameter list, so every top-level default IS in the registered name); everyone else acted at every depth |
+   | `FillGap {StopAtFirstGap, Exact}` | `overload` stopped at the first parameter with no default and spelled an over-long arg list as written; `lookup`/`lower_type` FAILED on either. `StopAtFirstGap` also carries `overload`'s empty-spelling rule (`Tmpl<>`'s placeholder arg counts as physically absent) |
+   | `Fallback {AsWritten, Fail, FailAtHead}` | a head with no resolved primary: `lookup` spelled the node plainly, `lower_type` failed. `FailAtHead` is the CB-167 pair's split — an unspellable verbatim head failed the top-level call and spelled plainly below it |
+   | `FillHead {LeafNameRef, QualifierFirst, LeafTypeDecl}` | three different ways to find the primary behind a head: leaf-must-be-a-NameRef (`overload`), the QualifiedName's OWN `resolved_decl` first (`lookup`), leaf NameRef whose `Declaration` is a `DeclKind::Type` (`lower_type`'s `template_decl_of_head`) |
+   | `head_verbatim` + `Path::LeafHeads` | the five IR heads and `lookup`'s fill emit the head's RAW TEXT — no alias peel, no #657 prefix — unlike the engine's own head. `LeafHeads` truncates EVERY TemplateId head to its leaf (`lookup`), `LeafHead` only the key's own (`lower_type`, `overload`) |
+   | `strip_filled_set` | `Strip`'s predicate: the `is_default_filled_arg` flag alone (deduce/A3) vs `template_arg_is_default_filled` — that flag OR the instantiator's LIVE pointer-set (`overload`, `lower_type`) |
+   | `fill_strips_nested` + `qualified_name_per_component` | `overload`'s fill also STRIPPED, but only below the top and only until the recursion descended into a filled arg (the `resolved` latch); and it walked a QualifiedName component by component, each at `Pos::Arg` and each peeled on its own, so `std::chrono::seconds` keys as `std::chrono::duration<…>` under it and as a bare `duration<…>` under the engine |
+
+   **Round 2** (review `run/local/1049-review.md`, REJECT) added two more
+   data and fixed one moved key. `Contract::Reach` — the policy rides
+   only through `TemplateId` (and `QualifiedName` under
+   `qualified_name_per_component`), because every copy handed any other
+   node kind to the PLAIN speller, so the policy died at the first
+   declarator wrapper or alias peel; an in-engine divergence detector
+   measured **7630 spellings** that differ across 25 corpus files
+   (`std::vector<int, allocator<int>>&` vs `std::vector<int>&`), both
+   named pins included. `Contract::TruncatedLeaf` — a `Path`-truncated
+   leaf is emitted verbatim (#405/A3) or re-spelled through the NameRef
+   leg (overload's fill, which can add the #657 owner prefix); the site
+   fires 6846 times in `Respell` mode with 0 divergences, so that one is
+   preserved on principle rather than on evidence. The moved key was the
+   STRIP wrapper's ENTRY POSITION: `Pos::Head` where the copy's
+   non-TemplateId leg used `allow_ns_prefix=true` (`Pos::Arg`), dropping
+   the #989 prefix — `Searcher<nn::Cur, …>` → `Searcher<Cur, …>`
+   (`run/local/1049rv-l.in`). All six wrappers' entry positions are now
+   audited against their originals and pinned by a comment at each call
+   site.
+
+   Byte-identity verified, not assumed: 1412 A/B captures
+   (`tests/unit/{instantiations,instance_symbols,symbols,tree_ir}` + ALL
+   `tree_interp` + the two spellers probes + `1024-key3.cpp`) under
+   `CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all --dump-tree-ir`, stdout+stderr
+   +exit — **0 diffs**, so every `[inst-add]` / `[key-miss]` / `[key-stat]`
+   line is unchanged. Pins `tree_interp/cb_t45_chrono_seconds_zero`,
+   `cb110_auto_chrono_static_chain`, the searcher/#125 tests. Net
+   **ZERO** non-comment LOC in `src/` (317 added / 317 removed) plus
+   +243 lines of comment — the six copies are gone, but the seven axes
+   they disagreed on had to be paid for in engine legs and in the
+   documentation of each datum. The reduction the design projected for
+   this step assumed the copies agreed; they did not, and that is the
+   step's real finding. The saving is structural, not textual: one
+   recursion, one place to change a policy, and every deviation named.
+   Evidence: `run/local/1049-a4-appendix.md`.
 5. ~~**Collapse the 5 inline frames**~~ — **DONE 2026-08-29** (A5).
    `canonical::spell_template_id(head_leaf, args, spell_head, spell_arg,
    out)` (canonical_name.h:224, .cpp:817) owns the frame — the head, `<`,

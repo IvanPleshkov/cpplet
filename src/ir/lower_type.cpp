@@ -9,7 +9,7 @@
 // class, and `decltype` chains).
 //
 // Companion helpers:
-//   - `template_decl_of_head` / `canonicalize_template_id*` /
+//   - `canonicalize_template_id*` /
 //     `spell_arg`: produce a stable canonical text spelling for a
 //     TemplateId, used as the lookup key for class-instance lookups.
 //   - `resolve_class_decl`: NameRef / QualifiedName → class
@@ -2120,78 +2120,29 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
 // Build a canonical "Name<arg, arg, …>" string for a TemplateId
 // whose args have already been folded to literals (or NameRef
 // type-name leaves). Returns false on a shape we don't recognise.
-// Locate the template Declaration backing a TemplateId's head.
-// Returns the head Declaration's `template_decl_node` (the
-// `TemplateDecl` AST node) when the head is resolved to a class
-// template, or nullptr otherwise. Used by the default-arg-fill
-// canonical path so `equal_to<>` can pick up the template's
-// declared default(s) and match the instance the batch
-// instantiator stored under the defaults-filled name.
-const Node* Lowerer::template_decl_of_head(const Node& head) {
-    const Node* leaf = nullptr;
-    if (head.kind == NodeKind::NameRef) leaf = &head;
-    else if (head.kind == NodeKind::QualifiedName
-             && !head.children.empty()
-             && head.children.back()->kind == NodeKind::NameRef) {
-        leaf = head.children.back().get();
-    }
-    if (!leaf) return nullptr;
-    const Declaration* d = leaf->resolved_decl;
-    if (!d) return nullptr;
-    if (d->kind != DeclKind::Type) return nullptr;
-    return d->template_decl_node;
-}
-
 bool Lowerer::canonicalize_template_id_with_defaults(const Node& tid,
                                              std::string& out) {
-    if (tid.children.size() < 2) return false;
-    const Node* tdecl = template_decl_of_head(*tid.children[0]);
-    if (!tdecl) return false;
-    if (tdecl->kind != NodeKind::TemplateDecl
-        || tdecl->children.empty()) return false;
-    const Node& params = *tdecl->children[0];
-    if (params.kind != NodeKind::TemplateParamList) return false;
-    const Node& args = *tid.children[1];
-    if (args.kind != NodeKind::TemplateArgList) return false;
-    // Spell head first (re-using the leading branch of
-    // canonicalize_template_id so the qualified-vs-unqualified
-    // handling stays consistent).
-    const Node& head = *tid.children[0];
-    if (head.kind == NodeKind::NameRef) {
-        out.append(head.text.data(), head.text.size());
-    } else if (head.kind == NodeKind::QualifiedName
-               && !head.children.empty()
-               && head.children.back()->kind == NodeKind::NameRef) {
-        const Node& leaf = *head.children.back();
-        out.append(leaf.text.data(), leaf.text.size());
-    } else {
-        return false;
-    }
-    out.push_back('<');
-    const std::size_t n_params = params.children.size();
-    const std::size_t n_args = args.children.size();
-    if (n_args > n_params) return false;
-    for (std::size_t i = 0; i < n_params; ++i) {
-        if (i > 0) out.append(", ");
-        const Node& p = *params.children[i];
-        if (i < n_args) {
-            if (!spell_arg(*args.children[i], out)) return false;
-        } else {
-            // Missing trailing arg — pull from the param's default.
-            const Node* default_node = nullptr;
-            if (p.kind == NodeKind::TemplateTypeParam
-                && p.children.size() >= 2) {
-                default_node = p.children[1].get();
-            } else if (p.kind == NodeKind::TemplateNonTypeParam
-                       && p.children.size() >= 3) {
-                default_node = p.children[2].get();
-            }
-            if (!default_node) return false;
-            if (!spell_arg(*default_node, out)) return false;
-        }
-    }
-    out.push_back('>');
-    return true;
+    // #1049 A4 — the shared engine under `canonical::ir_fill()`. The
+    // 62-line copy that lived here is gone; its deviations from the
+    // registry key are `Contract` data: `Defaults::Fill` with
+    // `FillGap::Exact` (walk the PRIMARY's parameter list, take the
+    // arg or its default at every position, fail on more args than
+    // parameters), `DefaultsAt::TopOnly` (BELOW the key's own
+    // TemplateId the contract reverts to its base — this copy handed
+    // its args to the plain hooked `spell_arg`), `head_verbatim` +
+    // `Path::LeafHead` (the head is the leaf's raw text, matching
+    // `canonicalize_template_id`'s bare-leaf branch), `Fallback::Fail`
+    // (this copy never fell back) and `FillHead::LeafTypeDecl` (the
+    // old `template_decl_of_head`: leaf NameRef whose Declaration is a
+    // `DeclKind::Type`).
+    // ENTRY `Pos::Head`, and it is REQUIRED, not incidental:
+    // `DefaultsAt::TopOnly` and `Path::LeafHead` both key off `top ==
+    // (pos == Pos::Head)`. The copy had no non-TemplateId leg (it
+    // returned false), and both call sites pass a TemplateId (A4
+    // round 2 entry-position audit).
+    auto hook = alias_reduce_hook(st_);
+    return canonical::spell(tid, canonical::ir_fill(&hook), out,
+                            canonical::Pos::Head);
 }
 
 bool Lowerer::canonicalize_template_id(const Node& tid, std::string& out) {
@@ -2290,94 +2241,39 @@ bool Lowerer::spell_arg(const Node& a, std::string& out) {
     return canonical::spell(a, out, hook);
 }
 
+// #1049 A4 — CB-167's strip-defaults canonical is the shared engine
+// under `canonical::ir_strip()`. The two functions were ONE contract
+// split in half (`_strip_filled` for the key's own TemplateId,
+// `spell_arg_strip_filled` for everything below it), and the split is
+// now `Contract::DefaultsAt::NestedOnly`: the TOP-level args are all
+// kept — `spell_canonical` registers a class instance by walking the
+// PRIMARY's full parameter list, so every top-level default is present
+// in the registered name (`queue<int, deque<int>>` keeps the
+// Container) — while the recursion drops any nested argument the
+// instantiator default-filled, at every level (a deque inside a queue
+// inside a stack). `head_verbatim` + `Path::LeafHead` is the two
+// halves' head rule: the top head is the bare leaf the registry
+// buckets under, a nested head keeps its whole `a::b::leaf` chain so
+// namespaced inner args (`std::allocator<int>`) key the way they were
+// registered. `Fallback::FailAtHead` is the last asymmetry: a head
+// this cannot spell verbatim failed the top-level call outright and
+// fell back to the plain `canonical::spell` below it.
 bool Lowerer::spell_arg_strip_filled(const Node& a, std::string& out) {
-    // Recursive companion to `spell_arg` for the strip-defaults
-    // canonical (CB-167). For a TemplateId arg, re-spell it dropping
-    // any nested argument the instantiator default-filled, then recurse
-    // into the survivors so deeply-nested defaults (e.g. a deque inside
-    // a queue inside a stack) are stripped at every level. Any shape
-    // this can't re-spell (non-TemplateId, exotic head) falls back to
-    // the shared `canonical::spell` so the output still matches what
-    // the registry stored for that sub-arg.
-    if (a.kind == NodeKind::TemplateId && a.children.size() >= 2
-        && a.children[0] && a.children[1]
-        && a.children[1]->kind == NodeKind::TemplateArgList) {
-        const Node& head = *a.children[0];
-        if (head.kind == NodeKind::NameRef) {
-            out.append(head.text.data(), head.text.size());
-        } else if (head.kind == NodeKind::QualifiedName
-                   && !head.children.empty()
-                   && head.children.back()
-                   && head.children.back()->kind == NodeKind::NameRef) {
-            // Mirror `canonical::spell`'s QualifiedName handling: emit
-            // the full `a::b::leaf` chain so namespaced inner args
-            // (`std::allocator<int>`) key the same way they were
-            // registered.
-            for (std::size_t i = 0; i < head.children.size(); ++i) {
-                if (!head.children[i]
-                    || head.children[i]->kind != NodeKind::NameRef) {
-                    return canonical::spell(a, out);
-                }
-                if (i > 0) out += "::";
-                out.append(head.children[i]->text.data(),
-                           head.children[i]->text.size());
-            }
-        } else {
-            return canonical::spell(a, out);
-        }
-        out.push_back('<');
-        const Node& args = *a.children[1];
-        bool first = true;
-        for (const auto& arg : args.children) {
-            if (!arg) continue;
-            if (template_arg_is_default_filled(*arg)) continue;
-            if (!first) out.append(", ");
-            first = false;
-            if (!spell_arg_strip_filled(*arg, out)) return false;
-        }
-        out.push_back('>');
-        return true;
-    }
-    return canonical::spell(a, out);
+    // ENTRY `Pos::Arg`: the copy's non-TemplateId leg was
+    // `canonical::spell(a, out)`, i.e. `Pos::Arg`, and this half only
+    // ever sees ARG nodes (A4 round 2 entry-position audit).
+    return canonical::spell(a, canonical::ir_strip(), out,
+                            canonical::Pos::Arg);
 }
 
 bool Lowerer::canonicalize_template_id_strip_filled(const Node& tid,
                                                     std::string& out) {
-    if (tid.children.size() < 2 || !tid.children[0] || !tid.children[1]) {
-        return false;
-    }
-    // Re-use the head-spelling rules from `canonicalize_template_id`
-    // (the registry buckets instances under the bare leaf name, so the
-    // top-level head stays unqualified). The TOP-LEVEL args are all
-    // kept — `spell_canonical` registers a class instance by walking
-    // the PRIMARY's full parameter list, so every top-level default is
-    // present in the registered name (`queue<int, deque<int>>` keeps
-    // the Container even though it was default-filled). Only the
-    // recursion into each arg strips: nested args sit in the AST in
-    // their bare form at outer-instance-spell time, so the registry
-    // name leaves them bare too.
-    const Node& head = *tid.children[0];
-    if (head.kind == NodeKind::NameRef) {
-        out.append(head.text.data(), head.text.size());
-    } else if (head.kind == NodeKind::QualifiedName
-               && !head.children.empty()
-               && head.children.back()
-               && head.children.back()->kind == NodeKind::NameRef) {
-        const Node& leaf = *head.children.back();
-        out.append(leaf.text.data(), leaf.text.size());
-    } else {
-        return false;
-    }
-    out.push_back('<');
-    const Node& args = *tid.children[1];
-    if (args.kind != NodeKind::TemplateArgList) return false;
-    for (std::size_t i = 0; i < args.children.size(); ++i) {
-        if (!args.children[i]) return false;
-        if (i > 0) out.append(", ");
-        if (!spell_arg_strip_filled(*args.children[i], out)) return false;
-    }
-    out.push_back('>');
-    return true;
+    // ENTRY `Pos::Head`, REQUIRED: `DefaultsAt::NestedOnly` keeps the
+    // TOP-level args precisely by testing `pos == Pos::Head`, and
+    // `Path::LeafHead` truncates the key's own head there (A4 round 2
+    // entry-position audit).
+    return canonical::spell(tid, canonical::ir_strip(), out,
+                            canonical::Pos::Head);
 }
 
 const Declaration* Lowerer::resolve_class_decl(const Node& name) {

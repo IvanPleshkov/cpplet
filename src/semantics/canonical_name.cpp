@@ -7,6 +7,13 @@
 #include <cstdint>
 #include <vector>
 
+// #1049 A4 — the WIDE `Defaults::Strip` predicate. Declared here
+// rather than by including `semantics/instantiate.h`, which pulls the
+// whole instantiator (and its own use of this header) in behind it.
+// The definition is `instantiate.cpp:2376`; the narrow predicate is
+// the `Node::is_default_filled_arg` flag alone.
+bool template_arg_is_default_filled(const Node& arg);
+
 namespace canonical {
 
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
@@ -227,7 +234,8 @@ namespace {
 // from it, so no leg can quietly hand a child the unqualified default
 // the way the #1040 `QualifiedType` leg and the #1043 alias-peel leg
 // did. `c` carries the axes the three spelling contracts differ on.
-bool spell_impl(const Node& n, std::string& out, const Contract& c, Pos pos);
+bool spell_impl(const Node& n, std::string& out, const Contract& c, Pos pos,
+                bool in_filled = false);
 
 // #657 — a class-NESTED type takes its enclosing-class qualification
 // everywhere except the non-first components of a QualifiedName,
@@ -248,6 +256,8 @@ bool path_spells_full(const Contract& c, Pos pos) {
     switch (c.path) {
         case Contract::Path::Full:     return true;
         case Contract::Path::LeafHead: return pos != Pos::Head;
+        case Contract::Path::LeafHeads:
+            return pos != Pos::Head && pos != Pos::PathFirst;
         case Contract::Path::Leaf:     return false;
     }
     return true;
@@ -300,14 +310,95 @@ Contract as_registered(Contract::Path path, bool strip_defaults) {
     return c;
 }
 
+// #1049 A4 — overload.cpp's `spell_tid_canonical_fill_defaults` and
+// `_arg_strip_filled`: the scope-walk contract plus the CB-135
+// receiver-key retry policy. `Path::LeafHead` is the "receiver's own
+// head is keyed bare, nested heads keep their path" rule those copies
+// hand-rolled; `strip_filled_set` is their wide strip predicate;
+// `qualified_name_per_component` is their QualifiedName walk (see the
+// field's comment — a spelling this step preserves rather than
+// reconciles).
+Contract scope_walk_fill() {
+    Contract c = scope_walk_path();
+    c.defaults = Contract::Defaults::Fill;
+    c.defaults_at = Contract::DefaultsAt::All;
+    c.fill_gap = Contract::FillGap::StopAtFirstGap;
+    c.fill_head = Contract::FillHead::LeafNameRef;
+    c.fill_strips_nested = true;
+    c.strip_filled_set = true;
+    c.path = Contract::Path::LeafHead;
+    c.qualified_name_per_component = true;
+    c.truncated_leaf = Contract::TruncatedLeaf::Respell;
+    c.reach = Contract::Reach::TemplateIdOnly;
+    return c;
+}
+
+Contract scope_walk_strip() {
+    Contract c = scope_walk_path();
+    c.defaults = Contract::Defaults::Strip;
+    c.defaults_at = Contract::DefaultsAt::All;
+    c.strip_filled_set = true;
+    c.qualified_name_per_component = true;
+    c.reach = Contract::Reach::TemplateIdOnly;
+    return c;
+}
+
+// #1049 A4 — lookup.cpp's `spell_type_canonical_with_defaults`
+// (CB-T4.5). Registry key, verbatim leaf head at EVERY TemplateId
+// depth, fill at every depth, and the one fallback the copy had: a
+// head with no resolved primary spells plainly.
+Contract lookup_fill() {
+    Contract c = registry_key();
+    c.defaults = Contract::Defaults::Fill;
+    c.defaults_at = Contract::DefaultsAt::All;
+    c.fill_gap = Contract::FillGap::Exact;
+    c.fill_head = Contract::FillHead::QualifierFirst;
+    c.fallback = Contract::Fallback::AsWritten;
+    c.head_verbatim = true;
+    c.path = Contract::Path::LeafHeads;
+    c.reach = Contract::Reach::TemplateIdOnly;
+    return c;
+}
+
+// #1049 A4 — ir/lower_type.cpp's
+// `canonicalize_template_id_with_defaults`: fill the TOP level only
+// and hand every arg to the plain CB-212-hooked `spell_arg`, which is
+// what `DefaultsAt::TopOnly` means (below the key's own TemplateId the
+// contract reverts to its base).
+Contract ir_fill(const PreSpellHook* reduce) {
+    Contract c = registry_key(reduce);
+    c.defaults = Contract::Defaults::Fill;
+    c.defaults_at = Contract::DefaultsAt::TopOnly;
+    c.fill_gap = Contract::FillGap::Exact;
+    c.fill_head = Contract::FillHead::LeafTypeDecl;
+    c.fallback = Contract::Fallback::Fail;
+    c.head_verbatim = true;
+    c.path = Contract::Path::LeafHead;
+    c.reach = Contract::Reach::TemplateIdOnly;
+    return c;
+}
+
+// #1049 A4 — ir/lower_type.cpp's
+// `canonicalize_template_id_strip_filled` + `spell_arg_strip_filled`
+// (CB-167), which are ONE contract split over two functions: the
+// top-level args are all kept (`spell_canonical` registers a class
+// instance by walking the primary's full parameter list), only the
+// recursion strips; the head is verbatim, truncated to the leaf at the
+// top and kept whole (`std::allocator<int>`) below; an unusable head
+// fails at the top and spells plainly below.
+Contract ir_strip() {
+    Contract c = registry_key();
+    c.defaults = Contract::Defaults::Strip;
+    c.defaults_at = Contract::DefaultsAt::NestedOnly;
+    c.fallback = Contract::Fallback::FailAtHead;
+    c.strip_filled_set = true;
+    c.head_verbatim = true;
+    c.path = Contract::Path::LeafHead;
+    c.reach = Contract::Reach::TemplateIdOnly;
+    return c;
+}
+
 bool spell(const Node& n, const Contract& c, std::string& out, Pos pos) {
-    // A4 has not moved the default-arg FILL pass into the engine yet;
-    // it still runs in the callers (overload.cpp's
-    // `spell_receiver_key_fill_defaults`, lookup.cpp, lower_type.cpp).
-    // Refuse rather than spell as-written under a contract that asked
-    // for something else — a silently wrong key is exactly the failure
-    // mode this wave is about. `Strip` landed with A3.
-    if (c.defaults == Contract::Defaults::Fill) return false;
     return spell_impl(n, out, c, pos);
 }
 
@@ -321,7 +412,8 @@ bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg) {
 }
 
 namespace {
-bool spell_impl(const Node& n, std::string& out, const Contract& c, Pos pos);
+bool spell_impl(const Node& n, std::string& out, const Contract& c, Pos pos,
+                bool in_filled);
 
 // The alias peel, gated by the contract. `PeelNone` peels nothing;
 // `PeelNamespaceScope` peels only an alias declared at namespace or
@@ -351,14 +443,15 @@ const Node* peel_under(const Node& head, const Contract& c) {
 // cvref_t<int>>` inside `ref_view<remove_cvref_t<…>>`) keeps
 // reducing.
 bool spell_arg_via_hook(const Node& a, std::string& out,
-                        const Contract& c) {
+                        const Contract& c, bool in_filled = false) {
     if (c.reduce && *c.reduce) {
         if (NodePtr reduced = (*c.reduce)(a)) {
             // The hook returned a replacement. Spell the
             // replacement THROUGH the same hook so nested arg
             // positions keep reducing.
             const std::size_t pre = out.size();
-            if (spell_impl(*reduced, out, c, Pos::Arg) && out.size() > pre) {
+            if (spell_impl(*reduced, out, c, Pos::Arg, in_filled)
+                && out.size() > pre) {
                 return true;
             }
             out.resize(pre);
@@ -366,7 +459,129 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
             // spelling so the caller still gets a stable key.
         }
     }
-    return spell_impl(a, out, c, Pos::Arg);
+    return spell_impl(a, out, c, Pos::Arg, in_filled);
+}
+
+// ---------------------------------------------------------------
+// #1049 A4 — the default-arg legs. Everything below reproduces one
+// of the six hand-rolled fill/strip copies; which copy each datum
+// came from is on the `Contract` field that selects it.
+
+// The contract with every A4 datum cleared: what a copy fell back to
+// when its own leg could not run (`Fallback::AsWritten`), and what
+// `DefaultsAt::TopOnly` reverts to below the key's own TemplateId.
+// Alias policy, qualification and the CB-212 hook are NOT part of the
+// default-arg question and carry through unchanged.
+Contract base_of(const Contract& c) {
+    Contract b = c;
+    b.defaults = Contract::Defaults::AsWritten;
+    b.defaults_at = Contract::DefaultsAt::All;
+    b.fallback = Contract::Fallback::AsWritten;
+    b.head_verbatim = false;
+    b.fill_strips_nested = false;
+    b.qualified_name_per_component = false;
+    b.path = Contract::Path::Full;
+    b.reach = Contract::Reach::Everywhere;
+    b.truncated_leaf = Contract::TruncatedLeaf::Verbatim;
+    return b;
+}
+
+// `Defaults::Strip`'s predicate, per contract. See
+// `Contract::strip_filled_set`.
+bool arg_is_default_filled(const Node& a, const Contract& c) {
+    if (c.strip_filled_set) return ::template_arg_is_default_filled(a);
+    return a.is_default_filled_arg;
+}
+
+// The head spelling the five IR heads and lookup.cpp's fill used:
+// raw text, no alias peel and no #657/#989 prefix. `Contract::Path`
+// decides leaf-vs-whole-chain exactly as it does for a spelled head.
+// Writes nothing unless it succeeds.
+bool spell_head_verbatim_leg(const Node& head, std::string& out,
+                             const Contract& c, Pos head_pos) {
+    if (head.kind == NodeKind::NameRef) {
+        out.append(head.text.data(), head.text.size());
+        return true;
+    }
+    if (head.kind != NodeKind::QualifiedName || head.children.empty()) {
+        return false;
+    }
+    if (!path_spells_full(c, head_pos)) {
+        const Node* leaf = head.children.back().get();
+        if (!leaf || leaf->kind != NodeKind::NameRef) return false;
+        out.append(leaf->text.data(), leaf->text.size());
+        return true;
+    }
+    std::string scratch;
+    for (std::size_t i = 0; i < head.children.size(); ++i) {
+        const Node* comp = head.children[i].get();
+        if (!comp || comp->kind != NodeKind::NameRef) return false;
+        if (i) scratch += "::";
+        scratch.append(comp->text.data(), comp->text.size());
+    }
+    out += scratch;
+    return true;
+}
+
+// The primary template's `TemplateParamList` behind a TemplateId head,
+// found the way this contract's copy found it (`Contract::FillHead`).
+const Node* fill_param_list(const Node& head, const Contract& c) {
+    const ::Declaration* d = nullptr;
+    if (c.fill_head == Contract::FillHead::QualifierFirst) {
+        if (head.kind == NodeKind::NameRef) {
+            d = head.resolved_decl;
+        } else if (head.kind == NodeKind::QualifiedName
+                   && !head.children.empty() && head.children.back()) {
+            d = head.resolved_decl;
+            if (!d) d = head.children.back()->resolved_decl;
+        }
+    } else {
+        const Node* leaf = &head;
+        if (head.kind == NodeKind::QualifiedName && !head.children.empty()) {
+            leaf = head.children.back().get();
+        }
+        if (leaf && leaf->kind == NodeKind::NameRef) d = leaf->resolved_decl;
+        if (d && c.fill_head == Contract::FillHead::LeafTypeDecl
+            && d->kind != DeclKind::Type) {
+            d = nullptr;
+        }
+    }
+    if (!d || !d->template_decl_node) return nullptr;
+    const Node& td = *d->template_decl_node;
+    if (td.kind != NodeKind::TemplateDecl || td.children.empty()
+        || !td.children[0]
+        || td.children[0]->kind != NodeKind::TemplateParamList) {
+        return nullptr;
+    }
+    return td.children[0].get();
+}
+
+// A template parameter's default-argument subtree, or null.
+const Node* param_default_of(const Node* p) {
+    if (!p) return nullptr;
+    if (p->kind == NodeKind::TemplateTypeParam && p->children.size() >= 2) {
+        return p->children[1].get();
+    }
+    if (p->kind == NodeKind::TemplateNonTypeParam && p->children.size() >= 3) {
+        return p->children[2].get();
+    }
+    return nullptr;
+}
+
+// The answer when a fill/strip leg cannot run. See
+// `Contract::Fallback`.
+bool apply_fallback(const Node& n, std::string& out, const Contract& c,
+                    Pos pos) {
+    switch (c.fallback) {
+        case Contract::Fallback::Fail:
+            return false;
+        case Contract::Fallback::FailAtHead:
+            if (pos == Pos::Head) return false;
+            break;
+        case Contract::Fallback::AsWritten:
+            break;
+    }
+    return spell_impl(n, out, base_of(c), pos, /*in_filled=*/false);
 }
 }  // namespace
 
@@ -589,7 +804,27 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
 }
 
 bool spell_impl(const Node& n, std::string& out, const Contract& c,
-                Pos pos) {
+                Pos pos, bool in_filled) {
+    // #1049 A4 round 2 — `Contract::Reach`. Declarator wrappers and the
+    // alias peel are TRANSPARENT (that transparency is the #1040/#1043
+    // fix), so a default-arg contract would ride down through them —
+    // but every fill/strip copy A4 replaced was a recursion over
+    // TemplateId (plus QualifiedName for overload.cpp's two) that
+    // handed any OTHER node kind to the PLAIN speller. Under
+    // `Reach::TemplateIdOnly` the policy stops at the first such node
+    // and its whole subtree spells under the base contract, which is
+    // what `Vec<int, alloc<int>>*` in an arg position and a top-level
+    // alias to a defaulted template relied on. Only asked when a policy
+    // is actually running: `AsWritten` has nothing to confine, and
+    // `as_registered()`'s `Strip` DID ride through wrappers (A3 pinned
+    // it), which is why `Reach::Everywhere` is the default.
+    if (c.reach == Contract::Reach::TemplateIdOnly
+        && c.defaults != Contract::Defaults::AsWritten
+        && n.kind != NodeKind::TemplateId
+        && !(c.qualified_name_per_component
+             && n.kind == NodeKind::QualifiedName)) {
+        return spell_impl(n, out, base_of(c), pos, /*in_filled=*/false);
+    }
     // Declarator wrappers and the alias peel are TRANSPARENT: they
     // spell their child at `pos`, the position the wrapper itself
     // occupies. That is the #1040 / #1043 fix expressed as a shape
@@ -607,7 +842,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // by this helper, instead of leaking `<expr>` markers.
             if (const Node* tgt = peel_under(n, c)) {
                 std::string scratch;
-                if (spell_impl(*tgt, scratch, c, pos)) {
+                if (spell_impl(*tgt, scratch, c, pos, in_filled)) {
                     out += scratch;
                     return true;
                 }
@@ -635,6 +870,25 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             return true;
         }
         case NodeKind::QualifiedName: {
+            // #1049 A4 -- overload.cpp's fill/strip copies walked a
+            // QualifiedName COMPONENT BY COMPONENT, each at
+            // `Pos::Arg` and each peeled on its own, instead of
+            // taking the leaf-peel shortcut and the
+            // `PathFirst`/`PathRest` ordering below. Preserved as
+            // data, not reconciled -- see the field's comment. (A
+            // TemplateId HEAD never reaches this: the head is spelled
+            // with the flag cleared.)
+            if (c.qualified_name_per_component) {
+                for (std::size_t i = 0; i < n.children.size(); ++i) {
+                    if (i) out += "::";
+                    if (!n.children[i]
+                        || !spell_impl(*n.children[i], out, c, Pos::Arg,
+                                       in_filled)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
             // Try peeling the LEAF: if the qualified chain
             // ultimately resolves to a `using` / `typedef` alias
             // (`std::chrono::seconds`, `std::vector<int>::iterator`),
@@ -655,7 +909,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 && n.children.back()->kind == NodeKind::NameRef) {
                 if (const Node* tgt = peel_under(*n.children.back(), c)) {
                     std::string scratch;
-                    if (spell_impl(*tgt, scratch, c, pos)) {
+                    if (spell_impl(*tgt, scratch, c, pos, in_filled)) {
                         out += scratch;
                         return true;
                     }
@@ -673,6 +927,17 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     return false;
                 }
                 const Node& leaf = *n.children.back();
+                // A4 round 2 — `Contract::TruncatedLeaf`.
+                // overload.cpp's fill picked the leaf out of the
+                // QualifiedName by hand and handed it to the ORDINARY
+                // NameRef leg, so a class-nested head keeps its #657
+                // owner prefix (`Outer::Searcher`) and a
+                // namespace-scope alias head is peeled. #405 / A3's
+                // key must NOT: the dropped components WERE the
+                // qualification.
+                if (c.truncated_leaf == Contract::TruncatedLeaf::Respell) {
+                    return spell_impl(leaf, out, c, pos, in_filled);
+                }
                 out.append(leaf.text.data(), leaf.text.size());
                 return true;
             }
@@ -681,7 +946,8 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 // by the preceding path — suppress the #657 prefix.
                 if (!n.children[i]
                     || !spell_impl(*n.children[i], out, c,
-                                   i == 0 ? Pos::PathFirst : Pos::PathRest)) {
+                                   i == 0 ? Pos::PathFirst : Pos::PathRest,
+                                   in_filled)) {
                     return false;
                 }
                 if (i + 1 < n.children.size()) out += "::";
@@ -707,34 +973,194 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // Under the two peeling contracts the two positions are
             // behaviourally identical, which is why A1's keys do not
             // move.
-            if (n.children.empty()
-                || !spell_impl(*n.children[0], out, c,
-                               pos == Pos::Head ? Pos::Head
-                                                : Pos::PathFirst)) {
+            const bool top = (pos == Pos::Head);
+
+            // A4 — does this contract's default-arg policy act on
+            // THIS TemplateId? (`Contract::DefaultsAt`.)
+            const bool act =
+                c.defaults != Contract::Defaults::AsWritten
+                && (c.defaults_at == Contract::DefaultsAt::All
+                    || (c.defaults_at == Contract::DefaultsAt::TopOnly
+                        && top)
+                    || (c.defaults_at == Contract::DefaultsAt::NestedOnly
+                        && !top));
+            // `TopOnly` reverts BELOW the key's own TemplateId: that
+            // is what lower_type.cpp's fill did by handing its args to
+            // the plain hooked `spell_arg`.
+            if (!act && c.defaults_at == Contract::DefaultsAt::TopOnly) {
+                return spell_impl(n, out, base_of(c), pos, in_filled);
+            }
+
+            if (n.children.empty() || !n.children[0]) return false;
+            const std::size_t rollback = out.size();
+
+            const bool do_fill =
+                act && c.defaults == Contract::Defaults::Fill;
+            const Node* args =
+                (n.children.size() >= 2
+                 && n.children[1]
+                 && n.children[1]->kind == NodeKind::TemplateArgList)
+                ? n.children[1].get() : nullptr;
+            const std::size_t n_args = args ? args->children.size() : 0;
+
+            // A4 — a TemplateId with no argument LIST. The three
+            // verbatim-head copies all handed such a node to their
+            // fallback (`lookup`'s and `spell_arg_strip_filled`'s
+            // plain `canonical::spell`, `lower_type`'s two `return
+            // false`s); the contracts that SPELL their head keep the
+            // engine's historical `Head<>` — including
+            // `as_registered()`, whose A3 spelling is pinned.
+            if (c.head_verbatim && !args) {
+                return apply_fallback(n, out, c, pos);
+            }
+
+            // A4 — the PRIMARY's parameter list, needed up front by the
+            // `Exact` fill: lookup.cpp checked it BEFORE spelling the
+            // head, and a head with no primary is the one condition
+            // that contract falls back on.
+            const Node* fill_params = nullptr;
+            if (do_fill) {
+                fill_params = fill_param_list(*n.children[0], c);
+                if (!fill_params
+                    && c.fill_gap == Contract::FillGap::Exact) {
+                    return apply_fallback(n, out, c, pos);
+                }
+            }
+
+            const Pos head_pos = top ? Pos::Head : Pos::PathFirst;
+            bool head_ok;
+            if (c.head_verbatim) {
+                // NOT gated on `act`: `head_verbatim` is a HEAD rule.
+                // The CB-167 IR pair spells the head verbatim at the
+                // key's own TemplateId even though its strip acts only
+                // BELOW it (`DefaultsAt::NestedOnly`). Under
+                // `DefaultsAt::TopOnly` the below-top spelling has
+                // already reverted to `base_of`, where the field is
+                // clear, so ungating changes nothing there.
+                head_ok = spell_head_verbatim_leg(*n.children[0], out, c,
+                                                  head_pos);
+            } else {
+                // A TemplateId head is spelled by the ORDINARY walk in
+                // every copy, so the per-component detour never
+                // applies to it — and the default-arg policy stops
+                // here (a copy spelled its head with the plain
+                // speller), while `Path` must survive so the key's own
+                // head still truncates.
+                Contract hc = c;
+                hc.qualified_name_per_component = false;
+                hc.defaults = Contract::Defaults::AsWritten;
+                head_ok = spell_impl(*n.children[0], out, hc, head_pos,
+                                     in_filled);
+            }
+            if (!head_ok) {
+                // An unspellable head is a plain `false` everywhere
+                // except the CB-167 IR pair, where the NESTED half
+                // (`spell_arg_strip_filled`) spelled the arg plainly
+                // instead — `Fallback::FailAtHead`.
+                if (!act && !c.head_verbatim) return false;
+                out.resize(rollback);
+                if (c.fallback == Contract::Fallback::FailAtHead
+                    && pos != Pos::Head) {
+                    return spell_impl(n, out, base_of(c), pos,
+                                      /*in_filled=*/false);
+                }
                 return false;
             }
-            out += '<';
-            if (n.children.size() >= 2) {
-                const Node& args = *n.children[1];
-                bool need_comma = false;
-                for (std::size_t i = 0; i < args.children.size(); ++i) {
-                    if (!args.children[i]) return false;
-                    // A3 — `Defaults::Strip`: the args `build_mapping`
-                    // appended after the registry keyed the
-                    // user-written shape are skipped (CB-203/CB-205).
-                    // Applies at EVERY depth, as deduce's copy did.
-                    if (c.defaults == Contract::Defaults::Strip
-                        && args.children[i]->is_default_filled_arg) {
-                        continue;
+            // A3 — `Defaults::Strip`: the args `build_mapping`
+            // appended after the registry keyed the user-written
+            // shape are skipped (CB-203/CB-205). A4 — under a `Fill`
+            // that also strips (`fill_strips_nested`, overload.cpp's
+            // `resolved` latch) the skip stops at the key's own
+            // TemplateId and inside an already-filled subtree.
+            const bool do_strip =
+                act && (c.defaults == Contract::Defaults::Strip
+                        || (do_fill && c.fill_strips_nested && !in_filled
+                            && !top));
+
+            if (do_fill && c.fill_gap == Contract::FillGap::Exact) {
+                // lookup.cpp / lower_type.cpp: walk the PRIMARY's
+                // parameter list and take the arg or its default at
+                // every position. A missing primary is the one thing
+                // that falls back; everything else fails outright, as
+                // both copies did.
+                const Node* params = fill_params;
+                const std::size_t n_params = params->children.size();
+                if (n_args > n_params) return false;
+                out += '<';
+                for (std::size_t i = 0; i < n_params; ++i) {
+                    if (i > 0) out += ", ";
+                    const Node* arg_n =
+                        (i < n_args) ? args->children[i].get() : nullptr;
+                    if (!arg_n) {
+                        arg_n = param_default_of(params->children[i].get());
                     }
-                    if (need_comma) out += ", ";
-                    // CB-212: arg positions route through the hook
-                    // so alias-template TIDs collapse to their
-                    // underlying type identity.
-                    if (!spell_arg_via_hook(*args.children[i], out, c)) {
+                    if (!arg_n) return false;
+                    if (!spell_arg_via_hook(*arg_n, out, c, in_filled)) {
                         return false;
                     }
+                }
+                out += '>';
+                return true;
+            }
+
+            out += '<';
+            bool need_comma = false;
+            std::size_t physical = 0;
+            for (std::size_t i = 0; i < n_args; ++i) {
+                const Node* a = args->children[i].get();
+                if (!a) return false;
+                const bool marked = act && arg_is_default_filled(*a, c);
+                if (do_strip && marked) {
+                    if (do_fill) ++physical;   // still occupies a slot
+                    continue;
+                }
+                if (do_fill) {
+                    // overload.cpp: `Tmpl<>` parses with an empty
+                    // placeholder arg, so an arg whose spelling comes
+                    // back EMPTY counts as physically absent and the
+                    // defaults completion below covers its slot.
+                    std::string scratch;
+                    if (!spell_arg_via_hook(*a, scratch, c,
+                                            in_filled || marked)) {
+                        return false;
+                    }
+                    if (scratch.empty()) continue;
+                    ++physical;
+                    if (need_comma) out += ", ";
                     need_comma = true;
+                    out += scratch;
+                    continue;
+                }
+                if (need_comma) out += ", ";
+                // CB-212: arg positions route through the hook
+                // so alias-template TIDs collapse to their
+                // underlying type identity.
+                if (!spell_arg_via_hook(*a, out, c, in_filled)) return false;
+                need_comma = true;
+            }
+            if (do_fill) {
+                // overload.cpp's `StopAtFirstGap`: complete the
+                // MISSING TRAILING args from the head template's
+                // parameter defaults, and stop at the first parameter
+                // that has none. A head with no primary simply does
+                // not fill.
+                if (const Node* params = fill_params) {
+                    for (std::size_t k = physical;
+                         k < params->children.size(); ++k) {
+                        const Node* defv =
+                            param_default_of(params->children[k].get());
+                        if (!defv) break;
+                        if (need_comma) out += ", ";
+                        need_comma = true;
+                        // The appended subtree is spelled AS IS: the
+                        // instantiator keys the instance with the
+                        // default RESOLVED (`equal_to<>` + appended
+                        // `void` -> `equal_to<void>`).
+                        if (!spell_arg_via_hook(*defv, out, c,
+                                                /*in_filled=*/true)) {
+                            return false;
+                        }
+                    }
                 }
             }
             out += '>';
@@ -742,12 +1168,12 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
         }
         case NodeKind::PointerType:
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos, in_filled)) return false;
             out += '*';
             return true;
         case NodeKind::ReferenceType:
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos, in_filled)) return false;
             out += '&';
             return true;
         case NodeKind::MemberPointerType: {
@@ -762,8 +1188,8 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
                 return false;
             }
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
-            if (!spell_impl(*n.children[1], out, c, pos)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos, in_filled)) return false;
+            if (!spell_impl(*n.children[1], out, c, pos, in_filled)) return false;
             out += "::*";
             return true;
         }
@@ -775,10 +1201,10 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // can't be keyed on the user's `unique_ptr<int[]>`.
             // CB-130.
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos, in_filled)) return false;
             out += '[';
             if (n.children.size() >= 2 && n.children[1]) {
-                if (!spell_impl(*n.children[1], out, c, pos)) return false;
+                if (!spell_impl(*n.children[1], out, c, pos, in_filled)) return false;
             }
             out += ']';
             return true;
@@ -792,7 +1218,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // keys against `Holder<int(int)*>` consistently).
             // CB-129.
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            if (!spell_impl(*n.children[0], out, c, pos, in_filled)) return false;
             out += '(';
             if (n.children.size() >= 2 && n.children[1]
                 && n.children[1]->kind == NodeKind::ParamList) {
@@ -804,7 +1230,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     if (pc->children.empty() || !pc->children[0]) continue;
                     if (!first) out += ", ";
                     first = false;
-                    if (!spell_impl(*pc->children[0], out, c, pos)) {
+                    if (!spell_impl(*pc->children[0], out, c, pos, in_filled)) {
                         return false;
                     }
                 }
@@ -832,7 +1258,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                      || dn.kind == NodeKind::FieldDecl)
                     && !dn.children.empty()
                     && dn.children[0]) {
-                    return spell_impl(*dn.children[0], out, c, pos);
+                    return spell_impl(*dn.children[0], out, c, pos, in_filled);
                 }
             }
             return false;
@@ -843,7 +1269,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             out += keyword_spelling(n.keyword_id);
             out += ' ';
             if (n.children.empty()) return false;
-            return spell_impl(*n.children[0], out, c, pos);
+            return spell_impl(*n.children[0], out, c, pos, in_filled);
         }
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);

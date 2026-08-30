@@ -1041,8 +1041,12 @@ private:
     // cache results only for nodes in this set.
     void mark_lower_type_cache_eligible(const Node& n);
 
-    const Node* template_decl_of_head(const Node& head);
-
+    // #1049 A4 -- `canonical::ir_fill()`: fill a TemplateId's missing
+    // trailing args from the head template's parameter defaults
+    // (`equal_to<>` -> `equal_to<void>`) so the spelling matches the
+    // instance the batch instantiator stored under the
+    // defaults-filled name. The old `template_decl_of_head` helper
+    // that found the primary is `Contract::FillHead::LeafTypeDecl`.
     bool canonicalize_template_id_with_defaults(const Node& tid, std::string& out);
 
     bool canonicalize_template_id(const Node& tid, std::string& out);

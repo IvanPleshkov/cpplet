@@ -436,6 +436,52 @@ sessions, delegable steps in the night runs):
    `self-interp-tu.sh` on `parser/driver.cpp`, `semantics/lookup.cpp`,
    `ir/lower_type.cpp` +0 −0 Placeholders. No golden re-blessed.
    Details: `run/local/1049-a3-appendix.md`.
+   **A4 is DONE** (2026-08-30): `Defaults::Fill` landed in the engine's
+   TemplateId leg beside `Strip`, and all SIX fill/strip copies are
+   three-line wrappers on `canonical::spell` under four new presets
+   (`scope_walk_fill()`, `scope_walk_strip()`, `lookup_fill()`,
+   `ir_fill(hook)`, `ir_strip()`). The finding is that the copies did
+   NOT agree — on where the policy acts, on what an incompletable
+   parameter list does, on how the primary behind a head is found, on
+   whether the head is spelled or emitted verbatim, on `Strip`'s
+   predicate, and on whether a QualifiedName is peeled as a whole or
+   walked component by component. Every one of those is now an explicit
+   `Contract` datum (`DefaultsAt`, `FillGap`, `Fallback`, `FillHead`,
+   `head_verbatim` + `Path::LeafHeads`, `strip_filled_set`,
+   `fill_strips_nested`, `qualified_name_per_component`), documented at
+   the field and deliberately NOT reconciled: fill/strip decide which
+   registry key is PROBED, so a reconciled key is a moved lookup. The
+   claim is byte-identity and it is measured — 1412 A/B captures under
+   `CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all --dump-tree-ir`
+   (stdout+stderr+exit) over
+   `tests/unit/{instantiations,instance_symbols,symbols,tree_ir}`, ALL
+   `tree_interp`, both spellers probes and `1024-key3.cpp`: **0 diffs**,
+   no golden re-blessed, unit unchanged (1967/0/2). Round 2 (review REJECT)
+   fixed one moved key — the STRIP wrapper entered the engine at
+   `Pos::Head` where its copy's non-TemplateId leg used `Pos::Arg`,
+   dropping the #989 namespace prefix — and added two more data,
+   `Contract::Reach` (the policy must NOT ride through declarator
+   wrappers or the alias peel, where every copy bailed to the plain
+   speller: 7630 measured divergent spellings over 25 corpus files) and
+   `Contract::TruncatedLeaf` (verbatim per #405 vs re-spelled through the
+   NameRef leg per overload's fill). All six wrappers' entry positions
+   are audited against their originals.
+   `template_decl_of_head` is deleted. LOC is a WASH — 317 non-comment
+   lines added, 317 removed, +243 of comment — because the seven
+   disagreements had to be paid for as engine legs and field
+   documentation; the net −900 the wave projected does not come from
+   this step, and expecting it from A6/A8 should be re-costed. Details:
+   `run/local/1049-a4-appendix.md`.
+   **Follow-up (A9, from the A4 review):** nine data is past where
+   "one recursion with data" describes it — one recursion plus a policy
+   space no test covers, six of whose axes preserve a spelling nothing
+   demonstrably needs. The next step DELETES data, not adds them, starting
+   with `Reach` (latent BY MEASUREMENT: 7 630 divergent spellings over 25
+   corpus files, 0 output diffs either way): flip it to `Everywhere`,
+   re-run the 1412-capture A/B and the ladder, and retire the axis on
+   evidence; then `qualified_name_per_component` + `fill_strips_nested`
+   (one copy's habit, `chrono::seconds` spelled two ways). Each retirement
+   is a key-policy change — ladder-gated, Fable/owner call.
    **A5 is DONE** (2026-08-29), out of order — it is a pure hoist that
    depends on neither A2 nor A4. `canonical::spell_template_id` +
    `template_id_head_leaf` + `spell_head_verbatim` (canonical_name.h)

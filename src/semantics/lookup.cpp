@@ -97,71 +97,25 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 // shapes where the inner template carries its own default args.
 // CB-T4.5 (chrono::seconds).
 //
-// The recursive default-fill only fires when the nested
-// TemplateId's head has a resolved primary attached — without it
-// we can't tell what to fill, so fall back to the plain spelling.
+// #1049 A4 — this IS the shared engine, run under
+// `canonical::lookup_fill()`. The 68-line recursion that lived here is
+// gone; its three deviations from the registry key are `Contract`
+// data: `Defaults::Fill` with `FillGap::Exact` (walk the PRIMARY's
+// parameter list and take the arg or its default at EVERY position; an
+// arg list longer than the parameter list fails), `head_verbatim` +
+// `Path::LeafHeads` (every TemplateId head is the leaf's raw text —
+// no alias peel and no #657 prefix, unlike the engine's own head; the
+// registry buckets instances under that bare leaf), and
+// `Fallback::AsWritten` (a head with no resolved primary spells
+// plainly — we cannot tell what to fill). `FillHead::QualifierFirst`
+// is this copy's primary lookup: a QualifiedName's OWN `resolved_decl`
+// wins over its leaf's.
 bool spell_type_canonical_with_defaults(const Node& n, std::string& out) {
-    if (n.kind != NodeKind::TemplateId
-        || n.children.size() < 2
-        || !n.children[0]) {
-        return spell_type_canonical(n, out);
-    }
-    const Node& head = *n.children[0];
-    const Declaration* primary = nullptr;
-    if (head.kind == NodeKind::NameRef) {
-        primary = head.resolved_decl;
-    } else if (head.kind == NodeKind::QualifiedName
-               && !head.children.empty()
-               && head.children.back()) {
-        primary = head.resolved_decl;
-        if (!primary) primary = head.children.back()->resolved_decl;
-    }
-    if (!primary || !primary->template_decl_node
-        || primary->template_decl_node->kind != NodeKind::TemplateDecl
-        || primary->template_decl_node->children.empty()) {
-        return spell_type_canonical(n, out);
-    }
-    const Node& tparams = *primary->template_decl_node->children[0];
-    if (tparams.kind != NodeKind::TemplateParamList) {
-        return spell_type_canonical(n, out);
-    }
-    // Spell head leaf (mirrors `spell_type_canonical`'s TemplateId
-    // case, which doesn't preserve a namespace prefix because the
-    // registry's bucket name is the bare leaf).
-    if (head.kind == NodeKind::NameRef) {
-        out.append(head.text.data(), head.text.size());
-    } else {
-        const Node& leaf = *head.children.back();
-        if (leaf.kind != NodeKind::NameRef) return false;
-        out.append(leaf.text.data(), leaf.text.size());
-    }
-    out += '<';
-    const Node& args = *n.children[1];
-    const std::size_t n_params = tparams.children.size();
-    const std::size_t n_args = (args.kind == NodeKind::TemplateArgList)
-        ? args.children.size() : 0;
-    if (n_args > n_params) return false;
-    for (std::size_t i = 0; i < n_params; ++i) {
-        if (i > 0) out += ", ";
-        const Node* arg_n = nullptr;
-        if (i < n_args && args.children[i]) {
-            arg_n = args.children[i].get();
-        } else {
-            const Node* p = tparams.children[i].get();
-            if (!p) return false;
-            if (p->kind == NodeKind::TemplateTypeParam
-                && p->children.size() >= 2) {
-                arg_n = p->children[1].get();
-            } else if (p->kind == NodeKind::TemplateNonTypeParam
-                       && p->children.size() >= 3) {
-                arg_n = p->children[2].get();
-            }
-        }
-        if (!arg_n) return false;
-        if (!spell_type_canonical_with_defaults(*arg_n, out)) return false;
-    }
-    out += '>';
-    return true;
+    // ENTRY `Pos::Arg`: the copy's non-TemplateId leg was
+    // `spell_type_canonical(n, out)` = `canonical::spell(n, out)`,
+    // whose position is `Pos::Arg` (A4 round 2 entry-position audit).
+    return canonical::spell(n, canonical::lookup_fill(), out,
+                            canonical::Pos::Arg);
 }
 
 // Chase a Declaration that names a type-alias (`using T = …;` or

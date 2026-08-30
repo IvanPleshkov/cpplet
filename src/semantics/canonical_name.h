@@ -103,12 +103,98 @@ struct Contract {
     //              CB-205). Implemented in the engine by A3, at EVERY
     //              TemplateId depth, because that is what deduce's
     //              hand-rolled copy did.
-    //   Fill       still lives in the callers (overload.cpp's
-    //              `_fill_defaults`, lookup.cpp, ir/lower_type.cpp)
-    //              and is collapsed in here by step A4. Asking for it
-    //              NOW makes `spell` return false rather than
-    //              silently spelling as-written.
+    //   Fill       complete a TemplateId's MISSING TRAILING args from
+    //              the head template's parameter defaults
+    //              (`equal_to<>` → `equal_to<void>`), recursively.
+    //              The instantiator keys instances with the defaults
+    //              RESOLVED, so a receiver whose declared type still
+    //              carries the unfilled default misses the registry —
+    //              the searcher/#125 root cause. Landed in the engine
+    //              by A4; the four hand-rolled copies are gone.
     enum class Defaults : std::uint8_t { AsWritten, Fill, Strip };
+
+    // #1049 A4 — WHERE the `Defaults` policy applies. The four fill
+    // copies and the three strip copies did not agree, and the
+    // disagreement is load-bearing (fill/strip decide which registry
+    // key is PROBED), so it is DATA here rather than reconciled.
+    //   All         every TemplateId depth (overload's strip copy,
+    //               deduce's strip, lookup's fill).
+    //   TopOnly     only the key's own TemplateId (`Pos::Head`) —
+    //               `lower_type.cpp`'s fill, whose args went through
+    //               the plain hooked `spell_arg`.
+    //   NestedOnly  every depth EXCEPT the key's own — the shape
+    //               `canonicalize_template_id_strip_filled` relied
+    //               on: `spell_canonical` registers a class instance
+    //               by walking the PRIMARY's full parameter list, so
+    //               every TOP-level default is present in the
+    //               registered name (`queue<int, deque<int>>` keeps
+    //               the Container) while nested args sit in the AST
+    //               bare at outer-spell time.
+    enum class DefaultsAt : std::uint8_t { All, TopOnly, NestedOnly };
+
+    // #1049 A4 — what a `Fill` does with a parameter list it cannot
+    // complete, and what an unusable head does to the whole spelling.
+    //   StopAtFirstGap  overload.cpp's copy: stop filling at the
+    //                   first parameter with no default, and spell an
+    //                   arg list LONGER than the parameter list as
+    //                   written. An arg whose spelling comes back
+    //                   EMPTY (the placeholder arg `Tmpl<>` parses)
+    //                   counts as physically absent.
+    //   Exact           lookup.cpp's / lower_type.cpp's copies: more
+    //                   args than parameters, or a gap with no
+    //                   default, FAILS the spelling.
+    enum class FillGap : std::uint8_t { StopAtFirstGap, Exact };
+
+    // #1049 A4 — the answer when a `Fill`/`Strip` leg cannot run
+    // (no resolved primary template, or a head this contract spells
+    // verbatim that is not a NameRef chain).
+    //   AsWritten   spell the node under `Defaults::AsWritten` with
+    //               the ORDINARY (non-verbatim) head — what
+    //               `lookup.cpp`'s fill and `lower_type.cpp`'s
+    //               `spell_arg_strip_filled` fell back to.
+    //   Fail        return false — `lower_type.cpp`'s fill.
+    //   FailAtHead  fail at `Pos::Head`, fall back below it — the
+    //               `canonicalize_template_id_strip_filled` /
+    //               `spell_arg_strip_filled` pair, which are one
+    //               contract split over two functions.
+    enum class Fallback : std::uint8_t { AsWritten, Fail, FailAtHead };
+
+    // #1049 A4 ROUND 2 — WHICH node kinds the default-arg policy rides
+    // through. Every deleted copy was a recursion over `TemplateId`
+    // (plus `QualifiedName`, for overload.cpp's two), and handed ANY
+    // OTHER node kind to the PLAIN speller — so the policy died at the
+    // first declarator wrapper, alias peel, `decltype` or builtin. The
+    // engine's legs are transparent by design (that transparency is the
+    // #1040/#1043 fix), so without this datum the contract would ride
+    // down where no copy ever reached: a `Vec<int, alloc<int>>*` ARG
+    // would strip to `Vec<int>*`, and a top-level alias to a defaulted
+    // template would get its target filled.
+    //   TemplateIdOnly  the copies' reach. A node that is neither a
+    //                   `TemplateId` nor (under
+    //                   `qualified_name_per_component`) a
+    //                   `QualifiedName` spells its WHOLE subtree under
+    //                   the base contract.
+    //   Everywhere      the engine's own transparency — what
+    //                   `as_registered()`'s `Defaults::Strip` has done
+    //                   since A3 and what A3 pinned byte-for-byte.
+    // Two answers, and which one a contract wants is not derivable
+    // from the others, so it is a value rather than a property of the
+    // recursion.
+    enum class Reach : std::uint8_t { TemplateIdOnly, Everywhere };
+
+    // #1049 A4 ROUND 2 — how a `Path`-TRUNCATED QualifiedName leaf is
+    // emitted.
+    //   Verbatim  #405 / A3: the components being dropped WERE the
+    //             qualification, so re-deriving one from
+    //             `resolved_decl` would put back a different spelling
+    //             than the one the registry holds. No alias peel, no
+    //             #657 prefix.
+    //   Respell   overload.cpp's fill, which picked the leaf out of the
+    //             QualifiedName by hand and handed it to the ORDINARY
+    //             NameRef leg — so a CLASS-NESTED head takes its #657
+    //             owner prefix (`Outer::Searcher`) and a
+    //             namespace-scope alias head is peeled.
+    enum class TruncatedLeaf : std::uint8_t { Verbatim, Respell };
 
     // #405 / A3 — how a QualifiedName spells. A class-template
     // instance is filed under several shapes depending on the
@@ -122,6 +208,11 @@ struct Contract {
     //             `inst->name` form instantiate.cpp's
     //             `spell_canonical` writes (bare primary name + `<` +
     //             engine-spelled args + `>`).
+    //   LeafHeads EVERY TemplateId head truncates to its leaf
+    //             (`Pos::Head` and `Pos::PathFirst` alike), args keep
+    //             their path — lookup.cpp's fill, which appended the
+    //             head leaf's raw text at every depth while spelling
+    //             its args through the ordinary engine (#1049 A4).
     //   Leaf      every QualifiedName truncates to its leaf, in head
     //             and arg position alike — the oldest registration
     //             shape, and the one `spell_instance_key`'s default
@@ -129,7 +220,23 @@ struct Contract {
     // A truncated leaf is emitted VERBATIM: no alias peel and no #657
     // prefix, because the preceding components it dropped were the
     // qualification.
-    enum class Path : std::uint8_t { Full, LeafHead, Leaf };
+    enum class Path : std::uint8_t { Full, LeafHead, LeafHeads, Leaf };
+
+    // #1049 A4 — how a `Fill` finds the head's primary template. The
+    // three copies disagreed, and the disagreement decides whether a
+    // default is filled at all, so it is data.
+    //   LeafNameRef   overload.cpp: the leaf (a QualifiedName's last
+    //                 component) must be a NameRef; any `Declaration`
+    //                 kind will do.
+    //   QualifierFirst lookup.cpp: a QualifiedName's OWN
+    //                 `resolved_decl` wins, falling back to its
+    //                 leaf's, and the leaf's kind is not checked.
+    //   LeafTypeDecl  lower_type.cpp's `template_decl_of_head`: leaf
+    //                 NameRef whose `Declaration` is a
+    //                 `DeclKind::Type`.
+    enum class FillHead : std::uint8_t {
+        LeafNameRef, QualifierFirst, LeafTypeDecl
+    };
 
     Alias    alias    = Alias::PeelAny;
     Defaults defaults = Defaults::AsWritten;
@@ -147,6 +254,53 @@ struct Contract {
     // the prefix, and A1 pinned that spelling byte-for-byte.
     bool prefix_real_class_only = false;
     const PreSpellHook* reduce = nullptr;   // CB-212, arg positions only
+
+    // ---- #1049 A4: the axes the fill/strip copies disagreed on ----
+    DefaultsAt defaults_at = DefaultsAt::All;
+    FillGap    fill_gap    = FillGap::Exact;
+    Fallback   fallback    = Fallback::AsWritten;
+    FillHead   fill_head   = FillHead::LeafNameRef;
+    Reach      reach       = Reach::Everywhere;
+    TruncatedLeaf truncated_leaf = TruncatedLeaf::Verbatim;
+
+    // Which predicate `Defaults::Strip` uses. `false` is the Node flag
+    // `is_default_filled_arg` alone — deduce.cpp's copy, and what A3
+    // put in the engine. `true` widens it to
+    // `template_arg_is_default_filled` (that flag OR the
+    // instantiator's LIVE pointer-set of appended TIDs, CB-201(a)),
+    // which is what overload.cpp's and lower_type.cpp's copies asked.
+    // The two answers differ for an arg the instantiator appended in
+    // THIS run but whose flag never propagated, so the widening is a
+    // key move and stays per-contract.
+    bool strip_filled_set = false;
+
+    // The TemplateId head is emitted VERBATIM — the leaf's own text
+    // (`Contract::Path::LeafHead` / `Leaf`) or the whole `a::b::leaf`
+    // chain (`Path::Full`), with NO alias peel and NO #657/#989
+    // prefix. All five IR heads and lookup.cpp's fill head spelled
+    // this way; the engine's own head does not (spellers.md, the
+    // "positions × contracts" table row "TemplateId HEAD"). A head
+    // that is not a NameRef chain takes `fallback`.
+    bool head_verbatim = false;
+
+    // Under `Defaults::Fill`, ALSO drop the default-filled args
+    // `build_mapping` appended — but only below the key's own
+    // TemplateId, and only until the recursion descends INTO a
+    // filled arg (overload.cpp's `resolved` latch: an appended
+    // subtree is spelled as-is, `equal_to<>` + appended `void` →
+    // `equal_to<void>`, while a USER-WRITTEN arg keeps its
+    // pre-mutation spelling, `vector<int, allocator<int>>` →
+    // `vector<int>`).
+    bool fill_strips_nested = false;
+
+    // overload.cpp's fill walked a QualifiedName COMPONENT BY
+    // COMPONENT — each component spelled at `Pos::Arg`, each peeled
+    // on its own — instead of taking the engine's leaf-peel shortcut
+    // and its `PathFirst`/`PathRest` ordering. `std::chrono::seconds`
+    // therefore keys as `std::chrono::duration<…>` under it and as a
+    // bare `duration<…>` under the engine. Preserved as data, NOT
+    // reconciled: a moved key is a bug (#1049 A4).
+    bool qualified_name_per_component = false;
 };
 
 // The three contracts that exist for a reason. `registry_key()` is
@@ -167,6 +321,35 @@ Contract registry_key(const PreSpellHook* reduce = nullptr);
 Contract scope_walk_path();
 Contract as_registered(Contract::Path path = Contract::Path::Leaf,
                        bool strip_defaults = false);
+
+// #1049 A4 — the four default-arg contracts, one preset each. They
+// are variants of the three above, and they exist as named presets
+// for the same reason: a call site picks one, it never assembles a
+// `Contract` field by field.
+//
+// `scope_walk_fill()` / `scope_walk_strip()` are overload.cpp's
+// `spell_tid_canonical_fill_defaults` / `_arg_strip_filled` — the
+// scope-walk contract plus the CB-135 receiver-key retry policy
+// (`Path::LeafHead`: the receiver's own head is keyed bare, nested
+// heads keep their path).
+Contract scope_walk_fill();
+Contract scope_walk_strip();
+
+// `lookup_fill()` is lookup.cpp's `spell_type_canonical_with_defaults`
+// — the registry key with a verbatim leaf head, filling at EVERY
+// depth, falling back to the plain spelling when the head has no
+// resolved primary (CB-T4.5, `chrono::seconds`).
+Contract lookup_fill();
+
+// `ir_fill(hook)` / `ir_strip()` are ir/lower_type.cpp's
+// `canonicalize_template_id_with_defaults` and the
+// `canonicalize_template_id_strip_filled` / `spell_arg_strip_filled`
+// pair (CB-167). Both spell the head verbatim; `ir_fill` fills the
+// TOP level only and routes its args through the CB-212 hook, while
+// `ir_strip` strips everything BELOW the top and keeps every
+// top-level arg.
+Contract ir_fill(const PreSpellHook* reduce = nullptr);
+Contract ir_strip();
 
 // #1049 A — the ONE spelling entry point. `pos` is the position the
 // node occupies in the CALLER's context; the recursion threads it from

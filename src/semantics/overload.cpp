@@ -55,168 +55,63 @@ bool spell_tid_canonical(const Node& n, std::string& out,
                           bool allow_owner_prefix = true,
                           bool allow_ns_prefix = false);
 
-// Recursive companion to `spell_tid_canonical` that strips
-// trailing args the instantiator default-filled
-// (`template_arg_is_default_filled`). Mirrors `lower_type.cpp`'s
-// CB-167 `spell_arg_strip_filled` so CB-135's receiver-type
-// lookup spells nested TemplateIds the way the registry keyed
-// them BEFORE the instantiator mutated the same TemplateId AST
-// node in place (`vector<int>` → `vector<int, allocator<int>>`
-// after vector<int>'s own instantiation appended the default).
-// Top-level TIDs keep all their args (the registry's instance
-// name records every arg the primary template's params would
-// fill, defaults included); only nested arg-position TIDs get
-// stripped. CB-135 follow-on.
-// Registry-key RETRY speller for CB-135 receiver lookups: spell a
-// TemplateId completing missing trailing args from the head
-// template's parameter defaults (`equal_to<>` → `equal_to<void>`),
-// recursively. The instantiator keys instances with default args
-// RESOLVED (build_mapping fills them before registration), so a
-// receiver whose declared type still carries the unfilled default
-// (`Searcher<int*, equal_to<>>`) misses the registry and the
-// materialised member template loses its owning class — the
-// searcher/#125 root cause. Only consulted after the primary
-// spelling missed.
-bool spell_tid_canonical_fill_defaults(const Node& n, std::string& out,
-                                       bool top = true,
-                                       bool resolved = false) {
-    if (n.kind == NodeKind::QualifiedName) {
-        // Mirror spell_tid_canonical_arg_strip_filled's component
-        // walk, but with the fill variant on each component.
-        for (std::size_t i = 0; i < n.children.size(); ++i) {
-            if (i) out += "::";
-            if (!n.children[i]
-                || !spell_tid_canonical_fill_defaults(*n.children[i], out,
-                                                      /*top=*/false,
-                                                      resolved)) {
-                return false;
-            }
-        }
-        return true;
-    }
-    if (n.kind != NodeKind::TemplateId) {
-        return spell_tid_canonical(n, out, /*allow_owner_prefix=*/true,
-                                   /*allow_ns_prefix=*/!top);
-    }
-    if (n.children.empty() || !n.children[0]) return false;
-    // The receiver's own head is keyed bare (no `ns::` prefix);
-    // nested heads keep whatever spelling they have.
-    const Node* head_spell = n.children[0].get();
-    if (top && head_spell->kind == NodeKind::QualifiedName
-        && !head_spell->children.empty() && head_spell->children.back()) {
-        head_spell = head_spell->children.back().get();
-    }
-    if (!spell_tid_canonical(*head_spell, out)) return false;
-    out += '<';
-    // Registry key conventions (see strip_filled's CB-167 note): the
-    // instantiator keys the receiver instance with default args
-    // RESOLVED — an appended (default-filled) arg subtree is spelled
-    // AS IS, including everything appended inside it
-    // (`equal_to<>` + appended `void` → `equal_to<void>`), while
-    // USER-WRITTEN args keep the pre-mutation spelling — appended
-    // args inside them are stripped (`vector<int, allocator<int>>` →
-    // `vector<int>`, like strip_filled). `resolved` tracks which of
-    // the two subtree modes we're in; args physically absent are
-    // completed from the head template's parameter defaults.
-    std::size_t emitted = 0;
-    std::size_t physical = 0;
-    if (n.children.size() >= 2 && n.children[1]) {
-        for (const auto& a : n.children[1]->children) {
-            if (!a) continue;
-            const bool marked = template_arg_is_default_filled(*a);
-            if (!resolved && !top && marked) {
-                ++physical;
-                continue;
-            }
-            // `Tmpl<>` parses with an empty placeholder arg — spell
-            // into scratch and treat an empty spelling as "arg
-            // physically absent" so the defaults completion below
-            // kicks in.
-            std::string scratch;
-            if (!spell_tid_canonical_fill_defaults(*a, scratch,
-                                                   /*top=*/false,
-                                                   resolved || marked)) {
-                return false;
-            }
-            if (scratch.empty()) continue;
-            ++physical;
-            if (emitted++) out += ", ";
-            out += scratch;
-        }
-    }
-    const Node* leaf = n.children[0].get();
-    if (leaf->kind == NodeKind::QualifiedName && !leaf->children.empty()) {
-        leaf = leaf->children.back().get();
-    }
-    const Declaration* d =
-        (leaf && leaf->kind == NodeKind::NameRef) ? leaf->resolved_decl
-                                                  : nullptr;
-    if (d && d->template_decl_node
-        && d->template_decl_node->kind == NodeKind::TemplateDecl
-        && !d->template_decl_node->children.empty()
-        && d->template_decl_node->children[0]) {
-        const Node& params = *d->template_decl_node->children[0];
-        if (params.kind == NodeKind::TemplateParamList) {
-            for (std::size_t k = physical; k < params.children.size(); ++k) {
-                const Node* p = params.children[k].get();
-                if (!p) break;
-                const Node* defv = nullptr;
-                if (p->kind == NodeKind::TemplateTypeParam
-                    && p->children.size() >= 2) {
-                    defv = p->children[1].get();
-                } else if (p->kind == NodeKind::TemplateNonTypeParam
-                           && p->children.size() >= 3) {
-                    defv = p->children[2].get();
-                }
-                if (!defv) break;
-                if (emitted++) out += ", ";
-                if (!spell_tid_canonical_fill_defaults(*defv, out,
-                                                       /*top=*/false,
-                                                       /*resolved=*/true)) {
-                    return false;
-                }
-            }
-        }
-    }
-    out += '>';
-    return true;
+// #1049 A4 — the two default-arg companions of `spell_tid_canonical`
+// (`_fill_defaults`, ~110 lines, and `_arg_strip_filled`, ~30) ARE the
+// engine now, run under two presets of the scope-walk contract. What
+// they existed to do is `Contract` data:
+//
+//   `scope_walk_fill()`  — the CB-135 receiver-key RETRY spelling.
+//   The instantiator keys instances with default args RESOLVED
+//   (`build_mapping` fills them before registration), so a receiver
+//   whose declared type still carries the unfilled default
+//   (`Searcher<int*, equal_to<>>`) misses the registry and the
+//   materialised member template loses its owning class — the
+//   searcher/#125 root cause. `Defaults::Fill` +
+//   `FillGap::StopAtFirstGap` completes the missing trailing args from
+//   the head template's parameter defaults; `fill_strips_nested` is
+//   the `resolved` latch (an APPENDED subtree is spelled as is,
+//   `equal_to<>` + appended `void` → `equal_to<void>`, while a
+//   USER-WRITTEN arg keeps its pre-mutation spelling,
+//   `vector<int, allocator<int>>` → `vector<int>`);
+//   `Path::LeafHead` is "the receiver's own head is keyed bare, nested
+//   heads keep their spelling".
+//
+//   `scope_walk_strip()` — CB-167's mirror of the IR side, so CB-135's
+//   receiver-type lookup spells nested TemplateIds the way the
+//   registry keyed them BEFORE the instantiator mutated the same AST
+//   node in place.
+//
+// Both set `strip_filled_set` (the wide `template_arg_is_default_
+// filled` predicate: the flag OR the instantiator's live pointer-set)
+// and `qualified_name_per_component` (these copies walked a
+// QualifiedName component by component instead of taking the engine's
+// leaf-peel shortcut — preserved as data, not reconciled; a moved key
+// is a bug).
+bool spell_tid_canonical_fill_defaults(const Node& n, std::string& out) {
+    // ENTRY `Pos::Head`: the copy's non-TemplateId leg was
+    // `spell_tid_canonical(n, out, owner=true, ns=!top)` and `top` is
+    // true at entry, so `ns=false` — `Pos::Head`. (A4 round 2 audited
+    // all six wrappers' entry positions; the strip sibling below was
+    // the one that was wrong.)
+    return canonical::spell(n, canonical::scope_walk_fill(), out,
+                            canonical::Pos::Head);
 }
 
 bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
-    if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
-        && n.children[0] && n.children[1]
-        && n.children[1]->kind == NodeKind::TemplateArgList) {
-        if (!spell_tid_canonical(*n.children[0], out,
-                                 /*allow_owner_prefix=*/true,
-                                 /*allow_ns_prefix=*/false)) return false;
-        out += '<';
-        const Node& args = *n.children[1];
-        bool first = true;
-        for (const auto& arg : args.children) {
-            if (!arg) continue;
-            if (template_arg_is_default_filled(*arg)) continue;
-            if (!first) out += ", ";
-            first = false;
-            if (!spell_tid_canonical_arg_strip_filled(*arg, out)) return false;
-        }
-        out += '>';
-        return true;
-    }
-    if (n.kind == NodeKind::QualifiedName) {
-        for (std::size_t i = 0; i < n.children.size(); ++i) {
-            if (i) out += "::";
-            if (!n.children[i]
-                || !spell_tid_canonical_arg_strip_filled(*n.children[i], out)) {
-                return false;
-            }
-        }
-        return true;
-    }
-    // #989 — this companion only ever spells ARG positions (it is
-    // reached from a TemplateId's argument list), so a class/enum
-    // leaf here carries its namespace, like the engine's.
-    return spell_tid_canonical(n, out, /*allow_owner_prefix=*/true,
-                               /*allow_ns_prefix=*/true);
+    // ENTRY POSITION `Pos::Arg`, not `Pos::Head` (A4 round 2). The copy
+    // this replaced spelled its non-TemplateId / non-QualifiedName leg
+    // at `allow_ns_prefix=true` and said so with the issue number
+    // (92273ed1 overload.cpp:205: "#989 — this companion only ever
+    // spells ARG positions … so a class/enum leaf here carries its
+    // namespace"). `spell_template_id` hands this speller ARG nodes, so
+    // entering at `Pos::Head` dropped the #989 prefix from a bare
+    // NameRef bound to a namespace-scope class —
+    // `Searcher<nn::Cur, equal_to<>>` became `Searcher<Cur, equal_to<>>`
+    // (run/local/1049rv-l.in). `scope_walk_strip` is `Path::Full`, so
+    // `Head` ≡ `PathFirst` for the TemplateId head and nothing else
+    // moves.
+    return canonical::spell(n, canonical::scope_walk_strip(), out,
+                            canonical::Pos::Arg);
 }
 
 // Spell a TemplateId as one canonical path component, matching what
