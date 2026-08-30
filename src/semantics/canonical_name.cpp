@@ -14,6 +14,53 @@
 // the `Node::is_default_filled_arg` flag alone.
 bool template_arg_is_default_filled(const Node& arg);
 
+namespace {
+
+// #1025 (A8 of #1049) — the ONE `::std` namespace scope, by IDENTITY.
+//
+// Both key-spelling scope limits in this file exclude the standard
+// library: the #989 enclosing-namespace walk in
+// `spell_owner_class_prefix` and the #1029 QualifiedName alias-peel
+// widening in `head_decl`. Both used to spell that exclusion as
+// `p->name == "std"`, and a NAME also matches a USER
+// `namespace proj { namespace std { … } }`. The walk then dropped the
+// WHOLE prefix, so a `proj::std::X` keyed as bare `X` and shared one
+// `Vec<X>` instance with the global `::X` (#1025); the peel refused an
+// ordinary user alias, so `Vec<proj::std::NP, …>` kept its decoy
+// instance next to the real key (#1029 review probe
+// run/local/1029rv-v8-user-std.in). One datum fixes both.
+//
+// There is exactly one scope that can BE `::std`: re-opening a
+// namespace reuses its scope, so the global scope has at most one
+// child named `std`. Reach it through the global scope's own symbol
+// table and compare POINTERS.
+const Scope* global_std_scope(const Scope* from) {
+    const Scope* root = from;
+    while (root && root->parent) root = root->parent;
+    if (!root) return nullptr;
+    const std::vector<::Declaration*>* decls = root->find_direct("std");
+    if (!decls) return nullptr;
+    for (const ::Declaration* d : *decls) {
+        if (d && d->kind == DeclKind::Namespace && d->introduced_scope) {
+            return d->introduced_scope;
+        }
+    }
+    return nullptr;
+}
+
+// True ONLY for the real `::std` namespace scope. The name test is a
+// pure fast path — a scope not named `std` can never be the global
+// scope's `std` child, so it cannot change the answer, and it keeps
+// the walk to the scope-tree root off the hot path.
+bool is_global_std_namespace(const Scope* s) {
+    if (!s || s->kind != ScopeKind::Namespace || s->name != "std") {
+        return false;
+    }
+    return s == global_std_scope(s);
+}
+
+}  // namespace
+
 namespace canonical {
 
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
@@ -73,7 +120,10 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     //     A3 move them onto the same recursion.
     //
     // and, inside the walk itself:
-    //   * `std` and every namespace nested in it. Nothing in cpplet's
+    //   * the REAL `::std` and every namespace nested in it — scope
+    //     IDENTITY since #1025, never the name (`is_global_std_namespace`
+    //     above), so a user `proj::std` keeps its full prefix.
+    //     Nothing in cpplet's
     //     own std/ headers is a same-name-different-namespace
     //     collision, so the exclusion costs no type identity today,
     //     and it is a SCOPE LIMIT, not a calibration hiding a drift:
@@ -108,7 +158,10 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
         for (const Scope* p = s; p && p->kind == ScopeKind::Namespace;
              p = p->parent) {
             if (p->is_unnamed_namespace || p->is_inline_namespace) continue;
-            if (p->name.empty() || p->name == "std") { ns.clear(); break; }
+            if (p->name.empty() || is_global_std_namespace(p)) {
+                ns.clear();
+                break;
+            }
             ns.push_back(p->name);
         }
     }
@@ -171,8 +224,10 @@ const ::Declaration* head_decl(const Node& n) {
             ? n.children.back()->resolved_decl
             : nullptr;
     if (leaf_d) return leaf_d;
-    // The widening carries the SAME `std` scope limit the namespace
-    // walk above documents, and for the same reason: `std::string_view`
+    // The widening carries the SAME `::std` scope limit the namespace
+    // walk above documents — by scope identity since #1025, so a user
+    // `proj::std::NP` IS peeled — and for the same reason:
+    // `std::string_view`
     // and the rest of cpplet's own std/ headers are keyed today under
     // their ALIAS spelling by every consumer, and peeling them here
     // re-keys the whole std corpus at once (measured: it turns
@@ -201,7 +256,7 @@ const ::Declaration* head_decl(const Node& n) {
     }
     for (const Scope* p = d->owning_scope; p && p->kind == ScopeKind::Namespace;
          p = p->parent) {
-        if (p->name == "std") return nullptr;
+        if (is_global_std_namespace(p)) return nullptr;
     }
     return d;
 }

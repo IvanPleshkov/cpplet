@@ -1,0 +1,31 @@
+// #1025 (A8 of #1049) — the `app::` twin of this file
+// (instantiations/alias_qualified_namespace_scope) pins the #1029 alias
+// peel; this one pins that the peel's `std` scope limit is scope IDENTITY
+// and not the NAME. In a USER `namespace proj { namespace std { … } }` the
+// name test refused the peel, so `Vec<proj::std::NP, Del<proj::std::NP>>`
+// stayed filed next to the real `Vec<lib::Box<proj::std::N1, …>, …>`, and
+// the #989 namespace walk — same name test — additionally spelled
+// `Box<N1, Del<N1>>` with NO prefix at all. Oracle: ONE key per
+// specialization, and this golden's instance set is the `app::` twin's,
+// key for key, with `proj::std::` in place of `app::`.
+namespace lib {
+  template <class T> struct Del { void tick(T*) {} };
+  template <class T, class D = Del<T>> struct Box { T* p; D d; int tag; };
+  template <class T, class A = Del<T>> struct Vec { T v; int n; };
+}
+namespace proj {
+namespace std {
+  struct N1;
+  using NP = lib::Box<N1>;
+  struct N1 { int x; };
+}  // namespace std
+}  // namespace proj
+int main() {
+    // The lambda's declared RETURN type is the position that keys the
+    // decoy: it is canonicalised before the body's uses are.
+    auto f = []() -> lib::Vec<proj::std::NP> {
+        lib::Vec<proj::std::NP> v; v.n = 6; return v;
+    };
+    lib::Vec<lib::Box<proj::std::N1>> b; b.n = 3;
+    return f().n + b.n;
+}

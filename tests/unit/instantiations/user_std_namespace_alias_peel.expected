@@ -1,0 +1,294 @@
+(Root
+  (ClassDecl struct
+    (NameRef __lambda_0)
+    (ClassBody struct
+      (FuncDef
+        (TemplateId
+          (QualifiedName -> Vec@14:40
+            (NameRef lib -> lib@11:1)
+            (NameRef Vec))
+          (TemplateArgList
+            (QualifiedName -> NP@19:3
+              (NameRef proj -> proj@16:1)
+              (NameRef std)
+              (NameRef NP))
+            (TemplateId
+              (NameRef Del -> Del@12:22)
+              (TemplateArgList
+                (QualifiedName -> NP@19:3
+                  (NameRef proj -> proj@16:1)
+                  (NameRef std)
+                  (NameRef NP))))))
+        (OperatorName operator())
+        (ParamList)
+        (Block
+          (VarDecl
+            (TemplateId
+              (QualifiedName -> Vec@14:40
+                (NameRef lib -> lib@11:1)
+                (NameRef Vec))
+              (TemplateArgList
+                (QualifiedName -> NP@19:3
+                  (NameRef proj -> proj@16:1)
+                  (NameRef std)
+                  (NameRef NP))
+                (TemplateId
+                  (NameRef Del -> Del@12:22)
+                  (TemplateArgList
+                    (QualifiedName -> NP@19:3
+                      (NameRef proj -> proj@16:1)
+                      (NameRef std)
+                      (NameRef NP))))))
+            (NameRef v))
+          (ExprStmt
+            (BinaryOp =
+              (MemberAccess .
+                (NameRef v -> v@27:9)
+                (NameRef n))
+              (IntegerLit 6)))
+          (ReturnStmt
+            (NameRef v -> v@27:9))))))
+  (NamespaceDecl
+    (NameRef lib)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (ClassDecl struct
+          (NameRef Del)
+          (ClassBody struct
+            (FuncDef
+              (BuiltinType void)
+              (NameRef tick)
+              (ParamList
+                (ParamDecl
+                  (PointerType
+                    (NameRef T dependent))))
+              (Block)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent))
+          (TemplateTypeParam class
+            (NameRef D dependent)
+            (TemplateId
+              (NameRef Del -> Del@12:22)
+              (TemplateArgList
+                (NameRef T dependent)))))
+        (ClassDecl struct
+          (NameRef Box)
+          (ClassBody struct
+            (VarDecl
+              (PointerType
+                (NameRef T dependent))
+              (NameRef p))
+            (VarDecl
+              (NameRef D dependent)
+              (NameRef d))
+            (VarDecl
+              (BuiltinType int)
+              (NameRef tag)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent))
+          (TemplateTypeParam class
+            (NameRef A dependent)
+            (TemplateId
+              (NameRef Del -> Del@12:22)
+              (TemplateArgList
+                (NameRef T dependent)))))
+        (ClassDecl struct
+          (NameRef Vec)
+          (ClassBody struct
+            (VarDecl
+              (NameRef T dependent)
+              (NameRef v))
+            (VarDecl
+              (BuiltinType int)
+              (NameRef n)))))))
+  (NamespaceDecl
+    (NameRef proj)
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef std)
+        (NamespaceBody
+          (ClassDecl struct
+            (NameRef N1))
+          (UsingAliasDecl
+            (NameRef NP -> NP@19:3)
+            (TemplateId
+              (QualifiedName -> Box@13:40
+                (NameRef lib -> lib@11:1)
+                (NameRef Box))
+              (TemplateArgList
+                (NameRef N1 -> N1@18:3)
+                (TemplateId
+                  (NameRef Del -> Del@12:22)
+                  (TemplateArgList
+                    (NameRef N1 -> N1@18:3))))))
+          (ClassDecl struct
+            (NameRef N1)
+            (ClassBody struct
+              (VarDecl
+                (BuiltinType int)
+                (NameRef x))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef __lambda_0)
+        (NameRef f)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList)
+          (TemplateId
+            (QualifiedName -> Vec@14:40
+              (NameRef lib -> lib@11:1)
+              (NameRef Vec))
+            (TemplateArgList
+              (QualifiedName -> NP@19:3
+                (NameRef proj -> proj@16:1)
+                (NameRef std)
+                (NameRef NP))
+              (TemplateId
+                (NameRef Del -> Del@12:22)
+                (TemplateArgList
+                  (QualifiedName -> NP@19:3
+                    (NameRef proj -> proj@16:1)
+                    (NameRef std)
+                    (NameRef NP))))))
+          (Block
+            (VarDecl
+              (TemplateId
+                (QualifiedName -> Vec@14:40
+                  (NameRef lib -> lib@11:1)
+                  (NameRef Vec))
+                (TemplateArgList
+                  (QualifiedName -> NP@19:3
+                    (NameRef proj -> proj@16:1)
+                    (NameRef std)
+                    (NameRef NP))
+                  (TemplateId
+                    (NameRef Del -> Del@12:22)
+                    (TemplateArgList
+                      (QualifiedName -> NP@19:3
+                        (NameRef proj -> proj@16:1)
+                        (NameRef std)
+                        (NameRef NP))))))
+              (NameRef v))
+            (ExprStmt
+              (BinaryOp =
+                (MemberAccess .
+                  (NameRef v -> v@27:9)
+                  (NameRef n))
+                (IntegerLit 6)))
+            (ReturnStmt
+              (NameRef v -> v@27:9)))))
+      (VarDecl
+        (TemplateId
+          (QualifiedName -> Vec@14:40
+            (NameRef lib -> lib@11:1)
+            (NameRef Vec))
+          (TemplateArgList
+            (TemplateId
+              (QualifiedName -> Box@13:40
+                (NameRef lib -> lib@11:1)
+                (NameRef Box))
+              (TemplateArgList
+                (QualifiedName -> N1@18:3
+                  (NameRef proj -> proj@16:1)
+                  (NameRef std)
+                  (NameRef N1))
+                (TemplateId
+                  (NameRef Del -> Del@12:22)
+                  (TemplateArgList
+                    (QualifiedName -> N1@18:3
+                      (NameRef proj -> proj@16:1)
+                      (NameRef std)
+                      (NameRef N1))))))
+            (TemplateId
+              (NameRef Del -> Del@12:22)
+              (TemplateArgList
+                (TemplateId
+                  (QualifiedName -> Box@13:40
+                    (NameRef lib -> lib@11:1)
+                    (NameRef Box))
+                  (TemplateArgList
+                    (QualifiedName -> N1@18:3
+                      (NameRef proj -> proj@16:1)
+                      (NameRef std)
+                      (NameRef N1))
+                    (TemplateId
+                      (NameRef Del -> Del@12:22)
+                      (TemplateArgList
+                        (QualifiedName -> N1@18:3
+                          (NameRef proj -> proj@16:1)
+                          (NameRef std)
+                          (NameRef N1))))))))))
+        (NameRef b))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef b -> b@29:5)
+            (NameRef n))
+          (IntegerLit 3)))
+      (ReturnStmt
+        (BinaryOp +
+          (MemberAccess .
+            (CallExpr -> operator()@26:14
+              (NameRef f -> operator()@26:14)
+              (ArgList))
+            (NameRef n))
+          (MemberAccess .
+            (NameRef b -> b@29:5)
+            (NameRef n)))))))
+
+== Instance: Vec<lib::Box<proj::std::N1, Del<proj::std::N1>>, Del<lib::Box<proj::std::N1, Del<proj::std::N1>>>> ==
+(ClassDecl struct
+  (NameRef Vec<lib::Box<proj::std::N1, Del<proj::std::N1>>, Del<lib::Box<proj::std::N1, Del<proj::std::N1>>>>)
+  (ClassBody struct
+    (VarDecl
+      (QualifiedName -> NP@19:3
+        (NameRef proj -> proj@16:1)
+        (NameRef std)
+        (NameRef NP))
+      (NameRef v))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef n))))
+
+== Instance: Box<proj::std::N1, Del<proj::std::N1>> ==
+(ClassDecl struct
+  (NameRef Box<proj::std::N1, Del<proj::std::N1>>)
+  (ClassBody struct
+    (VarDecl
+      (PointerType
+        (NameRef N1 -> N1@18:3))
+      (NameRef p))
+    (VarDecl
+      (TemplateId
+        (NameRef Del -> Del@12:22)
+        (TemplateArgList
+          (NameRef N1 -> N1@18:3)))
+      (NameRef d))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef tag))))
+
+== Instance: Del<proj::std::N1> ==
+(ClassDecl struct
+  (NameRef Del<proj::std::N1>)
+  (ClassBody struct
+    (FuncDef
+      (BuiltinType void)
+      (NameRef tick)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (NameRef N1 -> N1@18:3))))
+      (Block))))
+

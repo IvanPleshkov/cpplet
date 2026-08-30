@@ -1,0 +1,49 @@
+// #1025 (A8 of #1049) — the #989 enclosing-namespace qualification of an
+// instance key excluded the standard library by NAME (`p->name == "std"`),
+// so a USER `namespace proj { namespace std { … } }` lost its WHOLE prefix:
+// `proj::std::X` keyed as bare `X`, `Vec<X>` written inside that namespace
+// found the global `Vec<X>` instance already in the registry, and every
+// member access through the wrong layout lowered to
+// `Placeholder "member is not a data field"` — the exact #989 signature.
+// The exclusion is scope IDENTITY now (the real `::std` `Scope*`), so this
+// user namespace qualifies like any other and the two `Vec` instances stay
+// apart. The two `X`es deliberately have DIFFERENT layouts: a collision is
+// then a trap, not a silently equal answer.
+template <class T>
+struct Vec {
+    T v;
+    int n;
+};
+
+struct X {
+    int a;
+};
+
+int use_global() {
+    Vec<X> g;
+    g.v.a = 3;
+    g.n = 1;
+    return g.v.a + g.n;
+}
+
+namespace proj {
+namespace std {
+struct X {
+    int b;
+    int c;
+};
+int use_user() {
+    Vec<X> u;
+    u.v.b = 10;
+    u.v.c = 20;
+    u.n = 2;
+    return u.v.b + u.v.c + u.n;
+}
+}  // namespace std
+}  // namespace proj
+
+int main() {
+    if (use_global() != 4) return 50;             // 50: global Vec<X>
+    if (proj::std::use_user() != 32) return 51;   // 51: Vec<proj::std::X>
+    return 42;
+}
