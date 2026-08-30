@@ -30,6 +30,47 @@
 namespace ir {
 namespace detail {
 
+namespace {
+
+// #1125 — "does this element ALREADY denote an object of the base
+// slot's class?", the question both base-subobject arms (the
+// declaration route in `lower_class_construct_with_bases` and the
+// statement route in `emit_class_aggregate_assigns`) ask right after the
+// ownership funnel, and the question that decides between "store the
+// element INTO the base subobject" and brace ELISION
+// ([dcl.init.aggr]/15, which hands the element to the base's own
+// FIRST element instead).
+//
+// Both arms used to read `probe->type->kind == TypeKind::Struct`
+// directly. That is the funnel's OUTPUT type, and the funnel only
+// rewrites the value when the class is passed BY ADDRESS: for a
+// trivially-copyable base it DECLINES and `OwnedValue::as_value`
+// merely wraps the node in `LValueToRValue`, which copies the
+// operand's type verbatim (lower_internal.h `to_rvalue`). So an
+// element that is a REFERENCE to the base — `Guard gd{std::move(bb),
+// 7}`, or a plain lvalue arriving through a `const Base&` parameter —
+// stayed `(Reference (Struct Base))`, failed the `->kind` test and was
+// brace-ELIDED: the whole base image landed in the base's first
+// scalar member, every later element shifted by one subobject and the
+// last one was never written (`gd.q == 7`, `gd.tag` untouched).
+//
+// C1's `class_of_operand` (require_typed.h) is the three-valued form
+// of exactly this question and peels the reference for us. It also
+// answers `Yes` through a POINTER, which at a base slot is a
+// different thing entirely — a `Base*` element is not a `Base`
+// object — so the pointer leg is excluded here and keeps the elision
+// route it has always taken. `Unknown` likewise keeps its old answer:
+// the caller's `require_typed` guard right below is what speaks for
+// an untyped element.
+bool probe_denotes_base_object(const IrNode& probe, TypePtr slot_type) {
+    if (!probe.type || !slot_type || !slot_type->class_def) return false;
+    if (probe.type->kind == TypeKind::Pointer) return false;
+    const ClassOf co = class_of_operand(probe);
+    return co.answer == ClassAnswer::Yes && co.cls == slot_type->class_def;
+}
+
+}  // namespace
+
 TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
                                     TypePtr ir_type) {
     // Structural lvalue test on the ARGUMENT AST, shared with the
@@ -804,9 +845,11 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
                                                       slot_type, *elem)
                     : own_aggregate_element(lower_expr(*elem), slot_type,
                                             *elem);
-            if (probe && probe->type && slot_type
-                && probe->type->kind == TypeKind::Struct
-                && probe->type->class_def == slot_type->class_def) {
+            // #1125 — the class-ness question, asked of the funnel's
+            // output through `class_of_operand` so a REFERENCE to the
+            // base counts as the base object it denotes (see
+            // `probe_denotes_base_object` at the top of this file).
+            if (probe && probe_denotes_base_object(*probe, slot_type)) {
                 vals.push_back(std::move(probe));
                 ++cursor;
                 continue;
@@ -3496,9 +3539,11 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                                       field_type, *value_ast)
                     : own_aggregate_element(lower_expr(*value_ast),
                                             field_type, *value_ast);
-            if (probe && probe->type && field_type
-                && probe->type->kind == TypeKind::Struct
-                && probe->type->class_def == field_type->class_def) {
+            // #1125 — statement-route twin of the declaration route's
+            // base-slot class test: `class_of_operand` peels the
+            // reference so `return {std::move(bb), 7};` stores the
+            // base object instead of brace-eliding it.
+            if (probe && probe_denotes_base_object(*probe, field_type)) {
                 auto base_fa = make_node(IrKind::FieldAccess, *elem);
                 base_fa->class_ref = cls;
                 base_fa->field_index = static_cast<std::uint32_t>(field_idx);

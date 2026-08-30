@@ -1,0 +1,58 @@
+// #1125, the by-address half of the base-slot rule. A base whose copy
+// and move are non-trivial is passed BY ADDRESS, so the ownership
+// funnel does NOT decline: it constructs the base object in the slot
+// and hands back a `Struct`-typed value, which is why this shape
+// already worked before the fix. It is here as the regression pin for
+// the arm that changed — the reference-typed element must keep going
+// through the SAME funnel entry, and the object must be CONSTRUCTED
+// (a move for an xvalue, a copy for a const lvalue), never a bitwise
+// image (#1050 B3).
+int live = 0;
+int copies = 0;
+int moves = 0;
+
+struct Counted {
+    int v;
+    Counted(int x) : v(x) { ++live; }
+    Counted(const Counted& o) : v(o.v) { ++live; ++copies; }
+    Counted(Counted&& o) : v(o.v) { ++live; ++moves; o.v = -1; }
+    ~Counted() { --live; }
+};
+
+struct Wrap : Counted { int tag; };
+
+int main() {
+    {
+        Counted c{5};
+        Wrap w{static_cast<Counted&&>(c), 7};
+        // 50: the base subobject did not receive the object.
+        if (w.v != 5) return 50;
+        // 51: the last element was dropped by brace elision.
+        if (w.tag != 7) return 51;
+        // 52: an xvalue at the base slot must MOVE.
+        if (moves != 1) return 52;
+        // 53: and must not also copy.
+        if (copies != 0) return 53;
+        // 54: the move ctor really ran on `c`.
+        if (c.v != -1) return 54;
+    }
+    // 55: every constructed base object is destroyed exactly once.
+    if (live != 0) return 55;
+
+    {
+        Counted d{9};
+        const Counted& lref = d;
+        Wrap w2{lref, 11};
+        // 56
+        if (w2.v != 9) return 56;
+        // 57
+        if (w2.tag != 11) return 57;
+        // 58: a const lvalue at the base slot must COPY, not move.
+        if (copies != 1 || moves != 1) return 58;
+        // 59: the source is untouched by the copy.
+        if (d.v != 9) return 59;
+    }
+    // 60
+    if (live != 0) return 60;
+    return 42;
+}

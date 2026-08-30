@@ -1,0 +1,39 @@
+// #1125 — the plain lvalue half: a base-slot element reaching the
+// aggregate through a `const Base&` PARAMETER is `(Reference (Struct
+// Base))` exactly like `std::move`'s result, and must be stored into
+// the base subobject rather than brace-elided.
+//
+// Also pins the NESTED slice: a base that is itself derived
+// (`Mid : Low`), whose element is a reference to `Mid`.
+struct Low { int a; };
+struct Mid : Low { int b; };
+struct Top : Mid { int c; };
+
+struct Base { int p; int q; };
+struct Guard : Base { int tag; };
+
+Guard from_lvalue(const Base& b) { Guard g{b, 7}; return g; }
+Top from_mid(const Mid& m) { Top t{m, 30}; return t; }
+
+int main() {
+    Base bb{1, 2};
+    Guard gd = from_lvalue(bb);
+    // 50
+    if (gd.p != 1) return 50;
+    // 51
+    if (gd.q != 2) return 51;
+    // 52
+    if (gd.tag != 7) return 52;
+    // 53: a copy, so the source is untouched.
+    if (bb.p != 1 || bb.q != 2) return 53;
+
+    Mid mm{{10}, 20};
+    Top tt = from_mid(mm);
+    // 54: the nested base's own base.
+    if (tt.a != 10) return 54;
+    // 55
+    if (tt.b != 20) return 55;
+    // 56
+    if (tt.c != 30) return 56;
+    return 42;
+}

@@ -1,0 +1,42 @@
+// #1125 — a base-subobject aggregate element that is a REFERENCE to
+// the base (`std::move(bb)` yields `Base&&`) IS the base object, not
+// a brace-elided initializer for the base's own first element
+// ([dcl.init.aggr]/15). The ownership funnel declines a trivially
+// copyable base, so the probe keeps its `(Reference (Struct Base))`
+// type; the old `->type->kind == TypeKind::Struct` test failed on it
+// and elided — the whole base image landed in `Base::p`, `7` went to
+// `Base::q`, and `tag` was never written.
+//
+// Declaration route (`lower_class_construct_with_bases`).
+#include <utility>
+
+struct Base { int p; int q; };
+struct Der : Base { int d; };
+struct Guard : Base { int tag; };
+
+int main() {
+    Base bb{1, 2};
+    Guard gd{std::move(bb), 7};
+    // 50: the base subobject did not receive the whole `Base` object.
+    if (gd.p != 1) return 50;
+    // 51: `Base::q` took the NEXT element (the elision bug's tell).
+    if (gd.q != 2) return 51;
+    // 52: the last element was dropped by the one-subobject shift.
+    if (gd.tag != 7) return 52;
+
+    // #1013's slice, reached through a cast to an rvalue reference: a
+    // DERIVED source at the base slot narrows to its base subobject
+    // first. (`std::move(dd)` here is a SEPARATE, still-open defect —
+    // `slice_to_base_subobject` takes only lvalue-shaped `Struct`
+    // nodes, so a `Call` returning `Der&&` is not sliced and still
+    // elides. Filed in the #1125 report; unchanged by this fix.)
+    Der dd{{3, 4}, 5};
+    Guard gs{static_cast<Der&&>(dd), 8};
+    // 53
+    if (gs.p != 3) return 53;
+    // 54
+    if (gs.q != 4) return 54;
+    // 55
+    if (gs.tag != 8) return 55;
+    return 42;
+}

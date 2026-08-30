@@ -1,0 +1,35 @@
+// #1125 — the RETURN-statement route of the base-slot rule
+// (`lower_aggregate_values`): `return {static_cast<Base&&>(b), 7};`
+// builds the aggregate as a prvalue, and the base element arrives
+// reference-typed there too. Same wrong arm before the fix (base image
+// into `Base::p`, `7` into `Base::q`, `tag` dropped).
+struct Base { int p; int q; };
+struct Guard : Base { int tag; };
+
+Guard make_moved(Base& b) { return {static_cast<Base&&>(b), 7}; }
+Guard make_copied(const Base& b) { return {b, 9}; }
+
+int main() {
+    Base bb{1, 2};
+    Guard gd = make_moved(bb);
+    // 50: the base subobject did not receive the whole `Base` object.
+    if (gd.p != 1) return 50;
+    // 51: `Base::q` took the NEXT element.
+    if (gd.q != 2) return 51;
+    // 52: the last element was dropped.
+    if (gd.tag != 7) return 52;
+
+    // The same slot reached by a CONST LVALUE reference — a copy, not
+    // a move, and the arm has to accept it just the same.
+    Base cc{3, 4};
+    Guard gc = make_copied(cc);
+    // 53
+    if (gc.p != 3) return 53;
+    // 54
+    if (gc.q != 4) return 54;
+    // 55
+    if (gc.tag != 9) return 55;
+    // 56: the source must be untouched by either route.
+    if (bb.p != 1 || bb.q != 2 || cc.p != 3 || cc.q != 4) return 56;
+    return 42;
+}
