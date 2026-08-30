@@ -1934,7 +1934,20 @@ NodePtr synth_template_id(const Node& template_decl,
 // (`decay_t<int>`) and the underlying class form (`int`),
 // fragmenting downstream class lookup.
 namespace {
-bool tree_is_fully_reduced(const Node& n) {
+// #1029 — `reducible_st` is the escape valve for the ONE case where an
+// unreduced alias-template TID is NOT a decoy: when the caller is about
+// to hand this tree back to the CB-212 hook, whose `spell_arg_via_hook`
+// re-runs every TemplateId ARG through the hook recursively. An arg
+// `try_reduce_alias_template_id` can reduce therefore never reaches the
+// key verbatim, and rejecting the whole tree for it kept the decoy
+// instead (`template<class T, class D = DelA<T>> struct Box;` filled to
+// `Box<N1, DelA<N1>>` was refused, so `NP = Box<N1>` stayed a second
+// key). `try_reduce_alias_template_id` already proves its own output
+// fully reduced, so accepting only what it CAN reduce is exact rather
+// than a blanket relaxation. Left null (the default) the check is the
+// strict pre-#1029 one — the qname-member arm stays strict in BOTH
+// modes, because nothing downstream re-reduces `decay<int>::type`.
+bool tree_is_fully_reduced(const Node& n, SymbolTable* reducible_st) {
     if (n.kind == NodeKind::QualifiedName) {
         for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
             if (n.children[i]
@@ -1959,13 +1972,21 @@ bool tree_is_fully_reduced(const Node& n) {
         if (d && d->ast_node
             && d->ast_node->kind == NodeKind::UsingAliasDecl
             && d->template_decl_node) {
-            return false;
+            if (!reducible_st) return false;
+            if (!try_reduce_alias_template_id(n, *reducible_st)) return false;
+            // The reduced form is fully reduced by construction; the
+            // unreduced children below are never what gets spelled.
+            return true;
         }
     }
     for (const auto& c : n.children) {
-        if (c && !tree_is_fully_reduced(*c)) return false;
+        if (c && !tree_is_fully_reduced(*c, reducible_st)) return false;
     }
     return true;
+}
+
+bool tree_is_fully_reduced(const Node& n) {
+    return tree_is_fully_reduced(n, nullptr);
 }
 
 NodePtr try_reduce_alias_template_id_impl(const Node& tid,
@@ -2292,7 +2313,12 @@ NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
                && !a.children.empty()
                && a.children.back()
                && a.children.back()->kind == NodeKind::NameRef) {
-        leaf = a.children.back().get();
+        // #1029 — hand `peel_alias_target` the QualifiedName NODE, not
+        // its leaf: a namespace-qualified alias (`app::NP`) carries its
+        // `resolved_decl` on the QualifiedName and leaves the leaf
+        // NameRef unstamped, so the leaf alone never looked like an
+        // alias and the decoy key survived.
+        leaf = &a;
     }
     if (!leaf) return nullptr;
     // `peel_alias_target` already bounds the chain (4 hops) and
@@ -2356,7 +2382,7 @@ NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
     if (tid_owned->children[1]->children.size() <= before) {
         return nullptr;  // nothing was missing — keep the existing key
     }
-    if (!tree_is_fully_reduced(*tid_owned)) return nullptr;
+    if (!tree_is_fully_reduced(*tid_owned, &st)) return nullptr;
     std::string probe;
     if (!canonical::spell(*tid_owned, probe) || probe.empty()) return nullptr;
     return tid_owned;

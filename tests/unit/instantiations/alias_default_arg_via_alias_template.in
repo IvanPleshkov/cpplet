@@ -1,0 +1,22 @@
+// #1029 gap 1 — the target template's default argument is itself spelled
+// through an ALIAS TEMPLATE (`class D = DelA<T>`). The alias `NP = Box<N1>`
+// must complete to the SAME key the written-out `Box<N1, Del<N1>>` gets, so
+// `Vec<NP>` and `Vec<Box<N1, Del<N1>>>` are ONE instance, not two.
+// Before the fix `tree_is_fully_reduced` refused the default-filled copy
+// (its `DelA<N1>` arg is an unreduced alias-template TemplateId) and the
+// decoy `Vec<Box<N1>, Del<Box<N1>>>` survived next to the real key.
+template <class T> struct Del { void tick(T*) {} };
+template <class T> using DelA = Del<T>;
+template <class T, class D = DelA<T>> struct Box { T* p; D d; int tag; };
+template <class T, class A = Del<T>> struct Vec { T v; int n; };
+struct N1;
+using NP = Box<N1>;
+struct N1 { int x; };
+int main() {
+    // The lambda's declared RETURN type is the position that keys the
+    // decoy: it is canonicalised before the body's uses are.
+    auto g = []() -> Vec<NP> { Vec<NP> v; v.n = 3; return v; };
+    Vec<Box<N1, Del<N1>>> b; b.n = 6;
+    NP direct; direct.tag = 1;
+    return g().n + b.n + direct.tag;
+}

@@ -1,0 +1,30 @@
+// #1029 gap 2 — behaviour guard for the key dedup pinned by the
+// `tests/unit/instantiations` golden of the same name: a NAMESPACE-qualified
+// alias (`app::NP`). The resolver stamps `resolved_decl` on the QualifiedName
+// NODE and leaves its leaf NameRef unstamped, so the leaf-only peel filed
+// `Vec<app::NP, Del<app::NP>>` next to the real key. As with gap 1 the
+// runtime answer already agreed, so this file guards what the dedup must
+// keep working, not the dedup itself.
+namespace lib {
+  template <class T> struct Del { int tag; };
+  template <class T, class D = Del<T>> struct Box { T* p; D d; int tag; };
+  template <class T, class A = Del<T>> struct Vec { T v; int n; };
+}
+namespace app {
+  struct N1;
+  using NP = lib::Box<N1>;
+  struct N1 { int x; };
+}
+int main() {
+    auto f = []() -> lib::Vec<app::NP> {
+        lib::Vec<app::NP> v; v.n = 6; return v;
+    };
+    lib::Vec<lib::Box<app::N1>> b; b.n = 3;
+    if (f().n != 6) return 50;            // 50: alias-spelled instance
+    if (b.n != 3) return 51;              // 51: written-out instance
+    app::NP q; q.tag = 4; q.d.tag = 5;
+    if (q.tag + q.d.tag != 9) return 52;  // 52: qualified-alias member access
+    lib::Box<app::N1, lib::Del<app::N1>> same = q;  // one type, two spellings
+    if (same.tag != 4) return 53;         // 53: cross-spelling copy
+    return 42;
+}

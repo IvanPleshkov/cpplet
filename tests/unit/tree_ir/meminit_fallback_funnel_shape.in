@@ -1,0 +1,25 @@
+// #1050 B6 — the mem-initializer FALLBACK slot (lower_bodies.cpp:
+// "no matching ctor ... fall back to a bitwise field Assign") goes
+// through the ownership funnel (`own_assign_rhs`).
+//
+// `F` is passed by address for its DESTRUCTOR only, so no copy/move
+// constructor exists for `pick_constructor` to find and `: f(...)`
+// lands in that fallback. The initialiser `static_cast<F&&>(o.f)`
+// lowers to a Reference-typed `AddrOf`, which the old `to_rvalue`
+// tail passed through untouched: the ADDRESS of `o.f` was stored
+// into the value slot of `this->f` ("a glvalue at a value slot" —
+// what `CPPLET_DBG_OWNERSHIP=1` reported for 16 sites of
+// src/semantics/lookup.cpp alone). The funnel peels the forwarded
+// reference first, so the pinned RHS below is the object's VALUE.
+struct F { int v; ~F() {} };
+struct H {
+    F f;
+    int n;
+    H(int k) { f.v = k; n = k; }
+    H(H&& o) : f(static_cast<F&&>(o.f)), n(o.n) {}
+};
+int main() {
+    H a(7);
+    H b(static_cast<H&&>(a));
+    return b.f.v;
+}

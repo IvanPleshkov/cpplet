@@ -1,0 +1,24 @@
+// #1029 gap 2 — a NAMESPACE-qualified alias (`app::NP`). The resolver stamps
+// `resolved_decl` on the QualifiedName NODE and leaves its leaf NameRef
+// unstamped, so the peel — which only ever looked at the leaf — saw "not an
+// alias" and `Vec<app::NP, Del<app::NP>>` was filed next to the real
+// `Vec<lib::Box<app::N1, Del<app::N1>>, …>`: two keys for one specialization.
+namespace lib {
+  template <class T> struct Del { void tick(T*) {} };
+  template <class T, class D = Del<T>> struct Box { T* p; D d; int tag; };
+  template <class T, class A = Del<T>> struct Vec { T v; int n; };
+}
+namespace app {
+  struct N1;
+  using NP = lib::Box<N1>;
+  struct N1 { int x; };
+}
+int main() {
+    // The lambda's declared RETURN type is the position that keys the
+    // decoy: it is canonicalised before the body's uses are.
+    auto f = []() -> lib::Vec<app::NP> {
+        lib::Vec<app::NP> v; v.n = 6; return v;
+    };
+    lib::Vec<lib::Box<app::N1>> b; b.n = 3;
+    return f().n + b.n;
+}

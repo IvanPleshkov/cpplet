@@ -517,6 +517,21 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                             std::move(arg_irs[0]));
                         arg_irs[0] = std::move(dr);
                     }
+                    // #1050 B6 — NOT on the funnel, and the one
+                    // `New` slot that is not. The site's whole reason
+                    // to exist is a class for which this lowering
+                    // synthesized NO copy/move constructor, and the
+                    // funnel's answer to that is a Placeholder ("no
+                    // callable copy constructor"), never an image. For
+                    // an INSTANTIATED closure class that refusal is
+                    // wrong today for a reason outside this step:
+                    // `__lambda_0_0` (the instance of a lambda inside
+                    // a function template) reaches
+                    // `synthesize_implicit_constructors` /
+                    // `_destructors` and comes out with neither — see
+                    // the B6 report's "Other bugs seen". Until the
+                    // closure instance gets its special members, the
+                    // bitwise image IS cpplet's implicit copy for it.
                     auto init_rv = to_rvalue(std::move(arg_irs[0]));
                     auto deref = make_node(IrKind::UnaryOp, n);
                     deref->un_op = UnOp::Deref;
@@ -546,9 +561,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 // into `*p` below, so an initializer_list-ctor temp
                 // would leave the placement slot aliasing storage the
                 // temp's dtor frees at the end of the full expression.
-                if (auto init_rv = to_rvalue(build_class_init_prvalue(
-                        n, *args_holder, pointee,
-                        /*allow_il_ctor=*/false))) {
+                // #1050 B6 — same funnel as the implicit-copy twin
+                // above; `build_class_init_prvalue` hands back a
+                // prvalue, which the funnel elides rather than copies.
+                if (auto init_rv = own_new_init(
+                        build_class_init_prvalue(n, *args_holder, pointee,
+                                                 /*allow_il_ctor=*/false),
+                        pointee, n)) {
                     auto deref = make_node(IrKind::UnaryOp, n);
                     deref->un_op = UnOp::Deref;
                     deref->type = pointee;
@@ -1095,6 +1114,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     out->int_value = 5;   // class-implicit-copy
                                           // marker
                     out->class_ref = cls;
+                    // #1050 B6 — see the placement twin above: this
+                    // slot stays imaged until an instantiated closure
+                    // class gets its synthesized copy/move ctor.
                     out->children.push_back(
                         to_rvalue(std::move(arg_irs[0])));
                     return apply_class_operator_new(std::move(out), n);
@@ -1109,9 +1131,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 // the built VALUE into the freshly allocated slot, so
                 // an initializer_list-ctor temp would hand the heap
                 // object a buffer its own dtor frees moments later.
-                if (auto agg = to_rvalue(build_class_init_prvalue(
-                        n, args_n, pointee,
-                        /*allow_il_ctor=*/false))) {
+                // #1050 B6 — see the placement twin above.
+                if (auto agg = own_new_init(
+                        build_class_init_prvalue(n, args_n, pointee,
+                                                 /*allow_il_ctor=*/false),
+                        pointee, n)) {
                     out->int_value = 5;   // class-implicit-copy marker
                     out->class_ref = cls;
                     out->children.push_back(std::move(agg));

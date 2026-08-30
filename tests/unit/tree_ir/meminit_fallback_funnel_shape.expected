@@ -1,0 +1,127 @@
+(Module
+  (Class F
+    (Field v (Int 32 signed))
+    (Methods ~F))
+  (Class H
+    (Field f (Struct F))
+    (Field n (Int 32 signed))
+    (Methods H H ~H))
+  (Function F::~F
+    (Returns (Void))
+    (Param this (Pointer (Struct F)))
+    (Body
+      (Block)))
+  (Function H::H
+    (Returns (Void))
+    (Param this (Pointer (Struct H)))
+    (Param k (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (Try
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess F.v
+                  (FieldAccess H.f
+                    (UnaryOp Deref
+                      (VarRef this))))
+                (LValueToRValue
+                  (VarRef k))))
+            (ExprStmt
+              (Assign
+                (FieldAccess H.n
+                  (UnaryOp Deref
+                    (VarRef this)))
+                (LValueToRValue
+                  (VarRef k)))))
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~F
+                  (UnaryOp AddrOf
+                    (FieldAccess H.f
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function H::H
+    (Returns (Void))
+    (Param this (Pointer (Struct H)))
+    (Param o (RvalueReference (Struct H)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess H.f
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess H.f
+                (VarRef o)))))
+        (Try
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess H.n
+                  (UnaryOp Deref
+                    (VarRef this)))
+                (LValueToRValue
+                  (FieldAccess H.n
+                    (VarRef o))))))
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~F
+                  (UnaryOp AddrOf
+                    (FieldAccess H.f
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct H))
+    (Local b (Struct H))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Call H
+              (UnaryOp AddrOf
+                (VarRef a))
+              (IntConst 7))))
+        (Block
+          (VarDecl b)
+          (ExprStmt
+            (Call H
+              (UnaryOp AddrOf
+                (VarRef b))
+              (UnaryOp AddrOf
+                (VarRef a)))))
+        (Return
+          (LValueToRValue
+            (FieldAccess F.v
+              (FieldAccess H.f
+                (VarRef b)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~H
+              (UnaryOp AddrOf
+                (VarRef b))))
+          (ExprStmt
+            (Call ~H
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function H::~H
+    (Returns (Void))
+    (Param this (Pointer (Struct H)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~F
+            (UnaryOp AddrOf
+              (FieldAccess H.f
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

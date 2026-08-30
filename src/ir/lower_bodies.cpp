@@ -1442,7 +1442,41 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 if (at && at->kind == TypeKind::Reference) at = at->pointee;
                 if (at && at->kind == TypeKind::Struct
                     && at->class_def == field_cls) {
-                    auto rhs = to_rvalue(std::move(arg_irs[0]));
+                    // #1050 B6 — the `Assign` below replaces the
+                    // field's payload wholesale, so the value stored
+                    // must be an object this lowering owns, never an
+                    // address of a live one: `static_cast<F&&>(o.f)`
+                    // lowers to a Reference-typed `AddrOf` and the old
+                    // `to_rvalue` tail passed it straight through, so
+                    // the field slot took the ADDRESS of `o.f` (16
+                    // such sites in src/semantics/lookup.cpp alone —
+                    // `CPPLET_DBG_OWNERSHIP`'s "a glvalue at a value
+                    // slot" row). The funnel peels the forwarded
+                    // reference and declines for the bitwise-copy
+                    // classes that reach this fallback.
+                    //
+                    // A REFUSAL keeps today's image, deliberately, and
+                    // this is the one funnel entry that does. The
+                    // fallback is reached precisely BECAUSE
+                    // `pick_constructor` found nothing, so the
+                    // funnel's own pick fails for the same reason and
+                    // its verdict is "no honest value image" for
+                    // shapes that work today — `std::pair`'s
+                    // `: second(y)` over a `unique_ptr` member, 4
+                    // sites of src/backends/cps_interp/cps_interp.cpp.
+                    // Going loud here is B8's job, once the picker
+                    // reaches those constructors; until then the
+                    // clone below is the pre-funnel node, emitted only
+                    // on that path (never alongside the funnel's).
+                    IrNodePtr img = clone_lvalue_ir(*arg_irs[0], *c);
+                    OwnedValue owned =
+                        own_into(std::move(arg_irs[0]), field_type, *c,
+                                 ConsumerKind::AssignRhs,
+                                 SlotPolicy::ConsumerOwns);
+                    IrNodePtr rhs =
+                        owned.decision() == OwnDecision::Refused
+                            ? to_rvalue(std::move(img))
+                            : owned.as_value(*this, *c);
                     auto this_ref = make_node(IrKind::VarRef, *c);
                     this_ref->var_ref = this_param;
                     this_ref->type = this_param->type;

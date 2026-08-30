@@ -538,9 +538,26 @@ sessions, delegable steps in the night runs):
    MISS, so this deletes a wasted probe and a bogus `[key-miss] asked=`,
    never a hit.
 5. ~~**B2** (`OwnedValue`/`SlotPolicy`, byte-identical)~~ **(done)**, ~~**B3**
-   (element/field bypasses)~~ **(done)**, then **B4/B5** (return object,
-   declared object — Fable-only), B6, **B7** (one lifetime authority —
-   Fable-only), B8 (close the door).
+   (element/field bypasses)~~ **(done)**, **B6** (new-expr / mem-init
+   fallback) **PARTIAL**, then **B4/B5** (return object, declared object —
+   Fable-only), **B7** (one lifetime authority — Fable-only), B8 (close
+   the door).
+
+   **B6 is PARTIAL** (2026-08-30): the `AssignRhs` / `NewInit` `OwnTraits`
+   rows + the `own_new_init` / `own_assign_rhs` adapters exist, the two
+   AGGREGATE `New` 2/5 sites and the mem-initializer FALLBACK are on the
+   funnel (`AssignRhs bad 1435 → 1427`, `funnel-issued 58 → 66` over the
+   107-file B6 corpus; every other row flat; Placeholder count flat on all
+   four self-interp TUs). The three slots that did NOT move each have a
+   root cause outside B6 and are written up in ownership.md §Migration 6:
+   an INSTANTIATED closure class gets no synthesized copy/move ctor and no
+   dtor at all (blocks the implicit-copy `New` sites — `std::thread`'s
+   `new decltype(closure)(closure)`); the ASSIGNMENT slot needs the funnel
+   to be able to copy-ASSIGN, not only construct (routing it deep-copied a
+   field C++ copies bitwise — clang-verified — and trapped 12 unit tests),
+   which is B7; and 1207 of the 1427 remaining `AssignRhs bad` are the
+   memberwise ctor bodies' whole-object bitwise SEED, a mechanism B8 must
+   exempt or replace, not a bypass to close.
 
    **B3 is DONE** (2026-08-29, 5ac461dd, round 2): the last element/field
    bypasses are on the funnel — `own_class_prvalue` (4th entry, the

@@ -247,6 +247,20 @@ struct OwnTraits {
                                 // passes its raw node to the consumer,
                                 // so it peels only once the funnel has
                                 // committed to owning it)
+    // #1050 B6 — does the funnel park a BITWISE copy (a class passed
+    // by address for its DESTRUCTOR only, with no nontrivial copy or
+    // move anywhere in its subobject graph) in a slot of its own?
+    // True for the three B2 consumers, where the copy has to become a
+    // distinct object the enclosing frame can destroy or a field can
+    // adopt. False for the value slots B6 added: an `Assign` and a
+    // `New` init COPY the bits themselves, so a temp in front of them
+    // would hold the same bits, be destroyed by nobody
+    // (`ConsumerOwns`) and change nothing — the store IS the implicit
+    // copy constructor for such a class. Those slots therefore
+    // DECLINE and keep byte-identical IR, and the funnel's remaining
+    // arms (a real copy/move ctor, and the loud refusal when there is
+    // none) are what they are there for.
+    bool        materialize_bitwise = true;
 };
 
 OwnTraits traits_for(ConsumerKind kind) {
@@ -260,6 +274,19 @@ OwnTraits traits_for(ConsumerKind kind) {
         case ConsumerKind::ByValueParam:
             return OwnTraits{TypePos::ByValueParam,
                              "by-value parameter of ", true, true};
+        // #1050 B6 — the two VALUE slots this step routes through the
+        // funnel. Both narrow a derived source to the slot's base
+        // subobject (an `Assign` to a base-typed slot slices,
+        // [class.copy.assign]/2) and both decay on decline, so the
+        // forwarded-`&` peel has to happen before the by-address gate
+        // exactly as it does for an element.
+        case ConsumerKind::AssignRhs:
+            return OwnTraits{TypePos::AssignOperand,
+                             "assignment RHS of ", true, true, false};
+        case ConsumerKind::NewInit:
+            return OwnTraits{TypePos::InitValue,
+                             "new-expression initializer of ", true, true,
+                             false};
         default:
             // B2 review nit 1: a consumer kind without traits must not
             // silently borrow the by-value-parameter row — B3/B6 add a
@@ -376,6 +403,16 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // DISTINCT one, constructed from the source. `reg` is the
     // `SlotPolicy` in its pre-B7 bool form — B7 replaces both with a
     // `FullExprFrame` carrying the policy itself.
+    // #1050 B6 — a class passed by address for its DESTRUCTOR only has
+    // no copy/move constructor to run: `copy_or_move_into_slot` answers
+    // it by parking the bitwise copy in a slot. A consumer that copies
+    // the bits ITSELF (an `Assign`, a `New` init) gains nothing from
+    // that slot and nobody would destroy it, so those rows decline and
+    // the store stays the implicit copy it already was.
+    if (!tr.materialize_bitwise && !class_has_nontrivial_copy_or_move(cls)) {
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Declined, policy, kind);
+    }
     IrNodePtr built = copy_or_move_into_slot(
         std::move(raw), target, src, static_cast<int>(shape),
         /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t);
@@ -598,6 +635,36 @@ IrNodePtr Lowerer::own_class_prvalue(IrNodePtr val, TypePtr target,
     IrNodePtr out = owned.release();
     if (declined) return to_rvalue(std::move(out));
     return out;
+}
+
+// #1050 B6 — see lower_internal.h. The new-expression entry: `New`
+// modes 2 and 5 COPY `children[0]`'s value into the freshly allocated
+// cell, so the heap object — not the enclosing full-expression — is
+// the one owner of whatever lands there (`ConsumerOwns`), and what the
+// `New` child has to be is a VALUE, never an address (the same #1004
+// shape an aggregate element takes).
+IrNodePtr Lowerer::own_new_init(IrNodePtr val, TypePtr target,
+                                const Node& src) {
+    OwnedValue owned = own_into(std::move(val), target, src,
+                                ConsumerKind::NewInit,
+                                SlotPolicy::ConsumerOwns);
+    return owned.as_value(*this, src);
+}
+
+// #1050 B6 — see lower_internal.h. The assignment-RHS entry: an
+// `Assign` whose LHS is a by-address class slot replaces that slot's
+// payload wholesale, so the value stored has to be an object this
+// lowering CONSTRUCTED (copy or move) and not an image aliasing a live
+// one. `ConsumerOwns` for the same reason an element takes it — the
+// slot written to is the one owner from the store on, and a
+// full-expression destructor behind it would free the payload the LHS
+// now holds.
+IrNodePtr Lowerer::own_assign_rhs(IrNodePtr val, TypePtr target,
+                                  const Node& src) {
+    OwnedValue owned = own_into(std::move(val), target, src,
+                                ConsumerKind::AssignRhs,
+                                SlotPolicy::ConsumerOwns);
+    return owned.as_value(*this, src);
 }
 
 // #1042 — see lower_internal.h. Convert FIRST, then own: the funnel's

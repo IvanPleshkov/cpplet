@@ -183,7 +183,51 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
 5. **Declared object**: collapse `lower_var_decl`'s four AST-shape legs into one
    `own_into(.., ElidedInto)`. Top golden churn (`tree_ir`); full std mandatory.
 6. **New-expr / assignment RHS / mem-init fallback / structured binding /
-   coroutine ramp**. Closes #1005, the `New` 2/5 rows, #1042.
+   coroutine ramp**. PARTIAL (#1050 B6, 2026-08-30). Landed:
+   `ConsumerKind::{AssignRhs,NewInit}` gained their `OwnTraits` rows and
+   two four-line adapters (`own_new_init`, `own_assign_rhs`); the two
+   AGGREGATE `New` 2/5 sites (`new T{…}` and `::new (p) T{…}`) dropped
+   the `to_rvalue` over `build_class_init_prvalue`'s funnel output; the
+   mem-initializer FALLBACK (lower_bodies.cpp, "no matching ctor")
+   routes through the funnel, which peels the forwarded `&&` a
+   `: f(static_cast<F&&>(o.f))` lowers to — that address used to be
+   stored INTO the field's value slot (16 sites in
+   src/semantics/lookup.cpp alone). Census over the B6 corpus (107
+   files): `AssignRhs bad 1435 → 1427`, `funnel-issued 58 → 66`, every
+   other row unchanged, Placeholder count unchanged on all four
+   self-interpretation TUs. Golden: `tree_ir/meminit_fallback_funnel_shape`
+   (new). The rows carry one new trait, `materialize_bitwise`: the three
+   B2 consumers park a dtor-only class's bitwise copy in a slot of its
+   own, while an `Assign` / `New` init copies the bits ITSELF, so those
+   two rows decline instead and keep byte-identical IR.
+   **Still open, and each blocked on a root cause OUTSIDE this step:**
+   * the two IMPLICIT-COPY `New` 2/5 sites (`new C(x)` / `::new (p) C(x)`,
+     CB-190) — an INSTANTIATED closure class (`__lambda_0_0`) comes out of
+     `synthesize_implicit_constructors` / `_destructors` with NO special
+     members at all, so the funnel's verdict is "no callable copy
+     constructor" for the exact shape `std::thread`'s ctor uses. Fix that
+     first, then these two sites are a one-line move onto `own_new_init`;
+   * the ASSIGNMENT slot proper (lower_operators.cpp's class arm and
+     `build_assign_body`'s memberwise field fallback, 1207 + 196 of the
+     1427 remaining `bad`). `own_into` can only CONSTRUCT, and an
+     assignment must copy-ASSIGN: routing them made `struct C { R r; };
+     b = a;` deep-copy `r` where C++ (verified against clang) copies the
+     pointer bitwise, and turned 12 unit tests into traps. The `AssignRhs`
+     row therefore needs an assignment leg in the funnel (a `SlotPolicy`
+     or `ConsumerKind` that calls the field's `operator=`), which is B7
+     material, not a bypass to close;
+   * the memberwise ctor bodies' whole-object bitwise SEED
+     (`build_body`'s `Assign(*this, LToR(other))`, lower_collect.cpp) is
+     1207 of the remaining `bad` and is the MECHANISM, not a bypass —
+     routing it through the funnel would recurse into the very copy
+     constructor being synthesized. B8 has to state it as an exemption or
+     replace the seed;
+   * the mem-init fallback keeps today's image when the funnel REFUSES
+     (`std::pair`'s `: second(y)` over a `unique_ptr` member, 4 sites of
+     cps_interp.cpp): the fallback is reached because `pick_constructor`
+     found nothing, so the funnel's own pick fails for the same reason.
+   Structured binding (#1048) and the converting element (#1042) were
+   already done in B3 — verified, not redone.
 7. **One lifetime authority**: `block_locals_` + `unregister_temp` +
    `SpeculativeTemps` + `Return::var_ref` + `elide_*` → a `FullExprFrame`
    carrying `SlotPolicy`; generalise D4 to `Return` / `for` parts / mem-inits /

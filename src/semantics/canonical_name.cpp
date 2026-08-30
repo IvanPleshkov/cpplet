@@ -153,6 +153,59 @@ bool subtree_has_unbound_template_param(const Node& n) {
     return false;
 }
 
+// #1029 — the Declaration a HEAD node names. A NameRef carries it
+// directly. A QualifiedName is stamped on the QualifiedName NODE by
+// the resolver while its leaf NameRef stays UNSTAMPED (`app::NP`
+// resolves to `NP@9:3` on the QualifiedName, and the `NP` child has
+// no `resolved_decl` at all), so a peel that only ever looked at the
+// leaf saw "not an alias" and left `app::NP` in the key while the
+// unqualified `NP` peeled — two registry keys for one specialization.
+const ::Declaration* head_decl(const Node& n) {
+    // LEAF FIRST for a QualifiedName: every shape whose leaf the
+    // resolver did stamp keeps its pre-#1029 answer byte for byte. The
+    // node's own stamp is a strict WIDENING, reached only where the
+    // leaf has none.
+    if (n.kind != NodeKind::QualifiedName) return n.resolved_decl;
+    const ::Declaration* leaf_d =
+        (!n.children.empty() && n.children.back())
+            ? n.children.back()->resolved_decl
+            : nullptr;
+    if (leaf_d) return leaf_d;
+    // The widening carries the SAME `std` scope limit the namespace
+    // walk above documents, and for the same reason: `std::string_view`
+    // and the rest of cpplet's own std/ headers are keyed today under
+    // their ALIAS spelling by every consumer, and peeling them here
+    // re-keys the whole std corpus at once (measured: it turns
+    // `unordered_map<std::string_view, …>` into
+    // `unordered_map<basic_string_view<char, char_traits<char>>, …>`
+    // and re-breaks #946's `nested_class_as_template_arg`, whose
+    // receiver speller still says `std::string_view`). Lifting it means
+    // finding that consumer first — the same debt the walk's exclusion
+    // names. Outside `std` there is no such corpus, and leaving
+    // `app::NP` unpeeled is #1029 gap 2: two keys for one
+    // specialization.
+    const ::Declaration* d = n.resolved_decl;
+    if (!d) return nullptr;
+    // NAMESPACE-scope aliases only. A CLASS-scope alias (`struct H {
+    // using Q = n::P; };` used as `H::Q`) stays literal here: the
+    // scope-walk contract keeps class-scope aliases verbatim (cb105,
+    // `Alias::PeelNamespaceScope`), so peeling it in the registry key
+    // would make the two contracts disagree — the #1040 shape, which
+    // the #1029 review reproduced as a fresh `>>> DRIFT` on
+    // `initializer_list<H::Q>` (run/local/989rv-20.in). #1029 needs only
+    // the namespace-scope case (`app::NP`).
+    if (!d->owning_scope
+        || (d->owning_scope->kind != ScopeKind::Namespace
+            && d->owning_scope->kind != ScopeKind::Global)) {
+        return nullptr;
+    }
+    for (const Scope* p = d->owning_scope; p && p->kind == ScopeKind::Namespace;
+         p = p->parent) {
+        if (p->name == "std") return nullptr;
+    }
+    return d;
+}
+
 }  // namespace
 
 // Walk a NameRef through the `using` / `typedef` chain looking for
@@ -174,10 +227,15 @@ bool subtree_has_unbound_template_param(const Node& n) {
 const Node* peel_alias_target(const Node& head) {
     int peel = 0;
     const Node* cur = &head;
-    while (peel < 4 && cur && cur->kind == NodeKind::NameRef
-           && cur->resolved_decl
-           && cur->resolved_decl->ast_node) {
-        const Node& ad = *cur->resolved_decl->ast_node;
+    while (peel < 4 && cur
+           && (cur->kind == NodeKind::NameRef
+               || cur->kind == NodeKind::QualifiedName)) {
+        // #1029 — a QUALIFIED alias spelling (`app::NP`) is stamped on
+        // the QualifiedName node, not on its leaf; `head_decl` reads
+        // whichever of the two the resolver filled in.
+        const ::Declaration* hd = head_decl(*cur);
+        if (!hd || !hd->ast_node) return nullptr;
+        const Node& ad = *hd->ast_node;
         const Node* tgt = nullptr;
         if (ad.kind == NodeKind::UsingAliasDecl
             && ad.children.size() >= 2) {
@@ -188,7 +246,19 @@ const Node* peel_alias_target(const Node& head) {
         }
         if (!tgt) return nullptr;
         if (subtree_has_unbound_template_param(*tgt)) return nullptr;
-        if (tgt->kind != NodeKind::NameRef) return tgt;
+        // A QualifiedName target keeps chasing (`using NP = app::NP;`
+        // over `namespace app { using NP = lib::Box<N1>; }`) only when
+        // it too names an alias; otherwise it IS the terminal shape.
+        if (tgt->kind != NodeKind::NameRef
+            && !(tgt->kind == NodeKind::QualifiedName
+                 && head_decl(*tgt)
+                 && head_decl(*tgt)->ast_node
+                 && (head_decl(*tgt)->ast_node->kind
+                         == NodeKind::UsingAliasDecl
+                     || head_decl(*tgt)->ast_node->kind
+                            == NodeKind::TypedefDecl))) {
+            return tgt;
+        }
         cur = tgt;
         ++peel;
     }
@@ -424,7 +494,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c, Pos pos,
 const Node* peel_under(const Node& head, const Contract& c) {
     if (c.alias == Contract::Alias::PeelNone) return nullptr;
     if (c.alias == Contract::Alias::PeelNamespaceScope) {
-        const ::Declaration* d = head.resolved_decl;
+        const ::Declaration* d = head_decl(head);
         if (!d || !d->ast_node || !d->owning_scope) return nullptr;
         if (d->owning_scope->kind != ScopeKind::Namespace
             && d->owning_scope->kind != ScopeKind::Global) {
@@ -907,7 +977,12 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             if (!n.children.empty()
                 && n.children.back()
                 && n.children.back()->kind == NodeKind::NameRef) {
-                if (const Node* tgt = peel_under(*n.children.back(), c)) {
+                // #1029 gap 2 — peel the QualifiedName NODE: a
+                // namespace-qualified alias (`app::NP`) is stamped
+                // there and its leaf NameRef is left unstamped, so a
+                // leaf-only peel saw "not an alias" and filed
+                // `Vec<app::NP, …>` next to the real key.
+                if (const Node* tgt = peel_under(n, c)) {
                     std::string scratch;
                     if (spell_impl(*tgt, scratch, c, pos, in_filled)) {
                         out += scratch;
