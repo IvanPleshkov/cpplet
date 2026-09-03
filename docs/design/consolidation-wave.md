@@ -41,17 +41,22 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    in the same command line — use the `[b]racket` trick and never echo the
    pattern (a stub write with the name in it did it once). Long server
    steps go under `nohup`; a poller can launch the next chain itself.
-2. **B8 — close the door** (delegable, Opus; brief ready at
-   `run/local/cw/1050-b8-extra.md`; regenerate `tools/agent-brief.sh fix
-   1050 --extra` right before launch). Exit condition: a new bypass is a
-   lowering error, not a silent image — `mint_temp` the only temp minter,
-   `to_rvalue` refusing a by-address class outside the funnel's accessors
-   (arm on `ClassAnswer::Yes` only), census `bad = 0` on the parameter
-   kinds, and the memberwise-ctor SEED exempted or replaced (1207 of the
-   `AssignRhs bad` are that seed, not bypasses). Flips B5's
-   `decline_unconstructible` once #1127 (an instantiated closure class
-   gets no synthesized copy/move/dtor) is fixed.
-3. **A9 — retire the A4 `Contract` data** (Fable; owner's policy 08-30):
+2. **B8 — landed 4df7cc34 (09-03)**; what it left: (a) B5's
+   `decline_unconstructible` is still `false` (lower_byval.cpp ~:470) —
+   #1127 is fixed, so the flip is now an ordinary step: flip, full std,
+   census, ladder; (b) `throw x;` runs NO copy constructor (#1149, 12 804
+   `to_rvalue` calls at ONE site — the biggest remaining bypass; a new
+   `ConsumerKind::ThrowObject` row of the funnel; delegable with the B4
+   commit as the template); (c) the three `decay` positions parked behind
+   #1150 (user conversion operators are not applied at built-in operand
+   positions — the fix is one contextual-conversion helper, then the
+   refusals fire only on a class with no such conversion); (d) the
+   residual census rows are NAMED: `AssignRhs 222` = the funnel's missing
+   assignment leg (ownership.md step 6, #1151 is the std face of it),
+   `VarDeclInit 200` = #1144, `ReturnValue 6` = `build_returned_aggregate`,
+   `MaterializeInit 7` = the variant half; the memberwise seed is an
+   exemption (`exempt memberwise-ctor seed = 1267`).
+3. **A9 — 3 of 9 data retired (fd63b69e, 09-03); the six left** (owner's policy 08-30):
    `Reach` first (7 630 divergent spellings measured, 0 output diffs either
    way) — flip it to `Everywhere`, re-run the 1412-capture A/B (recipe in
    `run/local/1049-a4-appendix.md`) AND the ladder; retire only when the
@@ -203,7 +208,7 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | B4 | return object through the funnel; NRVO/conditional elision as traits | done, ladder-neutral (788, census identical by reason+file, 09-03) | 1fedd245 08-30 | census `ReturnValue bad 904 → 6`; closes #1019 #1123; filed #1141–#1143 |
 | B5 | declared object through the funnel (`into = v`), one IR form | done, ladder-neutral (788, census identical by reason+file, 09-03) | d361c58a 08-30 | census `VarDeclInit bad 238 → 200`; interp `in_place_init_var` / `construct_slot` |
 | B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done, ladder-neutral (788, census identical by reason+file, 09-03) | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
-| B8 | close the door (`mint_temp` only minter, `to_rvalue` refuses) | **open — delegable**, brief `run/local/cw/1050-b8-extra.md` | — | after B7 |
+| B8 | close the door: `make_temp_slot`/`commit_temp` + `TempSpec`, `decay` refuses at 9 positions, seed exempt | done (Opus, 2 review rounds), ladder +1 = the census `fprintf` (#877) | 4df7cc34 09-03 | `run/local/1050-b8-appendix.md`; left: `decline_unconstructible` flip, #1149 #1150 |
 | A9 | retire the A4 data (`Reach` first) | **3 of 9 retired**, byte-identical, ladder-neutral | fd63b69e 09-03 | `run/local/1049-a9-appendix.md`; next: each of the 6 alone, same recipe |
 | A6 | IR class names fully qualified (#1037) | **open — Fable, ladder-gated** | — | moves dump goldens |
 | C4 | dependent-key hygiene (#991 #992 #1066 #1067) | **parked — Fable, ladder-gated** | — | `run/local/b4/c4-notes.md` |
@@ -213,7 +218,7 @@ had 0 diffs and no golden moved. Landing evidence per step:
 
 Dependencies still in force: A9 before A6 (A6 moves keys; A9 must measure
 against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
-`decline_unconstructible` flip needs #1127.
+`decline_unconstructible` flip needed #1127 — fixed 09-03, the flip is open.
 
 ## 4. Gates and measures — current baselines
 
@@ -227,7 +232,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   12–14 TIMEOUTs under Mac load, each re-run alone with
   `tools/self-interp-tu.sh`, rc=0). A TIMEOUT is not a clean TU.
 - `tools/self-interp-ladder.sh` — last good **788 / 67 636 / 503 at
-  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file). Watch reasons:
+  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877). Watch reasons:
   `(Reference ?).begin/.end` (51, #1066), `compound-assign` (25, #991),
   `method not found` (23), `<untyped>.push_back` (19), `p_` (18, #990),
   `stderr` (167, #877 — grows with every new `fprintf(stderr…)` in src/).
@@ -243,8 +248,8 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   last `run/local/b4/census-b7.txt`): `Call`/`VirtualCall`/`Construct`/
   `New`/`AggregateElement`/`NewInit` bad = 0; `ReturnValue bad 6`;
   `VarDeclInit bad 200` (`checked` is nondeterministic ±1 run to run — not
-  a signal); `AssignRhs bad 1487` (1207 = the memberwise-ctor seed, B8);
-  `MaterializeInit bad 7`. `CPPLET_DBG_UNTYPED=1` exempt/non-exempt totals
+  a signal); `AssignRhs bad 222` with `exempt memberwise-ctor seed = 1267`
+  since B8 (was 1487/1489 with the seed counted); `MaterializeInit bad 7`. `CPPLET_DBG_UNTYPED=1` exempt/non-exempt totals
   byte-identical since C5. `[key-stat]` 449 keys on
   `run/local/consolidation/spellers-probes/keys.in`; ONE `vector<…>` key on
   `run/local/1024-key3.cpp`.
