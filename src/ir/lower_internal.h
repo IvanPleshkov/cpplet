@@ -1741,7 +1741,23 @@ private:
     // template args from the call's arg expressions, and triggers
     // `instantiate_on_demand`. Returns the resulting concrete ctor
     // Function on success, nullptr when no match. CB-72.
-    Function* try_instantiate_ctor_template(Class* cls, const Node& args_holder, const Node& loc_src);
+    // #1128 — how a CONSTRAINED ctor template is treated by the
+    // deduce-and-instantiate rescue below. `Decide` runs
+    // `evaluate_constraint` against the deduced mapping and drops the
+    // member only on a PROVABLE failure — right for the last-resort
+    // rescue, where the alternative is no constructor at all.
+    // `RequireUnconstrained` drops any member that carries a
+    // requires-clause at all, decidable or not: the caller is applying
+    // a TIEBREAK over a constructor that already matched, and
+    // `evaluate_constraint` is one-sided (it answers "satisfied" for
+    // every shape it cannot introspect — `sizeof(U) == 1` among them),
+    // so displacing a working pick on the strength of a "no provable
+    // failure" answer would crown a candidate the standard excludes.
+    enum class CtorTemplateConstraints { Decide, RequireUnconstrained };
+    Function* try_instantiate_ctor_template(
+        Class* cls, const Node& args_holder, const Node& loc_src,
+        CtorTemplateConstraints constraints =
+            CtorTemplateConstraints::Decide);
     // Deduction-free half of the above (shared with #783): instantiate
     // `member` under `mapping`, drain/resolve/collect, return the method.
     Function* instantiate_member_template_late(

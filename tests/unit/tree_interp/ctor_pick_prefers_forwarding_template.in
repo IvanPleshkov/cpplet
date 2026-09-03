@@ -1,0 +1,51 @@
+// #1128 — [over.ics.rank]/3.2.3: an rvalue argument bound to an
+// rvalue reference beats the same argument bound to an lvalue
+// reference, so the forwarding constructor TEMPLATE wins over the
+// concrete `Pair(const A&, const B&)` for `Pair<int, Owner> p(1,
+// static_cast<Owner&&>(o))`.
+//
+// cpplet's picker peeled one reference off both sides — making
+// `const B&` and `U2&&` indistinguishable — and a constructor
+// template has no `Function` on the class until something
+// instantiates it, so it was not even a candidate: the concrete ctor
+// was crowned every time. Its `: second(y)` over a non-copyable
+// member then found no constructor and fell through to a BITWISE
+// field assign, leaving the moved-from source still owning its
+// resource. This is the std-free shape of `std::pair<K,
+// std::unique_ptr<V>>`.
+
+struct Owner {
+    int* p;
+    explicit Owner(int* q) : p(q) {}
+    Owner(Owner&& o) : p(o.p) { o.p = nullptr; }
+    Owner(const Owner&) = delete;
+};
+
+template <class A, class B>
+struct Pair {
+    A first;
+    B second;
+    Pair(const A& x, const B& y) : first(x), second(y) {}
+    template <class U1, class U2>
+    Pair(U1&& x, U2&& y)
+        : first(static_cast<U1&&>(x)), second(static_cast<U2&&>(y)) {}
+};
+
+int main() {
+    int cell = 7;
+    Owner o(&cell);
+    Pair<int, Owner> p(1, static_cast<Owner&&>(o));
+    // 50: the forwarding ctor must have MOVED, not bitwise-copied.
+    if (o.p) return 50;
+    // 51: the pair's member owns the cell.
+    if (!p.second.p) return 51;
+    // 52: through it, the value.
+    if (*p.second.p != 7) return 52;
+    // 53: the first element keeps its own value.
+    if (p.first != 1) return 53;
+    // 54: an LVALUE second argument still takes the concrete
+    //     `const A&, const B&` ctor path — no template hijack.
+    Pair<int, int> q(2, 3);
+    if (q.first != 2 || q.second != 3) return 54;
+    return 42;
+}

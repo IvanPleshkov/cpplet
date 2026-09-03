@@ -1459,28 +1459,24 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     // reference and declines for the bitwise-copy
                     // classes that reach this fallback.
                     //
-                    // A REFUSAL keeps today's image, deliberately, and
-                    // this is the one funnel entry that does. The
-                    // fallback is reached precisely BECAUSE
-                    // `pick_constructor` found nothing, so the
-                    // funnel's own pick fails for the same reason and
-                    // its verdict is "no honest value image" for
-                    // shapes that work today — `std::pair`'s
-                    // `: second(y)` over a `unique_ptr` member, 4
-                    // sites of src/backends/cps_interp/cps_interp.cpp.
-                    // Going loud here is B8's job, once the picker
-                    // reaches those constructors; until then the
-                    // clone below is the pre-funnel node, emitted only
-                    // on that path (never alongside the funnel's).
-                    IrNodePtr img = clone_lvalue_ir(*arg_irs[0], *c);
-                    OwnedValue owned =
+                    // #1128 — B6 kept today's bitwise image on a
+                    // REFUSAL here, the one funnel entry that did,
+                    // because the shape that refused was reachable:
+                    // `std::pair<K, std::unique_ptr<V>> p(k, move(u))`
+                    // ran pair's COPY-init ctor (std/utility:167) and
+                    // its `: second(y)` over a non-copyable member
+                    // landed here. That was a wrong CALL, not a
+                    // missing image — `select_init_ctor` now prefers
+                    // the forwarding `pair(U1&&, U2&&)` — so the
+                    // refusal no longer stands between a working
+                    // program and the funnel, and this entry is on the
+                    // same contract as every other: the value stored
+                    // is one this lowering owns, or the loud form.
+                    IrNodePtr rhs =
                         own_into(std::move(arg_irs[0]), field_type, *c,
                                  ConsumerKind::AssignRhs,
-                                 SlotPolicy::ConsumerOwns);
-                    IrNodePtr rhs =
-                        owned.decision() == OwnDecision::Refused
-                            ? to_rvalue(std::move(img))
-                            : owned.as_value(*this, *c);
+                                 SlotPolicy::ConsumerOwns)
+                            .as_value(*this, *c);
                     auto this_ref = make_node(IrKind::VarRef, *c);
                     this_ref->var_ref = this_param;
                     this_ref->type = this_param->type;

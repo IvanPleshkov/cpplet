@@ -3,6 +3,7 @@
 #include "semantics/aggregate.h"
 #include "semantics/value_category.h"
 #include "semantics/instantiate.h"
+#include "semantics/constraint.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -2269,9 +2270,9 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
 // template args from the call's arg expressions, and triggers
 // `instantiate_on_demand`. Returns the resulting concrete ctor
 // Function on success, nullptr when no match. CB-72.
-Function* Lowerer::try_instantiate_ctor_template(Class* cls,
-                                          const Node& args_holder,
-                                          const Node& loc_src) {
+Function* Lowerer::try_instantiate_ctor_template(
+        Class* cls, const Node& args_holder, const Node& loc_src,
+        CtorTemplateConstraints constraints) {
     if (!cls || !cls->ast_back) return nullptr;
     const Node& cd = *cls->ast_back;
     const Node* class_body = nullptr;
@@ -2307,6 +2308,31 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
         ? current_scope_ : &st_.root();
     const std::size_t call_arity = synth_args.children.size();
 
+    // #1128 — [temp.constr.decl]: a constrained ctor template whose
+    // requires-clause is NOT satisfied for the deduced arguments is not
+    // a candidate at all. `rank_template_candidate` (overload.cpp) has
+    // always applied this to function templates; this selector never
+    // did, so `template<class U> requires (sizeof(U) == 1) R(U&&)` was
+    // instantiated for `U = R` — crowning a ctor the standard excludes,
+    // and (worse) instantiating a body that is ill-formed for exactly
+    // the argument the constraint rules out. Same predicate, one call:
+    // `evaluate_constraint`, against the mapping deduction just
+    // produced. It is one-sided (unintrospectable shapes fall open to
+    // "satisfied"), so this can only ever REMOVE a provably-excluded
+    // candidate.
+    auto constraint_satisfied = [&](const Node& member,
+                                    const SubstitutionMap& mapping,
+                                    const SubstitutionPackMap& packs) {
+        const Node* ce = template_head_constraint(member);
+        if (!ce) return true;
+        if (constraints == CtorTemplateConstraints::RequireUnconstrained) {
+            return false;   // see the enum's comment: undecidable is not
+        }                   // the same as satisfied, and a tiebreak
+                            // may not guess.
+        return evaluate_constraint(*ce, mapping, packs, st_,
+                                   enclosing_scope).satisfied;
+    };
+
     // Deduce + instantiate the ctor wrapped by template-decl `member`,
     // register the resulting Function as a method of `cls`, and return
     // it. Shared by both selection passes below.
@@ -2322,6 +2348,13 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
         if (!deduce_template_args(member, synth_args, st_,
                                    enclosing_scope, mapping,
                                    pack_mapping, owned_storage)) {
+            return nullptr;
+        }
+        // Before `instantiate_member_template_late`, never after: an
+        // excluded template's body may be ill-formed for this very
+        // argument, and instantiating it would emit the Placeholder
+        // that body deserves for a ctor that is not even a candidate.
+        if (!constraint_satisfied(member, mapping, pack_mapping)) {
             return nullptr;
         }
         return instantiate_member_template_late(member, mapping, pack_mapping,
@@ -2451,6 +2484,10 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                                    enclosing_scope, m, pm, os)) {
             continue;
         }
+        // #1128 — same gate in the partial-ordering pass, so an
+        // excluded template cannot dominate a satisfied sibling and
+        // then hand back nothing.
+        if (!constraint_satisfied(*member, m, pm)) continue;
         viable.push_back(member.get());
     }
     if (viable.empty()) return nullptr;
@@ -2534,6 +2571,80 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         out.blocked_explicit = pick_constructor(cls, arg_types);
         if (out.blocked_explicit && !out.blocked_explicit->is_explicit) {
             out.blocked_explicit = nullptr;
+        }
+    }
+    // #1128 — [over.ics.rank]/3.2.3: binding an rvalue argument to an
+    // rvalue reference beats binding it to an lvalue reference, so a
+    // forwarding constructor TEMPLATE wins over a concrete
+    // `const X&` one. Neither half of that was modelled here: the
+    // scorer peels one reference off both sides (a `const T2&` and a
+    // `U2&&` parameter are indistinguishable to it), and a ctor
+    // template has no `Function` on the class at all until something
+    // instantiates it, so it was not even a candidate. The concrete
+    // ctor therefore won every time —
+    // `std::pair<K, std::unique_ptr<V>> p(k, std::move(u))` ran
+    // pair's COPY-init `pair(const T1&, const T2&)` (std/utility:167)
+    // instead of the forwarding `pair(U1&&, U2&&)`, and its
+    // `: second(y)` over a non-copyable member fell through the
+    // mem-init picker to the bitwise field Assign (#1050 B6's kept
+    // bypass): the moved-from `unique_ptr` kept its pointer and both
+    // objects owned the cell.
+    //
+    // Deliberately narrow, because `try_instantiate_ctor_template`
+    // MATERIALISES an instance: it runs only when the crowned concrete
+    // ctor binds a class-typed RVALUE argument to a parameter that is
+    // not an rvalue reference, and its result is taken only if the
+    // template's parameter at every such position IS one. Anything
+    // else — an lvalue argument, a scalar, a ctor that already takes
+    // `X&&` there — keeps the concrete pick untouched.
+    if (out.ctor && cls->ast_back
+        && callable_select::class_declares_ctor_template(cls)) {
+        // The callers build `arg_types` from the non-null children of
+        // `args_holder`, in order; mirror that to index the ASTs.
+        std::vector<const Node*> arg_asts;
+        for (const auto& c : args_holder.children) {
+            if (c) arg_asts.push_back(c.get());
+        }
+        auto param_type = [](const Function* f,
+                             std::size_t i) -> TypePtr {
+            const std::size_t pidx = i + 1;
+            if (!f || pidx >= f->params.size() || !f->params[pidx]) {
+                return TypePtr{};
+            }
+            return f->params[pidx]->type;
+        };
+        auto binds_rvalue_ref = [&](const Function* f, std::size_t i) {
+            TypePtr pt = param_type(f, i);
+            return pt && pt->kind == TypeKind::Reference && pt->ref_is_rvalue;
+        };
+        std::vector<std::size_t> rvalue_positions;
+        for (std::size_t i = 0; i < arg_types.size(); ++i) {
+            if (i >= arg_asts.size() || !arg_asts[i]) continue;
+            if (value_category::is_lvalue_expr_shape(*arg_asts[i])) continue;
+            TypePtr at = arg_types[i];
+            if (at && at->kind == TypeKind::Reference) at = at->pointee;
+            if (!at || at->kind != TypeKind::Struct) continue;
+            TypePtr pt = param_type(out.ctor, i);
+            if (!pt || pt->kind != TypeKind::Reference) continue;
+            if (pt->ref_is_rvalue) continue;
+            rvalue_positions.push_back(i);
+        }
+        if (!rvalue_positions.empty()) {
+            if (Function* tf = try_instantiate_ctor_template(
+                    cls, args_holder, loc_src,
+                    CtorTemplateConstraints::RequireUnconstrained)) {
+                // The template is a candidate only if it survives the
+                // same two filters the concrete pick above ran:
+                // [over.match.copy]/1's `explicit` exclusion, and (in
+                // `try_instantiate_ctor_template` itself, #1128) its own
+                // requires-clause.
+                bool better = tf != out.ctor
+                    && (allow_explicit || !tf->is_explicit);
+                for (std::size_t i : rvalue_positions) {
+                    if (!binds_rvalue_ref(tf, i)) { better = false; break; }
+                }
+                if (better) out.ctor = tf;
+            }
         }
     }
     // Member-template ctor fallback: when no concrete ctor

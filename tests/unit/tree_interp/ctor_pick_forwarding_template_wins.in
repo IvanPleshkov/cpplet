@@ -1,0 +1,42 @@
+// #1128 review — the two shapes where the rvalue-binding tiebreak must
+// still displace the concrete `const X&` constructor (both were wrong
+// before the fix and are pinned here so a later tightening cannot
+// silently take them back).
+//
+// A: a DERIVED rvalue. `Base(const Base&)` binds it after a
+//    derived-to-base conversion; `template<class U> Base(U&&)` deduces
+//    U = Derived and binds it exactly, so the template wins (tag 15,
+//    not 1).
+// B: TWO ctor templates of different arity. Partial ordering must pick
+//    the one-argument `T2(U&&)` (tag 3) over the copy ctor, and the
+//    two-argument sibling must not confuse the choice.
+
+struct Base {
+    int tag;
+    Base() : tag(0) {}
+    Base(const Base& o) : tag(o.tag + 1) {}
+    template <class U> Base(U&& u) : tag(u.tag + 10) {}
+};
+struct Derived : Base { };
+
+struct T2 {
+    int tag;
+    T2() : tag(0) {}
+    T2(const T2& o) : tag(1) { (void)o; }
+    template <class U> T2(U&& u, int k) : tag(2) { (void)u; (void)k; }
+    template <class U> T2(U&& u) : tag(3) { (void)u; }
+};
+
+int main() {
+    Derived d;
+    d.tag = 5;
+    Base b(static_cast<Derived&&>(d));
+    // 50: A — the forwarding template, not the base copy ctor.
+    if (b.tag != 15) return 50;
+
+    T2 a;
+    T2 t(static_cast<T2&&>(a));
+    // 51: B — the one-argument ctor template.
+    if (t.tag != 3) return 51;
+    return 42;
+}

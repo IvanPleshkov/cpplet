@@ -1,0 +1,40 @@
+// #1128 — `std::pair<K, std::unique_ptr<V>> p(k, std::move(u))` must
+// run pair's FORWARDING constructor
+// `template<class U1, class U2> pair(U1&&, U2&&)`, not the
+// copy-initialising `pair(const T1&, const T2&)`.
+//
+// [over.ics.rank]/3.2.3 makes the rvalue-reference binding better than
+// the `const T2&` one, so the template wins. cpplet's constructor
+// picker peeled one reference off both sides (making the two
+// parameters indistinguishable) and never considered the template at
+// all, so the concrete ctor was crowned; its `: second(y)` over a
+// non-copyable member found no `unique_ptr` constructor and fell
+// through to a BITWISE field assign. The moved-from source kept its
+// pointer and both objects owned the heap cell.
+
+#include <memory>
+#include <utility>
+
+int main() {
+    std::unique_ptr<int> u(new int(7));
+    std::pair<int, std::unique_ptr<int>> p(1, static_cast<std::unique_ptr<int>&&>(u));
+    // 50: the source must have been MOVED from, not bitwise-copied.
+    if (u) return 50;
+    // 51: the pair's member must own the cell.
+    if (!p.second) return 51;
+    // 52: the value must survive the move.
+    if (*p.second != 7) return 52;
+    // 53: the first element still takes its ordinary value.
+    if (p.first != 1) return 53;
+
+    // The same shape one level down: a pair whose second element is a
+    // move-only class with an observable move constructor.
+    std::unique_ptr<int> v(new int(9));
+    std::pair<const char*, std::unique_ptr<int>> q("k", static_cast<std::unique_ptr<int>&&>(v));
+    // 54: forwarding again, this time with a non-class first element.
+    if (v) return 54;
+    // 55: the moved-to member holds the value.
+    if (*q.second != 9) return 55;
+
+    return 42;
+}

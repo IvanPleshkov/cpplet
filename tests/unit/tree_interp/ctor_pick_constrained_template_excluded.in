@@ -1,0 +1,36 @@
+// #1128 review — the [over.ics.rank]/3.2.3 tiebreak that lets a
+// forwarding ctor TEMPLATE displace a concrete `const X&` ctor must not
+// fire for a CONSTRAINED template. Here `requires (sizeof(U) == 1)`
+// excludes `U = R`, so the copy constructor is the only candidate and
+// `b.tag` must be 1.
+//
+// The tiebreak may not decide this by asking `evaluate_constraint`:
+// that predicate is one-sided and answers "satisfied" for every shape
+// it cannot introspect — `sizeof(U) == 1` among them (a plain function
+// template shows the same fail-open today). A tiebreak that displaces a
+// constructor that ALREADY matched therefore refuses any constrained
+// template outright, decidable or not; the last-resort rescue, whose
+// alternative is no constructor at all, still evaluates the clause.
+
+struct R {
+    int tag;
+    R() : tag(0) {}
+    R(const R& o) : tag(1) { (void)o; }
+    template <class U> requires (sizeof(U) == 1) R(U&& u) : tag(2) { (void)u; }
+};
+
+struct One { char c; };
+
+int main() {
+    R a;
+    R b(static_cast<R&&>(a));
+    // 50: the constrained template is not a candidate for U = R.
+    if (b.tag != 1) return 50;
+    // 51: an UNCONSTRAINED sibling would have won — pin that the
+    //     refusal is about the clause, not about templates as such.
+    R c;
+    c.tag = 7;
+    R d(static_cast<R&&>(c));
+    if (d.tag != 1) return 51;
+    return 42;
+}

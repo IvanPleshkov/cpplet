@@ -780,6 +780,14 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     return false;
 }
 
+const Node* template_head_constraint(const Node& template_decl) {
+    if (template_decl.children.size() < 3) return nullptr;
+    const Node* rc = template_decl.children[1].get();
+    if (!rc || rc->kind != NodeKind::RequiresClause) return nullptr;
+    if (rc->children.empty()) return nullptr;
+    return rc->children[0].get();
+}
+
 const Node* template_wrapped_decl(const Node& template_decl) {
     if (template_decl.children.size() < 2) return nullptr;
     std::size_t idx = 1;

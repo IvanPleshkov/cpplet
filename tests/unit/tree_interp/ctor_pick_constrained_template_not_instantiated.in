@@ -1,0 +1,24 @@
+// #1128 review — a constrained ctor template excluded by its
+// requires-clause must never be INSTANTIATED, not merely un-crowned:
+// `Q`'s template body reads `u.only_on_char`, which does not exist for
+// `U = Q`. Instantiating it emits a Placeholder that traps at run time,
+// so the refusal has to happen before `instantiate_member_template_late`
+// runs, not after the pick.
+//
+// clang never instantiates it and the copy ctor wins (tag 1).
+
+struct Q {
+    int tag;
+    Q() : tag(0) {}
+    Q(const Q& o) : tag(1) { (void)o; }
+    template <class U> requires (sizeof(U) == 1) Q(U&& u) : tag(u.only_on_char) {}
+};
+
+int main() {
+    Q a;
+    Q b(static_cast<Q&&>(a));
+    // 50: the copy ctor ran; nothing trapped on a Placeholder from a
+    //     body that is ill-formed for this argument.
+    if (b.tag != 1) return 50;
+    return 42;
+}

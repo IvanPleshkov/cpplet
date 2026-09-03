@@ -1145,6 +1145,15 @@ std::string_view punct_spelling(PunctuatorId id);
 // Callers must check kind: `n.kind == NodeKind::TemplateDecl`.
 const Node* template_wrapped_decl(const Node& template_decl);
 
+// The TEMPLATE-LEVEL constraint of a `TemplateDecl`: the expression
+// inside the optional `RequiresClause` that `template_wrapped_decl`
+// skips (`template<class U> requires <Expr> Decl`). Null when the head
+// carries no requires-clause. Borrowed pointer into the AST. The
+// SHAPE lives here, next to the accessor that already knows it; the
+// PREDICATE that decides satisfaction is `evaluate_constraint`
+// (semantics/constraint.h) and there is only one of those.
+const Node* template_head_constraint(const Node& template_decl);
+
 // #814 — is `op` (an `OperatorName`) a conversion operator whose target
 // type is cv-QUALIFIED (`operator const char*`, `operator volatile
 // int*`)? The flat `keyword_id` / `text` encoding the other conversion
