@@ -272,6 +272,10 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // Lower the placement pointer as an rvalue. The caller's
         // expression has type `void*` (or `T*` after cast); we
         // just need the address bits.
+        // #1050 B8 — PARKED on **#1150** with the two positions above:
+        // a placement argument is an ordinary call argument to
+        // `operator new`, so a class with `operator void*()` is legal
+        // there and today's bitwise read happens to work.
         IrNodePtr place_ir = to_rvalue(lower_expr(place_n));
         if (!place_ir) return placeholder(n, "placement-new: place didn't lower");
         TypePtr pointee = lower_type(place_type);
@@ -782,6 +786,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         }
         TypePtr elem = lower_type(*type_n.children[0]);
         if (!elem) return placeholder(n, "array new: elem didn't lower");
+        // #1050 B8 — PARKED on **#1150** for the same reason as the
+        // `delete` operand above: `new T[n]` converts `n` to `size_t`
+        // ([expr.new]/8) and cpplet applies no conversion operator, so
+        // a class with `operator int()` runs on the coinciding bits
+        // today and `decay` would refuse a working program.
         auto count = to_rvalue(lower_expr(*type_n.children[1]));
         if (!count) return placeholder(n, "array new: count didn't lower");
         auto out = make_node(IrKind::New, n);
@@ -1239,6 +1248,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
 
 IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "delete missing operand");
+    // #1050 B8 — PARKED, not forgotten (C5's lesson), on **#1150**. The
+    // operand of `delete` is contextually converted to a pointer
+    // ([expr.delete]/1) and cpplet applies no conversion operator at a
+    // built-in operand position, so a class with `operator T*()` arrives
+    // here as a class VALUE. Unlike the if-init condition, the bitwise
+    // read happens to hold the right bits, so the program RUNS today
+    // (`struct P { int* p; ~P(){} operator int*() const; }; delete h;`
+    // = 42 on this compiler and on clang) — arming would break it.
+    // Close #1150 and this position can be armed.
     auto ptr = to_rvalue(lower_expr(*n.children[0]));
     auto out = make_node(IrKind::Delete, n);
     out->type = module_->types.void_t();
@@ -1331,16 +1349,11 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             Function* il_ctor = select_il_ctor(cls_type->class_def, args,
                                                &arg_types, il_cls);
             if (il_ctor) {
-                auto var = std::make_unique<Variable>();
-                std::string nm = "__tmp_";
-                nm.append(std::to_string(temp_counter_++));
-                var->name = st_.intern(nm);
-                var->type = cls_type;
-                var->start_loc = n.start_loc;
-                var->ast_back = &n;
-                var->is_temp = true;  // #630 — full-expression temp
-                Variable* tmp = var.get();
-                current_fn_->locals.push_back(std::move(var));
+                // #1050 B8 — `ConsumerOwns` mints WITHOUT registering;
+                // the `register_with_frame` below is deliberate (see
+                // the comment there), so the policy states it.
+                Variable* tmp = mint_temp(cls_type, n,
+                                          SlotPolicy::ConsumerOwns);
                 if (auto blk = build_il_ctor_call_block(
                         n, tmp, args, il_ctor, il_cls)) {
                     // Register for scope-exit destruction only once
@@ -1438,13 +1451,6 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 ctor = nullptr;
             }
             if (ctor && current_fn_) {
-                auto var = std::make_unique<Variable>();
-                std::string nm = "__tmp_";
-                nm.append(std::to_string(temp_counter_++));
-                var->name = st_.intern(nm);
-                var->type = cls_type;
-                var->start_loc = n.start_loc;
-                var->ast_back = &n;
                 // #630 — this slot backs a materialised temporary
                 // (`f(T(41))`), not a named local: `is_temp` is what
                 // tells lower_stmt's VarDecl full-expression frame to
@@ -1453,10 +1459,8 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 // emitted on the enclosing Block, i.e. after the
                 // function's `return` expression had already been
                 // evaluated — every such temporary leaked.
-                var->is_temp = true;
-                Variable* tmp = var.get();
-                current_fn_->locals.push_back(std::move(var));
-                register_with_frame(tmp);
+                Variable* tmp = mint_temp(cls_type, n,
+                                          SlotPolicy::FullExpr);
                 auto cn = make_node(IrKind::Construct, n);
                 cn->class_ref = cls_type->class_def;
                 cn->callee = ctor;
@@ -1549,11 +1553,11 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
     // added to `lower_aggregate_element` does not apply to it and only
     // a real ctor call is correct.
     if (current_fn_) {
-        auto var = std::make_unique<Variable>();
-        var->type = cls_type;
-        var->start_loc = n.start_loc;
-        var->ast_back = &n;
-        var->is_temp = true;  // #630 — full-expression temp
+        // #1050 B8 step 1 — the ONE site that holds an uncommitted
+        // slot: `make_temp_slot` mints it nameless and undrawn, and
+        // `commit_temp` below names, files and registers it. See the
+        // paragraph that follows for why the order matters.
+        auto var = make_temp_slot(cls_type, n);
         // NAME AND NUMBER THIS TEMP ONLY ON COMMIT, below. Hold the
         // owning `unique_ptr` across the builder call and commit
         // nothing until the builder has: `var.get()` is address-stable,
@@ -1602,15 +1606,12 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
         // is consumed by exactly one surviving `Variable`.
         Variable* tmp = var.get();
         if (auto blk = build_class_brace_init_block(n, tmp, args)) {
-            std::string nm = "__tmp_";
-            nm.append(std::to_string(temp_counter_++));
-            var->name = st_.intern(nm);
-            current_fn_->locals.push_back(std::move(var));
             // Register for scope-exit destruction only once the
             // builder has committed, so a failed build can't leave a
             // never-constructed local behind for the dtor pass to walk
-            // — same order as the initializer_list route above.
-            register_with_frame(tmp);
+            // — same order as the initializer_list route above, and
+            // `FullExpr` is exactly that name+file+register sequence.
+            commit_temp(std::move(var), SlotPolicy::FullExpr);
             auto eb = make_node(IrKind::ExprBlock, n);
             eb->type = cls_type;
             for (auto& ch : blk->children) {
@@ -2546,17 +2547,9 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         tcls, *n.children[1], n);
                 }
                 if (picked) {
-                    auto var = std::make_unique<Variable>();
-                    std::string nm = "__tmp_";
-                    nm.append(std::to_string(temp_counter_++));
-                    var->name = st_.intern(nm);
-                    var->type = tcls_t;
-                    var->start_loc = n.start_loc;
-                    var->ast_back = &n;
-                    var->is_temp = true;  // #630 — full-expression temp
-                    Variable* tmp = var.get();
-                    current_fn_->locals.push_back(std::move(var));
-                    register_with_frame(tmp);
+                    // #630 — full-expression temp.
+                    Variable* tmp = mint_temp(tcls_t, n,
+                                              SlotPolicy::FullExpr);
                     auto cn = make_node(IrKind::Construct, n);
                     cn->class_ref = tcls;
                     cn->callee = picked;
@@ -2727,7 +2720,9 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 auto var_ref = make_node(IrKind::VarRef, n);
                 var_ref->var_ref = this_var_;
                 var_ref->type = this_var_->type;
-                IrNodePtr recv = to_rvalue(std::move(var_ref));
+                // #1050 B8 — `this` is a pointer, never an owner.
+                IrNodePtr recv = decay(std::move(var_ref),
+                                       "implicit `this` receiver", n);
                 // A virtual target still dispatches on the dynamic
                 // type of `*this` — `m()` is `this->m()`, and an
                 // override in a derived class must win. Emit the
@@ -4239,16 +4234,10 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         return false;
     }
 
-    auto var = std::make_unique<Variable>();
-    std::string nm = "__tmp_";
-    nm.append(std::to_string(temp_counter_++));
-    var->name = st_.intern(nm);
-    var->type = class_t;
-    var->start_loc = src.start_loc;
-    var->ast_back = &src;
-    var->is_temp = true;  // #630 — dies with the full-expression
-    Variable* tmp = var.get();
-    current_fn_->locals.push_back(std::move(var));
+    // #630 — dies with the full-expression, but this builder does not
+    // register it: the caller (`own_class_prvalue`) decides, so the
+    // policy is `ConsumerOwns` (#1050 B8).
+    Variable* tmp = mint_temp(class_t, src, SlotPolicy::ConsumerOwns);
 
     auto block = make_node(IrKind::ExprBlock, src);
     block->type = ref_type ? ref_type : class_t;
@@ -4467,16 +4456,11 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                         : select_il_ctor(param_t->class_def, *a,
                                          /*arg_types=*/nullptr, il_cls);
                 if (il_ctor && current_fn_) {
-                    auto var = std::make_unique<Variable>();
-                    std::string nm = "__tmp_";
-                    nm.append(std::to_string(temp_counter_++));
-                    var->name = st_.intern(nm);
-                    var->type = param_t;
-                    var->start_loc = a->start_loc;
-                    var->ast_back = a.get();
-                    var->is_temp = true;  // #630 — full-expression temp
-                    Variable* tmp = var.get();
-                    current_fn_->locals.push_back(std::move(var));
+                    // #630 — full-expression temp; registered only
+                    // once the builder commits (below), so the mint is
+                    // `ConsumerOwns` (#1050 B8).
+                    Variable* tmp = mint_temp(param_t, *a,
+                                              SlotPolicy::ConsumerOwns);
                     if (auto blk = build_il_ctor_call_block(
                             *a, tmp, *a, il_ctor, il_cls)) {
                         // Only now is the temp really constructed

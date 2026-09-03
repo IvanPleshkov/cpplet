@@ -1,0 +1,31 @@
+// #1050 B8 — THE DOOR. A class this lowering owns BY ADDRESS (`Idx`
+// has a destructor, so `class_passed_by_address` is true) reaching a
+// position that can never own one — the index of a BUILT-IN subscript
+// — used to be silently read as a bitwise IMAGE of the live object and
+// handed to the interpreter as an integer. `Lowerer::decay` now
+// refuses it with a Placeholder that names the position, so a NEW
+// bypass at one of the scalar-only positions is loud instead of
+// silent.
+//
+// "Built-in" is load-bearing: the same syntax on a CLASS receiver
+// calls `operator[]`, whose parameter may legitimately be a by-address
+// class — pinned by tests/unit/tree_interp/
+// class_index_at_template_subscript, which the round-1 placement of
+// this refusal broke.
+//
+// (The RIGHT answer is `a[i.operator int()]` = 2; cpplet applies no
+// user conversion operator at a built-in operand position — #1150,
+// pre-existing and unchanged either way. The point of this golden is
+// that the answer is now a NAMED REFUSAL instead of a plausible wrong
+// number.)
+struct Idx {
+    int v;
+    ~Idx() {}
+    operator int() const { return v; }
+};
+
+int main() {
+    int a[3] = {1, 2, 3};
+    Idx i{1};
+    return a[i];
+}

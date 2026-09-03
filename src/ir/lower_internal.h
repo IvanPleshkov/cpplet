@@ -215,6 +215,28 @@ enum class SlotPolicy {
     ModuleStatic   // `__ginit_`: never destroyed, by decision (D5 §4)
 };
 
+// #1050 B8 step 1 — the SPELLING of a minted slot, so that `mint_temp`
+// can be THE one minter without renaming the twelve sites whose custom
+// name is what makes `--dump-tree-ir` readable (`__il_arr`,
+// `__ctorinit_N`, `__ca_N`, …). The defaults reproduce the `__tmp_N` /
+// `__ginit_N` pair exactly, so a plain `mint_temp(t, src, policy)` is
+// unchanged.
+struct TempSpec {
+    // Empty = the scope-chosen default (`__tmp_` inside a function,
+    // `__ginit_` at namespace scope).
+    std::string_view prefix = {};
+    // Append the shared `temp_counter_`. False for the two fixed names
+    // (`__il_tmp`, `__il_obj`) and for a caller-supplied whole name
+    // (`__il_arr` / `__il_arg_arr`).
+    bool numbered = true;
+    // `Variable::is_temp` — LOAD-BEARING, not cosmetic: it is what
+    // `elide_prvalue_into` (lower_stmt.cpp:536/569/580) and
+    // `declared_object_of` (#929) key on, so a site that deliberately
+    // leaves it false says so HERE rather than inheriting a default
+    // that would silently change elision.
+    bool is_temp = true;
+};
+
 // #1050 B4 — the value category the funnel scores its copy/move pick
 // with. `AsWritten` reads it off the source AST through the shared
 // syntactic classifier (`ctor_pick_arg_type`); `Rvalue` is what
@@ -2439,7 +2461,55 @@ private:
     // registers with the innermost frame, `ConsumerOwns` / `ElidedInto`
     // leave the slot to its consumer, `ModuleStatic` parks it in
     // `Module::init_temps` (and so does any namespace-scope mint).
-    Variable* mint_temp(TypePtr t, const Node& src, SlotPolicy policy);
+    // #1050 B8 step 2 — THE DOOR. `to_rvalue` on a class this lowering
+    // owns BY ADDRESS produces a bitwise IMAGE of a live object: the
+    // exact bypass family B exists to remove (#1004, #1013, #1042 each
+    // landed as one). A position that can never legitimately own such a
+    // value — a subscript index, a pointer base, the `this` receiver,
+    // an `->` object, a `delete` operand, an array-new count, a switch
+    // subject after `contextual_to_integral`, a condition after
+    // `contextual_to_bool` — says `decay` instead, and a by-address
+    // class arriving there is a loud Placeholder naming the position
+    // rather than a silent image.
+    //
+    // Armed on the `ClassAnswer::Yes` half only (C5's rule): an
+    // operand with no usable type is PRODUCER debt (#1051), never this
+    // consumer's, and passes through untouched. The empirical triage
+    // that says these positions are safe to arm — every `to_rvalue`
+    // call site in src/ir, with how many by-address class operands
+    // each actually sees over a 299-file corpus — is in the B8
+    // appendix; the twenty sites that DO see one keep `to_rvalue` and
+    // are named there with the consumer kind they still need.
+    //
+    // **A position is not "the operand of X", it is one LEG of X.** The
+    // built-in subscript's index is integral and can never own; the
+    // same syntax on a CLASS receiver calls `operator[](const Key&)`,
+    // whose argument may legitimately be a by-address class and goes
+    // through `pass_arg`. `decay` therefore sits on the built-in leg
+    // only (lower_operators.cpp), never where the operand is lowered —
+    // the round-2 review rejection.
+    //
+    // What arming converts is a SILENT WRONG ANSWER, not a working
+    // program: cpplet applies no user conversion operator at a built-in
+    // operand position (**#1150**), so the class is read bitwise there.
+    // See `kArmDecayRefusesByAddressClass` in lower_byval.cpp.
+    IrNodePtr decay(IrNodePtr expr, std::string_view what, const Node& src);
+
+    Variable* mint_temp(TypePtr t, const Node& src, SlotPolicy policy,
+                        TempSpec spec = {});
+    // #1050 B8 step 1 — the two halves of `mint_temp` for the ONE
+    // builder that must hold an un-numbered, uncommitted slot across a
+    // build that may decline (lower_call.cpp's
+    // `build_class_init_prvalue`: the `temp_counter_` value must be
+    // consumed by exactly one SURVIVING `Variable`, or a nested build
+    // hands two temps the same name and corrupts `--dump-tree-ir`).
+    // `make_temp_slot` builds the (address-stable, still nameless)
+    // slot; `commit_temp` names it, files it and applies the policy.
+    // Nothing else may call these — every other site says `mint_temp`.
+    std::unique_ptr<Variable> make_temp_slot(TypePtr t, const Node& src,
+                                             TempSpec spec = {});
+    Variable* commit_temp(std::unique_ptr<Variable> var, SlotPolicy policy,
+                          TempSpec spec = {});
     // #1050 B7 — THE registration: `v`'s destructor runs when the
     // innermost open frame closes. Every former
     // `block_locals_.back().push_back(v)` goes through here.
@@ -3477,23 +3547,13 @@ private:
             mat->children.push_back(std::move(rvalue));
             return mat;
         }
-        auto var = std::make_unique<Variable>();
-        std::string nm = current_fn_ ? "__tmp_" : "__ginit_";
-        nm.append(std::to_string(temp_counter_++));
-        var->name = st_.intern(nm);
-        var->type = underlying;
-        var->start_loc = src.start_loc;
-        var->ast_back = &src;
-        var->is_temp = true;
-        Variable* var_ptr = var.get();
-        // Same fork as `mint_temp` (lower_byval.cpp): with no current
-        // function the slot belongs to the module. Nothing destroys
-        // those today (D5 table, §4) — a leak, not a use-after-free.
-        if (current_fn_) {
-            current_fn_->locals.push_back(std::move(var));
-        } else {
-            module_->init_temps.push_back(std::move(var));
-        }
+        // #1050 B8 — through THE one minter. `ConsumerOwns` because
+        // the registration decision is made below, not here: at
+        // namespace scope `mint_temp` parks the slot with the module,
+        // where nothing destroys it today (D5 table, §4) — a leak, not
+        // a use-after-free.
+        Variable* var_ptr = mint_temp(underlying, src,
+                                      SlotPolicy::ConsumerOwns);
 
         // #965 — a Materialize whose operand is an `LValueToRValue` of
         // a glvalue is an ALIAS, not an object: the slot receives a
@@ -3514,7 +3574,7 @@ private:
             && underlying->class_def
             && !aliases_a_glvalue
             && !block_locals_.empty()) {
-            block_locals_.back().push_back(var_ptr);
+            register_with_frame(var_ptr);
         }
 
         auto mat = make_node(IrKind::Materialize, src);

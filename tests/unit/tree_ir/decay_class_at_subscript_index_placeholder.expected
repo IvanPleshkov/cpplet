@@ -1,0 +1,63 @@
+(Module
+  (Class Idx
+    (Field v (Int 32 signed))
+    (Methods ~Idx operator int))
+  (Function Idx::~Idx
+    (Returns (Void))
+    (Param this (Pointer (Struct Idx)))
+    (Body
+      (Block)))
+  (Function Idx::operator int
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Idx)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Idx.v
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Array (Int 32 signed) 3))
+    (Local i (Struct Idx))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 0))
+              (IntConst 1)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 1))
+              (IntConst 2)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 2))
+              (IntConst 3))))
+        (Block
+          (VarDecl i)
+          (ExprStmt
+            (Assign
+              (FieldAccess Idx.v
+                (VarRef i))
+              (IntConst 1))))
+        (Return
+          (LValueToRValue
+            (Subscript
+              (VarRef a)
+              (Placeholder "by-address class `Idx` read as a value at a non-owning position (built-in subscript index): that is a bitwise image of a live object, not an owned copy (#1050 B8)" @30:12))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Idx
+              (UnaryOp AddrOf
+                (VarRef i))))))))
+  (Entry main))

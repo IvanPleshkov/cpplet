@@ -59,6 +59,7 @@ bool Lowerer::class_passed_by_address(Class* cls) {
     return by_addr;
 }
 
+
 void Lowerer::peel_forwarded_addrof(IrNodePtr& arg, TypePtr* peeled_ref_t) {
     // Answer "no peel" explicitly: `TypePtr` is a raw pointer, so a
     // caller's uninitialised local would otherwise read as a type.
@@ -79,15 +80,34 @@ void Lowerer::peel_forwarded_addrof(IrNodePtr& arg, TypePtr* peeled_ref_t) {
     }
 }
 
-Variable* Lowerer::mint_temp(TypePtr t, const Node& src, SlotPolicy policy) {
+// #1050 B8 step 1 — the uncommitted half. No name and no
+// `temp_counter_` draw yet: `commit_temp` does both, so a builder that
+// declines leaves no gap in the numbering (see the declaration).
+std::unique_ptr<Variable> Lowerer::make_temp_slot(TypePtr t, const Node& src,
+                                                  TempSpec spec) {
     auto var = std::make_unique<Variable>();
-    std::string nm = current_fn_ ? "__tmp_" : "__ginit_";
-    nm.append(std::to_string(temp_counter_++));
-    var->name = st_.intern(nm);
     var->type = t;
     var->start_loc = src.start_loc;
     var->ast_back = &src;
-    var->is_temp = true;
+    var->is_temp = spec.is_temp;
+    return var;
+}
+
+// #1050 B8 step 1 — the committing half: name, file, apply the policy.
+Variable* Lowerer::commit_temp(std::unique_ptr<Variable> var,
+                               SlotPolicy policy, TempSpec spec) {
+    if (!var) return nullptr;
+    if (spec.prefix.empty()) {
+        spec.prefix = current_fn_ ? std::string_view("__tmp_")
+                                  : std::string_view("__ginit_");
+    }
+    if (spec.numbered) {
+        std::string nm(spec.prefix);
+        nm.append(std::to_string(temp_counter_++));
+        var->name = st_.intern(nm);
+    } else {
+        var->name = st_.intern(spec.prefix);
+    }
     Variable* v = var.get();
     if (current_fn_ && policy != SlotPolicy::ModuleStatic) {
         current_fn_->locals.push_back(std::move(var));
@@ -98,6 +118,58 @@ Variable* Lowerer::mint_temp(TypePtr t, const Node& src, SlotPolicy policy) {
         module_->init_temps.push_back(std::move(var));
     }
     return v;
+}
+
+// #1050 B8 step 2 — see the declaration in lower_internal.h.
+//
+// Parked as a named constant, per C5's lesson: flipping it to `false`
+// turns every refusal below back into today's silent image in one
+// place, which is what a "this trapped a VALID program" report needs.
+// It ships ARMED because the triage measured these positions at ZERO
+// by-address class operands over the whole gate corpus — a hit here is
+// a NEW bypass, which is precisely what B8 is for.
+//
+// **What arming actually converts, and why it is an improvement (#1150).**
+// cpplet does not apply a class's user-defined CONVERSION OPERATOR at a
+// built-in operand position: a subscript index, an `if`-init condition,
+// a `delete` / `new T[n]` / placement-`new` operand. At those positions
+// the class value is read BITWISE and the resulting garbage is used as
+// the integer / bool / pointer. So a program that C++ accepts —
+// `struct I { int v; ~I(); operator int() const; }; if (I i = mk(1))` —
+// silently takes the WRONG branch today (`p17_ifinit_int`: clang 42,
+// cpplet 50). Arming turns that silent wrong answer into a named
+// refusal; it does not make the program work. #1150 is the real fix
+// (apply the conversion), and closing it is what lets the three
+// `new`/`delete` positions — parked in lower_call.cpp because there the
+// bitwise read happens to hold the right bits and the program RUNS —
+// be armed as well.
+static constexpr bool kArmDecayRefusesByAddressClass = true;
+
+IrNodePtr Lowerer::decay(IrNodePtr expr, std::string_view what,
+                         const Node& src) {
+    if (kArmDecayRefusesByAddressClass && expr && expr->type
+        && expr->type->kind == TypeKind::Struct) {
+        // The operand must BE the class value, not a pointer or a
+        // reference to one: `class_of_operand` answers `Yes` for both,
+        // and a `T*` at a subscript base is the normal case.
+        const detail::ClassOf co = detail::class_of_operand(*expr);
+        if (co.answer == detail::ClassAnswer::Yes
+            && class_passed_by_address(co.cls)) {
+            std::string msg = "by-address class `";
+            msg.append(co.cls->name.data(), co.cls->name.size());
+            msg += "` read as a value at a non-owning position (";
+            msg.append(what.data(), what.size());
+            msg += "): that is a bitwise image of a live object, not an "
+                   "owned copy (#1050 B8)";
+            return placeholder(src, msg);
+        }
+    }
+    return to_rvalue(std::move(expr));
+}
+
+Variable* Lowerer::mint_temp(TypePtr t, const Node& src, SlotPolicy policy,
+                             TempSpec spec) {
+    return commit_temp(make_temp_slot(t, src, spec), policy, spec);
 }
 
 void Lowerer::register_with_frame(Variable* v) {
@@ -1226,6 +1298,10 @@ struct ByValVerifier {
     std::size_t per_checked[kConsumerCount] = {};
     std::size_t per_bad[kConsumerCount] = {};
     std::size_t per_funnel[kConsumerCount] = {};
+    // #1050 B8 step 3 — the ONE named exemption. See
+    // `is_memberwise_seed` below: this is a MECHANISM, not a bypass,
+    // so it is published on its own row instead of inflating `bad`.
+    std::size_t exempt_memberwise_seed = 0;
 
     // Is `t` a class this lowering passes / owns by address?
     Class* by_addr_class(TypePtr t) {
@@ -1265,6 +1341,62 @@ struct ByValVerifier {
                                                   : 0),
                      call.callee ? call.callee->name.data() : "",
                      static_cast<int>(child->kind));
+    }
+
+    // #1050 B8 step 3 — the memberwise constructor body's whole-object
+    // bitwise SEED, `Assign(Deref(this), LToR(__other))`, built by
+    // `build_body` in lower_collect.cpp for a synthesized copy/move
+    // constructor. It is what the synthesized special member IS — the
+    // bits are copied first and every subobject with a callable
+    // copy/move constructor is then overwritten by a real `Construct`
+    // — so it can never be an `own_into` consumer: routing it through
+    // the funnel would call the very constructor being synthesized.
+    //
+    // Matched on the SHAPE the synthesizer emits, not on the function's
+    // name or on a flag. Be precise about what actually separates it
+    // from a hand-written `*this = other;` in a user copy constructor
+    // (which IS a real assignment and IS debt). The two shapes, verified
+    // (B8 review round 2, probes t_seed2 / t_seed3):
+    //     synthesized: Assign(Deref(VarRef this),        LToR(VarRef __other))
+    //     user-written: Assign(Deref(LToR(VarRef this)), LToR(VarRef o))
+    // The RIGHT sides are identical — the reference parameter auto-
+    // derefs, so both are a bare `LToR` over the second parameter's
+    // `VarRef` — and the ONE discriminator is on the LEFT: `build_body`
+    // puts `Deref` DIRECTLY over `VarRef this`, while a source-level
+    // `*this` reaches the `Deref` through `lower_var_ref`, which loads
+    // `this` first (`LToR` under the `Deref`). The LHS test below —
+    // `Deref` whose child IS the first parameter's `VarRef` — is what
+    // rejects the user form; the RHS test only confirms the seed's
+    // source.
+    //
+    // The cost of keying on a shape: NORMALISING how `*this` is lowered
+    // — giving the synthesized seed the `LToR`-under-`Deref` form a
+    // user-written `*this = o;` gets, or dropping that load from the
+    // user form — would widen this exemption SILENTLY, hiding real
+    // assignment debt behind it; any change to either lowering must
+    // re-check this predicate against both shapes.
+    //
+    // 1267 of the 1489 `AssignRhs bad` rows before this step were the
+    // synthesized shape; what is left on that row is the real debt
+    // (`build_assign_body`'s memberwise field fallback and
+    // lower_operators.cpp's class arm, both named in ownership.md
+    // migration step 6).
+    bool is_memberwise_seed(const IrNode& n) const {
+        if (!fn || !fn->is_constructor || fn->params.size() < 2) return false;
+        if (n.kind != IrKind::Assign || n.children.size() < 2) return false;
+        const IrNode* lhs = n.children[0].get();
+        const IrNode* rhs = n.children[1].get();
+        if (!lhs || !rhs) return false;
+        if (lhs->kind != IrKind::UnaryOp || lhs->un_op != UnOp::Deref
+            || lhs->children.empty() || !lhs->children[0]
+            || lhs->children[0]->kind != IrKind::VarRef
+            || lhs->children[0]->var_ref != fn->params[0].get()) {
+            return false;
+        }
+        return rhs->kind == IrKind::LValueToRValue
+               && !rhs->children.empty() && rhs->children[0]
+               && rhs->children[0]->kind == IrKind::VarRef
+               && rhs->children[0]->var_ref == fn->params[1].get();
     }
 
     // #1050 B4 — does this `Return` read out the local it stamped?
@@ -1394,8 +1526,13 @@ struct ByValVerifier {
                 break;
             case IrKind::Assign:
                 if (n.children.size() >= 2 && n.children[0]) {
-                    check_slot(n, n.children[1].get(), n.children[0]->type,
-                               ConsumerKind::AssignRhs, "assignment RHS");
+                    if (is_memberwise_seed(n)) {
+                        ++exempt_memberwise_seed;
+                    } else {
+                        check_slot(n, n.children[1].get(),
+                                   n.children[0]->type,
+                                   ConsumerKind::AssignRhs, "assignment RHS");
+                    }
                 }
                 break;
             case IrKind::VarDecl:
@@ -1501,6 +1638,9 @@ void Lowerer::verify_by_value_args() {
     std::fprintf(stderr, "[ownership] skipped untyped params = %zu, "
                  "skipped untyped value slots = %zu\n",
                  v.skipped_untyped_params, v.skipped_untyped_slots);
+    // #1050 B8 step 3 — published, never folded into `AssignRhs bad`.
+    std::fprintf(stderr, "[ownership] exempt memberwise-ctor seed = %zu\n",
+                 v.exempt_memberwise_seed);
 }
 
 // ---------------------------------------------------------------------

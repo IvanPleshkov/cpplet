@@ -434,24 +434,17 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
         if (!ir || ir->kind == IrKind::Placeholder) return nullptr;
         arg_irs.push_back(std::move(ir));
     }
-    auto var = std::make_unique<Variable>();
-    std::string nm = current_fn_ ? "__ctorinit_" : "__ginit_";
-    nm.append(std::to_string(temp_counter_++));
-    var->name = st_.intern(nm);
-    var->type = cls_type;
-    var->start_loc = init_list.start_loc;
-    var->ast_back = &init_list;
-    Variable* tmp = var.get();
-    if (current_fn_) {
-        // #630 — `is_temp` is what makes the full-expression frame
-        // destroy this materialised temporary at the end of the
-        // declaration statement instead of at block exit.
-        var->is_temp = true;
-        current_fn_->locals.push_back(std::move(var));
-        register_with_frame(tmp);
-    } else {
-        module_->init_temps.push_back(std::move(var));
-    }
+    // #630 — `is_temp` is what makes the full-expression frame
+    // destroy this materialised temporary at the end of the
+    // declaration statement instead of at block exit; a namespace-
+    // scope mint keeps the module's `__ginit_` naming and no frame
+    // (#1050 B8 routes both through the one minter).
+    Variable* tmp = mint_temp(
+        cls_type, init_list,
+        current_fn_ ? SlotPolicy::FullExpr : SlotPolicy::ModuleStatic,
+        TempSpec{current_fn_ ? std::string_view("__ctorinit_")
+                             : std::string_view("__ginit_"),
+                 /*numbered=*/true, /*is_temp=*/current_fn_ != nullptr});
 
     auto cn = make_node(IrKind::Construct, init_list);
     cn->class_ref = cls;
@@ -1274,27 +1267,27 @@ Variable* Lowerer::emit_il_backing_array(IrNode& container,
                                          const IlFields& f, TypePtr arr_type,
                                          std::string_view name,
                                          const Node& loc_ast) {
-    auto arr_var_owned = std::make_unique<Variable>();
-    arr_var_owned->name = st_.intern(name);
-    arr_var_owned->type = arr_type;
-    arr_var_owned->start_loc = loc_ast.start_loc;
     // #929 — this array and the IL object below are compiler
     // temporaries of the initialiser, not declared objects. Saying so
-    // is what lets `wrap_static_local_once` tell them apart from the
-    // variable the user wrote: they are emitted BEFORE it, so a scan
-    // for "the declared object" picked the backing array and built the
-    // once-guard around the wrong thing.
-    arr_var_owned->is_temp = true;
-    Variable* arr_var = arr_var_owned.get();
+    // (`is_temp`) is what lets `wrap_static_local_once` tell them apart
+    // from the variable the user wrote: they are emitted BEFORE it, so a
+    // scan for "the declared object" picked the backing array and built
+    // the once-guard around the wrong thing.
+    //
     // #1002 (#1050 B7) — the backing array is a temporary of the
     // full-expression that contains the braced list ([dcl.init.list]/6):
-    // registered with the innermost frame, so `~E` runs on every element
-    // at the end of that full-expression. A DECLARED `initializer_list`
-    // variable's array must outlive the statement instead; that caller
-    // sets `lives_with_declaration` and the declaration's frame hands the
-    // array to the enclosing scope (the static promotion carries it).
-    current_fn_->locals.push_back(std::move(arr_var_owned));
-    register_with_frame(arr_var);
+    // registered with the innermost frame (`SlotPolicy::FullExpr`), so
+    // `~E` runs on every element at the end of that full-expression. A
+    // DECLARED `initializer_list` variable's array must outlive the
+    // statement instead; that caller sets `lives_with_declaration` and
+    // the declaration's frame hands the array to the enclosing scope
+    // (the static promotion carries it).
+    //
+    // #1050 B8 — the whole name is the CALLER's (`__il_arr` /
+    // `__il_arg_arr`), so the one minter numbers nothing here.
+    Variable* arr_var = mint_temp(
+        arr_type, loc_ast, SlotPolicy::FullExpr,
+        TempSpec{name, /*numbered=*/false, /*is_temp=*/true});
     {
         auto vd = make_node(IrKind::VarDecl, loc_ast);
         vd->var_ref = arr_var;
@@ -1533,15 +1526,9 @@ IrNodePtr Lowerer::build_global_il_ctor_construct(
     // the value lands in the global — same contract as
     // `build_global_ctor_construct`, whose `Construct` shape this
     // mirrors exactly (class_ref + callee + var_ref + args).
-    auto var = std::make_unique<Variable>();
-    std::string nm = "__ginit_";
-    nm.append(std::to_string(temp_counter_++));
-    var->name = st_.intern(nm);
-    var->type = target_type;
-    var->start_loc = init_list.start_loc;
-    var->ast_back = &init_list;
-    Variable* tmp = var.get();
-    module_->init_temps.push_back(std::move(var));
+    Variable* tmp = mint_temp(
+        target_type, init_list, SlotPolicy::ModuleStatic,
+        TempSpec{"__ginit_", /*numbered=*/true, /*is_temp=*/false});
 
     auto cn = make_node(IrKind::Construct, init_list);
     cn->class_ref = target_type->class_def;
@@ -1724,12 +1711,9 @@ IrNodePtr Lowerer::build_il_call_arg_block(const Node& init_list,
     TypePtr arr_type = module_->types.array_of(f.elem_type, n_elems);
 
     // Synthesise hidden IL temp variable.
-    auto il_var_owned = std::make_unique<Variable>();
-    il_var_owned->name = st_.intern("__il_tmp");
-    il_var_owned->type = il_type;
-    il_var_owned->start_loc = init_list.start_loc;
-    Variable* il_var = il_var_owned.get();
-    current_fn_->locals.push_back(std::move(il_var_owned));
+    Variable* il_var = mint_temp(
+        il_type, init_list, SlotPolicy::ConsumerOwns,
+        TempSpec{"__il_tmp", /*numbered=*/false, /*is_temp=*/false});
 
     // n_elems == 0 case: no backing array — IL stays
     // default-initialised (begin_=nullptr, size_=0).
@@ -1786,13 +1770,10 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
     if (!arr_var) return nullptr;
 
     // 3. Hidden IL local.
-    auto il_var_owned = std::make_unique<Variable>();
-    il_var_owned->name = st_.intern("__il_obj");
-    il_var_owned->type = il_type;
-    il_var_owned->start_loc = var_decl_ast.start_loc;
-    il_var_owned->is_temp = true;   // #929, see emit_il_backing_array
-    Variable* il_var = il_var_owned.get();
-    current_fn_->locals.push_back(std::move(il_var_owned));
+    // #929, see emit_il_backing_array.
+    Variable* il_var = mint_temp(
+        il_type, var_decl_ast, SlotPolicy::ConsumerOwns,
+        TempSpec{"__il_obj", /*numbered=*/false, /*is_temp=*/true});
     {
         auto vd = make_node(IrKind::VarDecl, var_decl_ast);
         vd->var_ref = il_var;
@@ -3275,16 +3256,14 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
         // `Class::field_init_ir`) is required: member-initializer
         // lowering runs AFTER function bodies, so the class-wide copy
         // does not exist yet at this point.
-        auto self_var = std::make_unique<Variable>();
-        std::string nm = "__aggr_minit_this_";
-        nm.append(std::to_string(temp_counter_++));
-        self_var->name = st_.intern(nm);
-        self_var->type = module_->types.pointer_to(
-            module_->types.struct_of(cls));
-        self_var->start_loc = init->start_loc;
-        self_var->ast_back = init;
-        Variable* self = self_var.get();
-        module_->init_temps.push_back(std::move(self_var));
+        // A synthetic RECEIVER for re-lowering the member
+        // initializer, not an object: `is_temp` stays false and the
+        // slot parks with the module (#1050 B8).
+        Variable* self = mint_temp(
+            module_->types.pointer_to(module_->types.struct_of(cls)),
+            *init, SlotPolicy::ModuleStatic,
+            TempSpec{"__aggr_minit_this_", /*numbered=*/true,
+                     /*is_temp=*/false});
 
         Scope* saved_scope = current_scope_;
         Function* saved_fn = current_fn_;

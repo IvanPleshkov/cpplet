@@ -2531,15 +2531,9 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         if (cb.kind != NodeKind::CtorDef || cb.is_defaulted) return nullptr;
     }
     if (ctor->ast_back && ctor->ast_back->is_deleted) return nullptr;
-    auto var = std::make_unique<Variable>();
-    std::string nm = "__ginit_";
-    nm.append(std::to_string(temp_counter_++));
-    var->name = st_.intern(nm);
-    var->type = type;
-    var->start_loc = site.start_loc;
-    var->ast_back = &site;
-    Variable* tmp = var.get();
-    module_->init_temps.push_back(std::move(var));
+    Variable* tmp = mint_temp(
+        type, site, SlotPolicy::ModuleStatic,
+        TempSpec{"__ginit_", /*numbered=*/true, /*is_temp=*/false});
 
     auto cn = make_node(IrKind::Construct, site);
     cn->class_ref = cls;
@@ -3984,17 +3978,17 @@ void Lowerer::lower_member_initializers() {
             has_own_init = true;
             break;
         }
-        if (has_own_init) {
-            auto var = std::make_unique<Variable>();
-            std::string nm = "__minit_this_";
-            nm.append(std::to_string(temp_counter_++));
-            var->name = st_.intern(nm);
-            var->type = module_->types.pointer_to(
-                module_->types.struct_of(cls.get()));
-            var->start_loc = cls->start_loc;
-            var->ast_back = cls->ast_back;
-            self = var.get();
-            module_->init_temps.push_back(std::move(var));
+        if (has_own_init && cls->ast_back) {
+            // A synthetic RECEIVER for the class's own member
+            // initializers, not an object (#1050 B8). The slot's
+            // `start_loc` is the CLASS's, which is not the anchor
+            // node's, so it is restamped after the mint.
+            self = mint_temp(
+                module_->types.pointer_to(module_->types.struct_of(cls.get())),
+                *cls->ast_back, SlotPolicy::ModuleStatic,
+                TempSpec{"__minit_this_", /*numbered=*/true,
+                         /*is_temp=*/false});
+            if (self) self->start_loc = cls->start_loc;
         }
         // The init expression lives in the source class's scope.
         // For an inherited slot (origin != cls), the AST init

@@ -248,7 +248,10 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 StaticAssert sa;
                 sa.loc = n.start_loc;
                 sa.ast_back = &n;
-                sa.cond = to_rvalue(lower_expr(*cond_clone));
+                // #1050 B8 — a static_assert condition is a bool
+                // constant expression, never an owner.
+                sa.cond = decay(lower_expr(*cond_clone),
+                                "static_assert condition", n);
                 // C14 / P2741 — StringLit fast-path or lowered IR.
                 if (n.children.size() >= 2 && n.children[1]) {
                     const Node& m = *n.children[1];
@@ -842,7 +845,17 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
         // needs the object's address, and materialising an
         // `LValueToRValue` of a class value would build (and then
         // destroy) a raw copy of the just-declared variable.
-        cond_ir = to_rvalue(contextual_to_bool(std::move(vr), *init_ast));
+        // #1050 B8 — bool after the contextual conversion, and the one
+        // armed position that converts a WRONG ANSWER into a loud one
+        // rather than a trap into a trap. `contextual_to_bool` cannot
+        // apply a user `operator int()` (#1150 — cpplet applies no
+        // conversion operator at a built-in operand position), so
+        // `if (I i = mk(1))` used to read `i` BITWISE as a bool and
+        // silently take the else branch (clang 42, cpplet 50 —
+        // run/local/1050rv-b8/p17_ifinit_int). Refusing names it.
+        // Fixing #1150 removes the refusal by removing the class.
+        cond_ir = decay(contextual_to_bool(std::move(vr), *init_ast),
+                        "if-init condition", *init_ast);
     }
     lower_branches(std::move(cond_ir));
 
@@ -1228,7 +1241,9 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
         // addressable. A non-class subject passes straight through, so
         // the two-step is the same as the old single `to_rvalue`.
         subj = contextual_to_integral(std::move(subj), subj_src_ast);
-        subj = to_rvalue(std::move(subj));
+        // #1050 B8 — integral after the contextual conversion; a class
+        // still standing here has no conversion and is not a subject.
+        subj = decay(std::move(subj), "switch subject", subj_src_ast);
         subj_t = subj ? subj->type : nullptr;
         if (subj && subj_t) {
             IrNodePtr mat = make_materialize(std::move(subj), subj_t, subj_src_ast);
@@ -1333,14 +1348,18 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
         auto cmp = make_node(IrKind::BinaryOp, case_expr);
         cmp->bin_op = BinOp::Eq;
         cmp->type = module_->types.bool_t();
-        cmp->children.push_back(to_rvalue(std::move(lhs)));
+        // #1050 B8 — the switch subject reaches here already
+        // converted to an integral by `contextual_to_integral`.
+        cmp->children.push_back(decay(std::move(lhs), "case subject",
+                                      case_expr));
         // A `case` constant of a different-category type than the
         // subject (`case true:` on an int, an enum's underlying int on
         // a bool) needs the same payload conversion an assignment
         // would apply, else the interpreter compares an int payload
         // against a bool one and never matches.
         cmp->children.push_back(promote_integral_if_needed(
-            subj_t, to_rvalue(lower_expr(case_expr)), case_expr));
+            subj_t, decay(lower_expr(case_expr), "case constant", case_expr),
+            case_expr));
         auto ifn = make_node(IrKind::If, *c);
         ifn->children.push_back(std::move(cmp));
         ifn->children.push_back(make_goto(entry.second, *c));
@@ -1617,15 +1636,13 @@ IrNodePtr Lowerer::build_returned_aggregate(const Node& init_list,
         || !ret_t->class_def) {
         return nullptr;
     }
-    auto var = std::make_unique<Variable>();
-    std::string nm = "__retagg_";
-    nm.append(std::to_string(temp_counter_++));
-    var->name = st_.intern(nm);
-    var->type = ret_t;
-    var->start_loc = init_list.start_loc;
-    var->ast_back = &init_list;
-    Variable* tmp = var.get();
-    current_fn_->locals.push_back(std::move(var));
+    // #1050 B8 — the `return {…}` aggregate slot. Deliberately NOT
+    // `is_temp`: it IS the return object, and marking it a temporary
+    // would make `elide_prvalue_into` treat it as an elidable image.
+    // Named residual on the census's `ReturnValue` row (step 4).
+    Variable* tmp = mint_temp(
+        ret_t, init_list, SlotPolicy::ConsumerOwns,
+        TempSpec{"__retagg_", /*numbered=*/true, /*is_temp=*/false});
 
     auto block = make_node(IrKind::Block, init_list);
     auto vd = make_node(IrKind::VarDecl, init_list);
@@ -2858,6 +2875,18 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
 IrNodePtr Lowerer::lower_throw(const Node& n) {
     auto out = make_node(IrKind::Throw, n);
     if (!n.children.empty() && n.children[0]) {
+        // #1050 B8 — THE LARGEST REMAINING OWNERSHIP BYPASS, and one
+        // no earlier step named. [except.throw]/3: the exception object
+        // is COPY-INITIALISED from the operand, so `throw s;` on a
+        // by-address class needs `own_into(.., ConsumerKind::<a
+        // ThrowOperand row that does not exist yet>, ConsumerOwns)`;
+        // today it hands the runtime a bitwise IMAGE of a live local
+        // that the handler and the unwind both destroy. 12 804 of the
+        // 18 million `to_rvalue` calls over the B8 corpus are this one
+        // site — more than every other unrouted position combined.
+        // Left as-is deliberately: routing it needs an owner for the
+        // exception object in `Interpreter::exception_storage_`, which
+        // is a step of its own. Filed in the B8 report.
         auto operand = to_rvalue(lower_expr(*n.children[0]));
         out->type = operand->type;
         out->children.push_back(std::move(operand));
@@ -4413,10 +4442,6 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     auto wrap_block = make_node(IrKind::Block, n);
 
     // Build the hidden `__sb` local.
-    std::string sb_name = "__sb_";
-    sb_name.append(std::to_string(temp_counter_++));
-    auto sb_var = std::make_unique<Variable>();
-    sb_var->name = st_.intern(sb_name);
     // The hidden `__sb` is an INTERNAL alias for the source storage,
     // not a user-visible reference: whether the declaration said
     // `auto&` or `auto&&`, the binding aliases the same object, so
@@ -4433,14 +4458,15 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     // it WILL be the moment `decltype` on a binding is made correct —
     // at which point the fix belongs in the binding's own type, not
     // here.
-    sb_var->type = wants_ref
-                        ? module_->types.reference_to(src_type,
-                                                      RefKind::LValue)
-                        : src_type;
-    sb_var->start_loc = n.start_loc;
-    sb_var->ast_back = &n;
-    Variable* sb_ptr = sb_var.get();
-    current_fn_->locals.push_back(std::move(sb_var));
+    // #1050 B8 — one minter. The hidden `__sb` is the DECLARED object
+    // of [dcl.struct.bind]/1, not a full-expression temporary, so
+    // `is_temp` stays false and the conditional registration below (a
+    // class object gets its scope-exit dtor) is left as it is.
+    Variable* sb_ptr = mint_temp(
+        wants_ref ? module_->types.reference_to(src_type, RefKind::LValue)
+                  : src_type,
+        n, SlotPolicy::ConsumerOwns,
+        TempSpec{"__sb_", /*numbered=*/true, /*is_temp=*/false});
     // Stack-class temps get their dtor run at scope exit — same
     // path the regular `lower_var_decl` walks for class locals.
     if (!wants_ref

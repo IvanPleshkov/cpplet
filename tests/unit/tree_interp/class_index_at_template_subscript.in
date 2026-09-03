@@ -1,0 +1,51 @@
+// #1050 B8 (review round 2) — a CLASS index at a class receiver's
+// `operator[]` must still reach the ownership funnel, not the built-in
+// subscript's `decay`.
+//
+// `decay` refuses a by-address class at a position that can never own
+// one. The built-in `a[i]` index is such a position; `Box<T>::operator
+// [](const Key&)` / `(Key)` is NOT — the argument is an ordinary
+// parameter and goes through `pass_arg`. Arming the refusal where the
+// index is LOWERED (before the class-receiver branch) turned both
+// forms below into a Placeholder; the refusal now sits on the built-in
+// leg only. `Key` has a destructor, so `class_passed_by_address` is
+// true for it, which is what makes it reach the check at all.
+struct Key {
+    int v;
+    ~Key() {}
+};
+
+template <class T>
+struct Box {
+    T t[4];
+    ~Box() {}
+    T by_ref(const Key& k) const { return t[k.v]; }
+    T operator[](const Key& k) const { return t[k.v]; }
+};
+
+template <class T>
+struct BoxVal {
+    T t[4];
+    ~BoxVal() {}
+    T operator[](Key k) const { return t[k.v]; }
+};
+
+int main() {
+    Box<int> b{{0, 1, 2, 3}};
+    BoxVal<int> bv{{0, 1, 2, 3}};
+    Key k{2};
+
+    // 1. by const reference — the index binds, no copy.
+    if (b[k] != 2) return 50;
+    // 2. the same call spelled as a member, to pin that the subscript
+    //    path and the plain-call path agree.
+    if (b.by_ref(k) != 2) return 51;
+    // 3. BY VALUE — the index is a by-address class parameter, so the
+    //    caller builds the parameter object and passes its address.
+    if (bv[k] != 2) return 52;
+    // 4. the built-in subscript still works next to them.
+    int arr[4] = {9, 8, 7, 6};
+    if (arr[k.v] != 7) return 53;
+
+    return 42;
+}

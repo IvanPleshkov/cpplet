@@ -398,18 +398,10 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             Function* ctor = try_instantiate_ctor_template(
                 tgt_cls, args_holder, n);
             if (ctor) {
-                auto tmp_var_owned = std::make_unique<Variable>();
-                std::string tmp_nm = "__tmp_";
-                tmp_nm.append(std::to_string(temp_counter_++));
-                tmp_var_owned->name = st_.intern(tmp_nm);
-                tmp_var_owned->type =
-                    target->params[1]->type->pointee;
-                tmp_var_owned->start_loc = n.start_loc;
                 // #630 — full-expression temp, not a named local.
-                tmp_var_owned->is_temp = true;
-                Variable* tmp_var = tmp_var_owned.get();
-                current_fn_->locals.push_back(std::move(tmp_var_owned));
-                register_with_frame(tmp_var);
+                Variable* tmp_var = mint_temp(
+                    target->params[1]->type->pointee, n,
+                    SlotPolicy::FullExpr);
                 auto eb = make_node(IrKind::ExprBlock, n);
                 eb->type = call->type;
                 {
@@ -743,6 +735,13 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                                            : nullptr);
             rhs = lower_expr(*n.children[1]);
         }
+        // #1050 B8 — the ASSIGNMENT slot, ownership.md migration step
+        // 6's named residual: `own_into` can only CONSTRUCT, and `b = a`
+        // must copy-ASSIGN (routing it deep-copied a member C++ copies
+        // bitwise and trapped 12 unit tests). The funnel needs an
+        // assignment leg before this can be a `ConsumerKind::AssignRhs`
+        // consumer; until then this is a measured, named bypass, not a
+        // forgotten one.
         IrNodePtr rhs_rv = to_rvalue(std::move(rhs));
         // Empty brace-init RHS (`n = {};`) lowered to nullptr by the
         // InitList handler. Replace with a value-init equivalent of
@@ -943,14 +942,12 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             }
         }
 
-        auto ptr_var_owned = std::make_unique<Variable>();
-        std::string tmp_nm = "__ca_";
-        tmp_nm.append(std::to_string(temp_counter_++));
-        ptr_var_owned->name = st_.intern(tmp_nm);
-        ptr_var_owned->type = module_->types.pointer_to(elem_t);
-        ptr_var_owned->start_loc = n.start_loc;
-        Variable* ptr_var = ptr_var_owned.get();
-        current_fn_->locals.push_back(std::move(ptr_var_owned));
+        // A scratch POINTER holding the compound assignment's
+        // once-evaluated left operand: no object of its own, so
+        // `is_temp` stays false and nothing registers it (#1050 B8).
+        Variable* ptr_var = mint_temp(
+            module_->types.pointer_to(elem_t), n, SlotPolicy::ConsumerOwns,
+            TempSpec{"__ca_", /*numbered=*/true, /*is_temp=*/false});
 
         auto ptr_ref = [&]() {
             auto vr = make_node(IrKind::VarRef, n);
@@ -979,14 +976,12 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // in E2 must land before E1's lvalue is computed).
         Variable* rhs_var = nullptr;
         if (arith_operands) {
-            auto rv_owned = std::make_unique<Variable>();
-            std::string rhs_nm = "__cr_";
-            rhs_nm.append(std::to_string(temp_counter_++));
-            rv_owned->name = st_.intern(rhs_nm);
-            rv_owned->type = rhs_t;
-            rv_owned->start_loc = n.start_loc;
-            rhs_var = rv_owned.get();
-            current_fn_->locals.push_back(std::move(rv_owned));
+            // The once-evaluated right operand of a compound
+            // assignment on arithmetic operands: a scalar scratch
+            // slot, not an owned object (#1050 B8).
+            rhs_var = mint_temp(
+                rhs_t, n, SlotPolicy::ConsumerOwns,
+                TempSpec{"__cr_", /*numbered=*/true, /*is_temp=*/false});
 
             auto vd = make_node(IrKind::VarDecl, n);
             vd->var_ref = rhs_var;
@@ -2088,7 +2083,8 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
             && obj_ir->type->pointee) {
             deref->type = obj_ir->type->pointee;
         }
-        obj_ir = to_rvalue(std::move(obj_ir));
+        // #1050 B8 — the `->` object is a pointer, never an owner.
+        obj_ir = decay(std::move(obj_ir), "`->` object", n);
         deref->children.push_back(std::move(obj_ir));
         obj_ir = std::move(deref);
     }
@@ -2499,8 +2495,8 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         elem_type = probe->pointee;
         // Pointer indexing needs the pointer's rvalue (the
         // address) — the FieldAccess-like array form keeps the
-        // base as an lvalue.
-        base = to_rvalue(std::move(base));
+        // base as an lvalue. #1050 B8: a pointer, never an owner.
+        base = decay(std::move(base), "subscript pointer base", n);
     } else if (probe->kind == TypeKind::Struct && probe->class_def) {
         // Class-typed receiver: `try_member_operator` in the
         // resolver bails on TemplateId-typed receivers (e.g.
@@ -2556,7 +2552,15 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     auto out = make_node(IrKind::Subscript, n);
     out->type = elem_type;
     out->children.push_back(std::move(base));
-    out->children.push_back(std::move(idx));
+    // #1050 B8 — the BUILT-IN subscript only: its index is integral, so a
+    // by-address class here is a bitwise image, never an owner. Deliberately
+    // NOT applied where `idx` is lowered (above): every `return` between here
+    // and there is a CLASS receiver, whose `operator[]` may legitimately take
+    // a by-address class BY VALUE or by const reference — `Box<int>::operator
+    // [](const Key&)` is valid C++ and runs on this compiler, and decaying
+    // before that branch turned it into a Placeholder (B8 review round 2).
+    // The class legs route `idx` through `pass_arg`, which is the funnel.
+    out->children.push_back(decay(std::move(idx), "built-in subscript index", n));
     return out;
 }
 
