@@ -30,6 +30,7 @@ const char* pos_name(TypePos p) {
         case TypePos::ByValueParam:     return "by-value-param";
         case TypePos::AggregateElement: return "aggregate-element";
         case TypePos::ConditionalArm:   return "conditional-arm";
+        case TypePos::ThrowOperand:     return "throw-operand";
         default:                        return "?";
     }
 }

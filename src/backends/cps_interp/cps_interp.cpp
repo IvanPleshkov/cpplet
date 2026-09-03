@@ -724,8 +724,60 @@ private:
     std::unordered_set<const GlobalVar*> thread_local_global_inited_;
     Value* wait_mutex_ = nullptr;            // mutex cell to acquire (or null)
     std::vector<Value*> coro_current_frame_;
-    struct ActiveExc { Value value; TypePtr type; };
-    std::vector<ActiveExc> active_exceptions_;
+    // #1149 — THE exception object. [except.throw]/4 gives its
+    // lifetime to the runtime, and more than one thing can hold it at
+    // once: the handler activation that is running, and every live
+    // `std::exception_ptr` that captured it. So it is REFCOUNTED —
+    // `refs` counts holders, and the object is destroyed exactly once,
+    // when the last of them lets go (a handler exiting, an
+    // `exception_ptr` destructor or reassignment, the activation a
+    // `rethrow_exception` started ending). Before the refcount an
+    // `exception_ptr` capture pinned the object forever: the handler
+    // declined to destroy it because a handle existed, and nothing
+    // else ever did (the review's h3_ptr_leak).
+    //
+    // `bits_moved` is the one thing that still opts OUT of the
+    // destruction: a bare `throw;` hands the object's BITS to the
+    // in-flight unwind, which builds the next handler's object from
+    // them, so those resources now belong to that object and freeing
+    // them here would free them twice. What this record then holds is
+    // an image nobody destroys.
+    //
+    // Scope note: a handler activation owns the object it was
+    // ACTIVATED with, so the destruction happens when THAT activation
+    // exits, not when the last handler in a rethrow chain does. The
+    // difference shows in `catch (S& r) { try { throw; } catch (…) {} use(r); }`
+    // — issue #1155.
+    struct ExcObject {
+        Value value;                // the exception object itself
+        TypePtr type = nullptr;     // its dynamic type
+        long refs = 0;              // holders: activations + exception_ptrs
+        bool bits_moved = false;    // a `throw;` moved them to a new object
+    };
+    // Stable addresses (a `catch (S& r)` binds a `Value*` into the
+    // object), so the slots are `unique_ptr`s and a released one is
+    // NULLED and reused rather than erased — `i_loop`'s 2500 throws
+    // must not grow this vector by 2500 entries.
+    std::vector<std::unique_ptr<ExcObject>> exception_objects_;
+    std::vector<std::size_t> free_exception_objects_;
+    // The exception object being HANDLED, innermost last. `obj` is the
+    // shared record above; `handle` is the `exception_ptr` handle this
+    // activation was captured under, if `current_exception()` was
+    // called on it (so a second call in the same handler answers the
+    // same handle instead of taking a second reference).
+    struct HandlerExc {
+        ExcObject* obj = nullptr;
+        long handle = 0;
+    };
+    std::vector<HandlerExc> active_exceptions_;
+    // Set by `__cpplet_rethrow_exception`: the NEXT handler activation
+    // takes a reference on THIS object instead of building one of its
+    // own, so `rethrow_exception(p)` re-raises the object `p` refers
+    // to and the handler's exit does not destroy what `p` still holds.
+    // A throw is in flight one at a time per Machine (a guest exception
+    // never crosses a nested Machine's boundary — it terminates
+    // instead), so one pending slot is enough.
+    ExcObject* pending_rethrow_obj_ = nullptr;
     // [except.uncaught]/1 — an exception is UNCAUGHT from the moment
     // its object is initialised until a handler for it is activated;
     // a rethrown exception is uncaught again. This counts exactly
@@ -734,14 +786,14 @@ private:
     // `active_exceptions_`, which counts the opposite population (the
     // exceptions currently BEING HANDLED, for `throw;`).
     int uncaught_count_ = 0;
-    // `std::exception_ptr` backing store. An exception_ptr is a
-    // 1-based index into this vector (0 == null); the entries are
-    // copies of the thrown Value plus its dynamic type, so a captured
-    // exception outlives the handler that captured it. Append-only:
-    // exception_ptr copies share the handle, and there is no
-    // refcount to know when the last one dies.
-    std::vector<ActiveExc> captured_exceptions_;
-    std::vector<std::unique_ptr<Value>> exception_storage_;
+    // `std::exception_ptr` backing store: a handle is a 1-based index
+    // into this vector (0 == null) and names an `ExcObject` the ptr
+    // holds a REFERENCE on. A slot whose last reference died is nulled
+    // and reused. The guest side is std/exception's `exception_ptr`,
+    // whose copy constructor / assignment / destructor call
+    // `__cpplet_exception_ptr_addref` / `_release`.
+    std::vector<ExcObject*> captured_exceptions_;
+    std::vector<std::size_t> free_captured_slots_;
     Value reg_;
     Place reg_place_;
     bool unwinding_ = false;
@@ -1273,9 +1325,31 @@ private:
                 out.payload = std::int64_t{0};
                 return true;
             }
-            captured_exceptions_.push_back(active_exceptions_.back());
-            out.payload = static_cast<std::int64_t>(
-                captured_exceptions_.size());
+            HandlerExc& a = active_exceptions_.back();
+            // #1149 — a handle is a REFERENCE on the exception object
+            // itself, not a copy of its bits: the `exception_ptr` the
+            // guest builds from it adopts that reference and releases
+            // it when it dies, which is what destroys the object when
+            // the ptr outlives the handler. A second call in the same
+            // handler answers the same handle ([propagation]/2 allows
+            // it) with one more reference on it.
+            if (a.handle != 0) {
+                exc_addref(a.obj);
+                out.payload = static_cast<std::int64_t>(a.handle);
+                return true;
+            }
+            exc_addref(a.obj);
+            std::size_t slot;
+            if (!free_captured_slots_.empty()) {
+                slot = free_captured_slots_.back();
+                free_captured_slots_.pop_back();
+                captured_exceptions_[slot] = a.obj;
+            } else {
+                slot = captured_exceptions_.size();
+                captured_exceptions_.push_back(a.obj);
+            }
+            a.handle = static_cast<long>(slot) + 1;
+            out.payload = static_cast<std::int64_t>(a.handle);
             return true;
         }
         if (nm == "__cpplet_rethrow_exception") {
@@ -1283,15 +1357,44 @@ private:
             // Re-raises a captured exception with its original dynamic
             // type, so handler matching downstream is unchanged.
             out = Value{};
-            const std::int64_t h = args.empty() ? 0 : to_int(args[0]);
-            if (h <= 0
-                || static_cast<std::size_t>(h) > captured_exceptions_.size())
-                boom("rethrow_exception on a null exception_ptr");
-            const auto& e = captured_exceptions_[
-                static_cast<std::size_t>(h) - 1];
-            uw_ = Unwind{Unwind::Throw, e.value, {}, e.type};
+            ExcObject* e = captured_object(args.empty() ? 0 : to_int(args[0]));
+            if (!e) boom("rethrow_exception on a null exception_ptr");
+            uw_ = Unwind{Unwind::Throw, e->value, {}, e->type};
             unwinding_ = true;
+            // #1149 — the handler this reaches takes a REFERENCE on the
+            // very object `p` refers to (rather than building one of
+            // its own from the bits), so its exit releases that
+            // reference and destroys the object only if `p` is gone by
+            // then.
+            pending_rethrow_obj_ = e;
             ++uncaught_count_;
+            return true;
+        }
+        if (nm == "__cpplet_exception_ptr_addref") {
+            // signature: void __cpplet_exception_ptr_addref(long handle).
+            // #1149 — std/exception's `exception_ptr` copy constructor
+            // and copy assignment; a null handle is a no-op.
+            out = Value{};
+            exc_addref(captured_object(args.empty() ? 0 : to_int(args[0])));
+            return true;
+        }
+        if (nm == "__cpplet_exception_ptr_release") {
+            // signature: void __cpplet_exception_ptr_release(long handle).
+            // #1149 — std/exception's `exception_ptr` destructor and the
+            // overwritten side of its copy assignment. The release that
+            // takes the count to zero destroys the exception object and
+            // frees the handle slot for reuse.
+            out = Value{};
+            const std::int64_t h = args.empty() ? 0 : to_int(args[0]);
+            ExcObject* o = captured_object(h);
+            if (!o) return true;
+            const bool last = (o->refs == 1);
+            exc_release(o);
+            if (last) {
+                const std::size_t slot = static_cast<std::size_t>(h) - 1;
+                captured_exceptions_[slot] = nullptr;
+                free_captured_slots_.push_back(slot);
+            }
             return true;
         }
         if (nm == "__cpplet_uncaught_exceptions") {
@@ -2428,9 +2531,15 @@ private:
         push(ev(construct_arg(n, baseIdx)));
     }
     void run_complete_destruction(Value* cell) {
-        if (!cell || !cell->type) return;
-        if (cell->type->kind != TypeKind::Struct) return;
-        Class* dyn = cell->type->class_def;
+        run_complete_destruction(cell, cell ? cell->type : nullptr);
+    }
+    // #1149 — the exception object's dynamic type lives on the unwind
+    // register (`Unwind::thrown_type`), not on the `Value`, so the
+    // caller passes it in rather than trusting `cell->type`.
+    void run_complete_destruction(Value* cell, TypePtr dyn_t) {
+        if (!cell || !dyn_t) return;
+        if (dyn_t->kind != TypeKind::Struct) return;
+        Class* dyn = dyn_t->class_def;
         if (!dyn) return;
         auto own_dtor = [](Class* c) -> Function* {
             for (Function* m : c->methods)
@@ -2449,6 +2558,65 @@ private:
         for (auto it = dyn->virtual_subobjects.rbegin();
              it != dyn->virtual_subobjects.rend(); ++it)
             if (*it) invoke(own_dtor(*it));
+    }
+
+    // #1149 — the exception object's three refcount primitives. A
+    // record is born with one reference (the holder that made it) and
+    // dies on the release that takes the count to zero: the dynamic
+    // type comes off the RECORD, never off the `Value`, because the
+    // value carries the static image the unwind register held.
+    ExcObject* new_exception_object(const Value& v, TypePtr dyn_t) {
+        std::size_t idx;
+        if (!free_exception_objects_.empty()) {
+            idx = free_exception_objects_.back();
+            free_exception_objects_.pop_back();
+            exception_objects_[idx] = std::make_unique<ExcObject>();
+        } else {
+            idx = exception_objects_.size();
+            exception_objects_.push_back(std::make_unique<ExcObject>());
+        }
+        ExcObject* o = exception_objects_[idx].get();
+        o->value = v;
+        o->type = dyn_t;
+        o->refs = 1;
+        return o;
+    }
+    static void exc_addref(ExcObject* o) { if (o) ++o->refs; }
+    void exc_release(ExcObject* o) {
+        if (!o || o->refs <= 0) return;
+        if (--o->refs > 0) return;
+        // The last holder let go: [except.throw]/4's destruction, run
+        // exactly once — unless a `throw;` moved the bits into another
+        // object, which now owns those resources.
+        if (!o->bits_moved) run_complete_destruction(&o->value, o->type);
+        for (std::size_t i = 0; i < exception_objects_.size(); ++i) {
+            if (exception_objects_[i].get() == o) {
+                exception_objects_[i].reset();
+                free_exception_objects_.push_back(i);
+                break;
+            }
+        }
+    }
+
+    // #1149 — a handler is leaving, normally or by unwinding past its
+    // `KPopException`: it drops the reference it took when it was
+    // activated. Its `exception_ptr` handle, if `current_exception()`
+    // made one, is NOT dropped here — that handle belongs to the
+    // guest's `exception_ptr` object and dies with it.
+    // #1149 — a `std::exception_ptr` handle (1-based, 0 == null) to
+    // the object it holds a reference on, or null for a handle that is
+    // null, out of range, or already released.
+    ExcObject* captured_object(std::int64_t h) const {
+        if (h <= 0 || static_cast<std::size_t>(h) > captured_exceptions_.size())
+            return nullptr;
+        return captured_exceptions_[static_cast<std::size_t>(h) - 1];
+    }
+
+    void pop_handler_exception() {
+        if (active_exceptions_.empty()) return;
+        const HandlerExc h = active_exceptions_.back();
+        active_exceptions_.pop_back();
+        exc_release(h.obj);
     }
 
     // The built-in violation diagnostic, used when the TU never included
@@ -3441,9 +3609,9 @@ private:
                     ++uncaught_count_;
                     break;
                 case Ctrl::KPopException:
-                    if (!active_exceptions_.empty()) active_exceptions_.pop_back();
-                    if (c.flag && !exception_storage_.empty())
-                        exception_storage_.pop_back();
+                    // #1149 — the handler completed; the exception
+                    // object dies with it ([except.throw]/4).
+                    pop_handler_exception();
                     break;
                 case Ctrl::KCtorProgress:
                     // The constructor call completed normally — the
@@ -3575,17 +3743,31 @@ private:
                     if (!catch_matches(uw_.thrown_type, *cc)) continue;
                     const bool by_ref = (cc->var_ref && cc->var_ref->type
                         && cc->var_ref->type->kind == TypeKind::Reference);
-                    bool storage_pushed = false;
+                    // #1149 — the exception object is a record of its
+                    // own from here, whatever the handler's form: a
+                    // reference binds to it, a by-value handler copies
+                    // out of it, a `catch (...)` names it not at all,
+                    // and all three release it the same way when the
+                    // activation exits. It used to be allocated only
+                    // for a by-reference handler, and as a COPY of the
+                    // unwind register — so `catch (S& r) { r.v = 1;
+                    // throw; }` rethrew the unmutated original. A
+                    // `rethrow_exception(p)` hands the object over
+                    // instead of building one: this activation and `p`
+                    // then hold the SAME object.
+                    ExcObject* exc_rec = pending_rethrow_obj_;
+                    if (exc_rec) { exc_addref(exc_rec); }
+                    else { exc_rec = new_exception_object(uw_.value,
+                                                          uw_.thrown_type); }
+                    pending_rethrow_obj_ = nullptr;
+                    Value* exc_obj = &exc_rec->value;
                     if (cc->var_ref) {
                         if (by_ref) {
-                            auto cell = std::make_unique<Value>(uw_.value);
                             Value rv; rv.type = cc->var_ref->type;
-                            rv.payload = cell.get();
+                            rv.payload = exc_obj;
                             envs_.back().vars[cc->var_ref] = std::move(rv);
-                            exception_storage_.push_back(std::move(cell));
-                            storage_pushed = true;
                         } else {
-                            Value sliced = uw_.value;
+                            Value sliced = *exc_obj;
                             Class* derived = (uw_.thrown_type
                                 && uw_.thrown_type->kind == TypeKind::Struct)
                                     ? uw_.thrown_type->class_def : nullptr;
@@ -3605,13 +3787,12 @@ private:
                             envs_.back().vars[cc->var_ref] = std::move(sliced);
                         }
                     }
-                    active_exceptions_.push_back({uw_.value, uw_.thrown_type});
+                    active_exceptions_.push_back({exc_rec, 0});
                     unwinding_ = false;
                     // Handler activated — the exception is no longer
                     // uncaught ([except.uncaught]/1).
                     if (uncaught_count_ > 0) --uncaught_count_;
-                    Ctrl pop = mk(Ctrl::KPopException); pop.flag = storage_pushed;
-                    push(std::move(pop));
+                    push(mk(Ctrl::KPopException));
                     if (!cc->children.empty() && cc->children[0])
                         push(xs(cc->children[0].get()));
                     return;
@@ -3666,9 +3847,10 @@ private:
                 // would re-raise a stale exception, and
                 // `current_exception()` outside any handler answered
                 // non-null. #568 stage E.
-                if (!active_exceptions_.empty()) active_exceptions_.pop_back();
-                if (c.flag && !exception_storage_.empty())
-                    exception_storage_.pop_back();
+                // #1149 — the object is destroyed here too: leaving a
+                // handler by `return` or by a throw is still the last
+                // handler for it exiting.
+                pop_handler_exception();
                 break;
             default:
                 // Any continuation being unwound past — discard.
@@ -3992,8 +4174,19 @@ private:
         if (n.children.empty() || !n.children[0]) {
             if (active_exceptions_.empty())
                 boom("`throw;` outside an active exception handler");
-            const auto& a = active_exceptions_.back();
-            uw_ = Unwind{Unwind::Throw, a.value, {}, a.type};
+            HandlerExc& a = active_exceptions_.back();
+            ExcObject* o = a.obj;
+            uw_ = Unwind{Unwind::Throw, o ? o->value : Value{}, {},
+                         o ? o->type : nullptr};
+            // #1149 — [except.throw]/8: `throw;` re-raises THE
+            // exception object, so the mutations a `catch (S& r)` made
+            // are visible downstream. The next activation builds its
+            // object from these BITS, and owns those resources from
+            // then on, so this record must not free them: it is an
+            // image nobody destroys. Sharing the record instead — one
+            // object across the whole rethrow chain, which is what
+            // [except.throw]/4 describes — is issue #1155.
+            if (o) o->bits_moved = true;
             unwinding_ = true;
             // A rethrown exception is uncaught again ([except.uncaught]/1).
             ++uncaught_count_;

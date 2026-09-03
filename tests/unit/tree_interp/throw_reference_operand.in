@@ -1,0 +1,35 @@
+// #1149 — [except.throw]/3 also says what the exception object's TYPE
+// is: the operand's, with the top-level reference and cv-qualification
+// removed. `lower_throw` used to hand the runtime the operand node as
+// written, so a reference-typed one raised a REFERENCE: every program
+// below died with `terminate called after throwing an instance of
+// 'int&'` (no handler can name that type) instead of running. The
+// class shapes go through the ownership funnel, which peels the
+// forwarded `&` itself; these are the operands the funnel DECLINES —
+// a scalar and a class this lowering does not pass by address — and
+// they are peeled and read through on the way out of it.
+struct T { int v; };            // trivial: not passed by address
+int g = 3;
+int& int_ref() { return g; }
+T tg;
+T& t_ref() { return tg; }
+
+int main() {
+    // 1. a scalar xvalue.
+    int x = 7;
+    try { throw static_cast<int&&>(x); } catch (int e) { if (e != 7) return 50; }
+    // 2. a scalar lvalue reference, named and returned from a call.
+    int y = 9; int& r = y;
+    try { throw r; } catch (int e) { if (e != 9) return 51; }
+    try { throw int_ref(); } catch (int e) { if (e != 3) return 52; }
+    // 3. the same two shapes on a class the funnel declines.
+    T t; t.v = 11;
+    try { throw static_cast<T&&>(t); } catch (const T& e) { if (e.v != 11) return 53; }
+    tg.v = 5;
+    try { throw t_ref(); } catch (T e) { if (e.v != 5) return 54; }
+    // 4. the thrown object is a COPY of what the reference named: the
+    //    handler cannot reach the original through it.
+    try { throw r; } catch (int& e) { e = 100; }
+    if (y != 9) return 55;
+    return 42;
+}

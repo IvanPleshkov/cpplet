@@ -1,0 +1,39 @@
+// #1149 — [except.throw]/4: the exception object's lifetime belongs to
+// the RUNTIME — it is destroyed when the LAST handler for it exits, so
+// it is still alive inside the handler although the local it was
+// initialised from died during the unwind. And [except.throw]/8: a
+// bare `throw;` re-raises THAT object, so a mutation made through a
+// `catch (R&)` is what the next handler sees. Each object marks its
+// own slot of `alive`, and a copy/move takes the NEXT slot, so the two
+// are distinguishable.
+int alive[4];
+struct R {
+    int id; int v;
+    R(int i) : id(i), v(i) { alive[i] = 1; }
+    R(const R& o) : id(o.id + 1), v(o.v) { alive[id] = 1; }
+    R(R&& o) : id(o.id + 1), v(o.v) { alive[id] = 1; }
+    ~R() { alive[id] = 0; }
+};
+int seen_local = -1, seen_exc = -1, seen_v = -1, alive_in_outer = -1;
+
+int main() {
+    // The local (slot 0) is destroyed by the unwind; the exception
+    // object (slot 1) must NOT be — that is the use-after-free the
+    // bitwise image caused, since it shared the local's resources.
+    try { R r(0); throw r; }
+    catch (const R& e) { seen_local = alive[0]; seen_exc = alive[e.id]; }
+    if (seen_local != 0) return 50;     // the local died during the unwind
+    if (seen_exc != 1) return 51;       // the exception object did not
+    if (alive[1] != 0) return 52;       // ... and dies at the handler's exit
+    // `throw;` hands the SAME object on: the mutation survives, and so
+    // does the object, until the last handler for it exits.
+    alive[0] = 0; alive[1] = 0;
+    try {
+        try { R r(0); throw r; }
+        catch (R& e) { e.v = 77; throw; }
+    } catch (const R& e2) { seen_v = e2.v; alive_in_outer = alive[e2.id]; }
+    if (seen_v != 77) return 53;
+    if (alive_in_outer != 1) return 54;
+    if (alive[1] != 0) return 55;       // destroyed once, by the last handler
+    return 42;
+}

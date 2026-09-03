@@ -181,7 +181,7 @@ enum class ConsumerKind {
     CallArg, VirtualCallArg, CtorArg, NewCtorArg,
     // Value slots — the "constructed, not imaged" invariant.
     AggregateElement, AssignRhs, VarDeclInit, ReturnValue, NewInit,
-    MaterializeInit,
+    MaterializeInit, ThrowObject,
     // Funnel-side kinds with no single IR position of their own.
     ByValueParam, CondArm,
     Count
@@ -2379,6 +2379,19 @@ private:
     // lower_collect.cpp are NOT on the funnel (B7/B8: copy-ASSIGNMENT
     // semantics it does not have).
     IrNodePtr own_new_init(IrNodePtr val, TypePtr target, const Node& src);
+    // #1050 B8 / #1149 — the exception-object entry: `own_into(..,
+    // ConsumerKind::ThrowObject, SlotPolicy::ConsumerOwns)` asked for
+    // `as_value`. `target` is the exception object's type
+    // ([except.throw]/3: the operand's static type with the top-level
+    // reference and cv-qualification stripped), which the caller
+    // computes because only it can see the operand's declared type.
+    // The RUNTIME is the consumer that owns the object, so nothing in
+    // this function's frames may destroy it — that is what
+    // `ConsumerOwns` says here, and the interpreter's
+    // `run_complete_destruction` at the last handler's exit is what
+    // makes it true.
+    IrNodePtr own_throw_object(IrNodePtr val, TypePtr target,
+                               const Node& src, InitCategory cat);
     // #1050 B4 — see lower_internal.h §funnel. The return-object entry:
     // `own_into(.., ConsumerKind::ReturnValue, SlotPolicy::ElidedInto,
     // cat)`. Returns the TOKEN rather than a node, because the `return`
@@ -2416,6 +2429,21 @@ private:
     // is also every non-name operand — an xvalue (`std::move(s)`) is
     // read off the operand AST by the funnel's own classifier.
     InitCategory return_operand_category(const IrNode& expr) const;
+    // #1149 — the same predicate for a `throw` operand, with
+    // [class.copy.elision]/3's extra try-block clause. Both are
+    // one-line wrappers on `implicit_move_category`.
+    InitCategory throw_operand_category(const IrNode& expr) const {
+        return implicit_move_category(expr, /*throw_scope=*/true);
+    }
+    InitCategory implicit_move_category(const IrNode& expr,
+                                        bool throw_scope) const;
+    // #1149 — [class.copy.elision]/3: does `v`'s scope end with the
+    // innermost enclosing try-block? True when there is no enclosing
+    // try at all (the clause is vacuous then), and when `v` is
+    // registered in the try body's `block_locals_` frame or a deeper
+    // one. Defined in lower_stmt.cpp next to `try_body_frames_`'s
+    // only writer.
+    bool operand_scope_ends_in_innermost_try(const Variable* v) const;
     // #1050 B4 — is `v` in some frame of `block_locals_` (a local whose
     // scope-exit destructor this lowering registered)? The NRVO
     // question (#460) and the implicit-move one (#621) both ask it.
@@ -3891,6 +3919,10 @@ private:
     // frame. `lower_return` walks the whole stack innermost-first to
     // emit dtor calls for every live local before the actual return.
     std::vector<std::vector<Variable*>> block_locals_;
+    // #1149 — one entry per try-block whose BODY is being lowered,
+    // holding the `block_locals_` depth at its start; see
+    // `operand_scope_ends_in_innermost_try`.
+    std::vector<std::size_t> try_body_frames_;
 
     // (#696) Slots a constructor-call statement was actually emitted
     // for, keyed by the owning local and its flat element index.

@@ -1,0 +1,40 @@
+// #1149 (#1050 B8) — the exception object goes through the ownership
+// funnel (`own_into(.., ConsumerKind::ThrowObject,
+// SlotPolicy::ConsumerOwns)`), so `Throw`'s child is an object THIS
+// lowering constructed, never `LValueToRValue(VarRef s)` — a bitwise
+// image of a live local. One function per shape the funnel decides:
+//   copied  — `S s; try { throw s; }`: the local outlives the
+//             try-block, so [class.copy.elision]/3 does not apply and
+//             the COPY ctor builds the exception object
+//   moved   — `try { S s; throw s; }`: the local's scope ends with the
+//             try-block, so the operand is an rvalue — the MOVE ctor
+//   no_try  — no enclosing try-block at all: the clause is vacuous,
+//             so the MOVE ctor again
+//   xvalue  — `throw static_cast<S&&>(s);`: MOVE, and the `Throw`
+//             node's type is `S`, not `S&&` (no handler matched it)
+//   prvalue — `throw S(4);`: the prvalue's own slot IS the exception
+//             object, so exactly one `Construct` and no read-back copy
+// The dump names the CLASS a `Construct` builds, not the constructor
+// overload it picked, so `copied` and `moved` print alike here — which
+// of the two runs is asserted by the counts in
+// tests/unit/tree_interp/throw_object_owned.in. What this golden pins
+// is the SHAPE: a `Construct` into a slot of this lowering's, never a
+// `LValueToRValue(VarRef s)` image, and the prvalue elided into the
+// exception object with no read-back at all.
+// Every slot is minted UNREGISTERED (`ConsumerOwns`): no `~S` cleanup
+// for a `__tmp_` appears, because the RUNTIME destroys the exception
+// object when the last handler for it exits ([except.throw]/4) — the
+// only `~S` calls below are the named locals'.
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v) {}
+    S(S&& o) : v(o.v) {}
+    ~S() {}
+};
+void copied()  { S s(1); try { throw s; } catch (const S&) {} }
+void moved()   { try { S s(2); throw s; } catch (const S&) {} }
+void no_try()  { S s(3); throw s; }
+void xvalue()  { S s(4); try { throw static_cast<S&&>(s); } catch (const S&) {} }
+void prvalue() { try { throw S(5); } catch (const S&) {} }
+int main() { return 0; }

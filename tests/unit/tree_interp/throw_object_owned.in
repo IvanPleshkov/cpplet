@@ -1,0 +1,57 @@
+// #1149 (#1050 B8) — [except.throw]/3: the exception object is
+// COPY-INITIALISED from the throw operand. `lower_throw` used to hand
+// the runtime `to_rvalue(operand)` — a bitwise IMAGE of a live local —
+// so NO copy or move constructor ran at all (12 804 of the B8 corpus's
+// `to_rvalue` calls were this one site), and the local's destructor
+// freed the image's resources during the unwind. Every count asserted
+// below is clang's on the same program.
+int ctor = 0, cctor = 0, mctor = 0, dtor = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++ctor; }
+    S(const S& o) : v(o.v) { ++cctor; }
+    S(S&& o) : v(o.v) { ++mctor; }
+    ~S() { ++dtor; }
+};
+struct B { int v; B(int x) : v(x) {} virtual int id() const { return 1; } virtual ~B() {} };
+struct D : B { D(int x) : B(x) {} int id() const override { return 2; } };
+void reset() { ctor = 0; cctor = 0; mctor = 0; dtor = 0; }
+void thrower() { S s(9); throw s; }        // no enclosing try-block
+
+int main() {
+    // 1. a named local whose scope OUTLIVES the try-block is COPIED
+    //    ([class.copy.elision]/3 does not apply to it), and two
+    //    objects are destroyed: the local, and the exception object at
+    //    the handler's exit ([except.throw]/4).
+    reset();
+    { S s(1); try { throw s; } catch (const S& e) { if (e.v != 1) return 50; } }
+    if (ctor != 1 || cctor != 1 || mctor != 0) return 51;
+    if (dtor != 2) return 52;
+    // 2. a prvalue operand is constructed straight INTO the exception
+    //    object: one construction, one destruction.
+    reset();
+    try { throw S(2); } catch (const S& e) { if (e.v != 2) return 53; }
+    if (ctor != 1 || cctor != 0 || mctor != 0) return 54;
+    if (dtor != 1) return 55;
+    // 3. an xvalue operand MOVES. It also used to stamp `S&&` on the
+    //    `Throw` node, so no handler matched and the program died.
+    reset();
+    { S s(3); try { throw static_cast<S&&>(s); } catch (const S& e) { if (e.v != 3) return 56; } }
+    if (ctor != 1 || cctor != 0 || mctor != 1) return 57;
+    if (dtor != 2) return 58;
+    // 4. [class.copy.elision]/3 — a local declared INSIDE the try does
+    //    not outlive it, so the operand is treated as an rvalue.
+    reset();
+    try { S s(4); throw s; } catch (const S& e) { if (e.v != 4) return 59; }
+    if (ctor != 1 || cctor != 0 || mctor != 1) return 60;
+    if (dtor != 2) return 61;
+    // 5. ... and so is a local of a function with no try-block at all
+    //    (the clause is vacuous there).
+    reset();
+    try { thrower(); } catch (const S& e) { if (e.v != 9) return 62; }
+    if (ctor != 1 || cctor != 0 || mctor != 1) return 63;
+    // 6. the exception object's type is the OPERAND's own, never a
+    //    base: a `D` caught by `const B&` still dispatches as a `D`.
+    { D d(7); try { throw d; } catch (const B& b) { if (b.id() != 2 || b.v != 7) return 64; } }
+    return 42;
+}

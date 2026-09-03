@@ -1,0 +1,45 @@
+// #1149 (review round 2) — [except.throw]/4 with a `std::exception_ptr`
+// in the picture: the exception object is held by the handler
+// activation AND by every live `exception_ptr`, and is destroyed
+// exactly once, when the LAST of those lets go. Before the refcount a
+// captured exception was destroyed by nobody: the handler declined
+// (a handle existed) and the handle had no destructor hook at all.
+// Every count below is clang's on the same program.
+#include <exception>
+int ctor = 0, cctor = 0, dtor = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++ctor; }
+    S(const S& o) : v(o.v) { ++cctor; }
+    ~S() { ++dtor; }
+};
+
+int main() {
+    std::exception_ptr p;
+    // 1. captured inside the handler: the handler's exit is NOT the
+    //    last holder letting go, so the object is still alive.
+    try { throw S(1); }
+    catch (const S& e) { if (e.v != 1) return 50; p = std::current_exception(); }
+    if (ctor != 1) return 51;
+    if (dtor != 0) return 52;
+    // 2. rethrown through the ptr: the new handler reads THAT object,
+    //    and its exit is not the last holder either.
+    try { std::rethrow_exception(p); }
+    catch (const S& e) { if (e.v != 1) return 53; }
+    if (dtor != 0) return 54;
+    // 3. a second holder: dropping `p` while the copy lives destroys
+    //    nothing.
+    {
+        std::exception_ptr q = p;
+        p = std::exception_ptr();
+        if (dtor != 0) return 55;
+    }
+    // 4. `q` died with the block and `p` is null: the last holder is
+    //    gone, so the object is destroyed — once.
+    if (dtor != 1) return 56;
+    // 5. and an ordinary throw with no ptr taken still destroys at the
+    //    handler's exit.
+    try { throw S(2); } catch (const S& e) { if (e.v != 2) return 57; }
+    if (dtor != 2) return 58;
+    return 42;
+}

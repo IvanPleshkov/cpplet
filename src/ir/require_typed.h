@@ -52,7 +52,7 @@ enum class TypePos {
     ReturnValue, InitValue, UnaryOperand, ConvertOperand, Condition,
     ValueRead, DiscardedValue,
     // Funnel positions — asked at lowering time, before a node exists.
-    ByValueParam, AggregateElement, ConditionalArm,
+    ByValueParam, AggregateElement, ConditionalArm, ThrowOperand,
     Count
 };
 

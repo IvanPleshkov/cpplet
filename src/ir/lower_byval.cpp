@@ -520,6 +520,28 @@ OwnTraits traits_for(ConsumerKind kind) {
             return OwnTraits{TypePos::InitValue,
                              "initializer of ", true, false, false,
                              false, false, true};
+        // #1050 B8 / #1149 — the EXCEPTION object. [except.throw]/3
+        // copy-initialises it from the operand, and its type IS the
+        // operand's own (cv- and reference-stripped) type, so there is
+        // no base slot to narrow to: `slice_to_base` is off, and a
+        // `throw d;` of a derived object throws a `D`, never a sliced
+        // `B`. Peels a forwarded `&` EARLY like a parameter, because a
+        // DECLINED operand decays (`lower_throw` hands the runtime the
+        // value image it always did) and `throw static_cast<S&&>(s);`
+        // must reach the funnel as the `VarRef` its category was taken
+        // off, not as the `AddrOf` whose reference type used to become
+        // the THROWN type (a `catch (const S&)` then matched nothing —
+        // the c3 shape of the report). Does NOT park a dtor-only
+        // class's bitwise copy in a slot of its own: the interpreter's
+        // unwind register copies the bits ITSELF, so the slot would
+        // hold the same bits and change nothing — the same reading
+        // `Assign` / `New` init take, and the same one C++ takes (a
+        // class whose copy constructor is the memberwise default has a
+        // bitwise exception object, destroyed once at the throw site
+        // and once when the last handler exits).
+        case ConsumerKind::ThrowObject:
+            return OwnTraits{TypePos::ThrowOperand,
+                             "exception object of ", false, true, false};
         default:
             // B2 review nit 1: a consumer kind without traits must not
             // silently borrow the by-value-parameter row — B3/B6 add a
@@ -1139,6 +1161,25 @@ IrNodePtr Lowerer::own_new_init(IrNodePtr val, TypePtr target,
     return owned.as_value(*this, src);
 }
 
+// #1050 B8 / #1149 — see lower_internal.h. The exception-object entry.
+// [except.throw]/3 copy-initialises the exception object from the
+// operand; [except.throw]/4 gives its lifetime to the RUNTIME (it is
+// destroyed when the last handler for it exits), so no frame of this
+// function may destroy it: `ConsumerOwns` leaves an elided prvalue's
+// result slot unregistered (`throw S(2);` no longer runs `~S` on the
+// object the handler is about to read) and mints the copy's slot
+// unregistered too. What the `Throw` node takes is the object's
+// VALUE — the interpreter's unwind register holds the exception
+// object itself, not a pointer to it — which is the same #1004 shape
+// an aggregate element takes.
+IrNodePtr Lowerer::own_throw_object(IrNodePtr val, TypePtr target,
+                                    const Node& src, InitCategory cat) {
+    OwnedValue owned = own_into(std::move(val), target, src,
+                                ConsumerKind::ThrowObject,
+                                SlotPolicy::ConsumerOwns, cat);
+    return owned.as_value(*this, src);
+}
+
 // #1050 B4 — see lower_internal.h. The return-object entry: the slot
 // the funnel elides into or constructs IS the function's return
 // object (`ElidedInto`), so the token goes back whole — the `return`
@@ -1265,6 +1306,7 @@ const char* consumer_name(ConsumerKind k) {
         case ConsumerKind::ReturnValue:      return "ReturnValue";
         case ConsumerKind::NewInit:          return "NewInit";
         case ConsumerKind::MaterializeInit:  return "MaterializeInit";
+        case ConsumerKind::ThrowObject:      return "ThrowObject";
         case ConsumerKind::ByValueParam:     return "ByValueParam";
         case ConsumerKind::CondArm:          return "CondArm";
         default:                             return "?";
@@ -1569,6 +1611,17 @@ struct ByValVerifier {
                     check_slot(n, n.children[0].get(),
                                n.var_ref ? n.var_ref->type : n.type,
                                ConsumerKind::MaterializeInit, "temp");
+                }
+                break;
+            case IrKind::Throw:
+                // #1149 — the EXCEPTION object. `Throw`'s own type is
+                // the object's type ([except.throw]/3: the operand's
+                // type with the top-level reference and cv stripped),
+                // which is exactly the slot type this child fills.
+                if (!n.children.empty()) {
+                    check_slot(n, n.children[0].get(), n.type,
+                               ConsumerKind::ThrowObject,
+                               "exception object");
                 }
                 break;
             default:

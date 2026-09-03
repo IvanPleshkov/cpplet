@@ -1515,7 +1515,12 @@ IrNodePtr Lowerer::lower_try(const Node& n) {
         ++idx;
     }
     if (idx < n.children.size() && n.children[idx]) {
+        // #1149 — [class.copy.elision]/3's try-block clause is asked of
+        // a `throw` operand inside THIS body; a handler's own locals
+        // (lowered below, after the pop) answer to the NEXT try out.
+        try_body_frames_.push_back(block_locals_.size());
         out->children.push_back(lower_stmt(*n.children[idx]));
+        try_body_frames_.pop_back();
         ++idx;
     } else {
         out->children.push_back(make_node(IrKind::Block, n));
@@ -1696,12 +1701,41 @@ static bool variable_is_automatic_local_of(const Function& fn,
     return false;
 }
 
-InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
+// #1149 — the ONE extra clause [class.copy.elision]/3 puts on a THROW
+// operand that it does not put on a `return` one: the named object's
+// scope must not extend beyond the innermost enclosing try-block. A
+// local declared INSIDE that try dies on the way out and is movable;
+// one declared outside it (`S s; try { throw s; }`) is still live in
+// the handler, so it is copied. `try_body_frames_` records the
+// `block_locals_` depth each enclosing try's BODY was lowered at, so
+// "declared inside it" is "registered in that frame or a deeper one".
+bool Lowerer::operand_scope_ends_in_innermost_try(const Variable* v) const {
+    if (try_body_frames_.empty()) return true;   // no try — vacuously true
+    const std::size_t depth = try_body_frames_.back();
+    for (std::size_t i = 0; i < block_locals_.size(); ++i) {
+        for (const Variable* w : block_locals_[i]) {
+            if (w == v) return i >= depth;
+        }
+    }
+    return false;   // a parameter, or an object of an outer scope
+}
+
+// #1050 B4 / #1149 — ONE implicit-move predicate, asked by the two
+// consumers [class.copy.elision]/3 names. `throw_scope` adds that
+// paragraph's try-block clause; everything else — which names are
+// eligible (#621 by-value parameter or block-local of the class,
+// #653/P1825 non-const rvalue-reference parameter or automatic local,
+// #648 const rvalue keeps copying) — is shared by construction.
+InitCategory Lowerer::implicit_move_category(const IrNode& expr,
+                                             bool throw_scope) const {
     if (!current_fn_ || expr.kind != IrKind::VarRef || !expr.var_ref
         || !expr.var_ref->type) {
         return InitCategory::AsWritten;
     }
     const Variable* v = expr.var_ref;
+    if (throw_scope && !operand_scope_ends_in_innermost_try(v)) {
+        return InitCategory::AsWritten;
+    }
     if (v->type->kind == TypeKind::Struct) {
         return (variable_is_param_of(*current_fn_, v)
                 || is_registered_block_local(v))
@@ -1720,6 +1754,10 @@ InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
                    : InitCategory::AsWritten;
     }
     return InitCategory::AsWritten;
+}
+
+InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
+    return implicit_move_category(expr, /*throw_scope=*/false);
 }
 
 IrNodePtr Lowerer::lower_return(const Node& n) {
@@ -2875,20 +2913,66 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
 IrNodePtr Lowerer::lower_throw(const Node& n) {
     auto out = make_node(IrKind::Throw, n);
     if (!n.children.empty() && n.children[0]) {
-        // #1050 B8 — THE LARGEST REMAINING OWNERSHIP BYPASS, and one
-        // no earlier step named. [except.throw]/3: the exception object
-        // is COPY-INITIALISED from the operand, so `throw s;` on a
-        // by-address class needs `own_into(.., ConsumerKind::<a
-        // ThrowOperand row that does not exist yet>, ConsumerOwns)`;
-        // today it hands the runtime a bitwise IMAGE of a live local
-        // that the handler and the unwind both destroy. 12 804 of the
-        // 18 million `to_rvalue` calls over the B8 corpus are this one
-        // site — more than every other unrouted position combined.
-        // Left as-is deliberately: routing it needs an owner for the
-        // exception object in `Interpreter::exception_storage_`, which
-        // is a step of its own. Filed in the B8 report.
-        auto operand = to_rvalue(lower_expr(*n.children[0]));
-        out->type = operand->type;
+        // #1149 (#1050 B8's largest remaining bypass) — [except.throw]/3:
+        // the exception object is COPY-INITIALISED from the operand.
+        // It used to be `to_rvalue(lower_expr(operand))` — a bitwise
+        // IMAGE of a live local, handed to the runtime while the
+        // local's destructor ran during the unwind, so a `std::string`
+        // or `unique_ptr` payload was a use-after-free on catch. It is
+        // now the funnel's `ThrowObject` row: an lvalue copies, an
+        // xvalue moves, a prvalue elides into the object, and the
+        // RUNTIME owns what comes out ([except.throw]/4 — no frame of
+        // this function destroys it; `ConsumerOwns` is what revokes the
+        // registration `throw S(2);`'s temp used to carry).
+        //
+        // The exception object's TYPE is the operand's static type with
+        // the top-level reference and cv-qualification removed, so a
+        // `throw d;` of a derived object throws a `D` — the funnel is
+        // handed that type as its slot type and therefore never slices.
+        auto raw = lower_expr(*n.children[0]);
+        TypePtr obj_t = raw ? raw->type : nullptr;
+        while (obj_t && obj_t->kind == TypeKind::Reference) {
+            obj_t = obj_t->pointee;
+        }
+        // [class.copy.elision]/3 — the same implicit-move predicate the
+        // `return` operand asks (`implicit_move_category`), plus its
+        // try-block clause: `try { S s; throw s; }` MOVES, while
+        // `S s; try { throw s; }` copies, because that local outlives
+        // the handler.
+        const InitCategory cat = raw ? throw_operand_category(*raw)
+                                     : InitCategory::AsWritten;
+        auto operand = own_throw_object(std::move(raw), obj_t,
+                                        *n.children[0], cat);
+        // A DECLINED operand (a scalar, or a class this lowering does
+        // not pass by address) comes back exactly as it was written,
+        // and for an xvalue that is `AddrOf(VarRef x)` typed `int&` —
+        // a REFERENCE where [except.throw]/3 wants the object referred
+        // to. It reached the runtime as the thrown TYPE too, so
+        // `throw static_cast<int&&>(x);` died with "terminate called
+        // after throwing an instance of 'int&'" and no `catch (int)`
+        // ever matched it. Peel the forwarded `&` (the same one call
+        // the funnel's own `peel_early` row makes) and read through.
+        if (operand && operand->type
+            && operand->type->kind == TypeKind::Reference) {
+            peel_forwarded_addrof(operand, nullptr);
+            operand = to_rvalue(std::move(operand));
+            // `to_rvalue` emits the READ but leaves the reference type
+            // on the node (`throw ref();` is `LValueToRValue(Call ref)`
+            // typed `int&`), and that type is the one the interpreter
+            // raises with. [except.throw]/3 says what it should be, and
+            // `obj_t` is already that answer.
+            if (operand && operand->type && obj_t
+                && operand->type->kind == TypeKind::Reference) {
+                operand->type = obj_t;
+            }
+        }
+        // The thrown type is the exception OBJECT's type. Before the
+        // funnel this read the operand node's own type, so
+        // `throw static_cast<S&&>(s);` stamped `S&&` on the `Throw`
+        // and no handler matched (the interpreter terminated with
+        // "throwing an instance of 'S&'"); `obj_t` is the [except.throw]/3
+        // answer and matches for both spellings.
+        out->type = obj_t ? obj_t : (operand ? operand->type : nullptr);
         out->children.push_back(std::move(operand));
     }
     return out;

@@ -45,6 +45,13 @@ extern "C" int  __cpplet_uncaught_exceptions();
 extern "C" long __cpplet_current_exception();
 extern "C" void __cpplet_rethrow_exception(long __h);
 extern "C" void __cpplet_terminate();
+// #1149 — the exception object is refcounted: the handler activation
+// holding it and every live `exception_ptr` count as one holder each,
+// and the object is destroyed ([except.throw]/4) when the last of them
+// lets go. These two are how an `exception_ptr` says so; a null handle
+// (0) is a no-op in both.
+extern "C" void __cpplet_exception_ptr_addref(long __h);
+extern "C" void __cpplet_exception_ptr_release(long __h);
 
 // https://en.cppreference.com/w/cpp/error/terminate_handler
 using terminate_handler = void(*)();
@@ -76,17 +83,36 @@ int uncaught_exceptions() noexcept { return __cpplet_uncaught_exceptions(); }
 // https://en.cppreference.com/w/cpp/error/exception_ptr
 // The handle is a 1-based index into the interpreter's captured-
 // exception table (0 == null); copies share it. The captured entry
-// keeps the exception's dynamic type, so rethrowing through it
-// matches handlers exactly as the original throw did.
+// refers to the exception OBJECT and keeps its dynamic type, so
+// rethrowing through it matches handlers exactly as the original throw
+// did.
+//
+// #1149 — every live copy is one holder of that object: the
+// constructor from a handle ADOPTS the reference `current_exception()`
+// took, the copy constructor and copy assignment take one more, and
+// the destructor drops one. The object is destroyed when the last
+// holder — this class or the handler activation — lets go, which is
+// what makes `p = current_exception();` outliving its handler keep the
+// exception alive and then free it exactly once.
 class exception_ptr {
     long __h;
 public:
     exception_ptr() noexcept : __h(0) {}
     exception_ptr(nullptr_t) noexcept : __h(0) {}
     explicit exception_ptr(long h) noexcept : __h(h) {}
-    exception_ptr(const exception_ptr& o) noexcept : __h(o.__h) {}
-    exception_ptr& operator=(const exception_ptr&) noexcept = default;
-    ~exception_ptr() = default;
+    exception_ptr(const exception_ptr& o) noexcept : __h(o.__h) {
+        __cpplet_exception_ptr_addref(__h);
+    }
+    exception_ptr& operator=(const exception_ptr& o) noexcept {
+        // Addref FIRST: self-assignment, and assignment of another
+        // handle on the same object, must not drop the last reference
+        // before taking the new one.
+        __cpplet_exception_ptr_addref(o.__h);
+        __cpplet_exception_ptr_release(__h);
+        __h = o.__h;
+        return *this;
+    }
+    ~exception_ptr() { __cpplet_exception_ptr_release(__h); }
     explicit operator bool() const noexcept { return __h != 0; }
     long __handle() const noexcept { return __h; }
     friend bool operator==(const exception_ptr& a, const exception_ptr& b) noexcept {

@@ -1,0 +1,188 @@
+(Module
+  (Class S
+    (Field v (Int 32 signed))
+    (Methods S S S ~S))
+  (Function S::S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Param x (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess S.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef x)))))))
+  (Function S::S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Param o (Reference (Struct S)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess S.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess S.v
+                (VarRef o))))))))
+  (Function S::S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Param o (RvalueReference (Struct S)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess S.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess S.v
+                (VarRef o))))))))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block)))
+  (Function copied
+    (Returns (Void))
+    (Local s (Struct S))
+    (Local __tmp_0 (Struct S))
+    (Body
+      (Block
+        (Block
+          (VarDecl s)
+          (ExprStmt
+            (Call S
+              (UnaryOp AddrOf
+                (VarRef s))
+              (IntConst 1))))
+        (Try
+          (Block
+            (Throw
+              (ExprBlock
+                (ExprStmt
+                  (Construct S
+                    (UnaryOp AddrOf
+                      (VarRef s))))
+                (LValueToRValue
+                  (VarRef __tmp_0)))))
+          (Catch
+            (Block)))
+        (Cleanup
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function moved
+    (Returns (Void))
+    (Local s (Struct S))
+    (Local __tmp_0 (Struct S))
+    (Body
+      (Block
+        (Try
+          (Block
+            (Block
+              (VarDecl s)
+              (ExprStmt
+                (Call S
+                  (UnaryOp AddrOf
+                    (VarRef s))
+                  (IntConst 2))))
+            (Throw
+              (ExprBlock
+                (ExprStmt
+                  (Construct S
+                    (UnaryOp AddrOf
+                      (VarRef s))))
+                (LValueToRValue
+                  (VarRef __tmp_0))))
+            (Cleanup
+              (ExprStmt
+                (Call ~S
+                  (UnaryOp AddrOf
+                    (VarRef s))))))
+          (Catch
+            (Block))))))
+  (Function no_try
+    (Returns (Void))
+    (Local s (Struct S))
+    (Local __tmp_0 (Struct S))
+    (Body
+      (Block
+        (Block
+          (VarDecl s)
+          (ExprStmt
+            (Call S
+              (UnaryOp AddrOf
+                (VarRef s))
+              (IntConst 3))))
+        (Throw
+          (ExprBlock
+            (ExprStmt
+              (Construct S
+                (UnaryOp AddrOf
+                  (VarRef s))))
+            (LValueToRValue
+              (VarRef __tmp_0))))
+        (Cleanup
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function xvalue
+    (Returns (Void))
+    (Local s (Struct S))
+    (Local __tmp_0 (Struct S))
+    (Body
+      (Block
+        (Block
+          (VarDecl s)
+          (ExprStmt
+            (Call S
+              (UnaryOp AddrOf
+                (VarRef s))
+              (IntConst 4))))
+        (Try
+          (Block
+            (Throw
+              (ExprBlock
+                (ExprStmt
+                  (Construct S
+                    (UnaryOp AddrOf
+                      (VarRef s))))
+                (LValueToRValue
+                  (VarRef __tmp_0)))))
+          (Catch
+            (Block)))
+        (Cleanup
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function prvalue
+    (Returns (Void))
+    (Local __tmp_0 (Struct S))
+    (Body
+      (Block
+        (Try
+          (Block
+            (Throw
+              (Construct S
+                (IntConst 5))))
+          (Catch
+            (Block))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (Entry main))

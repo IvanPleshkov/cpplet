@@ -373,6 +373,37 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
 8. **Close the door**: `to_rvalue` refuses by-address class inputs, `mint_temp`
    becomes the only `Variable` minter, census 0 across all consumer kinds — a new
    bypass is then a lowering error, not a silent image.
+   - **Exception object**: DONE (#1149, on B8). B8's census named `lower_throw` as
+     the largest single `to_rvalue` site left (12 804 calls over the 114-file
+     corpus): `throw s;` handed the runtime a bitwise IMAGE of a live local, so
+     NO copy or move constructor ran ([except.throw]/3) and the local's
+     destructor freed the image's resources during the unwind. It is now
+     `own_into(.., ConsumerKind::ThrowObject, SlotPolicy::ConsumerOwns, cat)`
+     with `OwnTraits{ThrowOperand, "exception object of ", slice_to_base=false,
+     peel_early=true, materialize_bitwise=false}` — the object's type is the
+     operand's own ([except.throw]/3 strips the top-level reference and cv), so
+     the row never slices and `throw static_cast<S&&>(s);` stops stamping `S&&`
+     on the `Throw` node. `cat` comes from `implicit_move_category`, which is
+     `return_operand_category`'s predicate plus [class.copy.elision]/3's
+     try-block clause (`try { S s; throw s; }` moves, `S s; try { throw s; }`
+     copies) — ONE predicate, two wrappers. `ConsumerOwns` is literal here: the
+     RUNTIME owns the object ([except.throw]/4), which needed the interpreter to
+     grow the other half — every handler activation gets ONE object record (a
+     reference binds to it, so a `catch (S& r)` mutation is what `throw;`
+     re-raises), REFCOUNTED between the activation holding it and every live
+     `std::exception_ptr` that captured it (std/exception's copy ctor /
+     assignment / destructor call `__cpplet_exception_ptr_addref` / `_release`),
+     and destroyed exactly once when the last holder lets go. What is held today
+     is precisely that: the object dies at the exit of the ACTIVATION that owns
+     it, or later if an `exception_ptr` outlives that activation. It is NOT yet
+     [except.throw]/4's "when the last HANDLER for it exits" — a bare `throw;`
+     still hands the next activation the BITS and builds a second record over
+     them (the first is then destroyed by nobody), so
+     `catch (S& r) { try { throw; } catch (...) {} use(r); }` destroys at the
+     inner activation's exit while `r` is live: issue #1155. Census: `ThrowObject checked=3603 bad=0 funnel-issued=3603`,
+     every other row unchanged. The CATCH side is still a bypass — a by-value
+     `catch (S s)` copies the object's bits with no constructor and gets no
+     destructor of its own — and is a consumer of its own, not this row.
 
 Each step gates alone: `./cpplet-test --suite tests/unit` + full `tests/std` +
 `tools/self-interp-rung.sh parser scopes`, plus one ladder run after 4, 5 and 7 (ownership/key
