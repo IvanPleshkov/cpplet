@@ -17,7 +17,9 @@ the server came back: **788 / 67 842 / 503 at 11ee7134** — Placeholders and
 the census by reason+file IDENTICAL to cb7efa8b, +206 functions = the
 B-steps' own code and synthesized members. The house rule is closed for
 them. Landed on 09-03 through Opus fix agents + Opus reviewers + the full
-server gate + a ladder: **#1127** (dbf5cac6, the B6 residual: the late
+server gate + a ladder: **#1149** (e747a602: the exception object is OWNED —
+`ConsumerKind::ThrowObject`, the largest bypass left after B8, plus one
+refcounted exception object per activation in the interpreter), **#1127** (dbf5cac6, the B6 residual: the late
 `collect_classes` route now runs the two synthesis passes), **B8**
 (4df7cc34), **#1128** (609d2789: ctor selection models [over.ics.rank]/3.2.3,
 B6's mem-init refusal gone; ladder +6 = loud dead-body Placeholders) and **A9**
@@ -48,8 +50,10 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    #1127 is fixed, so the flip is now an ordinary step: flip, full std,
    census, ladder; (b) `throw x;` runs NO copy constructor (#1149, 12 804
    `to_rvalue` calls at ONE site — the biggest remaining bypass; a new
-   `ConsumerKind::ThrowObject` row of the funnel; delegable with the B4
-   commit as the template); (c) the three `decay` positions parked behind
+   `ConsumerKind::ThrowObject` row of the funnel) — DONE e747a602; what it
+   left: catch-by-VALUE is still a bitwise parameter image (the second
+   consumer), #1155 (the LAST-handler rule under a nested `throw;`), #1156
+   (handle-slot leak), #1157 (`p = nullptr` trap); (c) the three `decay` positions parked behind
    #1150 (user conversion operators are not applied at built-in operand
    positions — the fix is one contextual-conversion helper, then the
    refusals fire only on a class with no such conversion); (d) the
@@ -107,7 +111,7 @@ of the same contract. The wave removes the copies instead of fixing routes.
 | family | contract (as it was on 08-28) | closed by the wave | still open on it |
 |---|---|---|---|
 | A — instance-key spellers | "spell a type into the registry key" existed 4× (engine, overload walk, deduce, five IR heads) + 6 frame copies + 4 fill / 3 strip impls | #1021 #1025 #1026 #1029 #1030 — ONE engine now (A1–A5, A7, A8); A9 retired 3 of the 9 A4 data | #1037 (A6), #1131 #1136 #1137 (A8 residuals), A9 remainder (6 data) |
-| B — ownership funnel | "put a class value into a slot" — the funnel existed but 12 of 24 routes bypassed it; 5 classifiers, 5 lifetime mechanisms | #1042 #1039 #1019 #1002 #1001 #1044–#1048 #1017 #1123 — one `own_into`, one `FullExprFrame` (B1–B5, B7, B6 partial) | #1035 #1033 #1028 #1005 #1003 #966 #1129 #1144 #1147 #1148 #1149 (`throw x;` copies nothing — fix agent running at day end) #1150 #1151 #1154 |
+| B — ownership funnel | "put a class value into a slot" — the funnel existed but 12 of 24 routes bypassed it; 5 classifiers, 5 lifetime mechanisms | #1042 #1039 #1019 #1002 #1001 #1044–#1048 #1017 #1123 — one `own_into`, one `FullExprFrame` (B1–B5, B7, B6 partial) | #1035 #1033 #1028 #1005 #1003 #966 #1129 #1144 #1147 #1148 #1150 #1151 #1154 #1155 #1156 #1157 (catch-by-value is the throw side's second consumer) |
 | C — untyped operands | semantics leaves `(Reference ?)`/null types; 51 class-deciding consumers folded "unknown" into "not a class" | #1032 #1036 #997 #1041 — `ClassAnswer`, `require_typed`, census (C0, C1, C3, C5) | #1008 #991 #992 #1066 #1067 #1120, C2, C4, C6 |
 | D — duplicated predicates | 14 clusters incl. 2 proven disagreements | #1017, #1052 (D1 D2 D4 D5 D6 D8) | D7 |
 
@@ -224,8 +228,8 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
 
 ## 4. Gates and measures — current baselines
 
-- `./cpplet-test --suite tests/unit` — **2020/0/5** at 609d2789 (2013 at
-  81291979 + 7 tests of 09-03). FULL std (`./cpplet-test --suite tests/std
+- `./cpplet-test --suite tests/unit` — **2025/0/5** at e747a602 (2013 at
+  81291979 + 12 tests of 09-03). FULL std (`./cpplet-test --suite tests/std
   -j 3`, ~20 min locally) — **869/0/2** at 609d2789 (868 at 3b131f4a; +1 =
   std/utility/pair_move_only_second) (skips: one pre-existing, plus
   `tests/std/vector/converting_elem_ownership.skip` = #1144). The full std
@@ -235,7 +239,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   12–14 TIMEOUTs under Mac load, each re-run alone with
   `tools/self-interp-tu.sh`, rc=0). A TIMEOUT is not a clean TU.
 - `tools/self-interp-ladder.sh` — last good **788 / 67 636 / 503 at
-  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently). Watch reasons:
+  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions). Watch reasons:
   `(Reference ?).begin/.end` (51, #1066), `compound-assign` (25, #991),
   `method not found` (23), `<untyped>.push_back` (19), `p_` (18, #990),
   `stderr` (167, #877 — grows with every new `fprintf(stderr…)` in src/).
@@ -252,7 +256,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   `New`/`AggregateElement`/`NewInit` bad = 0; `ReturnValue bad 6`;
   `VarDeclInit bad 200` (`checked` is nondeterministic ±1 run to run — not
   a signal); `AssignRhs bad 222` with `exempt memberwise-ctor seed = 1267`
-  since B8 (was 1487/1489 with the seed counted); `MaterializeInit bad 7`. `CPPLET_DBG_UNTYPED=1` exempt/non-exempt totals
+  since B8 (was 1487/1489 with the seed counted); `MaterializeInit bad 7`; `ThrowObject checked=3607 bad=0 funnel-issued=3607` since #1149. `CPPLET_DBG_UNTYPED=1` exempt/non-exempt totals
   byte-identical since C5. `[key-stat]` 449 keys on
   `run/local/consolidation/spellers-probes/keys.in`; ONE `vector<…>` key on
   `run/local/1024-key3.cpp`.
