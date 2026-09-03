@@ -159,29 +159,6 @@ struct Contract {
     //               contract split over two functions.
     enum class Fallback : std::uint8_t { AsWritten, Fail, FailAtHead };
 
-    // #1049 A4 ROUND 2 — WHICH node kinds the default-arg policy rides
-    // through. Every deleted copy was a recursion over `TemplateId`
-    // (plus `QualifiedName`, for overload.cpp's two), and handed ANY
-    // OTHER node kind to the PLAIN speller — so the policy died at the
-    // first declarator wrapper, alias peel, `decltype` or builtin. The
-    // engine's legs are transparent by design (that transparency is the
-    // #1040/#1043 fix), so without this datum the contract would ride
-    // down where no copy ever reached: a `Vec<int, alloc<int>>*` ARG
-    // would strip to `Vec<int>*`, and a top-level alias to a defaulted
-    // template would get its target filled.
-    //   TemplateIdOnly  the copies' reach. A node that is neither a
-    //                   `TemplateId` nor (under
-    //                   `qualified_name_per_component`) a
-    //                   `QualifiedName` spells its WHOLE subtree under
-    //                   the base contract.
-    //   Everywhere      the engine's own transparency — what
-    //                   `as_registered()`'s `Defaults::Strip` has done
-    //                   since A3 and what A3 pinned byte-for-byte.
-    // Two answers, and which one a contract wants is not derivable
-    // from the others, so it is a value rather than a property of the
-    // recursion.
-    enum class Reach : std::uint8_t { TemplateIdOnly, Everywhere };
-
     // #1049 A4 ROUND 2 — how a `Path`-TRUNCATED QualifiedName leaf is
     // emitted.
     //   Verbatim  #405 / A3: the components being dropped WERE the
@@ -260,7 +237,6 @@ struct Contract {
     FillGap    fill_gap    = FillGap::Exact;
     Fallback   fallback    = Fallback::AsWritten;
     FillHead   fill_head   = FillHead::LeafNameRef;
-    Reach      reach       = Reach::Everywhere;
     TruncatedLeaf truncated_leaf = TruncatedLeaf::Verbatim;
 
     // Which predicate `Defaults::Strip` uses. `false` is the Node flag
@@ -282,25 +258,6 @@ struct Contract {
     // "positions × contracts" table row "TemplateId HEAD"). A head
     // that is not a NameRef chain takes `fallback`.
     bool head_verbatim = false;
-
-    // Under `Defaults::Fill`, ALSO drop the default-filled args
-    // `build_mapping` appended — but only below the key's own
-    // TemplateId, and only until the recursion descends INTO a
-    // filled arg (overload.cpp's `resolved` latch: an appended
-    // subtree is spelled as-is, `equal_to<>` + appended `void` →
-    // `equal_to<void>`, while a USER-WRITTEN arg keeps its
-    // pre-mutation spelling, `vector<int, allocator<int>>` →
-    // `vector<int>`).
-    bool fill_strips_nested = false;
-
-    // overload.cpp's fill walked a QualifiedName COMPONENT BY
-    // COMPONENT — each component spelled at `Pos::Arg`, each peeled
-    // on its own — instead of taking the engine's leaf-peel shortcut
-    // and its `PathFirst`/`PathRest` ordering. `std::chrono::seconds`
-    // therefore keys as `std::chrono::duration<…>` under it and as a
-    // bare `duration<…>` under the engine. Preserved as data, NOT
-    // reconciled: a moved key is a bug (#1049 A4).
-    bool qualified_name_per_component = false;
 };
 
 // The three contracts that exist for a reason. `registry_key()` is

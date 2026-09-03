@@ -68,11 +68,7 @@ bool spell_tid_canonical(const Node& n, std::string& out,
 //   materialised member template loses its owning class — the
 //   searcher/#125 root cause. `Defaults::Fill` +
 //   `FillGap::StopAtFirstGap` completes the missing trailing args from
-//   the head template's parameter defaults; `fill_strips_nested` is
-//   the `resolved` latch (an APPENDED subtree is spelled as is,
-//   `equal_to<>` + appended `void` → `equal_to<void>`, while a
-//   USER-WRITTEN arg keeps its pre-mutation spelling,
-//   `vector<int, allocator<int>>` → `vector<int>`);
+//   the head template's parameter defaults;
 //   `Path::LeafHead` is "the receiver's own head is keyed bare, nested
 //   heads keep their spelling".
 //
@@ -82,11 +78,7 @@ bool spell_tid_canonical(const Node& n, std::string& out,
 //   node in place.
 //
 // Both set `strip_filled_set` (the wide `template_arg_is_default_
-// filled` predicate: the flag OR the instantiator's live pointer-set)
-// and `qualified_name_per_component` (these copies walked a
-// QualifiedName component by component instead of taking the engine's
-// leaf-peel shortcut — preserved as data, not reconciled; a moved key
-// is a bug).
+// filled` predicate: the flag OR the instantiator's live pointer-set).
 bool spell_tid_canonical_fill_defaults(const Node& n, std::string& out) {
     // ENTRY `Pos::Head`: the copy's non-TemplateId leg was
     // `spell_tid_canonical(n, out, owner=true, ns=!top)` and `top` is

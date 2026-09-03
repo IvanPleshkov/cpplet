@@ -192,11 +192,11 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    | `FillHead {LeafNameRef, QualifierFirst, LeafTypeDecl}` | three different ways to find the primary behind a head: leaf-must-be-a-NameRef (`overload`), the QualifiedName's OWN `resolved_decl` first (`lookup`), leaf NameRef whose `Declaration` is a `DeclKind::Type` (`lower_type`'s `template_decl_of_head`) |
    | `head_verbatim` + `Path::LeafHeads` | the five IR heads and `lookup`'s fill emit the head's RAW TEXT — no alias peel, no #657 prefix — unlike the engine's own head. `LeafHeads` truncates EVERY TemplateId head to its leaf (`lookup`), `LeafHead` only the key's own (`lower_type`, `overload`) |
    | `strip_filled_set` | `Strip`'s predicate: the `is_default_filled_arg` flag alone (deduce/A3) vs `template_arg_is_default_filled` — that flag OR the instantiator's LIVE pointer-set (`overload`, `lower_type`) |
-   | `fill_strips_nested` + `qualified_name_per_component` | `overload`'s fill also STRIPPED, but only below the top and only until the recursion descended into a filled arg (the `resolved` latch); and it walked a QualifiedName component by component, each at `Pos::Arg` and each peeled on its own, so `std::chrono::seconds` keys as `std::chrono::duration<…>` under it and as a bare `duration<…>` under the engine |
+   | `fill_strips_nested` + `qualified_name_per_component` **(RETIRED — A9)** | `overload`'s fill also STRIPPED, but only below the top and only until the recursion descended into a filled arg (the `resolved` latch); and it walked a QualifiedName component by component, each at `Pos::Arg` and each peeled on its own, so `std::chrono::seconds` keys as `std::chrono::duration<…>` under it and as a bare `duration<…>` under the engine |
 
    **Round 2** (review `run/local/1049-review.md`, REJECT) added two more
-   data and fixed one moved key. `Contract::Reach` — the policy rides
-   only through `TemplateId` (and `QualifiedName` under
+   data and fixed one moved key. `Contract::Reach` **(RETIRED — A9)** —
+   the policy rides only through `TemplateId` (and `QualifiedName` under
    `qualified_name_per_component`), because every copy handed any other
    node kind to the PLAIN speller, so the policy died at the first
    declarator wrapper or alias peel; an in-engine divergence detector
@@ -213,6 +213,29 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    (`run/local/1049rv-l.in`). All six wrappers' entry positions are now
    audited against their originals and pinned by a comment at each call
    site.
+
+   **A9 — three of the nine data RETIRED on evidence.** `Contract::Reach`,
+   `qualified_name_per_component` and `fill_strips_nested` were removed one
+   at a time, each with its own build and its own A/B against ONE
+   `cpplet.prefix` capture: **0 diffs on the 1480-file unit+probe capture
+   and 0 on a 306-file std capture** (same recipe, `CPPLET_DBG_KEYS=all` +
+   `CPPLET_DBG_CHAIN=1`, so `[inst-add]` / `[key-miss]` / `>>> DRIFT` /
+   `[key-stat]` are inside the compared bytes), unit 2013/0/5 at every
+   step. With `fill_strips_nested` gone the `in_filled` latch had no
+   reader left and the parameter is deleted, so the compiler now proves
+   nothing consults it. Net **−116 LOC** in `src/` (40 added / 156 removed).
+   The divergences A4 measured are
+   REAL but LATENT — 8322 spellings for `Reach`, 1530 for
+   `qualified_name_per_component` (`ns::IBox` vs the peeled `Box<int>`),
+   3431 for `fill_strips_nested` — and the std capture is what rules out
+   a moved key on the three NON-retry presets (`lookup_fill`, `ir_fill`,
+   `ir_strip`), whose keys are consumed directly rather than retried:
+   14 962 `[key-miss]` and 80 556 `[inst-add]` lines, byte-identical.
+
+   **Six data remain** on `Contract` and are NOT candidates: `DefaultsAt`,
+   `FillGap`, `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set`
+   (plus the older `head_verbatim` / `Path` / `Alias` axes, which are A1–A3
+   contract identity rather than A4 reconciliation debt).
 
    Byte-identity verified, not assumed: 1412 A/B captures
    (`tests/unit/{instantiations,instance_symbols,symbols,tree_ir}` + ALL
