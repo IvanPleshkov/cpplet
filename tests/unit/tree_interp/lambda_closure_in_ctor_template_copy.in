@@ -1,0 +1,52 @@
+// #1127 — a closure class synthesized inside a CONSTRUCTOR-TEMPLATE
+// instance (the `std::thread` shape) is collected by the LATE
+// instantiation path in `instantiate_member_template_late`, which used
+// to skip the implicit special-member synthesis entirely. The closure
+// then had no copy constructor, so `new decltype(closure)(closure)`
+// bitwise-imaged it and never ran the captured member's copy ctor —
+// a captured refcounted handle (std::stop_token in std/thread) was
+// duplicated without bumping its count.
+int g_copies = 0;
+int g_dtors  = 0;
+
+struct Tracked {
+    int v;
+    Tracked(int x) : v(x) {}
+    Tracked(const Tracked& o) : v(o.v) { ++g_copies; }
+    ~Tracked() { ++g_dtors; }
+};
+
+int take(Tracked t, int k) { return t.v + k; }
+
+struct Runner {
+    int result;
+    int copies_from_heap_copy;
+    int dtors_from_heap_delete;
+
+    template <class F, class... Args>
+    Runner(F f, Args... args) {
+        auto closure = [f, args...]() { return f(args...); };
+        int c0 = g_copies;
+        auto* heap = new decltype(closure)(closure);
+        copies_from_heap_copy = g_copies - c0;
+        result = (*heap)();
+        int d0 = g_dtors;
+        delete heap;
+        dtors_from_heap_delete = g_dtors - d0;
+    }
+};
+
+int main() {
+    Tracked t(5);
+    Runner r(take, t, 2);
+    // 50: the closure did not call through to `take` correctly
+    if (r.result != 7) return 50;
+    // 51: `new decltype(closure)(closure)` did not run the captured
+    //     Tracked's copy constructor — the closure has no copy ctor
+    //     and was bitwise-imaged (the #1127 bug).
+    if (r.copies_from_heap_copy < 1) return 51;
+    // 52: `delete heap` did not destroy the captured Tracked — the
+    //     closure has no destructor (the #1127 bug).
+    if (r.dtors_from_heap_delete < 1) return 52;
+    return 42;
+}

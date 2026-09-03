@@ -2103,6 +2103,31 @@ Function* Lowerer::instantiate_member_template_late(
             flatten_class_fields(*tree);
             collect_functions(*tree);
         }
+        // #1127 — a class first seen HERE never passed the two
+        // synthesis passes of `lower()` (they ran before body
+        // lowering began), so it had no implicit copy/move ctor and
+        // no destructor at all. The visible victim is the
+        // per-instance closure class `synthesize_pack_capture_
+        // closures` drops into a ctor-template instance
+        // (`__lambda_0_0` inside `std::thread`'s ctor template):
+        // `new decltype(closure)(closure)` in std/thread then had no
+        // copy ctor to call and bitwise-imaged a closure holding a
+        // `stop_token`, so the heap copy neither bumped nor released
+        // its refcount. Two of the four passes `lower()` runs in this band, in
+        // its order (ctors first — their implicit-move gate reads USER dtors,
+        // which the dtor pass is about to hide by adding implicit
+        // ones); the two marker passes (`mark_nsdmi_ctor_owned` #787,
+        // `mark_array_fields_ctor_owned` #1012) are NOT re-run — a late
+        // class keeps both flags false, the safe eager path. Both
+        // synthesis passes walk `module_->classes` from the start;
+        // both are idempotent for a class that already has its
+        // special members (the ctor pass' own-method scan sees the
+        // synthesized copy/move, the dtor pass sees the synthesized
+        // dtor), so pre-existing classes are untouched. Must precede
+        // the flatten below so a derived class inherits the fresh
+        // implicit dtor, exactly as in `lower()`.
+        synthesize_implicit_constructors();
+        synthesize_implicit_destructors();
         // CB-183.d — vtable for the new classes. Inherit
         // methods from bases first (`flatten_class_methods`)
         // then build the per-class vtable so virtual dispatch
