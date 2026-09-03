@@ -9,32 +9,32 @@ one per family): [spellers](consolidation/spellers.md) ·
 in [consolidation/landing-log.md](consolidation/landing-log.md) — history,
 not status. **This file is the status page: §0 is the session start.**
 
-## 0. Session start — status as of 2026-08-30 (HEAD 81291979, pushed)
+## 0. Session start — status as of 2026-09-03 (HEAD 11ee7134 + the day's landings, §3)
 
 **Where the wave is.** 22 of 29 steps landed (table in §3); every delegable
-step is done. What remains is Fable-only and, with one exception (B8),
-ladder-gated. The three Fable-only ownership steps B4 / B5 / B7 landed on
-2026-08-30 on LOCAL gates only — the server (78.46.173.242) has refused
-port 22 since ~10:10 that day — so **no whole-program ladder has been run
-on B4, B5 or B7**. The house rule (re-ladder after every ownership or
-key-spelling change) is therefore OPEN for the three biggest ownership
-commits of the wave. Nothing is unpushed.
+step is done. B4 / B5 / B7 got their whole-program ladder on 2026-09-03 once
+the server came back: **788 / 67 842 / 503 at 11ee7134** — Placeholders and
+the census by reason+file IDENTICAL to cb7efa8b, +206 functions = the
+B-steps' own code and synthesized members. The house rule is closed for
+them. In flight on 09-03 (Opus slots, see §3 for what landed): B8, #1127
+(B6 residual, fixed, ACCEPT-WITH-NOTES), A9 (three data retired at 0 diffs
+/ 1476 captures, review + ladder pending).
 
 **Next session, in order:**
 
-1. **Server back → ladder first.** On the server, under `nohup` (an
-   interrupted ssh kills a foreground remote job — that is how the round-1
-   B4 ladder summary was lost): `run/local/b4/remote-ladder.sh`
-   (whole-program ladder + `placeholder-census.sh`), then
-   `run/local/b4/remote-gate.sh` (sweep with every TIMEOUT TU re-run alone
-   + `parser`/`scopes` rungs, each rung in its OWN outdir). Compare against
-   the last good ladder, **788 / 67 636 / 503 at cb7efa8b**; expected:
-   neutral or −N, with any +N attributed by reason+file
-   (`tools/placeholder-census.sh` diff) — the B-steps' own new code is the
-   usual +N. Record the row in `docs/self-interp-recon.md` §2/§4 (the
-   08-30 day row says "no ladder"). A rise in an EXISTING reason is a
-   hold: bisect B4 → B5 → B7 with the prefix binaries in `run/local/b4/`
-   (`cpplet.prefix` = 56d497e0).
+1. **Server hygiene (learned 09-03, costs an hour if forgotten).** The gate
+   dirs' `origin` is the LOCAL hub `/root/cpplet-hub.git`, not GitHub —
+   push main there first (`git push root@78.46.173.242:/root/cpplet-hub.git
+   main:main`) or the gate silently measures the OLD base (it did: 2002 vs
+   2018 unit inputs was the tell). The scripts in `run/local/b4/` now fail
+   loudly: `FETCH-FAILED`, `BASE-MISMATCH` against `EXPECT=<hash>`, `-` as
+   the patch argument = no patch. A ladder is ~39 GB resident and ~50 min,
+   a rung ~23 GB: never run a ladder and a rung together on the 61 GB box
+   (it swapped on 09-03 — `remote-chain-2.sh` is the sequential pattern).
+   `pkill -f <pattern>` kills your own ssh shell when the pattern appears
+   in the same command line — use the `[b]racket` trick and never echo the
+   pattern (a stub write with the name in it did it once). Long server
+   steps go under `nohup`; a poller can launch the next chain itself.
 2. **B8 — close the door** (delegable, Opus; brief ready at
    `run/local/cw/1050-b8-extra.md`; regenerate `tools/agent-brief.sh fix
    1050 --extra` right before launch). Exit condition: a new bypass is a
@@ -100,7 +100,7 @@ of the same contract. The wave removes the copies instead of fixing routes.
 
 Footprint when the wave opened (ladder at 9200749b): 911 Placeholders /
 65 988 functions / 608 with Placeholders. Last good ladder: **788 /
-67 636 / 503 at cb7efa8b** (2026-08-30 night; B4/B5/B7 not yet measured).
+67 636 / 503 at cb7efa8b** (2026-08-30 night) = **788 / 67 842 / 503 at 11ee7134** (2026-09-03: B4/B5/B7 measured — Placeholders and the census by reason+file IDENTICAL, +206 functions = the B-steps' own code).
 
 ## 2. Target designs (one paragraph each; details in the reports)
 
@@ -194,9 +194,9 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | A4 | fill/strip → engine; the copies' disagreements as `Contract` data | done, byte-identical (1412 captures) | 057fa46a 08-30 | `run/local/1049-a4-appendix.md`; spawns A9 |
 | A8 | policy one-liners #1021 #1025 #1026 #1029 #1030 | done | a1b3d581 b0104236 de53f74c 5be756ee d25c53e4 08-30 | residuals #1131 #1136 #1137 |
 | B6 | new-expr / mem-init fallback | **partial** | 86e6a4ed 08-30 | ownership.md §Migration 6: #1127 #1128 #1129 |
-| B4 | return object through the funnel; NRVO/conditional elision as traits | done; **ladder pending** | 1fedd245 08-30 | census `ReturnValue bad 904 → 6`; closes #1019 #1123; filed #1141–#1143 |
-| B5 | declared object through the funnel (`into = v`), one IR form | done; **ladder pending** | d361c58a 08-30 | census `VarDeclInit bad 238 → 200`; interp `in_place_init_var` / `construct_slot` |
-| B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done; **ladder pending** | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
+| B4 | return object through the funnel; NRVO/conditional elision as traits | done, ladder-neutral (788, census identical by reason+file, 09-03) | 1fedd245 08-30 | census `ReturnValue bad 904 → 6`; closes #1019 #1123; filed #1141–#1143 |
+| B5 | declared object through the funnel (`into = v`), one IR form | done, ladder-neutral (788, census identical by reason+file, 09-03) | d361c58a 08-30 | census `VarDeclInit bad 238 → 200`; interp `in_place_init_var` / `construct_slot` |
+| B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done, ladder-neutral (788, census identical by reason+file, 09-03) | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
 | B8 | close the door (`mint_temp` only minter, `to_rvalue` refuses) | **open — delegable**, brief `run/local/cw/1050-b8-extra.md` | — | after B7 |
 | A9 | retire the A4 data (`Reach` first) | **open — Fable, ladder-gated** | — | owner policy in §0 |
 | A6 | IR class names fully qualified (#1037) | **open — Fable, ladder-gated** | — | moves dump goldens |
@@ -221,7 +221,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   12–14 TIMEOUTs under Mac load, each re-run alone with
   `tools/self-interp-tu.sh`, rc=0). A TIMEOUT is not a clean TU.
 - `tools/self-interp-ladder.sh` — last good **788 / 67 636 / 503 at
-  cb7efa8b**; B4/B5/B7 UNMEASURED (§0 item 1). Watch reasons:
+  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file). Watch reasons:
   `(Reference ?).begin/.end` (51, #1066), `compound-assign` (25, #991),
   `method not found` (23), `<untyped>.push_back` (19), `p_` (18, #990),
   `stderr` (167, #877 — grows with every new `fprintf(stderr…)` in src/).

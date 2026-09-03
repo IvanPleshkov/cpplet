@@ -65,7 +65,7 @@ Self-interpretation ("does cpplet compile and RUN cpplet") is measured by
 three separate instruments, NOT by the suites: `tools/self-interp-sweep.sh
 [-j N] [tu…]` (per-TU compile-clean; runs `--dump-tree-ir` first and the
 earlier stages only on failure; ≈6 min at `-j4`), `tools/self-interp-ladder.sh`
-(whole-program Tree IR + Placeholder census; 20 min, 6 GB — once per
+(whole-program Tree IR + Placeholder census; ~50 min and ~39 GB resident on the server as of 2026-09-03 — once per
 wave, orchestrator only) and `tools/self-interp-rung.sh <p1..p7|parser|scopes> [outdir]`
 (`--execute` a module under cpplet itself). The INNER loop of a
 self-interp fix is `tools/self-interp-tu.sh <tu>` — one TU in seconds,
