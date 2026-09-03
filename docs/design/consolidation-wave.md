@@ -18,7 +18,9 @@ the census by reason+file IDENTICAL to cb7efa8b, +206 functions = the
 B-steps' own code and synthesized members. The house rule is closed for
 them. Landed on 09-03 through Opus fix agents + Opus reviewers + the full
 server gate + a ladder: **#1127** (dbf5cac6, the B6 residual: the late
-`collect_classes` route now runs the two synthesis passes) and **A9**
+`collect_classes` route now runs the two synthesis passes), **B8**
+(4df7cc34), **#1128** (609d2789: ctor selection models [over.ics.rank]/3.2.3,
+B6's mem-init refusal gone; ladder +6 = loud dead-body Placeholders) and **A9**
 (fd63b69e: `Reach`, `qualified_name_per_component`, `fill_strips_nested`
 and the dead `in_filled` plumbing retired — 0 diffs on 1480 unit + 306 std
 `CPPLET_DBG_KEYS=all` captures, ladder 788 / 67 842 / 503 with the census
@@ -105,7 +107,7 @@ of the same contract. The wave removes the copies instead of fixing routes.
 | family | contract (as it was on 08-28) | closed by the wave | still open on it |
 |---|---|---|---|
 | A — instance-key spellers | "spell a type into the registry key" existed 4× (engine, overload walk, deduce, five IR heads) + 6 frame copies + 4 fill / 3 strip impls | #1021 #1025 #1026 #1029 #1030 — ONE engine now (A1–A5, A7, A8); A9 retired 3 of the 9 A4 data | #1037 (A6), #1131 #1136 #1137 (A8 residuals), A9 remainder (6 data) |
-| B — ownership funnel | "put a class value into a slot" — the funnel existed but 12 of 24 routes bypassed it; 5 classifiers, 5 lifetime mechanisms | #1042 #1039 #1019 #1002 #1001 #1044–#1048 #1017 #1123 — one `own_into`, one `FullExprFrame` (B1–B5, B7, B6 partial) | #1035 #1033 #1028 #1005 #1003 #966 #1128 #1129 #1144 #1147 #1148 #1149 (`throw x;` copies nothing) #1150 #1151, B8 (reviewed, ladder pending) |
+| B — ownership funnel | "put a class value into a slot" — the funnel existed but 12 of 24 routes bypassed it; 5 classifiers, 5 lifetime mechanisms | #1042 #1039 #1019 #1002 #1001 #1044–#1048 #1017 #1123 — one `own_into`, one `FullExprFrame` (B1–B5, B7, B6 partial) | #1035 #1033 #1028 #1005 #1003 #966 #1129 #1144 #1147 #1148 #1149 (`throw x;` copies nothing — fix agent running at day end) #1150 #1151 #1154 |
 | C — untyped operands | semantics leaves `(Reference ?)`/null types; 51 class-deciding consumers folded "unknown" into "not a class" | #1032 #1036 #997 #1041 — `ClassAnswer`, `require_typed`, census (C0, C1, C3, C5) | #1008 #991 #992 #1066 #1067 #1120, C2, C4, C6 |
 | D — duplicated predicates | 14 clusters incl. 2 proven disagreements | #1017, #1052 (D1 D2 D4 D5 D6 D8) | D7 |
 
@@ -204,7 +206,7 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | A3 | deduce → engine (`as_registered()`, `Contract::Path`, `Defaults::Strip`) | done, output moved ONE shape (wide-char `basic_string::append` hang fixed) | 92273ed1 08-30 | `run/local/1049-a3-appendix.md` |
 | A4 | fill/strip → engine; the copies' disagreements as `Contract` data | done, byte-identical (1412 captures) | 057fa46a 08-30 | `run/local/1049-a4-appendix.md`; spawns A9 |
 | A8 | policy one-liners #1021 #1025 #1026 #1029 #1030 | done | a1b3d581 b0104236 de53f74c 5be756ee d25c53e4 08-30 | residuals #1131 #1136 #1137 |
-| B6 | new-expr / mem-init fallback | **partial** | 86e6a4ed 08-30; #1127 dbf5cac6 09-03 | ownership.md §Migration 6: #1128 (fixed, review 09-03) #1129 |
+| B6 | new-expr / mem-init fallback | **partial** — the refusal at the mem-init site is GONE | 86e6a4ed 08-30; #1127 dbf5cac6, #1128 609d2789 09-03 | ownership.md §Migration 6: #1129 left |
 | B4 | return object through the funnel; NRVO/conditional elision as traits | done, ladder-neutral (788, census identical by reason+file, 09-03) | 1fedd245 08-30 | census `ReturnValue bad 904 → 6`; closes #1019 #1123; filed #1141–#1143 |
 | B5 | declared object through the funnel (`into = v`), one IR form | done, ladder-neutral (788, census identical by reason+file, 09-03) | d361c58a 08-30 | census `VarDeclInit bad 238 → 200`; interp `in_place_init_var` / `construct_slot` |
 | B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done, ladder-neutral (788, census identical by reason+file, 09-03) | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
@@ -222,9 +224,10 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
 
 ## 4. Gates and measures — current baselines
 
-- `./cpplet-test --suite tests/unit` — **2013/0/5** at 81291979. FULL std
-  (`./cpplet-test --suite tests/std -j 3`, ~20 min locally) — **868/0/2**
-  at 3b131f4a (skips: one pre-existing, plus
+- `./cpplet-test --suite tests/unit` — **2020/0/5** at 609d2789 (2013 at
+  81291979 + 7 tests of 09-03). FULL std (`./cpplet-test --suite tests/std
+  -j 3`, ~20 min locally) — **869/0/2** at 609d2789 (868 at 3b131f4a; +1 =
+  std/utility/pair_move_only_second) (skips: one pre-existing, plus
   `tests/std/vector/converting_elem_ownership.skip` = #1144). The full std
   caught what picked tests missed three times in the wave — it is not
   optional for a widening change.
@@ -232,7 +235,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   12–14 TIMEOUTs under Mac load, each re-run alone with
   `tools/self-interp-tu.sh`, rc=0). A TIMEOUT is not a clean TU.
 - `tools/self-interp-ladder.sh` — last good **788 / 67 636 / 503 at
-  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877). Watch reasons:
+  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently). Watch reasons:
   `(Reference ?).begin/.end` (51, #1066), `compound-assign` (25, #991),
   `method not found` (23), `<untyped>.push_back` (19), `p_` (18, #990),
   `stderr` (167, #877 — grows with every new `fprintf(stderr…)` in src/).
