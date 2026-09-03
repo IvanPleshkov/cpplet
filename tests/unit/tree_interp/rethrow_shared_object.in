@@ -1,0 +1,34 @@
+// #1155 — [except.throw]/4: the exception object is destroyed only after
+// the LAST active handler for it exits by any means other than rethrowing.
+// A bare `throw;` inside `catch (S& r)` activates a SECOND handler for the
+// SAME object ([except.throw]/8), so the inner handler exiting must not
+// destroy it: `r` stays valid afterwards and sees the inner handler's
+// mutations. Every count below is clang's on the same program.
+int ctor = 0, dtor = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++ctor; }
+    S(const S& o) : v(o.v) { ++ctor; }
+    S(S&& o) : v(o.v) { ++ctor; }
+    ~S() { ++dtor; v = -1; }
+};
+int main() {
+    int dtor_inside = -1, seen = -1;
+    try {
+        throw S(11);
+    } catch (S& r) {
+        try {
+            throw;
+        } catch (S& q) {
+            if (q.v != 11) return 50;   // 50: the rethrow lost the object
+            q.v = 12;                   // the outer `r` names the same object
+        }
+        dtor_inside = dtor;             // clang: 0 — still alive here
+        seen = r.v;                     // clang: 12
+    }
+    if (seen != 12) return 51;          // 51: `r` dangled or lost the mutation
+    if (dtor_inside != 0) return 52;    // 52: destroyed at the INNER exit
+    if (dtor != 1) return 53;           // 53: not destroyed exactly once
+    if (ctor != 1) return 54;           // 54: the chain copied the object
+    return 42;
+}

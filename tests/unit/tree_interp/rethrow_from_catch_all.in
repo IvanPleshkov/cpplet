@@ -1,0 +1,36 @@
+// #1155 — `throw;` from a `catch (...)`, and a handler that exits BY
+// rethrowing: [except.throw]/4 counts that exit as "not the last handler
+// exiting", so the object survives into the outer handler, mutations and
+// all, and is destroyed once at the end. Every count is clang's.
+int ctor = 0, dtor = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++ctor; }
+    S(const S& o) : v(o.v) { ++ctor; }
+    ~S() { ++dtor; v = -1; }
+};
+int main() {
+    int dtor_outer = -1, seen = -1;
+    try {
+        try {
+            throw S(7);
+        } catch (...) {
+            try {
+                throw;
+            } catch (S& q) {
+                if (q.v != 7) return 50;    // 50: `throw;` in a catch(...) lost it
+                q.v = 8;
+            }
+            if (dtor != 0) return 51;       // 51: destroyed at the inner exit
+            throw;                          // leave this handler BY rethrowing
+        }
+    } catch (S& r) {
+        dtor_outer = dtor;                  // clang: 0
+        seen = r.v;                         // clang: 8
+    }
+    if (seen != 8) return 52;               // 52: the rethrow rebuilt the object
+    if (dtor_outer != 0) return 53;         // 53: a rethrowing exit destroyed it
+    if (dtor != 1) return 54;               // 54: not destroyed exactly once
+    if (ctor != 1) return 55;               // 55: the chain copied the object
+    return 42;
+}

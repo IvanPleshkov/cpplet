@@ -1,0 +1,34 @@
+// #1156 — the `exception_ptr` handle slot belongs to the exception OBJECT
+// and goes back to the free list when the object dies, whichever holder
+// was last. Before the fix the slot was freed only by the release that
+// destroyed the object, so the common shape below — the ptr dying INSIDE
+// the handler, while the activation still holds the object — leaked one
+// slot per capture (300 captures -> 250 live handles) and left a dangling
+// `ExcObject*` behind. `__handle()` is cpplet's own introspection on
+// `std::exception_ptr`, so this test has no clang counterpart.
+#include <exception>
+int main() {
+    long inside = 0, after = 0;
+    for (int i = 0; i < 200; ++i) {
+        try {
+            throw 1;
+        } catch (...) {
+            std::exception_ptr p = std::current_exception();   // dies INSIDE
+            if (p.__handle() > inside) inside = p.__handle();
+        }
+    }
+    for (int i = 0; i < 200; ++i) {
+        std::exception_ptr p;
+        try {
+            throw 1;
+        } catch (...) {
+            p = std::current_exception();                      // dies AFTER
+        }
+        if (p.__handle() > after) after = p.__handle();
+    }
+    if (inside == 0) return 50;   // 50: current_exception() answered null
+    if (after == 0) return 51;    // 51: same, in the second shape
+    if (inside > 5) return 52;    // 52: a slot leaked per capture (#1156)
+    if (after > 5) return 53;     // 53: slots not recycled at all
+    return 42;
+}

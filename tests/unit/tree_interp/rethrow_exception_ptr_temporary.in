@@ -1,0 +1,35 @@
+// #1155 — the in-flight throw is itself a HOLDER of the exception object.
+// `rethrow_exception(p)` takes `p` by value, so when the only other holder
+// is a temporary (the `exception_ptr` this function returns), every guest
+// reference to the object dies while the unwind is still looking for a
+// handler. Before the holder count that destroyed the object mid-unwind
+// and the handler bound to freed storage ("FieldAccess parent is not a
+// struct value"). clang: 42.
+#include <exception>
+int dtor = 0, ctor = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++ctor; }
+    S(const S& o) : v(o.v) { ++ctor; }
+    ~S() { ++dtor; }
+};
+std::exception_ptr make() {
+    try {
+        throw S(1);
+    } catch (...) {
+        return std::current_exception();
+    }
+}
+int main() {
+    int seen = -1, d = -1;
+    try {
+        std::rethrow_exception(make());
+    } catch (S& r) {
+        seen = r.v;     // clang: 1
+        d = dtor;       // clang: 0 — this handler is now the only holder
+    }
+    if (seen != 1) return 50;   // 50: the handler bound to a destroyed object
+    if (d != 0) return 51;      // 51: destroyed while the throw was in flight
+    if (dtor != 1) return 52;   // 52: not destroyed exactly once at the exit
+    return 42;
+}

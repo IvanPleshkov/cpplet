@@ -393,14 +393,17 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
      re-raises), REFCOUNTED between the activation holding it and every live
      `std::exception_ptr` that captured it (std/exception's copy ctor /
      assignment / destructor call `__cpplet_exception_ptr_addref` / `_release`),
-     and destroyed exactly once when the last holder lets go. What is held today
-     is precisely that: the object dies at the exit of the ACTIVATION that owns
-     it, or later if an `exception_ptr` outlives that activation. It is NOT yet
-     [except.throw]/4's "when the last HANDLER for it exits" — a bare `throw;`
-     still hands the next activation the BITS and builds a second record over
-     them (the first is then destroyed by nobody), so
-     `catch (S& r) { try { throw; } catch (...) {} use(r); }` destroys at the
-     inner activation's exit while `r` is live: issue #1155. Census: `ThrowObject checked=3603 bad=0 funnel-issued=3603`,
+     and destroyed exactly once when the last holder lets go. Since #1155/#1156
+     that holder count is the ONE lifetime authority, and it is
+     [except.throw]/4 in full: a bare `throw;` (like `rethrow_exception(p)`)
+     SHARES the record with the new activation instead of handing it the BITS,
+     the in-flight unwind is itself a holder (so a handler that exits BY
+     rethrowing hands its reference on, and the object survives a
+     `rethrow_exception` whose only `exception_ptr` was a temporary), and
+     `catch (S& r) { try { throw; } catch (...) {} use(r); }` now destroys at
+     the OUTER exit, once. `bits_moved` is gone; the `exception_ptr` handle
+     slot lives on the record and is recycled by the release that destroys it,
+     whichever holder was last (#1156). Census: `ThrowObject checked=3603 bad=0 funnel-issued=3603`,
      every other row unchanged. The CATCH side is still a bypass — a by-value
      `catch (S s)` copies the object's bits with no constructor and gets no
      destructor of its own — and is a consumer of its own, not this row.

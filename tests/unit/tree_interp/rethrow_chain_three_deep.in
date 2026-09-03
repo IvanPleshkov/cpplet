@@ -1,0 +1,35 @@
+// #1155 — a rethrow chain three activations deep is ONE exception object:
+// the innermost handler's mutation is visible to both outer handlers, no
+// destructor runs until the outermost one exits, and it runs once.
+// Every count below is clang's on the same program.
+int ctor = 0, dtor = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++ctor; }
+    S(const S& o) : v(o.v) { ++ctor; }
+    ~S() { ++dtor; v = -1; }
+};
+int main() {
+    try {
+        throw S(1);
+    } catch (S& a) {
+        try {
+            throw;
+        } catch (S& b) {
+            try {
+                throw;
+            } catch (S& c) {
+                if (c.v != 1) return 50;    // 50: depth 3 lost the object
+                c.v = 3;
+            }
+            if (b.v != 3) return 51;        // 51: depth 2 does not share it
+            if (dtor != 0) return 52;       // 52: destroyed at depth 3's exit
+            b.v = 4;
+        }
+        if (a.v != 4) return 53;            // 53: depth 1 does not share it
+        if (dtor != 0) return 54;           // 54: destroyed at depth 2's exit
+    }
+    if (dtor != 1) return 55;               // 55: not destroyed exactly once
+    if (ctor != 1) return 56;               // 56: the chain copied the object
+    return 42;
+}

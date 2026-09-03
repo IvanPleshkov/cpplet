@@ -1,0 +1,40 @@
+// #1155/#1156 — an `exception_ptr` captured in the INNER handler of a
+// rethrow chain refers to the one shared object, and keeps it alive past
+// the outer handler's exit: the last holder to let go destroys it, and
+// `rethrow_exception` on it re-raises that very object with the inner
+// handler's mutation. Every count below is clang's on the same program.
+#include <exception>
+int ctor = 0, dtor = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++ctor; }
+    S(const S& o) : v(o.v) { ++ctor; }
+    ~S() { ++dtor; v = -1; }
+};
+int main() {
+    {
+        std::exception_ptr p;
+        try {
+            throw S(5);
+        } catch (S& r) {
+            try {
+                throw;
+            } catch (S& q) {
+                p = std::current_exception();   // captured in the INNER handler
+                q.v = 6;
+            }
+            if (dtor != 0) return 50;   // 50: destroyed at the inner exit
+            if (r.v != 6) return 51;    // 51: the chain does not share the object
+        }
+        if (dtor != 0) return 52;       // 52: destroyed while `p` still holds it
+        try {
+            std::rethrow_exception(p);
+        } catch (S& z) {
+            if (z.v != 6) return 53;    // 53: `p` names a copy, not the object
+        }
+        if (dtor != 0) return 54;       // 54: the rethrow's handler destroyed it
+        if (ctor != 1) return 55;       // 55: some hop copied the object
+    }
+    if (dtor != 1) return 56;           // 56: `p`'s death did not destroy it once
+    return 42;
+}
