@@ -187,7 +187,7 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    | datum | the disagreement it names |
    |---|---|
    | `DefaultsAt {All, TopOnly, NestedOnly}` **(RETIRED — A9b)** | WHERE the policy acts. `lower_type`'s fill filled the TOP only (its args went to the plain hooked `spell_arg`); `_strip_filled` stripped only BELOW the top (`spell_canonical` walks the primary's full parameter list, so every top-level default IS in the registered name); everyone else acted at every depth |
-   | `FillGap {StopAtFirstGap, Exact}` **(measured A9b, KEPT: a moved key)** | `overload` stopped at the first parameter with no default and spelled an over-long arg list as written; `lookup`/`lower_type` FAILED on either. `StopAtFirstGap` also carries `overload`'s empty-spelling rule (`Tmpl<>`'s placeholder arg counts as physically absent) |
+   | `FillGap {StopAtFirstGap, Exact}` **(KEPT — measured A9b, retirement ATTEMPTED and STOPPED A9c)** | `overload` stopped at the first parameter with no default and spelled an over-long arg list as written; `lookup`/`lower_type` FAILED on either. `StopAtFirstGap` also carries `overload`'s empty-spelling rule (`Tmpl<>`'s placeholder arg counts as physically absent) and — the load-bearing half — spells a head with NO primary anyway instead of taking the contract's `Fallback` |
    | `Fallback {AsWritten, Fail, FailAtHead}` | a head with no resolved primary: `lookup` spelled the node plainly, `lower_type` failed. `FailAtHead` is the CB-167 pair's split — an unspellable verbatim head failed the top-level call and spelled plainly below it |
    | `FillHead {LeafNameRef, QualifierFirst, LeafTypeDecl}` | three different ways to find the primary behind a head: leaf-must-be-a-NameRef (`overload`), the QualifiedName's OWN `resolved_decl` first (`lookup`), leaf NameRef whose `Declaration` is a `DeclKind::Type` (`lower_type`'s `template_decl_of_head`) |
    | `head_verbatim` + `Path::LeafHeads` | the five IR heads and `lookup`'s fill emit the head's RAW TEXT — no alias peel, no #657 prefix — unlike the engine's own head. `LeafHeads` truncates EVERY TemplateId head to its leaf (`lookup`), `LeafHead` only the key's own (`lower_type`, `overload`) |
@@ -262,6 +262,76 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    `Outer::Searcher<nn::Cur, equal_to<void>>::operator()<nn::Cur>` — and
    the emitted IR changes (`1049rv-d.in`'s `Methods` list gains
    `operator()<int*>`). The datum stays.
+
+   **A9c — the deliberate retirement of `FillGap` was ATTEMPTED with the
+   owner's key-movement licence (2026-09-04) and STOPPED on a REGRESSION.**
+   Evidence and instruments: `run/local/1049-fillgap-appendix.md`; the
+   reverted code change is kept, unapplied, as
+   `run/local/1049-fillgap-REVERTED-attempt.patch`. Three findings, in the
+   order they were established.
+
+   *(a) The option-3 question — "why does the fill lack the primary's
+   parameter list there, and can it be made to have it?"* The list IS
+   reachable at **16 050 of the 17 710** divergent sites, through the head
+   QualifiedName's OWN `resolved_decl` — which is exactly
+   `FillHead::QualifierFirst` (`canonical_name.cpp:691-697`). The heads that
+   diverge are `Outer::Searcher` / `chrono::time_point`: QualifiedName
+   nodes whose LEAF NameRef carries no `resolved_decl`, and
+   `scope_walk_fill` looks only at the leaf (`FillHead::LeafNameRef`,
+   `canonical_name.cpp:701-709`). But handing the exact walk that list
+   does not restore the old spelling — it only MOVES the divergence, from
+   17 710 to 2 321, and two of the three survivors are failures the
+   current code never produces: a VARIADIC head
+   (`std/tuple:19` `template<class... Ts> struct storage;`, 1 312 sites)
+   that `n_args > n_params` (`canonical_name.cpp:1219`) hard-fails
+   because the exact walk has no pack leg at all, and
+   `chrono::time_point<system_clock>` (642 sites) whose second parameter
+   default is unspellable, so a spelling that SUCCEEDED returns `false`.
+   Both are `FillHead` / pack questions, not `FillGap` ones. **There is no
+   byte-identical route.**
+
+   *(b) What moves, measured on 1520 unit+probe + 230 std + the 143
+   `tests/std/algorithm` inputs the A9b std corpus was missing.* 72 files
+   move. **68 differ ONLY in the `CPPLET_DBG_KEYS` miss-explainer** — 1 312
+   changed lines, every one the `scope-walk fill-defaults` rung, every one
+   `miss` on BOTH sides, with `--dump-tree-ir` stdout, exit code, every
+   `[inst-add]` key and `[key-stat]` byte-identical (`[key-stat]` is also
+   unmoved on both probes: 404/403 on `spellers-probes/keys.in`, 408/407
+   with ONE `vector<…>` key on `1024-key3.cpp`). **2 improve** and **2
+   regress**, and they are the same mechanism seen from opposite sides.
+
+   *(c) The mechanism, and why it is a STOP.* The retirement replaces the
+   truncated head (`Path::LeafHead` + `TruncatedLeaf::Respell`) with the
+   `base_of` fallback's FULL written path whenever the head has no
+   primary. That path is right for a CLASS-nested head and wrong for a
+   `::std` one, because the #1025/#989 exclusion means the registry files
+   a `::std` class **bare**:
+
+   | head | registry filed | old rung (truncated) | A9c rung (`base_of`) |
+   |---|---|---|---|
+   | `Outer::Searcher` (class-nested) | `Outer::Searcher<int*, equal_to<void>>` | `Searcher<…>` — **miss** | `Outer::Searcher<…>` — **hit** |
+   | `std::default_searcher` (`::std`) | `default_searcher<int*, equal_to<void>>` | `default_searcher<…>` — **hit** | `std::default_searcher<…>` — **miss** |
+
+   The improvement: `run/local/1049rv-{d,l}.in` go from an interpreter
+   TRAP to running (`exit 1` → 42 / 0), the `>>> DRIFT: another speller
+   hits this key` block disappears, and the member template is filed as
+   `Outer::Searcher<int*, equal_to<void>>::operator()<int*>` with its
+   `this` parameter and resolved members instead of the owner-less
+   `Searcher::operator()<int*>` with `Placeholder "ambiguous or
+   unresolved name: first_"` bodies. The regression is the mirror:
+   `tests/std/algorithm/{search_searcher,searcher_classes}` go from PASS
+   to `[interpreter trap]` on the SAME Placeholder, one instance is LOST
+   (`default_searcher<pointer, equal_to<void>>::operator()<int*>`) and two
+   keys lose their owner. A lookup that hit now misses ⇒ STOP.
+
+   **The candidate root fix** (not attempted; it is not a `FillGap`
+   question): make the TRUNCATED leaf's `TruncatedLeaf::Respell` take the
+   #657 owner-class prefix at `Pos::Head` (`canonical_name.cpp:1067`
+   already routes it back through the NameRef leg, but the prefix is
+   gated off at that position). That yields `Outer::Searcher` for the
+   class-nested head AND bare `default_searcher` for the `::std` one —
+   the registry's own spelling in both — with no fallback involved. It
+   moves the cb105 / A2 landmine and needs its own laddered step.
 
    **Five data remain** on `Contract` and are NOT candidates:
    `FillGap` (measured, KEPT — above), `Fallback`, `FillHead`,

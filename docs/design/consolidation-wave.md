@@ -86,14 +86,21 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    `VarDeclInit 200` = #1144, `ReturnValue 6` = `build_returned_aggregate`,
    `MaterializeInit 7` = the variant half; the memberwise seed is an
    exemption (`exempt memberwise-ctor seed = 1267`).
-3. **A9 — 3 of 9 data retired (fd63b69e, 09-03); the six left** (owner's policy 08-30):
-   `Reach` first (7 630 divergent spellings measured, 0 output diffs either
-   way) — flip it to `Everywhere`, re-run the 1412-capture A/B (recipe in
-   `run/local/1049-a4-appendix.md`) AND the ladder; retire only when the
-   A/B is byte-identical AND the ladder is not worse. **Any key movement →
-   stop and ask the owner.** Then `qualified_name_per_component` +
-   `fill_strips_nested`. Blanket removal of all nine only after each
-   passes alone.
+3. **A9 — 4 of 9 data retired (fd63b69e 09-03, e7f5c41d 09-04); four
+   left** (`Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set`) —
+   each alone, the 1492-unit + std capture recipe (`run/local/
+   1049-a9-capture.sh`, `1049rv-stdcap.sh` — and tests/std/algorithm MUST be
+   in the std corpus: it is where the `FillGap` regression hid), retire only
+   byte-identical AND ladder-not-worse. `FillGap` is the exception: measured
+   in full on 09-04 as its own laddered step (owner's call) and STOPPED for
+   real — with the datum gone a head with no primary takes `apply_fallback`
+   → `base_of`, right for a CLASS-nested head (`Outer::Searcher<…>` now
+   HITS — the improvement) but wrong for a `::std` one (`default_searcher`
+   is filed BARE per #1025/#989 → a lookup that hit now MISSES, two
+   std/algorithm tests trap). The root is #1172 (give `TruncatedLeaf::Respell`
+   the #657 owner prefix at `Pos::Head`, the registry's own spelling for
+   both heads); after it the retirement should be byte-identical.
+
 4. **A6 — #1037 — DONE 74fac384 (night 09-04)**: `ir::Class::name` is the
    registry key through the ONE `spell_owner_class_prefix`; 121
    `Class::name` reads audited, 18 migrated to `Class*` identity or the new
@@ -245,7 +252,7 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done, ladder-neutral (788, census identical by reason+file, 09-03) | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
 | B8 | close the door: `make_temp_slot`/`commit_temp` + `TempSpec`, `decay` refuses at 9 positions, seed exempt | done (Opus, 2 review rounds), ladder +1 = the census `fprintf` (#877) | 4df7cc34 09-03 | `run/local/1050-b8-appendix.md`; left: #1150 |
 | B8 rem. | the declared object stops declining (`decline_unconstructible` retired; `report_deleted_pick` is what is left) + **#1158** (memberwise copy/move of an array member no longer needs the element's DEFAULT ctor), **#1160** (an implicit copy ctor does not make a class a non-aggregate), **#1161** (above the unroll bound the memberwise body is a LOOP) | done, ladder OWED | 09-04 | census `VarDeclInit bad 206 → 5`; +33 loud, one new reason, dead `vector` bodies |
-| A9 | retire the A4 data (`Reach` first) | **4 of 9 retired** (`Reach`, `qualified_name_per_component`, `fill_strips_nested`, `DefaultsAt`), byte-identical, ladder-neutral; `FillGap` measured and STOPPED (23 captures move, 2 real key moves — an improvement candidate for its own laddered step, owner's call) | fd63b69e 09-03; e7f5c41d 09-04 | `run/local/1049-a9-appendix.md`, `1049-a9b-appendix.md`; left: `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set` |
+| A9 | retire the A4 data (`Reach` first) | **4 of 9 retired** (`Reach`, `qualified_name_per_component`, `fill_strips_nested`, `DefaultsAt`), byte-identical, ladder-neutral; `FillGap` measured TWICE and STOPPED for real (owner allowed a laddered key-move step on 09-04; the full measurement with tests/std/algorithm in the corpus showed the fallback spells a `::std` head with its path where #1025/#989 file it BARE → two std tests regress; the CLASS-nested improvement it also brings is #1172's root fix instead) | fd63b69e 09-03; e7f5c41d 09-04 | `run/local/1049-a9-appendix.md`, `1049-a9b-appendix.md`, `1049-fillgap-appendix.md`; left: `FillGap` (after #1172), `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set` |
 | A6 | IR class names fully qualified (#1037): the registry key through `spell_owner_class_prefix`; `Class::leaf` for the 18 source-text consumers; base mem-inits resolved by identity | done (Opus, 2 review rounds), ladder-neutral (852; one message spells `ir::Type`) | 74fac384 09-04 | `run/local/1037-appendix.md` (121-site table); 4 goldens re-blessed; left #1167 |
 | C4 | dependent-key hygiene (#991 #992 #1066 #1067) | **parked — Fable, ladder-gated** | — | `run/local/b4/c4-notes.md` |
 | C2 | stop minting half-types | **open — Fable** | — | untyped.md producers |
