@@ -1628,9 +1628,25 @@ IrNodePtr Lowerer::lower_for_init(const Node& n) {
 // statement form instead: a temporary, the same field-by-field
 // sequence the LOCAL spelling emits, and a return of the temporary.
 //
-//   (Block (VarDecl __retagg)
-//          <emit_class_aggregate_assigns onto VarRef(__retagg)>
-//          (Return (VarRef __retagg)))
+//   (ExprBlock (VarDecl __retagg)
+//              <emit_class_aggregate_assigns onto VarRef(__retagg)>
+//              (VarRef __retagg))
+//
+// #1050 B8 (d) — the shape used to be a STATEMENT `Block` ending in a
+// `Return`, which `lower_return` returned early with: the return object
+// was built beside the ownership funnel and the census read the
+// `Return`'s operand as a bitwise image of a live object. It is a
+// PRVALUE now — an `ExprBlock` that declares its own result slot, which
+// is the shape `expr_block_owns_tail` / `prvalue_result_slot` already
+// recognise (the converting-ctor and initializer_list builders produce
+// it too, #853) — so the caller hands it to the SAME
+// `own_into(.., ReturnValue, ElidedInto, cat)` leg every other `return`
+// of a class goes through (B4). The funnel then elides it, stamps
+// `Variable::owned_by_funnel` and hands `lower_return` the slot for
+// `Return::var_ref` (the #460 NRVO stamp the interpreter's return
+// unwind reads at `Ctrl::KRet`). Nothing here stamps either mark by
+// hand, and `return {…}` stops being a bypass instead of merely
+// stopping being counted.
 //
 // Returns null when there is no enclosing function to hang the local
 // off, or when the field walk itself declines — the caller then falls
@@ -1641,15 +1657,19 @@ IrNodePtr Lowerer::build_returned_aggregate(const Node& init_list,
         || !ret_t->class_def) {
         return nullptr;
     }
-    // #1050 B8 — the `return {…}` aggregate slot. Deliberately NOT
-    // `is_temp`: it IS the return object, and marking it a temporary
-    // would make `elide_prvalue_into` treat it as an elidable image.
-    // Named residual on the census's `ReturnValue` row (step 4).
+    // `is_temp` because this IS a prvalue's result slot and that flag is
+    // what `prvalue_result_slot` keys on — it is how the funnel NAMES
+    // the slot it elides. It stays safe against the #630 rule the old
+    // `is_temp=false` guarded (a full-expression temp dies at the end of
+    // the statement that made it) because `ConsumerOwns` registers the
+    // slot with NO frame (`commit_temp`), so no `FullExprFrame` can
+    // collect it; the consumer — the return — is its one owner.
     Variable* tmp = mint_temp(
         ret_t, init_list, SlotPolicy::ConsumerOwns,
-        TempSpec{"__retagg_", /*numbered=*/true, /*is_temp=*/false});
+        TempSpec{"__retagg_", /*numbered=*/true, /*is_temp=*/true});
 
-    auto block = make_node(IrKind::Block, init_list);
+    auto block = make_node(IrKind::ExprBlock, init_list);
+    block->type = ret_t;
     auto vd = make_node(IrKind::VarDecl, init_list);
     vd->var_ref = tmp;
     block->children.push_back(std::move(vd));
@@ -1663,12 +1683,15 @@ IrNodePtr Lowerer::build_returned_aggregate(const Node& init_list,
         // the caller emits a Placeholder and nothing reads either.
         return nullptr;
     }
-    auto ret = make_node(IrKind::Return, init_list);
+    // The tail is a BARE `VarRef`, not a `to_rvalue` read: that is what
+    // `expr_block_owns_tail` matches (a block yielding a temp it
+    // declares itself is a prvalue "however lvalue-shaped its tail is"),
+    // and reading it out here would classify the block as an
+    // `AliasImage` and make the funnel copy the return object.
     auto val = make_node(IrKind::VarRef, init_list);
     val->var_ref = tmp;
     val->type = ret_t;
-    ret->children.push_back(to_rvalue(std::move(val)));
-    block->children.push_back(std::move(ret));
+    block->children.push_back(std::move(val));
     return block;
 }
 
@@ -1836,16 +1859,18 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 // it. No backend change, and the two spellings now
                 // lower through one path.
                 //
-                // The temp is deliberately NOT `is_temp`: a #630
-                // full-expression temp dies at the end of the
-                // statement that made it, and this one IS the return
-                // value.
-                if (auto blk = build_returned_aggregate(operand, ret_t)) {
-                    return frame.close_around(std::move(blk), n);
+                // #1050 B8 (d) — the builder yields a PRVALUE now, so
+                // this falls THROUGH to the shared tail: the ownership
+                // funnel (`own_into(.., ReturnValue, ElidedInto, ..)`)
+                // elides it into the return object exactly as it does
+                // every other class return, and the frame is closed
+                // once, by that tail.
+                expr = build_returned_aggregate(operand, ret_t);
+                if (!expr) {
+                    expr = placeholder(operand,
+                                       "return {...}: an unfilled aggregate "
+                                       "member needs a constructor call");
                 }
-                expr = placeholder(operand,
-                                   "return {...}: an unfilled aggregate "
-                                   "member needs a constructor call");
             }
         } else {
             // #690 — the return type is the [over.over] target, so

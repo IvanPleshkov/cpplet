@@ -478,6 +478,36 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
      interpreter's eager fill mirrors that prologue. Goldens:
      `tree_interp/aggregate_brace_init_implicit_copy_ctor` (57 before) and
      `tree_interp/array_member_copy_over_unroll_limit` (52 before).
+   - **The returned aggregate goes through the funnel**: DONE (#1050 B8 (d),
+     2026-09-04). `build_returned_aggregate` (lower_stmt.cpp) yields the
+     prvalue `ExprBlock{ VarDecl __retagg_N; <element assigns>; VarRef
+     __retagg_N }` — the shape `expr_block_owns_tail` + `prvalue_result_slot`
+     already recognise (#853) — and `lower_return` FALLS THROUGH to B4's
+     `own_into(.., ReturnValue, ElidedInto, cat)` instead of returning a
+     hand-built `Block{…; Return}`; the funnel elides it, marks the slot and
+     hands back `Return::var_ref`. The slot is `is_temp` under
+     `SlotPolicy::ConsumerOwns` (registered with NO frame), which closes the
+     #630 hazard the old `is_temp=false` guarded (proved on four shapes: a
+     lambda called mid-expression, inside `try`, a range-for body, a ctor
+     argument). Round 1 hand-stamped the two marks and the review refused it
+     for the right reason: the row went quiet while the site stayed outside
+     the funnel. The census verifier learned two TRUE classifications: a
+     conditional whose every arm is a funnel-owned slot IS one of those
+     objects (a mixed `c ? make(4) : x` stays `bad`), and a dtor-only
+     class's bitwise copy is D5 by design (`exempt dtor-only bitwise copy
+     (ownership.md D5, by design) = N`; a class with a member whose copy is
+     non-trivial is NOT exempt). Census over the 114-file corpus:
+     `ReturnValue bad 6 → 2`, `MaterializeInit bad 7 → 4`, every other row
+     identical. The residue is NAMED per site: `ReturnValue 2` =
+     lower_stmt.cpp `return block;` (a `unique_ptr` named in an
+     if-condition — the funnel neither elides nor constructs);
+     `MaterializeInit 4` = cps_interp.cpp `Value::payload` variant temps
+     whose `Ternary` arms are not owned slots. Found on the way, both
+     pre-existing (prefix == patched): #1173 (a DISCARDED class prvalue is
+     never destroyed — an RAII guard returned by value and discarded never
+     releases; the discarded position is the one consumer the census cannot
+     see because nothing reads the value) and #1174 (`return {…}` whose
+     element ctor throws leaks the built element, #1163 family).
 
 Each step gates alone: `./cpplet-test --suite tests/unit` + full `tests/std` +
 `tools/self-interp-rung.sh parser scopes`, plus one ladder run after 4, 5 and 7 (ownership/key

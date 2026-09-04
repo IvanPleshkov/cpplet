@@ -1,0 +1,35 @@
+// #1050 B8 (d) — `return {…}` whose aggregate has an unfilled member that
+// needs a default-constructor call takes the STATEMENT route
+// (`build_returned_aggregate`): a `__retagg_` slot, the field-by-field
+// sequence, and a `Return` of that slot. The slot IS the return object —
+// it is stamped `Return::var_ref` / `owned_by_funnel` so the census reads
+// it as the funnel's elided slot instead of "an image of a live object",
+// and so the interpreter's return unwind (`Ctrl::KRet`) skips its dtor the
+// day the slot gains a cleanup entry. This test pins the OBSERVABLE half:
+// exactly one construction per element and exactly one destruction per
+// construction — no extra copy for the return, no second destroy.
+static int made = 0, copied = 0, moved = 0, gone = 0;
+struct M {
+    int x;
+    M() : x(0) { ++made; }
+    M(int v) : x(v) { ++made; }
+    M(const M& o) : x(o.x) { ++copied; }
+    M(M&& o) : x(o.x) { ++moved; }
+    ~M() { ++gone; }
+};
+struct R { M a; M b; };
+
+static R f() { return {M(1)}; }      // `b` is default-constructed
+
+int main() {
+    {
+        R r = f();
+        if (r.a.x != 1) return 50;   // 50: the supplied element lost its value
+        if (r.b.x != 0) return 51;   // 51: the unfilled element was not built
+    }
+    if (made != 2) return 52;        // 52: M(1) + b's default ctor, no more
+    if (copied != 0) return 53;      // 53: the return object was copied
+    if (moved != 0) return 54;       // 54: the return object was moved
+    if (gone != 2) return 55;        // 55: one destroy per construction
+    return 42;
+}

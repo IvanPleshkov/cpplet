@@ -1,0 +1,8 @@
+// #1050 B8 (d) — the IR form of `return {…}` on the statement route
+// (`build_returned_aggregate`, #959): ONE `__retagg_` slot, the elements
+// constructed into it in place (the aggregate-element funnel), and a
+// `Return` reading that slot back. No copy/move constructor appears for
+// the return itself: the slot IS the return object.
+struct M { int x; M() : x(0) {} M(int v) : x(v) {} ~M() {} };
+struct R { M a; M b; };
+R f() { return {M(1)}; }

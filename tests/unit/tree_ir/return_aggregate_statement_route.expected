@@ -1,0 +1,125 @@
+(Module
+  (Class M
+    (Field x (Int 32 signed))
+    (Methods M M ~M))
+  (Class R
+    (Field a (Struct M))
+    (Field b (Struct M))
+    (Methods R ~R))
+  (Function M::M
+    (Returns (Void))
+    (Param this (Pointer (Struct M)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess M.x
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 0))))))
+  (Function M::M
+    (Returns (Void))
+    (Param this (Pointer (Struct M)))
+    (Param v (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess M.x
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef v)))))))
+  (Function M::~M
+    (Returns (Void))
+    (Param this (Pointer (Struct M)))
+    (Body
+      (Block)))
+  (Function f
+    (Returns (Struct R))
+    (Local __tmp_0 (Struct M))
+    (Local __tmp_1 (Struct M))
+    (Local __retagg_2 (Struct R))
+    (Local __tmp_3 (Struct M))
+    (Body
+      (Block
+        (Block
+          (Return
+            (ExprBlock
+              (VarDecl __retagg_2)
+              (ExprStmt
+                (Assign
+                  (FieldAccess R.a
+                    (VarRef __retagg_2))
+                  (Construct M
+                    (IntConst 1))))
+              (ExprStmt
+                (Call M
+                  (UnaryOp AddrOf
+                    (FieldAccess R.b
+                      (VarRef __retagg_2)))))
+              (VarRef __retagg_2)))
+          (Cleanup
+            (ExprStmt
+              (Call ~M
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
+  (Function R::R
+    (Returns (Void))
+    (Param this (Pointer (Struct R)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Call M
+            (UnaryOp AddrOf
+              (FieldAccess R.a
+                (UnaryOp Deref
+                  (VarRef this))))))
+        (Try
+          (Block
+            (ExprStmt
+              (Call M
+                (UnaryOp AddrOf
+                  (FieldAccess R.b
+                    (UnaryOp Deref
+                      (VarRef this))))))
+            (Try
+              (Block)
+              (Catch
+                (Block
+                  (ExprStmt
+                    (Call ~M
+                      (UnaryOp AddrOf
+                        (FieldAccess R.b
+                          (UnaryOp Deref
+                            (VarRef this))))))
+                  (Throw)))))
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~M
+                  (UnaryOp AddrOf
+                    (FieldAccess R.a
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function R::~R
+    (Returns (Void))
+    (Param this (Pointer (Struct R)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~M
+            (UnaryOp AddrOf
+              (FieldAccess R.b
+                (UnaryOp Deref
+                  (VarRef this))))))
+        (ExprStmt
+          (Call ~M
+            (UnaryOp AddrOf
+              (FieldAccess R.a
+                (UnaryOp Deref
+                  (VarRef this))))))))))

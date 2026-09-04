@@ -1347,6 +1347,13 @@ struct ByValVerifier {
     // never changes `checked` / `bad`, so a kind's numbers stay
     // comparable across the whole B wave.
     std::function<bool(const IrNode&)> funnel_slot;
+    // #1050 B8 (d) — does this class have a copy/move constructor to
+    // run at all? A class passed by address for its DESTRUCTOR ONLY
+    // has none, and `own_into`'s `materialize_bitwise` arm parks the
+    // bitwise copy in a slot ON PURPOSE (D5 in
+    // docs/design/by-value-param-ownership.md). That `Materialize` is
+    // the funnel's own decision, not a bypass of it.
+    std::function<bool(Class*)> nontrivial_copy;
     const Function* fn = nullptr;
     std::size_t bad = 0;
     std::size_t checked = 0;
@@ -1359,6 +1366,15 @@ struct ByValVerifier {
     // `is_memberwise_seed` below: this is a MECHANISM, not a bypass,
     // so it is published on its own row instead of inflating `bad`.
     std::size_t exempt_memberwise_seed = 0;
+    // #1050 B8 (d) — the second named exemption: a `Materialize` the
+    // FUNNEL issued for a dtor-only class. Its child is a bitwise
+    // image because there is no constructor to call; counting it as a
+    // bypass double-counts a decision the funnel already published.
+    // BY DESIGN, not an open issue: docs/design/consolidation/
+    // ownership.md's D5 `materialize_bitwise` paragraph is where the
+    // rule is stated (the same mechanism the `VarDeclInit` residual is
+    // exempted for), so the row carries its reason instead of a bug id.
+    std::size_t exempt_dtor_only_bitwise = 0;
 
     // Is `t` a class this lowering passes / owns by address?
     Class* by_addr_class(TypePtr t) {
@@ -1456,6 +1472,34 @@ struct ByValVerifier {
                && rhs->children[0]->var_ref == fn->params[1].get();
     }
 
+    // #1050 B8 (d) — a CONDITIONAL of owned slots. `prvalue_result_slot`
+    // answers null for a `Ternary` (the conditional as a whole names no
+    // single slot), which is exactly why `own_into`'s `elide_conditional`
+    // arm exists — but when EVERY value arm is itself an object this
+    // lowering constructed, the conditional's value is one of those
+    // objects and no image of a live object is involved. The census
+    // used to read such a node as "a glvalue at a value slot"; it is
+    // the same shape `elide_conditional_into_slot` retargets. One arm
+    // that is NOT owned (`c ? a : T(9)`, [expr.cond]/4) still fails, so
+    // this narrows nothing the check was catching.
+    bool conditional_of_owned_slots(const IrNode& n) const {
+        if (n.kind != IrKind::Ternary || n.children.size() < 3) return false;
+        for (std::size_t i = 1; i < 3; ++i) {
+            const IrNode* arm = n.children[i].get();
+            while (arm && arm->kind == IrKind::LValueToRValue
+                   && arm->children.size() == 1 && arm->children[0]) {
+                arm = arm->children[0].get();
+            }
+            if (!arm) return false;
+            if (arm->kind == IrKind::Ternary) {
+                if (!conditional_of_owned_slots(*arm)) return false;
+                continue;
+            }
+            if (!owned_slot || !owned_slot(*arm)) return false;
+        }
+        return true;
+    }
+
     // #1050 B4 — does this `Return` read out the local it stamped?
     static bool returns_adopted_local(const IrNode& ret) {
         const IrNode* c = ret.children[0].get();
@@ -1485,6 +1529,7 @@ struct ByValVerifier {
         // and the bare `Construct` / `Materialize` both name a temp
         // `prvalue_result_slot` recognises as this lowering's object.
         if (owned_slot && owned_slot(*child)) return;
+        if (conditional_of_owned_slots(*child)) return;
         const ArgShape shape = classify_arg(*child);
         if (shape == ArgShape::Prvalue) return;
         ++per_bad[static_cast<std::size_t>(kind)];
@@ -1623,8 +1668,21 @@ struct ByValVerifier {
                 break;
             case IrKind::Materialize:
                 if (!n.children.empty()) {
-                    check_slot(n, n.children[0].get(),
-                               n.var_ref ? n.var_ref->type : n.type,
+                    TypePtr slot_t = n.var_ref ? n.var_ref->type : n.type;
+                    Class* cls = by_addr_class(slot_t);
+                    // #1050 B8 (d) — the funnel's OWN dtor-only park
+                    // (`materialize_bitwise`): it minted this slot and
+                    // stamped `owned_by_funnel`, and a class with no
+                    // callable copy/move ctor has no constructor to
+                    // run into it. A named exemption, not a bypass.
+                    if (cls && n.var_ref && n.var_ref->owned_by_funnel
+                        && nontrivial_copy && !nontrivial_copy(cls)) {
+                        ++per_checked[static_cast<std::size_t>(
+                            ConsumerKind::MaterializeInit)];
+                        ++exempt_dtor_only_bitwise;
+                        break;
+                    }
+                    check_slot(n, n.children[0].get(), slot_t,
                                ConsumerKind::MaterializeInit, "temp");
                 }
                 break;
@@ -1654,6 +1712,9 @@ void Lowerer::verify_by_value_args() {
     if (!on || !module_) return;
     ByValVerifier v;
     v.by_address = [this](Class* c) { return class_passed_by_address(c); };
+    v.nontrivial_copy = [this](Class* c) {
+        return class_has_nontrivial_copy_or_move(c);
+    };
     v.owned_slot = [this](const IrNode& n) { return prvalue_result_slot(n) != nullptr; };
     // The same bool-returning shape as `by_address` and `owned_slot`
     // (a `std::function` with a POINTER return is mis-lowered by
@@ -1707,6 +1768,10 @@ void Lowerer::verify_by_value_args() {
                  "skipped untyped value slots = %zu\n",
                  v.skipped_untyped_params, v.skipped_untyped_slots);
     // #1050 B8 step 3 — published, never folded into `AssignRhs bad`.
+    std::fprintf(stderr,
+                 "[ownership] exempt dtor-only bitwise copy "
+                 "(ownership.md D5, by design) = %zu\n",
+                 v.exempt_dtor_only_bitwise);
     std::fprintf(stderr, "[ownership] exempt memberwise-ctor seed = %zu\n",
                  v.exempt_memberwise_seed);
 }
