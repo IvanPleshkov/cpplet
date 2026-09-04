@@ -62,13 +62,21 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    IMPLICIT copy ctor must not make a class a non-aggregate —
    [dcl.init.aggr]/1 — so `W w{{I(3), I(4)}}` stays aggregate init) and
    **#1161** (above `kArrayMemberUnrollLimit` the copy/move body is a
-   counted LOOP, not a decline). **Ladder still owed.**
+   counted LOOP, not a decline). Landed a77a9883 (night 09-04, 3 review
+   rounds); ladder 851 / 68 200 / 564 vs 795 / 68 198 / 509: +54 = the
+   one loud reason (18 move-only element types × 3 dead `vector` bodies),
+   +3 = the patch's own new lower_collect.cpp calls hitting the
+   pre-existing `call_stmt`/`slot_lvalue` self-interp gap; left: #1163
+   (no unwinding of already-built array elements on a throwing element
+   ctor), #1161's kind-0 half.
    (b) `throw x;` runs NO copy constructor (#1149, 12 804
    `to_rvalue` calls at ONE site — the biggest remaining bypass; a new
    `ConsumerKind::ThrowObject` row of the funnel) — DONE e747a602; what it
    left: catch-by-VALUE is still a bitwise parameter image (the second
-   consumer), #1155 (the LAST-handler rule under a nested `throw;`), #1156
-   (handle-slot leak), #1157 (`p = nullptr` trap); (c) the three `decay` positions parked behind
+   consumer), #1155 + #1156 — DONE f7d99a9f (night 09-04: the holder count
+   is the one lifetime authority; #1159 = an abandoned unwind drops its
+   holder), #1157 (`p = nullptr` trap — fixed, ACCEPT-WITH-NOTES, server
+   gate + ladder running at 04:30; #1164 #1168 #1169 #1170 filed around it); (c) the three `decay` positions parked behind
    #1150 (user conversion operators are not applied at built-in operand
    positions — the fix is one contextual-conversion helper, then the
    refusals fire only on a class with no such conversion); (d) the
@@ -231,7 +239,7 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done, ladder-neutral (788, census identical by reason+file, 09-03) | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
 | B8 | close the door: `make_temp_slot`/`commit_temp` + `TempSpec`, `decay` refuses at 9 positions, seed exempt | done (Opus, 2 review rounds), ladder +1 = the census `fprintf` (#877) | 4df7cc34 09-03 | `run/local/1050-b8-appendix.md`; left: #1150 |
 | B8 rem. | the declared object stops declining (`decline_unconstructible` retired; `report_deleted_pick` is what is left) + **#1158** (memberwise copy/move of an array member no longer needs the element's DEFAULT ctor), **#1160** (an implicit copy ctor does not make a class a non-aggregate), **#1161** (above the unroll bound the memberwise body is a LOOP) | done, ladder OWED | 09-04 | census `VarDeclInit bad 206 → 5`; +33 loud, one new reason, dead `vector` bodies |
-| A9 | retire the A4 data (`Reach` first) | **3 of 9 retired**, byte-identical, ladder-neutral | fd63b69e 09-03 | `run/local/1049-a9-appendix.md`; next: each of the 6 alone, same recipe |
+| A9 | retire the A4 data (`Reach` first) | **4 of 9 retired** (`Reach`, `qualified_name_per_component`, `fill_strips_nested`, `DefaultsAt`), byte-identical, ladder-neutral; `FillGap` measured and STOPPED (23 captures move, 2 real key moves — an improvement candidate for its own laddered step, owner's call) | fd63b69e 09-03; e7f5c41d 09-04 | `run/local/1049-a9-appendix.md`, `1049-a9b-appendix.md`; left: `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set` |
 | A6 | IR class names fully qualified (#1037) | **open — Fable, ladder-gated** | — | moves dump goldens |
 | C4 | dependent-key hygiene (#991 #992 #1066 #1067) | **parked — Fable, ladder-gated** | — | `run/local/b4/c4-notes.md` |
 | C2 | stop minting half-types | **open — Fable** | — | untyped.md producers |
@@ -255,7 +263,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   12–14 TIMEOUTs under Mac load, each re-run alone with
   `tools/self-interp-tu.sh`, rc=0). A TIMEOUT is not a clean TU.
 - `tools/self-interp-ladder.sh` — last good **788 / 67 636 / 503 at
-  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions). Watch reasons:
+  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions) = 795 / 68 198 / 509 at e7f5c41d (A9b: histogram identical; +27 functions = #1155's interpreter containers) = **851 / 68 200 / 564 at a77a9883** (the decline flip: +54 loud `initializer of unique_ptr<…>: no callable copy constructor` in the 3 dead `const T&` bodies of `std::vector` × 18 element types, +3 `call target unresolved` = the patch's own new lower_collect.cpp calls hitting the pre-existing gap, `<untyped>.push_back` −1). Watch reasons:
   `(Reference ?).begin/.end` (51, #1066), `compound-assign` (25, #991),
   `method not found` (23), `<untyped>.push_back` (19), `p_` (18, #990),
   `stderr` (167, #877 — grows with every new `fprintf(stderr…)` in src/).
