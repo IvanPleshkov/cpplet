@@ -257,7 +257,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   `VarDeclInit bad 200` (`checked` is nondeterministic ±1 run to run — not
   a signal); `AssignRhs bad 222` with `exempt memberwise-ctor seed = 1267`
   since B8 (was 1487/1489 with the seed counted); `MaterializeInit bad 7`; `ThrowObject checked=3607 bad=0 funnel-issued=3607` since #1149. `CPPLET_DBG_UNTYPED=1` exempt/non-exempt totals
-  byte-identical since C5. `[key-stat]` 449 keys on
+  byte-identical since C5. `[key-stat]` 404 instances / 403 keys (09-04; 449 on 08-28) on
   `run/local/consolidation/spellers-probes/keys.in`; ONE `vector<…>` key on
   `run/local/1024-key3.cpp`.
 - Goldens: 57 dump goldens contain a `<`; A6 will move some — bless per
