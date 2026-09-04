@@ -278,7 +278,8 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
    (const T&)` / `insert` instantiated for a move-only `T` (copy deleted,
    the member never called — eager instantiation, the very reason for
    `decline_unconstructible`) and 5 dtor-only-class copies the binding
-   stores bitwise by design. A/B: 15 unit + 19 std files differ, every
+   stores bitwise by design. The 195 became the loud Placeholder in the
+   B8 remainder (step 8 below), leaving the 5. A/B: 15 unit + 19 std files differ, every
    hunk one of: `Block{VarDecl; Call}` → `VarDecl(Construct)`, a
    `Subscript`/`FieldAccess` glvalue → `Construct` copy, the `FieldAccess
    D.B` slice, temp renumbering (one lowering instead of two), a
@@ -407,6 +408,76 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
      every other row unchanged. The CATCH side is still a bypass — a by-value
      `catch (S s)` copies the object's bits with no constructor and gets no
      destructor of its own — and is a consumer of its own, not this row.
+   - **The declared object stops declining**: DONE (#1050 B8 remainder, on
+     #1127). B5 gave `ConsumerKind::VarDeclInit` one row the others did not
+     have, `decline_unconstructible`: no callable copy/move constructor for a
+     class that needs one → the funnel answered null and `lower_var_decl`'s
+     own `to_rvalue` tail bound the BITS, silently. It was kept for exactly
+     one reason — `C callable = *p;` in std/thread's `__thread_entry<C>`
+     copies an INSTANTIATED closure class, which came out of the late
+     `collect_classes` route with no synthesized special members at all
+     (#1127, fixed dbf5cac6). The trait is gone; what is left of it under the
+     name `report_deleted_pick` is the row's OTHER job, the C8 / P2573 report
+     for a DELETED pick at the declaration (`deleted_ctor_in_called_instance_
+     member`), still a per-row flag because turning it on for a parameter /
+     return / element would widen a compile-time rejection. Census over the
+     114-file corpus: `VarDeclInit bad 206 → 5`, every other row and every
+     `funnel-issued` / `exempt` / `skipped` total byte-identical; the 5 are
+     the dtor-only-class copies the `materialize_bitwise = false` arm
+     declines by design (`copy_init_from_static_cast_to_base_ref`). The
+     silent→loud conversion is +33 Placeholders on cps_interp.cpp, ALL of one
+     NEW reason (`initializer of unique_ptr<…>: no callable copy
+     constructor`) and all in the three `const T&` overloads of `std::vector`
+     — `push_back` (std/vector:465), `insert(pos, x)` (:527), `insert(pos, n,
+     x)` (:549) — eagerly instantiated for a move-only element and never
+     callable; clang never instantiates those bodies at all. No existing
+     reason grew. Goldens: `tree_ir/declared_object_unconstructible_refused`
+     (new), `tree_interp/declared_object_closure_copy_runs_ctor` (new, the
+     #1127 shape still runs the closure's copy ctor); no existing golden
+     moved. **The flip found one real bug** (#1158, fixed in the same step):
+     `array_member_calls`, the array arm of the memberwise copy/move body,
+     asked `array_fields_lowerable` — the DEFAULT-construction predicate,
+     which demands a callable default ctor on the ELEMENT because the
+     kind-0 prologue calls one, and answers for the whole class at once.
+     [class.copy.ctor]/14 copies an array member ELEMENT-WISE, direct-
+     initialising each element from the corresponding source element, so
+     no default ctor is involved. `struct W { Inner a[2]; };` with a
+     non-default-constructible `Inner` therefore got no per-element call,
+     `build_body` returned null for want of any subobject call, and `W`
+     came out with NO synthesized copy constructor at all — `W w2 = w;`
+     ran ZERO element copy constructors and copied the bits. The gate is
+     now split: kind 0 keeps `array_fields_lowerable` (it is also the stamp
+     the interpreter's #787 eager fill reads), kind 1/2 ask only the unroll
+     bound and a callable copy/move ctor on the element, PER FIELD. The
+     mainstream face is `std::array<T, N> b = a;` for a non-default-
+     constructible `T`. Goldens: `tree_interp/array_member_copy_ctor_
+     elementwise` and `…_stdarray` (both count ctors / copies / dtors and
+     agree with clang; both return 70 on the old compiler).
+     Two more bugs fell out of the WIDER synthesis, both fixed here:
+     **#1160** — the var-decl brace route tried `build_class_ctor_call_
+     block` first, and that probe lowers every element with `lower_expr`,
+     where a NESTED brace element has no target type and becomes the
+     `Placeholder "multi-element brace-init not yet supported"`; the probe
+     then accepted it as an untyped argument to the only arity-1
+     candidate, the freshly synthesized `W(const W&)`. Per
+     [dcl.init.aggr]/1 an IMPLICIT copy/move ctor never makes a class a
+     non-aggregate (nor does a user destructor), so the route now consults
+     the two predicates that already exist — the stamped
+     `Class::aggregate_verdict` (`semantics::classify_aggregate`, which
+     reads USER-declared ctors only) and `class_needs_ctor_call` with its
+     #466 copy/move carve-out — and hands a braced element back to the
+     aggregate route. [dcl.init.list]/3.2's copy leg (`W w{other};`) is
+     untouched: a braced-init-list has no type, so requiring one such
+     element is the exact discriminator. **#1161** — the array arm
+     DECLINED above `kArrayMemberUnrollLimit` (4096), so `struct W { I
+     a[5000]; }` got no copy ctor at all and `W w2 = w;` trapped at 4097
+     elements while 4096 ran. Above the bound the copy/move body is now a
+     counted LOOP (one `for` per dimension, index locals in the function
+     being built, one element ctor Call inside), same order and same call
+     count as the unrolled form; kind 0 keeps the bound, since the
+     interpreter's eager fill mirrors that prologue. Goldens:
+     `tree_interp/aggregate_brace_init_implicit_copy_ctor` (57 before) and
+     `tree_interp/array_member_copy_over_unroll_limit` (52 before).
 
 Each step gates alone: `./cpplet-test --suite tests/unit` + full `tests/std` +
 `tools/self-interp-rung.sh parser scopes`, plus one ladder run after 4, 5 and 7 (ownership/key

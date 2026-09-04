@@ -2735,6 +2735,48 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     for (const auto& c : args_holder.children) {
         if (c && c->kind == NodeKind::DesignatedInit) return nullptr;
     }
+    // #1160 — [dcl.init.aggr]/1: only a USER-DECLARED (or inherited)
+    // constructor makes a class a non-aggregate. An IMPLICIT copy /
+    // move constructor never does, and neither does a user
+    // destructor. `stamp_aggregate_verdicts` already stores that
+    // predicate's answer on the Class (verdict 0 = the stamp pass
+    // never reached this Class, which stays on the conservative path),
+    // and `class_needs_ctor_call` is the arity half of the same
+    // question with the copy/move carve-out (#466) already in it — so
+    // this asks the two predicates that exist, and adds none.
+    //
+    // Without the guard, a BRACED element that is itself a
+    // braced-init-list lowers to the `Placeholder "multi-element
+    // brace-init not yet supported"` this probe cheerfully accepts as
+    // an untyped argument, and the implicit copy constructor is then
+    // the sole arity-1 candidate: `struct W { I a[2]; ~W(){} }; W
+    // w{{I(3), I(4)}};` ran `W(const W&)` over a placeholder instead
+    // of initialising the array. It only surfaced once #1158 gave such
+    // a `W` a synthesized copy constructor at all — and only with the
+    // user destructor, because WITHOUT it the copy AND move ctors were
+    // both viable, the pick came out ambiguous, and the aggregate
+    // route was reached by accident.
+    //
+    // [dcl.init.list]/3.2's copy leg (`W w{other};`, a single element
+    // of the class's own or a derived type) is what the ctor route is
+    // still needed for here, and a braced-init-list HAS no type, so
+    // requiring one such element is exactly the discriminator: every
+    // other brace shape keeps today's ctor-first order untouched.
+    if (args_holder.kind == NodeKind::InitList
+        && cls->aggregate_verdict
+               == static_cast<signed char>(
+                      semantics::AggregateVerdict::Aggregate)) {
+        std::size_t live = 0;
+        bool any_braced_elem = false;
+        for (const auto& c : args_holder.children) {
+            if (!c) continue;
+            ++live;
+            if (c->kind == NodeKind::InitList) any_braced_elem = true;
+        }
+        if (any_braced_elem && !class_needs_ctor_call(cls, live)) {
+            return nullptr;
+        }
+    }
     // Lower args once up-front (un-decayed) so we can both type-
     // rank the candidate ctors and reuse the IR nodes for the
     // call. Bail on null lowerings to mirror the previous

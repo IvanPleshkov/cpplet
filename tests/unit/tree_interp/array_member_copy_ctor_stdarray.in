@@ -1,0 +1,31 @@
+// #1158, the mainstream twin of `array_member_copy_ctor_elementwise`:
+// `std::array<T, N>` IS a class with one builtin-array member, so a
+// `std::array` of a non-default-constructible element copied at a
+// declared object is the shape every real program hits. Before the fix
+// `array<Inner, 2>` got no synthesized copy constructor and `b = a`
+// copied the bits, running zero element copy constructors (70 here).
+// Success = 42; clang agrees.
+#include <array>
+
+int ctors = 0, copies = 0, dtors = 0;
+
+struct Inner {
+    int v;
+    Inner(int x) : v(x) { ctors = ctors + 1; }
+    Inner(const Inner& o) : v(o.v) { copies = copies + 1; }
+    ~Inner() { dtors = dtors + 1; }
+};
+
+int main() {
+    {
+        std::array<Inner, 2> a{Inner(3), Inner(4)};
+        std::array<Inner, 2> b = a;
+        // 50: the copy did not carry the elements' values
+        if (b[1].v != 4) return 50;
+    }
+    // 70+n: the copy ran n element copy constructors instead of >= 2
+    if (copies < 2) return 70 + copies;
+    // 80: every constructed Inner must be destroyed exactly once
+    if (ctors + copies != dtors) return 80;
+    return 42;
+}

@@ -3065,7 +3065,11 @@ void Lowerer::synthesize_implicit_constructors() {
         // the forwarding call `inh_call` builds instead of a default
         // ctor call, every other subobject is initialised exactly as
         // in the `kind == 0` (default) body ([class.inhctor.init]/1).
-        auto build_body = [&](int kind, Variable* this_v,
+        // #1161 — `owner_fn` is the Function this body is being built
+        // FOR: above `kArrayMemberUnrollLimit` the array arm emits a
+        // counted loop instead of N statements, and the loop's index
+        // variables have to live in that function's `locals`.
+        auto build_body = [&](Function* owner_fn, int kind, Variable* this_v,
                                Variable* other_v,
                                Variable* most_derived,
                                Class* inh_base = nullptr,
@@ -3133,11 +3137,50 @@ void Lowerer::synthesize_implicit_constructors() {
                 // element ctor at all" question belong to the one
                 // predicate the interpreter is stamped from; asking it
                 // here is what keeps the two sides from disagreeing.
+                //
+                // #1158 — but that predicate is the DEFAULT-construction
+                // question, and only the kind-0 body asks it. It demands
+                // a callable DEFAULT ctor on the element (the prologue
+                // emitter calls one) and answers for the whole class at
+                // once, because it doubles as the stamp the
+                // interpreter's #787 eager fill reads. A COPY or MOVE
+                // constructs each element from the CORRESPONDING element
+                // of the source ([class.copy.ctor]/14 — direct-
+                // initialisation, element by element); no default ctor
+                // is involved, so gating kind 1/2 on it was wrong.
+                // `struct W { Inner a[2]; };` with an `Inner` that has
+                // no default ctor got no per-element call, `build_body`
+                // then found no subobject needing one and returned null,
+                // and the class ended up with NO synthesized copy ctor
+                // at all — a bitwise image, silent before the #1050 B8
+                // decline flip and a loud refusal after it. What a
+                // copy/move genuinely needs is only the unroll bound and
+                // a callable copy/move ctor on the element, asked PER
+                // FIELD (a sibling array field's missing default ctor is
+                // none of this field's business).
+                std::size_t extents = 1;
+                bool zero_dim = false;
+                for (std::uint32_t d : dims) {
+                    if (d == 0) { zero_dim = true; break; }
+                    extents *= static_cast<std::size_t>(d);
+                }
+                // #1161 — above the unroll bound a copy/move does NOT
+                // decline: it emits a counted LOOP instead of `extents`
+                // statements (below). Declining here left `struct W { I
+                // a[5000]; }` with no synthesized copy ctor at all,
+                // which the #1050 B8 flip then refuses at a declared
+                // object — a valid program (`W w2 = w;`, 42 under clang
+                // and under the pre-flip compiler) turned into a trap
+                // at 4097 elements while 4096 ran. The bound is about
+                // how much IR to EMIT, never about what C++ means.
+                const bool within_bound =
+                    !zero_dim && extents <= kArrayMemberUnrollLimit;
+                const bool gate = kind == 0 ? array_fields_lowerable(c)
+                                            : !zero_dim;
                 Function* ec =
-                    array_fields_lowerable(c)
-                        ? pick_effective(elem->class_def,
-                                         probe_for(elem->class_def))
-                        : nullptr;
+                    gate ? pick_effective(elem->class_def,
+                                          probe_for(elem->class_def))
+                         : nullptr;
                 if (!ec) {
                     // A kind-0 (default) decline is the one that would
                     // leave the elements unconstructed, so it raises
@@ -3184,6 +3227,109 @@ void Lowerer::synthesize_implicit_constructors() {
                     addr->children.push_back(std::move(cur));
                     return addr;
                 };
+                // #1161 — the LOOP form, for a copy/move whose extent
+                // is past the unroll bound. One counted `for` per
+                // dimension, index locals owned by the function being
+                // built, and one element ctor Call in the innermost
+                // body: `for (k0) for (k1) I::I(&this->a[k0][k1],
+                // &other.a[k0][k1]);`. Same element order, same
+                // constructor, same number of calls as the unrolled
+                // form — only the IR is O(dims) instead of O(extents).
+                // (kind 0 never reaches here: `array_fields_lowerable`
+                // still enforces the bound for the default body, whose
+                // prologue the interpreter's eager fill mirrors.)
+                if (!within_bound) {
+                    if (!owner_fn) return false;
+                    std::vector<Variable*> idx;
+                    for (std::size_t d = 0; d < dims.size(); ++d) {
+                        auto iv = std::make_unique<Variable>();
+                        iv->name = st_.intern("__arr_i");
+                        iv->type = idx_t;
+                        iv->start_loc = c->start_loc;
+                        iv->ast_back = anchor;
+                        idx.push_back(iv.get());
+                        owner_fn->locals.push_back(std::move(iv));
+                    }
+                    // `&obj->f[k0][k1]…` with the loop variables as
+                    // the subscripts — `elem_addr`'s shape with a
+                    // `VarRef` read where it puts an `IntConst`.
+                    auto elem_addr_dyn = [&](Variable* obj) -> IrNodePtr {
+                        IrNodePtr cur =
+                            slot_lvalue(obj, c, fidx, ft, *anchor);
+                        for (std::size_t d = 0; d < dims.size(); ++d) {
+                            TypePtr cur_t = cur->type;
+                            TypePtr next_t =
+                                (cur_t && cur_t->kind == TypeKind::Array)
+                                    ? cur_t->array.elem : nullptr;
+                            auto subs = make_node(IrKind::Subscript, *anchor);
+                            subs->type = next_t;
+                            subs->children.push_back(std::move(cur));
+                            auto kref = make_node(IrKind::VarRef, *anchor);
+                            kref->var_ref = idx[d];
+                            kref->type = idx_t;
+                            auto rd = make_node(IrKind::LValueToRValue,
+                                                *anchor);
+                            rd->type = idx_t;
+                            rd->children.push_back(std::move(kref));
+                            subs->children.push_back(std::move(rd));
+                            cur = std::move(subs);
+                        }
+                        auto addr = make_node(IrKind::UnaryOp, *anchor);
+                        addr->un_op = UnOp::AddrOf;
+                        addr->type = elem_ptr;
+                        addr->children.push_back(std::move(cur));
+                        return addr;
+                    };
+                    IrNodePtr src_addr =
+                        (kind == 0) ? nullptr : elem_addr_dyn(other_v);
+                    IrNodePtr inner = make_node(IrKind::Block, *anchor);
+                    inner->children.push_back(call_stmt(
+                        ec, elem_addr_dyn(this_v), std::move(src_addr),
+                        /*subobject=*/false, *anchor));
+                    for (std::size_t d = dims.size(); d > 0; --d) {
+                        const std::size_t di = d - 1;
+                        auto decl = make_node(IrKind::VarDecl, *anchor);
+                        decl->var_ref = idx[di];
+                        auto zero = make_node(IrKind::IntConst, *anchor);
+                        zero->int_value = 0;
+                        zero->type = idx_t;
+                        decl->children.push_back(std::move(zero));
+
+                        auto kref = make_node(IrKind::VarRef, *anchor);
+                        kref->var_ref = idx[di];
+                        kref->type = idx_t;
+                        auto rd = make_node(IrKind::LValueToRValue, *anchor);
+                        rd->type = idx_t;
+                        rd->children.push_back(std::move(kref));
+                        auto lim = make_node(IrKind::IntConst, *anchor);
+                        lim->int_value =
+                            static_cast<std::int64_t>(dims[di]);
+                        lim->type = idx_t;
+                        auto cond = make_node(IrKind::BinaryOp, *anchor);
+                        cond->bin_op = BinOp::Lt;
+                        cond->type = module_->types.bool_t();
+                        cond->children.push_back(std::move(rd));
+                        cond->children.push_back(std::move(lim));
+
+                        auto sref = make_node(IrKind::VarRef, *anchor);
+                        sref->var_ref = idx[di];
+                        sref->type = idx_t;
+                        auto step = make_node(IrKind::UnaryOp, *anchor);
+                        step->un_op = UnOp::PreInc;
+                        step->type = idx_t;
+                        step->children.push_back(std::move(sref));
+
+                        auto loop = make_node(IrKind::For, *anchor);
+                        loop->children.push_back(std::move(decl));
+                        loop->children.push_back(std::move(cond));
+                        loop->children.push_back(std::move(step));
+                        loop->children.push_back(std::move(inner));
+                        inner = make_node(IrKind::Block, *anchor);
+                        inner->children.push_back(std::move(loop));
+                    }
+                    body->children.push_back(std::move(inner));
+                    return true;
+                }
                 for (std::size_t f = 0; f < total; ++f) {
                     IrNodePtr src_addr =
                         (kind == 0) ? nullptr : elem_addr(other_v, f);
@@ -3386,7 +3532,7 @@ void Lowerer::synthesize_implicit_constructors() {
         // ---- default ctor ------------------------------------------
         if (fill_default) {
             fill_default->body = build_body(
-                0, fill_default->params[0].get(), nullptr,
+                fill_default, 0, fill_default->params[0].get(), nullptr,
                 fill_default->most_derived_local);
             if (fill_default->body) {
                 fill_default->synth_default_ctor_body = true;   // #787
@@ -3394,7 +3540,7 @@ void Lowerer::synthesize_implicit_constructors() {
         } else if (!has_any_ctor) {
             Function* fn = new_ctor_fn(false, false);
             Variable* md = add_most_derived(fn);
-            fn->body = build_body(0, fn->params[0].get(), nullptr, md);
+            fn->body = build_body(fn, 0, fn->params[0].get(), nullptr, md);
             if (!fn->body) discard_last_fn();
             else fn->synth_default_ctor_body = true;            // #787
         }
@@ -3416,12 +3562,12 @@ void Lowerer::synthesize_implicit_constructors() {
         if (fill_copy) {
             if (fillable(fill_copy)) {
                 fill_copy->body = build_body(
-                    1, fill_copy->params[0].get(),
+                    fill_copy, 1, fill_copy->params[0].get(),
                     fill_copy->params[1].get(), nullptr);
             }
         } else if (!has_copy && !has_move) {
             Function* fn = new_ctor_fn(true, false);
-            fn->body = build_body(1, fn->params[0].get(),
+            fn->body = build_body(fn, 1, fn->params[0].get(),
                                   fn->params[1].get(), nullptr);
             if (!fn->body) discard_last_fn();
         }
@@ -3433,12 +3579,12 @@ void Lowerer::synthesize_implicit_constructors() {
         if (fill_move) {
             if (fillable(fill_move)) {
                 fill_move->body = build_body(
-                    2, fill_move->params[0].get(),
+                    fill_move, 2, fill_move->params[0].get(),
                     fill_move->params[1].get(), nullptr);
             }
         } else if (!has_move && !has_copy && !has_own_dtor) {
             Function* fn = new_ctor_fn(true, true);
-            fn->body = build_body(2, fn->params[0].get(),
+            fn->body = build_body(fn, 2, fn->params[0].get(),
                                   fn->params[1].get(), nullptr);
             if (!fn->body) discard_last_fn();
         }
@@ -3794,8 +3940,8 @@ void Lowerer::synthesize_implicit_constructors() {
                     stmt->children.push_back(std::move(call));
                     return stmt;
                 };
-                raw->body = build_body(0, raw->params[0].get(), nullptr,
-                                       md, base, &forward);
+                raw->body = build_body(raw, 0, raw->params[0].get(),
+                                       nullptr, md, base, &forward);
                 if (raw->body) raw->synth_default_ctor_body = true;  // #787
             }
         }

@@ -456,18 +456,26 @@ struct OwnTraits {
     // parameter / element passes through is unchanged.
     bool        nrvo = false;
     bool        elide_conditional = false;
-    // #1050 B5 — when the copy/move stage finds NO callable constructor
-    // for a class that needs one, DECLINE (the raw value goes back to
-    // the consumer's bitwise tail) instead of refusing with a
-    // Placeholder. True for the declared object only: that is the
-    // exact gate the CB-126 / CB-188 / #469 legs had (`ctor &&
-    // ctor->ast_back`, else the bitwise fallback), and cpplet's own
-    // std/thread depends on it today — `C callable = *p;` in
-    // `__thread_entry<C>` copies an INSTANTIATED closure class that
-    // gets no synthesized special members at all (#1127). The census
-    // still counts every such store as `bad`; B8 flips this to false
-    // once #1127 is fixed. Every other row stays loud (#1019).
-    bool        decline_unconstructible = false;
+    // #1050 B8 remainder — what is LEFT of B5's
+    // `decline_unconstructible` once the decline itself is gone. B5
+    // kept a bitwise tail for the declared object because `C callable
+    // = *p;` in std/thread's `__thread_entry<C>` copied an
+    // INSTANTIATED closure class with no synthesized special members
+    // at all (#1127); that is fixed (dbf5cac6), so the declared object
+    // is now as loud as every other row (#1019: a class with no
+    // callable copy/move constructor is a Placeholder, never a silent
+    // bitwise image).
+    //
+    // The row still owns ONE thing the other rows do not: the C8 /
+    // P2573 report for a DELETED pick. `S b = a;` with `S(const S&) =
+    // delete` is ill-formed at the DECLARATION, and that is where the
+    // ctor-call route reported it before B5 moved the shape onto the
+    // funnel (`deleted_ctor_in_called_instance_member`). It stays a
+    // per-row trait rather than becoming unconditional because turning
+    // it on for a parameter / return / element would WIDEN a
+    // compile-time rejection into positions that answer with a
+    // Placeholder today — a separate step with its own std gate.
+    bool        report_deleted_pick = false;
 };
 
 OwnTraits traits_for(ConsumerKind kind) {
@@ -515,7 +523,10 @@ OwnTraits traits_for(ConsumerKind kind) {
         // IS the implicit copy constructor (same reading as `Assign` /
         // `New`). No NRVO (a declaration is never a return), and the
         // conditional is retargeted arm by arm at `into` through
-        // `elide_prvalue_into`, not parked in a fresh slot.
+        // `elide_prvalue_into`, not parked in a fresh slot. Since the
+        // B8 remainder it does NOT decline an unconstructible class
+        // either (#1127 fixed): the last flag is the deleted-pick
+        // report, not a bitwise tail.
         case ConsumerKind::VarDeclInit:
             return OwnTraits{TypePos::InitValue,
                              "initializer of ", true, false, false,
@@ -800,11 +811,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                 raw, target, src,
                 static_cast<int>(ArgShape::AliasImage),
                 /*reg=*/policy == SlotPolicy::FullExpr, tr.what, nullptr, cat,
-                into, tr.decline_unconstructible);
-            if (!built && tr.decline_unconstructible) {
-                return OwnedValue(std::move(raw), target, nullptr,
-                                  OwnDecision::Declined, policy, kind);
-            }
+                into, tr.report_deleted_pick);
             if (!built || built->kind == IrKind::Placeholder) {
                 return OwnedValue(std::move(built), target, nullptr,
                                   OwnDecision::Refused, policy, kind);
@@ -852,12 +859,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     IrNodePtr built = copy_or_move_into_slot(
         raw, target, src, static_cast<int>(shape),
         /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t, cat,
-        into, tr.decline_unconstructible);
-    if (!built && tr.decline_unconstructible) {
-        // The CB-126-era bitwise fallback, by name (see `OwnTraits`).
-        return OwnedValue(std::move(raw), target, nullptr,
-                          OwnDecision::Declined, policy, kind);
-    }
+        into, tr.report_deleted_pick);
     if (!built || built->kind == IrKind::Placeholder) {
         return OwnedValue(std::move(built), target, nullptr,
                           OwnDecision::Refused, policy, kind);
@@ -946,7 +948,7 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                           bool reg, const char* what,
                                           TypePtr peeled_ref_t,
                                           InitCategory cat, Variable* into,
-                                          bool decline_unconstructible) {
+                                          bool report_deleted_pick) {
     Class* cls = param_t->class_def;
     const ArgShape shape = static_cast<ArgShape>(shape_i);
     // An image is copied from whatever it is an image of: a mixed
@@ -1008,12 +1010,14 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
     Function* ctor = pick_constructor(cls, std::vector<TypePtr>{probe});
     // #1050 B5 — the declared object keeps the C8 / P2573 diagnostic the
     // ctor-call route used to emit for it: a DELETED copy/move ctor is
-    // reported at the declaration (the report itself is one-sided — it
-    // is filtered for an instance member nothing calls, which is why
-    // `vector<unique_ptr<T>>::push_back(const T&)` compiles), and the
-    // value then declines as an unconstructible one (below) rather than
-    // minting a Placeholder inside a body that may never run.
-    if (decline_unconstructible && ctor && ctor->ast_back
+    // reported at the declaration. The report is one-sided by
+    // construction — `report_lowering_error` DEFERS it inside a
+    // template-instance member body and drops it if nothing calls the
+    // member, which is why `vector<unique_ptr<T>>::push_back(const T&)`
+    // still compiles. Since the B8 remainder the value no longer
+    // declines behind it: the loud Placeholder below is the answer, in
+    // a body that may never run (#1019).
+    if (report_deleted_pick && ctor && ctor->ast_back
         && ctor->ast_back->is_deleted) {
         // At the DECLARATION (the variable's own AST), where the
         // ctor-call route reported it, not at the initializer.
@@ -1046,10 +1050,6 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
             mat->children.push_back(to_rvalue(std::move(arg)));
             return mat;
         }
-        // #1050 B5 — the declared object keeps its bitwise fallback
-        // (`OwnTraits::decline_unconstructible`, #1127): answer null
-        // with `arg` untouched and let the funnel decline.
-        if (decline_unconstructible) return nullptr;
         // Loud, never a raw copy: a by-address class whose copy/move
         // cannot run has no honest value image.
         std::string reason = what;

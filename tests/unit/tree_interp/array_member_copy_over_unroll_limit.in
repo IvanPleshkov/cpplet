@@ -1,0 +1,46 @@
+// #1161 — the memberwise copy/move body unrolls one constructor call
+// per element, and `kArrayMemberUnrollLimit` (4096) caps how much IR
+// that is worth. The cap used to make the array arm DECLINE, so a
+// class whose only field is a big class array got no synthesized copy
+// constructor at all: `W w2 = w;` copied the bits (silently before the
+// #1050 B8 flip, a loud refusal after it) at 4097 elements while 4096
+// ran. The bound is about how much IR to EMIT, never about what C++
+// means — above it the body is now a counted LOOP, same element order
+// and same number of calls.
+// Success = 42; clang agrees on every count.
+int copies = 0;
+
+struct I {
+    int v;
+    I() : v(0) {}
+    I(const I& o) : v(o.v) { copies = copies + 1; }
+};
+
+// 5000 > 4096: the loop form. 2x3 stays unrolled and pins that the
+// two forms agree.
+struct Big  { I a[5000]; };
+struct Wide { I a[2][3]; };
+
+int main() {
+    static Big w;
+    w.a[0].v = 7;
+    w.a[4999].v = 9;
+    static Big w2 = w;
+    // 50/51: the loop must copy every element, first and last included
+    if (w2.a[0].v != 7) return 50;
+    if (w2.a[4999].v != 9) return 51;
+    // 52: exactly one element copy constructor per element
+    if (copies != 5000) return 52;
+
+    copies = 0;
+    Wide u;
+    u.a[0][0].v = 1;
+    u.a[1][2].v = 6;
+    Wide u2 = u;
+    // 53/54: the unrolled multi-dimensional form still agrees
+    if (u2.a[1][2].v != 6) return 53;
+    if (u2.a[0][0].v != 1) return 54;
+    // 55: 2 * 3 element copies
+    if (copies != 6) return 55;
+    return 42;
+}

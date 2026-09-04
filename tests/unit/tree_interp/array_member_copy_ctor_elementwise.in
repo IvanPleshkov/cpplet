@@ -1,0 +1,40 @@
+// #1158 — [class.copy.ctor]/14: an array member is copied ELEMENT-WISE,
+// each element direct-initialised from the corresponding element of the
+// source. No DEFAULT constructor is involved, so the memberwise
+// copy/move body must not be gated on one. It was: `array_member_calls`
+// asked `array_fields_lowerable`, which demands a callable default ctor
+// on the element because the DEFAULT body's prologue calls one. With
+// `Inner` having none, no per-element call was emitted, `build_body`
+// found no subobject needing a call and returned null, and `WithArr`
+// came out with NO synthesized copy constructor at all `(Methods
+// ~WithArr)` — so `WithArr w2 = w;` was a bitwise image that ran ZERO
+// copy constructors (this test returns 70 on such a compiler). Found
+// by the #1050 B8 decline flip, which turned that silent image into a
+// loud refusal.
+// Success = 42; clang agrees on all three counts.
+int ctors = 0, copies = 0, dtors = 0;
+
+struct Inner {
+    int v;
+    Inner(int x) : v(x) { ctors = ctors + 1; }
+    Inner(const Inner& o) : v(o.v) { copies = copies + 1; }
+    ~Inner() { dtors = dtors + 1; }
+};
+
+struct WithArr { Inner a[2]; };
+
+int main() {
+    {
+        WithArr w{{Inner(3), Inner(4)}};
+        WithArr w2 = w;
+        // 50: the copy did not carry the elements' values
+        if (w2.a[1].v != 4) return 50;
+    }
+    // 60+n: the two aggregate elements were not built by Inner(int)
+    if (ctors != 2) return 60 + ctors;
+    // 70+n: the copy ran n element copy constructors instead of 2
+    if (copies != 2) return 70 + copies;
+    // 80+n: four Inner objects existed, four must be destroyed
+    if (dtors != 4) return 80 + dtors;
+    return 42;
+}

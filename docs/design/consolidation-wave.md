@@ -46,9 +46,24 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    pattern (a stub write with the name in it did it once). Long server
    steps go under `nohup`; a poller can launch the next chain itself.
 2. **B8 — landed 4df7cc34 (09-03)**; what it left: (a) B5's
-   `decline_unconstructible` is still `false` (lower_byval.cpp ~:470) —
-   #1127 is fixed, so the flip is now an ordinary step: flip, full std,
-   census, ladder; (b) `throw x;` runs NO copy constructor (#1149, 12 804
+   `decline_unconstructible` — DONE 09-04 (the declared object no longer
+   declines an unconstructible class; the trait is gone, only its
+   deleted-pick report survives as `report_deleted_pick`). Census
+   `VarDeclInit bad 206 → 5` (the 5 = the dtor-only `materialize_bitwise`
+   arm), every other row identical; +33 loud Placeholders on
+   cps_interp.cpp, all ONE new reason in `vector`'s three `const T&`
+   overloads instantiated for a move-only element (dead bodies clang never
+   instantiates). The flip FOUND one real bug and it is fixed in the same
+   step: #1158, the memberwise copy/move body gated its array arm on the
+   DEFAULT-construction predicate, so a class with an array member whose
+   element has no default ctor got no synthesized copy ctor at all and was
+   copied bitwise (`std::array<T,N> b = a;` is the mainstream face). The
+   wider synthesis then exposed two more, also fixed here: **#1160** (an
+   IMPLICIT copy ctor must not make a class a non-aggregate —
+   [dcl.init.aggr]/1 — so `W w{{I(3), I(4)}}` stays aggregate init) and
+   **#1161** (above `kArrayMemberUnrollLimit` the copy/move body is a
+   counted LOOP, not a decline). **Ladder still owed.**
+   (b) `throw x;` runs NO copy constructor (#1149, 12 804
    `to_rvalue` calls at ONE site — the biggest remaining bypass; a new
    `ConsumerKind::ThrowObject` row of the funnel) — DONE e747a602; what it
    left: catch-by-VALUE is still a bitwise parameter image (the second
@@ -214,7 +229,8 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | B4 | return object through the funnel; NRVO/conditional elision as traits | done, ladder-neutral (788, census identical by reason+file, 09-03) | 1fedd245 08-30 | census `ReturnValue bad 904 → 6`; closes #1019 #1123; filed #1141–#1143 |
 | B5 | declared object through the funnel (`into = v`), one IR form | done, ladder-neutral (788, census identical by reason+file, 09-03) | d361c58a 08-30 | census `VarDeclInit bad 238 → 200`; interp `in_place_init_var` / `construct_slot` |
 | B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done, ladder-neutral (788, census identical by reason+file, 09-03) | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
-| B8 | close the door: `make_temp_slot`/`commit_temp` + `TempSpec`, `decay` refuses at 9 positions, seed exempt | done (Opus, 2 review rounds), ladder +1 = the census `fprintf` (#877) | 4df7cc34 09-03 | `run/local/1050-b8-appendix.md`; left: `decline_unconstructible` flip, #1149 #1150 |
+| B8 | close the door: `make_temp_slot`/`commit_temp` + `TempSpec`, `decay` refuses at 9 positions, seed exempt | done (Opus, 2 review rounds), ladder +1 = the census `fprintf` (#877) | 4df7cc34 09-03 | `run/local/1050-b8-appendix.md`; left: #1150 |
+| B8 rem. | the declared object stops declining (`decline_unconstructible` retired; `report_deleted_pick` is what is left) + **#1158** (memberwise copy/move of an array member no longer needs the element's DEFAULT ctor), **#1160** (an implicit copy ctor does not make a class a non-aggregate), **#1161** (above the unroll bound the memberwise body is a LOOP) | done, ladder OWED | 09-04 | census `VarDeclInit bad 206 → 5`; +33 loud, one new reason, dead `vector` bodies |
 | A9 | retire the A4 data (`Reach` first) | **3 of 9 retired**, byte-identical, ladder-neutral | fd63b69e 09-03 | `run/local/1049-a9-appendix.md`; next: each of the 6 alone, same recipe |
 | A6 | IR class names fully qualified (#1037) | **open — Fable, ladder-gated** | — | moves dump goldens |
 | C4 | dependent-key hygiene (#991 #992 #1066 #1067) | **parked — Fable, ladder-gated** | — | `run/local/b4/c4-notes.md` |
@@ -224,7 +240,7 @@ had 0 diffs and no golden moved. Landing evidence per step:
 
 Dependencies still in force: A9 before A6 (A6 moves keys; A9 must measure
 against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
-`decline_unconstructible` flip needed #1127 — fixed 09-03, the flip is open.
+`decline_unconstructible` flip needed #1127 — fixed 09-03, flipped 09-04.
 
 ## 4. Gates and measures — current baselines
 
@@ -254,8 +270,10 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   (`bash run/local/1050-census.sh <bin> <out> run/local/b4/corpus.txt`,
   last `run/local/b4/census-b7.txt`): `Call`/`VirtualCall`/`Construct`/
   `New`/`AggregateElement`/`NewInit` bad = 0; `ReturnValue bad 6`;
-  `VarDeclInit bad 200` (`checked` is nondeterministic ±1 run to run — not
-  a signal); `AssignRhs bad 222` with `exempt memberwise-ctor seed = 1267`
+  `VarDeclInit bad 5` since the B8 remainder (was 206 at e747a602: the
+  dropped 201 are the `vector` `const T&` bodies, now loud; `checked` is
+  nondeterministic ±1 run to run — not a signal);
+  `AssignRhs bad 216` with `exempt memberwise-ctor seed = 1269`
   since B8 (was 1487/1489 with the seed counted); `MaterializeInit bad 7`; `ThrowObject checked=3607 bad=0 funnel-issued=3607` since #1149. `CPPLET_DBG_UNTYPED=1` exempt/non-exempt totals
   byte-identical since C5. `[key-stat]` 404 instances / 403 keys (09-04; 449 on 08-28) on
   `run/local/consolidation/spellers-probes/keys.in`; ONE `vector<…>` key on

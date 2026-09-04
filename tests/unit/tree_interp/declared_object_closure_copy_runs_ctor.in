@@ -1,0 +1,33 @@
+// #1050 B8 remainder, positive twin — the flip that made the declared
+// object loud is only safe because #1127 is fixed (dbf5cac6): an
+// INSTANTIATED closure class now gets its synthesized special members
+// from the late `collect_classes` route. `C callable = *p;` is the
+// shape std/thread's `__thread_entry<C>` uses, and it must still run
+// the closure's copy constructor rather than refuse.
+// Success = 42.
+int copies = 0;
+
+struct Tracked {
+    int v;
+    Tracked(int x) : v(x) {}
+    Tracked(const Tracked& o) : v(o.v) { copies = copies + 1; }
+    ~Tracked() {}
+};
+
+template <typename C>
+int thread_entry(C* p) {
+    C callable = *p;   // copy an instantiated closure at a declaration
+    return callable();
+}
+
+int main() {
+    Tracked t(7);
+    auto lam = [t]() { return t.v; };
+    int before = copies;
+    int r = thread_entry(&lam);
+    // 50: the copied closure lost its capture (or never ran)
+    if (r != 7) return 50;
+    // 51: the declared object did not run the closure's copy ctor
+    if (copies != before + 1) return 51;
+    return 42;
+}

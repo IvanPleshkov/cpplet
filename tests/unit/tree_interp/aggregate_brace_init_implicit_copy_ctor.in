@@ -1,0 +1,50 @@
+// #1160 — [dcl.init.aggr]/1: only a USER-DECLARED (or inherited)
+// constructor makes a class a non-aggregate. An IMPLICIT copy/move
+// constructor does not, and neither does a user destructor. The
+// var-decl brace route tried `build_class_ctor_call_block` FIRST, and
+// that probe lowers each element with `lower_expr`: a nested brace
+// element has no target type there, so it became the
+// `Placeholder "multi-element brace-init not yet supported"` the probe
+// then happily accepted as an untyped argument to the only arity-1
+// candidate — the implicit `W(const W&)`. `W w{{I(3), I(4)}}` ran a
+// copy constructor over a placeholder instead of initialising the
+// array, and trapped.
+//
+// The user destructor is what made it visible: WITHOUT `~W(){}` the
+// class also gets an implicit MOVE ctor, both were viable for the
+// untyped argument, the pick came out ambiguous and the aggregate
+// route was reached by accident. So this test keeps `~W(){}`; the
+// no-dtor twin is the second block below.
+// Success = 42.
+int copies = 0, dtors = 0;
+
+struct I {
+    int v;
+    I(int x) : v(x) {}
+    I(const I& o) : v(o.v) { copies = copies + 1; }
+};
+
+struct W  { I a[2]; ~W() { dtors = dtors + 1; } };   // implicit copy ctor only
+struct W2 { I a[2]; };                               // implicit copy AND move
+
+int main() {
+    {
+        W w{{I(3), I(4)}};
+        // 50: the nested brace list did not reach the array member
+        if (w.a[0].v != 3) return 50;
+        if (w.a[1].v != 4) return 51;
+    }
+    // 52: aggregate initialisation must run NO copy constructor
+    if (copies != 0) return 52;
+    // 53: the user destructor must still run once
+    if (dtors != 1) return 53;
+    W2 w2{{I(5), I(6)}};
+    if (w2.a[1].v != 6) return 54;
+    if (copies != 0) return 55;
+    // the [dcl.init.list]/3.2 copy leg must still take the ctor route
+    W2 w3{w2};
+    if (w3.a[1].v != 6) return 56;
+    // 57: `W2 w3{w2}` is a COPY — two element copy ctors, not aggregate
+    if (copies != 2) return 57;
+    return 42;
+}

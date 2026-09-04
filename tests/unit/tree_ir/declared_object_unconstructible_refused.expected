@@ -1,0 +1,67 @@
+(Module
+  (Class MO
+    (Field v (Int 32 signed))
+    (Methods MO ~MO MO))
+  (Class Box<MO>
+    (Methods copy_it ~Box<MO>))
+  (Function MO::MO
+    (Returns (Void))
+    (Param this (Pointer (Struct MO)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess MO.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 1))))))
+  (Function MO::~MO
+    (Returns (Void))
+    (Param this (Pointer (Struct MO)))
+    (Body
+      (Block)))
+  (Function MO::MO
+    (Returns (Void))
+    (Param this (Pointer (Struct MO)))
+    (Param  (Reference (Struct MO)))
+    (Local __most_derived (Bool)))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local b (Struct Box<MO>))
+    (Body
+      (Block
+        (VarDecl b)
+        (ExprStmt
+          (LValueToRValue
+            (VarRef b)))
+        (Return
+          (IntConst 0))
+        (Cleanup
+          (ExprStmt
+            (Call ~Box<MO>
+              (UnaryOp AddrOf
+                (VarRef b))))))))
+  (Function Box<MO>::copy_it
+    (Returns (Void))
+    (Param this (Pointer (Struct Box<MO>)))
+    (Param x (Reference (Struct MO)))
+    (Local tmp (Struct MO))
+    (Body
+      (Block
+        (VarDecl tmp
+          (Placeholder "initializer of MO: no callable copy constructor" @24:40))
+        (ExprStmt
+          (LValueToRValue
+            (VarRef tmp)))
+        (Cleanup
+          (ExprStmt
+            (Call ~MO
+              (UnaryOp AddrOf
+                (VarRef tmp))))))))
+  (Function Box<MO>::~Box<MO>
+    (Returns (Void))
+    (Param this (Pointer (Struct Box<MO>)))
+    (Body
+      (Block)))
+  (Entry main))

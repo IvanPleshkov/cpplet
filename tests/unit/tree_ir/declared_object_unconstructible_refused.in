@@ -1,0 +1,31 @@
+// #1050 B8 remainder — the declared object is LOUD (#1019). `T tmp = x;`
+// inside a template-instance member NOTHING CALLS, for a `T` whose copy
+// constructor is deleted and which has no move constructor: before the
+// flip the funnel DECLINED (`OwnTraits::decline_unconstructible`, kept
+// by B5 for #1127) and the `VarDecl` silently bound a bitwise image —
+// `(VarDecl tmp (LValueToRValue (VarRef x)))`. Now it is the
+// #979-spelled Placeholder, position named.
+//
+// The member is never called, so the C8 / P2573 deleted-pick report
+// stays deferred and is dropped by `flush_deferred_deleted_diags` —
+// the exact `vector<unique_ptr<T>>::push_back(const T&)` shape that is
+// why the report is one-sided (and why the whole program still
+// compiles). `deleted_ctor_in_called_instance_member` pins the other
+// half: call the member and the error is reported.
+struct MO {
+    int v;
+    MO() : v(1) {}
+    ~MO() {}
+    MO(const MO&) = delete;
+};
+
+template <typename T>
+struct Box {
+    void copy_it(const T& x) { T tmp = x; (void)tmp; }
+};
+
+int main() {
+    Box<MO> b;
+    (void)b;
+    return 0;
+}

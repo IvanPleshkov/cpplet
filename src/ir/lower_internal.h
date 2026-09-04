@@ -2476,18 +2476,21 @@ private:
     // `peel_forwarded_addrof` took OFF this node: the source's value
     // category, which the peeled node's own type no longer spells
     // (#1050 B3 r2). Null means "the node still is the expression".
-    // `arg` is taken by reference since B5: when `decline_unconstructible`
-    // is set and no copy/move constructor can run for a class that
-    // needs one, the stage answers NULL and leaves `arg` untouched for
-    // the funnel to decline (the CB-126-era bitwise fallback of a
-    // declaration, kept alive for #1127); otherwise `arg` is consumed.
+    // `arg` is taken by reference since B5 and stays so: the loud arm
+    // (no callable copy/move constructor for a class that needs one)
+    // answers a Placeholder built from `src` and leaves `arg` alone,
+    // so the caller still owns it. The stage never answers NULL since
+    // the B8 remainder retired the declaration's bitwise fallback.
+    // `report_deleted_pick` asks for the C8 / P2573 report on a
+    // DELETED pick; only the declared-object row sets it (see
+    // `OwnTraits` in lower_byval.cpp).
     IrNodePtr copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                      const Node& src, int shape_i, bool reg,
                                      const char* what,
                                      TypePtr peeled_ref_t = nullptr,
                                      InitCategory cat = InitCategory::AsWritten,
                                      Variable* into = nullptr,
-                                     bool decline_unconstructible = false);
+                                     bool report_deleted_pick = false);
     // `static_cast<T&&>(x)` from a forwarding pack lowers to
     // `AddrOf(VarRef x)` typed Reference; at a non-reference parameter
     // the lvalue inside is what is wanted (CB-183 / CB-175). The peel
