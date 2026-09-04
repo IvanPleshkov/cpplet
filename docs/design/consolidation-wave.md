@@ -75,8 +75,9 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    left: catch-by-VALUE is still a bitwise parameter image (the second
    consumer), #1155 + #1156 — DONE f7d99a9f (night 09-04: the holder count
    is the one lifetime authority; #1159 = an abandoned unwind drops its
-   holder), #1157 (`p = nullptr` trap — fixed, ACCEPT-WITH-NOTES, server
-   gate + ladder running at 04:30; #1164 #1168 #1169 #1170 filed around it); (c) the three `decay` positions parked behind
+   holder), #1157 — DONE 5a17608a (a `nullptr` argument binds a `nullptr_t`-alias
+   ctor parameter on a null-constant bit; the #801 explicit hatch dropped;
+   #1164 #1168 #1169 #1170 filed around it); (c) the three `decay` positions parked behind
    #1150 (user conversion operators are not applied at built-in operand
    positions — the fix is one contextual-conversion helper, then the
    refusals fire only on a class with no such conversion); (d) the
@@ -93,10 +94,15 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    stop and ask the owner.** Then `qualified_name_per_component` +
    `fill_strips_nested`. Blanket removal of all nine only after each
    passes alone.
-4. **A6 — #1037** (Fable; owner's answer 08-30: FULL qualification of IR
-   class names, `ns::W::Ctx`, = the registry key). Moves `ir::Class::name`
-   and `type_info::name`; 57 dump goldens contain a `<` — bless per step,
-   read every diff. Ladder-gated.
+4. **A6 — #1037 — DONE 74fac384 (night 09-04)**: `ir::Class::name` is the
+   registry key through the ONE `spell_owner_class_prefix`; 121
+   `Class::name` reads audited, 18 migrated to `Class*` identity or the new
+   exact `Class::leaf`; 4 goldens re-blessed as pure qualification (260
+   dumps differ by qualification only); ladder-neutral (852, +23 own
+   functions). Round 1 dropped a namespace-scoped base mem-init silently —
+   fixed by resolving the base by class identity. Left: #1167 (a
+   function-local class still shares its name/`type_info` with a global
+   one).
 5. **C4 — dependent-key hygiene** (Fable; PARKED, notes in
    `run/local/b4/c4-notes.md` + `c4-experiment.patch`, comment on #991).
    The alias-aware `args_are_concrete` removes the #991 decoys (−148
@@ -233,14 +239,14 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | A3 | deduce → engine (`as_registered()`, `Contract::Path`, `Defaults::Strip`) | done, output moved ONE shape (wide-char `basic_string::append` hang fixed) | 92273ed1 08-30 | `run/local/1049-a3-appendix.md` |
 | A4 | fill/strip → engine; the copies' disagreements as `Contract` data | done, byte-identical (1412 captures) | 057fa46a 08-30 | `run/local/1049-a4-appendix.md`; spawns A9 |
 | A8 | policy one-liners #1021 #1025 #1026 #1029 #1030 | done | a1b3d581 b0104236 de53f74c 5be756ee d25c53e4 08-30 | residuals #1131 #1136 #1137 |
-| B6 | new-expr / mem-init fallback | **partial** — the refusal at the mem-init site is GONE | 86e6a4ed 08-30; #1127 dbf5cac6, #1128 609d2789 09-03 | ownership.md §Migration 6: #1129 left |
+| B6 | new-expr / mem-init fallback | **partial** — the refusal at the mem-init site is GONE | 86e6a4ed 08-30; #1127 dbf5cac6, #1128 609d2789 09-03 | ownership.md §Migration 6: #1129 fixed (4 review rounds → ACCEPT-WITH-NOTES; `MemberProof`, the const veto in both routes, `ir::Field::is_const`), server gate + ladder at the night's end |
 | B4 | return object through the funnel; NRVO/conditional elision as traits | done, ladder-neutral (788, census identical by reason+file, 09-03) | 1fedd245 08-30 | census `ReturnValue bad 904 → 6`; closes #1019 #1123; filed #1141–#1143 |
 | B5 | declared object through the funnel (`into = v`), one IR form | done, ladder-neutral (788, census identical by reason+file, 09-03) | d361c58a 08-30 | census `VarDeclInit bad 238 → 200`; interp `in_place_init_var` / `construct_slot` |
 | B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done, ladder-neutral (788, census identical by reason+file, 09-03) | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
 | B8 | close the door: `make_temp_slot`/`commit_temp` + `TempSpec`, `decay` refuses at 9 positions, seed exempt | done (Opus, 2 review rounds), ladder +1 = the census `fprintf` (#877) | 4df7cc34 09-03 | `run/local/1050-b8-appendix.md`; left: #1150 |
 | B8 rem. | the declared object stops declining (`decline_unconstructible` retired; `report_deleted_pick` is what is left) + **#1158** (memberwise copy/move of an array member no longer needs the element's DEFAULT ctor), **#1160** (an implicit copy ctor does not make a class a non-aggregate), **#1161** (above the unroll bound the memberwise body is a LOOP) | done, ladder OWED | 09-04 | census `VarDeclInit bad 206 → 5`; +33 loud, one new reason, dead `vector` bodies |
 | A9 | retire the A4 data (`Reach` first) | **4 of 9 retired** (`Reach`, `qualified_name_per_component`, `fill_strips_nested`, `DefaultsAt`), byte-identical, ladder-neutral; `FillGap` measured and STOPPED (23 captures move, 2 real key moves — an improvement candidate for its own laddered step, owner's call) | fd63b69e 09-03; e7f5c41d 09-04 | `run/local/1049-a9-appendix.md`, `1049-a9b-appendix.md`; left: `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set` |
-| A6 | IR class names fully qualified (#1037) | **open — Fable, ladder-gated** | — | moves dump goldens |
+| A6 | IR class names fully qualified (#1037): the registry key through `spell_owner_class_prefix`; `Class::leaf` for the 18 source-text consumers; base mem-inits resolved by identity | done (Opus, 2 review rounds), ladder-neutral (852; one message spells `ir::Type`) | 74fac384 09-04 | `run/local/1037-appendix.md` (121-site table); 4 goldens re-blessed; left #1167 |
 | C4 | dependent-key hygiene (#991 #992 #1066 #1067) | **parked — Fable, ladder-gated** | — | `run/local/b4/c4-notes.md` |
 | C2 | stop minting half-types | **open — Fable** | — | untyped.md producers |
 | D7 | alias-dedup reconciliation | **open — Fable** | — | dups.md |
@@ -252,7 +258,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
 
 ## 4. Gates and measures — current baselines
 
-- `./cpplet-test --suite tests/unit` — **2025/0/5** at e747a602 (2013 at
+- `./cpplet-test --suite tests/unit` — **2043/0/5** at 74fac384 (2013 at
   81291979 + 12 tests of 09-03). FULL std (`./cpplet-test --suite tests/std
   -j 3`, ~20 min locally) — **869/0/2** at 609d2789 (868 at 3b131f4a; +1 =
   std/utility/pair_move_only_second) (skips: one pre-existing, plus
@@ -263,7 +269,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   12–14 TIMEOUTs under Mac load, each re-run alone with
   `tools/self-interp-tu.sh`, rc=0). A TIMEOUT is not a clean TU.
 - `tools/self-interp-ladder.sh` — last good **788 / 67 636 / 503 at
-  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions) = 795 / 68 198 / 509 at e7f5c41d (A9b: histogram identical; +27 functions = #1155's interpreter containers) = **851 / 68 200 / 564 at a77a9883** (the decline flip: +54 loud `initializer of unique_ptr<…>: no callable copy constructor` in the 3 dead `const T&` bodies of `std::vector` × 18 element types, +3 `call target unresolved` = the patch's own new lower_collect.cpp calls hitting the pre-existing gap, `<untyped>.push_back` −1). Watch reasons:
+  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions) = 795 / 68 198 / 509 at e7f5c41d (A9b: histogram identical; +27 functions = #1155's interpreter containers) = **851 / 68 200 / 564 at a77a9883** (the decline flip: +54 loud `initializer of unique_ptr<…>: no callable copy constructor` in the 3 dead `const T&` bodies of `std::vector` × 18 element types, +3 `call target unresolved` = the patch's own new lower_collect.cpp calls hitting the pre-existing gap, `<untyped>.push_back` −1) = 852 / 68 205 / 564 at 5a17608a (#1157: +1 = its own changed `pick_constructor_by_types` call) = **852 / 68 228 / 564 at 74fac384** (A6: histogram identical, one message spells `ir::Type`; +23 own functions). Watch reasons:
   `(Reference ?).begin/.end` (51, #1066), `compound-assign` (25, #991),
   `method not found` (23), `<untyped>.push_back` (19), `p_` (18, #990),
   `stderr` (167, #877 — grows with every new `fprintf(stderr…)` in src/).
