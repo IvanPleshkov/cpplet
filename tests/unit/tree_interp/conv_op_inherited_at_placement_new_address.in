@@ -1,0 +1,18 @@
+// #1150 round 2 -- an INHERITED `operator void*()` at a placement-new
+// address. Own-tier search made this a `decay` refusal.
+// Success = 42; failing checks numbered from 50.
+struct BA {
+    void* p;
+    ~BA() {}
+    operator void*() const { return p; }
+};
+struct DA : BA {};
+struct T { int v; T(int x) : v(x) {} };
+int main() {
+    static char buf[64];
+    DA a;
+    a.p = (void*)buf;
+    T* t = ::new (a) T(9);
+    if (t->v != 9) return 50;      // 50: inherited placement address
+    return 42;
+}

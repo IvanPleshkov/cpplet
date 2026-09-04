@@ -1,0 +1,24 @@
+// #1150 -- TWO viable conversion functions at a built-in operand
+// position is an AMBIGUOUS conversion the standard rejects
+// ([over.match.conv]); clang: "conversion from 'D' to 'long' is
+// ambiguous". `Lowerer::contextual_convert` must SAY so rather than
+// take whichever operator it met first, because picking one is a fresh
+// silent wrong value -- the exact bug family #1150 closes.
+//
+// `int` and `unsigned` are the deliberate pair: `same_scalar_type`
+// compares only `IntPayload::bits`, so a destination-identity test
+// built on it would have read these two as ONE destination and picked
+// silently. The helper carries its own stricter `same_destination`
+// that also compares `sgn`.
+struct D {
+    int v;
+    ~D() {}
+    operator int() const { return v; }
+    operator unsigned() const { return (unsigned)v; }
+};
+
+int main() {
+    int a[3] = {1, 2, 3};
+    D d{1};
+    return a[d];
+}

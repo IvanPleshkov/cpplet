@@ -1,0 +1,26 @@
+// #1150 round 2 -- the conversion function lives on a base at a
+// NON-ZERO offset (`B` is D's second base). The emitter hands the
+// DERIVED object's address as `this`, which is what `contextual_to_bool`
+// has always done for an inherited `operator bool()`: cpplet's
+// interpreter reaches a base subobject by class identity, not by byte
+// offset, and a plain inherited member call on a non-zero-offset base
+// (`d.get()` below) has always worked the same way. Both are checked
+// here so a future layout change breaks this test, not just user code.
+// Success = 42; failing checks numbered from 50.
+struct A { int pad[3]; A() { pad[0] = 1; pad[1] = 2; pad[2] = 3; } };
+struct B {
+    int* p;
+    ~B() {}
+    int get() const { return 9; }
+    operator int*() const { return p; }
+};
+struct D : A, B {};
+int main() {
+    D d;
+    if (d.pad[2] != 3) return 50;  // 50: first base's data disturbed
+    if (d.get() != 9) return 51;   // 51: plain inherited call on base 2
+    d.p = new int(7);
+    if (*d.p != 7) return 52;      // 52: allocation lost
+    delete d;                      // must reach B::operator int*()
+    return 42;
+}

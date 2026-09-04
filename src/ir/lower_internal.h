@@ -327,6 +327,27 @@ private:
 // are argument / element / initialiser positions.
 enum class ConvInit { Copy, Direct };
 
+// #1150 — the operand positions of a BUILT-IN construct that take a
+// non-class value and therefore reach a class operand only through a
+// user conversion function ([over.match.conv]). One enumerator per
+// DESTINATION CATEGORY, not per syntax: the subscript index and the
+// array-new count are the same question ([expr.sub], [expr.new]/8),
+// and `delete`'s operand and a placement address are the same one
+// again ([expr.delete]/1, and the ordinary argument of
+// `operator new(size_t, void*)`).
+enum class BuiltinOperand {
+    // Contextually IMPLICITLY converted to an integral type: an
+    // `explicit` conversion function is NOT a candidate.
+    Integral,
+    // Contextually converted to `bool` ([conv]/4) — that is a
+    // DIRECT-initialisation of a `bool`, so `explicit operator bool`
+    // IS a candidate.
+    Bool,
+    // Contextually implicitly converted to a pointer; `explicit` out
+    // again.
+    Pointer,
+};
+
 class Lowerer {
     // The funnel's token reads `to_rvalue` / `bind_ref` / `make_node`
     // and the type arena off the Lowerer that minted it.
@@ -2589,10 +2610,56 @@ private:
     // only (lower_operators.cpp), never where the operand is lowered —
     // the round-2 review rejection.
     //
-    // What arming converts is a SILENT WRONG ANSWER, not a working
-    // program: cpplet applies no user conversion operator at a built-in
-    // operand position (**#1150**), so the class is read bitwise there.
+    // `decay` is only half the rule, and `contextual_convert` (declared
+    // just above, #1150) is the other: a class CANNOT be the value at
+    // these positions, but it can PRODUCE one through a conversion
+    // function. Every position that says `decay` runs that conversion
+    // first, so what `decay` refuses is a by-address class with no such
+    // function — ill-formed C++, not a cpplet gap.
     // See `kArmDecayRefusesByAddressClass` in lower_byval.cpp.
+    // #1150 — THE contextual conversion for built-in operand positions,
+    // and `decay`'s other half: `decay` says "a class can never be the
+    // value here", this says "...but it can PRODUCE the value here".
+    //
+    // At a built-in operand position ([expr.sub], [stmt.select]/2,
+    // [expr.delete]/1, [expr.new]/8) a class operand reaches the
+    // built-in construct only through a conversion function
+    // ([over.match.conv]). cpplet applied none, so the class was read
+    // BITWISE and the resulting garbage used as the index / bool /
+    // pointer: `a[i]` indexed with the object's first word, `if (I i =
+    // mk(1))` silently took the else branch, `new T[n]` allocated a
+    // garbage count. This is the ONE routine every such position calls,
+    // immediately before `decay`.
+    //
+    // Three outcomes, and the ordering matters:
+    //   * exactly one usable conversion function -> the call to it,
+    //     which is what the built-in operand then consumes;
+    //   * two with DISTINCT destinations -> a loud Placeholder. The
+    //     standard rejects the program ([over.match.conv]); picking one
+    //     would be a fresh silent wrong value, which is the bug family
+    //     this closes;
+    //   * none -> `expr` untouched, so the position's own refusal
+    //     (`decay`, `kArmDecayRefusesByAddressClass`) owns it — and is
+    //     now provably RIGHT, because "no conversion function" is
+    //     exactly what makes the program ill-formed.
+    // Non-class operands pass straight through, so a caller applies it
+    // unconditionally.
+    //
+    // The candidate set is the class's conversion functions AND its
+    // bases' ([over.match.conv]), minus those a nearer class hides by
+    // declaring the same name ([class.member.lookup]). Round 2 of #1150:
+    // the search was own-tier at first, so at the three positions whose
+    // #1050 B8 park it lifts an INHERITED `operator int*()` found nothing
+    // and `decay` refused a program the compiler used to run. A function
+    // that belongs to a BASE is emitted here rather than through
+    // `apply_user_conversion` (whose `find_scalar_conversion_op` is
+    // own-tier), with the DERIVED object's address as `this` — the shape
+    // `contextual_to_bool` has always built for an inherited `operator
+    // bool()`, and it is right because cpplet's interpreter reaches a
+    // base subobject by class identity, not by byte offset.
+    IrNodePtr contextual_convert(IrNodePtr expr, BuiltinOperand target,
+                                 std::string_view what, const Node& src);
+
     IrNodePtr decay(IrNodePtr expr, std::string_view what, const Node& src);
 
     Variable* mint_temp(TypePtr t, const Node& src, SlotPolicy policy,

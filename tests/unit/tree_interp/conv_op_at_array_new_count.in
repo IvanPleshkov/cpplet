@@ -1,0 +1,19 @@
+// #1150 -- `new T[n]` converts `n` to an integral type ([expr.new]/8)
+// through the class's conversion function. cpplet read the object
+// BITWISE and allocated a garbage count: this program crashed with
+// exit 139 before the fix. Success = 42; failures from 50.
+struct N {
+    int v;
+    N(int x) : v(x) {}
+    ~N() {}
+    operator unsigned long() const { return (unsigned long)v; }
+};
+int main() {
+    N n(3);
+    int* a = new int[n];
+    a[0] = 1; a[1] = 2; a[2] = 3;
+    int s = a[0] + a[1] + a[2];
+    delete[] a;
+    if (s != 6) return 50;         // 50: array-new count conversion
+    return 42;
+}

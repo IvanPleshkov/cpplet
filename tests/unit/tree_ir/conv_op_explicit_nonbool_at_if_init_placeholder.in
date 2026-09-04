@@ -1,0 +1,26 @@
+// #1150 round 2 -- the NEGATIVE pin for the `Bool` destination.
+// [over.match.conv] admits an EXPLICIT conversion function only for a
+// direct-initialisation; the contextual conversion to bool ([conv]/4)
+// is one, but what it direct-initialises is a `bool`, so only a
+// function whose return type is cv `bool` qualifies. `explicit
+// operator int()` alone does NOT make `if (I i = mk(1))` well-formed
+// (clang: "value of type 'I' is not contextually convertible to
+// 'bool'"), and round 1 silently RAN it (42) because the `Bool` arm
+// admitted every explicit scalar conversion.
+//
+// The right answer is a refusal, and `decay`'s is the one that fires:
+// `I` has a destructor, so it is passed by address and reaches the
+// #1050 B8 door with no candidate conversion at all. The golden is
+// byte-identical under cpplet.prefix -- what changed in round 2 is
+// that the patched compiler no longer converts it.
+struct I {
+    int v;
+    ~I() {}
+    explicit operator int() const { return v; }
+};
+I mk(int x) { I i; i.v = x; return i; }
+
+int main() {
+    if (I i = mk(1)) return 42;
+    return 50;
+}

@@ -13,15 +13,17 @@
 // class_index_at_template_subscript, which the round-1 placement of
 // this refusal broke.
 //
-// (The RIGHT answer is `a[i.operator int()]` = 2; cpplet applies no
-// user conversion operator at a built-in operand position — #1150,
-// pre-existing and unchanged either way. The point of this golden is
-// that the answer is now a NAMED REFUSAL instead of a plausible wrong
-// number.)
+// #1150 — `Idx` deliberately declares NO conversion function. That is
+// what makes this refusal PROVABLY right rather than merely loud: the
+// index of a built-in subscript is converted to an integral type
+// ([expr.sub]), a class reaches it only through a conversion function
+// ([over.match.conv]), and a class with none makes the program
+// ill-formed (clang: "no viable overloaded operator[]"). A class that
+// HAS one is now converted instead of refused —
+// tests/unit/tree_interp/conv_op_at_subscript_index.
 struct Idx {
     int v;
     ~Idx() {}
-    operator int() const { return v; }
 };
 
 int main() {

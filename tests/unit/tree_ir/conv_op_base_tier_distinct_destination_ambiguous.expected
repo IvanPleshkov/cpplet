@@ -1,0 +1,74 @@
+(Module
+  (Class B
+    (Methods ~B operator int))
+  (Class D
+    (Field B (Struct B))
+    (Methods ~B operator int operator int ~D))
+  (Function B::~B
+    (Returns (Void))
+    (Param this (Pointer (Struct B)))
+    (Body
+      (Block)))
+  (Function B::operator int
+    (Returns (Int 64 signed))
+    (Param this (Pointer (Struct B)))
+    (Body
+      (Block
+        (Return
+          (IntConst 1)))))
+  (Function D::operator int
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block
+        (Return
+          (IntConst 2)))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Array (Int 32 signed) 3))
+    (Local d (Struct D))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 0))
+              (IntConst 10)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 1))
+              (IntConst 11)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 2))
+              (IntConst 12))))
+        (VarDecl d)
+        (Return
+          (LValueToRValue
+            (Subscript
+              (VarRef a)
+              (Placeholder "ambiguous conversion of class `D` at built-in subscript index: more than one conversion function applies ([over.match.conv]) — #1150" @28:12))))
+        (Cleanup
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef d))))))))
+  (Function D::~D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~B
+            (UnaryOp AddrOf
+              (FieldAccess D.B
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

@@ -272,11 +272,18 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // Lower the placement pointer as an rvalue. The caller's
         // expression has type `void*` (or `T*` after cast); we
         // just need the address bits.
-        // #1050 B8 — PARKED on **#1150** with the two positions above:
-        // a placement argument is an ordinary call argument to
-        // `operator new`, so a class with `operator void*()` is legal
-        // there and today's bitwise read happens to work.
-        IrNodePtr place_ir = to_rvalue(lower_expr(place_n));
+        // #1150 — a placement argument is an ordinary call argument to
+        // `operator new(size_t, void*)`, so a class with `operator
+        // void*()` is legal there and reaches the pointer parameter
+        // through that conversion function; without it the class was
+        // read bitwise. The B8 park is lifted: `decay` now refuses only
+        // a by-address class with NO pointer conversion, which is
+        // ill-formed C++.
+        IrNodePtr place_ir =
+            decay(contextual_convert(lower_expr(place_n),
+                                     BuiltinOperand::Pointer,
+                                     "placement-new address", place_n),
+                  "placement-new address", place_n);
         if (!place_ir) return placeholder(n, "placement-new: place didn't lower");
         TypePtr pointee = lower_type(place_type);
         if (!pointee) return placeholder(n, "placement-new: type didn't lower");
@@ -789,12 +796,17 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         }
         TypePtr elem = lower_type(*type_n.children[0]);
         if (!elem) return placeholder(n, "array new: elem didn't lower");
-        // #1050 B8 — PARKED on **#1150** for the same reason as the
-        // `delete` operand above: `new T[n]` converts `n` to `size_t`
-        // ([expr.new]/8) and cpplet applies no conversion operator, so
-        // a class with `operator int()` runs on the coinciding bits
-        // today and `decay` would refuse a working program.
-        auto count = to_rvalue(lower_expr(*type_n.children[1]));
+        // #1150 — `new T[n]` converts `n` to `size_t` ([expr.new]/8),
+        // which a CLASS count reaches only through its conversion
+        // function. The B8 park is lifted: converted first, `decay`
+        // second, so only a count class with no integral conversion is
+        // refused.
+        auto count =
+            decay(contextual_convert(lower_expr(*type_n.children[1]),
+                                     BuiltinOperand::Integral,
+                                     "array-new count",
+                                     *type_n.children[1]),
+                  "array-new count", *type_n.children[1]);
         if (!count) return placeholder(n, "array new: count didn't lower");
         auto out = make_node(IrKind::New, n);
         out->type = module_->types.pointer_to(elem);
@@ -1253,16 +1265,17 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
 
 IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "delete missing operand");
-    // #1050 B8 — PARKED, not forgotten (C5's lesson), on **#1150**. The
-    // operand of `delete` is contextually converted to a pointer
-    // ([expr.delete]/1) and cpplet applies no conversion operator at a
-    // built-in operand position, so a class with `operator T*()` arrives
-    // here as a class VALUE. Unlike the if-init condition, the bitwise
-    // read happens to hold the right bits, so the program RUNS today
-    // (`struct P { int* p; ~P(){} operator int*() const; }; delete h;`
-    // = 42 on this compiler and on clang) — arming would break it.
-    // Close #1150 and this position can be armed.
-    auto ptr = to_rvalue(lower_expr(*n.children[0]));
+    // #1150 — the operand of `delete` is contextually converted to a
+    // pointer ([expr.delete]/1), which a CLASS operand reaches only
+    // through its `operator T*()`; before this it arrived as a class
+    // VALUE and the bitwise read merely HAPPENED to hold the right
+    // bits. The B8 park is lifted: convert, then `decay`, so a
+    // by-address class with no pointer conversion — ill-formed C++ —
+    // is the only thing refused.
+    auto ptr = decay(contextual_convert(lower_expr(*n.children[0]),
+                                        BuiltinOperand::Pointer,
+                                        "delete operand", *n.children[0]),
+                     "delete operand", *n.children[0]);
     auto out = make_node(IrKind::Delete, n);
     out->type = module_->types.void_t();
     // `int_value == 1` flags array form; the interp side reads

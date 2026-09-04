@@ -1,0 +1,22 @@
+// #1150 -- the companion of conv_op_at_if_init_condition: the
+// contextual conversion to bool is a DIRECT-initialisation ([conv]/4),
+// so an `explicit operator bool()` IS a candidate there. This shape
+// already worked (`contextual_to_bool` finds it by name); the test
+// pins that #1150's generic conversion search did not displace the
+// by-name pick. Success = 42; failures from 50.
+struct E {
+    int v;
+    E(int x) : v(x) {}
+    ~E() {}
+    explicit operator bool() const { return v != 0; }
+};
+E mk(int x) { return E(x); }
+int main() {
+    if (E e = mk(7)) {
+        if (e.v != 7) return 50;   // 50: wrong object in the branch
+    } else {
+        return 51;                 // 51: explicit operator bool not applied
+    }
+    if (E z = mk(0)) return 52;    // 52: a zero value must be false
+    return 42;
+}

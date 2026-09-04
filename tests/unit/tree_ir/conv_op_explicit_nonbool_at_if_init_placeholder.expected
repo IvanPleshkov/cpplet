@@ -1,0 +1,61 @@
+(Module
+  (Class I
+    (Field v (Int 32 signed))
+    (Methods ~I operator int))
+  (Function I::~I
+    (Returns (Void))
+    (Param this (Pointer (Struct I)))
+    (Body
+      (Block)))
+  (Function I::operator int
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct I)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess I.v
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function mk
+    (Returns (Struct I))
+    (Param x (Int 32 signed))
+    (Local i (Struct I))
+    (Body
+      (Block
+        (VarDecl i)
+        (ExprStmt
+          (Assign
+            (FieldAccess I.v
+              (VarRef i))
+            (LValueToRValue
+              (VarRef x))))
+        (Return
+          (LValueToRValue
+            (VarRef i)))
+        (Cleanup
+          (ExprStmt
+            (Call ~I
+              (UnaryOp AddrOf
+                (VarRef i))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local i (Struct I))
+    (Body
+      (Block
+        (Block
+          (VarDecl i
+            (Call mk
+              (IntConst 1)))
+          (If
+            (Placeholder "by-address class `I` read as a value at a non-owning position (if-init condition): that is a bitwise image of a live object, not an owned copy (#1050 B8)" @24:9)
+            (Return
+              (IntConst 42)))
+          (Cleanup
+            (ExprStmt
+              (Call ~I
+                (UnaryOp AddrOf
+                  (VarRef i))))))
+        (Return
+          (IntConst 50)))))
+  (Entry main))

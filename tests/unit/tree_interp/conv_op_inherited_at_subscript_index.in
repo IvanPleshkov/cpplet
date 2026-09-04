@@ -1,0 +1,16 @@
+// #1150 round 2 -- an INHERITED `operator int()` at a built-in
+// subscript index. Loud (the #1050 B8 refusal) before round 2.
+// Success = 42; failing checks numbered from 50.
+struct BI {
+    int v;
+    ~BI() {}
+    operator int() const { return v; }
+};
+struct DI : BI {};
+int main() {
+    int a[4] = {10, 20, 30, 40};
+    DI d;
+    d.v = 2;
+    if (a[d] != 30) return 50;     // 50: inherited index conversion
+    return 42;
+}

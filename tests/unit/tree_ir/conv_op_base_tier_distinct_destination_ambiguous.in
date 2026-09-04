@@ -1,0 +1,29 @@
+// #1150 round 3 -- the [class.member.lookup] hiding key is the
+// conversion's DESTINATION TYPE, never the function's NAME.
+//
+// cpplet spells EVERY integral conversion operator `operator int`:
+// `--dump-tree-ir` prints `B::operator int (Returns (Int 64 signed))`
+// for the `operator long()` below, which is why the golden shows two
+// same-named functions with different return types. Round 2 keyed
+// hiding on that name, so D's `operator int` falsely hid B's
+// `operator long`, one candidate survived, and `a[d]` silently
+// returned 12 -- a loud refusal turned into a wrong answer, breaking
+// this helper's own "two DISTINCT destinations = ambiguous" contract
+// (review r9; clang returns 11, ranking `long` exact for the built-in
+// candidate `operator[](T*, ptrdiff_t)`).
+//
+// Both conversions are visible, so cpplet says so. Ranking them the
+// way clang does needs an overload ranker over the built-in candidate
+// set and is deliberately out of #1150's scope; refusing is the
+// conservative answer, and it is what cpplet.prefix did too (a #1050
+// B8 Placeholder). The companion pin that the SAME name and the SAME
+// destination still hides is
+// tests/unit/tree_interp/conv_op_base_tier_same_destination_hidden.
+struct B { ~B() {} operator long() const { return 1; } };
+struct D : B { operator int() const { return 2; } };
+
+int main() {
+    int a[3] = {10, 11, 12};
+    D d;
+    return a[d];
+}

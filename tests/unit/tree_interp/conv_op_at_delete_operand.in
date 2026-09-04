@@ -1,0 +1,19 @@
+// #1150 -- the operand of `delete` is contextually converted to a
+// pointer ([expr.delete]/1) through the class's `operator T*()`.
+// cpplet applied none and merely HAPPENED to free the right address
+// because the bits lined up (which is why #1050 B8 parked this
+// position); this pins the conversion, not the coincidence.
+// Success = 42; failures from 50.
+struct H {
+    int* p;
+    H(int* q) : p(q) {}
+    ~H() {}
+    operator int*() const { return p; }
+};
+int main() {
+    int* raw = new int(5);
+    H h(raw);
+    if (*raw != 5) return 50;      // 50: allocation lost
+    delete h;                      // must free through operator int*()
+    return 42;
+}

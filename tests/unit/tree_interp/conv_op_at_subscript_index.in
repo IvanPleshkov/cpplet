@@ -1,0 +1,18 @@
+// #1150 -- the index of a BUILT-IN subscript is converted to an
+// integral type ([expr.sub]), which a CLASS index reaches only through
+// its conversion function ([over.match.conv]). cpplet applied none and
+// read the object BITWISE, so `a[i]` indexed with the struct's first
+// word; since #1050 B8 that is a loud Placeholder instead. Now the
+// conversion runs. Success = 42; failing checks numbered from 50.
+struct I {
+    int v;
+    I(int x) : v(x) {}
+    ~I() {}
+    operator int() const { return v; }
+};
+int main() {
+    int a[4] = {10, 20, 30, 40};
+    I i(2);
+    if (a[i] != 30) return 50;   // 50: built-in subscript index conversion
+    return 42;
+}

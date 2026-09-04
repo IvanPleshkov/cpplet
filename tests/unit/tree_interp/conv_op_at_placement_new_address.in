@@ -1,0 +1,19 @@
+// #1150 -- a placement argument is an ordinary argument of
+// `operator new(size_t, void*)`, so a class with `operator void*()`
+// reaches it through that conversion. cpplet read the object bitwise
+// and trapped with `placement-new: null place pointer` before the fix.
+// Success = 42; failures from 50.
+struct A {
+    void* p;
+    A(void* q) : p(q) {}
+    ~A() {}
+    operator void*() const { return p; }
+};
+struct T { int v; T(int x) : v(x) {} };
+int main() {
+    static char buf[64];
+    A a((void*)buf);
+    T* t = ::new (a) T(9);
+    if (t->v != 9) return 50;      // 50: placement address conversion
+    return 42;
+}

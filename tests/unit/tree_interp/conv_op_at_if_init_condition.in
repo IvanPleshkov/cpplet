@@ -1,0 +1,22 @@
+// #1150 -- an if-init declared object is contextually converted to
+// bool ([stmt.select]/2 + [conv]/4), and `operator int()` is a
+// candidate for that direct-initialisation of a `bool`. cpplet only
+// ever looked for `operator bool` BY NAME, so `if (I i = mk(1))` read
+// `i` bitwise and silently took the else branch (clang 42, cpplet 50);
+// a loud Placeholder since #1050 B8. Success = 42; failures from 50.
+struct I {
+    int v;
+    I(int x) : v(x) {}
+    ~I() {}
+    operator int() const { return v; }
+};
+I mk(int x) { return I(x); }
+int main() {
+    if (I i = mk(1)) {
+        if (i.v != 1) return 50;   // 50: wrong object in the branch
+    } else {
+        return 51;                 // 51: conversion said false
+    }
+    if (I z = mk(0)) return 52;    // 52: a zero value must be false
+    return 42;
+}

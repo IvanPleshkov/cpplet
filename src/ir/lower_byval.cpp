@@ -129,21 +129,220 @@ Variable* Lowerer::commit_temp(std::unique_ptr<Variable> var,
 // by-address class operands over the whole gate corpus — a hit here is
 // a NEW bypass, which is precisely what B8 is for.
 //
-// **What arming actually converts, and why it is an improvement (#1150).**
-// cpplet does not apply a class's user-defined CONVERSION OPERATOR at a
-// built-in operand position: a subscript index, an `if`-init condition,
-// a `delete` / `new T[n]` / placement-`new` operand. At those positions
-// the class value is read BITWISE and the resulting garbage is used as
-// the integer / bool / pointer. So a program that C++ accepts —
-// `struct I { int v; ~I(); operator int() const; }; if (I i = mk(1))` —
-// silently takes the WRONG branch today (`p17_ifinit_int`: clang 42,
-// cpplet 50). Arming turns that silent wrong answer into a named
-// refusal; it does not make the program work. #1150 is the real fix
-// (apply the conversion), and closing it is what lets the three
-// `new`/`delete` positions — parked in lower_call.cpp because there the
-// bitwise read happens to hold the right bits and the program RUNS —
-// be armed as well.
+// **What arming refuses, now that #1150 is CLOSED.** cpplet used not to
+// apply a class's user-defined CONVERSION OPERATOR at a built-in operand
+// position — a subscript index, an `if`-init condition, a `delete` /
+// `new T[n]` / placement-`new` operand — so the class value was read
+// BITWISE and the garbage used as the integer / bool / pointer. Arming
+// turned that silent wrong answer into a named refusal but did not make
+// the program work. `contextual_convert` (below) is the fix: it runs
+// the conversion function first, and the five positions call it
+// immediately before `decay`. So what reaches this refusal today is a
+// by-address class with NO usable conversion function at a position
+// that demands one — which is exactly what makes the program
+// ill-formed, so the refusal is now PROVABLY right rather than merely
+// loud. That is also what let the three `new`/`delete` positions, once
+// parked in lower_call.cpp because their bitwise read happened to hold
+// the right bits, be armed as well.
 static constexpr bool kArmDecayRefusesByAddressClass = true;
+
+// #1150 — see the declaration in lower_internal.h for the contract.
+IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
+                                      std::string_view what, const Node& src) {
+    if (!expr || !expr->type) return expr;
+    TypePtr self = expr->type;
+    if (self->kind == TypeKind::Reference && self->pointee) {
+        self = self->pointee;
+    }
+    if (self->kind != TypeKind::Struct || !self->class_def) return expr;
+    Class* cls = self->class_def;
+
+    if (target == BuiltinOperand::Bool) {
+        // `operator bool()` by NAME first, because it is the one shape
+        // every `if (opt)` / `while (it)` in std/ already depends on:
+        // `contextual_to_bool` emits it and nothing else may move. It
+        // returns its input untouched — before any peel or
+        // materialise — when it does not fire, so the fall-through to
+        // the general search below is clean.
+        expr = contextual_to_bool(std::move(expr), src);
+        if (!expr || !expr->type) return expr;
+        TypePtr after = expr->type;
+        if (after->kind == TypeKind::Reference && after->pointee) {
+            after = after->pointee;
+        }
+        if (after->kind != TypeKind::Struct) return expr;   // it fired
+    }
+
+    // Can a conversion function returning `rt` serve THIS position?
+    auto usable = [&](const TypePtr& rt) {
+        if (!rt) return false;
+        switch (target) {
+        case BuiltinOperand::Integral:
+            // Integral or unscoped enumeration; cpplet lowers enums
+            // onto Int, and `bool` is an integral type.
+            return rt->kind == TypeKind::Int || rt->kind == TypeKind::Bool;
+        case BuiltinOperand::Bool:
+            // Any scalar reaches `bool` by a standard conversion, so
+            // every scalar conversion function is a candidate for the
+            // direct-initialisation of a `bool`.
+            return is_scalar_kind(rt);
+        case BuiltinOperand::Pointer:
+            return rt->kind == TypeKind::Pointer;
+        }
+        return false;
+    };
+    // Destination IDENTITY, stricter than `same_scalar_type`: that one
+    // ignores `IntPayload::sgn`, so `operator int` and `operator
+    // unsigned` would read as one destination and the pick below would
+    // silently take whichever came first. Two destinations is the
+    // ambiguity the standard rejects, and it has to be SEEN to be said.
+    auto same_destination = [](const TypePtr& a, const TypePtr& b) {
+        if (a == b) return true;               // types are interned
+        if (!a || !b || a->kind != b->kind) return false;
+        if (a->kind == TypeKind::Int) {
+            return a->int_.bits == b->int_.bits && a->int_.sgn == b->int_.sgn;
+        }
+        return false;
+    };
+    // [over.match.conv] admits an EXPLICIT conversion function only for
+    // a direct-initialisation, and of these five positions only the
+    // contextual conversion to bool is one ([conv]/4) — and there only
+    // a function whose return type is cv `bool` qualifies, because what
+    // is direct-initialised is a `bool`. `explicit operator int()`
+    // alone therefore does NOT make `if (I i = mk())` well-formed
+    // (clang rejects it); round 2's p17. Such a class finds no
+    // candidate here and stays the `decay` refusal.
+    auto admissible = [&](const Function* m) {
+        if (!m->is_explicit) return true;
+        return target == BuiltinOperand::Bool && m->return_type
+               && m->return_type->kind == TypeKind::Bool;
+    };
+
+    // [over.match.conv] considers the conversion functions of the class
+    // AND of its base classes; [class.member.lookup] drops a base's
+    // function that a nearer class hides by declaring the same name.
+    // Round 2 of #1150: the round-1 search was own-tier only, so at the
+    // three positions whose #1050 B8 park it lifted, an INHERITED
+    // `operator int*()` found nothing and `decay` refused a program the
+    // prefix ran correctly (`struct D : B {}; delete d;`, review p1).
+    // The `Bool` arm above never had the bug because `find_method`
+    // walks bases — so this is the same walk, once, for all three
+    // destinations.
+    //
+    // Nearest-tier-first breadth walk. `seen_dests` carries the
+    // conversion DESTINATIONS already taken from a NEARER tier, which
+    // is the hiding rule: `operator int` on the derived class hides
+    // `operator int` on the base.
+    //
+    // Round 3 of #1150 — the key is the DESTINATION TYPE, never the
+    // function's NAME. cpplet spells every integral conversion operator
+    // `operator int` (`--dump-tree-ir` prints `B::operator int (Returns
+    // (Int 64 signed))` for an `operator long`), so a name key falsely
+    // hid a base's `operator long` behind a derived `operator int` and
+    // the promised "two DISTINCT destinations = ambiguous" Placeholder
+    // silently became a wrong index (review r9: `a[d]` returned 12,
+    // clang 11). `same_destination` is the same predicate the ambiguity
+    // test below uses, so the two can never disagree again.
+    std::vector<Class*> tier{cls};
+    std::vector<Class*> visited{cls};
+    std::vector<TypePtr> seen_dests;
+    TypePtr only = nullptr;
+    Function* only_fn = nullptr;
+    Class* only_owner = nullptr;
+    while (!tier.empty()) {
+        std::vector<TypePtr> tier_dests;
+        for (Class* c : tier) {
+            if (!c) continue;
+            for (Function* m : c->methods) {
+                if (!m || m->owning_class != c) continue;
+                if (!is_conversion_op(m)) continue;
+                bool hidden = false;
+                for (const TypePtr& d : seen_dests) {
+                    if (same_destination(d, m->return_type)) {
+                        hidden = true;
+                        break;
+                    }
+                }
+                if (hidden) continue;
+                // Recorded whether or not it is USABLE here: hiding is
+                // name lookup and does not depend on the position.
+                tier_dests.push_back(m->return_type);
+                if (!usable(m->return_type)) continue;
+                if (!admissible(m)) continue;
+                if (!only) {
+                    only = m->return_type;
+                    only_fn = m;
+                    only_owner = c;
+                    continue;
+                }
+                if (same_destination(only, m->return_type)) continue;
+                std::string msg = "ambiguous conversion of class `";
+                msg.append(cls->name.data(), cls->name.size());
+                msg += "` at ";
+                msg.append(what.data(), what.size());
+                msg += ": more than one conversion function applies "
+                       "([over.match.conv]) — #1150";
+                return placeholder(src, std::move(msg));
+            }
+        }
+        for (const TypePtr& d : tier_dests) seen_dests.push_back(d);
+        std::vector<Class*> next;
+        for (Class* c : tier) {
+            if (!c) continue;
+            for (Class* b : c->bases) {
+                if (!b) continue;
+                bool been = false;
+                for (Class* v : visited) if (v == b) { been = true; break; }
+                if (been) continue;              // a virtual base once
+                visited.push_back(b);
+                next.push_back(b);
+            }
+        }
+        tier = std::move(next);
+    }
+    if (!only_fn) return expr;
+
+    // The conversion applies to the EXPRESSION, not to a loaded copy of
+    // it: the operator takes `this`, so peel the `LValueToRValue` a
+    // caller may already have wrapped on (#900's lesson, verbatim from
+    // `contextual_to_bool`).
+    expr = peel_lvalue_to_rvalue(std::move(expr));
+    if (only_owner == cls) {
+        // Own tier: the established emitter. The candidate set was
+        // filtered above, so `Direct` keeps `apply_user_conversion`
+        // from filtering the same set a second time
+        // (`contextual_to_integral` passes `Direct` for the same
+        // reason).
+        return apply_user_conversion(std::move(expr), only, src,
+                                     ConvInit::Direct);
+    }
+    // The function lives on a BASE. `apply_user_conversion` cannot emit
+    // it — its `find_scalar_conversion_op` (lower_internal.h:3303) skips
+    // `m->owning_class != cls`, so a base member is invisible to it —
+    // so build the call here. LEDGER: this second emission path exists
+    // ONLY for that reason, and the two collapse into one the day
+    // `apply_user_conversion` takes the chosen `Function*` instead of a
+    // destination `TypePtr`; that unification is deliberately not part
+    // of #1150.
+    // Built in exactly the shape `contextual_to_bool` builds for an
+    // INHERITED `operator bool()`: the receiver stays the DERIVED
+    // object and `this` is stamped with the derived class. That is the
+    // whole `this` adjustment cpplet needs, because the interpreter
+    // reaches a base subobject by class identity rather than by byte
+    // offset — a plain inherited member call on a NON-ZERO-offset base
+    // (`struct D : A, B {}; d.get()`) has always worked the same way,
+    // and round 2's non-zero-offset test pins it for this path.
+    expr = materialize_if_class_prvalue(std::move(expr), src);
+    auto this_addr = make_node(IrKind::UnaryOp, src);
+    this_addr->un_op = UnOp::AddrOf;
+    this_addr->type = module_->types.pointer_to(module_->types.struct_of(cls));
+    this_addr->children.push_back(std::move(expr));
+    auto call = make_node(IrKind::Call, src);
+    call->callee = only_fn;
+    call->type = only_fn->return_type;
+    call->children.push_back(std::move(this_addr));
+    return call;
+}
 
 IrNodePtr Lowerer::decay(IrNodePtr expr, std::string_view what,
                          const Node& src) {

@@ -2560,6 +2560,12 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     // [](const Key&)` is valid C++ and runs on this compiler, and decaying
     // before that branch turned it into a Placeholder (B8 review round 2).
     // The class legs route `idx` through `pass_arg`, which is the funnel.
+    // #1150 — the index of a built-in subscript is converted to an
+    // integral type ([expr.sub]), which a CLASS index reaches only
+    // through its conversion function. Before `decay`, so a class that
+    // HAS one is converted and only a class with NONE is refused.
+    idx = contextual_convert(std::move(idx), BuiltinOperand::Integral,
+                             "built-in subscript index", n);
     out->children.push_back(decay(std::move(idx), "built-in subscript index", n));
     return out;
 }

@@ -1,0 +1,21 @@
+// #1150 round 3 -- the other side of the destination-keyed hiding
+// (review r2): a derived conversion function with the SAME destination
+// as a base's hides it ([class.member.lookup]), so exactly one
+// candidate survives and there is no ambiguity. D's `operator int()`
+// must be the one called -- B's returns 0, D's returns `v`.
+// Success = 42; failing checks numbered from 50.
+struct B {
+    int v;
+    ~B() {}
+    operator int() const { return 0; }
+};
+struct D : B {
+    operator int() const { return v; }
+};
+int main() {
+    int a[3] = {10, 20, 30};
+    D d;
+    d.v = 2;
+    if (a[d] != 30) return 50;   // 50: hid the wrong one, or refused
+    return 42;
+}

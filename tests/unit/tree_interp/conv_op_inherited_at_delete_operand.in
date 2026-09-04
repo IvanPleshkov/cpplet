@@ -1,0 +1,19 @@
+// #1150 round 2 -- [over.match.conv] considers the conversion functions
+// of the class AND its BASES. Round 1's search was own-tier, so at the
+// three positions whose #1050 B8 park it lifted an INHERITED conversion
+// found nothing and `decay` refused a program cpplet used to RUN (this
+// exact shape: prefix 42, round-1 patch a Placeholder trap, clang 42).
+// Success = 42; failing checks numbered from 50.
+struct B {
+    int* p;
+    ~B() {}
+    operator int*() const { return p; }
+};
+struct D : B {};
+int main() {
+    D d;
+    d.p = new int(7);
+    if (*d.p != 7) return 50;      // 50: allocation lost
+    delete d;                      // must reach B::operator int*()
+    return 42;
+}

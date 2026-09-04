@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "ambiguous conversion of class `D` at built-in subscript index: more than one conversion function applies ([over.match.conv]) — #1150" (at 19:12)
+  #0 main called from <entry>

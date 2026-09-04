@@ -1,0 +1,20 @@
+// #1150 round 3 -- the RUNTIME face of
+// tests/unit/tree_ir/conv_op_base_tier_distinct_destination_ambiguous:
+// the ambiguity Placeholder must actually stop the program instead of
+// letting a silently-picked conversion produce an index.
+//
+// Recorded outcomes for this exact source: clang 11 (it ranks B's
+// `operator long` exact for the built-in `operator[](T*, ptrdiff_t)`,
+// which cpplet does not model -- out of #1150's scope); cpplet.prefix
+// exit 1 with the #1050 B8 "by-address class" Placeholder; round 2 of
+// the patch exit 12, SILENTLY WRONG, because hiding was keyed on the
+// conversion's name and cpplet spells `operator long` `operator int`;
+// this compiler exit 1 naming the ambiguity (review r9).
+struct B { ~B() {} operator long() const { return 1; } };
+struct D : B { operator int() const { return 2; } };
+
+int main() {
+    int a[3] = {10, 11, 12};
+    D d;
+    return a[d];
+}

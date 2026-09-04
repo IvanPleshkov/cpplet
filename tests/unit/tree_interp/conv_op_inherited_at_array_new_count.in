@@ -1,0 +1,19 @@
+// #1150 round 2 -- an INHERITED conversion function at the array-new
+// count ([expr.new]/8). Own-tier search made this a `decay` refusal.
+// Success = 42; failing checks numbered from 50.
+struct BN {
+    unsigned long v;
+    ~BN() {}
+    operator unsigned long() const { return v; }
+};
+struct DN : BN {};
+int main() {
+    DN n;
+    n.v = 3;
+    int* a = new int[n];
+    a[0] = 1; a[1] = 2; a[2] = 3;
+    int s = a[0] + a[1] + a[2];
+    delete[] a;
+    if (s != 6) return 50;         // 50: inherited count conversion
+    return 42;
+}

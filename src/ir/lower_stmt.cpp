@@ -854,7 +854,9 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
         // silently take the else branch (clang 42, cpplet 50 —
         // run/local/1050rv-b8/p17_ifinit_int). Refusing names it.
         // Fixing #1150 removes the refusal by removing the class.
-        cond_ir = decay(contextual_to_bool(std::move(vr), *init_ast),
+        cond_ir = decay(contextual_convert(std::move(vr),
+                                          BuiltinOperand::Bool,
+                                          "if-init condition", *init_ast),
                         "if-init condition", *init_ast);
     }
     lower_branches(std::move(cond_ir));

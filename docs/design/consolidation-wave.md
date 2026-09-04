@@ -78,9 +78,17 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    holder), #1157 — DONE 5a17608a (a `nullptr` argument binds a `nullptr_t`-alias
    ctor parameter on a null-constant bit; the #801 explicit hatch dropped;
    #1164 #1168 #1169 #1170 filed around it); (c) the three `decay` positions parked behind
-   #1150 (user conversion operators are not applied at built-in operand
-   positions — the fix is one contextual-conversion helper, then the
-   refusals fire only on a class with no such conversion); (d) the
+   #1150 — DONE 09-04 evening: ONE `contextual_convert(expr,
+   BuiltinOperand{Integral,Bool,Pointer}, what, src)` (lower_byval.cpp,
+   `decay`'s other half) applies a user conversion function at the five
+   built-in operand positions over the class AND its bases, the three
+   parks are armed, so `decay`'s refusal fires only on a class with NO such
+   conversion; two distinct destinations = loud Placeholder (stricter
+   than clang's rank-based pick — #1178 with the review's two other
+   notes); 3 review rounds, each REJECT a valid program (an inherited
+   conversion at `delete`; `explicit operator int()` at `Bool`; hiding
+   keyed on the NAME, which cpplet spells `operator int` for `operator
+   long` too); (d) the
    residual census rows are NAMED: `AssignRhs 216` = the funnel's missing
    assignment leg (ownership.md step 6, #1151 is the std face of it),
    `VarDeclInit 5` = the D5 dtor-only arm; `ReturnValue 6 → 2` and
@@ -115,9 +123,10 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    INSTANCE in the key; the key-site owner walk vs `spell_owner_class_prefix`
    are two contracts by design — measured, 66 captures worse the other
    way), #1176 (an instance filed under the FIRST same-named owner), #1177
-   (a call through an alias-typed variable); 1172b (three-level nesting,
-   `materialize_one`'s one-level owner prefix) is reviewed and on the
-   server's queue.
+   (a call through an alias-typed variable); 1172b (three-level nesting:
+   `materialize_one` spelled the KEY's owner prefix one level up where every
+   lookup rung asks the full chain) LANDED 09-04 evening, ladder-neutral
+   (859, census identical), 3 of 1520 captures moved, all improvements.
 
 4. **A6 — #1037 — DONE 74fac384 (night 09-04)**: `ir::Class::name` is the
    registry key through the ONE `spell_owner_class_prefix`; 121
@@ -268,9 +277,10 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | B4 | return object through the funnel; NRVO/conditional elision as traits | done, ladder-neutral (788, census identical by reason+file, 09-03) | 1fedd245 08-30 | census `ReturnValue bad 904 → 6`; closes #1019 #1123; filed #1141–#1143 |
 | B5 | declared object through the funnel (`into = v`), one IR form | done, ladder-neutral (788, census identical by reason+file, 09-03) | d361c58a 08-30 | census `VarDeclInit bad 238 → 200`; interp `in_place_init_var` / `construct_slot` |
 | B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done, ladder-neutral (788, census identical by reason+file, 09-03) | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
-| B8 | close the door: `make_temp_slot`/`commit_temp` + `TempSpec`, `decay` refuses at 9 positions, seed exempt | done (Opus, 2 review rounds), ladder +1 = the census `fprintf` (#877) | 4df7cc34 09-03 | `run/local/1050-b8-appendix.md`; left: #1150 |
+| B8 | close the door: `make_temp_slot`/`commit_temp` + `TempSpec`, `decay` refuses at 9 positions, seed exempt | done (Opus, 2 review rounds), ladder +1 = the census `fprintf` (#877) | 4df7cc34 09-03 | `run/local/1050-b8-appendix.md`; #1150 done 09-04 |
 | B8 rem. | the declared object stops declining (`decline_unconstructible` retired; `report_deleted_pick` is what is left) + **#1158** (memberwise copy/move of an array member no longer needs the element's DEFAULT ctor), **#1160** (an implicit copy ctor does not make a class a non-aggregate), **#1161** (above the unroll bound the memberwise body is a LOOP) | done, ladder OWED | 09-04 | census `VarDeclInit bad 206 → 5`; +33 loud, one new reason, dead `vector` bodies |
 | B8 (d) | the returned aggregate goes THROUGH the funnel (`build_returned_aggregate` → prvalue `ExprBlock`, `lower_return` falls through to B4's `own_into`); two proved-true verifier classifications; residue named per site | done, ladder 861 / 68 241 / 571 (+1 census `fprintf`, +1 own `std::function` callback at the `f (1 args)` gap; 09-04) | 09-04 | census `ReturnValue bad 6 → 2`, `MaterializeInit bad 7 → 4`; round 1 REJECTED for hand-stamping the funnel's marks; filed #1173 #1174 |
+| #1150 | user conversion functions at the five built-in operand positions — ONE `contextual_convert` over the class and its bases; the three B8 parks armed | done (Opus, 3 review rounds), ladder-neutral (859, census identical, +8 own functions; 09-04) | 09-04 | 16 tests; census diff 0; `run/local/1150-appendix.md`; left: #1178 (rank over the built-in candidate, `operator int&()`, scoped enum at a count) |
 | A9 | retire the A4 data (`Reach` first) | **4 of 9 retired** (`Reach`, `qualified_name_per_component`, `fill_strips_nested`, `DefaultsAt`), byte-identical, ladder-neutral; `FillGap` measured TWICE and STOPPED for real (owner allowed a laddered key-move step on 09-04; the full measurement with tests/std/algorithm in the corpus showed the fallback spells a `::std` head with its path where #1025/#989 file it BARE → two std tests regress; the CLASS-nested improvement it also brings is #1172's root fix instead) | fd63b69e 09-03; e7f5c41d 09-04 | `run/local/1049-a9-appendix.md`, `1049-a9b-appendix.md`, `1049-fillgap-appendix.md`; left: `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set`; `FillGap` is KEPT for a reason (#1172 landed 09-04 and the retirement still regresses std/algorithm: the `::std` head takes `apply_fallback` → `base_of` and never reaches the truncation — spellers.md A9d) |
 | A6 | IR class names fully qualified (#1037): the registry key through `spell_owner_class_prefix`; `Class::leaf` for the 18 source-text consumers; base mem-inits resolved by identity | done (Opus, 2 review rounds), ladder-neutral (852; one message spells `ir::Type`) | 74fac384 09-04 | `run/local/1037-appendix.md` (121-site table); 4 goldens re-blessed; left #1167 |
 | C4 | dependent-key hygiene (#991 #992 #1066 #1067) | **parked — Fable, ladder-gated** | — | `run/local/b4/c4-notes.md` |
@@ -295,7 +305,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   12–14 TIMEOUTs under Mac load, each re-run alone with
   `tools/self-interp-tu.sh`, rc=0). A TIMEOUT is not a clean TU.
 - `tools/self-interp-ladder.sh` — last good **788 / 67 636 / 503 at
-  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions) = 795 / 68 198 / 509 at e7f5c41d (A9b: histogram identical; +27 functions = #1155's interpreter containers) = **851 / 68 200 / 564 at a77a9883** (the decline flip: +54 loud `initializer of unique_ptr<…>: no callable copy constructor` in the 3 dead `const T&` bodies of `std::vector` × 18 element types, +3 `call target unresolved` = the patch's own new lower_collect.cpp calls hitting the pre-existing gap, `<untyped>.push_back` −1) = 852 / 68 205 / 564 at 5a17608a (#1157: +1 = its own changed `pick_constructor_by_types` call) = **852 / 68 228 / 564 at 74fac384** (A6: histogram identical, one message spells `ir::Type`; +23 own functions) = **859 / 68 231 / 570 at 6c189303** (#1129: +6 = the dead `pair(const pair&)` bodies now loud as `no callable copy`, +1 own-code site) = 859 / 68 231 / 570 with #1172 (census identical: a key-spelling fix whose two moved captures are unit probes) = **861 / 68 241 / 571 with B8 (d)** (+1 `stderr (no decl)` = the census's new `fprintf`, +1 `call target unresolved: f (1 args: a_0)` = the patch's own `std::function<bool(ir::Class*)>` callback instantiating one more `__fn_invoker` body at the pre-existing std/functional gap, 9 → 10). Watch reasons:
+  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions) = 795 / 68 198 / 509 at e7f5c41d (A9b: histogram identical; +27 functions = #1155's interpreter containers) = **851 / 68 200 / 564 at a77a9883** (the decline flip: +54 loud `initializer of unique_ptr<…>: no callable copy constructor` in the 3 dead `const T&` bodies of `std::vector` × 18 element types, +3 `call target unresolved` = the patch's own new lower_collect.cpp calls hitting the pre-existing gap, `<untyped>.push_back` −1) = 852 / 68 205 / 564 at 5a17608a (#1157: +1 = its own changed `pick_constructor_by_types` call) = **852 / 68 228 / 564 at 74fac384** (A6: histogram identical, one message spells `ir::Type`; +23 own functions) = **859 / 68 231 / 570 at 6c189303** (#1129: +6 = the dead `pair(const pair&)` bodies now loud as `no callable copy`, +1 own-code site) = 859 / 68 231 / 570 with #1172 (census identical: a key-spelling fix whose two moved captures are unit probes) = **861 / 68 241 / 571 with B8 (d)** (+1 `stderr (no decl)` = the census's new `fprintf`, +1 `call target unresolved: f (1 args: a_0)` = the patch's own `std::function<bool(ir::Class*)>` callback instantiating one more `__fn_invoker` body at the pre-existing std/functional gap, 9 → 10). = 859 / 68 231 / 570 with 1172b alone on the base (census identical to the #1172 ladder; the key-head owner walk in `materialize_one`) = 859 / 68 239 / 570 with #1150 alone on the base (census identical; +8 own functions = `contextual_convert`) Watch reasons:
   `(Reference ?).begin/.end` (51, #1066), `compound-assign` (25, #991),
   `method not found` (23), `<untyped>.push_back` (19), `p_` (18, #990),
   `stderr` (167, #877 — grows with every new `fprintf(stderr…)` in src/).
