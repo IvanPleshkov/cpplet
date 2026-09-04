@@ -112,11 +112,36 @@ public:
         __h = o.__h;
         return *this;
     }
+    // [propagation]/2 — an `exception_ptr` is nullable: `p = nullptr;`
+    // makes it the null value. Spelled as its own overload rather than
+    // left to the `nullptr_t` constructor + copy assignment, so it
+    // drops this handle's reference directly instead of round-tripping
+    // through a temporary (and an addref/release pair on the null
+    // handle). #1157.
+    exception_ptr& operator=(nullptr_t) noexcept {
+        __cpplet_exception_ptr_release(__h);
+        __h = 0;
+        return *this;
+    }
     ~exception_ptr() { __cpplet_exception_ptr_release(__h); }
     explicit operator bool() const noexcept { return __h != 0; }
     long __handle() const noexcept { return __h; }
     friend bool operator==(const exception_ptr& a, const exception_ptr& b) noexcept {
         return a.__h == b.__h;
+    }
+    // [propagation]/2 — comparable with the null pointer constant.
+    // Exact matches, so `p == nullptr` no longer builds a temporary.
+    friend bool operator==(const exception_ptr& a, nullptr_t) noexcept {
+        return a.__h == 0;
+    }
+    friend bool operator==(nullptr_t, const exception_ptr& a) noexcept {
+        return a.__h == 0;
+    }
+    friend bool operator!=(const exception_ptr& a, nullptr_t) noexcept {
+        return a.__h != 0;
+    }
+    friend bool operator!=(nullptr_t, const exception_ptr& a) noexcept {
+        return a.__h != 0;
     }
 };
 

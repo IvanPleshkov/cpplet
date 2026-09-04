@@ -318,7 +318,8 @@ static bool has_converting_ctor(Class* cls, const TypePtr& at) {
 int ctor_param_score(const Function& ctor,
                      std::size_t param_idx,
                      const TypePtr& arg_type,
-                     bool allow_udc) {
+                     bool allow_udc,
+                     bool arg_is_null_constant) {
     if (param_idx + 1 >= ctor.params.size()) return -1;
     const Variable& pv = *ctor.params[param_idx + 1];
     TypePtr pt = pv.type;
@@ -383,6 +384,41 @@ int ctor_param_score(const Function& ctor,
             if (at && at->kind == TypeKind::Int && at->int_.bits == 0) {
                 // BuiltinType(Nullptr) lowers to a zero-bit Int sentinel
                 // in cpplet's IR. Exact-match for the nullptr literal.
+                return 70;
+            }
+            // #1157 — the degenerate arm this function's comment always
+            // promised but never implemented. The `nullptr` LITERAL does
+            // not reach the lowerer as the zero-bit sentinel: it lowers
+            // to `NullPtrConst` typed `Pointer(Void)` (lower_expr.cpp,
+            // NullPtrLit), so before this every `C(nullptr_t)` ctor
+            // scored -1 against a real `nullptr` argument and was not
+            // even a candidate. With no other viable ctor the funnel
+            // (`convert_arg_via_ctor`, lower_call.cpp) gave up and the
+            // argument reached a `const C&` parameter as the raw null
+            // pointer — `p = nullptr;` on `std::exception_ptr` then read
+            // a field off a scalar ("FieldAccess parent is not a struct
+            // value").
+            //
+            // The gate is `arg_is_null_constant`, NOT the type: the
+            // caller saw an `IrKind::NullPtrConst` node. `Pointer(Void)`
+            // alone would be wrong in the other direction — a real
+            // `void*` VALUE carries exactly that type and does NOT bind
+            // to a `nullptr_t` parameter, so `C c(vp)` with both
+            // `C(nullptr_t)` and `C(void*)` must still take `C(void*)`.
+            // Scored at the same 70 as the sentinel, i.e. ABOVE the
+            // pointer/pointer band (60), because that is what
+            // [over.ics.rank] says: `nullptr` -> `nullptr_t` is the
+            // identity conversion and `nullptr` -> `T*` a pointer
+            // conversion, so a class with BOTH `C(nullptr_t)` and
+            // `C(T*)` must take the former (scoring 60 instead ties the
+            // two, `pick_constructor_by_types` bails as ambiguous, and
+            // the argument reaches the callee raw). An arbitrary `T*`
+            // argument still scores -1, so `unique_ptr(nullptr_t)`
+            // still cannot swallow `new int[3]` — the CB-130 residual
+            // this whole arm exists for.
+            if (arg_is_null_constant
+                && at && at->kind == TypeKind::Pointer && at->pointee
+                && at->pointee->kind == TypeKind::Void) {
                 return 70;
             }
             // Any other arg type fails to bind to nullptr_t.
@@ -571,7 +607,8 @@ int ctor_param_score(const Function& ctor,
 // against the supplied arg types; picks the strict best.
 Function* pick_constructor_by_types(Class* cls,
                             const std::vector<TypePtr>& arg_types,
-                            bool allow_udc, bool allow_explicit) {
+                            bool allow_udc, bool allow_explicit,
+                            const std::vector<bool>* arg_is_null) {
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;
@@ -605,7 +642,10 @@ Function* pick_constructor_by_types(Class* cls,
         int sum = 0;
         bool reject = false;
         for (std::size_t i = 0; i < arg_types.size(); ++i) {
-            int s = ctor_param_score(*m, i, arg_types[i], allow_udc);
+            const bool is_null_arg =
+                arg_is_null && i < arg_is_null->size() && (*arg_is_null)[i];
+            int s = ctor_param_score(*m, i, arg_types[i], allow_udc,
+                                     is_null_arg);
             if (s < 0) { reject = true; break; }
             // CB-155 — when the candidate is a previously-
             // materialised template-ctor instance, require an

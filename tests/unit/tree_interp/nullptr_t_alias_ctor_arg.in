@@ -1,0 +1,99 @@
+// #1157 — a `nullptr` argument at a class-typed destination whose
+// converting constructor spells its parameter through the `nullptr_t`
+// ALIAS (`using nullptr_t = decltype(nullptr);`, i.e. what <cstddef>
+// declares and every std header writes) must run that constructor.
+//
+// `ctor_param_score` (callable_select.cpp) recognises the alias shape
+// explicitly — a NameRef onto a UsingAliasDecl over `decltype(nullptr)`
+// — because its "conservative accept" fallback would otherwise let
+// `unique_ptr(nullptr_t)` swallow `new int[3]`. But it only accepted
+// cpplet's zero-bit `nullptr_t` sentinel, and the `nullptr` LITERAL
+// never has that type: it lowers to `NullPtrConst` typed
+// `Pointer(Void)` (lower_expr.cpp). So the arm scored a real `nullptr`
+// -1, `convert_arg_via_ctor` found no viable ctor and passed the raw
+// null pointer at the `const S&` parameter — the callee's first member
+// read then trapped "FieldAccess parent is not a struct value". The
+// literal spelling `decltype(nullptr)` never reaches the arm and so
+// always worked, which is why this hid.
+//
+// The bit that says "this argument IS the null literal" travels from
+// the caller (which holds the IR node) into the score, because the TYPE
+// cannot say it: a real `void*` VALUE carries `Pointer(Void)` too and
+// does NOT bind to a `nullptr_t` parameter. Every direction below is
+// pinned: the alias ctor fires for `nullptr` and outranks a pointer
+// ctor ([over.ics.rank]: identity beats pointer conversion), while a
+// real `int*` / `void*` argument keeps its pointer ctor.
+
+using nullptr_t = decltype(nullptr);
+
+class S {
+    long h;
+public:
+    S() noexcept : h(0) {}
+    S(nullptr_t) noexcept : h(7) {}
+    S(const S& o) noexcept : h(o.h) {}
+    S& operator=(const S& o) noexcept { h = o.h; return *this; }
+    ~S() {}
+    long get() const noexcept { return h; }
+};
+
+// Both a `nullptr_t` ctor and a real pointer ctor.
+struct P {
+    int tag;
+    P() : tag(0) {}
+    P(nullptr_t) : tag(1) {}
+    P(int*) : tag(2) {}
+};
+
+// The `void*` pair — the one shape a type-only score cannot separate.
+struct C {
+    int tag;
+    C() : tag(0) {}
+    C(nullptr_t) : tag(1) {}
+    C(void*) : tag(4) {}
+};
+
+// [over.match.copy]/1: an `explicit` ctor is not a candidate in
+// COPY-initialisation, so `X x = nullptr;` must reach `X(int*)`.
+struct X {
+    int tag;
+    X() : tag(0) {}
+    explicit X(nullptr_t) : tag(1) {}
+    X(int*) : tag(2) {}
+};
+
+long take(const S& s) { return s.get(); }
+int tag_of(const P& p) { return p.tag; }
+int c_tag(const C& c) { return c.tag; }
+
+int main() {
+    S a;
+    if (a.get() != 0) return 50;         // 50: default ctor
+
+    a = nullptr;                         // temp via S(nullptr_t), copy-assigned
+    if (a.get() != 7) return 51;         // 51: assignment from nullptr
+
+    if (take(nullptr) != 7) return 52;   // 52: argument conversion
+
+    S b = nullptr;                       // copy-init of a local
+    if (b.get() != 7) return 53;         // 53: var-decl conversion
+
+    if (tag_of(nullptr) != 1) return 54; // 54: nullptr prefers nullptr_t
+    int n = 3;
+    if (tag_of(&n) != 2) return 55;      // 55: a real int* keeps P(int*)
+
+    void* vp = &n;
+    if (c_tag(nullptr) != 1) return 56;  // 56: nullptr prefers nullptr_t
+    if (c_tag(vp) != 4) return 57;       // 57: a real void* keeps C(void*)
+    C cd(vp);
+    if (cd.tag != 4) return 58;          // 58: ... direct-init too
+    C cn(nullptr);
+    if (cn.tag != 1) return 59;          // 59: ... and nullptr still doesn't
+
+    X xd = nullptr;                      // copy-init: explicit is no candidate
+    if (xd.tag != 2) return 60;          // 60: X(int*) picked
+    X xe(nullptr);                       // direct-init: explicit is a candidate
+    if (xe.tag != 1) return 61;          // 61: explicit X(nullptr_t) picked
+
+    return 42;
+}

@@ -1,0 +1,51 @@
+// #1157 — [propagation]/2: `exception_ptr` is nullable, and `p =
+// nullptr;` must make it the null value.
+//
+// Before the fix that assignment trapped "FieldAccess parent is not a
+// struct value" inside `exception_ptr::operator=`: the `nullptr`
+// argument at the `const exception_ptr&` parameter never ran the
+// `exception_ptr(nullptr_t)` converting ctor, because
+// `ctor_param_score` (callable_select.cpp) scored a real `nullptr` —
+// IR type `Pointer(Void)`, not cpplet's zero-bit `nullptr_t` sentinel
+// — as -1 against a `nullptr_t` parameter, so no ctor was viable and
+// the raw null pointer reached the callee. std/exception now also
+// spells `operator=(nullptr_t)` directly, so the assignment drops this
+// handle's reference without a temporary.
+//
+// NOT asserted here: `p == nullptr`. The `operator==(const
+// exception_ptr&, nullptr_t)` overload is declared (it is standard
+// surface) but the lowerer never selects a user `operator==` whose
+// other operand is the `nullptr` literal — it emits a built-in
+// payload compare instead. Separate, pre-existing bug; see the #1157
+// report.
+
+#include <exception>
+
+int main() {
+    std::exception_ptr p;
+    if (p) return 50;                    // 50: default-constructed is null
+
+    std::exception_ptr q(nullptr);
+    if (q) return 51;                    // 51: nullptr_t ctor is null
+    if (!(q == p)) return 52;            // 52: two nulls are equal
+
+    try { throw 7; } catch (...) { p = std::current_exception(); }
+    if (!p) return 53;                   // 53: captured handle is non-null
+    if (p == q) return 54;               // 54: and differs from a null one
+
+    p = nullptr;                         // the #1157 repro
+    if (p) return 55;                    // 55: assignment from nullptr
+    if (!(p == q)) return 56;            // 56: ... and it reads as null
+
+    // Assigning a live handle back over the null one still works, and
+    // the object stays alive for a rethrow through it.
+    std::exception_ptr r;
+    try { throw 9; } catch (...) { r = std::current_exception(); }
+    p = r;
+    if (!p) return 57;                   // 57: re-assignment from a handle
+    try { std::rethrow_exception(p); }
+    catch (int v) { if (v != 9) return 58; }   // 58: wrong value rethrown
+    catch (...) { return 59; }                 // 59: wrong type rethrown
+
+    return 42;
+}

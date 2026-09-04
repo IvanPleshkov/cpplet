@@ -1,0 +1,31 @@
+// #1157 — [over.match.copy]/1 for the `nullptr` literal. A class whose
+// only ctor matching `nullptr` is `explicit` cannot be copy-initialised
+// from it; the program is ill-formed and clang rejects it.
+//
+// This used to run silently. `convert_arg_via_ctor` (lower_call.cpp)
+// and `select_ctor_for_init` (lower_class_init.cpp) both carried a
+// #801 hatch — `allow_explicit = init_ctx == Direct ||
+// arg_is_null_constant` — that handed the null constant the UNFILTERED
+// candidate set. It was accept-only back when the `nullptr_t` arm
+// scored the null constant -1 (nothing non-explicit could match, so
+// widening the set only rescued programs the standard library makes
+// well-formed). Once the arm scores the literal for real, the same
+// hatch lets an `explicit` ctor WIN a copy-initialisation, so it is
+// gone and the existing `blocked_explicit` diagnosis covers this.
+
+using nullptr_t = decltype(nullptr);
+
+struct X {
+    int t;
+    X() : t(0) {}
+    explicit X(nullptr_t) : t(33) {}
+};
+
+int take(const X& x) { return x.t; }
+
+int main() {
+    X a = nullptr;      // ill-formed: only candidate is explicit
+    int r = take(nullptr);  // same, at an argument
+    X ok(nullptr);      // DIRECT-init is fine — explicit is a candidate here
+    return a.t + r + ok.t;
+}

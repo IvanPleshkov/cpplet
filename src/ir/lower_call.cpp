@@ -4029,24 +4029,33 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         default:
             return false;
     }
-    // #801 — the null pointer constant reaches here as `NullPtrConst`
-    // typed `Pointer(Void)`, not as cpplet's zero-bit `nullptr_t`
-    // sentinel, so `ctor_param_score`'s `nullptr_t` arm scores it -1
-    // and the NON-explicit `unique_ptr(nullptr_t)` is not even a
-    // candidate; what actually matches is the explicit
-    // `unique_ptr(pointer)`. Filtering explicit ctors out for this one
-    // argument shape would therefore reject `Res{…, nullptr}` — a
-    // program [conv.ptr] makes well-formed and that the standard
-    // library resolves through a non-explicit ctor. So the null
-    // constant keeps the unfiltered candidate set: the exception is a
-    // stand-in for the missing `nullptr_t` selection, and it can only
-    // ever ACCEPT (the ctor it lands on stores a null pointer either
-    // way). Remove it when `nullptr` carries a real `nullptr_t`.
+    // #1157 — the #801 hatch that used to read
+    //     allow_explicit = init_ctx == Direct || arg_is_null_constant
+    // is GONE, on its own terms. It existed because
+    // `ctor_param_score`'s `nullptr_t` arm scored the null constant -1,
+    // so the NON-explicit `unique_ptr(nullptr_t)` was not even a
+    // candidate and what actually matched `Res{…, nullptr}` was the
+    // EXPLICIT `unique_ptr(pointer)`; filtering explicit ctors out for
+    // that one argument shape would have rejected a well-formed
+    // program. Its own note said "remove it when `nullptr` carries a
+    // real `nullptr_t`" — and it now effectively does at the pick:
+    // `arg_is_null_constant` travels into the score, the `nullptr_t`
+    // ctor scores 70 and wins. Keeping the hatch after that is not
+    // neutral, because it can no longer only ACCEPT: with a viable
+    // non-explicit candidate now present, an unfiltered set lets an
+    // `explicit` ctor WIN a copy-initialisation. `struct X { explicit
+    // X(nullptr_t); X(int*); }; X x = nullptr;` picked the explicit one
+    // (clang picks `X(int*)`), and a class whose ONLY nullptr ctor is
+    // `explicit` ran it silently instead of being diagnosed as the
+    // ill-formed [over.match.copy]/1 program it is. Both are now right,
+    // and the `blocked_explicit` machinery below is what reports the
+    // second.
     const bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
-    const bool allow_explicit =
-        init_ctx == ConvInit::Direct || arg_is_null_constant;
+    const bool allow_explicit = init_ctx == ConvInit::Direct;
+    const std::vector<bool> null_args{arg_is_null_constant};
     Function* ctor = callable_select::pick_constructor_by_types(
-        class_t->class_def, {probe_t}, /*allow_udc=*/false, allow_explicit);
+        class_t->class_def, {probe_t}, /*allow_udc=*/false, allow_explicit,
+        &null_args);
     // #1062 — the ctor the UNFILTERED pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // gates below can vet it exactly like a real pick and the program
@@ -4067,7 +4076,12 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // with the wrong target class). Both fixed the same day; re-armed
     // with the full self-interp sweep clean under it.
     if (!ctor && !allow_explicit && !type_unusable(*arg)) {
-        blocked_explicit = pick_constructor(class_t->class_def, {probe_t});
+        // #1157 — the same null-constant bit, or this unfiltered probe
+        // would score an `explicit C(nullptr_t)` -1 and find nothing to
+        // report for `f(nullptr)` at a `C` parameter.
+        blocked_explicit = callable_select::pick_constructor_by_types(
+            class_t->class_def, {probe_t}, /*allow_udc=*/false,
+            /*allow_explicit=*/true, &null_args);
         if (blocked_explicit && !blocked_explicit->is_explicit) {
             blocked_explicit = nullptr;
         }

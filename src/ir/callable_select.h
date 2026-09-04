@@ -340,8 +340,16 @@ bool class_declares_ctor_template(const Class* cls);
 // accept is the AST-peek "conservative" 1). Off by default — a caller
 // may only pass true when it also runs `maybe_convert_arg_via_ctor` on
 // the argument, or the callee would read the unconverted value.
+// `arg_is_null_constant` says the argument EXPRESSION is the `nullptr`
+// literal, which no `TypePtr` can say on its own: the literal lowers to
+// `NullPtrConst` typed `Pointer(Void)` (lower_expr.cpp), the same type a
+// real `void*` value carries. Only the callers holding the IR node know
+// the difference, and the `nullptr_t`-parameter arm needs it — `nullptr`
+// binds to a `nullptr_t` parameter by the identity conversion, a `void*`
+// value does not bind to it at all. #1157.
 int ctor_param_score(const Function& ctor, std::size_t param_idx,
-                     const TypePtr& arg_type, bool allow_udc = false);
+                     const TypePtr& arg_type, bool allow_udc = false,
+                     bool arg_is_null_constant = false);
 
 // Site 3 — type-scored ctor pick: arity window via
 // ctor_trailing_defaults, per-arg ctor_param_score, CB-155
@@ -356,10 +364,16 @@ int ctor_param_score(const Function& ctor, std::size_t param_idx,
 // The flag is a candidate FILTER, not a tiebreak: a class whose only
 // viable ctor is explicit yields nullptr, and the caller decides
 // whether that silence is a fallback or a diagnosis.
+// `arg_is_null` is the per-argument "this is the `nullptr` literal" bit
+// `ctor_param_score` needs (#1157). Null, or shorter than `arg_types`,
+// means "not a null constant" for the positions it does not cover — a
+// caller that has no IR nodes to look at simply omits it.
 Function* pick_constructor_by_types(Class* cls,
                                     const std::vector<TypePtr>& arg_types,
                                     bool allow_udc = false,
-                                    bool allow_explicit = true);
+                                    bool allow_explicit = true,
+                                    const std::vector<bool>* arg_is_null
+                                        = nullptr);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later

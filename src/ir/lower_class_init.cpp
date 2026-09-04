@@ -2535,20 +2535,24 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // Same filter, same rescue, same diagnosis here; the whole
     // difference between the two routes is now this one flag.
     //
-    // #801's standing exception rides along: the `nullptr` literal
-    // lowers to a `Pointer(Void)`-typed `NullPtrConst` rather than a
-    // real `nullptr_t`, so what actually matches `Ptr p = nullptr;` is
-    // the EXPLICIT `Ptr(T*)`. Filtering that out would reject a program
-    // [conv.ptr] makes well-formed, so the null constant keeps the
-    // unfiltered candidate set until `nullptr` carries its own type.
-    bool arg_is_null_constant = false;
+    // #1157 — #801's standing exception ("the null constant keeps the
+    // unfiltered candidate set until `nullptr` carries its own type")
+    // is retired here exactly as it is in `convert_arg_via_ctor`: the
+    // per-argument null-constant bit now travels INTO the score, so a
+    // non-explicit `C(nullptr_t)` is a real candidate and the hatch is
+    // no longer accept-only — it would let an `explicit` ctor win a
+    // copy-initialisation (`struct X { explicit X(nullptr_t); X(int*);
+    // }; X x = nullptr;` must pick `X(int*)`), and silently RUN the
+    // explicit one where the program is ill-formed. The diagnosis below
+    // is what covers that second case now.
+    std::vector<bool> arg_is_null;
+    arg_is_null.reserve(arg_irs.size());
     for (const auto& a : arg_irs) {
-        if (a && a->kind == IrKind::NullPtrConst) arg_is_null_constant = true;
+        arg_is_null.push_back(a && a->kind == IrKind::NullPtrConst);
     }
-    const bool allow_explicit =
-        init_ctx == ConvInit::Direct || arg_is_null_constant;
+    const bool allow_explicit = init_ctx == ConvInit::Direct;
     out.ctor = callable_select::pick_constructor_by_types(
-        cls, arg_types, /*allow_udc=*/false, allow_explicit);
+        cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null);
     // The ctor the unfiltered pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // program is diagnosed rather than silently falling through to the
@@ -2568,7 +2572,12 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         if (!u || u->kind == TypeKind::Struct) { args_all_scalar = false; break; }
     }
     if (!out.ctor && !allow_explicit && args_all_scalar) {
-        out.blocked_explicit = pick_constructor(cls, arg_types);
+        // #1157 — with the null-constant bit, or this unfiltered probe
+        // scores an `explicit C(nullptr_t)` -1 and finds nothing to
+        // report for `C c = nullptr;`.
+        out.blocked_explicit = callable_select::pick_constructor_by_types(
+            cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
+            &arg_is_null);
         if (out.blocked_explicit && !out.blocked_explicit->is_explicit) {
             out.blocked_explicit = nullptr;
         }
@@ -2672,7 +2681,8 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // a user-defined conversion feeding an `explicit` ctor is no
         // more reachable from copy-initialisation than a direct match.
         out.ctor = callable_select::pick_constructor_by_types(
-            cls, arg_types, /*allow_udc=*/true, allow_explicit);
+            cls, arg_types, /*allow_udc=*/true, allow_explicit,
+            &arg_is_null);
         out.needs_conversion = out.ctor != nullptr;
     }
     return out;
