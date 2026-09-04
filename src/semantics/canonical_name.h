@@ -113,24 +113,10 @@ struct Contract {
     //              by A4; the four hand-rolled copies are gone.
     enum class Defaults : std::uint8_t { AsWritten, Fill, Strip };
 
-    // #1049 A4 — WHERE the `Defaults` policy applies. The four fill
-    // copies and the three strip copies did not agree, and the
-    // disagreement is load-bearing (fill/strip decide which registry
-    // key is PROBED), so it is DATA here rather than reconciled.
-    //   All         every TemplateId depth (overload's strip copy,
-    //               deduce's strip, lookup's fill).
-    //   TopOnly     only the key's own TemplateId (`Pos::Head`) —
-    //               `lower_type.cpp`'s fill, whose args went through
-    //               the plain hooked `spell_arg`.
-    //   NestedOnly  every depth EXCEPT the key's own — the shape
-    //               `canonicalize_template_id_strip_filled` relied
-    //               on: `spell_canonical` registers a class instance
-    //               by walking the PRIMARY's full parameter list, so
-    //               every TOP-level default is present in the
-    //               registered name (`queue<int, deque<int>>` keeps
-    //               the Container) while nested args sit in the AST
-    //               bare at outer-spell time.
-    enum class DefaultsAt : std::uint8_t { All, TopOnly, NestedOnly };
+    // `DefaultsAt` (WHERE the `Defaults` policy applies: All / TopOnly /
+    // NestedOnly) was the fourth A4 datum retired by A9 (2026-09-04) —
+    // every preset fills/strips at every TemplateId depth; evidence in
+    // docs/design/consolidation/spellers.md.
 
     // #1049 A4 — what a `Fill` does with a parameter list it cannot
     // complete, and what an unusable head does to the whole spelling.
@@ -233,7 +219,6 @@ struct Contract {
     const PreSpellHook* reduce = nullptr;   // CB-212, arg positions only
 
     // ---- #1049 A4: the axes the fill/strip copies disagreed on ----
-    DefaultsAt defaults_at = DefaultsAt::All;
     FillGap    fill_gap    = FillGap::Exact;
     Fallback   fallback    = Fallback::AsWritten;
     FillHead   fill_head   = FillHead::LeafNameRef;

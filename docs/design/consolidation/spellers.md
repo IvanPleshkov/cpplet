@@ -186,8 +186,8 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
 
    | datum | the disagreement it names |
    |---|---|
-   | `DefaultsAt {All, TopOnly, NestedOnly}` | WHERE the policy acts. `lower_type`'s fill filled the TOP only (its args went to the plain hooked `spell_arg`); `_strip_filled` stripped only BELOW the top (`spell_canonical` walks the primary's full parameter list, so every top-level default IS in the registered name); everyone else acted at every depth |
-   | `FillGap {StopAtFirstGap, Exact}` | `overload` stopped at the first parameter with no default and spelled an over-long arg list as written; `lookup`/`lower_type` FAILED on either. `StopAtFirstGap` also carries `overload`'s empty-spelling rule (`Tmpl<>`'s placeholder arg counts as physically absent) |
+   | `DefaultsAt {All, TopOnly, NestedOnly}` **(RETIRED — A9b)** | WHERE the policy acts. `lower_type`'s fill filled the TOP only (its args went to the plain hooked `spell_arg`); `_strip_filled` stripped only BELOW the top (`spell_canonical` walks the primary's full parameter list, so every top-level default IS in the registered name); everyone else acted at every depth |
+   | `FillGap {StopAtFirstGap, Exact}` **(measured A9b, KEPT: a moved key)** | `overload` stopped at the first parameter with no default and spelled an over-long arg list as written; `lookup`/`lower_type` FAILED on either. `StopAtFirstGap` also carries `overload`'s empty-spelling rule (`Tmpl<>`'s placeholder arg counts as physically absent) |
    | `Fallback {AsWritten, Fail, FailAtHead}` | a head with no resolved primary: `lookup` spelled the node plainly, `lower_type` failed. `FailAtHead` is the CB-167 pair's split — an unspellable verbatim head failed the top-level call and spelled plainly below it |
    | `FillHead {LeafNameRef, QualifierFirst, LeafTypeDecl}` | three different ways to find the primary behind a head: leaf-must-be-a-NameRef (`overload`), the QualifiedName's OWN `resolved_decl` first (`lookup`), leaf NameRef whose `Declaration` is a `DeclKind::Type` (`lower_type`'s `template_decl_of_head`) |
    | `head_verbatim` + `Path::LeafHeads` | the five IR heads and `lookup`'s fill emit the head's RAW TEXT — no alias peel, no #657 prefix — unlike the engine's own head. `LeafHeads` truncates EVERY TemplateId head to its leaf (`lookup`), `LeafHead` only the key's own (`lower_type`, `overload`) |
@@ -232,8 +232,40 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    `ir_strip`), whose keys are consumed directly rather than retried:
    14 962 `[key-miss]` and 80 556 `[inst-add]` lines, byte-identical.
 
-   **Six data remain** on `Contract` and are NOT candidates: `DefaultsAt`,
-   `FillGap`, `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set`
+   **A9b — `DefaultsAt` RETIRED, `FillGap` KEPT.** Same recipe, one datum
+   at a time, each preceded by an in-engine divergence detector (spell both
+   answers at every site the datum is reached; the detector is an
+   instrument, not part of the patch).
+   `DefaultsAt` — only `ir_fill` (`TopOnly`) and `ir_strip` (`NestedOnly`)
+   set it; every preset is now `All` and the enum, the field and the
+   `TopOnly` revert-to-`base_of` branch are deleted. Detector on the
+   baseline tree: 203 349 fires, **730 divergent**, 26 files — 724 under
+   `TopOnly`, where forcing `All` makes the nested spelling FAIL outright
+   (`common_type_t<M, N>` → `common_type_t` + `false`, because `ir_fill`
+   carries `Fallback::Fail` below the top instead of reverting to
+   `base_of`), and 6 under `NestedOnly`, where the top-level default is
+   stripped (`Searcher<Cur, equal_to<>>` → `Searcher<Cur>`,
+   `Inner<char, int>` → `Inner<char>`). All 730 are LATENT: A/B **0 diffs
+   on the 1492-file unit+probe capture and 0 on the 230-file std capture**
+   (`tests/std/{chrono,memory,vector,functional,map,unordered_map,string,
+   optional,tuple,span,array}`), unit 2025/0/5, `instantiations` 49 /
+   `instance_symbols` 10 / `symbols` 17 unmoved.
+   `FillGap` — **STOP, reverted.** Only `scope_walk_fill` sets
+   `StopAtFirstGap`; forcing `Exact` diverges 17 589 times over 233 files,
+   and unlike A9's three it is not absorbed: **23 of 1492 capture files
+   move**. The mechanism is that `Exact` falls back through
+   `apply_fallback` → `base_of` when the head has no primary, losing
+   `Path::LeafHead` + `TruncatedLeaf::Respell`, so the CB-135 receiver-key
+   rung asks `chrono::time_point<system_clock>` where it asked
+   `time_point<system_clock>`. On `run/local/1049rv-l.in` that is a REAL
+   key move — `[inst-add] Searcher::operator()<nn::Cur>` becomes
+   `Outer::Searcher<nn::Cur, equal_to<void>>::operator()<nn::Cur>` — and
+   the emitted IR changes (`1049rv-d.in`'s `Methods` list gains
+   `operator()<int*>`). The datum stays.
+
+   **Five data remain** on `Contract` and are NOT candidates:
+   `FillGap` (measured, KEPT — above), `Fallback`, `FillHead`,
+   `TruncatedLeaf`, `strip_filled_set`
    (plus the older `head_verbatim` / `Path` / `Alias` axes, which are A1–A3
    contract identity rather than A4 reconciliation debt).
 

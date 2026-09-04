@@ -2127,17 +2127,18 @@ bool Lowerer::canonicalize_template_id_with_defaults(const Node& tid,
     // registry key are `Contract` data: `Defaults::Fill` with
     // `FillGap::Exact` (walk the PRIMARY's parameter list, take the
     // arg or its default at every position, fail on more args than
-    // parameters), `DefaultsAt::TopOnly` (BELOW the key's own
-    // TemplateId the contract reverts to its base — this copy handed
-    // its args to the plain hooked `spell_arg`), `head_verbatim` +
+    // parameters), `head_verbatim` +
     // `Path::LeafHead` (the head is the leaf's raw text, matching
     // `canonicalize_template_id`'s bare-leaf branch), `Fallback::Fail`
     // (this copy never fell back) and `FillHead::LeafTypeDecl` (the
     // old `template_decl_of_head`: leaf NameRef whose Declaration is a
     // `DeclKind::Type`).
+    // The copy also filled the TOP level only, handing its args to
+    // the plain hooked `spell_arg`; that was `DefaultsAt::TopOnly`,
+    // retired in A9b on a byte-identical capture A/B.
     // ENTRY `Pos::Head`, and it is REQUIRED, not incidental:
-    // `DefaultsAt::TopOnly` and `Path::LeafHead` both key off `top ==
-    // (pos == Pos::Head)`. The copy had no non-TemplateId leg (it
+    // `Path::LeafHead` keys off `top == (pos == Pos::Head)`. The copy
+    // had no non-TemplateId leg (it
     // returned false), and both call sites pass a TemplateId (A4
     // round 2 entry-position audit).
     auto hook = alias_reduce_hook(st_);
@@ -2244,14 +2245,12 @@ bool Lowerer::spell_arg(const Node& a, std::string& out) {
 // #1049 A4 — CB-167's strip-defaults canonical is the shared engine
 // under `canonical::ir_strip()`. The two functions were ONE contract
 // split in half (`_strip_filled` for the key's own TemplateId,
-// `spell_arg_strip_filled` for everything below it), and the split is
-// now `Contract::DefaultsAt::NestedOnly`: the TOP-level args are all
-// kept — `spell_canonical` registers a class instance by walking the
-// PRIMARY's full parameter list, so every top-level default is present
-// in the registered name (`queue<int, deque<int>>` keeps the
-// Container) — while the recursion drops any nested argument the
-// instantiator default-filled, at every level (a deque inside a queue
-// inside a stack). `head_verbatim` + `Path::LeafHead` is the two
+// `spell_arg_strip_filled` for everything below it). The split was
+// `Contract::DefaultsAt::NestedOnly` — the TOP-level args all kept,
+// the recursion dropping any nested argument the instantiator
+// default-filled — and A9b retired that datum on a byte-identical
+// 1492-unit + 230-std capture A/B: the strip now runs at every depth,
+// top included. `head_verbatim` + `Path::LeafHead` is the two
 // halves' head rule: the top head is the bare leaf the registry
 // buckets under, a nested head keeps its whole `a::b::leaf` chain so
 // namespaced inner args (`std::allocator<int>`) key the way they were
@@ -2268,9 +2267,8 @@ bool Lowerer::spell_arg_strip_filled(const Node& a, std::string& out) {
 
 bool Lowerer::canonicalize_template_id_strip_filled(const Node& tid,
                                                     std::string& out) {
-    // ENTRY `Pos::Head`, REQUIRED: `DefaultsAt::NestedOnly` keeps the
-    // TOP-level args precisely by testing `pos == Pos::Head`, and
-    // `Path::LeafHead` truncates the key's own head there (A4 round 2
+    // ENTRY `Pos::Head`, REQUIRED: `Path::LeafHead` truncates the
+    // key's own head by testing `pos == Pos::Head` (A4 round 2
     // entry-position audit).
     return canonical::spell(tid, canonical::ir_strip(), out,
                             canonical::Pos::Head);

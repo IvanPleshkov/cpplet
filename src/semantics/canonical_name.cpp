@@ -501,7 +501,6 @@ Contract as_registered(Contract::Path path, bool strip_defaults) {
 Contract scope_walk_fill() {
     Contract c = scope_walk_path();
     c.defaults = Contract::Defaults::Fill;
-    c.defaults_at = Contract::DefaultsAt::All;
     c.fill_gap = Contract::FillGap::StopAtFirstGap;
     c.fill_head = Contract::FillHead::LeafNameRef;
     c.strip_filled_set = true;
@@ -513,7 +512,6 @@ Contract scope_walk_fill() {
 Contract scope_walk_strip() {
     Contract c = scope_walk_path();
     c.defaults = Contract::Defaults::Strip;
-    c.defaults_at = Contract::DefaultsAt::All;
     c.strip_filled_set = true;
     return c;
 }
@@ -525,7 +523,6 @@ Contract scope_walk_strip() {
 Contract lookup_fill() {
     Contract c = registry_key();
     c.defaults = Contract::Defaults::Fill;
-    c.defaults_at = Contract::DefaultsAt::All;
     c.fill_gap = Contract::FillGap::Exact;
     c.fill_head = Contract::FillHead::QualifierFirst;
     c.fallback = Contract::Fallback::AsWritten;
@@ -535,14 +532,14 @@ Contract lookup_fill() {
 }
 
 // #1049 A4 — ir/lower_type.cpp's
-// `canonicalize_template_id_with_defaults`: fill the TOP level only
-// and hand every arg to the plain CB-212-hooked `spell_arg`, which is
-// what `DefaultsAt::TopOnly` means (below the key's own TemplateId the
-// contract reverts to its base).
+// `canonicalize_template_id_with_defaults`. The copy filled the TOP
+// level only and handed every arg to the plain CB-212-hooked
+// `spell_arg` (`DefaultsAt::TopOnly`); A9b retired that datum on a
+// byte-identical 1492-unit + 230-std capture A/B, so the fill now
+// acts at every depth here too.
 Contract ir_fill(const PreSpellHook* reduce) {
     Contract c = registry_key(reduce);
     c.defaults = Contract::Defaults::Fill;
-    c.defaults_at = Contract::DefaultsAt::TopOnly;
     c.fill_gap = Contract::FillGap::Exact;
     c.fill_head = Contract::FillHead::LeafTypeDecl;
     c.fallback = Contract::Fallback::Fail;
@@ -562,7 +559,6 @@ Contract ir_fill(const PreSpellHook* reduce) {
 Contract ir_strip() {
     Contract c = registry_key();
     c.defaults = Contract::Defaults::Strip;
-    c.defaults_at = Contract::DefaultsAt::NestedOnly;
     c.fallback = Contract::Fallback::FailAtHead;
     c.strip_filled_set = true;
     c.head_verbatim = true;
@@ -640,14 +636,12 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
 // came from is on the `Contract` field that selects it.
 
 // The contract with every A4 datum cleared: what a copy fell back to
-// when its own leg could not run (`Fallback::AsWritten`), and what
-// `DefaultsAt::TopOnly` reverts to below the key's own TemplateId.
-// Alias policy, qualification and the CB-212 hook are NOT part of the
+// when its own leg could not run (`Fallback::AsWritten`). Alias
+// policy, qualification and the CB-212 hook are NOT part of the
 // default-arg question and carry through unchanged.
 Contract base_of(const Contract& c) {
     Contract b = c;
     b.defaults = Contract::Defaults::AsWritten;
-    b.defaults_at = Contract::DefaultsAt::All;
     b.fallback = Contract::Fallback::AsWritten;
     b.head_verbatim = false;
     b.path = Contract::Path::Full;
@@ -1137,21 +1131,9 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // move.
             const bool top = (pos == Pos::Head);
 
-            // A4 — does this contract's default-arg policy act on
-            // THIS TemplateId? (`Contract::DefaultsAt`.)
-            const bool act =
-                c.defaults != Contract::Defaults::AsWritten
-                && (c.defaults_at == Contract::DefaultsAt::All
-                    || (c.defaults_at == Contract::DefaultsAt::TopOnly
-                        && top)
-                    || (c.defaults_at == Contract::DefaultsAt::NestedOnly
-                        && !top));
-            // `TopOnly` reverts BELOW the key's own TemplateId: that
-            // is what lower_type.cpp's fill did by handing its args to
-            // the plain hooked `spell_arg`.
-            if (!act && c.defaults_at == Contract::DefaultsAt::TopOnly) {
-                return spell_impl(n, out, base_of(c), pos);
-            }
+            // A9b — `Contract::DefaultsAt` retired: the default-arg
+            // policy acts at EVERY TemplateId depth.
+            const bool act = c.defaults != Contract::Defaults::AsWritten;
 
             if (n.children.empty() || !n.children[0]) return false;
             const std::size_t rollback = out.size();
@@ -1192,13 +1174,9 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             const Pos head_pos = top ? Pos::Head : Pos::PathFirst;
             bool head_ok;
             if (c.head_verbatim) {
-                // NOT gated on `act`: `head_verbatim` is a HEAD rule.
-                // The CB-167 IR pair spells the head verbatim at the
-                // key's own TemplateId even though its strip acts only
-                // BELOW it (`DefaultsAt::NestedOnly`). Under
-                // `DefaultsAt::TopOnly` the below-top spelling has
-                // already reverted to `base_of`, where the field is
-                // clear, so ungating changes nothing there.
+                // NOT gated on `act`: `head_verbatim` is a HEAD
+                // rule, independent of whether the default-arg policy
+                // acts on this TemplateId.
                 head_ok = spell_head_verbatim_leg(*n.children[0], out, c,
                                                   head_pos);
             } else {
