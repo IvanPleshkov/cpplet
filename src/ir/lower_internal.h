@@ -377,6 +377,10 @@ public:
                 collect_classes(*inst->tree);
             }
         }
+        qualify_class_names(0);      // #1037 — the class's name is its
+                                     // registry key, not the bare
+                                     // identifier; must run BEFORE any
+                                     // by-name class lookup.
         resolve_class_bases();
         stamp_aggregate_verdicts();  // #882 — one pass over the symbol
                                      // table; Declaration::ast_node is
@@ -584,6 +588,35 @@ private:
     // over `st_.all_decls()`; classes no Declaration maps to (synth
     // closures) keep verdict 0 = unknown.
     void stamp_aggregate_verdicts();
+
+    // #1037 (A6 of #1049) — an `ir::Class`'s name is its REGISTRY KEY,
+    // not the bare identifier `collect_classes` copied out of the
+    // ClassDecl's name node. `struct Ctx` at namespace scope and
+    // `ns::W::Ctx` nested in a class both spelled `Ctx`, so the IR's
+    // class table collided: every by-name class lookup (and every
+    // `typeid` identity, which is `Class::name` verbatim through
+    // `spell_runtime_type`) answered with whichever of the two came
+    // first, and a member access through the loser lowered to
+    // `Placeholder "member is not a data field"`.
+    //
+    // The qualification is NOT hand-rolled here: it is the ONE prefix
+    // helper all three spelling contracts share,
+    // `canonical::spell_owner_class_prefix` (#657 enclosing classes,
+    // #989 enclosing namespaces, #1026 the TU marker, and the `::std`
+    // / template-owner / unnamed / inline exclusions that live inside
+    // it). POSITION picks the argument, exactly as it does in the
+    // engine: a class the registry files under a plain name occupies
+    // `Pos::Arg` and takes BOTH prefixes, while a template INSTANCE is
+    // filed under its own head at `Pos::Head`, where #989 does not
+    // apply — so an instance takes the enclosing-CLASS prefix only and
+    // its name stays byte-identical to the key `canonicalize_template_
+    // id` probes with.
+    //
+    // Runs after each `collect_classes` batch (there are two: `lower`'s
+    // phase A and the late drain in `materialize_pending_instances`),
+    // over `module_->classes[from..]`, so a class is prefixed exactly
+    // once.
+    void qualify_class_names(std::size_t from);
 
     void resolve_one_base(Class& cls, const Node& base_spec);
 

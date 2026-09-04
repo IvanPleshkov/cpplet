@@ -1648,9 +1648,15 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                             }
                         }
                         if (!owner) continue;
+                        // #1037 — the instance the registry filed is
+                        // keyed `Outer::Inner<args>` with a BARE owner
+                        // (`Pos::Head` takes no #989 namespace
+                        // prefix), while `owner->name` carries the
+                        // full key since A6.
+                        const std::string_view owner_leaf = owner->leaf;
                         std::string joined;
-                        joined.reserve(owner->name.size() + 2 + canonical.size());
-                        joined.append(owner->name);
+                        joined.reserve(owner_leaf.size() + 2 + canonical.size());
+                        joined.append(owner_leaf);
                         joined.append("::");
                         joined.append(canonical);
                         for (const auto& cls : module_->classes) {
@@ -2086,10 +2092,23 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 }
                 if (probe && probe->ast_node
                     && probe->ast_node->kind == NodeKind::ClassDecl) {
+                    // #1037 — the primary's Declaration is in hand, so
+                    // ask `class_ast_to_ir_` (the IDENTITY map
+                    // `collect_classes` filled) instead of re-finding
+                    // the class by its name: since A6 the ir::Class
+                    // carries the qualified registry key
+                    // (`ch::time_point`) while `probe->name` is the
+                    // bare identifier, and the old string compare
+                    // silently stopped matching.
+                    auto pit = class_ast_to_ir_.find(
+                        NodeKey{probe->ast_node});
+                    if (pit != class_ast_to_ir_.end() && pit->second) {
+                        return a.struct_of(pit->second);
+                    }
                     const std::string_view primary_name =
                         probe->name;
                     for (const auto& cls : module_->classes) {
-                        if (cls && cls->name == primary_name) {
+                        if (cls && cls->leaf == primary_name) {
                             return a.struct_of(cls.get());
                         }
                     }
@@ -2104,7 +2123,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 // identifier) when one exists.
                 if (!head_text.empty()) {
                     for (const auto& cls : module_->classes) {
-                        if (cls && cls->name == head_text) {
+                        // #1037 — `head_text` is the bare identifier
+                        // the AST spells; `Class::name` is the
+                        // qualified key.
+                        if (cls && cls->leaf == head_text) {
                             return a.struct_of(cls.get());
                         }
                     }

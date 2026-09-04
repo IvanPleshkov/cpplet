@@ -1,6 +1,6 @@
 cpplet: cps-interp: function 'allocate_int_array' has no body (near 238:21)
-  #0 grow_to (owner=IntArray) called from 111:9
-  #1 IntArray (owner=IntArray) called from 657:7
-  #2 Graph (owner=Graph) called from 1096:5
+  #0 grow_to (owner=graphlib::IntArray) called from 111:9
+  #1 IntArray (owner=graphlib::IntArray) called from 657:7
+  #2 Graph (owner=graphlib::Graph) called from 1096:5
   #3 run_demo called from 1126:12
   #4 main called from <entry>

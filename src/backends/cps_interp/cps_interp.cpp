@@ -1545,7 +1545,12 @@ private:
                     && std::holds_alternative<std::int64_t>(f[0].payload)
                     && std::get<std::int64_t>(f[0].payload) == -1) return true;
             }
-            std::string_view cls = fp->type->class_def->name;
+            // #1037 — a coroutine in a MEMBER function synthesises its
+            // frame class INSIDE the owner (`Counter::__CoroFrame_
+            // Counter_run` since A6 qualified `Class::name`), while
+            // the resume function keeps the flat synth key. Match on
+            // the leaf.
+            std::string_view cls = fp->type->class_def->leaf;
             const std::string_view pfx = "__CoroFrame_";
             if (cls.size() < pfx.size() || cls.substr(0, pfx.size()) != pfx)
                 return true;

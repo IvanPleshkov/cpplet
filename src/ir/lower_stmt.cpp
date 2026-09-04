@@ -3221,10 +3221,13 @@ bool Lowerer::class_is_incomplete(const Class* cls) const {
     };
     if (has_body(cls)) return false;
     if (cls->name.find('<') != std::string_view::npos) return false;
-    // The scan below compares BARE Class names, so a same-named class
-    // defined in ANOTHER namespace (`namespace a { struct S; }
-    // namespace b { struct S {}; } a::S s;`) counts as a definition —
-    // silent in the safe direction (the #1109 review's rv-q).
+    // #1037 (A6 of #1049) — the scan below used to compare BARE class
+    // names, so a same-named class defined in ANOTHER namespace
+    // (`namespace a { struct S; } namespace b { struct S {}; } a::S s;`)
+    // counted as a definition — silent in the safe direction (the #1109
+    // review's rv-q). `Class::name` is the qualified registry key now,
+    // so the scan is exact and that hole is closed; this is the one
+    // place where A6 makes a diagnostic FIRE where it stayed silent.
     for (const auto& other : module_->classes) {
         if (!other || other.get() == cls || !has_body(other.get())) continue;
         std::string_view on = other->name;
@@ -4076,7 +4079,9 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         && n.children.size() >= 3 && n.children[2]
         && n.children[2]->kind == NodeKind::LambdaExpr
         && !n.children[2]->text.empty()
-        && v_ptr->type->class_def->name == n.children[2]->text;
+        // #1037 — the LambdaExpr carries the bare synth closure name;
+        // the closure's `ir::Class` is qualified by its owner since A6.
+        && v_ptr->type->class_def->leaf == n.children[2]->text;
     if (!init_is_own_closure
         && v_ptr->type
         && v_ptr->type->kind == TypeKind::Struct

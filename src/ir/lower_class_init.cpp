@@ -2023,6 +2023,11 @@ Function* Lowerer::instantiate_member_template_late(
         if (k != NodeKind::FuncDef && k != NodeKind::CtorDef) continue;
         collect_classes(*entry->tree);
     }
+    // #1037 — the same qualification the phase-A route runs, over the
+    // classes this late drain just added (from `pre_class_count`), so a
+    // late-collected class's name is its registry key too and nothing
+    // is prefixed twice.
+    qualify_class_names(pre_class_count);
     // Any new ir::Class added by the FuncDef/CtorDef walk above
     // needs the standard flatten + collect_functions pass too.
     for (std::size_t ci = pre_class_count; ci < module_->classes.size(); ++ci) {

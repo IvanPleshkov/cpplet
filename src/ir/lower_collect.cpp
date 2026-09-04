@@ -1,10 +1,13 @@
 #include "ir/lower_internal.h"
 #include "ir/callable_select.h"
 #include "semantics/aggregate.h"
+#include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
 
 #include <algorithm>
 #include <map>
+#include <string>
+#include <unordered_map>
 
 // Phase A/B collection + post-collection setup.
 //
@@ -82,6 +85,7 @@ void Lowerer::collect_classes(const Node& n) {
             const Node& name_n = *name_p;
             auto cls = std::make_unique<Class>();
             cls->name = name_n.text;
+            cls->leaf = name_n.text;   // #1037 — the spelled name, kept
             cls->start_loc = n.start_loc;
             cls->ast_back = &n;
             class_ast_to_ir_[NodeKey{&n}] = cls.get();
@@ -149,6 +153,64 @@ void Lowerer::collect_classes(const Node& n) {
         }
         default:
             return;
+    }
+}
+
+// #1037 (A6 of #1049) — see the comment on the declaration in
+// lower_internal.h. One walk over `st_.all_decls()` builds the
+// ClassDecl-node -> Declaration side of the same key
+// `stamp_aggregate_verdicts` uses (`Declaration::ast_node`, which is
+// what `collect_classes` registered in `class_ast_to_ir_`), then every
+// newly collected class takes the shared owner prefix.
+void Lowerer::qualify_class_names(std::size_t from) {
+    if (from >= module_->classes.size()) return;
+    std::unordered_map<const Node*, const Declaration*> decl_of;
+    for (const auto& d : st_.all_decls()) {
+        if (!d || d->kind != DeclKind::Type || !d->ast_node) continue;
+        if (d->ast_node->kind != NodeKind::ClassDecl) continue;
+        decl_of.emplace(d->ast_node, d.get());
+    }
+    for (std::size_t i = from; i < module_->classes.size(); ++i) {
+        Class* cls = module_->classes[i].get();
+        if (!cls || !cls->ast_back || cls->name.empty()) continue;
+        const Declaration* d = nullptr;
+        auto it = decl_of.find(cls->ast_back);
+        if (it != decl_of.end()) {
+            d = it->second;
+        } else if (const Scope* own = st_.scope_for(cls->ast_back)) {
+            // A FORWARD declaration (`struct Ctx;` inside `struct W`,
+            // later defined out of line as `struct W::Ctx { … }`) gets
+            // its own `ir::Class`, but scope_builder re-points the one
+            // Declaration at the DEFINITION's node, so the forward node
+            // is in no `Declaration::ast_node`. Its scope still knows
+            // the Declaration, and leaving it bare would keep exactly
+            // the collision this step removes.
+            d = own->owning_decl;
+        }
+        if (!d) continue;                    // synth closure, no Declaration
+        // A template INSTANCE keeps the name it already has: that name
+        // IS the key the InstanceRegistry filed it under (the
+        // instantiator writes it into the substituted ClassDecl), and
+        // every by-name class lookup in lower_type.cpp probes with a
+        // freshly spelled registry key. Re-qualifying it here would
+        // move one side of that comparison only. `<` in the name is
+        // how `spell_owner_class_prefix` itself recognises an instance
+        // (canonical_name.cpp:109), and a name that already carries a
+        // `::` (`Outer::Inner<args>` / `B::X<int>`, the shapes an
+        // instance in a class or a #357 per-namespace instance is
+        // filed under) is likewise left alone — the qualification is
+        // already there. `Class::leaf` therefore always holds the
+        // string the ClassDecl spelled, prefix or no prefix.
+        if (cls->name.find('<') != std::string_view::npos) continue;
+        if (cls->name.find("::") != std::string_view::npos) continue;
+        std::string prefix;
+        if (!canonical::spell_owner_class_prefix(*d, prefix,
+                                                  /*with_namespace=*/true)) {
+            continue;
+        }
+        if (prefix.empty()) continue;
+        prefix.append(cls->name.data(), cls->name.size());
+        cls->name = st_.intern(prefix);
     }
 }
 
@@ -1707,7 +1769,9 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
     // owning-class name when present, yielding `ClassName::
     // ClassName` in printouts. Method-list lookups distinguish
     // ctor from regular methods via `is_constructor`.
-    fn->name = owning->name;
+    // #1037 — `Class::name` is the QUALIFIED registry key since A6, so
+    // the "bare name" this always meant is now its leaf.
+    fn->name = owning->leaf;
     fn->return_type = module_->types.void_t();
     fn->is_constexpr = mods.is_constexpr;
     fn->is_consteval = mods.is_consteval;
@@ -1795,8 +1859,11 @@ void Lowerer::collect_one_destructor(const Node& dtor_ast, Class* owning,
     // Use `~ClassName` as the synthetic name so dumps stay
     // readable and inherited-method lists distinguish base vs
     // derived dtors before the override-match step folds them.
+    // #1037 — the LEAF of the (now qualified) class name: the dump
+    // already prefixes the owning class, and `p->~T()` looks the
+    // destructor up under the bare spelling the source wrote.
     std::string buf = "~";
-    buf.append(owning->name);
+    buf.append(owning->leaf);
     fn->name = st_.intern(buf);
     fn->return_type = module_->types.void_t();
     fn->is_constexpr = mods.is_constexpr;
@@ -2323,7 +2390,10 @@ void Lowerer::collect_static_data_members(const Node& root) {
         if (!cls_scope) continue;
         // `h<int>` → `h`. A non-instance class keeps its own name, and
         // `find_out_of_line_member_def` then simply finds nothing.
-        std::string_view base_name = cls->name;
+        // #1037 — the out-of-line definition spells the class the way
+        // the source wrote it (`int S::x = 5;`), so match the SPELLED
+        // name, not the qualified identity.
+        std::string_view base_name = cls->leaf;
         if (auto lt = base_name.find('<'); lt != std::string_view::npos) {
             base_name = base_name.substr(0, lt);
         }
@@ -2799,9 +2869,9 @@ void Lowerer::synthesize_implicit_destructors() {
         if (has_user_dtor) continue;
 
         auto fn = std::make_unique<Function>();
-        std::string buf = "~";
-        buf.append(cls->name);
-        fn->name = st_.intern(buf);
+        std::string buf = "~";                  // #1037: the spelled
+        buf.append(cls->leaf);                  // name, as the
+        fn->name = st_.intern(buf);             // user-written dtor above.
         fn->return_type = module_->types.void_t();
         fn->is_destructor = true;
         fn->owning_class = cls.get();
@@ -2859,7 +2929,10 @@ bool ctor_param_is_selfref(const Variable& pv, const Class* cls) {
             pty = pty->children[0].get();
         }
         if (pty && pty->kind == NodeKind::NameRef && cls) {
-            std::string_view cn = cls->name;
+            // #1037 — `pty->text` is the parameter type as the SOURCE
+            // wrote it, so match the SPELLED class name, not the
+            // qualified identity `Class::name` carries since A6.
+            std::string_view cn = cls->leaf;
             return cn.size() >= pty->text.size()
                 && cn.substr(0, pty->text.size()) == pty->text;
         }
@@ -3480,7 +3553,7 @@ void Lowerer::synthesize_implicit_constructors() {
         auto new_ctor_fn = [&](bool with_other,
                                 bool other_is_rref) -> Function* {
             auto fn = std::make_unique<Function>();
-            fn->name = c->name;
+            fn->name = c->leaf;   // #1037
             fn->return_type = module_->types.void_t();
             fn->is_constructor = true;
             fn->owning_class = c;
@@ -3837,7 +3910,9 @@ void Lowerer::synthesize_implicit_constructors() {
                 // it picks out exactly one base — so two
                 // specializations of one template can never swap.
                 for (Class* b : c->bases) {
-                    if (!b || !base_named(b->name, nm->text)) continue;
+                    // #1037 — `nm->text` is the name as written in
+                    // `using Base::Base;`.
+                    if (!b || !base_named(b->leaf, nm->text)) continue;
                     if (base) { base = nullptr; break; }
                     base = b;
                 }
@@ -3880,7 +3955,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (hidden) continue;
 
                 auto fn = std::make_unique<Function>();
-                fn->name = c->name;
+                fn->name = c->leaf;   // #1037
                 fn->return_type = module_->types.void_t();
                 fn->is_constructor = true;
                 fn->owning_class = c;

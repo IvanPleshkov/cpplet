@@ -3603,11 +3603,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     // (`V<int>::eb<int, int>` /
                     // `holder::cast_ptr<int>`). Build that and
                     // retry.
+                    // #1037 — the instantiator keys that Function off
+                    // the DECLARATION's owner name, which is bare;
+                    // `Class::name` carries the owner prefix since A6.
+                    const std::string_view lc_leaf = lookup_cls->leaf;
                     std::string prefixed;
-                    prefixed.reserve(lookup_cls->name.size() + 2
-                                       + mangled.size());
-                    prefixed.append(lookup_cls->name.data(),
-                                     lookup_cls->name.size());
+                    prefixed.reserve(lc_leaf.size() + 2 + mangled.size());
+                    prefixed.append(lc_leaf.data(), lc_leaf.size());
                     prefixed.append("::");
                     prefixed.append(mangled);
                     m2 = find_method(lookup_cls, prefixed, m_ambig,

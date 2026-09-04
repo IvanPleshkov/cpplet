@@ -1,0 +1,83 @@
+(Module
+  (Class Ctx
+    (Field a (Int 32 signed))
+    (Methods ~Ctx))
+  (Class ns::Ctx
+    (Field b (Int 32 signed))
+    (Methods ~Ctx))
+  (Class ns::W
+    (Methods ~W))
+  (Class ns::W::Ctx
+    (Field c (Int 32 signed))
+    (Methods ~Ctx))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local g (Struct Ctx))
+    (Local n (Struct ns::Ctx))
+    (Local w (Struct ns::W::Ctx))
+    (Body
+      (Block
+        (VarDecl g)
+        (ExprStmt
+          (Assign
+            (FieldAccess Ctx.a
+              (VarRef g))
+            (IntConst 1)))
+        (VarDecl n)
+        (ExprStmt
+          (Assign
+            (FieldAccess ns::Ctx.b
+              (VarRef n))
+            (IntConst 2)))
+        (VarDecl w)
+        (ExprStmt
+          (Assign
+            (FieldAccess ns::W::Ctx.c
+              (VarRef w))
+            (IntConst 3)))
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (LValueToRValue
+                (FieldAccess Ctx.a
+                  (VarRef g)))
+              (LValueToRValue
+                (FieldAccess ns::Ctx.b
+                  (VarRef n))))
+            (LValueToRValue
+              (FieldAccess ns::W::Ctx.c
+                (VarRef w)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Ctx
+              (UnaryOp AddrOf
+                (VarRef w))))
+          (ExprStmt
+            (Call ~Ctx
+              (UnaryOp AddrOf
+                (VarRef n))))
+          (ExprStmt
+            (Call ~Ctx
+              (UnaryOp AddrOf
+                (VarRef g))))))))
+  (Function Ctx::~Ctx
+    (Returns (Void))
+    (Param this (Pointer (Struct Ctx)))
+    (Body
+      (Block)))
+  (Function ns::Ctx::~Ctx
+    (Returns (Void))
+    (Param this (Pointer (Struct ns::Ctx)))
+    (Body
+      (Block)))
+  (Function ns::W::~W
+    (Returns (Void))
+    (Param this (Pointer (Struct ns::W)))
+    (Body
+      (Block)))
+  (Function ns::W::Ctx::~Ctx
+    (Returns (Void))
+    (Param this (Pointer (Struct ns::W::Ctx)))
+    (Body
+      (Block)))
+  (Entry main))

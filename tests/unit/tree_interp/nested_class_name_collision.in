@@ -1,0 +1,34 @@
+// #1037 (A6 of #1049) — an `ir::Class`'s name is its REGISTRY KEY, not the
+// bare identifier the ClassDecl spells. Before this, `::Ctx`, `ns::Ctx` and
+// `ns::W::Ctx` all spelled `Ctx` in the IR's class table, so the three
+// collided: `typeid` interns its cells BY THAT NAME
+// (`cps_interp.cpp typeinfo_cell`, fed by `spell_runtime_type`, which spells
+// a Struct as `class_def->name` and nothing else), and three unrelated
+// classes shared one `std::type_info`.
+#include <typeinfo>
+
+struct Ctx { int a; };
+namespace ns {
+struct Ctx { int b; };
+struct W {
+    struct Ctx { int c; int d; };
+};
+}
+
+int main() {
+    Ctx g;        g.a = 1;
+    ns::Ctx n;    n.b = 2;
+    ns::W::Ctx w; w.c = 3; w.d = 4;
+
+    // 50 — the global and the namespace-scope class are different types.
+    if (typeid(Ctx) == typeid(ns::Ctx)) return 50;
+    // 51 — the namespace-scope and the class-nested one are different types.
+    if (typeid(ns::Ctx) == typeid(ns::W::Ctx)) return 51;
+    // 52 — the global and the class-nested one are different types.
+    if (typeid(Ctx) == typeid(ns::W::Ctx)) return 52;
+    // 53 — each still equals itself.
+    if (!(typeid(ns::W::Ctx) == typeid(w))) return 53;
+    // 54 — and each object's own member access still reaches its own field.
+    if (g.a + n.b + w.c + w.d != 10) return 54;
+    return 42;
+}

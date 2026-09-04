@@ -510,17 +510,68 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
         return false;
     };
-    // A name spells one of `cls`'s base subobjects the way the IR
-    // `Class` for that base is named.
-    auto names_direct_base = [&](std::string_view nm) {
-        if (nm.empty()) return false;
+    // Run `f` over every base subobject of `cls` exactly once (a
+    // virtual base is listed under BOTH `bases` and
+    // `virtual_subobjects`); stop at the first `true`.
+    auto any_base = [&](auto&& f) {
         for (Class* b : cls->bases) {
-            if (b && b->name == nm) return true;
+            if (b && f(b)) return true;
         }
         for (Class* vb : cls->virtual_subobjects) {
-            if (vb && vb->name == nm) return true;
+            if (vb && f(vb)) return true;
         }
         return false;
+    };
+    // #1037 — the AUTHORITATIVE answer to "does this mem-init name a
+    // base of `cls`?": resolve the name node the way every other type
+    // site does and compare the resulting `ir::Class` by IDENTITY.
+    // The string paths below are fallbacks for the shapes with no
+    // resolver pin (instantiated bodies, injected class names); they
+    // must not be the primary test, because `Class::name` carries the
+    // #657/#989 owner prefix since A6 while a mem-initializer spells
+    // the base the way the SOURCE wrote it (`B(7)`, never `ns::B(7)`)
+    // — comparing those two dropped the whole base-init `Call`.
+    auto direct_base_by_decl = [&](const Node& name_n) -> Class* {
+        const Declaration* d = resolve_class_decl(name_n);
+        if (!d || !d->ast_node) return nullptr;
+        auto it = class_ast_to_ir_.find(NodeKey{d->ast_node});
+        if (it == class_ast_to_ir_.end() || !it->second) return nullptr;
+        Class* found = it->second;
+        return any_base([&](Class* b) { return b == found; }) ? found
+                                                              : nullptr;
+    };
+    // A name spells one of `cls`'s base subobjects. `nm` may be the
+    // base `Class`'s OWN (qualified) name — every caller that got it
+    // from a `class_def` — or the bare name the source wrote, so the
+    // leaf is compared too (#1037). The leaf leg demands uniqueness:
+    // two bases whose leaves collide (`ns::B` and `W::B`) is exactly
+    // the ambiguity this step exists to stop resolving by luck.
+    auto names_direct_base = [&](std::string_view nm) {
+        if (nm.empty()) return false;
+        if (any_base([&](Class* b) { return b->name == nm; })) return true;
+        int hits = 0;
+        any_base([&](Class* b) {
+            if (b->leaf == nm) ++hits;
+            return false;
+        });
+        return hits == 1;
+    };
+    // The base subobject `nm` names, under the same rule.
+    auto direct_base_by_name = [&](std::string_view nm) -> Class* {
+        if (nm.empty()) return nullptr;
+        Class* exact = nullptr;
+        any_base([&](Class* b) {
+            if (b->name == nm) { exact = b; return true; }
+            return false;
+        });
+        if (exact) return exact;
+        Class* hit = nullptr;
+        int hits = 0;
+        any_base([&](Class* b) {
+            if (b->leaf == nm) { ++hits; hit = b; }
+            return false;
+        });
+        return hits == 1 ? hit : nullptr;
     };
     // #547 — a mem-initializer whose target is a class-template
     // specialization base is spelled as a TemplateId (`A<int>(a)`,
@@ -550,10 +601,13 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // text even when a same-named alias is in scope, and
             // the peel is accepted only when it actually lands on
             // a base of `cls`.
-            if (names_own_field(name_n.text)
-                || names_direct_base(name_n.text)) {
-                return name_n.text;
-            }
+            if (names_own_field(name_n.text)) return name_n.text;
+            // #1037 — identify the base and hand back ITS name: the
+            // caller compares against `b->name`, which is qualified.
+            // Identity first (the AST is already resolved), then the
+            // leaf-unique name match for unpinned shapes.
+            if (Class* b = direct_base_by_decl(name_n)) return b->name;
+            if (Class* b = direct_base_by_name(name_n.text)) return b->name;
             const Declaration* d = resolve_class_decl(name_n);
             if (d && d->ast_node
                 && (d->ast_node->kind == NodeKind::UsingAliasDecl
@@ -703,12 +757,16 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     // match is unambiguous. Class-template instances carry the
     // `Name<args>` spelling in `cls->name` while the mem-init
     // spells the injected class name, so accept that prefix too.
+    // #1037 — the mem-init spells the INJECTED class name, which is
+    // always bare, while `cls->name` now carries the #657/#989 owner
+    // prefix (`ns::W::Ctx`). Compare against the leaf.
     auto names_own_class = [&](std::string_view nm) {
         if (nm.empty()) return false;
-        if (nm == cls->name) return true;
-        return cls->name.size() > nm.size()
-            && cls->name.compare(0, nm.size(), nm) == 0
-            && cls->name[nm.size()] == '<';
+        const std::string_view own = cls->leaf;
+        if (nm == own) return true;
+        return own.size() > nm.size()
+            && own.compare(0, nm.size(), nm) == 0
+            && own[nm.size()] == '<';
     };
     const Node* delegating_mi = nullptr;
     for (const auto& c : mem_init_list.children) {
@@ -717,18 +775,13 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         const Node& name_n = *c->children[0];
         if (name_n.kind != NodeKind::NameRef) continue;
         if (!names_own_class(name_n.text)) continue;
-        bool shadowed_by_base = false;
-        for (Class* b : cls->bases) {
-            if (b && b->name == name_n.text) { shadowed_by_base = true; break; }
-        }
-        if (!shadowed_by_base) {
-            for (Class* vb : cls->virtual_subobjects) {
-                if (vb && vb->name == name_n.text) {
-                    shadowed_by_base = true;
-                    break;
-                }
-            }
-        }
+        // #1037 — a base whose name shadows the injected class name
+        // ([class.base.init]/2). Same rule as the matcher above:
+        // identity when the AST pinned it, leaf-unique name otherwise;
+        // NEVER the qualified `Class::name` against the source text.
+        const bool shadowed_by_base =
+            direct_base_by_decl(name_n) != nullptr
+            || direct_base_by_name(name_n.text) != nullptr;
         if (shadowed_by_base) continue;
         delegating_mi = c.get();
         break;

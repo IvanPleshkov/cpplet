@@ -427,7 +427,10 @@ int ctor_param_score(const Function& ctor,
         if (pty->kind == NodeKind::NameRef && at
             && at->kind == TypeKind::Struct
             && at->class_def) {
-            std::string_view cn = at->class_def->name;
+            // #1037 — `pty->text` is the parameter type as the SOURCE
+            // spelled it (bare); `Class::name` carries the #657/#989
+            // owner prefix since A6, so match on the leaf.
+            std::string_view cn = at->class_def->leaf;
             // Same leaf identifier or matching full-instance
             // name prefix (`vector<int, allocator<int>>` vs
             // `vector`). NameRef text is the unsubstituted
@@ -451,7 +454,8 @@ int ctor_param_score(const Function& ctor,
         // `thread(F&&)`.
         if (pty->kind == NodeKind::NameRef
             && ctor.owning_class) {
-            std::string_view cn = ctor.owning_class->name;
+            // #1037 — bare source text vs the qualified class name.
+            std::string_view cn = ctor.owning_class->leaf;
             if (cn.size() >= pty->text.size()
                 && cn.substr(0, pty->text.size()) == pty->text) {
                 return -1;
@@ -1898,7 +1902,9 @@ Function* find_method(Class* cls, std::string_view name,
                     if (!m || m->owning_class == cls || m->name != name) {
                         continue;
                     }
-                    if (m->owning_class && m->owning_class->name == q) {
+                    // #1037 — `q` is the `using X::f;` qualifier as
+                    // written (bare); the owner's name is qualified.
+                    if (m->owning_class && m->owning_class->leaf == q) {
                         owned = true;
                         break;
                     }
@@ -1911,7 +1917,7 @@ Function* find_method(Class* cls, std::string_view name,
                     const bool named =
                         m->owning_class
                         && std::find(using_quals.begin(), using_quals.end(),
-                                     m->owning_class->name)
+                                     m->owning_class->leaf)
                                != using_quals.end();
                     if (!named) continue;
                 }

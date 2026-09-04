@@ -1,0 +1,17 @@
+// #1037 (A6 of #1049) — the IR class table, qualified. `Class::name` is the
+// registry key `canonical::spell_owner_class_prefix` spells (#657 enclosing
+// classes, #989 enclosing namespaces), so the three same-named `Ctx` below
+// are three distinct `(Struct …)` types instead of one. Method names keep
+// the LEAF (`~Ctx`), because the dump prefixes the owning class itself and
+// `p->~Ctx()` looks the destructor up under the name the source wrote.
+struct Ctx { int a; };
+namespace ns {
+struct Ctx { int b; };
+struct W { struct Ctx { int c; }; };
+}
+int main() {
+    Ctx g;        g.a = 1;
+    ns::Ctx n;    n.b = 2;
+    ns::W::Ctx w; w.c = 3;
+    return g.a + n.b + w.c;
+}

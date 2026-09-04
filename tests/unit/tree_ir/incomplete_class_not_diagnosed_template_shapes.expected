@@ -1,7 +1,7 @@
 (Module
-  (Class time_point
+  (Class ch::time_point
     (Methods ~time_point))
-  (Class clk
+  (Class ch::clk
     (Methods ~clk))
   (Class W<int>
     (Methods ~W<int>))
@@ -10,7 +10,7 @@
   (Function main
     (Returns (Int 32 signed))
     (Local i (Struct In))
-    (Local t (Struct time_point))
+    (Local t (Struct ch::time_point))
     (Body
       (Block
         (VarDecl i
@@ -29,14 +29,14 @@
             (Call ~In
               (UnaryOp AddrOf
                 (VarRef i))))))))
-  (Function time_point::~time_point
+  (Function ch::time_point::~time_point
     (Returns (Void))
-    (Param this (Pointer (Struct time_point)))
+    (Param this (Pointer (Struct ch::time_point)))
     (Body
       (Block)))
-  (Function clk::~clk
+  (Function ch::clk::~clk
     (Returns (Void))
-    (Param this (Pointer (Struct clk)))
+    (Param this (Pointer (Struct ch::clk)))
     (Body
       (Block)))
   (Function W<int>::~W<int>

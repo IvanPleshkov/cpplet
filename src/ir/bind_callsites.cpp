@@ -1148,7 +1148,10 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                 }
                 if (dup) continue;
                 seen.push_back(c);
-                if (c->name == qual->text) { qcls = c; break; }
+                // #1037 — `qual->text` is the bare name the source
+                // wrote (`B::f()`); `Class::name` carries the owner
+                // prefix since A6.
+                if (c->leaf == qual->text) { qcls = c; break; }
                 for (Class* b : c->bases) {
                     if (b) work.push_back(b);
                 }

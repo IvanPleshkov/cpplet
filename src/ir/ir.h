@@ -767,7 +767,35 @@ struct Field {
 };
 
 struct Class {
+    // The class's TYPE IDENTITY: the registry key
+    // `Lowerer::qualify_class_names` spells through the one shared
+    // prefix helper `canonical::spell_owner_class_prefix` (#1037 /
+    // A6 of #1049) — `ns::W::Ctx`, `$tu2::Tok`, and for a template
+    // instance the key the InstanceRegistry filed (`vector<int,
+    // allocator<int>>`, `B::X<int>`), which is left exactly as the
+    // instantiator wrote it. Two classes with the same identity are
+    // the same class; `::Ctx` and `ns::W::Ctx` are not.
+    //
+    // USE THIS for: dumps and diagnostics, `type_info::name`
+    // (`spell_runtime_type` spells a Struct as this and nothing
+    // else), and any comparison against another registry key.
     std::string_view name;
+    // #1037 — the name the ClassDecl actually SPELLED, before the
+    // owner prefix was applied: `Ctx` for `ns::W::Ctx`, and the
+    // untouched `B::X<int>` for an instance (whose registered key is
+    // its own identity). It is a plain copy of the AST text, never
+    // re-derived by string surgery, so a consumer that had this
+    // string before A6 gets a byte-identical one after.
+    //
+    // USE THIS for: any comparison against a name the SOURCE wrote —
+    // a mem-initializer naming a base, a `B::f()` qualifier, a
+    // `using X::f;` qualifier, a parameter type's NameRef text — and
+    // for the synthetic ctor/dtor `Function` names, which are spelled
+    // per the class as the source names it (`~Ctx`, not
+    // `~ns::W::Ctx`; the dump prefixes the owning class itself).
+    // Prefer an outright `Class*` identity comparison over either
+    // string wherever the AST hands you the declaration.
+    std::string_view leaf;
     // #882 — the semantics aggregate predicate's verdict for this
     // class, stamped by `Lowerer::stamp_aggregate_verdicts` right
     // after class collection. Values are

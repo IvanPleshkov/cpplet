@@ -1,7 +1,7 @@
 (Module
   (Class aligned_storage
     (Methods ~aligned_storage))
-  (Class type
+  (Class aligned_storage::type
     (Field data (Array (Int 8 unsigned) 0))
     (Methods ~type))
   (Class partial_ordering
@@ -1528,9 +1528,9 @@
     (Param this (Pointer (Struct aligned_storage)))
     (Body
       (Block)))
-  (Function type::~type
+  (Function aligned_storage::type::~type
     (Returns (Void))
-    (Param this (Pointer (Struct type)))
+    (Param this (Pointer (Struct aligned_storage::type)))
     (Body
       (Block)))
   (Function partial_ordering::~partial_ordering

@@ -2502,7 +2502,9 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
         if (!cur_scope && current_class_ && current_class_->ast_back
             && n.children[0]
             && n.children[0]->kind == NodeKind::NameRef) {
-            std::string_view cls_name = current_class_->name;
+            // #1037 — the injected class name is bare; `Class::name`
+            // is the qualified registry key since A6.
+            std::string_view cls_name = current_class_->leaf;
             const std::size_t lt = cls_name.find('<');
             if (lt != std::string_view::npos) cls_name = cls_name.substr(0, lt);
             if (cls_name == n.children[0]->text) {
@@ -2753,9 +2755,14 @@ namespace {
 // interpreter) — which is why a Struct spells exactly `class_def->
 // name` and nothing else. References and top-level cv never reach
 // this function: [expr.typeid]/5 strips them (the caller peels
-// Reference; the Type model carries no cv). Known caveat: same-named
-// nested classes collide here exactly as they do in canonical names
-// (#657) — one bug family, one future fix.
+// Reference; the Type model carries no cv). #1037 (A6 of #1049) closed
+// the caveat this comment used to carry: `Class::name` is now the
+// QUALIFIED registry key (`ns::W::Ctx`), so same-named classes in
+// different owners no longer intern one `type_info` cell between them,
+// and `typeid(::Ctx) == typeid(ns::W::Ctx)` is false as [expr.typeid]
+// requires. The agreement rule above is what makes that automatic: the
+// static leg spells `class_def->name` and nothing else, so both legs
+// moved together.
 void spell_runtime_type(TypePtr t, std::string& out) {
     if (!t) { out += "<null>"; return; }
     switch (t->kind) {

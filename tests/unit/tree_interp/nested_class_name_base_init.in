@@ -1,0 +1,34 @@
+// #1037 (A6 of #1049) — regression guard for the qualification of
+// `ir::Class::name`. A mem-initializer spells its base the way the SOURCE
+// wrote it (`B(7)`), never `ns::B(7)`, so every "does this name a base?"
+// test has to resolve the name to the base CLASS (identity) instead of
+// comparing the qualified `Class::name` against that text. When it did,
+// the whole base-init `Call` vanished from `ns::D::D` and the object ran
+// zero-filled with no diagnostic.
+struct B { int x; B(int v) : x(v) {} };            // ::B, shadowed below
+namespace ns {
+struct B  { int x; B(int v) : x(v) {} };           // ns::B
+struct D  : B    { D() : B(7) {} };                // namespace-scope base
+struct W  { struct B { int y; B(int v) : y(v) {} }; };
+struct DN : W::B { DN() : B(9) {} };               // class-NESTED base,
+}                                                  // same leaf name
+struct DG : ::B { DG() : B(5) {} };                // the global one
+
+// `using Base::Base;` — the inheriting-ctor path keys the base by name too.
+namespace ns2 {
+struct Base { int v; Base(int a) : v(a) {} };
+struct Derived : Base { using Base::Base; };
+// `using ns2::Base::f;` in a derived class with a namespace-scoped base.
+struct P { int f() { return 3; } };
+struct Q : P { using P::f; };
+}
+
+int main() {
+    ns::D  d;   if (d.x  != 7) return 50;   // 50 — base init dropped
+    ns::DN n;   if (n.y  != 9) return 51;   // 51 — nested base init dropped
+    DG     g;   if (g.x  != 5) return 52;   // 52 — global base init dropped
+    ns2::Derived e(11);
+                if (e.v != 11) return 53;   // 53 — inheriting ctor lost
+    ns2::Q q;   if (q.f() !=  3) return 54;  // 54 — using-decl base keying
+    return 42;
+}
