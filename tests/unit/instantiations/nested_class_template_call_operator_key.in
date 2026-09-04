@@ -1,0 +1,35 @@
+// #1172 — the instance KEY of a member template of a class template
+// NESTED IN A CLASS, reached through its qualified head with a
+// defaulted class-template argument.  The registry files the owning
+// class with the #657 owner prefix (`Outer::Box<int*, eq<void>>`), so
+// the member template's key must carry that owner too.  Before the
+// fix the CB-135 receiver-key retry spelled the truncated head bare
+// and this golden read `== Instance: Box::operator()<int*> ==` — an
+// instance with no owning class, whose body's members lowered to
+// Placeholders.
+template <class T = void>
+struct eq { bool operator()(T a, T b) const { return a == b; } };
+template <>
+struct eq<void> {
+    template <class A> bool operator()(A a, A b) const { return a == b; }
+};
+
+struct Outer {
+    template <class It, class P = eq<>>
+    class Box {
+        It cur_;
+
+      public:
+        Box(It c) : cur_(c) {}
+        template <class It2> It2 operator()(It2 other) const {
+            return cur_ == other ? other : other;
+        }
+    };
+};
+
+int main() {
+    int v = 1;
+    Outer::Box<int*> b(&v);
+    int* r = b(&v);
+    return r == &v ? 42 : 50;
+}

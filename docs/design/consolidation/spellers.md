@@ -333,6 +333,46 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    the registry's own spelling in both — with no fallback involved. It
    moves the cb105 / A2 landmine and needs its own laddered step.
 
+   **A9d — that root fix LANDED as #1172 (2026-09-04, one file, +29) and
+   the retirement STILL does not compose.** The prefix was never "gated
+   off": `pos_takes_owner_prefix(Head)` is true, but the Respell branch
+   handed the head's LEAF NameRef to the NameRef leg, and that leaf carries
+   no `resolved_decl` (the QualifiedName node holds the pin — the
+   asymmetry the full-path leg already compensates for), so the #657 guard
+   could never fire. Now the truncated leaf takes the prefix from the
+   PATH's pin through the ONE `spell_owner_class_prefix`, under the same
+   position rule as every other leg; a `::std` head stays bare by
+   construction. Measured like an A9 step: 1520 unit + 373 std captures
+   (WITH tests/std/algorithm), 2 moved, both the `1049rv-{d,l}`
+   improvements; `[key-stat]` unmoved; ladder 859 / 68 231 / 570, census
+   identical. Then the reverted `FillGap` retirement was re-applied ON TOP
+   and re-captured: `search_searcher` / `searcher_classes` still regress.
+   The two act at different sites — a `::std` head has no primary
+   parameter list, so with the datum retired it takes `apply_fallback` →
+   `base_of`, which resets `path` to `Full` and `truncated_leaf` to
+   `Verbatim`, and never REACHES the truncation #1172 prefixes. So
+   `FillGap` stays for a REASON (the "spells a head with NO primary anyway"
+   half is load-bearing for every `::std` head), not for lack of
+   measurement. Residue of #1172's own family, all pre-existing: an outer
+   that is a class TEMPLATE needs the outer INSTANCE's identity in the key
+   (`Outer<int>::Box<int*>` and `Outer<char>::Box<int*>` share ONE
+   instance), three-level nesting was a SECOND site — `materialize_one`
+   (instantiate.cpp) took the key's enclosing-class prefix one level up
+   (`Mid::Box<…>`) where every lookup rung asks `Outer::Mid::Box<…>`
+   (1172b, its own laddered step) — and an alias-typed variable's call is
+   #1177 (not a key bug); the second same-named owner's instance filed
+   under the FIRST owner's key is #1176. **A measured design fact for
+   #1175's remaining half:** routing the key site through
+   `spell_owner_class_prefix` fixes both nested shapes but moves 66 of 1520
+   captures WORSE (`allocator_traits<allocator<const S*>>::construct<…>`
+   collapses to bare `construct<…>`), because the helper REFUSES a
+   template primary / materialised instance as owner (the self-nesting
+   `span<span<…>::element_type>` guard — a design decision for an ARG
+   position's type identity) while a KEY-HEAD owner must be spelled by
+   name or it IS the collision the block prevents. The two owner-prefix
+   contracts genuinely differ; finishing #1175 = a key-head owner position
+   that threads `outer_class_inst`, NOT relaxing the guard.
+
    **Five data remain** on `Contract` and are NOT candidates:
    `FillGap` (measured, KEPT — above), `Fallback`, `FillHead`,
    `TruncatedLeaf`, `strip_filled_set`

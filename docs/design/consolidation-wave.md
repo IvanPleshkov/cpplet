@@ -97,9 +97,21 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    → `base_of`, right for a CLASS-nested head (`Outer::Searcher<…>` now
    HITS — the improvement) but wrong for a `::std` one (`default_searcher`
    is filed BARE per #1025/#989 → a lookup that hit now MISSES, two
-   std/algorithm tests trap). The root is #1172 (give `TruncatedLeaf::Respell`
-   the #657 owner prefix at `Pos::Head`, the registry's own spelling for
-   both heads); after it the retirement should be byte-identical.
+   std/algorithm tests trap). The root was #1172 — LANDED 09-04 (the truncated leaf
+   takes the prefix from the PATH's pin; the guard could never fire because
+   the leaf NameRef carries no `resolved_decl`), ladder-neutral (859,
+   census identical), 2 of 1893 captures moved, both improvements — and
+   the retirement re-measured ON TOP still regresses std/algorithm: a
+   `::std` head has no primary parameter list, takes `apply_fallback` →
+   `base_of` and never reaches the truncation. **`FillGap` stays for a
+   reason** (spellers.md A9d); the A9 remainder is the other four data.
+   #1172's own family left #1175 (outer a class template: needs the outer
+   INSTANCE in the key; the key-site owner walk vs `spell_owner_class_prefix`
+   are two contracts by design — measured, 66 captures worse the other
+   way), #1176 (an instance filed under the FIRST same-named owner), #1177
+   (a call through an alias-typed variable); 1172b (three-level nesting,
+   `materialize_one`'s one-level owner prefix) is reviewed and on the
+   server's queue.
 
 4. **A6 — #1037 — DONE 74fac384 (night 09-04)**: `ir::Class::name` is the
    registry key through the ONE `spell_owner_class_prefix`; 121
@@ -252,7 +264,7 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | B7 | one lifetime authority `FullExprFrame` / `SpanFrame` | done, ladder-neutral (788, census identical by reason+file, 09-03) | 3b131f4a 08-30 | closes #1001 #1002; filed #1144–#1146; ownership.md step 7 |
 | B8 | close the door: `make_temp_slot`/`commit_temp` + `TempSpec`, `decay` refuses at 9 positions, seed exempt | done (Opus, 2 review rounds), ladder +1 = the census `fprintf` (#877) | 4df7cc34 09-03 | `run/local/1050-b8-appendix.md`; left: #1150 |
 | B8 rem. | the declared object stops declining (`decline_unconstructible` retired; `report_deleted_pick` is what is left) + **#1158** (memberwise copy/move of an array member no longer needs the element's DEFAULT ctor), **#1160** (an implicit copy ctor does not make a class a non-aggregate), **#1161** (above the unroll bound the memberwise body is a LOOP) | done, ladder OWED | 09-04 | census `VarDeclInit bad 206 → 5`; +33 loud, one new reason, dead `vector` bodies |
-| A9 | retire the A4 data (`Reach` first) | **4 of 9 retired** (`Reach`, `qualified_name_per_component`, `fill_strips_nested`, `DefaultsAt`), byte-identical, ladder-neutral; `FillGap` measured TWICE and STOPPED for real (owner allowed a laddered key-move step on 09-04; the full measurement with tests/std/algorithm in the corpus showed the fallback spells a `::std` head with its path where #1025/#989 file it BARE → two std tests regress; the CLASS-nested improvement it also brings is #1172's root fix instead) | fd63b69e 09-03; e7f5c41d 09-04 | `run/local/1049-a9-appendix.md`, `1049-a9b-appendix.md`, `1049-fillgap-appendix.md`; left: `FillGap` (after #1172), `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set` |
+| A9 | retire the A4 data (`Reach` first) | **4 of 9 retired** (`Reach`, `qualified_name_per_component`, `fill_strips_nested`, `DefaultsAt`), byte-identical, ladder-neutral; `FillGap` measured TWICE and STOPPED for real (owner allowed a laddered key-move step on 09-04; the full measurement with tests/std/algorithm in the corpus showed the fallback spells a `::std` head with its path where #1025/#989 file it BARE → two std tests regress; the CLASS-nested improvement it also brings is #1172's root fix instead) | fd63b69e 09-03; e7f5c41d 09-04 | `run/local/1049-a9-appendix.md`, `1049-a9b-appendix.md`, `1049-fillgap-appendix.md`; left: `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set`; `FillGap` is KEPT for a reason (#1172 landed 09-04 and the retirement still regresses std/algorithm: the `::std` head takes `apply_fallback` → `base_of` and never reaches the truncation — spellers.md A9d) |
 | A6 | IR class names fully qualified (#1037): the registry key through `spell_owner_class_prefix`; `Class::leaf` for the 18 source-text consumers; base mem-inits resolved by identity | done (Opus, 2 review rounds), ladder-neutral (852; one message spells `ir::Type`) | 74fac384 09-04 | `run/local/1037-appendix.md` (121-site table); 4 goldens re-blessed; left #1167 |
 | C4 | dependent-key hygiene (#991 #992 #1066 #1067) | **parked — Fable, ladder-gated** | — | `run/local/b4/c4-notes.md` |
 | C2 | stop minting half-types | **open — Fable** | — | untyped.md producers |
@@ -276,7 +288,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   12–14 TIMEOUTs under Mac load, each re-run alone with
   `tools/self-interp-tu.sh`, rc=0). A TIMEOUT is not a clean TU.
 - `tools/self-interp-ladder.sh` — last good **788 / 67 636 / 503 at
-  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions) = 795 / 68 198 / 509 at e7f5c41d (A9b: histogram identical; +27 functions = #1155's interpreter containers) = **851 / 68 200 / 564 at a77a9883** (the decline flip: +54 loud `initializer of unique_ptr<…>: no callable copy constructor` in the 3 dead `const T&` bodies of `std::vector` × 18 element types, +3 `call target unresolved` = the patch's own new lower_collect.cpp calls hitting the pre-existing gap, `<untyped>.push_back` −1) = 852 / 68 205 / 564 at 5a17608a (#1157: +1 = its own changed `pick_constructor_by_types` call) = **852 / 68 228 / 564 at 74fac384** (A6: histogram identical, one message spells `ir::Type`; +23 own functions) = **859 / 68 231 / 570 at 6c189303** (#1129: +6 = the dead `pair(const pair&)` bodies now loud as `no callable copy`, +1 own-code site). Watch reasons:
+  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions) = 795 / 68 198 / 509 at e7f5c41d (A9b: histogram identical; +27 functions = #1155's interpreter containers) = **851 / 68 200 / 564 at a77a9883** (the decline flip: +54 loud `initializer of unique_ptr<…>: no callable copy constructor` in the 3 dead `const T&` bodies of `std::vector` × 18 element types, +3 `call target unresolved` = the patch's own new lower_collect.cpp calls hitting the pre-existing gap, `<untyped>.push_back` −1) = 852 / 68 205 / 564 at 5a17608a (#1157: +1 = its own changed `pick_constructor_by_types` call) = **852 / 68 228 / 564 at 74fac384** (A6: histogram identical, one message spells `ir::Type`; +23 own functions) = **859 / 68 231 / 570 at 6c189303** (#1129: +6 = the dead `pair(const pair&)` bodies now loud as `no callable copy`, +1 own-code site) = 859 / 68 231 / 570 with #1172 (census identical: a key-spelling fix whose two moved captures are unit probes). Watch reasons:
   `(Reference ?).begin/.end` (51, #1066), `compound-assign` (25, #991),
   `method not found` (23), `<untyped>.push_back` (19), `p_` (18, #990),
   `stderr` (167, #877 — grows with every new `fprintf(stderr…)` in src/).

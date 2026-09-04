@@ -1065,6 +1065,35 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 // key must NOT: the dropped components WERE the
                 // qualification.
                 if (c.truncated_leaf == Contract::TruncatedLeaf::Respell) {
+                    // #1172 — the LEAF NameRef of a class-NESTED head
+                    // carries no `resolved_decl` of its own; the
+                    // QualifiedName node holds the pin. So the
+                    // ordinary NameRef leg below could never reach
+                    // `spell_owner_class_prefix` and spelled bare
+                    // `Box` where the registry filed
+                    // `Outer::Box<int*, eq<void>>` (#657): the CB-135
+                    // receiver-key retry missed, the member template
+                    // was instantiated with no owning class instance
+                    // (no `this`) and its members lowered to
+                    // `Placeholder "ambiguous or unresolved name"`.
+                    // The prefix comes from the path's OWN pin, out
+                    // of the ONE shared helper, under the SAME
+                    // position rule every other position uses —
+                    // `Pos::Head` qualifies by owner CLASS and never
+                    // by namespace — so a `::std` head keeps the bare
+                    // spelling #1025/#989 file it under. Skipped when
+                    // the leaf peels: the peel replaces the name and
+                    // its target spells its own qualification.
+                    if (!leaf.resolved_decl && n.resolved_decl
+                        && c.qualify_owner_class
+                        && pos_takes_owner_prefix(pos)
+                        && decl_takes_owner_prefix(*n.resolved_decl, c)
+                        && !peel_under(leaf, c)) {
+                        spell_owner_class_prefix(
+                            *n.resolved_decl, out,
+                            /*with_namespace=*/c.qualify_namespace
+                                               && pos_takes_ns_prefix(pos));
+                    }
                     return spell_impl(leaf, out, c, pos);
                 }
                 out.append(leaf.text.data(), leaf.text.size());
