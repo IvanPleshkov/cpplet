@@ -19,6 +19,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
+#include "semantics/value_category.h"
 #include "semantics/resolver.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
@@ -1448,8 +1449,27 @@ private:
     // bare (non-Reference) Struct type, so it promotes the OTHER way
     // — wrapped in `Reference` — for any arg AST that isn't
     // structurally an lvalue, so the move ctor wins there too.
+    // #1129 — `proof` is [expr.ref]/6's missing datum, computed by
+    // `member_proof_of` from the LOWERED value and handed to the
+    // shared classifier. Defaulting it to `Unknown` keeps every caller
+    // that has no value in hand on the historical answer.
     TypePtr ctor_pick_arg_type(const Node& arg_ast,
-                               TypePtr ir_type);
+                               TypePtr ir_type,
+                               value_category::MemberProof proof
+                                   = value_category::MemberProof::Unknown);
+
+    // #1129 — the ownership funnel's half of [expr.ref]/6. The AST
+    // cannot tell an ordinary data member from a STATIC or a
+    // REFERENCE one (no `resolved_decl` on a data-member NameRef), and
+    // the lowered value can: only a non-static, non-reference data
+    // member of a `.` access lowers to a `FieldAccess` over the object
+    // value — a static lowers to a `GlobalRef` with [expr.ref]/3's
+    // discarded object expression sequenced in front, and a reference
+    // member's `FieldAccess` carries a Reference type. An
+    // `ExprBlock` / `Block` IS its tail ([expr.comma]/1), so the walk
+    // follows it. Anything else answers `Unknown` and the classifier
+    // keeps calling the access an lvalue.
+    value_category::MemberProof member_proof_of(const IrNode* v) const;
 
     // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
     // when `cls` has a user-declared ctor with matching arity. Returns

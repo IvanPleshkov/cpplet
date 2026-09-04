@@ -454,11 +454,21 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                     // stay excluded. #499.
                     const Node* m = c.get();
                     bool modifiers_ok = true;
+                    // #1129 — `mutable` is the one modifier that CANCELS
+                    // the member's `const` for [expr.ref]/6 purposes
+                    // ([dcl.stc]/9), and it lives on this same wrapper.
+                    bool saw_mutable = false;
                     while (m && m->kind == NodeKind::DeclModifierList) {
                         DeclMods mods = collect_mods(*m);
                         if (mods.is_static || mods.is_friend) {
                             modifiers_ok = false;
                             break;
+                        }
+                        for (const auto& mk : m->children) {
+                            if (mk && mk->kind == NodeKind::TokenKw
+                                && mk->keyword_id == KeywordId::Mutable) {
+                                saw_mutable = true;
+                            }
                         }
                         m = wrapped_decl(*m);
                     }
@@ -493,6 +503,17 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         f.name = m->children[1]->text;
                         f.type = lower_type(*m->children[0]);
                         f.start_loc = m->start_loc;
+                        // #1129 — see `Field::is_const`. The declared
+                        // type node is the only place the `const` is
+                        // legible: `lower_type` returns a cv-free
+                        // `TypePtr`, so without this bit nothing
+                        // downstream can tell `C m;` from `const C cm;`
+                        // and `static_cast<W&&>(w).cm` MOVED out of a
+                        // live object's const member.
+                        f.is_const =
+                            !saw_mutable
+                            && value_category::is_const_qualified_type(
+                                   m->children[0].get());
                         // A BitFieldDecl's children are
                         // `[Type, Name, Width, Init?]` — one slot MORE
                         // than a plain member, so the default-member

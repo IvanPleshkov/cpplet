@@ -1,0 +1,42 @@
+// #1129 round 2 — [over.ics.rank] on the DERIVED-to-BASE bind. A `D`
+// glvalue binds to both `B(const B&)` and `B(B&&)`, and
+// `ctor_param_score` scored the pair with one flat 85, so
+// `pick_constructor_by_types` called every copy/move pair AMBIGUOUS and
+// answered null. At a mem-initializer that was silent data loss: the
+// ctor-call route found no constructor, the bitwise fallback rejected
+// the argument as a different class, and the member was left
+// ZERO-FILLED (check 1 read `h.b.v == 0`, clang 1). A class with a copy
+// constructor and no move one always worked, which is why no golden
+// caught it.
+//
+// The band now mirrors the same-class row: an lvalue prefers
+// `const B&`, an rvalue prefers `B&&`. Checks 2 and 3 pin both
+// directions, and check 4 pins that the copy-only shape is unchanged.
+int gc = 0, gm = 0;
+struct B { int v; B(int x) { v = x; }
+           B(const B& o) { v = o.v; ++gc; }
+           B(B&& o) { v = o.v; o.v = -1; ++gm; } };
+struct D : B { D(int x) : B(x) {}
+               D(const D& o) : B(o) {}
+               D(D&& o) : B(static_cast<B&&>(o)) {} };
+struct Holder { B b; Holder(D& d) : b(d) {} };
+struct MoveHolder { B b; MoveHolder(D&& d) : b(static_cast<D&&>(d)) {} };
+struct P { int v; P(int x) { v = x; } P(const P& o) { v = o.v; } };
+struct Q : P { Q(int x) : P(x) {} Q(const Q& o) : P(o) {} };
+struct CopyOnly { P p; CopyOnly(Q& q) : p(q) {} };
+int main() {
+    D a(1);
+    Holder h(a);
+    if (h.b.v != 1) return 50;              // 1: was 0 — nothing constructed
+    if (gm != 0) return 51;                 // 2: an lvalue must not move
+    if (gc != 1) return 52;
+    if (a.v != 1) return 53;
+    gc = 0; gm = 0;
+    D b2(4);
+    MoveHolder mh(static_cast<D&&>(b2));
+    if (mh.b.v != 4) return 54;             // 3: an xvalue must move
+    if (gm != 1 || gc != 0) return 55;
+    Q q(6); CopyOnly co(q);
+    if (co.p.v != 6) return 56;             // 4: the copy-only shape stands
+    return 42;
+}

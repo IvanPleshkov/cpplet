@@ -72,8 +72,41 @@ bool probe_denotes_base_object(const IrNode& probe, TypePtr slot_type) {
 
 }  // namespace
 
-TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
-                                    TypePtr ir_type) {
+value_category::MemberProof Lowerer::member_proof_of(const IrNode* v) const {
+    // See the declaration. The walk follows an `ExprBlock` / `Block`
+    // tail because [expr.comma]/1 makes the block ITS tail — which is
+    // exactly the shape `sequence_discarded` builds for [expr.ref]/3's
+    // evaluated-and-discarded object expression, and the shape a
+    // static member therefore arrives in.
+    int hops = 0;
+    while (v && (v->kind == IrKind::ExprBlock || v->kind == IrKind::Block)
+           && !v->children.empty() && v->children.back() && ++hops < 8) {
+        v = v->children.back().get();
+    }
+    if (!v || v->kind != IrKind::FieldAccess) {
+        return value_category::MemberProof::Unknown;
+    }
+    if (v->type && v->type->kind == TypeKind::Reference) {
+        return value_category::MemberProof::Unknown;
+    }
+    // #1129 round 4 — a CONST data member. [expr.ref]/6 still makes the
+    // access an xvalue when the object is an rvalue, but the xvalue is
+    // a CONST one, and [dcl.init.ref]/5 then leaves `const T&` as its
+    // only viable binding — so the answer is a copy, which is exactly
+    // what `Unknown` (the historical lvalue reading) already produces
+    // through BOTH halves of the classifier. Answering `Unknown` here
+    // rather than teaching the const half a second time is what keeps
+    // the two halves from drifting: one bit, one place, and a member
+    // this predicate cannot see through never widens.
+    if (v->class_ref && v->field_index < v->class_ref->fields.size()
+        && v->class_ref->fields[v->field_index].is_const) {
+        return value_category::MemberProof::Unknown;
+    }
+    return value_category::MemberProof::PlainDataMember;
+}
+
+TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast, TypePtr ir_type,
+                                    value_category::MemberProof proof) {
     // Structural lvalue test on the ARGUMENT AST, shared with the
     // semantics side (#526). The private copy this used to keep
     // lacked the CallExpr and cast cases, so `S a(get());` with
@@ -82,7 +115,7 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
     if (ir_type
         && ir_type->kind == TypeKind::Reference
         && ir_type->pointee
-        && value_category::is_lvalue_expr_shape(arg_ast)) {
+        && value_category::is_lvalue_expr_shape(arg_ast, proof)) {
         return ir_type->pointee;
     }
     // #648 — the CONST rvalue. `pick_constructor`'s convention reads a
@@ -117,12 +150,18 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
     if (ir_type
         && ir_type->kind == TypeKind::Reference
         && ir_type->pointee
-        && !value_category::is_lvalue_expr_shape(arg_ast)
+        && !value_category::is_lvalue_expr_shape(arg_ast, proof)
         && value_category::is_const_qualified_expr_shape(
                arg_ast,
                [this](const Node& tid) -> NodePtr {
                    return try_reduce_alias_template_id(tid, st_);
-               })) {
+               },
+               // #1129 round 3 — the SAME proof as the category read
+               // above. The two halves of [expr.ref]/6 must move
+               // together: making the access an xvalue without letting
+               // the const veto see through it moves out of a live
+               // const object.
+               proof)) {
         return ir_type->pointee;
     }
     // #592 — the reverse direction. `pick_constructor`'s convention
@@ -133,9 +172,37 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
     // does. Left unpromoted, `M m(f());` scored the deleted copy ctor
     // above the move ctor. Promote such args to the Reference signal
     // so the move ctor wins.
+    //
+    // #1129 round 3 — with the SAME const veto the branch above carries,
+    // for the same reason [dcl.init.ref]/5 gives: `C&&` binds only a
+    // NON-const rvalue, so a const one has `const C&` as its only viable
+    // candidate and clang copies. The veto was unreachable from here
+    // while every member access read as an lvalue; the moment
+    // [expr.ref]/6 makes `makeCW(5).m` / `static_cast<const W&&>(q).m`
+    // an xvalue, this promotion is what hands a MOVE the const object
+    // (the mem-initializer route reaches `pick_constructor` through
+    // here, not through the funnel's synthesized `T&&` probe — which is
+    // why `sink(static_cast<const W&&>(cw).m)` was already right and
+    // `G(const W& q) : c(static_cast<const W&&>(q).m)` was not).
+    //
+    // It reaches a plain const prvalue too — `const M f(); M m(f());`.
+    // MEASURED, not assumed (run/local/1129/celide.in): clang runs NO
+    // constructor there ([dcl.init]/16.6.1 guaranteed elision), cpplet
+    // before this ran the MOVE and now runs the COPY. All three differ,
+    // the program stays valid either way, and the copy is the one of
+    // cpplet's two answers [dcl.init.ref]/5 permits — `M&&` cannot bind
+    // a const rvalue. The elision cpplet is missing at this site is a
+    // separate gap (the same one p5 names for a mem-initializer), not
+    // something this veto can supply.
     if (ir_type
         && ir_type->kind == TypeKind::Struct
-        && !value_category::is_lvalue_expr_shape(arg_ast)) {
+        && !value_category::is_lvalue_expr_shape(arg_ast, proof)
+        && !value_category::is_const_qualified_expr_shape(
+               arg_ast,
+               [this](const Node& tid) -> NodePtr {
+                   return try_reduce_alias_template_id(tid, st_);
+               },
+               proof)) {
         // Not merely "a reference" any more: a prvalue argument is an
         // RVALUE reference for ranking purposes, which is what makes
         // the move ctor win on its own merits instead of on the

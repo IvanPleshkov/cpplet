@@ -1,0 +1,60 @@
+// #1129 round 2 — [expr.ref]/6: `E1.E2` is an lvalue if E1 is an
+// lvalue and otherwise an XVALUE. `value_category::is_lvalue_expr_shape`
+// called EVERY member access an lvalue, so a member of a PRVALUE
+// (`makeW(3).m`) and of an XVALUE (`static_cast<W&&>(w).m`) probed the
+// ownership funnel as lvalues: at a MOVE-ONLY member that scored the
+// deleted copy constructor and the funnel refused a program clang
+// accepts ("no callable copy constructor" — checks 1 and 3 below both
+// TRAPPED before the fix, and check 5 read 50).
+//
+// The three lvalue-regardless exceptions of the same paragraph are
+// pinned too: `->` (check 6), a STATIC data member reached through an
+// instance (check 7 — [expr.ref]/3 still evaluates the object
+// expression, and the static must not be moved from), and a
+// REFERENCE-typed member (check 8).
+int g_moves = 0;
+struct M {
+    int* p;
+    M(int v) { p = new int(v); }
+    M(const M&) = delete;
+    M(M&& o) { p = o.p; o.p = 0; ++g_moves; }
+    ~M() { delete p; }
+    int val() const { return p ? *p : -1; }
+};
+struct W { M m; W(int v) : m(v) {} };
+W makeW(int v) { return W(v); }
+
+int gc = 0, gm = 0;
+struct C { int v; C(int x) { v = x; }
+           C(const C& o) { v = o.v; ++gc; }
+           C(C&& o) { v = o.v; o.v = -1; ++gm; } };
+struct S { static C s; C& r; S(C& x) : r(x) {} };
+C S::s(7);
+C g_ref(9);
+S makeS() { return S(g_ref); }
+int sinkC(C c) { return c.v; }
+
+struct BoxP { M m; BoxP() : m(makeW(3).m) {} };            // prvalue member
+struct BoxX { M m; BoxX(W& w) : m(static_cast<W&&>(w).m) {} };  // xvalue member
+int sinkM(M m) { return m.val(); }
+M retMember() { W w(4); return static_cast<W&&>(w).m; }
+struct WP { W* p; WP(W* q) : p(q) {} };
+
+int main() {
+    { BoxP b; if (b.m.val() != 3) return 50; }                 // 1
+    { W w(6); BoxX b(w); if (b.m.val() != 6) return 51;        // 2
+      if (w.m.p != 0) return 52; }                             //   source moved
+    if (sinkM(makeW(7).m) != 7) return 53;                     // 3 argument entry
+    { M r = retMember(); if (r.val() != 4) return 54; }        // 4 return entry
+    { M x = makeW(8).m; if (x.val() != 8) return 55; }         // 5 declared object
+    { W w(2); WP wp(&w);                                       // 6 `->` is an lvalue
+      if (wp.p->m.val() != 2) return 56;
+      if (w.m.p == 0) return 57; }                             //   NOT moved from
+    gc = 0; gm = 0;
+    if (sinkC(makeS().s) != 7) return 58;                      // 7 static member
+    if (S::s.v != 7 || gm != 0) return 59;
+    gc = 0; gm = 0;
+    if (sinkC(makeS().r) != 9) return 60;                      // 8 reference member
+    if (g_ref.v != 9 || gm != 0) return 61;
+    return 42;
+}

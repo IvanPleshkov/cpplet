@@ -544,7 +544,26 @@ int ctor_param_score(const Function& ctor,
         && at->kind == TypeKind::Struct
         && pv.type && pv.type->kind == TypeKind::Reference
         && class_has_base(at->class_def, pt->class_def)) {
-        return 85;
+        // #1129 — the band, not a single number. `B(const B&)` and
+        // `B(B&&)` both bind a `D` glvalue, so a flat 85 made every
+        // copy/move PAIR ambiguous: `pick_constructor_by_types`
+        // answered null, and at a mem-init (`struct Holder { B b;
+        // Holder(D& d) : b(d) {} }`) the ctor-call route then found no
+        // constructor, the bitwise fallback rejected the argument as a
+        // different class, and the member was left ZERO-FILLED with no
+        // diagnostic. [over.ics.rank] ranks the two the same way it
+        // does for a same-class argument — an lvalue prefers
+        // `const B&`, an rvalue prefers `B&&` — so this mirrors the
+        // same-class row above, shifted into the derived band so the
+        // relative order against the AST-fallback (90) and the builtin
+        // tiers is unchanged, and 85 stays the score of the lvalue →
+        // `const B&` bind that every existing golden was measured on.
+        const bool is_rvalue_ref = param_is_rvalue_ref(pv);
+        const bool arg_is_rref = arg_type
+            && arg_type->kind == TypeKind::Reference
+            && arg_type->ref_is_rvalue;
+        if (is_rvalue_ref) return arg_is_rref ? 86 : 82;
+        return arg_is_rref ? 84 : 85;
     }
     // Both Struct but DIFFERENT classes — no concrete ctor takes
     // `array<int,4>&` and binds via `const span&` etc. Reject so

@@ -1,0 +1,51 @@
+// #1129 round 4 — a CONST DATA MEMBER, the last shape of [expr.ref]/6
+// this classifier could not see. `static_cast<W&&>(w).cm` is an xvalue
+// (round 2's arm) AND a const one, because `cm` is declared `const C`;
+// [dcl.init.ref]/5 then leaves `const C&` as its only viable binding,
+// so clang COPIES. Rounds 2-3 read only the OBJECT's constness — the
+// member's own was invisible, because `lower_type` returns a cv-free
+// `TypePtr` and `ir::Field` carried name/type/loc only — so the move
+// constructor won and STOLE FROM A LIVE OBJECT'S CONST MEMBER
+// (check 2: `w.cm.v` came back -1).
+//
+// `Field::is_const` is that bit, and `member_proof_of` answers
+// `MemberProof::Unknown` for such a field so BOTH halves of the shared
+// classifier keep their historical lvalue/copy answer at once.
+// Check 5 pins that `mutable` does NOT count as const ([dcl.stc]/9) —
+// a mutable member of an rvalue is a non-const xvalue and still moves —
+// and check 7 that a plain non-const member of the same object still
+// moves, so the bit did not re-freeze everything into copies.
+int gc = 0, gm = 0;
+struct C {
+    int v;
+    C(int x) { v = x; }
+    C(const C& o) { v = o.v; ++gc; }
+    C(C&& o) { v = o.v; o.v = -1; ++gm; }
+};
+struct W { C m; const C cm; W(int x) : m(x), cm(x + 1) {} };
+struct Mu { C m; mutable C mm; Mu(int x) : m(x), mm(x + 1) {} };
+W makeW(int x) { return W(x); }
+Mu makeMu(int x) { return Mu(x); }
+struct H { C c; H(W& q) : c(static_cast<W&&>(q).cm) {} };   // const member, live object
+struct J { C c; J() : c(makeW(4).cm) {} };                  // const member of a prvalue
+struct K { C c; K() : c(makeMu(6).mm) {} };                 // MUTABLE member: still moves
+struct L { C c; L() : c(makeW(8).m) {} };                   // plain member: still moves
+
+int main() {
+    W w(1);
+    { H h(w);
+      if (h.c.v != 2) return 50;        // 1
+      if (w.cm.v != 2) return 51;       // 2: the live const member was stolen
+      if (gm) return 52;                // 3: a move ran where clang copies
+      if (gc != 1) return 53; }         // 4
+    gc = 0; gm = 0;
+    { J j; if (j.c.v != 5) return 54;   // 5: const member of a prvalue copies
+      if (gm) return 55; if (gc != 1) return 56; }
+    gc = 0; gm = 0;
+    { K k; if (k.c.v != 7) return 57;   // 6: mutable is NOT const — moves
+      if (gm != 1) return 58; if (gc) return 59; }
+    gc = 0; gm = 0;
+    { L l; if (l.c.v != 8) return 60;   // 7: a plain member still moves
+      if (gm != 1) return 61; if (gc) return 62; }
+    return 42;
+}

@@ -1,0 +1,54 @@
+// #1129 round 3 — the CONST half of [expr.ref]/6, in lockstep with the
+// category half. `static_cast<const W&&>(q).m` is an xvalue (round 2's
+// arm), and [dcl.init.ref]/5 then lets it bind only to `const C&`: a
+// `C&&` parameter cannot take a CONST rvalue, so clang copies. cpplet's
+// #648 / #793 const veto lives in `ctor_pick_arg_type`, and it could not
+// see through a member access — `is_const_qualified_expr_shape` had no
+// `MemberAccess` arm — so the moment the access stopped reading as an
+// lvalue the move constructor won and STOLE FROM A LIVE CONST OBJECT
+// (check 2: `w.m.v` came back -1).
+//
+// Both routes to `pick_constructor` are pinned, because they failed
+// separately: the mem-initializer reaches it through
+// `ctor_pick_arg_type`'s #592 bare-`Struct` promotion (checks 1-4),
+// the by-value argument through the ownership funnel's synthesized
+// `T&&` probe (checks 5-8). Check 9 is the same shape one step further
+// out — a member of a CONST PRVALUE — and check 11 pins that a
+// NON-const xvalue member still moves, so the const veto did not just
+// re-freeze everything into copies.
+int gc = 0, gm = 0;
+struct C {
+    int v;
+    C(int x) { v = x; }
+    C(const C& o) { v = o.v; ++gc; }
+    C(C&& o) { v = o.v; o.v = -1; ++gm; }
+};
+struct W { C m; W(int x) : m(x) {} };
+const W makeConstW(int x) { return W(x); }
+W makeW(int x) { return W(x); }
+struct G { C c; G(const W& q) : c(static_cast<const W&&>(q).m) {} };
+struct H { C c; H() : c(makeConstW(6).m) {} };
+struct K { C c; K() : c(makeW(8).m) {} };
+int sink(C c) { return c.v; }
+
+int main() {
+    W w(5);
+    const W& cw = w;
+    { G g(cw);
+      if (g.c.v != 5) return 50;          // 1
+      if (w.m.v != 5) return 51;          // 2: the live const object was stolen from
+      if (gm) return 52;                  // 3: a move ran where clang copies
+      if (gc != 1) return 53; }           // 4
+    gc = 0; gm = 0;
+    if (sink(static_cast<const W&&>(cw).m) != 5) return 54;   // 5
+    if (w.m.v != 5) return 55;            // 6
+    if (gm) return 56;                    // 7
+    if (gc != 1) return 57;               // 8
+    gc = 0; gm = 0;
+    { H h; if (h.c.v != 6) return 58;     // 9: member of a CONST prvalue
+      if (gm) return 59; if (gc != 1) return 60; }
+    gc = 0; gm = 0;
+    { K k; if (k.c.v != 8) return 61;     // 11: a NON-const prvalue still moves
+      if (gm != 1) return 62; if (gc) return 63; }
+    return 42;
+}

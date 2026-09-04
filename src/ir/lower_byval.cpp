@@ -959,6 +959,10 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
     // beats exact — the alternative is a per-arm construction into one
     // slot.
     const bool force_copy = shape == ArgShape::AliasImage;
+    // #1129 — [expr.ref]/6's missing datum for the rows below: the
+    // value settles what the source AST cannot (a static or a
+    // reference member vs an ordinary one). See `member_proof_of`.
+    const value_category::MemberProof mproof = member_proof_of(arg.get());
     TypePtr probe;
     if (force_copy) {
         probe = param_t;
@@ -985,12 +989,22 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
             src, module_->types.reference_to(param_t,
                                              peeled_ref_t->ref_is_rvalue
                                                  ? RefKind::RValue
-                                                 : RefKind::LValue));
+                                                 : RefKind::LValue),
+            mproof);
     } else if (arg->type && arg->type->kind == TypeKind::Reference) {
-        probe = ctor_pick_arg_type(src, arg->type);
+        probe = ctor_pick_arg_type(src, arg->type, mproof);
     } else {
+        // #1129 — the row `pair<K, unique_ptr<V>>::pair(const pair& p)
+        // : second(p.second)` lands on, and the row `makeW(3).m` lands
+        // on: both are bare-`Struct` glvalues, and only the source
+        // AST's category tells the const LVALUE (which binds to
+        // `const T&` only, so a DELETED copy constructor is the loud
+        // refusal below) from the XVALUE member of a prvalue (which
+        // moves). `mproof` is what makes `ctor_pick_arg_type` able to
+        // answer the second one.
         probe = ctor_pick_arg_type(
-            src, module_->types.reference_to(param_t, RefKind::RValue));
+            src, module_->types.reference_to(param_t, RefKind::RValue),
+            mproof);
     }
     // #1050 B4 (round 3) — the probe may still spell a DERIVED class
     // (a derived glvalue the slice could not narrow): re-express it
@@ -1056,7 +1070,8 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
         reason.append(cls->name);
         reason.append(force_copy
                               || (cat != InitCategory::Rvalue
-                                  && value_category::is_lvalue_expr_shape(src))
+                                  && value_category::is_lvalue_expr_shape(
+                                         src, mproof))
                           ? ": no callable copy constructor"
                           : ": no callable move constructor");
         return placeholder(src, reason);

@@ -1,0 +1,44 @@
+// #1129 (a #1050 B6 residual) — a CONST LVALUE source whose class has a
+// DELETED copy constructor must be the LOUD form, never a silent move.
+//
+// [over.match.ctor] + [dcl.init.ref]/5: `o(b.o)` initialises `Owner`
+// from a const lvalue, which binds only to `Owner(const Owner&)`. That
+// constructor is deleted, so the program is ill-formed (clang: "call to
+// deleted constructor of 'Owner'") and cpplet's answer is the funnel's
+// refusal Placeholder.
+//
+// What it used to do: the mem-initializer entry to the ownership funnel
+// (#1050 B6, lower_bodies.cpp) handed `own_into` the `MemInit` node
+// instead of the initializer expression. That node is the AST the
+// funnel reads the source's VALUE CATEGORY off, and a `MemInit` is not
+// an expression shape at all, so `is_lvalue_expr_shape` said no, the
+// probe came out `Owner&&`, and overload resolution scored the move
+// constructor above the deleted copy one ([over.ics.rank]: 110 vs 90).
+// The "copy" then RELEASED the const source (`a.o.p == 0`, and the one
+// heap cell had two owners). That is the
+// `pair<K, unique_ptr<V>>::pair(const pair& p) : second(p.second)`
+// shape, eagerly instantiated at four sites in cpplet's own
+// src/backends/cps_interp/cps_interp.cpp.
+//
+// Ill-formed on a host, so there is no host run to compare against;
+// exit code 1 is the trap's. Before the fix this returned 50.
+struct Owner {
+    int* p;
+    Owner(int v) { p = new int(v); }
+    Owner(const Owner&) = delete;
+    Owner(Owner&& o) { p = o.p; o.p = 0; }
+    ~Owner() { delete p; }
+};
+struct Box {
+    Owner o;
+    Box(int v) : o(v) {}
+    Box(const Box& b) : o(b.o) {}
+};
+int main() {
+    Box a(5);
+    Box b(a);
+    if (a.o.p == 0) return 50;      // 50: the const source was released
+    if (*a.o.p != 5) return 51;
+    if (b.o.p == 0) return 52;
+    return 42;
+}

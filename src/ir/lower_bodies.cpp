@@ -1363,7 +1363,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 if (!ac) continue;
                 IrNodePtr ir = lower_expr(*ac);
                 if (!ir) { args_ok = false; break; }
-                arg_types.push_back(ctor_pick_arg_type(*ac, ir->type));
+                arg_types.push_back(
+                    ctor_pick_arg_type(*ac, ir->type,
+                                       member_proof_of(ir.get())));
                 arg_asts.push_back(ac.get());
                 arg_irs.push_back(std::move(ir));
             }
@@ -1525,11 +1527,42 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     // program and the funnel, and this entry is on the
                     // same contract as every other: the value stored
                     // is one this lowering owns, or the loud form.
+                    //
+                    // #1129 — `src` is the INITIALIZER EXPRESSION, not
+                    // the `MemInit` node. It is the AST the funnel
+                    // reads the source's VALUE CATEGORY off
+                    // (`copy_or_move_into_slot`'s last probe row hands
+                    // it to `ctor_pick_arg_type`, whose
+                    // `is_lvalue_expr_shape` decides between a bare
+                    // `Struct` = lvalue probe and the `Struct&&` = xvalue
+                    // one — the convention `ctor_param_score` scores),
+                    // and a `MemInit` is not an expression shape at all,
+                    // so EVERY mem-initializer reaching this entry
+                    // probed as an RVALUE. For a member whose copy
+                    // constructor is DELETED that scored the move
+                    // constructor above it ([over.ics.rank]: 110 vs 90)
+                    // and the "copy" released its source:
+                    // `pair<K, unique_ptr<V>>::pair(const pair& p)
+                    // : second(p.second)` — a const LVALUE, which
+                    // [dcl.init.ref]/5 lets bind only to
+                    // `const unique_ptr&` — stole `p.second` instead of
+                    // reporting the deleted copy (four instantiated
+                    // sites in cpplet's own cps_interp.cpp). With the
+                    // expression in hand the probe is the lvalue one,
+                    // the deleted copy constructor is what overload
+                    // resolution crowns, and the funnel answers with the
+                    // loud Placeholder [over.match.ctor] requires. The
+                    // `*c` fallback is defensive only: this branch runs
+                    // under `arg_irs.size() == 1`, and `arg_asts` is
+                    // filled in the same loop iteration as `arg_irs`.
+                    const Node& init_src =
+                        arg_asts.size() == 1 && arg_asts[0] ? *arg_asts[0]
+                                                            : *c;
                     IrNodePtr rhs =
-                        own_into(std::move(arg_irs[0]), field_type, *c,
+                        own_into(std::move(arg_irs[0]), field_type, init_src,
                                  ConsumerKind::AssignRhs,
                                  SlotPolicy::ConsumerOwns)
-                            .as_value(*this, *c);
+                            .as_value(*this, init_src);
                     auto this_ref = make_node(IrKind::VarRef, *c);
                     this_ref->var_ref = this_param;
                     this_ref->type = this_param->type;

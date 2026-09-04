@@ -396,7 +396,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     // named `T&&` as an xvalue and an array argument
                     // as `Array`, which the via-conversion pick
                     // rejects outright.
-                    arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
+                    arg_types.push_back(
+                    ctor_pick_arg_type(*c, ir->type,
+                                       member_proof_of(ir.get())));
                     arg_asts.push_back(c.get());
                     arg_irs.push_back(std::move(ir));
                 }
@@ -405,7 +407,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 if (!ir) ok = false;
                 else {
                     arg_types.push_back(
-                        ctor_pick_arg_type(*args_holder, ir->type));
+                        ctor_pick_arg_type(*args_holder, ir->type,
+                                           member_proof_of(ir.get())));
                     arg_asts.push_back(args_holder);
                     arg_irs.push_back(std::move(ir));
                 }
@@ -1017,7 +1020,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 IrNodePtr ir = lower_expr(*c);
                 if (!ir) { ok = false; break; }
                 // #983 — see the placement twin above.
-                arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
+                arg_types.push_back(
+                    ctor_pick_arg_type(*c, ir->type,
+                                       member_proof_of(ir.get())));
                 arg_asts.push_back(c.get());
                 arg_irs.push_back(std::move(ir));
             }

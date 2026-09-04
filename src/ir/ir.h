@@ -764,6 +764,29 @@ struct Field {
     std::string_view name;
     TypePtr type = nullptr;
     SourceLocation start_loc{};
+    // #1129 — the member's declared `const`, the ONE cv datum IR types
+    // do not carry (`TypePtr` is cv-free by construction). [expr.ref]/6
+    // needs it: `E1.E2` where E2 is a const member is a CONST xvalue
+    // when E1 is an rvalue, and [dcl.init.ref]/5 lets a const rvalue
+    // bind only to `const T&` — so `static_cast<W&&>(w).cm` COPIES,
+    // and moving it steals from a live object's const member. Read by
+    // `Lowerer::member_proof_of` (lower_class_init.cpp), which answers
+    // `MemberProof::Unknown` for such a field so both halves of the
+    // shared value-category classifier keep their historical
+    // lvalue/copy answer.
+    //
+    // `mutable` is NOT const ([dcl.stc]/9: a mutable member of a const
+    // object is modifiable), so the collector clears the bit for one.
+    // Base-subobject and virtual-base slots leave it false: a base of a
+    // non-const object is not const.
+    //
+    // A plain member of `Class`, not of `IrNode` — so the #477
+    // `IrNodePayload` / `IrNode` copy split does not apply and
+    // `copy_ir_payload` needs no change. The flatten step copies
+    // `Field` BY VALUE (`fields.push_back(nv_fields[k])`), so the bit
+    // propagates into the flattened layout by construction, and
+    // `dump.cpp` reads only `name`, so no golden moves.
+    bool is_const = false;
 };
 
 struct Class {

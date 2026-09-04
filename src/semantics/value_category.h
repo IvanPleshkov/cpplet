@@ -151,6 +151,41 @@ inline bool is_const_qualified_type(const Node* t) {
     return is_const_qualified_type(t, AliasReducer{});
 }
 
+// #1129 — [expr.ref]/6 needs one datum this header cannot see.
+//
+// `E1.E2` is an lvalue if E1 is an lvalue and otherwise an XVALUE, with
+// three exceptions that are lvalues whatever E1 is: `E1->E2` (it means
+// `(*E1).E2`, and a dereference is always an lvalue), a STATIC data
+// member (it names an object independent of E1), and a REFERENCE-typed
+// member (the reference names its referent). The first exception is on
+// the node (`punct_id`); the other two need E2's DECLARATION — and
+// cpplet stamps no `resolved_decl` on a data-member NameRef (measured:
+// it is null at every MemberAccess the ownership funnel asks about),
+// so this header cannot tell an ordinary member from a static or a
+// reference one.
+//
+// So the caller supplies the proof, the way #793's `AliasReducer`
+// supplies the alias engine: `MemberProof::PlainDataMember` means
+// "I have PROVED E2 is a non-static, non-reference data member", and
+// only then does the arm below apply the paragraph's ordinary rule and
+// take E1's category. `Unknown` — the default, and every caller that
+// cannot prove it — keeps the historical `true`. That is C5's rule
+// (never widen on Unknown) and it is why deduction, overload ranking,
+// `rhs_value_category` (docs/design/consolidation/dups.md D8) and the
+// `decltype((...))` intrinsics all keep byte-identical answers.
+//
+// The one caller with the proof is the IR ownership funnel: the
+// LOWERED value settles what the AST cannot, because only a non-static,
+// non-reference data member of a `.` access lowers to a `FieldAccess`
+// over the object value (a static lowers to a `GlobalRef` — [expr.ref]
+// /3's discarded object expression sequenced in front of it — and a
+// reference member's `FieldAccess` is Reference-typed).
+//
+// The proof applies to `e` ITSELF only. A nested member access reached
+// through the recursion below is asked as `Unknown`, so `makeW().a.b`
+// keeps the lvalue answer: conservative, never the other way.
+enum class MemberProof { Unknown, PlainDataMember };
+
 // True iff the expression `e` is known to have a `const`-qualified
 // type, judged syntactically from the shapes that carry a readable
 // type node. Used to answer the reference-binding half of
@@ -161,12 +196,43 @@ inline bool is_const_qualified_type(const Node* t) {
 //
 // Same contract as `is_lvalue_expr_shape`: it answers true only for
 // shapes it can pin, and false ("not known to be const") otherwise.
-inline bool is_const_qualified_expr_shape(const Node& e,
-                                          const AliasReducer& reduce) {
+inline bool is_const_qualified_expr_shape(
+        const Node& e, const AliasReducer& reduce,
+        MemberProof proof = MemberProof::Unknown) {
     switch (e.kind) {
         case NodeKind::ParenExpr:
             return !e.children.empty() && e.children[0]
-                && is_const_qualified_expr_shape(*e.children[0], reduce);
+                && is_const_qualified_expr_shape(*e.children[0], reduce, proof);
+        case NodeKind::MemberAccess:
+            // #1129 round 3 — the const half of [expr.ref]/6, and it has
+            // to move in LOCKSTEP with the value-category half above:
+            // that arm turns `static_cast<const W&&>(q).m` from an
+            // lvalue into an XVALUE, and the moment it does, #648 /
+            // #793's const veto is the only thing left standing between
+            // a `const C&` copy and a `C&&` move. Without this arm the
+            // veto could not see the const — the access has no readable
+            // type node of its own — and `G(const W& q)
+            // : c(static_cast<const W&&>(q).m)` MOVED OUT OF A LIVE
+            // CONST OBJECT ([dcl.init.ref]/5: a `const W&&` binds only
+            // `const C&`, so clang copies).
+            //
+            // The rule is the same one, read for cv instead of category:
+            // `E1.E2` is const-qualified when E1 is (a const object's
+            // non-mutable subobject is const, [basic.type.qualifier]/1).
+            // The member's OWN `const` would qualify it too, and
+            // `E1->E2` follows the POINTEE's constness — neither is
+            // readable here (no `resolved_decl` on a data-member
+            // NameRef, and no pointee type node on the object
+            // expression), so both keep the historical `false` =
+            // "not known to be const", which is what this predicate's
+            // contract calls the safe answer. Same `MemberProof` gate,
+            // same `Unknown` default, and a nested access recurses as
+            // `Unknown` exactly like the category half.
+            if (proof != MemberProof::PlainDataMember) return false;
+            if (e.punct_id != PunctuatorId::Dot) return false;
+            if (e.is_destructor_name) return false;
+            if (e.children.size() < 2 || !e.children[0]) return false;
+            return is_const_qualified_expr_shape(*e.children[0], reduce);
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:
             // Both node kinds keep the target type in `children[0]`.
@@ -193,23 +259,35 @@ inline bool is_const_qualified_expr_shape(const Node& e) {
     return is_const_qualified_expr_shape(e, AliasReducer{});
 }
 
+
 // True iff the expression `e` is an lvalue, judged syntactically.
 //
-// Named sources (NameRef, member-access, subscript, `*p`, prefix
-// `++`/`--`, parens around an lvalue) are lvalues. A call is an lvalue
+// Named sources (NameRef, subscript, `*p`, prefix `++`/`--`, parens
+// around an lvalue) are lvalues. A member access follows [expr.ref]/6
+// as described above. A call is an lvalue
 // iff its callee's declared return type is an lvalue reference
 // ([expr.call]/14). A cast is an lvalue iff its target type is an
 // lvalue reference ([expr.static.cast]/1), so `static_cast<T&>(x)` is
 // an lvalue while `static_cast<T&&>(x)` stays an xvalue. Everything
 // else (literals, BinaryOp, prvalue calls) is a prvalue.
-inline bool is_lvalue_expr_shape(const Node& e) {
+inline bool is_lvalue_expr_shape(const Node& e,
+                                 MemberProof proof = MemberProof::Unknown) {
     switch (e.kind) {
         case NodeKind::NameRef:
         case NodeKind::QualifiedName:
         case NodeKind::SubscriptExpr:
         case NodeKind::ThisExpr:
-        case NodeKind::MemberAccess:
             return true;
+        case NodeKind::MemberAccess:
+            // [expr.ref]/6 — see the note above. `->`, an unstamped
+            // `punct_id` (an unstamped node is UNDEFINED, not `.`), a
+            // pseudo-destructor name and a malformed shape all keep the
+            // historical answer, as does every `Unknown` caller.
+            if (proof != MemberProof::PlainDataMember) return true;
+            if (e.punct_id != PunctuatorId::Dot) return true;
+            if (e.is_destructor_name) return true;
+            if (e.children.size() < 2 || !e.children[0]) return true;
+            return is_lvalue_expr_shape(*e.children[0]);
         case NodeKind::UnaryOp:
             if (e.punct_id == PunctuatorId::Star) return true;
             if (e.punct_id == PunctuatorId::PlusPlus
