@@ -1,0 +1,48 @@
+// #1175 — the SAME family as #1172, one level deeper: a class template
+// nested THREE classes deep (`Outer::Mid::Box<int*>`), reached through
+// its qualified head with a defaulted class-template argument.
+// The registry's own key was minted by a HAND-ROLLED one-level prefix
+// in instantiate.cpp (`cls_decl->name + "::"`), so the instance was
+// filed `Mid::Box<int*, eq<void>>` while all four lookup rungs ask
+// `Outer::Mid::Box<int*, eq<void>>`: the CB-135 receiver-key retry
+// missed, `operator()<int*>` was instantiated with no owning class
+// instance (no `this`) and `cur_` lowered to
+// `Placeholder "ambiguous or unresolved name"` — `--execute` trapped
+// on valid C++ (clang: 42).  The prefix now comes from the ONE shared
+// `canonical::spell_owner_class_prefix`, which walks the WHOLE
+// enclosing-class chain.
+template <class T = void>
+struct eq { bool operator()(T a, T b) const { return a == b; } };
+template <>
+struct eq<void> {
+    template <class A> bool operator()(A a, A b) const { return a == b; }
+};
+
+struct Outer {
+    struct Mid {
+        template <class It, class P = eq<>>
+        class Box {
+            It cur_;
+
+          public:
+            Box(It c) : cur_(c) {}
+            template <class It2> It2 operator()(It2 other) const {
+                return cur_ == other ? other : other;
+            }
+        };
+    };
+};
+
+int main() {
+    int v = 1;
+    int w = 2;
+    Outer::Mid::Box<int*> b(&v);
+    // 50 — the member template ran but could not see the owner's `cur_`
+    if (b(&v) != &v) return 50;
+    // 51 — same instance, a second call with a different argument
+    if (b(&w) != &w) return 51;
+    // 52 — a second object of the same instance
+    Outer::Mid::Box<int*> c(&w);
+    if (c(&w) != &w) return 52;
+    return 42;
+}

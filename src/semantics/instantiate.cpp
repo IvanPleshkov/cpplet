@@ -3600,18 +3600,42 @@ Instance* materialize_one(const Node& template_decl,
         canonical = std::move(prefixed);
     } else if (Declaration* func_decl =
                    st.primary_for_template_decl(&template_decl)) {
-        if (func_decl->owning_scope
-            && func_decl->owning_scope->kind == ScopeKind::Class
-            && func_decl->owning_scope->owning_decl) {
-            const Declaration* cls_decl = func_decl->owning_scope->owning_decl;
-            if (!cls_decl->name.empty()) {
-                std::string prefixed;
-                prefixed.reserve(cls_decl->name.size() + 2 + canonical.size());
-                prefixed.append(cls_decl->name.data(), cls_decl->name.size());
+        // #1175 — walk the WHOLE enclosing-class chain, not just the
+        // innermost owner. This copy took `owning_scope->owning_decl`
+        // once, so a template nested two classes deep was filed
+        // `Mid::Box<int*, eq<void>>` while all four lookup rungs ask
+        // `Outer::Mid::Box<int*, eq<void>>`: the CB-135 receiver-key
+        // retry missed, the member template was instantiated with no
+        // owning class instance and its members lowered to
+        // `Placeholder "ambiguous or unresolved name"`.
+        //
+        // NOT `canonical::spell_owner_class_prefix`, and the reason is
+        // measured, not assumed: that helper deliberately REFUSES a
+        // template primary or a materialised instance as the owner
+        // (the self-nesting `span<span<…>::element_type, …>` guard),
+        // while this site has always spelled an instance owner by its
+        // own name — `allocator_traits<allocator<S*>>::construct<…>`.
+        // Routing this site through the helper drops that prefix on 66
+        // of 1520 captured unit inputs (`construct<…>`, `assign<…>`),
+        // which is exactly the same-named-member-template collision
+        // the block above exists to prevent. The two contracts differ;
+        // reconciling them is #1175's remaining half, not this fix.
+        std::vector<std::string_view> owners;
+        for (const Scope* s = func_decl->owning_scope;
+             s && s->kind == ScopeKind::Class; ) {
+            const Declaration* cls_decl = s->owning_decl;
+            if (!cls_decl || cls_decl->name.empty()) break;
+            owners.push_back(cls_decl->name);
+            s = cls_decl->owning_scope;
+        }
+        if (!owners.empty()) {
+            std::string prefixed;
+            for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
+                prefixed.append(it->data(), it->size());
                 prefixed.append("::");
-                prefixed.append(canonical);
-                canonical = std::move(prefixed);
             }
+            prefixed.append(canonical);
+            canonical = std::move(prefixed);
         }
     }
     // #357 — namespace disambiguation. `spell_canonical` names the

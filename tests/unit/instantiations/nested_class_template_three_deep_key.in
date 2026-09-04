@@ -1,0 +1,36 @@
+// #1175 — the registry key of a class template nested THREE classes
+// deep, plus its member template's key.  The enclosing-class prefix is
+// now the ONE shared `canonical::spell_owner_class_prefix`, which walks
+// the WHOLE owner chain, so both keys read `Outer::Mid::Box<…>`.
+// The hand-rolled one-level copy in instantiate.cpp filed
+// `== Instance: Mid::Box<int*, eq<void>> ==` and
+// `== Instance: Box::operator()<int*> ==` — an instance whose owner no
+// lookup rung spells, and a member template with no owning instance.
+template <class T = void>
+struct eq { bool operator()(T a, T b) const { return a == b; } };
+template <>
+struct eq<void> {
+    template <class A> bool operator()(A a, A b) const { return a == b; }
+};
+
+struct Outer {
+    struct Mid {
+        template <class It, class P = eq<>>
+        class Box {
+            It cur_;
+
+          public:
+            Box(It c) : cur_(c) {}
+            template <class It2> It2 operator()(It2 other) const {
+                return cur_ == other ? other : other;
+            }
+        };
+    };
+};
+
+int main() {
+    int v = 1;
+    Outer::Mid::Box<int*> b(&v);
+    int* r = b(&v);
+    return r == &v ? 42 : 50;
+}

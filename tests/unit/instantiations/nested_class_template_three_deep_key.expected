@@ -1,0 +1,234 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)
+        (BuiltinType void)))
+    (ClassDecl struct
+      (NameRef eq)
+      (ClassBody struct
+        (FuncDef const
+          (BuiltinType bool)
+          (OperatorName operator())
+          (ParamList
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef a))
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef b)))
+          (Block
+            (ReturnStmt
+              (BinaryOp ==
+                (NameRef a -> a@10:29)
+                (NameRef b -> b@10:34))))))))
+  (TemplateDecl
+    (TemplateParamList)
+    (ClassDecl struct
+      (TemplateId
+        (NameRef eq -> eq@10:1)
+        (TemplateArgList
+          (BuiltinType void)))
+      (ClassBody struct
+        (TemplateDecl
+          (TemplateParamList
+            (TemplateTypeParam class
+              (NameRef A dependent)))
+          (FuncDef const
+            (BuiltinType bool)
+            (OperatorName operator())
+            (ParamList
+              (ParamDecl
+                (NameRef A dependent)
+                (NameRef a))
+              (ParamDecl
+                (NameRef A dependent)
+                (NameRef b)))
+            (Block
+              (ReturnStmt
+                (BinaryOp ==
+                  (NameRef a -> a@13:40)
+                  (NameRef b -> b@13:45)))))))))
+  (ClassDecl struct
+    (NameRef Outer)
+    (ClassBody struct
+      (ClassDecl struct
+        (NameRef Mid)
+        (ClassBody struct
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef It dependent))
+              (TemplateTypeParam class
+                (NameRef P dependent)
+                (TemplateId
+                  (NameRef eq -> eq@10:1)
+                  (TemplateArgList
+                    (BuiltinType void)))))
+            (ClassDecl class
+              (NameRef Box)
+              (ClassBody class
+                (VarDecl
+                  (NameRef It dependent)
+                  (NameRef cur_))
+                (AccessSpec public)
+                (CtorDef
+                  (NameRef Box)
+                  (ParamList
+                    (ParamDecl
+                      (NameRef It dependent)
+                      (NameRef c)))
+                  (MemInitList
+                    (MemInit
+                      (NameRef cur_ -> cur_@20:13)
+                      (ArgList
+                        (NameRef c -> c@23:17))))
+                  (Block))
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef It2 dependent)))
+                  (FuncDef const
+                    (NameRef It2 dependent)
+                    (OperatorName operator())
+                    (ParamList
+                      (ParamDecl
+                        (NameRef It2 dependent)
+                        (NameRef other)))
+                    (Block
+                      (ReturnStmt
+                        (TernaryExpr
+                          (BinaryOp ==
+                            (NameRef cur_ -> cur_@20:13)
+                            (NameRef other -> other@24:49))
+                          (NameRef other -> other@24:49)
+                          (NameRef other -> other@24:49)))))))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 1))
+      (VarDecl
+        (TemplateId
+          (QualifiedName -> Box@19:9
+            (NameRef Outer -> Outer@16:1)
+            (NameRef Mid)
+            (NameRef Box))
+          (TemplateArgList
+            (PointerType
+              (BuiltinType int))
+            (TemplateId
+              (NameRef eq -> eq@10:1)
+              (TemplateArgList
+                (BuiltinType void)))))
+        (NameRef b)
+        (ParenExpr
+          (UnaryOp &
+            (NameRef v -> v@32:5))))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef r)
+        (CallExpr -> operator()<int*>@24:34
+          (NameRef b -> operator()<int*>@24:34)
+          (ArgList
+            (UnaryOp &
+              (NameRef v -> v@32:5)))))
+      (ReturnStmt
+        (TernaryExpr
+          (BinaryOp ==
+            (NameRef r -> r@34:5)
+            (UnaryOp &
+              (NameRef v -> v@32:5)))
+          (IntegerLit 42)
+          (IntegerLit 50))))))
+
+== Instance: eq<void> ==
+(ClassDecl struct
+  (NameRef eq<void>)
+  (ClassBody struct
+    (TemplateDecl
+      (TemplateParamList
+        (TemplateTypeParam class
+          (NameRef A dependent)))
+      (FuncDef const
+        (BuiltinType bool)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (NameRef A dependent)
+            (NameRef a))
+          (ParamDecl
+            (NameRef A dependent)
+            (NameRef b)))
+        (Block
+          (ReturnStmt
+            (BinaryOp ==
+              (NameRef a -> a@13:40)
+              (NameRef b -> b@13:45))))))))
+
+== Instance: Outer::Mid::Box<int*, eq<void>> ==
+(ClassDecl class
+  (NameRef Outer::Mid::Box<int*, eq<void>>)
+  (ClassBody class
+    (VarDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef cur_))
+    (AccessSpec public)
+    (CtorDef
+      (NameRef Box)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (BuiltinType int))
+          (NameRef c)))
+      (MemInitList
+        (MemInit
+          (NameRef cur_ -> cur_@20:13)
+          (ArgList
+            (NameRef c -> c@23:17))))
+      (Block))
+    (TemplateDecl
+      (TemplateParamList
+        (TemplateTypeParam class
+          (NameRef It2 dependent)))
+      (FuncDef const
+        (NameRef It2 dependent)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (NameRef It2 dependent)
+            (NameRef other)))
+        (Block
+          (ReturnStmt
+            (TernaryExpr
+              (BinaryOp ==
+                (NameRef cur_ -> cur_@20:13)
+                (NameRef other -> other@24:49))
+              (NameRef other -> other@24:49)
+              (NameRef other -> other@24:49))))))))
+
+== Instance: Outer::Mid::Box<int*, eq<void>>::operator()<int*> ==
+(FuncDef const
+  (PointerType
+    (BuiltinType int))
+  (NameRef operator()<int*>)
+  (ParamList
+    (ParamDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef other)))
+  (Block
+    (ReturnStmt
+      (TernaryExpr
+        (BinaryOp ==
+          (NameRef cur_ -> cur_@20:13)
+          (NameRef other -> other@24:49))
+        (NameRef other -> other@24:49)
+        (NameRef other -> other@24:49)))))
+
