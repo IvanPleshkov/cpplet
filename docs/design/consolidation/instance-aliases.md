@@ -351,7 +351,22 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   PURPOSE (`template<class R> using Id = R; Id<T>` requested from a
   primary), so `dependent = 0` == retiring SCOPE 2, which costs
   cb130_unique_ptr_array_form — an OWNER decision.** Until it is taken the
-  two-number ladder's `dependent` floor is those 35 sites.
+  two-number ladder's `dependent` floor is those 35 sites. *Round 3 (the
+  SERVER GATE stopped round 2 — the FULL std trapped std/variant/
+  visit_basic, `holds_alternative<Value*>` was lost in cps_interp.cpp, the
+  variant/tuple machinery was no longer instantiated, two sweep TIMEOUTs
+  — none of which the unit suite, nine std dirs or 24 probes had shown):*
+  three rules were too WIDE. The explicit-prefix rule (#992) is DROPPED —
+  it silenced requests deduction never re-creates (#992 is measured, not
+  fixed: the root is running the call's deduction at the request site);
+  rule (a) is asked at NON-TYPE positions only and a bare NAME always has
+  an identity (as a general predicate it refused `vrun<V, R, …>` whose
+  `R` is deduced from a `decltype` over unpinned names); the enumerator
+  fold is restricted to PER-INSTANCE enums (folding the namespace-scope
+  `subrange_kind::sized` re-spelled an existing key — the #1040 hazard).
+  Lesson, again: a widening or narrowing of the request gate needs the
+  FULL std in the author's own gate before review — picked dirs and
+  probes do not see `std::visit`.
 * **C-5 — retire the workarounds.** `reduce_member_alias_args` (+ the
   constraint.cpp call), `alias_reduce_hook`, and whatever *recon* §1
   lists as (a) — each by the A9 recipe, one at a time, ladder after each.

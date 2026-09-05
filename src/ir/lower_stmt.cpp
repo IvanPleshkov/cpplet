@@ -700,12 +700,12 @@ IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
     std::vector<IrNodePtr> dtors;
     {
         std::vector<Variable*> kept;
-        for (Variable* v : temps) {
-            if (auto d = emit_local_dtor_call(v, cond_ast)) {
-                kept.push_back(v);
-                dtors.push_back(std::move(d));
-            }
-        }
+        // #1184 — through THE closer, so the condition's temporaries are
+        // stamped exactly as a statement's are; `cond` is the whole
+        // full-expression this frame closed around.
+        IrNode* roots[1] = {cond.get()};
+        dtors = emit_frame_temp_dtors(temps, roots, roots + (cond ? 1 : 0),
+                                      cond_ast, &kept);
         temps = std::move(kept);
     }
     auto give_back = [&]() { frame.give_back(temps); };
@@ -1067,10 +1067,15 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
                 stmt->children.push_back(std::move(step));
                 wrap->children.push_back(std::move(stmt));
             }
-            for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
-                if (auto dtor = emit_local_dtor_call(*it, iter_ast)) {
-                    wrap->cleanup.push_back(std::move(dtor));
-                }
+            // #1184 — through THE closer; the roots are the step
+            // statements the wrapper now owns.
+            std::vector<Variable*> rev(temps.rbegin(), temps.rend());
+            std::vector<IrNode*> roots;
+            for (const auto& c : wrap->children) roots.push_back(c.get());
+            for (auto& dtor : emit_frame_temp_dtors(
+                     rev, roots.data(), roots.data() + roots.size(),
+                     iter_ast, nullptr)) {
+                wrap->cleanup.push_back(std::move(dtor));
             }
             step = std::move(wrap);
         }
@@ -2616,6 +2621,105 @@ void Lowerer::guard_ctor_progress(IrNode& stmt, Variable* owner,
     stmt.ctor_progress_var = owner;
     stmt.ctor_progress_index = static_cast<int>(index);
     stmt.ctor_progress_guard = true;
+}
+
+// #1184 — is `n` a route that FILLS slot `v` which the interpreter does
+// NOT arm? A `VarDecl` naming the slot, and a direct constructor `Call`
+// whose `this` is `&v` (the shape the class-init builders emit when they
+// initialise a slot in place rather than through a `Construct`). Finding
+// one is why the guard is refused: an unarmed route would leave a real
+// object undestroyed, which is a worse defect than the one being fixed.
+static bool unstampable_fill_of(const IrNode& n, const Variable* v) {
+    if (n.kind == IrKind::VarDecl && n.var_ref == v) return true;
+    if (n.kind != IrKind::Call || !n.callee || !n.callee->is_constructor
+        || n.children.empty() || !n.children[0]) {
+        return false;
+    }
+    const IrNode& self = *n.children[0];
+    if (self.kind != IrKind::UnaryOp || self.un_op != UnOp::AddrOf
+        || self.children.empty() || !self.children[0]) {
+        return false;
+    }
+    const IrNode& target = *self.children[0];
+    return target.kind == IrKind::VarRef && target.var_ref == v;
+}
+
+// #1184 — see lower_internal.h. The walk stays inside the
+// full-expression's own tree: `cleanup` lists hold destruction, never
+// construction, and a nested frame that already closed carries its own
+// temps' `Construct` nodes in `children`, which is where they belong.
+void Lowerer::note_ctor_built_temp(IrNode& root, Variable* v) {
+    IrNode* one[1] = {&root};
+    note_ctor_built_temps(one, one + 1, v);
+}
+
+void Lowerer::note_ctor_built_temps(IrNode* const* first, IrNode* const* last,
+                                    Variable* v) {
+    if (!v) return;
+    std::vector<IrNode*> fills;
+    bool unstampable = false;
+    // The two routes that FILL a full-expression slot, and the two the
+    // interpreter arms: a `Construct` that CALLS a constructor into the
+    // slot (armed when the ctor RETURNS — an exception out of it never
+    // reaches that continuation) and a `Materialize` (armed by its
+    // store). Stamping the fill node itself is what keeps the arming
+    // free on every untracked slot, and is the same
+    // `mark_ctor_progress` contract a statement-level ctor call uses.
+    // EVERY fill site is collected, never just the first: a mixed
+    // conditional (#1000) reaches ONE slot through a `Construct` in one
+    // arm and a `Materialize` in the other, and an arm left unstamped
+    // would leave the slot unarmed and leak.
+    auto walk = [&](auto&& self, IrNode& n) -> void {
+        if (unstampable_fill_of(n, v)) { unstampable = true; return; }
+        if (n.var_ref == v
+            && (construct_calls_ctor(n) || n.kind == IrKind::Materialize)) {
+            fills.push_back(&n);
+            return;
+        }
+        for (const auto& c : n.children) if (c) self(self, *c);
+    };
+    for (IrNode* const* it = first; it != last; ++it) {
+        if (*it) walk(walk, **it);
+    }
+    // One-sided by construction: the guard goes on only when EVERY
+    // route that fills this slot is one the interpreter arms.
+    // A fill node that already carries somebody else's stamp cannot take
+    // this one, so it could never arm the slot: veto rather than guard a
+    // dtor one of its fills would never reach.
+    for (IrNode* n : fills) {
+        if (n->ctor_progress_var && n->ctor_progress_var != v) return;
+    }
+    if (unstampable || fills.empty()) return;
+    for (IrNode* n : fills) mark_ctor_progress(*n, v, 0);
+}
+
+// #1050 B7 / #1184 — THE closer: the ONE place a closed
+// `FullExprFrame`'s temporaries turn into destructor calls. Routing
+// every frame-closing site through it is what keeps the "constructed"
+// stamping and the dtor emission from drifting apart — the first cut of
+// #1184 instrumented only the three `lower_byval.cpp` closers, and the
+// two that built their own (`lower_condition`, the for-increment) went
+// on destroying never-constructed temporaries in `if (use(T(9)))`,
+// `while`, `do..while`, a `for` condition and `for (;; use(T(9)))`.
+// `temps` is consumed in the order given (callers hand it over already
+// reversed when they want destruction order); `roots` is the
+// full-expression the frame closed around, scanned for each temp's
+// construction. `kept` receives the temps that really got a dtor.
+std::vector<IrNodePtr> Lowerer::emit_frame_temp_dtors(
+        const std::vector<Variable*>& temps,
+        IrNode* const* roots_first, IrNode* const* roots_last,
+        const Node& src, std::vector<Variable*>* kept) {
+    std::vector<IrNodePtr> dtors;
+    for (Variable* v : temps) {
+        if (roots_first != roots_last) {
+            note_ctor_built_temps(roots_first, roots_last, v);
+        }
+        if (auto d = emit_local_dtor_call(v, src)) {
+            if (kept) kept->push_back(v);
+            dtors.push_back(std::move(d));
+        }
+    }
+    return dtors;
 }
 
 void Lowerer::emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue,

@@ -1,0 +1,71 @@
+// #1184 round 2 — the same "constructed" bit under every route that
+// closes a full-expression frame of its OWN, not just a statement's:
+// a condition (`if` / `while` / `do..while` / `for`), a `&&` operand,
+// and a `for` iteration-expression. Each closed its frame and emitted
+// the temporary's destructor directly, bypassing the stamping, so a
+// constructor that threw still ran `~T`. Every count is clang-confirmed.
+static int made = 0, gone = 0;
+
+struct T {
+    int x;
+    explicit T(int v) : x(v) { if (v == 9) throw 7; ++made; }
+    ~T() { ++gone; }
+};
+
+static int use(const T& t) { return t.x; }
+
+int main() {
+    // (a) an `if` condition.
+    made = gone = 0;
+    { int c = 0; try { if (use(T(9))) { } } catch (int e) { c = e; }
+      if (c != 7) return 50;                 // 50
+      if (made != 0 || gone != 0) return 51; // 51: ~T on a non-object
+    }
+    // (b) a `while` condition.
+    made = gone = 0;
+    { int c = 0; try { while (use(T(9))) { } } catch (int e) { c = e; }
+      if (c != 7) return 52;                 // 52
+      if (made != 0 || gone != 0) return 53; // 53
+    }
+    // (c) a `do .. while` condition.
+    made = gone = 0;
+    { int c = 0; try { do { } while (use(T(9))); } catch (int e) { c = e; }
+      if (c != 7) return 54;                 // 54
+      if (made != 0 || gone != 0) return 55; // 55
+    }
+    // (d) a `for` condition.
+    made = gone = 0;
+    { int c = 0; try { for (int i = 0; use(T(9)); ++i) { } }
+      catch (int e) { c = e; }
+      if (c != 7) return 56;                 // 56
+      if (made != 0 || gone != 0) return 57; // 57
+    }
+    // (e) a `&&`-guarded condition: the left operand's temporary is
+    //     built and destroyed, the right one's never exists.
+    made = gone = 0;
+    { int c = 0; try { if (use(T(1)) && use(T(9))) { } }
+      catch (int e) { c = e; }
+      if (c != 7) return 58;                 // 58
+      if (made != 1) return 59;              // 59: only T(1)
+      if (gone != 1) return 60;              // 60: exactly one ~T
+    }
+    // (f) a `for` iteration-expression.
+    made = gone = 0;
+    { int c = 0;
+      try { for (int i = 0; i < 2; use(T(i == 0 ? 9 : 0))) { } }
+      catch (int e) { c = e; }
+      if (c != 7) return 61;                 // 61
+      if (made != 0 || gone != 0) return 62; // 62
+    }
+    // (g) NEGATIVE — the same six routes without a throw still destroy
+    //     each temporary exactly once.
+    made = gone = 0;
+    if (use(T(1))) { }
+    while (use(T(0))) { }
+    do { } while (use(T(0)));
+    for (int i = 0; i < 1 && use(T(1)); ++i) { }
+    for (int i = 0; i < 2; use(T(2))) ++i;
+    if (made != gone) return 63;             // 63: a leak or a double free
+    if (made != 6) return 64;                // 64: constructor traffic moved
+    return 42;
+}

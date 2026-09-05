@@ -680,6 +680,20 @@ struct IrNode : IrNodePayload {
     std::vector<IrNodePtr> cleanup;
 };
 
+// #1184 — THE predicate for "this `Construct` CALLS a constructor into
+// its own slot", shared by the lowerer (which stamps the node's
+// `ctor_progress_*` so the temporary's dtor can be guarded) and by the
+// interpreter's `construct_enter` (which takes the ctor-call path and
+// arms that slot when the ctor returns). The two MUST agree: a node the
+// lowerer guards but the interpreter does not arm would leak, and one
+// armed but unguarded would simply not benefit. Keep it one function.
+inline bool construct_calls_ctor(const IrNode& n) {
+    return n.kind == IrKind::Construct
+           && n.class_ref != nullptr
+           && n.callee != nullptr
+           && n.var_ref != nullptr;
+}
+
 // #477 — THE IrNode payload copy: every scalar field, by one implicit
 // base assignment, so a new payload field can never be silently
 // dropped by a copier. Callers that clone into a NEW source context

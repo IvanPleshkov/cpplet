@@ -1,0 +1,99 @@
+// #1184 — [class.dtor]: only a FULLY CONSTRUCTED object is destroyed.
+// A constructor that throws while building a full-expression temporary
+// must not leave a destructor call behind for an object that never
+// existed. Every count below is clang-confirmed.
+static int made = 0, gone = 0, copied = 0;
+
+struct B {
+    int x;
+    explicit B(int v) : x(v) { if (v == 9) throw 7; ++made; }
+    B(const B& o) : x(o.x) { if (o.x == 8) throw 8; ++copied; }
+    ~B() { ++gone; }
+};
+
+static void sink(B b) { (void)b; }
+static int use(const B& b) { return b.x; }
+
+int main() {
+    // (a) a DISCARDED temporary whose ctor throws: nothing constructed,
+    //     nothing destroyed.
+    made = gone = copied = 0;
+    {
+        int caught = 0;
+        try { B(9); } catch (int e) { caught = e; }
+        if (caught != 7) return 50;      // 50: the ctor did not throw out
+        if (made != 0) return 51;        // 51: a ctor completed
+        if (gone != 0) return 52;        // 52: ~B ran on a non-object
+    }
+    // (b) a BY-VALUE argument whose ctor throws: the call never happens,
+    //     the parameter object never exists.
+    made = gone = copied = 0;
+    {
+        int caught = 0;
+        try { sink(B(9)); } catch (int e) { caught = e; }
+        if (caught != 7) return 53;      // 53
+        if (made != 0) return 54;        // 54
+        if (gone != 0) return 55;        // 55: ~B on the parameter slot
+    }
+    // (c) the SECOND of two temporaries throws: the first is destroyed
+    //     exactly once, the second not at all.
+    made = gone = copied = 0;
+    {
+        int caught = 0;
+        try { use(B(1)) + use(B(9)); } catch (int e) { caught = e; }
+        if (caught != 7) return 56;      // 56
+        if (made != 1) return 57;        // 57: only B(1) was built
+        if (gone != 1) return 58;        // 58: exactly one ~B
+    }
+    // (d) a temporary bound to a const reference whose ctor throws.
+    made = gone = copied = 0;
+    {
+        int caught = 0;
+        try { const B& r = B(9); (void)r.x; } catch (int e) { caught = e; }
+        if (caught != 7) return 59;      // 59
+        if (gone != 0) return 60;        // 60
+    }
+    // (e) a COPY constructor that throws while building the by-value
+    //     parameter: the source survives, the parameter never existed.
+    made = gone = copied = 0;
+    {
+        B src(8);
+        if (made != 1) return 61;        // 61
+        int caught = 0;
+        try { sink(src); } catch (int e) { caught = e; }
+        if (caught != 8) return 62;      // 62
+        if (copied != 0) return 63;      // 63
+        if (gone != 0) return 64;        // 64: ~B on the unbuilt parameter
+    }
+    if (gone != 1) return 65;            // 65: `src` destroyed exactly once
+    // (f) NEGATIVE — a ctor that does NOT throw: one construction, one
+    //     destruction, unchanged by the arming.
+    made = gone = copied = 0;
+    {
+        (void)use(B(3));
+        if (made != 1) return 66;        // 66
+        if (gone != 1) return 67;        // 67
+        sink(B(4));
+        if (made != 2 || gone != 2) return 68;   // 68
+    }
+    // (g) NEGATIVE — a temporary in a LOOP: each turn builds and
+    //     destroys exactly one object (the arming resets per turn).
+    made = gone = copied = 0;
+    for (int i = 0; i < 5; ++i) (void)use(B(i));
+    if (made != 5) return 69;            // 69
+    if (gone != 5) return 70;            // 70
+    // (h) NEGATIVE — a mixed conditional (#1000): the prvalue arm and
+    //     the copied glvalue arm reach ONE slot, and either must be
+    //     destroyed exactly once.
+    {
+        B keep(1);
+        made = gone = copied = 0;
+        for (int i = 0; i < 2; ++i) {
+            (void)use(i == 0 ? keep : B(5));
+        }
+        if (made != 1) return 71;        // 71: one B(5)
+        if (copied != 1) return 72;      // 72: one copy of `keep`
+        if (gone != 2) return 73;        // 73: both temporaries died
+    }
+    return 42;
+}

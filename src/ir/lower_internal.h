@@ -1380,6 +1380,35 @@ private:
     // unconditionally destroyed, as before).
     void mark_ctor_progress(IrNode& stmt, Variable* owner, std::size_t index);
     void guard_ctor_progress(IrNode& stmt, Variable* owner, std::size_t index);
+    // #1184 — the same bookkeeping for a full-expression TEMPORARY,
+    // whose construction is an EXPRESSION and so carries no statement
+    // to stamp. `note_ctor_built_temp` stamps, in the just-built
+    // full-expression, EVERY node that FILLS `v` — a `Construct` that
+    // calls a constructor into it (`callee` non-null) or a
+    // `Materialize` — with the same mark, so the
+    // `emit_local_dtor_call` that follows guards its dtor and the
+    // interpreter arms the slot at the fill's own continuation
+    // (`KConstructFinish` / `KMaterialize`), neither of which an
+    // exception out of the constructor ever reaches. A slot filled any
+    // other way (an aggregate `Construct`, a bare ctor `Call`, a store
+    // sequence) is left unstamped and stays unconditionally destroyed,
+    // exactly as before — the guard is one-sided by construction.
+    // The whole set of roots the slot's full-expression spans must be
+    // scanned in ONE call: an unstampable fill in a later statement has
+    // to be able to veto a stampable one seen earlier.
+    void note_ctor_built_temps(IrNode* const* first, IrNode* const* last,
+                               Variable* v);
+    void note_ctor_built_temp(IrNode& root, Variable* v);
+    // #1050 B7 / #1184 — THE closer: the ONE place a closed frame's
+    // temporaries become destructor calls, so the stamping above and the
+    // emission can never drift apart. Every frame-closing site
+    // (`FullExprFrame::close_around` / `::close_scope`,
+    // `SpanFrame::close`, `lower_condition`, the for-increment) calls
+    // it instead of `emit_local_dtor_call` directly.
+    std::vector<IrNodePtr> emit_frame_temp_dtors(
+        const std::vector<Variable*>& temps,
+        IrNode* const* roots_first, IrNode* const* roots_last,
+        const Node& src, std::vector<Variable*>* kept = nullptr);
     // The array Variable an element lvalue is rooted at, or null when
     // the chain does not bottom out in an array-typed local.
     static Variable* array_lvalue_owner(const IrNode& base_lvalue);

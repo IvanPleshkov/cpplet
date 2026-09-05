@@ -405,12 +405,10 @@ IrNodePtr Lowerer::FullExprFrame::close_around(IrNodePtr stmt,
     // `int` backing array (#1002 registers every `__il_arr`) has no
     // destructor, and a `Block{ stmt }` with an empty cleanup would be
     // IR noise in every `f({1, 2, 3})`.
-    std::vector<IrNodePtr> dtors;
-    for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
-        if (auto dtor = lw_.emit_local_dtor_call(*it, src)) {
-            dtors.push_back(std::move(dtor));
-        }
-    }
+    std::vector<Variable*> rev(temps.rbegin(), temps.rend());
+    IrNode* roots[1] = {stmt.get()};            // #1184
+    std::vector<IrNodePtr> dtors = lw_.emit_frame_temp_dtors(
+        rev, roots, roots + (stmt ? 1 : 0), src);
     if (dtors.empty()) return stmt;
     auto wrap = lw_.make_node(IrKind::Block, src);
     wrap->children.push_back(std::move(stmt));
@@ -423,10 +421,13 @@ void Lowerer::FullExprFrame::close_scope(IrNode& block, const Node& src) {
     open_ = false;
     std::vector<Variable*> frame = std::move(lw_.block_locals_.back());
     lw_.block_locals_.pop_back();
-    for (auto it = frame.rbegin(); it != frame.rend(); ++it) {
-        if (auto dtor = lw_.emit_local_dtor_call(*it, src)) {
-            block.cleanup.push_back(std::move(dtor));
-        }
+    std::vector<IrNode*> roots;                 // #1184
+    roots.reserve(block.children.size());
+    for (const auto& c : block.children) roots.push_back(c.get());
+    std::vector<Variable*> rev(frame.rbegin(), frame.rend());
+    for (auto& dtor : lw_.emit_frame_temp_dtors(
+             rev, roots.data(), roots.data() + roots.size(), src)) {
+        block.cleanup.push_back(std::move(dtor));
     }
 }
 
@@ -438,12 +439,13 @@ void Lowerer::SpanFrame::close() {
     if (!frame_.open()) return;
     std::vector<Variable*> temps = frame_.close();
     if (temps.empty() || block_.children.size() <= before_) return;
-    std::vector<IrNodePtr> dtors;
-    for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
-        if (auto dtor = lw_.emit_local_dtor_call(*it, src_)) {
-            dtors.push_back(std::move(dtor));
-        }
+    std::vector<IrNode*> roots;                     // #1184
+    for (std::size_t i = before_; i < block_.children.size(); ++i) {
+        roots.push_back(block_.children[i].get());
     }
+    std::vector<Variable*> rev(temps.rbegin(), temps.rend());
+    std::vector<IrNodePtr> dtors = lw_.emit_frame_temp_dtors(
+        rev, roots.data(), roots.data() + roots.size(), src_);
     if (dtors.empty()) return;
     auto wrap = lw_.make_node(IrKind::Block, src_);
     for (std::size_t i = before_; i < block_.children.size(); ++i) {

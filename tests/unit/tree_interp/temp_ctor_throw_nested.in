@@ -1,0 +1,78 @@
+// #1184 — the "constructed" bit under nesting, `new`, and members.
+static int made = 0, gone = 0;
+static int m_made = 0, m_gone = 0;
+
+struct M { int v; M(int x) : v(x) { ++m_made; } ~M() { ++m_gone; } };
+
+struct T {
+    M m;
+    int x;
+    explicit T(int v) : m(v), x(v) { if (v == 9) throw 7; ++made; }
+    ~T() { ++gone; }
+};
+
+static int use(const T& t) { return t.x; }
+static int two(const T& a, const T& b) { return a.x + b.x; }
+struct Wrap { int x; Wrap(const T& t) : x(t.x) { if (t.x == 5) throw 5; } };
+static int usew(const Wrap& w) { return w.x; }
+
+int main() {
+    // (a) the ctor throws AFTER a member was constructed: [except.ctor]/3
+    //     destroys the member, not the object.
+    made = gone = m_made = m_gone = 0;
+    {
+        int caught = 0;
+        try { use(T(9)); } catch (int e) { caught = e; }
+        if (caught != 7) return 50;      // 50
+        if (made != 0) return 51;        // 51: T's ctor never completed
+        if (gone != 0) return 52;        // 52: ~T ran on a non-object
+        if (m_made != 1) return 53;      // 53: the member WAS built
+        if (m_gone != 1) return 54;      // 54: and unwound exactly once
+    }
+    // (b) two temporaries in ONE call, the second throwing: the first
+    //     dies with the full-expression, the second never existed.
+    made = gone = m_made = m_gone = 0;
+    {
+        int caught = 0;
+        try { two(T(1), T(9)); } catch (int e) { caught = e; }
+        if (caught != 7) return 55;      // 55
+        if (made != 1) return 56;        // 56
+        if (gone != 1) return 57;        // 57
+        if (m_gone != 2) return 58;      // 58: both members unwound
+    }
+    // (c) NESTED — the OUTER temporary's ctor throws while the inner
+    //     temporary is still alive: the inner is destroyed once, the
+    //     outer never.
+    made = gone = m_made = m_gone = 0;
+    {
+        int caught = 0;
+        try { usew(Wrap(T(5))); } catch (int e) { caught = e; }
+        if (caught != 5) return 59;      // 59
+        if (made != 1) return 60;        // 60: T(5) was built
+        if (gone != 1) return 61;        // 61: and destroyed once
+    }
+    // (d) `new T(9)`: the ctor throws, so no destructor runs and the
+    //     storage is released by the implicit operator delete.
+    made = gone = m_made = m_gone = 0;
+    {
+        int caught = 0;
+        T* p = nullptr;
+        try { p = new T(9); } catch (int e) { caught = e; }
+        if (caught != 7) return 62;      // 62
+        if (p != nullptr) return 63;     // 63
+        if (made != 0) return 64;        // 64
+        if (gone != 0) return 65;        // 65: ~T on a never-built object
+        if (m_gone != 1) return 66;      // 66: the member was unwound
+    }
+    // (e) NEGATIVE — the same shapes without a throw.
+    made = gone = m_made = m_gone = 0;
+    {
+        if (use(T(3)) != 3) return 67;   // 67
+        if (two(T(1), T(2)) != 3) return 68;  // 68
+        if (usew(Wrap(T(4))) != 4) return 69; // 69
+        if (made != 4) return 70;        // 70
+        if (gone != 4) return 71;        // 71
+        if (m_made != 4 || m_gone != 4) return 72;  // 72
+    }
+    return 42;
+}

@@ -2255,7 +2255,9 @@ private:
         return nullptr;
     }
     void construct_enter(const IrNode& n, std::vector<Value>& childVals) {
-        if (n.class_ref && n.callee && n.var_ref) {
+        // #1184 — ONE predicate with the lowerer's stamping side
+        // (`note_ctor_built_temps`), so a guarded slot is always armed.
+        if (construct_calls_ctor(n)) {
             Value* slot = construct_slot(n);
             std::vector<Value> args; args.reserve(1 + childVals.size());
             Value this_v; this_v.type = n.type; this_v.payload = slot;
@@ -3116,6 +3118,12 @@ private:
                     Value v = reg_; if (mn.type) v.type = mn.type;
                     auto [it, _] = envs_.back().vars.insert_or_assign(
                         mn.var_ref, std::move(v));
+                    // #1184 — the store COMPLETES the temporary, so it
+                    // arms the slot exactly as a returning ctor does:
+                    // a `Materialize` is the other route that fills a
+                    // full-expression slot, and a mixed conditional
+                    // (#1000) reaches ONE slot through both.
+                    arm_ctor_progress(mn);
                     reg_place_ = Place{&it->second, &it->second, 0};
                     break;
                 }
@@ -3145,6 +3153,17 @@ private:
                 }
                 case Ctrl::KConstructFinish:
                     // Ctor returned (void); yield the constructed temp.
+                    // #1184 — the object now EXISTS, so arm its slot's
+                    // "constructed" bit ([class.dtor]: only a fully
+                    // constructed object is destroyed). Unwinding past
+                    // this continuation — a ctor that threw — is exactly
+                    // the case that must NOT arm it, and a scope-exit
+                    // dtor stamped `ctor_progress_guard` for the same
+                    // slot is then skipped. The same set #696 fills for
+                    // named locals and array elements; only a slot the
+                    // lowerer stamped is tracked, so an untracked
+                    // temporary costs nothing here.
+                    arm_ctor_progress(*c.node);
                     reg_ = envs_.back().vars[c.node->var_ref];
                     break;
                 case Ctrl::KNewAlloc: {
@@ -4223,6 +4242,16 @@ private:
         const auto& done = envs_.back().constructed;
         return done.find({n.ctor_progress_var, n.ctor_progress_index})
                == done.end();
+    }
+    // #1184 — record that the slot `n` is stamped for is now CONSTRUCTED.
+    // Called from the continuation that a completed fill reaches and an
+    // exception out of the fill does not (`KCtorProgress` for a
+    // statement, `KConstructFinish` / `KMaterialize` for a
+    // full-expression temporary's own construction expression).
+    void arm_ctor_progress(const IrNode& n) {
+        if (!n.ctor_progress_var || n.ctor_progress_guard) return;
+        envs_.back().constructed.insert(
+            {n.ctor_progress_var, n.ctor_progress_index});
     }
     // Entering the scope that owns a cleanup list resets its slots, so
     // the second turn round a loop does not inherit the first's
