@@ -90,10 +90,12 @@ struct Contract {
     //                       because a substituted instance's member
     //                       keys use the alias spelling (cb105 — the
     //                       a09d620 landmine; the scope-walk contract).
-    //   PeelNone            none at all — the key must match the string
-    //                       the registry filed, alias names included
-    //                       (#405; deduce's contract).
-    enum class Alias : std::uint8_t { PeelAny, PeelNamespaceScope, PeelNone };
+    // A third answer, `PeelNone` (#405: peel nothing, the key must
+    // match the string the registry filed alias names and all), was
+    // RETIRED 2026-09-05 — `as_registered()` was its only user and
+    // C-1a/C-2 removed the reason it existed; the full history is at
+    // that preset in canonical_name.cpp.
+    enum class Alias : std::uint8_t { PeelAny, PeelNamespaceScope };
     // What happens to defaulted template args.
     //   AsWritten  the AST as `build_mapping` plus the CB-212 hook
     //              left it.
@@ -208,10 +210,11 @@ struct Contract {
     bool qualify_namespace   = true;   // #989, gated by Pos
     // #946 — restrict the #657 owner-class prefix to a REAL class or
     // enum declaration, so an ALIAS never takes one. Only the
-    // as-registered contract needs it: under `Alias::PeelNone` an
-    // alias NameRef is never peeled, so it reaches the prefix leg,
-    // and its key must stay the bare name the registry filed (the
-    // cb105 contract). The peeling contracts must NOT set it — under
+    // as-registered contract needs it: an alias whose target cannot
+    // be reached (a DEPENDENT alias, or a chase that bottoms out)
+    // survives even the peel, reaches the prefix leg, and its key
+    // must stay the bare name the registry filed (the cb105
+    // contract). The other peeling contracts must NOT set it — under
     // them a class-scope alias that survives the peel (`using SAlias
     // = S;`, whose chase bottoms out in a bare name) has always taken
     // the prefix, and A1 pinned that spelling byte-for-byte.

@@ -76,13 +76,19 @@ the five IR heads) with one, moving every axis the copies differed on into (i) a
 named preset. Position — not caller identity — decides qualification, and making
 `Pos` a recursion parameter rather than a defaulted bool makes "a leg that
 silently drops the flag" (#1040, #1043) unrepresentable. cb105 becomes
-`Alias::PeelNamespaceScope`, not a copy; #405 becomes `Alias::PeelNone`.
+`Alias::PeelNamespaceScope`, not a copy; #405 became `Alias::PeelNone`
+(**RETIRED 2026-09-05** — the reason for it, "the instance's alias cannot
+be peeled", died with C-1a/C-2 of instance-aliases.md; the enumerator and
+its branch are deleted and `as_registered()` peels like the registry key.
+Measured as a key-move step: 8 of 1940 captures move, 5 of them
+`[key-miss]` explainer only, 3 real IR improvements, no golden and no
+`[key-stat]` move. Evidence: `run/local/peelnone-appendix.md`).
 
 ```cpp
 namespace canonical {
 enum class Pos : uint8_t { Head, Arg, PathFirst, PathRest, Wrapper };
 struct Contract {
-    enum class Alias    { PeelAny, PeelNamespaceScope, PeelNone } alias;
+    enum class Alias    { PeelAny, PeelNamespaceScope } alias;  // PeelNone retired 09-05
     enum class Defaults { AsWritten, Fill, Strip }                defaults;
     bool qualify_owner_class;   // #657
     bool qualify_namespace;     // #989 — applied only where Pos allows
@@ -160,9 +166,11 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    components INSIDE a full expansion and cannot say "truncate to the
    leaf" — and **`Contract::prefix_real_class_only`** is the #946
    narrowing (prefix a real `ClassDecl`/`EnumDecl` only), which only
-   `as_registered()` may set because under `Alias::PeelNone` every alias
-   reaches the prefix leg while the peeling contracts prefix any
-   `DeclKind::Type` and A1 pinned that. `strip_defaults` became
+   `as_registered()` may set: an alias the peel cannot resolve (dependent,
+   or a chase that bottoms out) still reaches the prefix leg, while the
+   other peeling contracts prefix any `DeclKind::Type` and A1 pinned that.
+   (Before the `Alias::PeelNone` retirement of 2026-09-05 it was EVERY
+   alias that reached the leg under this contract.) `strip_defaults` became
    `Defaults::Strip`, implemented here at every TemplateId depth (the
    Strip half of step 4; `Fill` is still refused). One recursion change:
    a TemplateId's head spells at `pos == Pos::Head ? Pos::Head :

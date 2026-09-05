@@ -1,0 +1,31 @@
+// #1049 A / #405 — the instance key of a class template whose arguments
+// are written as CLASS-SCOPE ALIASES of another class.
+//
+// This is the `std::chrono::duration<system_clock::rep,
+// system_clock::period>` shape, std-free. `registry_key()` peels both
+// aliases and FILES the instance under the targets, so the golden below
+// must read `dur<long long int, ratio<3, 1>>` and never
+// `dur<clk::rep, clk::period>`.
+//
+// Until 2026-09-05 the as-registered contract (`Alias::PeelNone`, #405)
+// was the one speller that did NOT peel here, so its rung of the
+// receiver-key ladder asked `dur<rep, period>` — a key nobody files.
+// With the datum retired every contract spells the peeled target, and
+// this golden is the pin: the filed key and the key the lookup asks for
+// are the same string. (The golden itself is identical on both sides of
+// the retirement — `registry_key()` always peeled — which is exactly
+// what makes it a contract pin rather than a behaviour change.)
+namespace nn {
+template<long N, long D> struct ratio { static constexpr long num = N; };
+template<class R, class P> struct dur { R r; };
+struct clk {
+    using rep = long long;
+    using period = ratio<3, 1>;
+    using duration = nn::dur<rep, period>;
+};
+}
+int main() {
+    nn::clk::duration d;
+    d.r = 5;
+    return (int)d.r;
+}

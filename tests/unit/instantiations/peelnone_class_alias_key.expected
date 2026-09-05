@@ -1,0 +1,100 @@
+(Root
+  (NamespaceDecl
+    (NameRef nn)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (BuiltinType long int)
+            (NameRef N dependent))
+          (TemplateNonTypeParam
+            (BuiltinType long int)
+            (NameRef D dependent)))
+        (ClassDecl struct
+          (NameRef ratio)
+          (ClassBody struct
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType long int)
+                (NameRef num dependent)
+                (NameRef N dependent))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef R dependent))
+          (TemplateTypeParam class
+            (NameRef P dependent)))
+        (ClassDecl struct
+          (NameRef dur)
+          (ClassBody struct
+            (VarDecl
+              (NameRef R dependent)
+              (NameRef r dependent)))))
+      (ClassDecl struct
+        (NameRef clk)
+        (ClassBody struct
+          (UsingAliasDecl
+            (NameRef rep -> rep@22:5)
+            (BuiltinType long long int))
+          (UsingAliasDecl
+            (NameRef period -> period@23:5)
+            (TemplateId
+              (NameRef ratio -> ratio@19:26)
+              (TemplateArgList
+                (IntegerLit 3)
+                (IntegerLit 1))))
+          (UsingAliasDecl
+            (NameRef duration -> duration@24:5)
+            (TemplateId
+              (QualifiedName -> dur@20:28
+                (NameRef nn -> nn@18:1)
+                (NameRef dur))
+              (TemplateArgList
+                (NameRef rep -> rep@22:5)
+                (NameRef period -> period@23:5))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (QualifiedName -> duration@24:5
+          (NameRef nn -> nn@18:1)
+          (NameRef clk)
+          (NameRef duration))
+        (NameRef d))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef d -> d@28:5)
+            (NameRef r))
+          (IntegerLit 5)))
+      (ReturnStmt
+        (CastExpr
+          (BuiltinType int)
+          (MemberAccess .
+            (NameRef d -> d@28:5)
+            (NameRef r)))))))
+
+== Instance: ratio<3, 1> ==
+(ClassDecl struct
+  (NameRef ratio<3, 1>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType long int)
+        (NameRef num)
+        (IntegerLit 3)))))
+
+== Instance: dur<long long int, ratio<3, 1>> ==
+(ClassDecl struct
+  (NameRef dur<long long int, ratio<3, 1>>)
+  (ClassBody struct
+    (VarDecl
+      (NameRef rep -> rep@22:5)
+      (NameRef r))))
+

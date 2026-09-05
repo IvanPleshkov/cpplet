@@ -80,8 +80,9 @@ NodePtr make_size_t_builtin(const Node& loc_src) {
 //   allow_owner_prefix (#946)               -> `pos_takes_owner_prefix`
 //        (off at `Pos::PathRest`), narrowed to a REAL class/enum decl
 //        by `Contract::prefix_real_class_only`, which the preset sets:
-//        under `Alias::PeelNone` every alias reaches the prefix leg and
-//        must keep the bare name the registry filed (the cb105 contract)
+//        an alias the peel cannot resolve (dependent, or a chase that
+//        bottoms out) still reaches the prefix leg and must keep the
+//        bare name the registry filed (the cb105 contract)
 //   allow_ns_prefix (#989)                  -> `pos_takes_ns_prefix`
 //        (`Pos::Arg` only)
 //
@@ -91,9 +92,12 @@ NodePtr make_size_t_builtin(const Node& loc_src) {
 // `Holder<std::vector<int>>` keeps its inner one whole.
 //
 // LANDMINE (#405 / a09d620): the CONTRACT, not the code, is what must
-// not move — these keys match the as-registered spelling VERBATIM,
-// alias names included. Change it by changing the preset in
-// canonical_name.cpp, never by re-hand-rolling a walk here.
+// not move — these keys match the as-registered spelling VERBATIM.
+// (Its alias half, `Alias::PeelNone`, was retired 2026-09-05: an
+// instance's alias resolves since C-1a/C-2, so the key spells the
+// alias TARGET, which is what `materialize_one` files too.) Change
+// the contract by changing the preset in canonical_name.cpp, never by
+// re-hand-rolling a walk here.
 using KeyPath = canonical::Contract::Path;
 
 bool spell_instance_key(const Node& n, KeyPath path, bool strip_defaults,

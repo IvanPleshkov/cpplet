@@ -570,33 +570,54 @@ Contract scope_walk_path() {
 
 Contract as_registered(Contract::Path path, bool strip_defaults) {
     Contract c = registry_key();
-    // #405: the key must reproduce the string the registry filed,
-    // alias names included — so nothing is peeled, and (#946) an
-    // alias takes no enclosing-class prefix either. Wired by A3
-    // (#1049): deduce.cpp's receiver-key probes run the engine under
-    // this preset, and its two parameters are the ladder they walk.
+    // #405 asked for `Alias::PeelNone` here: the key had to reproduce
+    // the string the registry filed, ALIAS NAMES INCLUDED. The reason
+    // was never that an alias name is part of type identity — it is
+    // not — but that the instance's alias could not be PEELED: inside
+    // an instantiated body a `using key = long;` NameRef reached the
+    // speller still marked dependent / unresolved, so `peel_alias_
+    // target` bottomed out and a peeling contract spelled a DIFFERENT
+    // string than the one `materialize_one` had filed. Keeping the
+    // name was the only way both sides agreed.
     //
-    // #1175 C-3 (2026-09-05) MEASURED whether this datum still earns
-    // its keep now that C-1a/C-2 make an instance's alias resolve to
-    // a concrete declaration: `c.alias = PeelAny` (i.e. the datum
-    // gone) was A/B-captured over 1550 unit + 373 std inputs under
-    // `CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all --dump-tree-ir`.
-    // SEVEN captures move — not byte-identical, so the A9 rule does
-    // NOT retire it — and every one of the seven is an improvement or
-    // diagnostic-only: three `[key-miss]` ladders turn miss into HIT
+    // That reason is GONE since C-1a/C-2 of docs/design/consolidation/
+    // instance-aliases.md (`mark_dependent_aliases`, the resolver
+    // clearing the stale flag in instances, `try_reduce_qname_member`
+    // chasing alias→alias): an instance's alias NameRef now resolves
+    // to a concrete alias declaration and `registry_key()` peels it,
+    // so BOTH sides spell the peeled target and the divergence the
+    // datum papered over cannot arise.
+    //
+    // C-3 (#1175, 2026-09-05) MEASURED the flip and found 7 of 1923
+    // captures moving — all improvements or diagnostic-only — which
+    // is not byte-identity, so a MEASUREMENT step could not retire it.
+    // This step (2026-09-05) is the laddered key-move that does: the
+    // enumerator is deleted, every one of this step's EIGHT moves
+    // (1567 unit + 373 std captures; zero exit codes, zero keys
+    // removed, +4 `swap<T>` instances) is explained in the landing
+    // message, and the real one is pinned as a test of the NEW
+    // behaviour (tests/unit/tree_interp/peelnone_pair_swap_via_
+    // container_alias.in: `pair::swap` recursing into itself on the
+    // prefix because `std::swap(first, p.first)` never resolved) next
+    // to the filed-key CONTRACT pin tests/unit/instantiations/
+    // peelnone_class_alias_key.in (identical on both binaries by
+    // design). What the peel buys:
+    // a class-scope alias in an instance key spells its TARGET
     // (`Outer::M<key>` → `Outer::M<long int>`, `duration<rep, period>`
-    // → `duration<long long int, ratio<1, 1000000000>>` ×3), one
-    // re-spells a miss without changing it, and three IR moves are
-    // strictly better overload picks that the peel makes visible
-    // (a `const CharT*` argument stops materialising a spurious
-    // `basic_string` temporary; four `swap<…>` calls become resolved
-    // instead of generic). No exit code and no `[key-stat]` moved
-    // (keys.in 372/371, qualhead.in 78/78, 1024-key3 376/375 on both
-    // binaries). So the datum stays — but it is now a KNOWN
-    // pessimisation, not a correctness requirement, and retiring it
-    // is a laddered step of its own, not a byte-identity claim.
-    // Evidence: run/local/1175-appendix.md §1.
-    c.alias = Contract::Alias::PeelNone;
+    // → `duration<long long int, ratio<1, 1000000000>>`), so the
+    // receiver-key rungs that used to MISS now hit, the `const CharT*`
+    // argument of `basic_string::append` stops materialising a
+    // spurious `basic_string` temporary, and four `swap<…>` calls
+    // resolve instead of staying generic. `[key-stat]` unmoved on all
+    // three probes; no golden moved.
+    // Evidence: run/local/peelnone-appendix.md (this step),
+    // run/local/1175-appendix.md §1 (C-3's measurement).
+    //
+    // #946 stays and is now the datum's only survivor: with the peel
+    // on, an alias whose target cannot be reached (a DEPENDENT alias,
+    // or one whose chase bottoms out) still falls through to the
+    // enclosing-class prefix leg, and its key must stay the bare name
+    // the registry filed (the cb105 contract).
     c.prefix_real_class_only = true;
     c.path = path;
     c.defaults = strip_defaults ? Contract::Defaults::Strip
@@ -694,15 +715,17 @@ namespace {
 bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 Pos pos);
 
-// The alias peel, gated by the contract. `PeelNone` peels nothing;
-// `PeelNamespaceScope` peels only an alias declared at namespace or
-// global scope, because a CLASS-scope alias names a member of the
-// instance the scope walk is about to enter and its member keys use
-// the alias spelling (cb105 — the owning-scope test is the whole
-// gate, see the LANDMINE comment in overload.cpp).
+// The alias peel, gated by the contract. `PeelNamespaceScope` peels
+// only an alias declared at namespace or global scope, because a
+// CLASS-scope alias names a member of the instance the scope walk is
+// about to enter and its member keys use the alias spelling (cb105 —
+// the owning-scope test is the whole gate, see the LANDMINE comment
+// in overload.cpp). There is no third answer: `Alias::PeelNone` was
+// retired 2026-09-05 (the `as_registered()` preset was its only user
+// — the reason it existed is written there), so every contract peels
+// at least the namespace-scope aliases.
 const Node* peel_under(const Node& head, const Contract& c,
                        bool* depth_exceeded = nullptr) {
-    if (c.alias == Contract::Alias::PeelNone) return nullptr;
     if (c.alias == Contract::Alias::PeelNamespaceScope) {
         const ::Declaration* d = head_decl(head);
         if (!d || !d->ast_node || !d->owning_scope) return nullptr;
