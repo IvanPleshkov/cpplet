@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "sizeof: type unresolved" (at tests/unit/program/alias_conflicting_types_two_tu.in:21:33)
+  #0 main called from <entry>

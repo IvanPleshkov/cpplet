@@ -1,0 +1,75 @@
+(Root
+  (ClassDecl struct
+    (NameRef Cell)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (UsingAliasDecl
+    (NameRef P0 -> P0@14:1)
+    (NameRef Cell -> Cell@10:1))
+  (UsingAliasDecl
+    (NameRef P1 -> P1@15:1)
+    (NameRef P0 -> P0@14:1))
+  (UsingAliasDecl
+    (NameRef P2 -> P2@16:1)
+    (NameRef P1 -> P1@15:1))
+  (UsingAliasDecl
+    (NameRef P3 -> P3@17:1)
+    (NameRef P2 -> P2@16:1))
+  (UsingAliasDecl
+    (NameRef P4 -> P4@18:1)
+    (NameRef P3 -> P3@17:1))
+  (UsingAliasDecl
+    (NameRef P5 -> P5@19:1)
+    (NameRef P4 -> P4@18:1))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef v dependent)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@22:1)
+          (TemplateArgList
+            (NameRef P5 -> P5@19:1)))
+        (NameRef b))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (MemberAccess .
+              (NameRef b -> b@27:5)
+              (NameRef v))
+            (NameRef x))
+          (IntegerLit 42)))
+      (IfStmt
+        (BinaryOp !=
+          (MemberAccess .
+            (MemberAccess .
+              (NameRef b -> b@27:5)
+              (NameRef v))
+            (NameRef x))
+          (IntegerLit 42))
+        (ReturnStmt
+          (IntegerLit 50)))
+      (ReturnStmt
+        (IntegerLit 42)))))
+
+== Instance: Box<<alias-depth-exceeded:P5@19:1>> ==
+(ClassDecl struct
+  (NameRef Box<<alias-depth-exceeded:P5@19:1>>)
+  (ClassBody struct
+    (VarDecl
+      (NameRef P5 -> P5@19:1)
+      (NameRef v))))
+

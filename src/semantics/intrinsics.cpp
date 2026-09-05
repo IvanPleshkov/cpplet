@@ -4029,12 +4029,22 @@ void fold_intrinsics(Node& root, SymbolTable& st,
                      InstanceRegistry* registry,
                      Diagnostics* diagnostics,
                      bool final_pass) {
-    // Alias-shaped TYPE args of intrinsic calls and template-arg
-    // lists (`__is_convertible_to(T, common_reference_t<T, U>)`,
-    // fresh from a var-template/concept inline) must reduce to
-    // their underlying types before the peels below read them
-    // structurally (#494).
-    reduce_member_alias_args(root, st);
+    // A `reduce_member_alias_args(root, st)` used to run here so the
+    // alias-shaped TYPE args of intrinsic calls and template-arg lists
+    // (`__is_convertible_to(T, common_reference_t<T, U>)`, fresh from a
+    // var-template/concept inline) reduced before the peels below read
+    // them structurally (#494).
+    // C-5 (instance-aliases.md §4): this pre-reduction was RETIRED on
+    // measurement — the A9 recipe, one site at a time, 0 diffs on the
+    // 1567-file unit+probe capture and 0 on the 373-file std capture
+    // (`CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all --dump-tree-ir`), and
+    // `[key-stat]` unmoved on the three probes. The ONE surviving
+    // caller is the `reduce_member_alias_args` STEP in
+    // `Compiler::run_pipeline` (compiler.cpp), which by itself
+    // reproduces every capture byte for byte; without it four
+    // `static_assert`s of tests/unit/tree_interp/
+    // {member_alias_as_template_arg,partial_spec_alias_pack_identity}
+    // fail (#494's shape), so the STEP stays.
     bool deferred = false;
     walk(root, st, file_name, {}, nullptr, registry, diagnostics,
          /*fold_in_defaults=*/false, &deferred);

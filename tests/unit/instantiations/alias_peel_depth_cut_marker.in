@@ -1,0 +1,31 @@
+// C-5 (docs/design/consolidation/instance-aliases.md §4) — the alias
+// peel's 4-hop budget (`canonical::peel_alias_target`) is REACHED here:
+// `P5 -> P4 -> P3 -> P2 -> P1` spends every hop before the chain lands
+// on `Cell`. The cut used to be SILENT — it returned "not an alias" and
+// the caller spelled the literal name, filing `Box<P5>`, a key in the
+// primary's alias vocabulary that no other spelling of the same type can
+// hit. It now spells `<alias-depth-exceeded>`, a marker no registered
+// key can match, and prints one `[alias-depth]` line per cut under
+// CPPLET_DBG_KEYS=1. The golden below IS that marker.
+struct Cell {
+    int x;
+};
+
+using P0 = Cell;
+using P1 = P0;
+using P2 = P1;
+using P3 = P2;
+using P4 = P3;
+using P5 = P4;   // 5 hops from the alias to the class — one over budget
+
+template <class T>
+struct Box {
+    T v;
+};
+
+int main() {
+    Box<P5> b;
+    b.v.x = 42;
+    if (b.v.x != 42) return 50;   // 50: the cut must not change behaviour
+    return 42;                    // 42: ran to the end
+}

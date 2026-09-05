@@ -1,11 +1,14 @@
 #include "semantics/canonical_name.h"
 
+#include "semantics/key_id.h"
+
 #include "semantics/declaration.h"
 #include "semantics/fold_constants.h"
 #include "semantics/scope.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -338,10 +341,50 @@ const ::Declaration* head_decl(const Node& n) {
 // Non-static since #862: overload.cpp's `spell_tid_canonical` — the
 // OTHER spelling contract — consults the same predicate so the two
 // agree on which aliases vanish from a key. See canonical_name.h.
-const Node* peel_alias_target(const Node& head) {
+const char kAliasDepthExceeded[] = "<alias-depth-exceeded";
+
+// The name a NameRef / QualifiedName stands on, for the cut's message.
+std::string_view cut_name_of(const Node& n) {
+    if (n.kind == NodeKind::QualifiedName && !n.children.empty()
+        && n.children.back()) {
+        return n.children.back()->text;
+    }
+    return n.text;
+}
+
+void spell_alias_depth_marker(const Node& n, std::string& out) {
+    out += kAliasDepthExceeded;
+    const std::string_view nm = cut_name_of(n);
+    if (!nm.empty()) {
+        out += ':';
+        out.append(nm.data(), nm.size());
+    }
+    // The DECLARATION's location, not the use's: every use of one alias
+    // must reach the same key, and two same-named aliases in different
+    // scopes / TUs must not.
+    const ::Declaration* d = head_decl(n);
+    if (d && d->ast_node) {
+        char buf[48];
+        std::snprintf(buf, sizeof buf, "@%zu:%zu",
+                      d->ast_node->start_loc.line,
+                      d->ast_node->start_loc.column);
+        out += buf;
+    }
+    out += '>';
+}
+
+void note_alias_depth_cut(const char* where, std::string_view name) {
+    if (!keydbg::enabled()) return;
+    std::fprintf(stderr,
+                 "[alias-depth] cut in %s on `%.*s` — key spells `%s:…>`\n",
+                 where, static_cast<int>(name.size()), name.data(),
+                 kAliasDepthExceeded);
+}
+
+const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
     int peel = 0;
     const Node* cur = &head;
-    while (peel < 4 && cur
+    while (cur
            && (cur->kind == NodeKind::NameRef
                || cur->kind == NodeKind::QualifiedName)) {
         // #1029 — a QUALIFIED alias spelling (`app::NP`) is stamped on
@@ -359,6 +402,18 @@ const Node* peel_alias_target(const Node& head) {
             tgt = ad.children[0].get();
         }
         if (!tgt) return nullptr;
+        // C-5 — THE CUT, and it is now loud. Tested HERE, after the
+        // hop's own target is in hand, so it fires only when the chain
+        // really is still an alias with somewhere to go; a chain that
+        // ends on a class name or an unbound parameter returns the same
+        // nullptr it always did, with the flag untouched. The budget is
+        // unchanged (hops 0..3 proceed, the 5th is refused).
+        if (peel >= 4) {
+            note_alias_depth_cut("peel_alias_target (4 hops)",
+                                 cut_name_of(*cur));
+            if (depth_exceeded) *depth_exceeded = true;
+            return nullptr;
+        }
         if (subtree_has_unbound_template_param(*tgt)) return nullptr;
         // A QualifiedName target keeps chasing (`using NP = app::NP;`
         // over `namespace app { using NP = lib::Box<N1>; }`) only when
@@ -645,7 +700,8 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 // instance the scope walk is about to enter and its member keys use
 // the alias spelling (cb105 — the owning-scope test is the whole
 // gate, see the LANDMINE comment in overload.cpp).
-const Node* peel_under(const Node& head, const Contract& c) {
+const Node* peel_under(const Node& head, const Contract& c,
+                       bool* depth_exceeded = nullptr) {
     if (c.alias == Contract::Alias::PeelNone) return nullptr;
     if (c.alias == Contract::Alias::PeelNamespaceScope) {
         const ::Declaration* d = head_decl(head);
@@ -655,7 +711,7 @@ const Node* peel_under(const Node& head, const Contract& c) {
             return nullptr;
         }
     }
-    return peel_alias_target(head);
+    return peel_alias_target(head, depth_exceeded);
 }
 
 // Spell a single template-arg, consulting the contract's CB-212
@@ -1048,12 +1104,20 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 // spells the literal name instead of looping.
                 AliasExpansionGuard peel_guard(head_decl(n));
                 if (peel_guard.entered()) {
-                    if (const Node* tgt = peel_under(n, c)) {
+                    bool cut = false;
+                    if (const Node* tgt = peel_under(n, c, &cut)) {
                         std::string scratch;
                         if (spell_impl(*tgt, scratch, c, pos)) {
                             out += scratch;
                             return true;
                         }
+                    } else if (cut) {
+                        // C-5 — the peel budget ran out with the chain
+                        // still on an alias. Spelling the literal name
+                        // here is what minted a decoy silently; spell
+                        // the marker instead so the lookup MISSES.
+                        spell_alias_depth_marker(n, out);
+                        return true;
                     }
                 }
             }
@@ -1105,12 +1169,20 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 // `Vec<app::NP, …>` next to the real key.
                 AliasExpansionGuard peel_guard(head_decl(n));
                 if (peel_guard.entered()) {
-                    if (const Node* tgt = peel_under(n, c)) {
+                    bool cut = false;
+                    if (const Node* tgt = peel_under(n, c, &cut)) {
                         std::string scratch;
                         if (spell_impl(*tgt, scratch, c, pos)) {
                             out += scratch;
                             return true;
                         }
+                    } else if (cut) {
+                        // C-5 — the peel budget ran out with the chain
+                        // still on an alias. Spelling the literal name
+                        // here is what minted a decoy silently; spell
+                        // the marker instead so the lookup MISSES.
+                        spell_alias_depth_marker(n, out);
+                        return true;
                     }
                 }
             }

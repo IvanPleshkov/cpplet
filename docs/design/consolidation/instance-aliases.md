@@ -100,8 +100,8 @@ work around the gap are retired by measurement (C-5).
 | CB-75 pin drop (primary class body only) | substitute.cpp:425 | the one scope where the gap was seen | subsumed by C-2's general rule; the special case is deleted |
 | `mark_dependent_names(st, *inst->tree)` after substitution | instantiate.cpp:4471 | re-resolves what CB-75 dropped | the ONE re-resolution, now covering everything C-2 drops |
 | `mark_dependent_names_with_instances` starting at the class scope | resolver.cpp:584 | member-template instances lose their class context (CB-135) | unchanged |
-| `reduce_member_alias_args` pass (+ `_all` from constraint.cpp:1569) | instantiate.cpp:2177 | reduces `X<…>::alias` in keys at request time because the alias would otherwise spell itself | candidate for retirement in C-5 (A9 recipe: byte-identical captures) |
-| `alias_reduce_hook` (CB-212) on registry keys | canonical_name.cpp / registry | keys through a raw alias must still hit | candidate for retirement in C-5 after C-3 |
+| `reduce_member_alias_args` pass (+ `_all` from constraint.cpp:1569) | instantiate.cpp:2177 | reduces `X<…>::alias` in keys at request time because the alias would otherwise spell itself | **C-5: 4 of its 5 call sites RETIRED** on byte-identical captures (1567 unit+probe, 373 std) — the per-round call at the head of `instantiate_all`, the `fold_intrinsics` call, and both `_all` calls in constraint.cpp; `_all` itself is deleted (no callers). The `run_pipeline` STEP alone reproduces every capture; without it four `static_assert`s of tree_interp/{member_alias_as_template_arg,partial_spec_alias_pack_identity} fail (#494), so the STEP STAYS |
+| `alias_reduce_hook` (CB-212) on registry keys | canonical_name.cpp / registry | keys through a raw alias must still hit | **C-5: STOP, kept.** Neutered at its 3 real sites (`spell_with_st`, lower_type.cpp ×2): 133 of 1567 captures move, 98 worse, and `[key-stat]` rises 372→397 / 78→79 / 376→402 — 25 new decoy keys on `keys.in` alone |
 | `Alias::PeelNone` in `as_registered()` (#405) | canonical_name.h | instance keys were FILED with alias names because the instance's alias could not be peeled | contract decision in C-3 (see §5) |
 | `bare_name_alias` Declaration | instantiate.cpp:4424 | unqualified lookup of an instance by its bare name | unrelated to the gap; stays |
 | #1024 within-TU alias dedup | scope_builder.cpp:2570 | legal redeclaration of an identical alias | stays; D7 folds merge_program's textual dedup into it |
@@ -338,11 +338,47 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   counted dependent today) becomes redundant once C-1a makes the alias a
   dependent declaration — retire the mode here, proving the two modes
   agree on the whole corpus first.
+  *C-4 measured 09-05 (night 2): run/local/991-report.md.* Three of
+  four residues closed at their sources (the deduction-guide debris —
+  #1191, guides do not PARSE; #992's explicit prefix; F5's ownerless
+  request), rule (b) landed (cast + enumerator folds, a loud refusal for
+  the rest — #1187 #1189). NOT done, with reasons: "an unresolved NameRef
+  reads dependent" removes REAL keys until #1192 (the resolver leaves
+  closure types, enum types, unqualified nested classes unpinned);
+  residue (ii) `gcd<R, R>` is pinned to the block alias, not the hatch's;
+  and **the assertion is not armed: the corpus's `dependent` bucket reads
+  35 and every site is a SCOPE-2 "bare renaming" the #854 gate keeps ON
+  PURPOSE (`template<class R> using Id = R; Id<T>` requested from a
+  primary), so `dependent = 0` == retiring SCOPE 2, which costs
+  cb130_unique_ptr_array_form — an OWNER decision.** Until it is taken the
+  two-number ladder's `dependent` floor is those 35 sites.
 * **C-5 — retire the workarounds.** `reduce_member_alias_args` (+ the
   constraint.cpp call), `alias_reduce_hook`, and whatever *recon* §1
   lists as (a) — each by the A9 recipe, one at a time, ladder after each.
   D7 (merge_program's textual alias dedup vs #1024's structural one) is
   the last item of this list.
+
+  *C-5 measured 09-05 (night 2): run/local/c5-report.md.* The A9
+  recipe, one mechanism at a time: `reduce_member_alias_args`'s four
+  call sites + `_all` RETIRED (the pipeline STEP alone reproduces every
+  capture; without it #494's static_asserts fail); the three others
+  STOPPED on evidence — `reduce_sibling_alias_template_args` (10 moved,
+  a MISCOMPILE), `try_reduce_alias_nameref` (94 moved / 91 worse), the
+  CB-212 `alias_reduce_hook` (133 moved / 98 worse, 25 new decoy keys).
+  One reading: they are the only code that turns an INSTANCE's own
+  `Cls<concrete>::member` alias into the member's type at key time, and
+  the ENGINE lacks that leg (`peel_alias_target` stops at a QualifiedName
+  target) — #1193 = C-5a, the prerequisite for retiring all three. Both
+  depth cuts loud with a marker PER ALIAS DECLARATION (`<alias-depth-
+  exceeded:P5@19:1>`; round 1's one shared marker keyed every over-budget
+  chain onto ONE instance — the review caught it with two 5-hop chains;
+  not a refusal: the type is renderable, only the hop budget declined,
+  and a refusal would trap legal code HEAD runs); the 4-hop cut pinned by
+  a golden and a two-chain test, the depth-8 one loud but unreached —
+  recursion over tests/std/ranges peaks at 3. D7 done: one `alias_decls_equivalent`;
+  the textual Opaque key did no work the structural check was not
+  redoing; a same-name / different-type alias across TUs is diagnosed by
+  neither and traps late (#1194).
 
 ## 5. Decisions the steps need (owner)
 

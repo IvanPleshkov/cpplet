@@ -46,6 +46,17 @@ NodePtr infer_type(const Node& expr,
 // don't match the inferred arg types.
 bool types_equal(const Node& a, const Node& b);
 
+// D7 (docs/design/consolidation/dups.md item 7) — "are these two alias
+// declarations the same declaration". ONE predicate for the two places
+// that used to answer it independently: scope_builder's within-TU
+// redeclaration check (#1024, structural `types_equal` on the targets)
+// and merge_program's cross-TU Opaque dedup (which compared the whole
+// declaration's raw SPELLING, so `using P = Cell*;` and
+// `using P = ::Cell *;` were two entities). Structural, per
+// [dcl.typedef]/2: same alias kind-agnostic shape, `types_equal`
+// targets. A non-alias node is equivalent to nothing, including itself.
+bool alias_decls_equivalent(const Node& a, const Node& b);
+
 // [temp.deduct.call]/2 — array-to-pointer decay is suppressed when the
 // parameter is a reference type, so a string-literal argument has type
 // `const charT[N]` (N = code units + terminator), not the

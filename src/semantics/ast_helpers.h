@@ -26,6 +26,33 @@ inline const Node* child_at(const Node& n, std::size_t i) {
     return i < n.children.size() ? n.children[i].get() : nullptr;
 }
 
+// The type an alias declaration names: `children[0]` for
+// `typedef T N;` (the name is children[1]), `children[1]` for
+// `using N = T;` (the name is children[0]). Null for anything else or
+// for a malformed node. Hoisted out of scope_builder.cpp in C-5 (D7)
+// so the ONE alias-equivalence predicate can be shared with
+// merge_program's cross-TU dedup.
+inline const Node* alias_target_of(const Node& n) {
+    if (n.kind == NodeKind::TypedefDecl) {
+        return n.children.empty() ? nullptr : n.children[0].get();
+    }
+    if (n.kind == NodeKind::UsingAliasDecl) {
+        return n.children.size() >= 2 ? n.children[1].get() : nullptr;
+    }
+    return nullptr;
+}
+
+// The name an alias declaration introduces, or null.
+inline const Node* alias_name_of(const Node& n) {
+    if (n.kind == NodeKind::TypedefDecl) {
+        return n.children.size() >= 2 ? n.children[1].get() : nullptr;
+    }
+    if (n.kind == NodeKind::UsingAliasDecl) {
+        return n.children.empty() ? nullptr : n.children[0].get();
+    }
+    return nullptr;
+}
+
 // Strip every `QualifiedType` (cv) wrapper off a type node. A childless
 // `QualifiedType` yields null rather than indexing out of bounds — the
 // guard is `child_at`'s and must stay mediated by it.

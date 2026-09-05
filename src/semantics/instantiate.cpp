@@ -2114,10 +2114,37 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                                           SymbolTable& st,
                                           int depth);
 
+// C-5 (instance-aliases.md §4) — the depth-8 budget below used to be
+// SILENT: the reduction just failed, and every caller then spelled the
+// alias template-id VERBATIM, i.e. minted exactly the primary-vocabulary
+// decoy key this family exists to remove. The cut latches here; the CB-212
+// hook below turns the latch into `canonical::kAliasDepthExceeded`, a
+// spelling no registered key can match, so the lookup MISSES loudly.
+// One latch, not a return channel, because the budget is spent deep inside
+// the recursion while only the hook's caller can act on it.
+//
+// The budget is KEPT rather than deleted, and the measurement is why:
+// instrumented over the whole tests/std/ranges corpus the deepest
+// recursion reached is 3 of 8, and two synthetic chains written to force
+// it (25 direct `using A_k = A_{k-1}<T>;` hops; 12
+// `using A_k = typename W_k<T>::type;` qname hops) recurse to depth 0 —
+// earlier reductions collapse them before this function sees a nested
+// alias TID. That is headroom, not a proof of unreachability, so the cut
+// stays; being loud is what makes a future breach findable.
+bool g_alias_tid_depth_cut = false;
+
 NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                                           SymbolTable& st,
                                           int depth) {
-    if (depth > 8) return nullptr;
+    if (depth > 8) {
+        g_alias_tid_depth_cut = true;
+        canonical::note_alias_depth_cut(
+            "try_reduce_alias_template_id (depth 8)",
+            tid.children.empty() || !tid.children[0]
+                ? std::string_view{}
+                : tid.children[0]->text);
+        return nullptr;
+    }
     if (tid.kind != NodeKind::TemplateId) return nullptr;
     if (tid.children.size() < 2) return nullptr;
     const Node& head = *tid.children[0];
@@ -2297,10 +2324,6 @@ void reduce_alias_types_deep(NodePtr& n, SymbolTable& st) {
 
 void reduce_member_alias_args(Node& root, SymbolTable& st) {
     reduce_member_alias_args_walk(root, st, /*in_static_assert=*/false);
-}
-
-void reduce_member_alias_args_all(Node& subtree, SymbolTable& st) {
-    reduce_typename_member_aliases_in_template_args(subtree, st);
 }
 
 namespace {
@@ -2547,7 +2570,27 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
     return [&st](const Node& a) -> NodePtr {
         canonical::AliasExpansionGuard guard(a.resolved_decl);
         if (!guard.entered()) return nullptr;
+        g_alias_tid_depth_cut = false;
         if (NodePtr r = try_reduce_alias_template_id(a, st)) return r;
+        if (g_alias_tid_depth_cut) {
+            // C-5 — the alias-template chain was cut by the depth
+            // budget. Hand the speller a marker instead of letting it
+            // fall back to the verbatim (decoy-minting) spelling.
+            // Same per-alias distinctness rule as the peel cut: a
+            // shared marker would file every over-budget chain under
+            // ONE key (round-2 review). The node carries the alias's
+            // own name; the speller adds the marker wrapper.
+            static std::deque<std::string> markers;
+            std::string m;
+            canonical::spell_alias_depth_marker(a, m);
+            markers.push_back(std::move(m));
+            auto marker = std::make_unique<Node>();
+            marker->kind = NodeKind::NameRef;
+            marker->text = markers.back();
+            marker->start_loc = a.start_loc;
+            marker->end_loc = a.end_loc;
+            return marker;
+        }
         if (NodePtr r = try_reduce_decltype_arg(a, st)) return r;
         if (NodePtr r = try_reduce_alias_nameref(a, st)) return r;
         return try_reduce_plain_alias_tid(a, st);
@@ -4749,16 +4792,21 @@ int instantiate_all(SymbolTable& st,
     // entries are borrowed pointers into it.
     g_member_specs.clear();
     semantics::collect_member_specializations(root, g_member_specs);
-    // USER-written template args of the `Tmpl<Args>::alias` shape
-    // (`is_same_v<duration<float, milli>::rep, float>`) never went
-    // through any reduction — the in-args pass below only ran on
-    // freshly substituted instance bodies, so the request/spec
-    // matching saw the symbolic QualifiedName and picked the
-    // primary over the matching specialization (#494's
-    // treat_as_floating_point / concepts clusters). Reduce root's
-    // concrete-arg positions up front; the resolve fixpoint re-runs
-    // this each round as more args become concrete.
-    reduce_member_alias_args_walk(root, st, /*in_static_assert=*/false);
+    // A per-round `reduce_member_alias_args_walk(root, …)` used to run
+    // here, so the `Tmpl<Args>::alias` args of USER-written code
+    // (`is_same_v<duration<float, milli>::rep, float>`) reduced before
+    // the request/spec matching read them (#494).
+    // C-5 (instance-aliases.md §4): this pre-reduction was RETIRED on
+    // measurement — the A9 recipe, one site at a time, 0 diffs on the
+    // 1567-file unit+probe capture and 0 on the 373-file std capture
+    // (`CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all --dump-tree-ir`), and
+    // `[key-stat]` unmoved on the three probes. The ONE surviving
+    // caller is the `reduce_member_alias_args` STEP in
+    // `Compiler::run_pipeline` (compiler.cpp), which by itself
+    // reproduces every capture byte for byte; without it four
+    // `static_assert`s of tests/unit/tree_interp/
+    // {member_alias_as_template_arg,partial_spec_alias_pack_identity}
+    // fail (#494's shape), so the STEP stays.
     std::unordered_map<std::string_view, const Node*> templates;
     g_fn_overloads.clear();  // #742
     collect_templates(root, templates);

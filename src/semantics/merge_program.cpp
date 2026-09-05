@@ -1,6 +1,7 @@
 #include "semantics/merge_program.h"
 
 #include "semantics/ast_helpers.h"
+#include "semantics/deduce.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -129,6 +130,10 @@ struct Entity {
     std::string spelling;  // KeyedDef: full subtree spelling
     const Node* diag_node = nullptr;
     std::string name;
+    // D7 — set for an alias/typedef in the Opaque bucket: dedup asks
+    // `alias_decls_equivalent` about this node instead of comparing
+    // the declaration's raw spelling.
+    const Node* alias_node = nullptr;
 };
 
 // Spell every direct child except the listed kinds — the definition's
@@ -242,14 +247,37 @@ Entity classify(const Node& top, const std::string& path,
             e.name = std::string(last_name_ref(*declarator));
             break;
         }
-        case NodeKind::EnumDecl:
         case NodeKind::UsingAliasDecl:
-        case NodeKind::TypedefDecl:
+        case NodeKind::TypedefDecl: {
+            // D7 — an alias keys on scope+NAME and dedups structurally
+            // (`alias_decls_equivalent`), not on the declaration's raw
+            // spelling: the two spellings of one type used to be two
+            // entities. A mismatch still never diagnoses here — the
+            // conflicting-type case is left to the resolver, exactly as
+            // the textual key left it.
+            const Node* nm = ast_helpers::alias_name_of(*cur);
+            if (!nm) return e;
+            e.bucket = Entity::Bucket::Opaque;
+            e.alias_node = cur;
+            e.key = path;
+            e.key += "opaque-alias:";
+            // `head` holds the TemplateDecl's non-wrapped children (the
+            // parameter list) when the alias is an alias TEMPLATE, so
+            // `template<class T> using A = X<T>;` and
+            // `template<class T, class U> using A = X<T>;` do not share
+            // a key — `alias_decls_equivalent` compares TARGETS only and
+            // would call those two equivalent (round-2 review, minor).
+            e.key += head;
+            e.key += last_name_ref(*nm);
+            e.name = std::string(last_name_ref(*nm));
+            break;
+        }
+        case NodeKind::EnumDecl:
         case NodeKind::ConceptDecl: {
             // The parse tree can't reliably split declaration from
             // definition here (`enum class E : int;` vs an empty enum),
-            // and identical redeclaration is legal for aliases — so only
-            // exact duplicates dedup, and a mismatch never diagnoses.
+            // so only exact duplicates dedup, and a mismatch never
+            // diagnoses.
             e.bucket = Entity::Bucket::Opaque;
             e.key = path;
             e.key += "opaque:";
@@ -340,6 +368,21 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
                 break;
             }
             case Entity::Bucket::Opaque: {
+                if (e.alias_node) {
+                    // D7 — one predicate for both dedups.
+                    if (merging) {
+                        auto it = opaque_alias_.find(e.key);
+                        drop = it != opaque_alias_.end()
+                               && it->second.tu < cur_tu_
+                               && it->second.decl
+                               && alias_decls_equivalent(*it->second.decl,
+                                                         *e.alias_node);
+                        break;
+                    }
+                    opaque_alias_.emplace(std::move(e.key),
+                                          AliasRec{cur_tu_, e.alias_node});
+                    break;
+                }
                 if (merging) {
                     auto it = opaque_.find(e.key);
                     drop = it != opaque_.end() && it->second < cur_tu_;

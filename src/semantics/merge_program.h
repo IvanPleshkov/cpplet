@@ -97,6 +97,23 @@ private:
     // key IS the full spelling, so a differing sibling never collides
     // and nothing here ever diagnoses. Value = first observing TU.
     std::unordered_map<std::string, std::uint32_t> opaque_;
+    // D7 (C-5, docs/design/consolidation/dups.md item 7) — aliases and
+    // typedefs left bucket B's spelling key: two TUs spelling the SAME
+    // type differently (`using P = Cell*;` vs `using P = ::Cell *;`)
+    // keyed differently and BOTH survived the merge, leaving the
+    // within-TU #1024 dedup to clean up what it could and an ambiguous
+    // name where it could not. They now key on scope+NAME and dedup on
+    // the ONE structural predicate `alias_decls_equivalent`
+    // (deduce.h) — the same one scope_builder's #1024 check uses.
+    // The Node is the FIRST observing TU's declaration and outlives the
+    // merge: every TU tree is alive for the whole observe/diagnose/merge
+    // sequence, and a node is only ever dropped when an EARLIER TU holds
+    // the key, i.e. never the representative itself.
+    struct AliasRec {
+        std::uint32_t tu = 0;
+        const Node* decl = nullptr;
+    };
+    std::unordered_map<std::string, AliasRec> opaque_alias_;
 
     Diagnostics& diag_;
     std::vector<std::string> tu_paths_;  // observation order = argv order

@@ -1,0 +1,26 @@
+// D7 measurement — the SAME alias name for DIFFERENT types across two
+// TUs.  The two dedup mechanisms (merge_program's Opaque key,
+// scope_builder's #1024 structural `types_equal`) now AGREE about it
+// through the ONE predicate `alias_decls_equivalent`: neither dedups,
+// both keep the second Declaration.
+//
+// The GOLDEN BELOW PINS TODAY'S BEHAVIOUR, NOT THE DESIRED ONE: this is
+// ill-formed C++ (ODR) and should be a diagnostic; instead the name goes
+// ambiguous, `sizeof(QT)` lowers to a Placeholder and the program traps
+// at run time.  That is **#1194**.  When #1194 is fixed this test must be
+// re-blessed to the diagnostic, not "fixed" by weakening the check.
+#include "aux_d7_alias_shared.h"
+
+using QT = long long;
+
+int tu1_size();
+
+int main() {
+    Box<QT> b;
+    b.v = 0;
+    int here = static_cast<int>(sizeof(QT));
+    int there = tu1_size();
+    if (here != 8) return 50;    // 50: this TU's QT is long long
+    if (there != 4) return 51;   // 51: TU 1's QT is int
+    return 42;                   // 42: ran to the end
+}

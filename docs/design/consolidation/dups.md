@@ -212,14 +212,33 @@ suite only where noted.
    control-flow goldens (new `for (...) *p = 1;` case) + `--dump-ast`
    on all three shapes. ~45 min Opus.
 7. **Reconcile the two alias-dedup mechanisms** (merge_program.cpp:247
-   vs scope_builder.cpp:2550) — not a hoist: different phases (cross-TU
-   merge vs within-TU scope build), different representations (raw
-   spelling vs resolved target). Design step: likely teach
-   merge_program's Opaque bucket structural equality too, closing
-   #1024-review note 3, rather than deleting either. **Fable-only** —
-   needs the #989/#1024 key-drift history. Gate: full std +
-   self-interp-sweep + re-ladder (CLAUDE.md: re-ladder after every
-   key-spelling change).
+   vs scope_builder.cpp:2550) — **DONE in C-5 (2026-09-05)**, as the
+   design predicted: merge_program's Opaque bucket learned structural
+   equality rather than either side being deleted.
+   *Measured first,* with two new `--program` tests. (a) Same type, two
+   spellings (`using P = Cell*;` vs `using P = ::Cell *;`,
+   tests/unit/program/alias_same_type_two_spellings_two_tu): the textual
+   Opaque key made them two entities and BOTH survived the merge;
+   scope_builder's #1024 check then coalesced them, so one key
+   (`Box<Cell*>`) came out anyway — the textual comparison was doing no
+   work the structural one wasn't redoing. (b) Same name, different types
+   (`int` vs `long long`, alias_conflicting_types_two_tu): both keep
+   their entity under either rule, neither mechanism diagnoses, and the
+   ambiguous name reaches the interpreter as
+   `Placeholder "sizeof: type unresolved"` — pinned as today's behaviour,
+   NOT as the desired one; the ODR diagnostic is **#1194**, not C-5's.
+   The alias key carries `head` (the TemplateDecl's parameter list) so an
+   alias TEMPLATE cannot dedup across TUs ignoring its parameters —
+   `alias_decls_equivalent` compares TARGETS only (round-2 review).
+   *The change:* ONE predicate `alias_decls_equivalent(a, b)`
+   (deduce.h, `types_equal` on the two targets) used by both sites; the
+   shape accessors `alias_target_of` / `alias_name_of` hoisted from
+   scope_builder's anonymous namespace into `ast_helpers.h` (the D1
+   home); merge_program's aliases and typedefs leave the raw-spelling
+   key for scope+NAME plus that predicate, and `EnumDecl` / `ConceptDecl`
+   keep the textual key (their decl-vs-def split is what it was for).
+   Gate: unit 2098/0/5, program/ 39, multi_input/ 6, build/ 6, driver/ 12,
+   and the C-5 A/B captures (1567 unit+probe, 373 std).
 
 ## Risk
 

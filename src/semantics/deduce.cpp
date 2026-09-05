@@ -1,5 +1,7 @@
 #include "semantics/deduce.h"
 
+#include "semantics/ast_helpers.h"
+
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/instantiate.h"
@@ -5660,6 +5662,13 @@ bool deduce_template_args(const Node& template_decl,
         if (!out_mapping.count(nm)) return false;
     }
     return true;
+}
+
+bool alias_decls_equivalent(const Node& a, const Node& b) {
+    const Node* ta = ast_helpers::alias_target_of(a);
+    const Node* tb = ast_helpers::alias_target_of(b);
+    if (!ta || !tb) return false;
+    return types_equal(*ta, *tb);
 }
 
 bool types_equal(const Node& a, const Node& b) {

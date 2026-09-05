@@ -1,0 +1,21 @@
+// D7 (dups.md item 7) — two TUs declare the same alias name for the
+// SAME type with DIFFERENT spellings (`Cell*` here vs `::Cell *` in
+// aux_d7_alias_spelling.cpp).  Both `Box<PC>` uses must reach ONE
+// instance: a second alias Declaration makes the unqualified lookup
+// ambiguous, the resolver refuses to pin `resolved_decl`, and the key
+// is spelled through the raw alias name — a decoy beside `Box<Cell*>`.
+#include "aux_d7_alias_shared.h"
+
+using PC = ::Cell *;
+
+int tu1_get();
+
+int main() {
+    Cell c;
+    c.x = 5;
+    Box<PC> b;
+    b.v = &c;
+    if (b.get() != 5) return 50;   // 50: this TU's Box<PC> works
+    if (tu1_get() != 7) return 51; // 51: TU 1's Box<PC> is the same instance
+    return 42;                     // 42: ran to the end
+}

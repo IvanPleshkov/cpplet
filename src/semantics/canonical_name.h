@@ -357,7 +357,47 @@ bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg);
 // Callers decide what to do with the target; inside the engine that
 // decision is `Contract::Alias` (the scope-walk preset accepts only
 // a namespace/global-scope alias — cb105).
-const Node* peel_alias_target(const Node& head);
+// `depth_exceeded`, when non-null, is set to true iff the walk stopped
+// because the 4-hop budget ran out WITH the chain still standing on an
+// alias — the C-5 depth cut. Every other nullptr return ("not an
+// alias", "unbound parameter", "no target") leaves it alone.
+const Node* peel_alias_target(const Node& head,
+                              bool* depth_exceeded = nullptr);
+
+// C-5 (instance-aliases.md §4) — the two alias-peel budgets used to be
+// SILENT: `peel_alias_target` (4 hops) and instantiate.cpp's
+// `try_reduce_alias_template_id_impl` (depth 8) both returned "no
+// reduction", which every caller spells as the literal alias NAME —
+// exactly the decoy-minting spelling the whole C family is about, and
+// indistinguishable from "this is not an alias". A cut now spells this
+// marker instead — and the marker is PER ALIAS DECLARATION
+// (`<alias-depth-exceeded:P5@19:1>`), not one shared string.
+//
+// Round-2 review finding, and the reason for the `:name@line:col` tail:
+// this engine also FILES keys, so a single shared marker made every
+// over-budget chain ONE key — two 5-hop chains `P5 -> Cell` and
+// `Q5 -> Dell` became one `Box<<alias-depth-exceeded>>` instance and a
+// legal program that runs on HEAD (exit 42) trapped. Distinctness
+// restores HEAD's key separation while keeping the two properties the
+// cut is for: no key a REAL spelling produces can contain the marker,
+// and the cut is visible.
+//
+// Not a refusal at `materialize_one` (C-4 (b)'s rule for an argument the
+// engine cannot render as identity), on purpose: the type here IS
+// renderable — only this engine's hop budget declined to render it — so
+// refusing the request would reject a program HEAD compiles and runs,
+// which is a STOP by this family's own rule. C-4 (b) is about an
+// argument with no renderable identity at all (a per-instance object
+// with no value), and that stays a refusal.
+extern const char kAliasDepthExceeded[];   // the prefix, without `>`
+
+// Append the per-alias marker for `n` (a NameRef / QualifiedName whose
+// alias chain ran out of budget) to `out`.
+void spell_alias_depth_marker(const Node& n, std::string& out);
+
+// One stderr line per cut under `CPPLET_DBG_KEYS=1`. `where` names the
+// budget, `name` the alias the chain was standing on.
+void note_alias_depth_cut(const char* where, std::string_view name);
 
 // #1066 / C-2 — ONE cycle cut for alias EXPANSION, shared by the two
 // re-entrant expanders: this engine's peel (`peel_under` +

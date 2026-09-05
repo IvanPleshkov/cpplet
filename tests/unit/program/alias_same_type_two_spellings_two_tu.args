@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_d7_alias_spelling.cpp
+-I
+tests/unit/program

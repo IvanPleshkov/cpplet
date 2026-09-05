@@ -1561,12 +1561,20 @@ bool fold_atom_verdict(const Node& expr,
     Node wrapper;
     wrapper.kind = NodeKind::ExprStmt;
     wrapper.children.push_back(std::move(sub.tree));
-    // `Tmpl<Concrete>::alias` / alias-template args must reduce
-    // before the fold's structural spec matching —
-    // `is_same_v<common_reference_t<A, B>, X>` inside a concept body
-    // otherwise always lands on the primary (#494; same ordering as
-    // the pipeline-level reduce_member_alias_args STEP).
-    reduce_member_alias_args_all(wrapper, st);
+    // A `reduce_member_alias_args_all(wrapper, st)` used to run here so
+    // `Tmpl<Concrete>::alias` / alias-template args reduced before the
+    // fold's structural spec matching (#494).
+    // C-5 (instance-aliases.md §4): this pre-reduction was RETIRED on
+    // measurement — the A9 recipe, one site at a time, 0 diffs on the
+    // 1567-file unit+probe capture and 0 on the 373-file std capture
+    // (`CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all --dump-tree-ir`), and
+    // `[key-stat]` unmoved on the three probes. The ONE surviving
+    // caller is the `reduce_member_alias_args` STEP in
+    // `Compiler::run_pipeline` (compiler.cpp), which by itself
+    // reproduces every capture byte for byte; without it four
+    // `static_assert`s of tests/unit/tree_interp/
+    // {member_alias_as_template_arg,partial_spec_alias_pack_identity}
+    // fail (#494's shape), so the STEP stays.
     // #371: the wrapper holds one expression and no declaration, so
     // the plain entry point collects empty maps and folds nothing.
     // Hand it the head's own live `TemplateDecl` instead — for a
@@ -1875,11 +1883,9 @@ ConstraintResult evaluate_constraint(const Node& expr,
     if (expr.kind == NodeKind::CallExpr) {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
         if (sub.ok && sub.tree && sub.tree->kind == NodeKind::CallExpr) {
-            // Reduce alias-shaped TYPE args first —
-            // `__is_convertible_to(T, common_reference_t<T, U>)`
-            // straight from an inlined concept body is opaque to the
-            // intrinsic's structural peels (#494 concepts cluster).
-            reduce_member_alias_args_all(*sub.tree, st);
+            // A `reduce_member_alias_args_all(*sub.tree, st)` used to
+            // run here (#494 concepts cluster); RETIRED in C-5 with the
+            // other three — see the evidence at the wrapper site above.
             NodePtr folded = semantics::try_fold_intrinsic_call(*sub.tree, st);
             if (folded && folded->kind == NodeKind::BoolLit) {
                 const bool v = (folded->keyword_id == KeywordId::True);

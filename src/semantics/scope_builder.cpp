@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "parser/rule_helpers.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
@@ -1223,18 +1224,10 @@ void visit(SymbolTable& st, const Node& node, Scope* current);
 // first alias's Declaration.
 int g_template_wrapped_depth = 0;
 
-// The type an alias declaration names: children[0] for `typedef T N;`
-// (name is children[1]), children[1] for `using N = T;` (name is
-// children[0]). Returns nullptr for a malformed node.
-const Node* alias_target_of(const Node& n) {
-    if (n.kind == NodeKind::TypedefDecl) {
-        return n.children.empty() ? nullptr : n.children[0].get();
-    }
-    if (n.kind == NodeKind::UsingAliasDecl) {
-        return n.children.size() >= 2 ? n.children[1].get() : nullptr;
-    }
-    return nullptr;
-}
+// D7 (C-5) — the local copy is gone; the ONE shape accessor lives in
+// `ast_helpers.h` so merge_program's cross-TU dedup can share the
+// alias-equivalence predicate built on it.
+using ast_helpers::alias_target_of;
 
 // `concept Name = <constraint-Expr> ;` → register a Declaration of
 // DeclKind::Concept under `Name` in `current`. The constraint
@@ -2588,7 +2581,11 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         // (ill-formed) shape — leave today's behaviour
                         // so a later validate pass can diagnose it.
                         if (!prev_target) break;
-                        if (types_equal(*prev_target, *target)) return;
+                        // D7 — the ONE predicate, shared with
+                        // merge_program's cross-TU Opaque dedup.
+                        if (alias_decls_equivalent(*prev->ast_node, node)) {
+                            return;
+                        }
                         // Same name, different target: ill-formed, but
                         // keep the second Declaration so the existing
                         // redefinition diagnostics still see it.

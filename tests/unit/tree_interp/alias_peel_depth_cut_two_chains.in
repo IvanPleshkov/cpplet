@@ -1,0 +1,34 @@
+// C-5 round 2 (docs/design/consolidation/instance-aliases.md §4) — TWO
+// alias chains that each exhaust `canonical::peel_alias_target`'s 4-hop
+// budget must still be TWO types.  The first cut of this step spelled
+// ONE shared marker, so `Box<P5>` and `Box<Q5>` were filed under one key
+// and became one IR class — the silent-wrong-body shape #1176/#1186 had
+// just closed.  The marker is per alias DECLARATION now
+// (`<alias-depth-exceeded:P5@3:63>`), so HEAD's key separation is kept
+// while the cut stays unmatchable by any real spelling and loud under
+// CPPLET_DBG_KEYS=1.  Runs identically on HEAD and on the patch.
+struct Cell {
+    int x;
+};
+
+struct Dell {
+    long a, b, c;
+};
+
+using P1 = Cell; using P2 = P1; using P3 = P2; using P4 = P3; using P5 = P4;
+using Q1 = Dell; using Q2 = Q1; using Q3 = Q2; using Q4 = Q3; using Q5 = Q4;
+
+template <class T>
+struct Box {
+    T v;
+};
+
+int main() {
+    Box<P5> a;
+    a.v.x = 7;
+    Box<Q5> b;
+    b.v.a = 9;
+    if (a.v.x != 7) return 50;   // 50: the Cell chain kept its own type
+    if (b.v.a != 9) return 51;   // 51: the Dell chain kept its own type
+    return 42;                   // 42: ran to the end, two distinct classes
+}
