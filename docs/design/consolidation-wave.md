@@ -137,13 +137,23 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    fixed by resolving the base by class identity. Left: #1167 (a
    function-local class still shares its name/`type_info` with a global
    one).
-5. **C4 — dependent-key hygiene** (Fable; PARKED, notes in
-   `run/local/b4/c4-notes.md` + `c4-experiment.patch`, comment on #991).
-   The alias-aware `args_are_concrete` removes the #991 decoys (−148
-   functions on cps_interp.cpp) but cb74 and two std tests
-   (search_searcher, move_iterator_spaceship) lived on decoy BYPRODUCTS;
-   root cause: one alias decl per primary, no per-instance alias decls.
-   Do not retry without the server. Closes #1066 #1067 #991 #992 when done.
+5. **C4 — the ROOT fix, owner's decision 2026-09-05 («только правильный
+   вариант C, всё остальное костыли»)**: design in
+   `docs/design/consolidation/instance-aliases.md`. The 08-30 diagnosis
+   was half wrong — instances DO own their alias decls (the graft at
+   instantiate.cpp:4341 goes through scope_builder); what is missing is
+   dependent-ness flowing through DECLARATIONS (`Declaration::is_dependent`
+   is stamped on template params only, so `using iterator = T*;` in a
+   primary is "concrete" and `reverse_iterator<iterator>` is requested
+   from the primary's body = the decoy) plus pins crossing the template
+   boundary (CB-75 drops them for ONE scope). Steps C-1a (dependent
+   aliases) → C-1b (dependent nested types/members) → C-2 (no pin survives
+   the boundary) → C-3 (keys; the #405 alias-name contract measured) →
+   C-4 (the #854 gate becomes an assertion) → C-5 (retire
+   `reduce_member_alias_args`, `alias_reduce_hook`, D7). Instrument first:
+   #1179, the TWO-NUMBER ladder (`concrete` may not rise, `dependent` may
+   only fall). Night 09-05: #1179 + recon + C-1a. Closes #1066 #1067 #991
+   #992 (+ #1175 #1176 measured at C-3) when done.
 6. Then, unordered: **C2** (stop minting half-types — the `lower_type.cpp`
    producers), **D7** (alias-dedup reconciliation, merge_program vs
    scope_builder), **B6 remainder** (#1127 #1128 #1129 — root causes

@@ -1,0 +1,207 @@
+# Dependent declarations — the root fix for the dependent-key family (C4, variant C)
+
+Status: DESIGN, 2026-09-05 03:30 (night run). Owner decision (2026-09-05):
+only the root fix; gates and census tricks are not fixes. This document
+names the root, the invariant that closes it, and the steps with their
+gates. Numbers marked *recon* come from `run/local/c-recon-report.md`
+(the night's measurement slot) and are filled in as it lands.
+
+Family: #991 (`reverse_iterator<iterator>` decoys), #992 (a second dead
+instance keyed on an explicit argument alone), #1066 (`.begin/.end`
+`(Reference ?)` cluster, 53 ladder sites), #1067 (`subscript: base has no
+type: current`, 9 sites), the closed #1024/#1027 (keys spelled through a
+raw alias), #1175 (outer-instance identity in a nested key), #1176 (an
+instance filed under the FIRST same-named owner). The C4 experiment
+(run/local/b4/c4-notes.md, #991's 08-30 comment) measured the symptom:
+a key-time alias peel removes 148 dead functions on cps_interp.cpp alone,
+and two std tests plus cb74 live on BYPRODUCTS of the decoy walk.
+
+## 1. The root, corrected
+
+The 08-30 note said "the symbol table keeps ONE alias decl per primary
+(no per-instance alias decls)". Read against the code on 09-05 that is
+only half true, and the half that is false changes the design:
+
+* **Instances DO own their alias declarations.** `materialize_one`
+  grafts the whole substituted instance tree onto the scope tree through
+  scope_builder's own visitor — instantiate.cpp:4341
+  `register_declaration(st, *inst->tree, outer)` → `register_struct_decl`
+  (scope_builder.cpp:462) → `visit_children` of the ClassBody → the
+  `TypedefDecl` / `UsingAliasDecl` case (scope_builder.cpp:2538) registers
+  `using iterator = int*;` into the INSTANCE's class scope, target already
+  substituted. Function-template instances get their block scopes the
+  same way.
+
+* **What is missing is dependent-ness flowing through declarations.**
+  `Declaration::is_dependent` is stamped at exactly three sites
+  (scope_builder.cpp:1291, :1365, :1543) and all three are TEMPLATE
+  PARAMETERS. A NameRef is marked `is_dependent` only when EVERY lookup
+  candidate is a dependent declaration (resolver.cpp:336). So inside the
+  primary `array<T, N>`, the member alias `using iterator = T*;` is a
+  plain, non-dependent `TypeAlias` Declaration; the NameRef `iterator` in
+  `reverse_iterator<iterator> rbegin()` is not dependent, gets a phase-1
+  pin to the primary's alias (resolver.cpp:349), and
+  `args_are_concrete(reverse_iterator<iterator>)` (instantiate.cpp:119)
+  answers TRUE — it only refuses a NameRef that is `is_dependent` or pinned
+  to a `TemplateParam`. The request scan (instantiate.cpp:1400/1430:
+  `!has_dependent || args_are_concrete`) then MATERIALISES
+  `reverse_iterator<iterator>` from the PRIMARY's body: a decoy keyed
+  through the raw alias name, whose body can never lower
+  (`iterator_traits<iterator>::difference_type` has no answer). Every
+  member of the family is this one gap seen from a different site.
+
+* **The second gap is a pin crossing the template boundary.** substitute's
+  copy site (substitute.cpp:410, #472 site 2) drops `resolved_decl` and
+  re-pins by DeclKind; `Type` / `TypeAlias` / `Namespace` / `Concept` /
+  `Enumerator` pins are CARRIED into the instance (substitute.cpp:441),
+  with one hand-written exception, CB-75: a Type/TypeAlias whose owning
+  scope IS the primary's class-body scope is dropped so the instance
+  re-resolves it (and finds its grafted copy). A template-local alias one
+  scope deeper — a nested class's alias, or a function template's
+  block-scope `using difference_type = …` (cb74's `push_heap`) — is
+  carried, so the instance's NameRef points at the PRIMARY's alias whose
+  target is still `T*`. CB-75 is the right rule applied to one scope
+  instead of to the template.
+
+The parser's `Ambiguous` machinery is NOT part of the problem (checked
+09-05): `resolve_ambiguous` decides on the primary only when lookup
+answers by KIND, leaves a dependent shape `Ambiguous`, and re-decides
+per instance at instantiate.cpp:4470 — two-phase lookup as the standard
+has it. The gap is one level below: the TYPE behind a name, not its kind.
+
+## 2. The invariant
+
+> A declaration is **dependent** when it is a template parameter, or
+> when its meaning depends on one: an alias / typedef whose target
+> mentions a dependent name; a class, enum or enumerator declared inside
+> a template's own scope chain (its identity is per instance); a member
+> whose declared type is dependent — transitively.
+> A NameRef whose every candidate is dependent is dependent (today's rule,
+> unchanged; it now reaches further).
+> A dependent NameRef is never materialisation-concrete and never keeps a
+> pin across instantiation: the instance re-resolves it in its own grafted
+> scopes, where the same name is a concrete declaration (or dependent
+> again, for a nested template — and then the rule repeats).
+
+Consequences, each a step below: no decoy can be requested from a
+primary's body (C-1); no instance NameRef can point at a primary's
+template-local declaration (C-2); every key an instance files spells the
+concrete type its own alias names (C-3); the #854 gate becomes an
+assertion that never fires (C-4); the mechanisms that only existed to
+work around the gap are retired by measurement (C-5).
+
+## 3. What each existing mechanism becomes
+
+| mechanism | where | why it exists today | after the invariant |
+|---|---|---|---|
+| `Declaration::is_dependent` on params only | scope_builder.cpp:1291/1365/1543 | the only dependent-ness source | the SOURCE stays; C-1 adds the transitive computation next to it |
+| phase-1 pin refuses a dependent candidate | resolver.cpp:349 | keeps param NameRefs unpinned | unchanged; now also refuses alias/nested-type NameRefs of the primary |
+| `args_are_concrete` / `has_dependent` | instantiate.cpp:97/119 | the materialisation gate | unchanged predicate, now TRUE only for real instances; its "unresolved = dependent" arm stays |
+| CB-75 pin drop (primary class body only) | substitute.cpp:425 | the one scope where the gap was seen | subsumed by C-2's general rule; the special case is deleted |
+| `mark_dependent_names(st, *inst->tree)` after substitution | instantiate.cpp:4471 | re-resolves what CB-75 dropped | the ONE re-resolution, now covering everything C-2 drops |
+| `mark_dependent_names_with_instances` starting at the class scope | resolver.cpp:584 | member-template instances lose their class context (CB-135) | unchanged |
+| `reduce_member_alias_args` pass (+ `_all` from constraint.cpp:1569) | instantiate.cpp:2177 | reduces `X<…>::alias` in keys at request time because the alias would otherwise spell itself | candidate for retirement in C-5 (A9 recipe: byte-identical captures) |
+| `alias_reduce_hook` (CB-212) on registry keys | canonical_name.cpp / registry | keys through a raw alias must still hit | candidate for retirement in C-5 after C-3 |
+| `Alias::PeelNone` in `as_registered()` (#405) | canonical_name.h | instance keys were FILED with alias names because the instance's alias could not be peeled | contract decision in C-3 (see §5) |
+| `bare_name_alias` Declaration | instantiate.cpp:4424 | unqualified lookup of an instance by its bare name | unrelated to the gap; stays |
+| #1024 within-TU alias dedup | scope_builder.cpp:2570 | legal redeclaration of an identical alias | stays; D7 folds merge_program's textual dedup into it |
+| `materialize_one reject dependent-key` (#854) | instantiate.cpp | refuses a partially concrete key | C-4: an assertion, never a silent refusal |
+| the `key_is_dependent` stamp (#1179) | registry / census / ladder | the instrument | stays: the two-number ladder is how every step is judged |
+
+*recon* fills the call counts and the shape histogram (`using`,
+`typedef`, alias template, nested enum, function-scope alias, alias via
+a dependent base, injected-class-name).
+
+## 4. Steps
+
+Every step: Opus fix agent from a brief, independent adversarial review
+(a FRESH reviewer with shape probes), A/B captures against a same-base
+`cpplet.prefix` (`CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all`), server gate
+(unit + FULL std + sweep with TIMEOUT TUs re-run alone + both rungs), the
+two-number ladder. **Ladder rule for this family: `dependent` may only
+FALL, `concrete` may not RISE** except by a loud conversion explained by
+reason and file. Every key movement is a whole-program hazard (#1040).
+
+* **C-1a — dependent aliases.** At scope build, a `TypedefDecl` /
+  `UsingAliasDecl` (and an alias template) declared anywhere inside a
+  template's scope chain is `is_dependent` when its target mentions a
+  dependent name (a NameRef to a dependent declaration, transitively —
+  a fixpoint over the scope's declarations in source order, since an
+  alias may name an alias declared later in the same class). Expected
+  effect: `iterator` in the primary is dependent, `reverse_iterator<
+  iterator>` is never requested from the primary, the #991 decoys and
+  the #1067 cluster disappear at the source. Instances: the grafted
+  alias has a substituted target, so it stays concrete and the
+  instance's requests still fire. Gate additions: the `[inst-add]` list
+  loses exactly the decoy keys (list them); the two byproduct-dependent
+  tests (tests/std/algorithm/search_searcher, tests/std/iterator/
+  move_iterator_spaceship) MUST pass — their instances have to come from
+  their real call sites (*recon* §3 names them); if they do not, that is
+  a real lookup bug to fix at the root inside the step, never a park.
+* **C-1b — dependent nested types and members.** A class / enum /
+  enumerator declared inside a template's scope chain is dependent; a
+  member (static data member, member function used as a value) whose
+  declared type mentions a dependent name is dependent. Blast radius is
+  the `->is_dependent` consumers (object_class.cpp:88/121/138 answer null
+  for a dependent class — correct, no member-access decision on a
+  primary; validate_* skip; overload.cpp:599/2220; intrinsics.cpp:299/
+  2511/2665; apply_ctad.cpp:855). Each consumer is read before the step
+  is armed; a consumer that today DECIDES something on a primary's
+  nested type is a finding.
+* **C-2 — no pin survives the template boundary.** substitute.cpp's
+  policy block becomes one rule: a pin to a dependent declaration, or to
+  any declaration owned by a scope inside the primary's template scope
+  (class body, nested class, function block), is dropped; the instance
+  re-resolves at instantiate.cpp:4471. CB-75's `primary_class_scope`
+  special case is deleted (subsumed). cb74's `difference_type` in
+  `push_heap` is the pin: the test that fails without this step.
+* **C-3 — keys spell what the instance's alias names.** With C-1/C-2 an
+  instance's alias NameRef resolves to a concrete alias; `registry_key()`
+  peels it. Measure with the A9 recipe whether `Alias::PeelNone` in
+  `as_registered()` (#405) still changes any capture; if it does not, it
+  is retired by the A9 rule (byte-identical AND ladder not worse). If it
+  does, the captures that move are listed and the datum stays with the
+  reason written down (as `FillGap` was). #1175's outer-instance
+  identity and #1176's first-owner mis-filing are measured here: both
+  should be closed by the instance's own scope answering (`Other::Box`'s
+  primary found through the instance's owner, not by name).
+* **C-4 — the gate is an assertion.** When the ladder's `dependent`
+  bucket reads 0 on the whole-program corpus, `materialize_one`'s
+  dependent-key refusal becomes an internal invariant violation (loud,
+  with the key), not a silent skip; `args_are_concrete`'s conservative
+  "unresolved NameRef = dependent" arm stays.
+* **C-5 — retire the workarounds.** `reduce_member_alias_args` (+ the
+  constraint.cpp call), `alias_reduce_hook`, and whatever *recon* §1
+  lists as (a) — each by the A9 recipe, one at a time, ladder after each.
+  D7 (merge_program's textual alias dedup vs #1024's structural one) is
+  the last item of this list.
+
+## 5. Decisions the steps need (owner)
+
+1. **Keys.** Once an instance's alias peels to its concrete target, is
+   there any reason to keep alias NAMES in filed keys (#405)? The
+   candidate answer is no: a key is type identity, the alias was only
+   there because it could not be peeled. C-3 measures it; the decision
+   is taken on the capture diff, not in advance.
+2. **Dependent members (C-1b).** Marking a primary's member functions
+   dependent widens "no decision in the primary's body". Anything that
+   deliberately resolves inside a primary today (constant folding of
+   `sizeof`-free expressions, `if constexpr` pre-evaluation) will show up
+   in the full std gate. The step lands with the list of such sites, or
+   stops.
+
+## 6. Risks named
+
+* `has_dependent`'s cached flag is inherited verbatim by substituted
+  copies (the comment at instantiate.cpp:104); `args_are_concrete`
+  re-derives from pins. With C-2 dropping more pins, the re-derivation
+  in an instance depends on re-resolution (instantiate.cpp:4471) having
+  run BEFORE the instance body is scanned for requests. It does today;
+  the step pins it with a test (an alias-typed member template request
+  inside an instance).
+* A wider dependent set means fewer phase-1 pins in primary bodies. The
+  resolver's diagnostics (`validate_undeclared_names` and friends) skip
+  dependent shapes already; a validator that starts firing on a primary
+  is a regression the unit suite will show.
+* Whole-program regressions (#1040): every step re-laddered; a `concrete`
+  rise that is not a loud conversion is a STOP.
