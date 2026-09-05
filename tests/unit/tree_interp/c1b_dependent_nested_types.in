@@ -1,0 +1,102 @@
+// C-1b (#992, docs/design/consolidation/instance-aliases.md §4): a class,
+// enum or enumerator declared inside a template's scope chain, and a member
+// whose declared type mentions a dependent name, are DEPENDENT declarations
+// — their meaning is per instance.  Nothing about them may be decided in the
+// primary, and everything about them must still work in the instance.
+// Success = 42; each failing check has its own code from 50 up.
+
+template <int N>
+struct Arr {
+    int a[N];
+    int size() const { return N; }
+};
+
+template <class U>
+struct Wrap {
+    U u;
+};
+
+template <class T>
+struct List {
+    // 1. a nested class of a template: `List<T>::node` is per instance
+    struct node {
+        T v;
+        node* next;
+    };
+    // 2. a nested enum and its enumerators
+    enum E { ea = 1, eb = 3 };
+    // 3. a static data member whose TYPE is concrete but whose VALUE is
+    //    per instance
+    static const int n = sizeof(T);
+    // 4. a member alias (C-1a) and a member typed through it
+    typedef T value_type;
+    value_type first;
+    // 5. members typed by the nested class / by the enumerator
+    node head;
+    Wrap<node> wrapped;
+    Arr<ea> one;
+    Arr<eb> three;
+
+    // 6. a member function whose return type is the dependent alias
+    value_type get() const { return first; }
+    // 7. a member function returning the nested class
+    node make(T x) const {
+        node m;
+        m.v = x;
+        m.next = 0;
+        return m;
+    }
+};
+
+// A non-template class with the same member names: its `node` / `n` are
+// NOT dependent and must keep deciding as before.
+struct Plain {
+    struct node { int v; };
+    static const int n = 7;
+    node head;
+};
+
+int main() {
+    List<int> li;
+    li.first = 11;
+    li.head.v = 12;
+    li.head.next = 0;
+    li.wrapped.u.v = 13;
+
+    // the instance's nested class is a real, concrete type
+    List<int>::node local;
+    local.v = 14;
+    local.next = &li.head;
+
+    if (li.get() != 11) return 50;
+    if (li.head.v != 12) return 51;
+    if (li.wrapped.u.v != 13) return 52;
+    if (local.next->v != 12) return 53;
+
+    // a member function returning the nested class
+    List<int>::node made = li.make(15);
+    if (made.v != 15) return 54;
+
+    // the static member's VALUE is per instance
+    if (List<int>::n != 4) return 55;
+    if (List<char>::n != 1) return 56;
+
+    // the enumerators, as values and as template arguments
+    if (li.one.size() != 1) return 57;
+    if (li.three.size() != 3) return 58;
+    if (List<int>::eb != 3) return 59;
+
+    // a second instance keeps its own nested class
+    List<char> lc;
+    lc.first = 'a';
+    lc.head.v = 'b';
+    if (lc.get() != 'a') return 60;
+    if (lc.head.v != 'b') return 61;
+
+    // the non-template class is untouched
+    Plain p;
+    p.head.v = 20;
+    if (p.head.v != 20) return 62;
+    if (Plain::n != 7) return 63;
+    return 42;
+}

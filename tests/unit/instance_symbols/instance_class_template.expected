@@ -4,8 +4,8 @@
       (Decl TemplateParam K dependent)
       (Decl TemplateParam V dependent)
       (Scope Class
-        (Decl Variable first)
-        (Decl Variable second))))
+        (Decl Variable first dependent)
+        (Decl Variable second dependent))))
   (Decl Type Pair specialization)
   (Decl Type Pair<int, int> specialization
     (Scope Class

@@ -1,0 +1,23 @@
+// C-1b (#992): a nested class / enumerator / static data member of a
+// class template is a DEPENDENT declaration, so a NameRef to one inside
+// the primary's body never takes a phase-1 pin and never counts as a
+// concrete materialisation argument.  Before the step, `Wrap<node>` and
+// `Arr<n>` were built out of the PRIMARY's `node` / `n` (the golden then
+// showed `-> node@3:12` / `-> n@4:22` and an instance whose field type
+// was the unsubstituted `T`); now the arguments read `dependent` and the
+// instance comes from `Box<int>`'s own grafted members.
+template <class U> struct Wrap { U u; };
+template <int N> struct Arr { int a[N]; };
+template <class T> struct Box {
+    struct node { T v; };
+    enum E { ea = 2 };
+    static const int n = sizeof(T);
+    Wrap<node> w;
+    Arr<n> sized;
+    Arr<ea> two;
+};
+int main() {
+    Box<int> b;
+    b.w.u.v = 1;
+    return b.w.u.v;
+}

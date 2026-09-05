@@ -3,7 +3,7 @@
     (Scope TemplateParams
       (Decl TemplateParam T dependent)
       (Scope Class
-        (Decl Function operator()
+        (Decl Function operator() dependent
           (Scope Function
             (Decl Variable p)
             (Scope Block))))))
@@ -19,8 +19,8 @@
       (Decl TemplateParam T dependent)
       (Decl TemplateParam D dependent)
       (Scope Class
-        (Decl Variable p)
-        (Decl Variable d))))
+        (Decl Variable p dependent)
+        (Decl Variable d dependent))))
   (Decl Type Box specialization)
   (Decl Type Box<N, Del<N>> specialization
     (Scope Class
@@ -31,7 +31,7 @@
       (Decl TemplateParam T dependent)
       (Decl TemplateParam A dependent)
       (Scope Class
-        (Decl Variable v))))
+        (Decl Variable v dependent))))
   (Decl Type Vec specialization)
   (Decl Type Vec<Box<N, Del<N>>, Del<Box<N, Del<N>>>> specialization
     (Scope Class

@@ -11,10 +11,10 @@
         (AccessSpec public)
         (VarDecl
           (NameRef K dependent)
-          (NameRef first))
+          (NameRef first dependent))
         (VarDecl
           (NameRef V dependent)
-          (NameRef second)))))
+          (NameRef second dependent)))))
   (VarDecl
     (PointerType
       (TemplateId

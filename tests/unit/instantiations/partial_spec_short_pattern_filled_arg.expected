@@ -34,10 +34,10 @@
         (VarDecl
           (PointerType
             (NameRef T dependent))
-          (NameRef p))
+          (NameRef p dependent))
         (VarDecl
           (NameRef D dependent)
-          (NameRef d))
+          (NameRef d dependent))
         (VarDecl
           (BuiltinType int)
           (NameRef tag)))))

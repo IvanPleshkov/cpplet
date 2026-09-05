@@ -9,7 +9,7 @@
         (AccessSpec public)
         (VarDecl
           (NameRef T dependent)
-          (NameRef value)))))
+          (NameRef value dependent)))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)

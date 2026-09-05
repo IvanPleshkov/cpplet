@@ -3,7 +3,7 @@
     (Scope TemplateParams
       (Decl TemplateParam T dependent)
       (Scope Class
-        (Decl Variable value))))
+        (Decl Variable value dependent))))
   (Decl Type Box specialization)
   (Decl Type Box specialization)
   (Decl Type Box<Box<int>> specialization

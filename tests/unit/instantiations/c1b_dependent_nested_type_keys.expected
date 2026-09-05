@@ -1,0 +1,168 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef U dependent)))
+    (ClassDecl struct
+      (NameRef Wrap)
+      (ClassBody struct
+        (VarDecl
+          (NameRef U dependent)
+          (NameRef u dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N dependent)))
+    (ClassDecl struct
+      (NameRef Arr)
+      (ClassBody struct
+        (VarDecl
+          (ArrayType
+            (BuiltinType int)
+            (NameRef N dependent))
+          (NameRef a dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (ClassDecl struct
+          (NameRef node dependent)
+          (ClassBody struct
+            (VarDecl
+              (NameRef T dependent)
+              (NameRef v dependent))))
+        (EnumDecl
+          (NameRef E dependent)
+          (Enumerator
+            (NameRef ea dependent)
+            (IntegerLit 2)))
+        (DeclModifierList
+          (TokenKw static)
+          (VarDecl
+            (QualifiedType const
+              (BuiltinType int))
+            (NameRef n dependent)
+            (SizeofExpr
+              (NameRef T dependent))))
+        (VarDecl
+          (TemplateId
+            (NameRef Wrap -> Wrap@9:20)
+            (TemplateArgList
+              (NameRef node dependent)))
+          (NameRef w dependent))
+        (VarDecl
+          (TemplateId
+            (NameRef Arr -> Arr@10:18)
+            (TemplateArgList
+              (NameRef n dependent)))
+          (NameRef sized dependent))
+        (VarDecl
+          (TemplateId
+            (NameRef Arr -> Arr@10:18)
+            (TemplateArgList
+              (NameRef ea dependent)))
+          (NameRef two dependent)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@11:20)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef b))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (MemberAccess .
+              (MemberAccess .
+                (NameRef b -> b@20:5)
+                (NameRef w))
+              (NameRef u))
+            (NameRef v))
+          (IntegerLit 1)))
+      (ReturnStmt
+        (MemberAccess .
+          (MemberAccess .
+            (MemberAccess .
+              (NameRef b -> b@20:5)
+              (NameRef w))
+            (NameRef u))
+          (NameRef v))))))
+
+== Instance: Box<int> ==
+(ClassDecl struct
+  (NameRef Box<int>)
+  (ClassBody struct
+    (ClassDecl struct
+      (NameRef node)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef v))))
+    (EnumDecl
+      (NameRef E)
+      (Enumerator
+        (NameRef ea)
+        (IntegerLit 2)))
+    (DeclModifierList
+      (TokenKw static)
+      (VarDecl
+        (QualifiedType const
+          (BuiltinType int))
+        (NameRef n)
+        (SizeofExpr
+          (BuiltinType int))))
+    (VarDecl
+      (TemplateId
+        (NameRef Wrap -> Wrap@9:20)
+        (TemplateArgList
+          (NameRef node -> node@12:5)))
+      (NameRef w))
+    (VarDecl
+      (TemplateId
+        (NameRef Arr -> Arr@10:18)
+        (TemplateArgList
+          (IntegerLit 4)))
+      (NameRef sized))
+    (VarDecl
+      (TemplateId
+        (NameRef Arr -> Arr@10:18)
+        (TemplateArgList
+          (NameRef ea -> ea@13:14)))
+      (NameRef two))))
+
+== Instance: Wrap<node> ==
+(ClassDecl struct
+  (NameRef Wrap<node>)
+  (ClassBody struct
+    (VarDecl
+      (NameRef node -> node@12:5)
+      (NameRef u))))
+
+== Instance: Arr<4> ==
+(ClassDecl struct
+  (NameRef Arr<4>)
+  (ClassBody struct
+    (VarDecl
+      (ArrayType
+        (BuiltinType int)
+        (IntegerLit 4))
+      (NameRef a))))
+
+== Instance: Arr<ea> ==
+(ClassDecl struct
+  (NameRef Arr<ea>)
+  (ClassBody struct
+    (VarDecl
+      (ArrayType
+        (BuiltinType int)
+        (NameRef ea -> ea@13:14))
+      (NameRef a))))
+

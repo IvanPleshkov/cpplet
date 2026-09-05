@@ -8,7 +8,7 @@
       (ClassBody struct
         (VarDecl
           (NameRef It dependent)
-          (NameRef cur)))))
+          (NameRef cur dependent)))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam class
@@ -56,10 +56,10 @@
           (ArrayType
             (NameRef T dependent)
             (NameRef N dependent))
-          (NameRef d))
+          (NameRef d dependent))
         (FuncDef
           (NameRef rev dependent)
-          (NameRef rbegin)
+          (NameRef rbegin dependent)
           (ParamList)
           (Block
             (ReturnStmt
@@ -67,7 +67,7 @@
                 (NameRef rev dependent)
                 (InitList
                   (BinaryOp +
-                    (NameRef d -> d@45:5)
+                    (NameRef d dependent)
                     (NameRef N dependent))))))))))
   (TemplateDecl
     (TemplateParamList
@@ -103,10 +103,10 @@
           (ArrayType
             (NameRef C dependent)
             (IntegerLit 3))
-          (NameRef store))
+          (NameRef store dependent))
         (FuncDef
           (NameRef rev dependent)
-          (NameRef rbegin)
+          (NameRef rbegin dependent)
           (ParamList)
           (Block
             (ReturnStmt
@@ -114,7 +114,7 @@
                 (NameRef rev dependent)
                 (InitList
                   (BinaryOp +
-                    (NameRef store -> store@54:5)
+                    (NameRef store dependent)
                     (IntegerLit 3))))))))))
   (FuncDef
     (BuiltinType int)

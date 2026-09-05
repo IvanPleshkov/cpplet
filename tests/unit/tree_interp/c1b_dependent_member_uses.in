@@ -1,0 +1,74 @@
+// C-1b (#992): the PRIMARY's own body uses its dependent members as
+// template arguments and through `decltype` — every such use must be
+// decided per INSTANCE, never in the primary.  Success = 42; failing
+// checks from 50 up.
+
+template <int N>
+struct Arr {
+    int a[N];
+    int size() const { return N; }
+};
+
+template <class U>
+struct Holder {
+    U u;
+    U get() const { return u; }
+};
+
+template <class T>
+struct Box {
+    // a static data member whose value is per instance, used as a
+    // template ARGUMENT inside the primary
+    static const int n = sizeof(T);
+    Arr<n> sized;
+
+    // a member alias, and a member-of-a-member typed through it
+    typedef T value_type;
+    Holder<value_type> held;
+
+    // a member function whose return type is dependent, read back
+    // through decltype INSIDE the primary (a trailing return type, and a
+    // member typed by `decltype` over the dependent alias)
+    value_type produce() const { return held.u; }
+    auto twice() const -> decltype(produce()) { return produce() + produce(); }
+    Holder<decltype(value_type())> echoed;
+
+    // a nested class inside a nested class
+    struct inner {
+        struct deeper { T d; };
+        deeper leaf;
+    };
+    inner in;
+};
+
+int main() {
+    Box<int> bi;
+    bi.held.u = 7;
+    bi.echoed.u = 8;
+    bi.in.leaf.d = 9;
+
+    if (bi.sized.size() != 4) return 50;         // sizeof(int)
+    if (bi.produce() != 7) return 51;
+    if (bi.held.get() != 7) return 52;
+    if (bi.echoed.get() != 8) return 53;
+    if (bi.twice() != 14) return 59;
+    if (bi.in.leaf.d != 9) return 54;
+
+    // A SECOND instance of the same primary.  `bc.sized` is deliberately
+    // not read: `Arr<n>` is the key BOTH instances file (the argument is
+    // spelled with the member's NAME, not its per-instance value), so the
+    // two share one `Arr` instance — a key-spelling defect of its own,
+    // reported with the step, not something this test may pin.
+    Box<char> bc;
+    bc.held.u = 'x';
+    if (bc.produce() != 'x') return 56;
+
+    // the two instances' nested types are distinct entities
+    Box<int>::inner::deeper di;
+    di.d = 3;
+    Box<char>::inner::deeper dc;
+    dc.d = 'y';
+    if (di.d != 3) return 57;
+    if (dc.d != 'y') return 58;
+    return 42;
+}

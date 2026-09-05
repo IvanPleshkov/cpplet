@@ -278,6 +278,22 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   ([temp.type]/1), folded from the instance, never from the primary
   (`fold_template_arg_constants` runs on the primary one STEP before
   `instantiate_all`, the wrong layer).
+  *C-1b landed 09-05 (night): run/local/992-report.md + review.* ONE src
+  file (scope_builder.cpp): a class / enum / enumerator declared inside
+  a template's scope chain is dependent by declaration; a class-scope
+  member whose declared type (return + params; a data member's type AND
+  initialiser) mentions a dependent name is dependent; one fixpoint with
+  the aliases (an alias may name a member and a member an alias). Two
+  real miscompilations fixed (a nested class through `<untyped>.v`; a
+  static member as `ambiguous or unresolved name: n`), 18 goldens re-
+  blessed as pure `dependent` markers, per-TU byte-identical on cpplet's
+  own source. NOT marked (C-2 already drops their pins): ctors/dtors, a
+  template's non-member locals/params. #992 itself is NOT a dependence
+  gap — the explicit-TemplateId scan asks `args_are_concrete` about the
+  EXPLICIT list only and materialises a mapping leaving the pack unbound
+  (`ha<double>` + `V<>`): #854's partially-concrete-key gate, C-4. The
+  review found the `Arr<n>` collision turning loud → silent (#1186),
+  which C-3b closes in the same landing.
   *C-3b measured 09-05 (night): run/local/1186-report.md + review.*
   #1186 is fixed at the right layer: `materialize_one` folds the instance
   tree with the ONE folder `fold_template_arg_constants` right after

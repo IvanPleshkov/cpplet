@@ -14,7 +14,7 @@
           (TokenKw constexpr)
           (VarDecl
             (NameRef T dependent)
-            (NameRef value)
+            (NameRef value dependent)
             (NameRef v dependent)))
         (DeclModifierList
           (TokenKw constexpr)

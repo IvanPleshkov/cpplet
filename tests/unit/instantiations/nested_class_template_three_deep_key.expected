@@ -70,7 +70,7 @@
               (ClassBody class
                 (VarDecl
                   (NameRef It dependent)
-                  (NameRef cur_))
+                  (NameRef cur_ dependent))
                 (AccessSpec public)
                 (CtorDef
                   (NameRef Box)
@@ -80,7 +80,7 @@
                       (NameRef c)))
                   (MemInitList
                     (MemInit
-                      (NameRef cur_ -> cur_@20:13)
+                      (NameRef cur_ dependent)
                       (ArgList
                         (NameRef c -> c@23:17))))
                   (Block))
@@ -99,7 +99,7 @@
                       (ReturnStmt
                         (TernaryExpr
                           (BinaryOp ==
-                            (NameRef cur_ -> cur_@20:13)
+                            (NameRef cur_ dependent)
                             (NameRef other -> other@24:49))
                           (NameRef other -> other@24:49)
                           (NameRef other -> other@24:49)))))))))))))

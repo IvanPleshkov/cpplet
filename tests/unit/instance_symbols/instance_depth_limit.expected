@@ -3,7 +3,7 @@
     (Scope TemplateParams
       (Decl TemplateParam T dependent)
       (Scope Class
-        (Decl Variable next))))
+        (Decl Variable next dependent))))
   (Decl Type Inf specialization)
   (Decl Type Inf specialization)
   (Decl Type Inf specialization)

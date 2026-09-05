@@ -2947,14 +2947,24 @@ bool target_mentions_dependent(const Node& n, const Scope* from) {
     return false;
 }
 
-// The one pass. Called at the end of `build_scopes`, after every
-// declaration of the TU (and, under `--program`, of every TU) is
+// A declaration whose dependence is DERIVED from other declarations:
+// dependent as soon as ANY of `inputs` (declared-type sub-trees, looked
+// up from `decl->owning_scope`) mentions a dependent name. Aliases
+// (C-1a) and members (C-1b) are the two producers and ONE fixpoint
+// drives them together — an alias may name a nested class or a member's
+// type, and a member may be typed by an alias declared later.
+struct DerivedDependence {
+    Declaration* decl = nullptr;
+    std::vector<const Node*> inputs;
+};
+
+// C-1a's collector. Called by `mark_dependent_declarations`, after
+// every declaration of the TU (and, under `--program`, of every TU) is
 // registered — an alias may name a class declared further down the
 // file, and every template parameter is registered by the time its
 // template's body has been walked.
-void mark_dependent_aliases(SymbolTable& st) {
-    // Collect once; the fixpoint below re-scans only this vector.
-    std::vector<Declaration*> aliases;
+void collect_dependent_aliases(SymbolTable& st,
+                               std::vector<DerivedDependence>& out) {
     for (const std::unique_ptr<Declaration>& owned : st.all_decls()) {
         Declaration* d = owned.get();
         if (!d || d->is_dependent) continue;
@@ -2983,21 +2993,147 @@ void mark_dependent_aliases(SymbolTable& st) {
         // The recon puts the block-scope share at 750 of 40 118 hits,
         // all of them the cb74 `D` in make/push/pop_heap.
         if (!scope_inside_template(d->owning_scope)) continue;
-        if (!alias_target_of(*d->ast_node)) continue;
-        aliases.push_back(d);
+        const Node* target = alias_target_of(*d->ast_node);
+        if (!target) continue;
+        out.push_back(DerivedDependence{d, {target}});
     }
-    // Fixpoint: an alias may name an alias declared later in the same
-    // class, so one source-order sweep is not enough. Bounded by the
-    // count (each round marks at least one more, or stops).
-    for (std::size_t rounds = aliases.size(); rounds > 0; --rounds) {
+}
+
+// --- C-1b (#992): dependent NESTED TYPES and MEMBERS. ------------------
+//
+// C-1a closed the alias half of the invariant (§2 of
+// docs/design/consolidation/instance-aliases.md). What stayed CONCRETE
+// by declaration inside a primary was everything else a template's
+// scope chain declares:
+//
+//     template<class T> struct list {
+//         struct node { T v; };              // <- was concrete
+//         enum E { a, b };                   // <- was concrete
+//         static constexpr size_t n = sizeof(T);   // <- was concrete
+//         node* head;                        // <- was concrete
+//         iterator begin();                  // <- was concrete
+//     };
+//
+// A NameRef to one of those inside the primary's body took a phase-1
+// pin (resolver.cpp:349), `args_are_concrete` answered TRUE, and the
+// request scan materialised a key out of the PRIMARY's body — the
+// recon's 101 nested-class hits, and #992's shape (a function template
+// called with an explicit argument gets a SECOND instance keyed on that
+// argument alone, whose body still spells the unsubstituted pack).
+//
+// Two rules, both straight from the invariant:
+//
+//   1. A class / enum / enumerator declared inside a template's own
+//      scope chain is dependent BY DECLARATION — no target to inspect.
+//      `list<T>::node` is not `list<int>::node`; its identity is per
+//      instance, so nothing about it can be decided in the primary.
+//   2. A class-scope VarDecl (data member or static data member) or
+//      FuncDef / FuncDecl (member function used as a value) is
+//      dependent when its declared type mentions a dependent name —
+//      transitively, through the shared fixpoint, so a member typed by
+//      a dependent alias or by a nested class is caught too. For a
+//      data member the INITIALISER counts as well: `static constexpr
+//      size_t n = sizeof(T);` has a concrete type and a per-instance
+//      VALUE, and it is that value a `Box<n>` argument would file a
+//      key on.
+//
+// Deliberately NOT marked, to keep the widening to what the invariant
+// needs: constructors and destructors (`CtorDef` / `DtorDef` are their
+// own node kinds and are never used as values), and non-member
+// declarations inside a template — a function template's local
+// variables and its parameters. Their pins no longer cross the template
+// boundary (C-2 drops them), so they are not a decoy source; marking
+// them would widen "no decision in the primary's body" to every
+// expression in every template body, which §5.2 of the design puts
+// outside this step.
+//
+// Instances stay concrete for the same reason C-1a's aliases do: this
+// runs once, at the end of `build_scopes`, while a grafted instance's
+// nested class / members are registered later (instantiate.cpp:4341)
+// into a scope that is NOT inside a TemplateParams scope, so
+// `list<int>::node` and `list<int>::n` never reach either rule.
+void mark_dependent_nested_types(SymbolTable& st) {
+    for (const std::unique_ptr<Declaration>& owned : st.all_decls()) {
+        Declaration* d = owned.get();
+        if (!d || d->is_dependent) continue;
+        if (!d->ast_node || !d->owning_scope) continue;
+        if (!scope_inside_template(d->owning_scope)) continue;
+        const bool nested_type =
+            (d->kind == DeclKind::Type
+             && (d->ast_node->kind == NodeKind::ClassDecl
+                 || d->ast_node->kind == NodeKind::EnumDecl))
+            || d->kind == DeclKind::Enumerator;
+        if (nested_type) d->is_dependent = true;
+    }
+}
+
+// Rule 2's collector: the declared-type sub-trees whose dependence
+// decides a member's. VarDecl is (type, name, init…) and FuncDef /
+// FuncDecl is (return-type, name, ParamList, body…) — the NAME slot is
+// skipped on purpose, since looking a member's own name up from its own
+// class scope finds the very Declaration being decided and the fixpoint
+// would feed on itself.
+void collect_dependent_members(SymbolTable& st,
+                               std::vector<DerivedDependence>& out) {
+    for (const std::unique_ptr<Declaration>& owned : st.all_decls()) {
+        Declaration* d = owned.get();
+        if (!d || d->is_dependent) continue;
+        if (!d->ast_node || !d->owning_scope) continue;
+        if (d->owning_scope->kind != ScopeKind::Class) continue;
+        if (!scope_inside_template(d->owning_scope)) continue;
+        std::vector<const Node*> inputs;
+        if (d->kind == DeclKind::Variable
+            && d->ast_node->kind == NodeKind::VarDecl) {
+            for (std::size_t i = 0; i < d->ast_node->children.size(); ++i) {
+                if (i == 1) continue;               // the declarator name
+                if (d->ast_node->children[i]) {
+                    inputs.push_back(d->ast_node->children[i].get());
+                }
+            }
+        } else if (d->kind == DeclKind::Function
+                   && (d->ast_node->kind == NodeKind::FuncDef
+                       || d->ast_node->kind == NodeKind::FuncDecl)) {
+            if (!d->ast_node->children.empty() && d->ast_node->children[0]) {
+                inputs.push_back(d->ast_node->children[0].get());  // return
+            }
+            const Node* params = d->ast_node->children.size() > 2
+                                     ? d->ast_node->children[2].get()
+                                     : nullptr;
+            if (params && params->kind == NodeKind::ParamList) {
+                for (const auto& p : params->children) {
+                    if (!p || p->kind != NodeKind::ParamDecl) continue;
+                    if (!p->children.empty() && p->children[0]) {
+                        inputs.push_back(p->children[0].get());
+                    }
+                }
+            }
+        }
+        if (!inputs.empty()) {
+            out.push_back(DerivedDependence{d, std::move(inputs)});
+        }
+    }
+}
+
+// The one pass. Rule 1 first (it needs no fixpoint and feeds the
+// others), then ONE fixpoint over every derived declaration: an alias
+// may name an alias — or a member's type — declared later in the same
+// class, so one source-order sweep is not enough. Bounded by the
+// candidate count (each round marks at least one more, or stops).
+void mark_dependent_declarations(SymbolTable& st) {
+    mark_dependent_nested_types(st);
+    std::vector<DerivedDependence> derived;
+    collect_dependent_aliases(st, derived);
+    collect_dependent_members(st, derived);
+    for (std::size_t rounds = derived.size(); rounds > 0; --rounds) {
         bool changed = false;
-        for (Declaration* d : aliases) {
-            if (d->is_dependent) continue;
-            const Node* target = alias_target_of(*d->ast_node);
-            if (target && target_mentions_dependent(*target,
-                                                     d->owning_scope)) {
-                d->is_dependent = true;
-                changed = true;
+        for (DerivedDependence& c : derived) {
+            if (c.decl->is_dependent) continue;
+            for (const Node* in : c.inputs) {
+                if (in && target_mentions_dependent(*in, c.decl->owning_scope)) {
+                    c.decl->is_dependent = true;
+                    changed = true;
+                    break;
+                }
             }
         }
         if (!changed) break;
@@ -3105,12 +3241,12 @@ void build_scopes(SymbolTable& st, const Node& root) {
         if (still.size() == pending.size()) break;   // no progress
         pending.swap(still);
     }
-    // C-1a (#1067) — an alias declared inside a template's scope chain
-    // whose target names a dependent declaration is itself dependent.
-    // Runs last: the fixpoint reads the whole registered scope tree,
-    // and the using-directives above can add the scope a target name
-    // is found through.
-    mark_dependent_aliases(st);
+    // C-1a (#1067) / C-1b (#992) — an alias, nested type or member
+    // declared inside a template's scope chain whose meaning depends on
+    // a template parameter is itself dependent. Runs last: the fixpoint
+    // reads the whole registered scope tree, and the using-directives
+    // above can add the scope a target name is found through.
+    mark_dependent_declarations(st);
 }
 
 void register_declaration(SymbolTable& st, const Node& decl, Scope* parent) {

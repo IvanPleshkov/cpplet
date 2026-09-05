@@ -8,7 +8,7 @@
       (ClassBody struct
         (VarDecl
           (NameRef T dependent)
-          (NameRef value)))))
+          (NameRef value dependent)))))
   (TemplateDecl
     (TemplateParamList)
     (ClassDecl struct
