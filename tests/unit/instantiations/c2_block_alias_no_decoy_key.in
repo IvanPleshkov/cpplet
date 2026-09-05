@@ -1,0 +1,48 @@
+// #1066 / C-2 — NO PIN SURVIVES THE TEMPLATE BOUNDARY, seen from the
+// KEY list. `sift`'s block-scope `using D = typename Traits<It>::diff;`
+// is the cb74 `push_heap` shape: an alias declared in a FUNCTION
+// template's body over a dependent target. Before this step,
+//   * `mark_dependent_aliases` (C-1a) skipped it — only CLASS-scope
+//     aliases were marked dependent, because CB-75 dropped a pin only
+//     when the owning scope WAS the primary's class body, so a
+//     block-scope alias's pin reached the instance and every
+//     `Declaration::is_dependent` consumer read the PRIMARY's alias
+//     there forever; and
+//   * calling `sift(first, n)` with `n` declared `D` deduced the
+//     callee's parameter from the raw alias NAME, so the instance was
+//     filed as `== Instance: sift<int*, D> ==` — a key naming something
+//     that means nothing outside `heapify`. It now reads
+//     `== Instance: sift<int*, long int> ==`, the concrete key, and
+//     that ONE line is the A/B of this step.
+//     (`sift<It, D>`, the primary's own bare-renaming entry, is #854's
+//     SCOPE-2 hatch and is unchanged by C-2 — see #1066's report.)
+// The same pair vanished from std's own heap algorithms on
+// run/local/census-6-repro.cpp: `__heap_sift_down<RandomIt, D, Compare>`
+// and `__heap_sift_up<RandomIt, D, Compare>`, 2 keys removed / 0 added.
+// What must SURVIVE is the concrete request `sift<int*, long>`.
+
+template <class It>
+struct Traits {
+    using diff = long;
+};
+
+template <class It, class Dist>
+void sift(It first, Dist n) {
+    It cur = first;
+    Dist k = n;
+    while (k > 0) { ++cur; --k; }
+}
+
+template <class It>
+void heapify(It first, It last) {
+    using D = typename Traits<It>::diff;
+    D n = 0;
+    for (It p = first; p != last; ++p) ++n;
+    sift(first, n);
+}
+
+int main() {
+    int a[4] = {3, 1, 4, 1};
+    heapify(a, a + 4);
+    return 42;
+}

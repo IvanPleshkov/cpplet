@@ -1,0 +1,26 @@
+// C-2, the other direction: a MEMBER TEMPLATE of an instance names the
+// INSTANCE's own nested class. The pin C-2 drops must be re-established
+// by the re-resolution at instantiate.cpp (`mark_dependent_names` over
+// the instance tree) against the GRAFTED declaration — dropping a pin is
+// only safe because that re-walk runs before the instance body is
+// scanned for requests (docs/design/consolidation/instance-aliases.md
+// §6, first risk).
+// 42 = ran to the end and passed; 50+ names the failing check.
+
+template <class T>
+struct holder {
+    struct node { T v; };
+    using elem = T;
+    node make(T v) { node n; n.v = v; return n; }
+    template <class U>
+    node wrap(U u) { node n; n.v = (elem)u; return n; }
+};
+
+int main() {
+    holder<int> h;
+    if (h.make(7).v != 7) return 50;
+    if (h.wrap('*').v != 42) return 51;      // '*' == 42
+    holder<long> g;
+    if (g.wrap(41).v + 1 != 42) return 52;
+    return 42;
+}

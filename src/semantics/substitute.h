@@ -51,13 +51,12 @@ struct InjectedClassName {
     std::unordered_map<const Declaration*, const Node*> decls;
     std::string_view name;
     const Node* synth_template_id = nullptr;
-    // CB-75: the primary template's class scope. When a NameRef's
-    // `resolved_decl` is a Type / TypeAlias whose `owning_scope` is
-    // this scope (i.e. it names a nested type declared inside the
-    // primary), `substitute` drops the pin so the post-substitution
-    // re-resolve binds it to the instance's nested counterpart
-    // instead of the primary's still-dependent original.
-    const Scope* primary_class_scope = nullptr;
+    // CB-75's `primary_class_scope` is GONE (C-2): the pin-drop rule no
+    // longer needs an anchor scope handed in from the caller, because it
+    // asks `scope_inside_template(decl->owning_scope)` — the same
+    // question for every scope of the template, not just the primary's
+    // class body, and answerable for a FUNCTION template too (where this
+    // struct was never populated at all).
 };
 using InjectedClassNameMap = InjectedClassName;
 

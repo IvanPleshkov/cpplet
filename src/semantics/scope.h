@@ -115,3 +115,17 @@ struct Scope {
 };
 
 const char* scope_kind_name(ScopeKind kind);
+
+// C-2 (docs/design/consolidation/instance-aliases.md) — true when `s`
+// is, or is nested inside, a template's parameter scope. Everything
+// declared there is part of a TEMPLATE, so its meaning is per instance:
+// `substitute` refuses to carry a pin to such a declaration across the
+// template boundary, and `mark_dependent_aliases` (C-1a) uses the same
+// question to decide which aliases are dependent. ONE predicate, so the
+// two cannot drift.
+inline bool scope_inside_template(const Scope* s) {
+    for (; s; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams) return true;
+    }
+    return false;
+}

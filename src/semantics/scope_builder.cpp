@@ -2905,14 +2905,10 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
 // substituted — so it stays concrete and the instance's own requests
 // still fire.
 
-// True when `s` is (or is nested inside) a template's parameter scope,
-// i.e. the declaration lives in a template's own scope chain.
-bool inside_template_scope(const Scope* s) {
-    for (; s; s = s->parent) {
-        if (s->kind == ScopeKind::TemplateParams) return true;
-    }
-    return false;
-}
+// "Is this declaration part of a template?" now lives in scope.h as
+// `scope_inside_template` — C-2 asks the SAME question in `substitute`
+// to decide which pins may cross the template boundary, and the two
+// answers must not drift.
 
 // Unqualified type lookup for the target walk: the first scope up the
 // chain that declares `nm` wins, mirroring `find_concept_in_scope`.
@@ -2970,26 +2966,23 @@ void mark_dependent_aliases(SymbolTable& st) {
             && d->ast_node->kind != NodeKind::UsingAliasDecl) {
             continue;
         }
-        // CLASS-scope aliases only, for now. A FUNCTION-template's
+        // ANY scope inside the template's own chain — C-2. C-1a had to
+        // restrict this to CLASS scopes because a FUNCTION-template's
         // block-scope alias (`using D = iterator_traits<It>::
-        // difference_type;` in `push_heap`, cb74) is the same shape,
-        // but its pin SURVIVES into the instance: `substitute`'s CB-75
-        // rule drops a pin only when the owning scope is the primary's
-        // CLASS body (substitute.cpp), so every consumer of
-        // `Declaration::is_dependent` would keep reading the PRIMARY's
-        // alias inside the instance and answer "dependent" forever —
-        // `intrinsics.cpp`'s trait fold bails outright
-        // (tests/unit/tree_interp/intrinsic_trait_body_local_alias).
-        // Dropping that pin is C-2 of docs/design/consolidation/
-        // instance-aliases.md; until it lands, marking a block-scope
-        // alias dependent would turn a working answer into a
-        // Placeholder. C-1a therefore covers the class-scope shapes,
-        // which the recon measured as the whole of the decoy traffic
-        // bar one alias (`D`, 750 of 40 118 hits).
-        if (!d->owning_scope || d->owning_scope->kind != ScopeKind::Class) {
-            continue;
-        }
-        if (!inside_template_scope(d->owning_scope)) continue;
+        // difference_type;` in `push_heap`, cb74) kept its pin across
+        // the template boundary: `substitute`'s CB-75 rule dropped a pin
+        // only when the owning scope WAS the primary's class body, so
+        // every `Declaration::is_dependent` consumer went on reading the
+        // PRIMARY's alias inside the instance and answered "dependent"
+        // forever (`intrinsics.cpp`'s trait fold bailed outright —
+        // tests/unit/tree_interp/intrinsic_trait_body_local_alias, and
+        // tests/unit/multi_input/tri_distinct_std SEGVed). C-2 replaced
+        // CB-75 with "no pin survives the template boundary", so a
+        // block- / function- / nested-class-scope alias now re-resolves
+        // to the instance's own grafted copy and the restriction is gone.
+        // The recon puts the block-scope share at 750 of 40 118 hits,
+        // all of them the cb74 `D` in make/push/pop_heap.
+        if (!scope_inside_template(d->owning_scope)) continue;
         if (!alias_target_of(*d->ast_node)) continue;
         aliases.push_back(d);
     }

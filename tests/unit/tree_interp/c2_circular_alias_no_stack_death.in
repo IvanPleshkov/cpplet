@@ -1,0 +1,43 @@
+// #1066 / C-2 — a CIRCULAR alias must not kill the compiler.
+// `substitute` produces one whenever a template parameter is bound to
+// the NAME of an alias declared in the very body being substituted:
+// deducing `M` from `a`, whose declared type is the block alias `R`,
+// files `lcm<R>` and rewrites its body's `using R = typename ct<M>::
+// type;` into `using R = typename ct<R>::type;`. C-2 re-resolves the
+// instance's NameRef to THAT alias (no pin survives the template
+// boundary), and both alias expanders — the canonical speller's peel
+// and instantiate.cpp's CB-212 reduce hook — recursed through it until
+// the stack died (SIGSEGV on `#include <numeric>` alone, and on
+// tests/unit/multi_input/tri_distinct_std). `canonical::
+// AliasExpansionGuard` is the shared cut. The program itself is
+// ordinary: what is pinned here is that it still COMPILES AND RUNS.
+// 42 = ran to the end and passed; 50+ names the failing check.
+
+template <class M> struct ct { using type = M; };
+
+template <class M> M gcd(M m, M n) {
+    using R = typename ct<M>::type;
+    R a = m;
+    R b = n;
+    while (b != 0) {
+        R t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+template <class M> M lcm(M m, M n) {
+    using R = typename ct<M>::type;
+    R a = m;
+    R b = n;
+    R g = gcd(a, b);
+    return (a / g) * b;
+}
+
+int main() {
+    if (gcd(12, 18) != 6) return 50;
+    if (lcm(4, 6) != 12) return 51;
+    if (lcm(21L, 6L) != 42L) return 52;
+    return 42;
+}

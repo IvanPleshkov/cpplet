@@ -359,6 +359,60 @@ bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg);
 // a namespace/global-scope alias — cb105).
 const Node* peel_alias_target(const Node& head);
 
+// #1066 / C-2 — ONE cycle cut for alias EXPANSION, shared by the two
+// re-entrant expanders: this engine's peel (`peel_under` +
+// `spell_impl`, which spells the peeled target and so can arrive back
+// at the same alias through the target's own argument positions) and
+// instantiate.cpp's CB-212 reduce hook (whose result is spelled
+// through the same hook again). Neither had a cycle cut, so a
+// CIRCULAR alias — `using R = typename ct<R>::type;`, which
+// substitution produces whenever a template parameter is bound to the
+// name of an alias declared in that same body — recursed until the
+// stack died.
+//
+// Hold one of these across the expansion of an alias's target; while
+// it is alive, `entered()` is false for that same Declaration, so the
+// inner site spells the literal alias name (a stable key) instead of
+// looping. A mutual cycle (`A -> B -> A`) is cut the same way.
+//
+// The Declaration key is the WHOLE cut — there is deliberately no depth
+// backstop, because a silent depth cut would spell a bare alias name
+// into a key with no diagnostic, i.e. mint the very kind of decoy this
+// family exists to remove. It is sufficient: every site that consults
+// the guard refuses to expand anything when the key is null.
+//   * `spell_impl`'s two peels key on `head_decl(n)` and then call
+//     `peel_under` -> `peel_alias_target`, whose first act is
+//     `head_decl(*cur)`; a null decl (or one whose `ast_node` is not a
+//     `UsingAliasDecl` / `TypedefDecl`) returns nullptr, so a null key
+//     means no peel and nothing to re-enter.
+//   * `alias_reduce_hook` keys on `a.resolved_decl`. The ONE reducer
+//     that recurses back into spelling, `try_reduce_alias_nameref`,
+//     requires `resolved_decl` on its first hop — the same pointer.
+//     The other three carry their own bounds:
+//     `try_reduce_alias_template_id_impl` caps at depth 8,
+//     `try_reduce_plain_alias_tid` goes through `peel_alias_target`'s
+//     4-hop chase, and `try_reduce_decltype_arg` does not chase aliases.
+// Chain LENGTH is therefore never what the guard measures: a 70-deep
+// typedef chain and a 70-deep alias-template chain spell byte-identically
+// with and without it (#1066 review, probes p5/p6). Only a true cycle
+// reaches it, and a cycle always re-enters one Declaration.
+//
+// The state is a plain process-wide static, not `thread_local`: cpplet
+// compiles on one thread, and the two askers are both inside that one
+// pipeline.
+class AliasExpansionGuard {
+public:
+    explicit AliasExpansionGuard(const ::Declaration* alias_decl);
+    ~AliasExpansionGuard();
+    AliasExpansionGuard(const AliasExpansionGuard&) = delete;
+    AliasExpansionGuard& operator=(const AliasExpansionGuard&) = delete;
+    bool entered() const { return entered_; }
+
+private:
+    const ::Declaration* decl_ = nullptr;
+    bool entered_ = false;
+};
+
 // #657 — enclosing-CLASS qualification for a nested type. When `d`
 // is declared directly inside a class (or a chain of classes),
 // appends `Outer::[Inner::…]` — outermost first — and returns true.

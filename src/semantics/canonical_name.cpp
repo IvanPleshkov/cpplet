@@ -4,6 +4,7 @@
 #include "semantics/fold_constants.h"
 #include "semantics/scope.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -376,6 +377,40 @@ const Node* peel_alias_target(const Node& head) {
         ++peel;
     }
     return nullptr;
+}
+
+// The cycle cut declared in canonical_name.h. One process-wide stack
+// of the alias Declarations whose targets are currently being spelled
+// / reduced; re-entering one is refused so the inner site falls back
+// to the literal alias name.
+namespace {
+std::vector<const ::Declaration*>& alias_expansion_active() {
+    // Single-threaded compiler — see the note in canonical_name.h.
+    static std::vector<const ::Declaration*> active;
+    return active;
+}
+}  // namespace
+
+AliasExpansionGuard::AliasExpansionGuard(const ::Declaration* alias_decl) {
+    if (!alias_decl) {
+        // Nothing to key on — and, at every call site, nothing that can
+        // expand either (canonical_name.h). Enter without recording.
+        entered_ = true;
+        return;
+    }
+    std::vector<const ::Declaration*>& active = alias_expansion_active();
+    if (std::find(active.begin(), active.end(), alias_decl)
+        != active.end()) {
+        return;
+    }
+    decl_ = alias_decl;
+    entered_ = true;
+    active.push_back(decl_);
+}
+
+AliasExpansionGuard::~AliasExpansionGuard() {
+    if (!decl_) return;
+    alias_expansion_active().pop_back();
 }
 
 namespace {
@@ -983,11 +1018,22 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // literal alias name. This keeps the canonical key
             // stable when the underlying type isn't yet expressible
             // by this helper, instead of leaking `<expr>` markers.
-            if (const Node* tgt = peel_under(n, c)) {
-                std::string scratch;
-                if (spell_impl(*tgt, scratch, c, pos)) {
-                    out += scratch;
-                    return true;
+            {
+                // #1066 — the peel is re-entrant: `spell_impl(*tgt)`
+                // spells the target's own argument positions, and a
+                // CIRCULAR alias (`using R = typename ct<R>::type;`)
+                // arrives back at this same NameRef. Hold the guard
+                // across the recursive spell so the inner arrival
+                // spells the literal name instead of looping.
+                AliasExpansionGuard peel_guard(head_decl(n));
+                if (peel_guard.entered()) {
+                    if (const Node* tgt = peel_under(n, c)) {
+                        std::string scratch;
+                        if (spell_impl(*tgt, scratch, c, pos)) {
+                            out += scratch;
+                            return true;
+                        }
+                    }
                 }
             }
             // #657 — a class-NESTED Type spells with its enclosing-
@@ -1036,11 +1082,14 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 // there and its leaf NameRef is left unstamped, so a
                 // leaf-only peel saw "not an alias" and filed
                 // `Vec<app::NP, …>` next to the real key.
-                if (const Node* tgt = peel_under(n, c)) {
-                    std::string scratch;
-                    if (spell_impl(*tgt, scratch, c, pos)) {
-                        out += scratch;
-                        return true;
+                AliasExpansionGuard peel_guard(head_decl(n));
+                if (peel_guard.entered()) {
+                    if (const Node* tgt = peel_under(n, c)) {
+                        std::string scratch;
+                        if (spell_impl(*tgt, scratch, c, pos)) {
+                            out += scratch;
+                            return true;
+                        }
                     }
                 }
             }

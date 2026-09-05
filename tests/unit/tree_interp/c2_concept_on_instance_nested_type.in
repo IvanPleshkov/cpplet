@@ -1,0 +1,30 @@
+// C-2 — a concept evaluated on an INSTANCE's nested type. Concept
+// evaluation is one of the consumers that reads `resolved_decl` on a
+// substituted argument (the comment at substitute.cpp #472 site 2), so
+// the wider pin-drop has to leave it a decidable answer: the nested type
+// reached through `holder<int>::node` must be the INSTANCE's grafted
+// `node` (which has `v`), never the primary's still-dependent one.
+// 42 = ran to the end and passed; 50+ names the failing check.
+
+template <class T> concept HasV = requires(T& t) { t.v; };
+template <class T> concept HasW = requires(T& t) { t.w; };
+
+template <class T>
+struct holder {
+    struct node { T v; };
+    struct leaf { };
+    using elem = T;
+};
+
+int main() {
+    int r = 0;
+    if (!HasV<holder<int>::node>)  return 50;   // the instance's nested type has `v`
+    if ( HasW<holder<int>::node>)  return 51;
+    if ( HasV<holder<int>::leaf>)  return 52;
+    if (!HasV<holder<char>::node>) return 53;   // a second instance decides on its own
+    holder<int>::node n;
+    n.v = 42;
+    r = n.v;
+    if (r != 42) return 54;
+    return 42;
+}

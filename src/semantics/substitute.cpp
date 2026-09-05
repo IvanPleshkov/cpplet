@@ -417,28 +417,35 @@ NodePtr walk(const Node& subtree,
     // this: intrinsics like `__is_base_of(B, B)` consult
     // `resolved_decl` on the substituted arg to look the class up
     // without a follow-up scope walk.
-    if (subtree.resolved_decl) {
-        // Nested types declared inside the primary's class scope —
-        // `struct outer<T> { struct nested { ... }; ... };`'s
-        // `nested` Declaration is reachable from the primary's
-        // class scope only. Carrying the primary's nested Decl
-        // forward as `resolved_decl` on a substituted NameRef
-        // points the post-substitution body at the primary's
-        // (dependent) nested instead of the INSTANCE's nested,
-        // and downstream type lookup / member access fails because
-        // outer<int>'s `nested` is a different Declaration. Drop
-        // the pin so the mark_dependent_names re-walk re-resolves
-        // the NameRef against the instance's class scope. CB-75.
-        const Scope* d_scope = subtree.resolved_decl->owning_scope;
-        const bool inside_primary_class =
-            injected.primary_class_scope
-            && d_scope == injected.primary_class_scope;
-        if (inside_primary_class
-            && (subtree.resolved_decl->kind == DeclKind::Type
-                 || subtree.resolved_decl->kind == DeclKind::TypeAlias)) {
-            // Skip — let re-resolution at instance scope pin this.
-        } else
-        switch (subtree.resolved_decl->kind) {
+    // C-2 (docs/design/consolidation/instance-aliases.md): NO PIN
+    // SURVIVES THE TEMPLATE BOUNDARY. A pin to a DEPENDENT declaration,
+    // or to any declaration owned by a scope inside a template's own
+    // scope chain, names something whose identity is per-instance;
+    // carrying it points the post-substitution body at the PRIMARY's
+    // declaration, whose target still mentions the template parameter.
+    // Everything dropped here is re-resolved against the instance's own
+    // grafted scopes by the ONE re-resolution at instantiate.cpp
+    // (`resolve_ambiguous` + `mark_dependent_names(st, *inst->tree)`),
+    // where the same name is a concrete declaration — or dependent
+    // again, for a nested template, and then the rule repeats.
+    //
+    // This subsumes CB-75, which applied the identical reasoning to
+    // exactly ONE scope, the primary's class body: `struct outer<T> {
+    // struct nested { … }; };`'s `nested` Declaration is reachable from
+    // the primary's class scope only, and downstream type lookup /
+    // member access failed because `outer<int>`'s `nested` is a
+    // different Declaration. The evidence was right; the scope was one
+    // of many. A nested class's alias and a function template's
+    // block-scope `using D = …` (cb74's `push_heap`) are the same shape
+    // one scope deeper, and were carried until now.
+    //
+    // ONE predicate — does this pin stay inside its own template? — and
+    // ONE switch saying which kinds are worth carrying when it does.
+    const Declaration* rd = subtree.resolved_decl;
+    const bool pin_survives_boundary =
+        rd && !rd->is_dependent && !scope_inside_template(rd->owning_scope);
+    if (pin_survives_boundary) {
+        switch (rd->kind) {
             case DeclKind::Type:
             case DeclKind::TypeAlias:
             case DeclKind::Namespace:

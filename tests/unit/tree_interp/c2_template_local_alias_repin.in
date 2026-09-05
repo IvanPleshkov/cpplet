@@ -1,0 +1,32 @@
+// C-2 (docs/design/consolidation/instance-aliases.md) — NO PIN SURVIVES
+// THE TEMPLATE BOUNDARY. A FUNCTION template's BLOCK-scope alias whose
+// target names a dependent `typename` (cb74's `using D = typename
+// iterator_traits<It>::difference_type;` in `push_heap`, reduced).
+// Before C-2, `substitute` carried the NameRef's pin to the PRIMARY's
+// `D`, whose target still mentions `It`, so every instance read the
+// generic alias instead of its own grafted one.
+// 42 = ran to the end and passed; 50+ names the failing check.
+
+template <class T>
+struct box { using type = T; };
+
+template <class It>
+int probe(It v) {
+    using D = typename box<It>::type;   // dependent block alias
+    using D2 = D;                       // alias of a block alias
+    D2 d = (D2)v;
+    d = (D2)(d + (D2)1);
+    {
+        using D = int;                  // a nested block SHADOWS it
+        D k = 100;
+        if (k != 100) return -1;
+    }
+    return (int)d;
+}
+
+int main() {
+    if (probe<int>(41) != 42) return 50;    // D = int
+    if (probe<char>('A') != 66) return 51;  // D = char, 'A' + 1 == 'B'
+    if (probe<long>(9) != 10) return 52;    // D = long
+    return 42;
+}

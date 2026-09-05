@@ -1,0 +1,25 @@
+// C-2 — an alias declared in a NESTED class of a class template, naming
+// the OUTER template's parameter, used inside a member body. CB-75 only
+// dropped a pin whose owning scope WAS the primary's class body, so this
+// one scope deeper kept pointing at the primary's `value` (target `T`).
+// 42 = ran to the end and passed; 50+ names the failing check.
+
+template <class T>
+struct outer {
+    struct inner {
+        using value = T;                 // alias in a nested class
+        using twice_t = value;           // chained inside the nested class
+        twice_t twice(value x) { return (twice_t)(x + x); }
+    };
+    inner make() { inner i; return i; }
+};
+
+int main() {
+    outer<int>::inner i;
+    if (i.twice(21) != 42) return 50;
+    outer<long>::inner j;
+    if (j.twice(20) != 40) return 51;
+    outer<char> o;
+    if (o.make().twice('!') != 66) return 52;   // '!' == 33
+    return 42;
+}

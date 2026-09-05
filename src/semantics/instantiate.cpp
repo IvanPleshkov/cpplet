@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 // CB-212: forward decl of the exported reducer. Defined further
 // below at file scope (after `build_mapping`). Re-declared at
@@ -2457,8 +2458,42 @@ NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
 
 }  // namespace
 
+// #1066 / C-2 — the reduce hook is RE-ENTRANT and had no cycle cut.
+// Every reducer below can hand back a tree whose own argument
+// positions the canonical speller then spells THROUGH this same hook
+// (canonical_name.cpp `spell_arg_via_hook`), so a CIRCULAR alias
+// recurses until the stack dies: `using R = typename ct<R>::type;`
+// reduces `R` to a shape containing `R`, which reduces again.
+//
+// Such an alias is not hypothetical. A function-template instance
+// keyed on a dependent alias NAME (`lcm<R>` — the #854 SCOPE-2
+// "bare renaming" hatch, written when a dependent NameRef could only
+// be a template PARAMETER and now also admitting a dependent alias,
+// see `is_bare_dependent_name`) substitutes `M -> R` into the very
+// body that declares `R`, and the substituted alias names itself.
+// The decoy predates C-2 (`cpplet.prefix` files it too); what C-2
+// changes is that the instance's NameRef now re-resolves to that
+// grafted self-referential alias instead of keeping a pin to the
+// primary's `R`, whose still-dependent target stopped the walk by
+// accident. Removing the decoy is C-4's job (the gate as an
+// assertion); refusing to loop on a circular alias is this
+// function's, and belongs here whatever admits the alias.
+//
+// The cut is `canonical::AliasExpansionGuard` — ONE mechanism shared
+// with the speller's own peel, which is re-entrant for exactly the
+// same reason. It is keyed on the alias DECLARATION and has no depth
+// backstop on purpose (a silent depth cut would spell a bare alias
+// name into a key, i.e. mint a decoy); the key is sufficient because
+// the only reducer below that recurses back into spelling,
+// `try_reduce_alias_nameref`, requires `resolved_decl` on its first
+// hop — the same pointer the guard holds — while the other three
+// carry their own bounds (`try_reduce_alias_template_id_impl` depth 8,
+// `try_reduce_plain_alias_tid` through `peel_alias_target`'s 4 hops,
+// `try_reduce_decltype_arg` no alias chase). See canonical_name.h.
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
     return [&st](const Node& a) -> NodePtr {
+        canonical::AliasExpansionGuard guard(a.resolved_decl);
+        if (!guard.entered()) return nullptr;
         if (NodePtr r = try_reduce_alias_template_id(a, st)) return r;
         if (NodePtr r = try_reduce_decltype_arg(a, st)) return r;
         if (NodePtr r = try_reduce_alias_nameref(a, st)) return r;
@@ -4172,28 +4207,15 @@ Instance* materialize_one(const Node& template_decl,
                 injected.synth_template_id = synth.get();
                 injected.name = primary->name;
                 injected.decls[primary] = synth.get();
-                if (Scope* class_scope =
-                        st.scope_for(primary->ast_node)) {
-                    // `scope_for(primary->ast_node)` can return the
-                    // TemplateParams wrapper interposed between the
-                    // outer scope and the class body. The substitute
-                    // walk compares an inner Decl's `owning_scope`
-                    // against this value to decide whether to drop a
-                    // primary-class-scope pin (CB-75 — nested types
-                    // inside `outer<T>`). Drill through TemplateParams
-                    // to land on the actual class body scope, so the
-                    // primary's `nested` Decl (owning_scope == class
-                    // body) matches.
-                    if (class_scope->kind != ScopeKind::Class) {
-                        for (Scope* c : class_scope->children) {
-                            if (c && c->kind == ScopeKind::Class) {
-                                class_scope = c;
-                                break;
-                            }
-                        }
-                    }
-                    injected.primary_class_scope = class_scope;
-                }
+                // CB-75's `injected.primary_class_scope` used to be
+                // computed here — `scope_for(primary->ast_node)` drilled
+                // through the interposed TemplateParams wrapper so
+                // substitute could compare an inner Decl's owning scope
+                // against the primary's class BODY. C-2 replaced that
+                // one-scope comparison with `scope_inside_template`
+                // (scope.h), which needs no anchor: the TemplateParams
+                // wrapper this code drilled PAST is exactly what the
+                // predicate looks for.
                 // The class scope also holds Function-kind Declarations
                 // for the ctors, all registered under the class's bare
                 // name. Inside the body, lookup of `Box` from a method
