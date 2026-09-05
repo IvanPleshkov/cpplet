@@ -1,0 +1,40 @@
+// #1176 round 2 — BOTH same-named owners instantiated in one TU.
+// `scan_for_requests`'s `templates` map is keyed by the BARE template
+// name and #357's picker disambiguates by NAMESPACE only, so
+// `Other::Box<int*>` was built from `Outer::Box` and filed under the
+// first owner's key. Following the head's own `resolved_decl` fixes
+// the key; the IR class name has to follow it too, or the two
+// instances collide again one phase later (both were named
+// `Box<int*>`, and every by-name class lookup took whichever was
+// collected first — the shape the round-1 test dodged by naming only
+// the second owner).
+struct Outer {
+    template <class It> class Box {
+        It cur_;
+      public:
+        Box(It c) : cur_(c) {}
+        int tag() const { return 1; }
+        It cur() const { return cur_; }
+    };
+};
+
+struct Other {
+    template <class It> class Box {
+        It cur_;
+      public:
+        Box(It c) : cur_(c) {}
+        int tag() const { return 2; }
+        It cur() const { return cur_; }
+    };
+};
+
+int main() {
+    int v = 1;
+    Outer::Box<int*> b(&v);
+    Other::Box<int*> o(&v);
+    if (b.tag() != 1) return 50;        // 50: Outer's instance ran Other's body
+    if (o.tag() != 2) return 51;        // 51: Other's instance ran Outer's body
+    if (b.cur() != &v) return 52;       // 52: the inner argument was lost
+    if (o.cur() != &v) return 53;       // 53: ditto, second owner
+    return 42;
+}

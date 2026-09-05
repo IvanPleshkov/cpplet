@@ -270,9 +270,21 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   name in the primary's / namespace scope, so two outer instances share
   ONE Declaration and a receiver typed `Outer<char>::Box<int*>` runs
   `Outer<int>`'s body with a correct, distinct KEY — a loud trap becomes a
-  silent wrong body. The fix is the invariant itself: a nested instance
-  is a member of its OUTER INSTANCE and lives in that instance's grafted
-  scope (round 2). Also C-3's: a non-type argument naming a static member
+  silent wrong body. Round 2 found the real site one phase later: the
+  Declarations were never shared (`--dump-instance-symbols` shows a
+  `Box<int*>` inside `Outer<int>` AND inside `Outer<char>`) — the IR was
+  what collided: `qualify_class_names` (ir/lower_collect.cpp) skipped
+  every name containing `<` ("an instance's name IS the key", A6's rule,
+  true until the key gained `Outer<int>::`), so two instances were two IR
+  classes with ONE name. Now the walk qualifies a class whose owner chain
+  is class-template instances by the owners' own names — the key site's
+  walk, so key and IR name are one string by construction (verified on
+  297 names, 0 exceptions) — `lower_type` gains a qualifier-prefixed
+  class probe (before CB-206's ambiguous suffix retry), and the wait is
+  bounded by queue PROGRESS so `A<int>::B<char>::C<long>` files its full
+  chain. Left: a NON-template nested class of an instance still gets a
+  bare IR name (#1190, latent); an ownerless key raised inside another
+  primary with no `outer_use_site` (F5) is C-4's. Also C-3's: a non-type argument naming a static member
   spells the member's NAME (`Arr<n>` shared by `Box<int>` and `Box<char>`,
   #1186) — C-3b: a non-type argument is its per-instance VALUE
   ([temp.type]/1), folded from the instance, never from the primary

@@ -1,0 +1,20 @@
+// #1175 shape (1) — the KEY of a class template nested in a class
+// TEMPLATE must carry the outer INSTANCE, not the outer primary's
+// name: `Outer<int>::Box<int*>` and `Outer<char>::Box<int*>` are two
+// instances. Before the fix both were filed under one decoy key
+// `Outer::Box<int*>` and the second silently reused the first's body.
+template <class O> struct Outer {
+    template <class It> struct Box {
+        It cur_;
+        O tag_;
+        Box(It c) : cur_(c), tag_(O(3)) {}
+        O tag() const { return tag_; }
+    };
+};
+
+int main() {
+    int v = 1;
+    Outer<int>::Box<int*> a(&v);
+    Outer<char>::Box<int*> b(&v);
+    return a.tag() == 3 && b.tag() == (char)3 && *a.cur_ == 1 ? 42 : 50;
+}

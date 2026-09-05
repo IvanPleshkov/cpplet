@@ -201,6 +201,47 @@ void Lowerer::qualify_class_names(std::size_t from) {
         // filed under) is likewise left alone — the qualification is
         // already there. `Class::leaf` therefore always holds the
         // string the ClassDecl spelled, prefix or no prefix.
+        // #1175 round 2 — the ONE case where an instance's own name is
+        // NOT already the registry key: a class template nested in a
+        // class-template INSTANCE. `materialize_one` files it under
+        // `Outer<int>::Box<int*>` (CB-214 threads `outer_class_inst`)
+        // but rewrites the substituted ClassDecl's name slot to the
+        // BARE `Box<int*>`, because that is the spelling a
+        // scope-relative lookup through the outer instance's grafted
+        // scope asks for. So `Outer<int>::Box<int*>` and
+        // `Outer<char>::Box<int*>` — two instances, two Declarations,
+        // two scopes — produced TWO IR classes with ONE name, and
+        // every by-name class lookup landed on whichever was collected
+        // first: the second outer silently ran the first's body
+        // (#1175), and the same collision made a two-owner
+        // `Outer::Box` / `Other::Box` TU trap (#1176). Re-qualifying
+        // here puts the IR name back on the key. NOT through
+        // `spell_owner_class_prefix`: that helper deliberately REFUSES
+        // a materialised instance as owner (the self-nesting guard —
+        // routing this through it moves 66 of 1520 captures worse,
+        // measured in A9d), while a key-head owner must be spelled by
+        // its own name. Same walk, same spelling as the key site.
+        if (cls->name.find("::") == std::string_view::npos
+            && cls->name.find('<') != std::string_view::npos) {
+            std::string inst_prefix;
+            for (const Scope* sc = d->owning_scope;
+                 sc && sc->kind == ScopeKind::Class; ) {
+                const Declaration* owner = sc->owning_decl;
+                if (!owner || owner->name.empty()
+                    || !owner->is_specialization
+                    || owner->name.find('<') == std::string::npos) {
+                    break;
+                }
+                inst_prefix.insert(0, "::");
+                inst_prefix.insert(0, std::string(owner->name));
+                sc = owner->owning_scope;
+            }
+            if (!inst_prefix.empty()) {
+                inst_prefix.append(cls->name.data(), cls->name.size());
+                cls->name = st_.intern(inst_prefix);
+                continue;
+            }
+        }
         if (cls->name.find('<') != std::string_view::npos) continue;
         if (cls->name.find("::") != std::string_view::npos) continue;
         std::string prefix;

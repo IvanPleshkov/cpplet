@@ -1279,6 +1279,17 @@ struct Request {
     // on the substituted ctor and breaking iteration through
     // any view that wraps `iterator_impl<bool>`.
     const Node* outer_use_site = nullptr;
+    // #1175 — the value of the queue loop's `created` counter the
+    // last time this request was pushed to the back waiting for its
+    // `outer_use_site` instance; -1 = never waited. The wait is
+    // granted again only while the loop is making PROGRESS (some
+    // other request materialised something since), so a chain
+    // `A<int>::B<char>::C<long>` can wait as many rounds as it has
+    // levels, while an outer that never materialises costs one
+    // fruitless pass and then runs unchanged. A fixed budget cannot
+    // do both: one round is too few for depth 3 (round 2's review,
+    // F4) and any constant is arbitrary.
+    int outer_waited_at = -1;
 };
 
 // #845 — make instance-registry keys independent of default-fill
@@ -1381,6 +1392,42 @@ const Node* pinned_function_template(const Node& tid) {
         if (template_wrapped_decl(*td) == d->ast_node) return td;
     }
     return nullptr;
+}
+
+// #1176 — the CLASS-template declaration a qualified TemplateId head
+// is PINNED to, when that pin names a class template owned by a CLASS
+// scope. `templates` is keyed by the BARE name, so two class templates
+// of the same name nested in DIFFERENT classes (`Outer::Box` and
+// `Other::Box`) collide there and the scanner instantiated whichever
+// was collected first: `Other::Box<int*>` was filed under the FIRST
+// owner's key (`Outer::Box<int*, eq<void>>`), so its member template's
+// receiver lookup missed and every member reference lowered to a
+// Placeholder. #357's `pick_namespaced_template` cannot see this — it
+// follows a NAMESPACE qualifier and both owners sit in the global
+// namespace. The resolver already wrote the answer on the head
+// (`QualifiedName -> Box@23:5`); follow it.
+//
+// Deliberately narrow, so an unambiguous TU keys byte-identically:
+// only a QualifiedName head, only a pin whose OWNER is a class scope
+// (a namespace-scope clash stays #357's), never an explicit
+// specialization (those must keep going through the primary), and only
+// when the wrapped ClassDecl carries the same bare name.
+const Node* pinned_class_template(const Node& tid, std::string_view nm) {
+    if (tid.children.empty() || !tid.children[0]) return nullptr;
+    const Node& head = *tid.children[0];
+    if (head.kind != NodeKind::QualifiedName) return nullptr;
+    const Declaration* d = head.resolved_decl;
+    if (!d && !head.children.empty() && head.children.back()) {
+        d = head.children.back()->resolved_decl;
+    }
+    if (!d || d->is_specialization) return nullptr;
+    if (!d->is_template || !d->template_decl_node) return nullptr;
+    const Scope* own = d->owning_scope;
+    if (!own || own->kind != ScopeKind::Class) return nullptr;
+    const Node* w = template_wrapped_decl(*d->template_decl_node);
+    if (!w || w->kind != NodeKind::ClassDecl) return nullptr;
+    if (template_decl_name(*w) != nm) return nullptr;
+    return d->template_decl_node;
 }
 
 void scan_for_requests(const Node& n,
@@ -1519,6 +1566,11 @@ void scan_for_requests(const Node& n,
                 const Node* picked = pick_namespaced_template(*n.children[0],
                                                                nm);
                 const Node* chosen = picked ? picked : it->second;
+                // #1176 — a CLASS-scope owner is invisible to the
+                // namespace picker above; the head's own pin decides.
+                if (const Node* owned = pinned_class_template(n, nm)) {
+                    chosen = owned;
+                }
                 // #742: `templates` holds ONE declaration per bare
                 // name, so for an overloaded FUNCTION template this
                 // scanner always instantiated the arm collected
@@ -3734,11 +3786,30 @@ Instance* materialize_one(const Node& template_decl,
     // collision-prone `V::eb<int, int>`), and downstream lookups can
     // find the right IR class via the substituted prefix.
     if (outer_class_inst && !outer_class_inst->name.empty()) {
+        // #1175 round 2 (F4) — the outer instance's own Declaration
+        // name is the BARE canonical whenever IT is itself nested in
+        // an instance (that rename is what a scope-relative lookup
+        // through the grafted scope needs), so taking it alone filed
+        // `A<int>::B<char>::C<long>` as `B<char>::C<long int>` — the
+        // three-level shape the round-1 fix did not reach. Walk the
+        // owner chain instead, exactly as `qualify_class_names`
+        // (ir/lower_collect.cpp) walks it for the IR class name, so
+        // the key and the IR name are the same string by construction.
         std::string prefixed;
-        prefixed.reserve(outer_class_inst->name.size() + 2 + canonical.size());
         prefixed.append(outer_class_inst->name.data(),
                          outer_class_inst->name.size());
         prefixed.append("::");
+        for (const Scope* sc = outer_class_inst->owning_scope;
+             sc && sc->kind == ScopeKind::Class; ) {
+            const Declaration* up = sc->owning_decl;
+            if (!up || up->name.empty() || !up->is_specialization
+                || up->name.find('<') == std::string_view::npos) {
+                break;
+            }
+            prefixed.insert(0, "::");
+            prefixed.insert(0, std::string(up->name));
+            sc = up->owning_scope;
+        }
         prefixed.append(canonical);
         canonical = std::move(prefixed);
     } else if (Declaration* func_decl =
@@ -4751,6 +4822,31 @@ int instantiate_all(SymbolTable& st,
         Request req = std::move(queue.front());
         queue.pop_front();
 
+        // #1175 — ORDER. `scan_for_requests` pushes a TemplateId's own
+        // request BEFORE it recurses into the head, so the inner
+        // request of `Outer<int>::Box<int*>` is dequeued while
+        // `Outer<int>` is still further down the queue. The CB-214
+        // block below then looked the outer up, missed, and left
+        // `outer_class_inst` null — so the key lost the outer
+        // INSTANCE's identity and both `Outer<int>::Box<int*>` and
+        // `Outer<char>::Box<int*>` were filed under the one key
+        // `Outer::Box<int*, eq<void>>` (the else-branch owner walk
+        // spells the primary's NAME), the second silently reusing the
+        // first's body. Let the outer go first: push this request to
+        // the back ONCE. It is a wait, not a dependency — an outer
+        // that never materialises just runs this request unchanged on
+        // the second visit.
+        if (req.outer_waited_at != created && req.outer_use_site
+            && req.outer_use_site->kind == NodeKind::TemplateId
+            && !queue.empty()) {
+            std::string wait_canon;
+            spell_with_st(*req.outer_use_site, wait_canon, st);
+            if (!wait_canon.empty() && !registry.find(wait_canon)) {
+                req.outer_waited_at = created;
+                queue.push_back(std::move(req));
+                continue;
+            }
+        }
         // #845 — nested arg TIDs get their defaults BEFORE the outer's
         // key is first spelled (see prefill_nested_arg_defaults).
         if (req.template_id && req.template_id->children.size() >= 2

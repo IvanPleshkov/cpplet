@@ -1,0 +1,34 @@
+// #1175 shape (1) — the OUTER INSTANCE's identity, end to end.
+// `scan_for_requests` pushes a TemplateId's own Request BEFORE
+// recursing into its head, so `Outer<int>::Box<int*>` was dequeued
+// while `Outer<int>` was still in the queue: CB-214's outer probe
+// missed, the key fell back to the PRIMARY's name `Outer::Box<int*>`,
+// and `Outer<char>::Box<int*>` silently reused that one instance.
+// The request now waits for its outer while the queue makes progress.
+//
+// Round 2: the discriminating values are chosen so that no check can
+// pass by coincidence — `O(300)` differs from `char(300)` (== 44),
+// and `sizeof(O)` / a plain `O` field are the two other ways the
+// outer parameter reaches the body. An earlier version compared
+// `(char)3`, which is 3 in both instances and so could not fail.
+template <class O> struct Outer {
+    template <class It> struct Box {
+        It cur_;
+        O tag_;
+        Box(It c) : cur_(c), tag_(O(300)) {}
+        O tag() const { return tag_; }
+        unsigned long width() const { return sizeof(O); }
+    };
+};
+
+int main() {
+    int v = 1;
+    Outer<int>::Box<int*> a(&v);
+    Outer<char>::Box<int*> b(&v);
+    if (a.tag() != 300) return 50;              // 50: O never became int
+    if (b.tag() != (char)300) return 51;        // 51: Outer<char> ran Outer<int>'s body
+    if (a.width() != sizeof(int)) return 52;    // 52: sizeof(O) took the wrong O
+    if (b.width() != sizeof(char)) return 53;   // 53: ditto, second instance
+    if (*a.cur_ != 1) return 54;                // 54: the inner arg was lost
+    return 42;
+}

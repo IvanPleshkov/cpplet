@@ -1,0 +1,33 @@
+// #1175 round 2 (F4) — three levels. The one-shot wait of round 1 was
+// spent by the innermost request before its own outer existed, so
+// `A<int>::B<char>::C<long>` was filed as the ownerless
+// `B<char>::C<long int>`. The wait is now bounded by queue PROGRESS
+// (re-queue while something is still materialising; stop only when a
+// full pass adds nothing), and the key site walks the whole owner
+// chain rather than taking the outer Declaration's name — which is
+// the BARE canonical whenever that outer is itself nested.
+template <class T> struct id { static int v() { return 9; } };
+template <> struct id<char> { static int v() { return 2; } };
+template <> struct id<long> { static int v() { return 3; } };
+template <> struct id<int> { static int v() { return 4; } };
+
+template <class O> struct A {
+    template <class M> struct B {
+        template <class I> struct C {
+            I cur_;
+            C(I c) : cur_(c) {}
+            int tag() const {
+                return id<O>::v() * 100 + id<M>::v() * 10 + id<I>::v();
+            }
+        };
+    };
+};
+
+int main() {
+    A<int>::B<char>::C<long> x(7);
+    A<long>::B<int>::C<long> y(8);
+    if (x.tag() != 423) return 50;   // 50: one of the three levels took a wrong arg
+    if (y.tag() != 343) return 51;   // 51: the second chain reused the first's body
+    if (x.cur_ != 7) return 52;      // 52: the innermost argument was lost
+    return 42;
+}

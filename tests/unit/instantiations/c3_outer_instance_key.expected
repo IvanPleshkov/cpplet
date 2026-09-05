@@ -1,0 +1,281 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef O dependent)))
+    (ClassDecl struct
+      (NameRef Outer)
+      (ClassBody struct
+        (TemplateDecl
+          (TemplateParamList
+            (TemplateTypeParam class
+              (NameRef It dependent)))
+          (ClassDecl struct
+            (NameRef Box)
+            (ClassBody struct
+              (VarDecl
+                (NameRef It dependent)
+                (NameRef cur_ dependent))
+              (VarDecl
+                (NameRef O dependent)
+                (NameRef tag_ dependent))
+              (CtorDef
+                (NameRef Box)
+                (ParamList
+                  (ParamDecl
+                    (NameRef It dependent)
+                    (NameRef c)))
+                (MemInitList
+                  (MemInit
+                    (NameRef cur_ dependent)
+                    (ArgList
+                      (NameRef c -> c@10:13)))
+                  (MemInit
+                    (NameRef tag_ dependent)
+                    (ArgList
+                      (CallExpr
+                        (NameRef O dependent)
+                        (ArgList
+                          (IntegerLit 3))))))
+                (Block))
+              (FuncDef const
+                (NameRef O dependent)
+                (NameRef tag dependent)
+                (ParamList)
+                (Block
+                  (ReturnStmt
+                    (NameRef tag_ dependent))))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 1))
+      (VarDecl
+        (TemplateId
+          (QualifiedName
+            (TemplateId
+              (NameRef Outer -> Outer@6:20)
+              (TemplateArgList
+                (BuiltinType int)))
+            (NameRef Box))
+          (TemplateArgList
+            (PointerType
+              (BuiltinType int))))
+        (NameRef a)
+        (ParenExpr
+          (UnaryOp &
+            (NameRef v -> v@16:5))))
+      (VarDecl
+        (TemplateId
+          (QualifiedName
+            (TemplateId
+              (NameRef Outer -> Outer@6:20)
+              (TemplateArgList
+                (BuiltinType char)))
+            (NameRef Box))
+          (TemplateArgList
+            (PointerType
+              (BuiltinType int))))
+        (NameRef b)
+        (ParenExpr
+          (UnaryOp &
+            (NameRef v -> v@16:5))))
+      (ReturnStmt
+        (TernaryExpr
+          (BinaryOp &&
+            (BinaryOp &&
+              (BinaryOp ==
+                (CallExpr
+                  (MemberAccess .
+                    (NameRef a -> a@17:5)
+                    (NameRef tag))
+                  (ArgList))
+                (IntegerLit 3))
+              (BinaryOp ==
+                (CallExpr
+                  (MemberAccess .
+                    (NameRef b -> b@18:5)
+                    (NameRef tag))
+                  (ArgList))
+                (CastExpr
+                  (BuiltinType char)
+                  (IntegerLit 3))))
+            (BinaryOp ==
+              (UnaryOp *
+                (MemberAccess .
+                  (NameRef a -> a@17:5)
+                  (NameRef cur_)))
+              (IntegerLit 1)))
+          (IntegerLit 42)
+          (IntegerLit 50))))))
+
+== Instance: Outer<int> ==
+(ClassDecl struct
+  (NameRef Outer<int>)
+  (ClassBody struct
+    (TemplateDecl
+      (TemplateParamList
+        (TemplateTypeParam class
+          (NameRef It dependent)))
+      (ClassDecl struct
+        (NameRef Box)
+        (ClassBody struct
+          (VarDecl
+            (NameRef It dependent)
+            (NameRef cur_))
+          (VarDecl
+            (BuiltinType int)
+            (NameRef tag_))
+          (CtorDef
+            (NameRef Box)
+            (ParamList
+              (ParamDecl
+                (NameRef It dependent)
+                (NameRef c)))
+            (MemInitList
+              (MemInit
+                (NameRef cur_ -> cur_@8:9)
+                (ArgList
+                  (NameRef c -> c@10:13)))
+              (MemInit
+                (NameRef tag_ -> tag_@9:9)
+                (ArgList
+                  (CallExpr
+                    (BuiltinType int)
+                    (ArgList
+                      (IntegerLit 3))))))
+            (Block))
+          (FuncDef const
+            (BuiltinType int)
+            (NameRef tag)
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (NameRef tag_ -> tag_@9:9)))))))))
+
+== Instance: Outer<char> ==
+(ClassDecl struct
+  (NameRef Outer<char>)
+  (ClassBody struct
+    (TemplateDecl
+      (TemplateParamList
+        (TemplateTypeParam class
+          (NameRef It dependent)))
+      (ClassDecl struct
+        (NameRef Box)
+        (ClassBody struct
+          (VarDecl
+            (NameRef It dependent)
+            (NameRef cur_))
+          (VarDecl
+            (BuiltinType char)
+            (NameRef tag_))
+          (CtorDef
+            (NameRef Box)
+            (ParamList
+              (ParamDecl
+                (NameRef It dependent)
+                (NameRef c)))
+            (MemInitList
+              (MemInit
+                (NameRef cur_ -> cur_@8:9)
+                (ArgList
+                  (NameRef c -> c@10:13)))
+              (MemInit
+                (NameRef tag_ -> tag_@9:9)
+                (ArgList
+                  (CallExpr
+                    (BuiltinType char)
+                    (ArgList
+                      (IntegerLit 3))))))
+            (Block))
+          (FuncDef const
+            (BuiltinType char)
+            (NameRef tag)
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (NameRef tag_ -> tag_@9:9)))))))))
+
+== Instance: Outer<int>::Box<int*> ==
+(ClassDecl struct
+  (NameRef Box<int*>)
+  (ClassBody struct
+    (VarDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef cur_))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef tag_))
+    (CtorDef
+      (NameRef Box)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (BuiltinType int))
+          (NameRef c)))
+      (MemInitList
+        (MemInit
+          (NameRef cur_ -> cur_@8:9)
+          (ArgList
+            (NameRef c -> c@10:13)))
+        (MemInit
+          (NameRef tag_ -> tag_@9:9)
+          (ArgList
+            (CallExpr
+              (BuiltinType int)
+              (ArgList
+                (IntegerLit 3))))))
+      (Block))
+    (FuncDef const
+      (BuiltinType int)
+      (NameRef tag)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (NameRef tag_ -> tag_@9:9))))))
+
+== Instance: Outer<char>::Box<int*> ==
+(ClassDecl struct
+  (NameRef Box<int*>)
+  (ClassBody struct
+    (VarDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef cur_))
+    (VarDecl
+      (BuiltinType char)
+      (NameRef tag_))
+    (CtorDef
+      (NameRef Box)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (BuiltinType int))
+          (NameRef c)))
+      (MemInitList
+        (MemInit
+          (NameRef cur_ -> cur_@8:9)
+          (ArgList
+            (NameRef c -> c@10:13)))
+        (MemInit
+          (NameRef tag_ -> tag_@9:9)
+          (ArgList
+            (CallExpr
+              (BuiltinType char)
+              (ArgList
+                (IntegerLit 3))))))
+      (Block))
+    (FuncDef const
+      (BuiltinType char)
+      (NameRef tag)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (NameRef tag_ -> tag_@9:9))))))
+

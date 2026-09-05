@@ -1,0 +1,42 @@
+// #1176 — the instance KEY of a class template nested in the SECOND
+// of two same-named owners. `templates` in scan_for_requests is keyed
+// by the bare name, so `Other::Box<int*>` was instantiated from
+// `Outer::Box` and filed under `Outer::Box<int*, eq<void>>`. The key
+// below must name `Other`, and `Outer::Box` must not appear at all —
+// it is never used in this TU.
+template <class T = void>
+struct eq { bool operator()(T a, T b) const { return a == b; } };
+template <>
+struct eq<void> {
+    template <class A> bool operator()(A a, A b) const { return a == b; }
+};
+
+struct Outer {
+    template <class It, class P = eq<>>
+    class Box {
+        It cur_;
+      public:
+        Box(It c) : cur_(c) {}
+        template <class It2> It2 operator()(It2 other) const {
+            return cur_ == other ? other : other;
+        }
+    };
+};
+
+struct Other {
+    template <class It, class P = eq<>>
+    class Box {
+        It cur_;
+      public:
+        Box(It c) : cur_(c) {}
+        template <class It2> It2 operator()(It2 other) const {
+            return cur_ == other ? other : other;
+        }
+    };
+};
+
+int main() {
+    int v = 1;
+    Other::Box<int*> o(&v);
+    return o(&v) == &v ? 42 : 50;
+}

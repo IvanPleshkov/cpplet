@@ -1,0 +1,51 @@
+// #1176 — two class templates of the SAME bare name nested in
+// DIFFERENT classes. `scan_for_requests` keys its `templates` map by
+// the bare name, so `Other::Box<int*>` used to be instantiated from
+// `Outer::Box` (whichever was collected first) and filed under the
+// key `Outer::Box<int*, eq<void>>`; its member template's receiver
+// lookup then missed and `cur_` lowered to a Placeholder. The head's
+// own `resolved_decl` names the right primary and now decides.
+template <class T = void>
+struct eq { bool operator()(T a, T b) const { return a == b; } };
+template <>
+struct eq<void> {
+    template <class A> bool operator()(A a, A b) const { return a == b; }
+};
+
+struct Outer {
+    template <class It, class P = eq<>>
+    class Box {
+        It cur_;
+
+      public:
+        Box(It c) : cur_(c) {}
+        int tag() const { return 1; }
+        template <class It2> It2 operator()(It2 other) const {
+            return cur_ == other ? other : other;
+        }
+    };
+};
+
+struct Other {
+    template <class It, class P = eq<>>
+    class Box {
+        It cur_;
+
+      public:
+        Box(It c) : cur_(c) {}
+        int tag() const { return 2; }
+        template <class It2> It2 operator()(It2 other) const {
+            return cur_ == other ? other : other;
+        }
+    };
+};
+
+int main() {
+    int v = 1;
+    // Only the SECOND owner's template is used: the first owner's
+    // `Box` is never named, so nothing but the head's pin can pick it.
+    Other::Box<int*> o(&v);
+    if (o.tag() != 2) return 50;        // 50: took Outer::Box's body
+    if (o(&v) != &v) return 51;         // 51: member template lost its owner
+    return 42;
+}

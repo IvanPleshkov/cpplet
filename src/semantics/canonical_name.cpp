@@ -520,6 +520,27 @@ Contract as_registered(Contract::Path path, bool strip_defaults) {
     // alias takes no enclosing-class prefix either. Wired by A3
     // (#1049): deduce.cpp's receiver-key probes run the engine under
     // this preset, and its two parameters are the ladder they walk.
+    //
+    // #1175 C-3 (2026-09-05) MEASURED whether this datum still earns
+    // its keep now that C-1a/C-2 make an instance's alias resolve to
+    // a concrete declaration: `c.alias = PeelAny` (i.e. the datum
+    // gone) was A/B-captured over 1550 unit + 373 std inputs under
+    // `CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all --dump-tree-ir`.
+    // SEVEN captures move — not byte-identical, so the A9 rule does
+    // NOT retire it — and every one of the seven is an improvement or
+    // diagnostic-only: three `[key-miss]` ladders turn miss into HIT
+    // (`Outer::M<key>` → `Outer::M<long int>`, `duration<rep, period>`
+    // → `duration<long long int, ratio<1, 1000000000>>` ×3), one
+    // re-spells a miss without changing it, and three IR moves are
+    // strictly better overload picks that the peel makes visible
+    // (a `const CharT*` argument stops materialising a spurious
+    // `basic_string` temporary; four `swap<…>` calls become resolved
+    // instead of generic). No exit code and no `[key-stat]` moved
+    // (keys.in 372/371, qualhead.in 78/78, 1024-key3 376/375 on both
+    // binaries). So the datum stays — but it is now a KNOWN
+    // pessimisation, not a correctness requirement, and retiring it
+    // is a laddered step of its own, not a byte-identity claim.
+    // Evidence: run/local/1175-appendix.md §1.
     c.alias = Contract::Alias::PeelNone;
     c.prefix_real_class_only = true;
     c.path = path;
