@@ -10,6 +10,7 @@
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/merge_out_of_line_template_members.h"
 #include "semantics/resolver.h"
@@ -4607,6 +4608,21 @@ Instance* materialize_one(const Node& template_decl,
     // template's resolver hadn't seen.
     resolve_ambiguous(st, *inst->tree);
     mark_dependent_names(st, *inst->tree);
+
+    // #1186 (C-3b) — fold this instance's NON-TYPE template arguments
+    // to their values BEFORE its body is scanned for requests. The
+    // primary's body ran through the same folder once, in
+    // run_pipeline's `fold_template_arg_constants` STEP; an instance
+    // body is a fresh tree that pass never saw, and inside it a name
+    // like `Arr<n>` (`static constexpr int n = sizeof(T);`) has just
+    // been re-resolved above to THIS instance's member, whose
+    // initializer is now `sizeof(char)`. Without the fold every
+    // instance of the enclosing template files the same key `Arr<n>`
+    // — one instance for two values, and since C-1b the second one
+    // silently runs the first's body. [temp.type]/1: the identity of
+    // a non-type argument is its VALUE, and the name is only a
+    // stand-in for it. ONE folder serves both sides.
+    semantics::fold_template_arg_constants(*inst->tree);
 
     // C++20 pack-capture lambdas — per-instance closure synthesis.
     // The original closure class lives at root with no fields (we

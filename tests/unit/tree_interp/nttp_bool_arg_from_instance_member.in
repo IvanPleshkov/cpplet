@@ -1,0 +1,32 @@
+// #1186 (C-3b) — the BOOL flavour of the per-instance non-type argument.
+// `Flag<(n > 2)>` names the enclosing instance's `static constexpr int n`
+// inside a comparison, so the argument's value differs per instance and
+// the two `Box<…>` must file `Flag<true>` and `Flag<false>`.
+//
+// Before the fix the whole shape TRAPPED (`n` had no value at the point
+// the request was filed), so this file is a fix, not just a control.
+
+template <bool B>
+struct Flag { int v() const { return B ? 7 : 3; } };
+
+template <class T>
+struct Box {
+    static constexpr int n = sizeof(T);
+    Flag<(n > 2)> f;
+    Flag<(n == 1)> g;
+};
+
+int main() {
+    Box<int> bi;      // n == 4
+    Box<char> bc;     // n == 1
+    // 1 — `4 > 2` is true
+    if (bi.f.v() != 7) return 50;
+    // 2 — `1 > 2` is false: the SECOND instance, the one that used to
+    //     share the first's key in the integral flavour
+    if (bc.f.v() != 3) return 51;
+    // 3 — the same two values reached through a different predicate,
+    //     to prove the split is per ARGUMENT VALUE and not per member
+    if (bi.g.v() != 3) return 52;
+    if (bc.g.v() != 7) return 53;
+    return 42;
+}

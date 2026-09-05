@@ -1,0 +1,127 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N dependent)))
+    (ClassDecl struct
+      (NameRef Arr)
+      (ClassBody struct
+        (VarDecl
+          (ArrayType
+            (BuiltinType int)
+            (NameRef N dependent))
+          (NameRef a dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType int)
+            (NameRef n dependent)
+            (SizeofExpr
+              (NameRef T dependent))))
+        (VarDecl
+          (TemplateId
+            (NameRef Arr -> Arr@7:1)
+            (TemplateArgList
+              (NameRef n dependent)))
+          (NameRef sized dependent)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:1)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef bi))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:1)
+          (TemplateArgList
+            (BuiltinType char)))
+        (NameRef bc))
+      (ReturnStmt
+        (BinaryOp +
+          (SubscriptExpr
+            (MemberAccess .
+              (MemberAccess .
+                (NameRef bi -> bi@16:5)
+                (NameRef sized))
+              (NameRef a))
+            (IntegerLit 0))
+          (SubscriptExpr
+            (MemberAccess .
+              (MemberAccess .
+                (NameRef bc -> bc@17:5)
+                (NameRef sized))
+              (NameRef a))
+            (IntegerLit 0)))))))
+
+== Instance: Box<int> ==
+(ClassDecl struct
+  (NameRef Box<int>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n)
+        (SizeofExpr
+          (BuiltinType int))))
+    (VarDecl
+      (TemplateId
+        (NameRef Arr -> Arr@7:1)
+        (TemplateArgList
+          (IntegerLit 4)))
+      (NameRef sized))))
+
+== Instance: Box<char> ==
+(ClassDecl struct
+  (NameRef Box<char>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n)
+        (SizeofExpr
+          (BuiltinType char))))
+    (VarDecl
+      (TemplateId
+        (NameRef Arr -> Arr@7:1)
+        (TemplateArgList
+          (IntegerLit 1)))
+      (NameRef sized))))
+
+== Instance: Arr<4> ==
+(ClassDecl struct
+  (NameRef Arr<4>)
+  (ClassBody struct
+    (VarDecl
+      (ArrayType
+        (BuiltinType int)
+        (IntegerLit 4))
+      (NameRef a))))
+
+== Instance: Arr<1> ==
+(ClassDecl struct
+  (NameRef Arr<1>)
+  (ClassBody struct
+    (VarDecl
+      (ArrayType
+        (BuiltinType int)
+        (IntegerLit 1))
+      (NameRef a))))
+

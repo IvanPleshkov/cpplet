@@ -1,0 +1,19 @@
+// #1186 (C-3b) — the registry side of the same rule: two instances of the
+// enclosing template must file TWO keys for the member template, spelled
+// with the VALUES `4` and `1`, not one shared `Arr<n>`.  Read the two
+// `== Instance: Arr<N> ==` headers below: before the fix there was a
+// single `== Instance: Arr<n> ==` here.
+template <int N>
+struct Arr { int a[N]; };
+
+template <class T>
+struct Box {
+    static constexpr int n = sizeof(T);
+    Arr<n> sized;
+};
+
+int main() {
+    Box<int> bi;
+    Box<char> bc;
+    return bi.sized.a[0] + bc.sized.a[0];
+}

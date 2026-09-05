@@ -29,7 +29,16 @@ struct FoldedValue {
     bool bool_val = false;
 };
 
-FoldedValue eval(const Node& expr);
+// `depth` guards the #1186 constant-variable splice below against a
+// resolution cycle (`constexpr int a = b; constexpr int b = a;`); every
+// other leg passes it through untouched.
+FoldedValue eval(const Node& expr, int depth = 0);
+
+// Defined further down (next to the backend fold, which is its other
+// caller): the initializer of the constant object a name denotes, or
+// null when the name is anything else. ONE definition — the AST fold
+// below and `lower_for_fold` must agree on what "a constant object" is.
+const Node* constant_var_initializer(const Node& name);
 
 FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
                           const FoldedValue& r) {
@@ -116,8 +125,125 @@ FoldedValue eval_unary(const Node& expr, const FoldedValue& o) {
     return {};
 }
 
-FoldedValue eval(const Node& expr) {
+// The declared type of the VarDecl a constant name is pinned to, peeled
+// through `const` / `volatile` wrappers — or null when the declaration
+// is not a plain builtin object. A REFERENCE or POINTER NTTP argument
+// names the OBJECT, not its value, so only a BuiltinType shape may be
+// replaced by a literal (#1186).
+const Node* integral_object_type(const Node& name) {
+    const Declaration* d = name.resolved_decl;
+    if (!d && !name.children.empty() && name.children.back()) {
+        d = name.children.back()->resolved_decl;
+    }
+    if (!d || d->kind != DeclKind::Variable) return nullptr;
+    const Node* var = d->ast_node;
+    if (!var || var->kind != NodeKind::VarDecl || var->children.empty()) {
+        return nullptr;
+    }
+    const Node* t = var->children[0].get();
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || t->kind != NodeKind::BuiltinType) return nullptr;
+    switch (t->keyword_id) {
+        case KeywordId::Bool:
+        case KeywordId::Char:
+        case KeywordId::Char8T:
+        case KeywordId::Char16T:
+        case KeywordId::Char32T:
+        case KeywordId::WCharT:
+        case KeywordId::Short:
+        case KeywordId::Int:
+        case KeywordId::Long:
+            return t;
+        default:
+            return nullptr;   // float/double/void/auto: not an NTTP value
+    }
+}
+
+// Narrow `v` to the width and signedness of a builtin integral type, so
+// `static constexpr unsigned char k = 300;` folds to 44 and not to 300.
+// Mirrors canonical_name.cpp's `nttp_narrow` — the two must agree,
+// because this fold's literal is what that speller later keys on.
+std::int64_t narrow_to_builtin(std::int64_t v, const Node& t) {
+    if (t.keyword_id == KeywordId::Bool) return v != 0 ? 1 : 0;
+    const std::int64_t width = sizeof_of_type_ast(t);
+    if (width <= 0 || width >= 8) return v;
+    bool is_signed = true;
+    if ((t.type_modifiers & kTypeModUnsigned) != 0) {
+        is_signed = false;
+    } else {
+        switch (t.keyword_id) {
+            case KeywordId::Char8T:
+            case KeywordId::Char16T:
+            case KeywordId::Char32T:
+                is_signed = false;
+                break;
+            default:
+                break;
+        }
+    }
+    const unsigned bits = static_cast<unsigned>(width) * 8;
+    const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
+    std::uint64_t raw = static_cast<std::uint64_t>(v) & mask;
+    if (is_signed && (raw & (std::uint64_t{1} << (bits - 1))) != 0) {
+        raw |= ~mask;
+    }
+    return static_cast<std::int64_t>(raw);
+}
+
+// Well-formed code never nests constant initializers this deep.
+constexpr int kMaxNameFoldDepth = 32;
+
+FoldedValue eval(const Node& expr, int depth) {
     switch (expr.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            // #1186 — [temp.type]/1: two template-ids name the same
+            // entity iff their non-type arguments have IDENTICAL
+            // VALUES, so the name of an integral constant object is a
+            // stand-in for its value and must fold to it. Without this
+            // leg `Box<int>` and `Box<char>`, whose member `Arr<n>`
+            // names the per-instance `static constexpr int n =
+            // sizeof(T);`, both file the key `Arr<n>` and the second
+            // silently runs the first's body.
+            if (depth >= kMaxNameFoldDepth) return {};
+            const Node* type = integral_object_type(expr);
+            if (!type) return {};
+            const Node* init = constant_var_initializer(expr);
+            if (!init) return {};
+            const FoldedValue v = eval(*init, depth + 1);
+            if (type->keyword_id == KeywordId::Bool) {
+                if (v.kind == FoldedValue::Bool) return v;
+                if (v.kind == FoldedValue::Int) {
+                    return {FoldedValue::Bool, 0, v.int_val != 0};
+                }
+                return {};
+            }
+            if (v.kind == FoldedValue::Int) {
+                return {FoldedValue::Int,
+                        narrow_to_builtin(v.int_val, *type), false};
+            }
+            if (v.kind == FoldedValue::Bool) {
+                return {FoldedValue::Int, v.bool_val ? 1 : 0, false};
+            }
+            return {};
+        }
+        case NodeKind::SizeofType:
+        case NodeKind::SizeofExpr: {
+            // The post-substitution `sizeof(T)` → `sizeof(char)` form
+            // an instance's `static constexpr int n = sizeof(T);`
+            // carries. Same width table canonical_name.cpp's
+            // `eval_const_nttp` uses, so the folded literal and the
+            // key that speller would have produced agree by
+            // construction; an operand whose size the AST cannot give
+            // (a class, an unpeeled alias, a still-dependent name)
+            // answers -1 and does not fold.
+            if (expr.children.size() != 1 || !expr.children[0]) return {};
+            const std::int64_t sz = sizeof_of_type_ast(*expr.children[0]);
+            if (sz < 0) return {};
+            return {FoldedValue::Int, sz, false};
+        }
         case NodeKind::IntegerLit:
             return {FoldedValue::Int, expr.int_value, false};
         case NodeKind::BoolLit:
@@ -125,15 +251,15 @@ FoldedValue eval(const Node& expr) {
                     expr.keyword_id == KeywordId::True};
         case NodeKind::ParenExpr:
             return expr.children.empty() ? FoldedValue{}
-                                          : eval(*expr.children[0]);
+                                          : eval(*expr.children[0], depth);
         case NodeKind::BinaryOp:
             if (expr.children.size() != 2) return {};
             return eval_binary(expr,
-                               eval(*expr.children[0]),
-                               eval(*expr.children[1]));
+                               eval(*expr.children[0], depth),
+                               eval(*expr.children[1], depth));
         case NodeKind::UnaryOp:
             if (expr.children.empty()) return {};
-            return eval_unary(expr, eval(*expr.children[0]));
+            return eval_unary(expr, eval(*expr.children[0], depth));
         case NodeKind::TernaryExpr: {
             // Only the SELECTED branch is evaluated, per [expr.const].
             // That is load-bearing rather than an optimisation: the
@@ -141,12 +267,12 @@ FoldedValue eval(const Node& expr) {
             // terminates precisely because the unfoldable arm is the
             // one not taken.
             if (expr.children.size() != 3) return {};
-            const FoldedValue c = eval(*expr.children[0]);
+            const FoldedValue c = eval(*expr.children[0], depth);
             bool taken = false;
             if (c.kind == FoldedValue::Bool)      taken = c.bool_val;
             else if (c.kind == FoldedValue::Int)  taken = c.int_val != 0;
             else                                  return {};
-            return eval(*expr.children[taken ? 1 : 2]);
+            return eval(*expr.children[taken ? 1 : 2], depth);
         }
         default:
             return {};
