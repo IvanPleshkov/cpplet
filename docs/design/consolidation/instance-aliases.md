@@ -211,8 +211,15 @@ reason and file. Every key movement is a whole-program hazard (#1040).
 * **C-4 — the gate is an assertion.** When the ladder's `dependent`
   bucket reads 0 on the whole-program corpus, `materialize_one`'s
   dependent-key refusal becomes an internal invariant violation (loud,
-  with the key), not a silent skip; `args_are_concrete`'s conservative
-  "unresolved NameRef = dependent" arm stays.
+  with the key), not a silent skip. *#1179's finding:* `args_are_concrete`'s
+  comment claims an UNRESOLVED NameRef counts as dependent, but the code
+  returns TRUE (concrete) for it — the "conservative arm" does not exist;
+  C-4 decides it explicitly (an unresolved name in a key is a refusal,
+  never a filed key) and fixes the comment. Also from #1179: the stamp's
+  `peel_primary_aliases` mode (one notch wider than the gate, so a decoy is
+  counted dependent today) becomes redundant once C-1a makes the alias a
+  dependent declaration — retire the mode here, proving the two modes
+  agree on the whole corpus first.
 * **C-5 — retire the workarounds.** `reduce_member_alias_args` (+ the
   constraint.cpp call), `alias_reduce_hook`, and whatever *recon* §1
   lists as (a) — each by the A9 recipe, one at a time, ladder after each.
