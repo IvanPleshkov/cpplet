@@ -2860,6 +2860,157 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
     }
 }
 
+// --- C-1a (#1067 / #991): dependent ALIAS declarations. -----------------
+//
+// `Declaration::is_dependent` used to be stamped at exactly three
+// sites, all of them TEMPLATE PARAMETERS (`register_template_decl`
+// above: the two parameter loops and the concept-constrained one).
+// That made every OTHER declaration inside a template non-dependent,
+// including a member alias whose target names a parameter:
+//
+//     template<class T, size_t N> struct array {
+//         using iterator = T*;                       // <- was concrete
+//         reverse_iterator<iterator> rbegin();       // <- request fired
+//     };
+//
+// `iterator` got a phase-1 pin (resolver.cpp), so
+// `args_are_concrete(reverse_iterator<iterator>)` answered TRUE and the
+// request scan MATERIALISED `reverse_iterator<iterator>` out of the
+// PRIMARY's body — a decoy instance keyed through the raw alias name
+// whose body can never lower (`iterator_traits<iterator>::
+// difference_type` has no answer). That is the #991 / #1067 family, and
+// the #1024 / #1027 alias-spelled keys are the same gap seen from the
+// registry side.
+//
+// The rule ([temp.dep.type]): an alias declared inside a template's own
+// scope chain is dependent when its target mentions a dependent
+// declaration — a template parameter of an ENCLOSING template, or
+// another dependent alias, transitively. Its OWN parameters (an alias
+// template's) do not count: they are bound by its own argument list,
+// exactly as a class template's parameters do not make the class
+// template's name dependent. That falls out of the lookup used here,
+// which starts at the alias Declaration's OWNING scope: an alias
+// template's parameter scope is a SIBLING of that scope, never an
+// ancestor, so its own parameters are simply not found.
+//
+// Transitivity needs a fixpoint rather than one sweep because an alias
+// may name one declared LATER in the same class:
+//
+//     using reverse_iterator = std::reverse_iterator<iterator>;
+//     using iterator         = T*;
+//
+// Instances are untouched: this runs once, at the end of `build_scopes`,
+// while a grafted instance alias is registered later by
+// `register_declaration` (instantiate.cpp:4341) with its target already
+// substituted — so it stays concrete and the instance's own requests
+// still fire.
+
+// True when `s` is (or is nested inside) a template's parameter scope,
+// i.e. the declaration lives in a template's own scope chain.
+bool inside_template_scope(const Scope* s) {
+    for (; s; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams) return true;
+    }
+    return false;
+}
+
+// Unqualified type lookup for the target walk: the first scope up the
+// chain that declares `nm` wins, mirroring `find_concept_in_scope`.
+// Returns true when the name is found and EVERY candidate is dependent
+// — the same rule the resolver applies to a NameRef (resolver.cpp), so
+// the two cannot drift.
+bool name_is_dependent_here(std::string_view nm, const Scope* from) {
+    for (const Scope* s = from; s; s = s->parent) {
+        const auto* hit = s->find_direct(nm);
+        if (!hit || hit->empty()) continue;
+        for (const Declaration* d : *hit) {
+            if (!d->is_dependent) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+// Walk an alias TARGET looking for a dependent name. A QualifiedName
+// contributes only its HEAD component: `typename Base::type`'s `type`
+// is looked up in `Base`, not in the scope the alias was written in,
+// and looking it up here would answer about an unrelated name.
+bool target_mentions_dependent(const Node& n, const Scope* from) {
+    if (n.kind == NodeKind::NameRef) {
+        if (n.is_dependent) return true;
+        if (n.resolved_decl && n.resolved_decl->is_dependent) return true;
+        return name_is_dependent_here(n.text, from);
+    }
+    if (n.kind == NodeKind::QualifiedName) {
+        return !n.children.empty()
+               && target_mentions_dependent(*n.children[0], from);
+    }
+    for (const auto& c : n.children) {
+        if (c && target_mentions_dependent(*c, from)) return true;
+    }
+    return false;
+}
+
+// The one pass. Called at the end of `build_scopes`, after every
+// declaration of the TU (and, under `--program`, of every TU) is
+// registered — an alias may name a class declared further down the
+// file, and every template parameter is registered by the time its
+// template's body has been walked.
+void mark_dependent_aliases(SymbolTable& st) {
+    // Collect once; the fixpoint below re-scans only this vector.
+    std::vector<Declaration*> aliases;
+    for (const std::unique_ptr<Declaration>& owned : st.all_decls()) {
+        Declaration* d = owned.get();
+        if (!d || d->is_dependent) continue;
+        if (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias) {
+            continue;
+        }
+        if (!d->ast_node || !d->owning_scope) continue;
+        if (d->ast_node->kind != NodeKind::TypedefDecl
+            && d->ast_node->kind != NodeKind::UsingAliasDecl) {
+            continue;
+        }
+        // CLASS-scope aliases only, for now. A FUNCTION-template's
+        // block-scope alias (`using D = iterator_traits<It>::
+        // difference_type;` in `push_heap`, cb74) is the same shape,
+        // but its pin SURVIVES into the instance: `substitute`'s CB-75
+        // rule drops a pin only when the owning scope is the primary's
+        // CLASS body (substitute.cpp), so every consumer of
+        // `Declaration::is_dependent` would keep reading the PRIMARY's
+        // alias inside the instance and answer "dependent" forever —
+        // `intrinsics.cpp`'s trait fold bails outright
+        // (tests/unit/tree_interp/intrinsic_trait_body_local_alias).
+        // Dropping that pin is C-2 of docs/design/consolidation/
+        // instance-aliases.md; until it lands, marking a block-scope
+        // alias dependent would turn a working answer into a
+        // Placeholder. C-1a therefore covers the class-scope shapes,
+        // which the recon measured as the whole of the decoy traffic
+        // bar one alias (`D`, 750 of 40 118 hits).
+        if (!d->owning_scope || d->owning_scope->kind != ScopeKind::Class) {
+            continue;
+        }
+        if (!inside_template_scope(d->owning_scope)) continue;
+        if (!alias_target_of(*d->ast_node)) continue;
+        aliases.push_back(d);
+    }
+    // Fixpoint: an alias may name an alias declared later in the same
+    // class, so one source-order sweep is not enough. Bounded by the
+    // count (each round marks at least one more, or stops).
+    for (std::size_t rounds = aliases.size(); rounds > 0; --rounds) {
+        bool changed = false;
+        for (Declaration* d : aliases) {
+            if (d->is_dependent) continue;
+            const Node* target = alias_target_of(*d->ast_node);
+            if (target && target_mentions_dependent(*target,
+                                                     d->owning_scope)) {
+                d->is_dependent = true;
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
+}
+
 }  // namespace
 
 // Inject compiler-provided declarations into the global scope before
@@ -2961,6 +3112,12 @@ void build_scopes(SymbolTable& st, const Node& root) {
         if (still.size() == pending.size()) break;   // no progress
         pending.swap(still);
     }
+    // C-1a (#1067) — an alias declared inside a template's scope chain
+    // whose target names a dependent declaration is itself dependent.
+    // Runs last: the fixpoint reads the whole registered scope tree,
+    // and the using-directives above can add the scope a target name
+    // is found through.
+    mark_dependent_aliases(st);
 }
 
 void register_declaration(SymbolTable& st, const Node& decl, Scope* parent) {

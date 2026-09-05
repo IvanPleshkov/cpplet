@@ -265,6 +265,29 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     if (Scope* s = st.scope_for(&node)) here = s;
 
     const bool defining = is_defining_name_slot(parent_kind, index_in_parent);
+    // Two of the slots `is_defining_name_slot` reports are not declaration
+    // names at all: a QualifiedName's non-head component and a
+    // MemberAccess's member name are USES, resolved against the scope the
+    // chain (or the object) names. Ordinary lookup here runs in the WRONG
+    // scope — which is precisely why the pin below is thrown away for
+    // them — so its DEPENDENCE verdict has to be thrown away too.
+    //
+    // `reverse_iterator<Iter>` spells `using reference = typename
+    // iterator_traits<Iter>::reference;`. The trailing `reference` is a
+    // member of `iterator_traits<Iter>`, but ordinary lookup from
+    // `reverse_iterator`'s own class scope finds `reverse_iterator`'s
+    // `reference` alias — dependent since C-1a (#1067) — and stamped the
+    // leaf. Deduction copies that type node into the deduced argument
+    // (`move<iterator_traits<int*>::reference&>`), where nothing
+    // re-resolves it, so `args_are_concrete` refused a CONCRETE key and
+    // `std::move(*it)` on any reverse iterator stopped resolving —
+    // 5 of the 9 concrete ladder sites of round 1, and a runtime trap.
+    // Whether such a chain is dependent is decided by its HEAD, which
+    // this same walk marks, and by the QN-level walk that pins the leaf
+    // once the chain is concrete.
+    const bool wrong_scope_for_this_name =
+        (parent_kind == NodeKind::QualifiedName && index_in_parent > 0)
+        || (parent_kind == NodeKind::MemberAccess && index_in_parent == 1);
     // Type-shape parents — when this NameRef sits in a type position
     // we prefer Type Decls over Function/Variable candidates of the
     // same name. Used to disambiguate the injected-class-name from
@@ -335,8 +358,34 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             for (const Declaration* d : res.candidates) {
                 if (!d->is_dependent) { all_dep = false; break; }
             }
+            // …and NOT dependent any more. Cleared BEFORE the chain
+            // below so the chain's shape (and every branch it picks)
+            // is byte-for-byte what it was.
+            if (!all_dep) {
+                // This walk re-fires on a
+                // substituted instance tree (instantiate.cpp,
+                // `mark_dependent_names(st, *inst->tree)`), where the
+                // same name now finds the instance's OWN grafted
+                // declaration — concrete, with a substituted target.
+                // `substitute` copies `Node::is_dependent` verbatim
+                // (#472 site 2), so without clearing it here the leaf
+                // stays flagged for the rest of the pipeline and every
+                // consumer that reads the flag answers "dependent"
+                // inside a fully concrete instance: the intrinsic fold
+                // bails (`contains_dependent`, intrinsics.cpp), the
+                // alias peel refuses (canonical_name.cpp), the
+                // materialisation gate refuses. Harmless before C-1a
+                // because the only dependent leaves were template-
+                // parameter names, which `substitute` REPLACES; it
+                // matters now that a class-scope alias can be
+                // dependent in the primary and concrete in the
+                // instance (#1067).
+                node.is_dependent = false;
+            }
             if (all_dep) {
-                node.is_dependent = true;
+                // A wrong-scope slot takes NO verdict from this lookup:
+                // not the flag, and (as before) not a pin.
+                if (!wrong_scope_for_this_name) node.is_dependent = true;
             } else if (res.candidates.size() == 1 && !defining) {
                 // Phase-1 binding: a single, non-dependent candidate
                 // is stable — record it. Overload sets are left

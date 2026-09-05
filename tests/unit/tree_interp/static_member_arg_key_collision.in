@@ -1,0 +1,17 @@
+// #1186 — a NON-TYPE template argument naming a static member of the
+// enclosing class template is keyed by the member's NAME, so Box<int>
+// and Box<char> both file `Arr<n>` and the second instance silently
+// runs the first's: bc.sized.size() is 4 (Box<int>'s n) where clang
+// gives 1. Found by C-1b's review (2026-09-05); before C-1b the shape
+// trapped loudly. Skipped until #1186 (C-3 of instance-aliases.md)
+// lands; then this test pins the fix: 42 = each instance keyed by its
+// own value.
+template <int N> struct Arr { int a[N]; int size() const { return N; } };
+template <class T> struct Box { static const int n = sizeof(T); Arr<n> sized; };
+int main() {
+    Box<int> bi;
+    Box<char> bc;
+    if (bi.sized.size() != 4) return 50;
+    if (bc.sized.size() != 1) return 51;   // the collision: 4 today
+    return 42;
+}

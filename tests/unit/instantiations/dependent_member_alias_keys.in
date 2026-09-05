@@ -1,0 +1,62 @@
+// #1067 / C-1a — the KEY list is the fix. `Arr<T, N>`'s `iter` is an
+// alias over a template parameter, so it is a DEPENDENT declaration and
+// `RI<iter>` can no longer be requested from the PRIMARY's body. Before
+// this, the list below also carried
+//     == Instance: RI<iter> ==
+// — a decoy keyed through the raw alias name, whose body can never lower
+// (`iter` means nothing outside `Arr`'s scope). What must survive is the
+// INSTANCE's own request, keyed on the substituted target: `RI<int*>`,
+// reached from `Arr<int, 3>` and from `Vec<int>` alike.
+//
+// `Vec`'s chain (`iter` -> `vptr` -> `typename AT<A>::pointer`) is the
+// shape std/vector uses. Reducing `Vec<int, Alloc<int>>::iter` stopped
+// at the bare NameRef `vptr` before this step — a name that means
+// nothing outside `Vec` — which is what made the two byproduct tests
+// (tests/std/algorithm/search_searcher, tests/std/iterator/
+// move_iterator_spaceship) depend on a decoy filed under that same
+// unreduced spelling.
+//
+// Round 2: the trailing `pointer` of `AT<A>`'s `typename A::pointer` reads
+// `(NameRef pointer)` and NOT `(NameRef pointer dependent)` — an ordinary
+// lookup from `AT`'s own class scope must not decide about a name that
+// belongs to `A`. It did, and that stamp rode into deduced arguments and
+// killed `std::move(*rev_it)` (tests/unit/tree_interp/
+// reverse_iterator_qname_member_concrete).
+
+template <class It>
+struct RI {
+    It cur;
+};
+
+template <class C>
+struct Alloc {
+    using pointer = C*;
+};
+
+template <class A>
+struct AT {
+    using pointer = typename A::pointer;
+};
+
+template <class T, unsigned N>
+struct Arr {
+    using iter = T*;
+    using rev = RI<iter>;
+    T d[N];
+    rev rbegin() { return rev{d + N}; }
+};
+
+template <class C, class A = Alloc<C>>
+struct Vec {
+    using vptr = typename AT<A>::pointer;
+    using iter = vptr;
+    using rev = RI<iter>;
+    C store[3];
+    rev rbegin() { return rev{store + 3}; }
+};
+
+int main() {
+    Arr<int, 3> a;
+    Vec<int> v;
+    return 0;
+}

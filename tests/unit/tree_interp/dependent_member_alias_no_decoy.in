@@ -1,0 +1,83 @@
+// #1067 / C-1a: a class-scope alias of a class TEMPLATE whose target
+// mentions a template parameter is a DEPENDENT declaration. Before this,
+// `iter` in the primary was a plain concrete alias: its NameRef got a
+// phase-1 pin, `args_are_concrete(RI<iter>)` answered TRUE and the
+// request scan materialised `RI<iter>` out of the PRIMARY's body — a
+// decoy instance keyed through the raw alias name whose body can never
+// lower. The decoy is dead code, so the behavioural half of the fix is
+// the OTHER direction: with the alias dependent, every one of these
+// shapes must still resolve, and the instance's own request must still
+// fire keyed on the SUBSTITUTED target. The key list itself is pinned by
+// tests/unit/instantiations/dependent_member_alias_keys.
+//
+// Shapes, one per numbered check:
+//   (a) alias -> template parameter                       (`iter = T*`)
+//   (b) alias -> alias -> parameter (the transitive chain the fixpoint
+//       has to close)
+//   (c) a class-scope alias used as a member-template argument INSIDE
+//       the instance — the request has to fire from the instance
+//   (d) a member alias TEMPLATE whose target names the ENCLOSING
+//       template's parameter (its OWN parameter must not make it
+//       dependent)
+//   (e) an alias chain bottoming out in a qualified member of another
+//       instance (`typename AT<A>::pointer`) — std/vector's shape
+
+template <class It>
+struct RI {
+    It cur;
+    constexpr explicit RI(It c) : cur(c) {}
+    constexpr It base() const { return cur; }
+};
+
+template <class C>
+struct Alloc {
+    using pointer = C*;
+};
+
+template <class A>
+struct AT {
+    using pointer = typename A::pointer;
+};
+
+template <class T, unsigned N>
+struct Arr {
+    using elem = T;            // (b) first hop of the chain
+    using iter = elem*;        // (a)/(b) second hop
+    using rev = RI<iter>;
+    T d[N];
+    constexpr iter begin() { return d; }
+    constexpr rev rbegin() { return rev(d + N); }
+    // (c) a member template whose parameter type is the class alias.
+    template <class U>
+    constexpr U pick(U a, iter p) const { return a + *p; }
+    // (d) a member alias template over the enclosing parameter.
+    template <class U>
+    using boxed = RI<U>;
+    constexpr boxed<iter> mk() { return boxed<iter>(d); }
+};
+
+// (e) std/vector's shape: `iter = ptr`, `ptr = typename AT<A>::pointer`.
+template <class C, class A = Alloc<C>>
+struct Vec {
+    using ptr = typename AT<A>::pointer;
+    using iter = ptr;
+    using rev = RI<iter>;
+    C store[3];
+    constexpr iter begin() { return store; }
+    constexpr rev rbegin() { return rev(store + 3); }
+};
+
+int main() {
+    Arr<int, 3> a;
+    a.d[0] = 1; a.d[1] = 2; a.d[2] = 4;
+    if (*a.begin() != 1) return 50;               // 50: (a) alias -> T*
+    if (*(a.rbegin().base() - 1) != 4) return 51; // 51: (b) alias chain
+    if (a.pick(10, a.d + 1) != 12) return 52;     // 52: (c) member tmpl
+    if (*(a.mk().base()) != 1) return 53;         // 53: (d) alias tmpl
+
+    Vec<int> v;
+    v.store[0] = 7; v.store[1] = 8; v.store[2] = 9;
+    if (*v.begin() != 7) return 54;               // 54: (e) qualified chain
+    if (*(v.rbegin().base() - 1) != 9) return 55; // 55: (e) through RI
+    return 42;
+}

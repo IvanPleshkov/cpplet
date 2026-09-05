@@ -933,31 +933,35 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     }
     if (!class_body) return nullptr;
     const std::string_view target_name = leaf.text;
-    const Node* alias_target = nullptr;
-    for (const auto& m : class_body->children) {
-        if (!m) continue;
-        const Node* probe = m.get();
-        if (probe->kind == NodeKind::DeclModifierList
-            && !probe->children.empty()) {
-            probe = probe->children.back().get();
+    // The member-alias table of `body_class`, by name. Used twice: for
+    // the requested member, and for the alias-to-alias chase below.
+    auto find_member_alias =
+        [&class_body](std::string_view want) -> const Node* {
+        for (const auto& m : class_body->children) {
+            if (!m) continue;
+            const Node* probe = m.get();
+            if (probe->kind == NodeKind::DeclModifierList
+                && !probe->children.empty()) {
+                probe = probe->children.back().get();
+            }
+            if (probe && probe->kind == NodeKind::UsingAliasDecl
+                && probe->children.size() >= 2
+                && probe->children[0]
+                && probe->children[0]->kind == NodeKind::NameRef
+                && probe->children[0]->text == want) {
+                return probe->children[1].get();
+            }
+            if (probe && probe->kind == NodeKind::TypedefDecl
+                && probe->children.size() >= 2
+                && probe->children[1]
+                && probe->children[1]->kind == NodeKind::NameRef
+                && probe->children[1]->text == want) {
+                return probe->children[0].get();
+            }
         }
-        if (probe && probe->kind == NodeKind::UsingAliasDecl
-            && probe->children.size() >= 2
-            && probe->children[0]
-            && probe->children[0]->kind == NodeKind::NameRef
-            && probe->children[0]->text == target_name) {
-            alias_target = probe->children[1].get();
-            break;
-        }
-        if (probe && probe->kind == NodeKind::TypedefDecl
-            && probe->children.size() >= 2
-            && probe->children[1]
-            && probe->children[1]->kind == NodeKind::NameRef
-            && probe->children[1]->text == target_name) {
-            alias_target = probe->children[0].get();
-            break;
-        }
-    }
+        return nullptr;
+    };
+    const Node* alias_target = find_member_alias(target_name);
     if (!alias_target) {
         // Inherited member alias — the SFINAE-friendly trait idiom
         // (`struct common_reference<T, U> : __cmnref::two<T, U> {};`)
@@ -993,6 +997,28 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     if (!sr.ok || !sr.tree) return nullptr;
     sr.tree->start_loc = qname.start_loc;
     sr.tree->end_loc = qname.end_loc;
+    // #1067 — the substituted target may be a BARE member-alias name of
+    // the same class: `vector<T, A>` spells `using iterator = pointer;`
+    // over `using pointer = typename allocator_traits<A>::pointer;`, so
+    // reducing `vector<int, allocator<int>>::iterator` stopped at the
+    // NameRef `pointer` — a name that means nothing outside `vector`'s
+    // scope, and which the key speller cannot peel because
+    // `substitute`'s CB-75 rule drops the pin to the primary's own
+    // class-body alias. The key then read `default_searcher<pointer,
+    // …>` and matched only the DECOY instance filed under the same
+    // unreduced spelling. Chase the chain here, with the SAME mapping,
+    // so the reduction reaches the concrete type it exists to produce.
+    // Bounded like every alias walk in this file (a self-naming or
+    // cyclic alias simply stops).
+    for (int hop = 0; hop < 4 && sr.tree->kind == NodeKind::NameRef; ++hop) {
+        const Node* next = find_member_alias(sr.tree->text);
+        if (!next) break;
+        SubstitutionResult sr2 = substitute(*next, mapping, pack_mapping);
+        if (!sr2.ok || !sr2.tree) break;
+        sr2.tree->start_loc = qname.start_loc;
+        sr2.tree->end_loc = qname.end_loc;
+        sr = std::move(sr2);
+    }
     // Recursive reduction on the result — the alias target might
     // itself be a `typename TID::member` shape (alias-chain).
     reduce_typename_member_aliases(*sr.tree, st);

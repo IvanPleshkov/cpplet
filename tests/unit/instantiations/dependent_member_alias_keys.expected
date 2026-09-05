@@ -1,0 +1,247 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef It dependent)))
+    (ClassDecl struct
+      (NameRef RI)
+      (ClassBody struct
+        (VarDecl
+          (NameRef It dependent)
+          (NameRef cur)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef C dependent)))
+    (ClassDecl struct
+      (NameRef Alloc)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef pointer dependent)
+          (PointerType
+            (NameRef C dependent))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef A dependent)))
+    (ClassDecl struct
+      (NameRef AT)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef pointer dependent)
+          (QualifiedName
+            (NameRef A dependent)
+            (NameRef pointer))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateNonTypeParam
+        (BuiltinType unsigned int)
+        (NameRef N dependent)))
+    (ClassDecl struct
+      (NameRef Arr)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef iter dependent)
+          (PointerType
+            (NameRef T dependent)))
+        (UsingAliasDecl
+          (NameRef rev dependent)
+          (TemplateId
+            (NameRef RI -> RI@27:1)
+            (TemplateArgList
+              (NameRef iter dependent))))
+        (VarDecl
+          (ArrayType
+            (NameRef T dependent)
+            (NameRef N dependent))
+          (NameRef d))
+        (FuncDef
+          (NameRef rev dependent)
+          (NameRef rbegin)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (CallExpr
+                (NameRef rev dependent)
+                (InitList
+                  (BinaryOp +
+                    (NameRef d -> d@45:5)
+                    (NameRef N dependent))))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef C dependent))
+      (TemplateTypeParam class
+        (NameRef A dependent)
+        (TemplateId
+          (NameRef Alloc -> Alloc@32:1)
+          (TemplateArgList
+            (NameRef C dependent)))))
+    (ClassDecl struct
+      (NameRef Vec)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef vptr dependent)
+          (QualifiedName
+            (TemplateId
+              (NameRef AT -> AT@37:1)
+              (TemplateArgList
+                (NameRef A dependent)))
+            (NameRef pointer)))
+        (UsingAliasDecl
+          (NameRef iter dependent)
+          (NameRef vptr dependent))
+        (UsingAliasDecl
+          (NameRef rev dependent)
+          (TemplateId
+            (NameRef RI -> RI@27:1)
+            (TemplateArgList
+              (NameRef iter dependent))))
+        (VarDecl
+          (ArrayType
+            (NameRef C dependent)
+            (IntegerLit 3))
+          (NameRef store))
+        (FuncDef
+          (NameRef rev dependent)
+          (NameRef rbegin)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (CallExpr
+                (NameRef rev dependent)
+                (InitList
+                  (BinaryOp +
+                    (NameRef store -> store@54:5)
+                    (IntegerLit 3))))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Arr -> Arr@42:1)
+          (TemplateArgList
+            (BuiltinType int)
+            (IntegerLit 3)))
+        (NameRef a))
+      (VarDecl
+        (TemplateId
+          (NameRef Vec -> Vec@50:1)
+          (TemplateArgList
+            (BuiltinType int)
+            (TemplateId
+              (NameRef Alloc -> Alloc@32:1)
+              (TemplateArgList
+                (BuiltinType int)))))
+        (NameRef v))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: Arr<int, 3> ==
+(ClassDecl struct
+  (NameRef Arr<int, 3>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef iter -> iter@43:5)
+      (PointerType
+        (BuiltinType int)))
+    (UsingAliasDecl
+      (NameRef rev -> rev@44:5)
+      (TemplateId
+        (NameRef RI -> RI@27:1)
+        (TemplateArgList
+          (NameRef iter -> iter@43:5))))
+    (VarDecl
+      (ArrayType
+        (BuiltinType int)
+        (IntegerLit 3))
+      (NameRef d))
+    (FuncDef
+      (NameRef rev -> rev@44:5)
+      (NameRef rbegin)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (CallExpr -> rev@44:5
+            (NameRef rev -> rev@44:5)
+            (InitList
+              (BinaryOp +
+                (NameRef d -> d@45:5)
+                (IntegerLit 3)))))))))
+
+== Instance: Vec<int, Alloc<int>> ==
+(ClassDecl struct
+  (NameRef Vec<int, Alloc<int>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef vptr -> vptr@51:5)
+      (QualifiedName
+        (TemplateId
+          (NameRef AT -> AT@37:1)
+          (TemplateArgList
+            (TemplateId
+              (NameRef Alloc -> Alloc@32:1)
+              (TemplateArgList
+                (BuiltinType int)))))
+        (NameRef pointer)))
+    (UsingAliasDecl
+      (NameRef iter -> iter@52:5)
+      (NameRef vptr -> vptr@51:5))
+    (UsingAliasDecl
+      (NameRef rev -> rev@53:5)
+      (TemplateId
+        (NameRef RI -> RI@27:1)
+        (TemplateArgList
+          (NameRef iter -> iter@52:5))))
+    (VarDecl
+      (ArrayType
+        (BuiltinType int)
+        (IntegerLit 3))
+      (NameRef store))
+    (FuncDef
+      (NameRef rev -> rev@53:5)
+      (NameRef rbegin)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (CallExpr -> rev@53:5
+            (NameRef rev -> rev@53:5)
+            (InitList
+              (BinaryOp +
+                (NameRef store -> store@54:5)
+                (IntegerLit 3)))))))))
+
+== Instance: RI<int*> ==
+(ClassDecl struct
+  (NameRef RI<int*>)
+  (ClassBody struct
+    (VarDecl
+      (NameRef iter -> iter@43:5)
+      (NameRef cur))))
+
+== Instance: AT<Alloc<int>> ==
+(ClassDecl struct
+  (NameRef AT<Alloc<int>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@38:5)
+      (QualifiedName
+        (TemplateId
+          (NameRef Alloc -> Alloc@32:1)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef pointer)))))
+
+== Instance: Alloc<int> ==
+(ClassDecl struct
+  (NameRef Alloc<int>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@33:5)
+      (PointerType
+        (BuiltinType int)))))
+

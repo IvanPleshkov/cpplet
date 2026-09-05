@@ -143,6 +143,24 @@ whose `T*` target the reducer never handled).
 
 ## 4. Steps
 
+**Measurement rule learned on C-1a's ladder (09-05 05:50):** the whole-
+program ladder read 845 = 806 concrete + 39 dependent against the
+baseline 866 = 797 + 69 — dependent fell by 30 and 137 decoy functions
+vanished, but CONCRETE ROSE by 9, and every one of the nine was a lookup
+that HIT on the baseline and MISSED on the patch (`std::move(x)` in five
+non-template functions of cpplet's own source; `allocator_traits<Alloc>::
+construct` in a real `vector<string_view>::assign<reverse_iterator…>`
+instance). The author's per-TU totals had FALLEN (lower_stmt.cpp 191 →
+169) and hid a +1 inside `lower_condition`. So: a step's per-TU check
+compares the concrete bucket BY FUNCTION (the `(Function …` headers
+without the `dependent-key` token, joined with their Placeholder texts),
+never totals; a function that gains a concrete Placeholder is a finding
+even when the TU's total falls. The likely mechanism: an alias TEMPLATE
+(`remove_reference_t`, a member alias like `allocator_traits<Alloc>::
+pointer`) became a dependent DECLARATION through its OWN parameters and
+a use with CONCRETE arguments inherited the flag — an alias template's
+dependence is on its own params only.
+
 Every step: Opus fix agent from a brief, independent adversarial review
 (a FRESH reviewer with shape probes), A/B captures against a same-base
 `cpplet.prefix` (`CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all`), server gate
@@ -181,6 +199,15 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   spaceship: `move_iterator<int*>` already has a typed `base`; the decoy
   only supplied the parameter TYPE `operator<int*,int*>` was substituted
   to — same alias, same fix.
+  *Landed 09-05 (night): run/local/1067-report.md.* C-1a's FLOOR, from
+  the review: `name_is_dependent_here` walks `find_direct` up the scope
+  chain only — no base classes, no using-directives — and a name it
+  cannot find counts NON-dependent; an under-approximation (a surviving
+  decoy, never a false dependent). C-4 wants the dependent bucket at 0,
+  so C-1b/C-2 widen it (bases; a dependent base's members). Function/
+  block-scope aliases were EXCLUDED here because their pin survives the
+  boundary (C-2); the alias→alias chase in `try_reduce_qname_member`
+  caps at 4 hops silently (C-5 makes it loud).
 * **C-1b — dependent nested types and members.** A class / enum /
   enumerator declared inside a template's scope chain is dependent; a
   member (static data member, member function used as a value) whose
@@ -198,6 +225,22 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   re-resolves at instantiate.cpp:4471. CB-75's `primary_class_scope`
   special case is deleted (subsumed). cb74's `difference_type` in
   `push_heap` is the pin: the test that fails without this step.
+  *C-2 landed 09-05 (night): run/local/1066-report.md.* The predicate is
+  `scope_inside_template(const Scope*)` (scope.h); CB-75 and
+  `injected.primary_class_scope` are gone; `mark_dependent_aliases`
+  covers every scope. One guard the rule made necessary:
+  `canonical::AliasExpansionGuard`, a Declaration-keyed re-entrancy cut
+  shared by `peel_under` + `spell_impl` and the CB-212 `alias_reduce_hook`
+  (without it a PRE-EXISTING decoy becomes a 511-frame stack death;
+  `#include <numeric>` alone). It has NO depth backstop by design — a
+  silent cap would spell a bare alias name into a key. Still silent and
+  pre-existing, for C-5: `try_reduce_alias_template_id_impl` stops at 8
+  hops and `peel_alias_target` at 4, both returning the unreduced
+  spelling. Not C-2's: `reverse_iterator<const CharT*>` comes from the
+  depth-1 decoy `basic_fixed_string<CharT, <expr>>` whose NON-TYPE
+  `<expr>` argument escapes the #854 gate, and `is_bare_dependent_name`'s
+  SCOPE-2 hatch now accepts a dependent ALIAS as a "pure renaming"
+  (`gcd<R>` / `lcm<R>`, pre-existing on both binaries) — both C-4.
 * **C-3 — keys spell what the instance's alias names.** With C-1/C-2 an
   instance's alias NameRef resolves to a concrete alias; `registry_key()`
   peels it. Measure with the A9 recipe whether `Alias::PeelNone` in
@@ -208,14 +251,61 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   identity and #1176's first-owner mis-filing are measured here: both
   should be closed by the instance's own scope answering (`Other::Box`'s
   primary found through the instance's owner, not by name).
-* **C-4 — the gate is an assertion.** When the ladder's `dependent`
-  bucket reads 0 on the whole-program corpus, `materialize_one`'s
+  *C-3 measured 09-05 (night): run/local/1175-report.md + review.* Half
+  1, `Alias::PeelNone`: its stated reason (the instance's alias could not
+  be peeled) is gone after C-1a/C-2 — the one-line flip to `PeelAny`
+  moves 7 of 1923 captures, all improved or diagnostic-only, 0 keys
+  removed, no golden moves; not byte-identical, so A9's rule does not
+  retire it in a measurement step; nothing worse, so no STOP — it is a
+  known pessimisation whose retirement is its own laddered step (the
+  measurement is written at the preset). #1175 (1) is ORDER, not
+  spelling: the request scan dequeues a nested TemplateId before its
+  outer instance exists, so CB-214's `registry.find(outer_canon)` misses
+  and the key falls to the owner walk that spells the PRIMARY;
+  `spell_owner_class_prefix` was never the wrong site (A9d stands).
+  #1176 is the scanner's bare-name `templates` map + #357's
+  namespace-only picker; the head's own `resolved_decl` decides. BUT the
+  review (REJECT, round 1) found the deeper root both halves land on: a
+  member class template's INSTANCE is registered under its BARE canonical
+  name in the primary's / namespace scope, so two outer instances share
+  ONE Declaration and a receiver typed `Outer<char>::Box<int*>` runs
+  `Outer<int>`'s body with a correct, distinct KEY — a loud trap becomes a
+  silent wrong body. The fix is the invariant itself: a nested instance
+  is a member of its OUTER INSTANCE and lives in that instance's grafted
+  scope (round 2). Also C-3's: a non-type argument naming a static member
+  spells the member's NAME (`Arr<n>` shared by `Box<int>` and `Box<char>`,
+  #1186) — C-3b: a non-type argument is its per-instance VALUE
+  ([temp.type]/1), folded from the instance, never from the primary
+  (`fold_template_arg_constants` runs on the primary one STEP before
+  `instantiate_all`, the wrong layer).
+  *C-3b measured 09-05 (night): run/local/1186-report.md + review.*
+  #1186 is fixed at the right layer: `materialize_one` folds the instance
+  tree with the ONE folder `fold_template_arg_constants` right after
+  C-2's re-resolution, and `fold_constants`' `eval` learns a NameRef /
+  QualifiedName denoting a constant integral object (via `constant_var_
+  initializer`, a 32-deep cycle guard, `narrow_to_builtin`) and `sizeof`;
+  spellers untouched; std captures byte-identical. The review widened the
+  residue: any initializer `eval` cannot fold — `static_cast<int>(sizeof
+  (T))` (the idiomatic spelling), a constexpr CALL, `Other<T>::n + 1` —
+  still files the bare NAME key silently on both binaries (#1189), the
+  enumerator flavour too (#1187). Cost: the fold on every instance tree,
+  ~+10 % compile time on tests/std/map/basic_usage — watched, not a
+  regression.
+* **C-4 — the gate is an assertion.** Two rules, not one: (a) when the
+  ladder's `dependent` bucket reads 0 on the whole-program corpus,
+  `materialize_one`'s
   dependent-key refusal becomes an internal invariant violation (loud,
   with the key), not a silent skip. *#1179's finding:* `args_are_concrete`'s
   comment claims an UNRESOLVED NameRef counts as dependent, but the code
   returns TRUE (concrete) for it — the "conservative arm" does not exist;
   C-4 decides it explicitly (an unresolved name in a key is a refusal,
-  never a filed key) and fixes the comment. Also from #1179: the stamp's
+  never a filed key) and fixes the comment. (b) A key is NEVER filed
+  holding a NameRef that denotes a per-instance object — a static member
+  of a template (a dependent declaration in the primary since C-1b; in
+  the instance its grafted twin must FOLD to its value, C-3b, or the
+  request is a loud refusal) — the rule #1189's shapes need: an
+  unfoldable per-instance argument today files a bare-name key that every
+  instance hits. Also from #1179: the stamp's
   `peel_primary_aliases` mode (one notch wider than the gate, so a decoy is
   counted dependent today) becomes redundant once C-1a makes the alias a
   dependent declaration — retire the mode here, proving the two modes
