@@ -1695,8 +1695,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             for (std::size_t i = 0; i < last; ++i) {
                 if (!n.children[i]) continue;
                 auto stmt = make_node(IrKind::ExprStmt, n);
-                stmt->children.push_back(
-                    to_rvalue(lower_expr(*n.children[i])));
+                // #1173 — every operand but the last is a DISCARDED
+                // value ([expr.comma]/1), so a class prvalue among them
+                // materialises a temporary destroyed at the end of the
+                // enclosing full-expression. `to_rvalue` runs first so
+                // that a discarded glvalue arrives as the image the
+                // funnel declines.
+                stmt->children.push_back(own_discarded_value(
+                    to_rvalue(lower_expr(*n.children[i])), *n.children[i]));
                 eb->children.push_back(std::move(stmt));
             }
             auto value = lower_expr(*n.children[last]);

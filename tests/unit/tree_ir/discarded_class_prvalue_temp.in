@@ -1,0 +1,36 @@
+// #1173 — the IR the discarded-value funnel row produces.
+//   * `heavy(1);`   — a by-value call of a class with a NON-TRIVIAL
+//     destructor: the result object is materialised into a temp the
+//     statement's full-expression frame destroys (`Materialize` +
+//     a `Cleanup` on the wrap Block).
+//   * `plain(1);`   — the same shape for a class that is NOT passed by
+//     address (trivial copy, trivial destructor): the funnel DECLINES
+//     and the IR is byte-identical to what it was before the row
+//     existed — a bare `ExprStmt(Call plain)`, no slot, nothing to
+//     destroy.
+//   * `H(2);`       — an explicit temporary already owns a registered
+//     slot, so it must NOT gain a second one.
+//   * `h; *ph; hr();` — discarded GLVALUEs: [expr.context]/2 applies no
+//     lvalue-to-rvalue conversion and [class.temporary]/4 materialises
+//     nothing, so no temp appears.
+struct H { int x; H(int v) : x(v) {} H(const H& o) : x(o.x) {} ~H() {} };
+struct Plain { int x; };
+H heavy(int k) { return H(k); }
+Plain plain(int k) { return {k}; }
+H gh(0);
+H& hr() { return gh; }
+void f() {
+  H h(1);
+  H* ph = &h;
+  heavy(1);
+  plain(1);
+  H(2);
+  // A discarded prvalue CONDITIONAL: #1000's one-slot retargeting runs
+  // through `make_materialize`, so both arms build the SAME temp and
+  // exactly one `~H` follows — never a copy of the chosen arm.
+  bool c = true;
+  c ? heavy(1) : heavy(2);
+  h;
+  *ph;
+  hr();
+}

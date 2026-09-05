@@ -184,7 +184,12 @@ enum class ConsumerKind {
     AggregateElement, AssignRhs, VarDeclInit, ReturnValue, NewInit,
     MaterializeInit, ThrowObject,
     // Funnel-side kinds with no single IR position of their own.
-    ByValueParam, CondArm,
+    // `Discarded` (#1173) is one of them by construction: the object a
+    // discarded class prvalue materialises into is read by NOBODY, so
+    // the census cannot find it from the consumer side — what it sees
+    // is the `Materialize` this kind produces, under the
+    // `MaterializeInit` row.
+    ByValueParam, CondArm, Discarded,
     Count
 };
 
@@ -2430,6 +2435,30 @@ private:
     // shape `elide_prvalue_into` can retarget at the consumer's slot.
     IrNodePtr own_class_prvalue(IrNodePtr val, TypePtr target,
                                 const Node& src);
+    // #1173 — the DISCARDED-value entry, for [expr.context]/2 +
+    // [class.temporary]/4: an expression whose value is discarded and
+    // which is a class PRVALUE materialises a temporary, and that
+    // temporary is destroyed at the end of the full-expression. The
+    // three syntactic positions that discard are the expression
+    // statement, every operand of a comma expression but the last, and
+    // a for-statement's iteration-expression; each hands its lowered
+    // value here (AFTER its own `to_rvalue` tail, so a discarded
+    // GLVALUE arrives as the `LValueToRValue` image the funnel
+    // declines — [expr.context]/2 applies no lvalue-to-rvalue
+    // conversion to a class, and no temporary is materialised for one).
+    //
+    // The row is `own_into(.., ConsumerKind::Discarded,
+    // SlotPolicy::FullExpr)` asked for `release`, plus ONE tail the
+    // other consumers do not need: a prvalue that names no result slot
+    // of its own — a by-value `Call`, the shape B5 handles by storing
+    // it straight into the declared object — has nowhere to be
+    // destroyed FROM, because here there is no consumer slot at all.
+    // It goes through `make_materialize`, the one minter, which
+    // registers the slot with the enclosing `FullExprFrame`. No copy is
+    // ever constructed: a discarded prvalue's result object IS the
+    // temporary ([class.temporary]/4), so only the `Prvalue` row of the
+    // funnel may fire and every other shape declines untouched.
+    IrNodePtr own_discarded_value(IrNodePtr val, const Node& src);
     // #1000 — the same D2 table for one ARM of a prvalue conditional
     // (`c ? a : C(9)`). [expr.cond]/4: when the arms disagree on value
     // category the conditional is a PRVALUE and a glvalue arm is

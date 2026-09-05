@@ -1,0 +1,155 @@
+(Module
+  (Class H
+    (Field x (Int 32 signed))
+    (Methods H H ~H))
+  (Class Plain
+    (Field x (Int 32 signed))
+    (Methods ~Plain))
+  (Function H::H
+    (Returns (Void))
+    (Param this (Pointer (Struct H)))
+    (Param v (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess H.x
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef v)))))))
+  (Function H::H
+    (Returns (Void))
+    (Param this (Pointer (Struct H)))
+    (Param o (Reference (Struct H)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess H.x
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess H.x
+                (VarRef o))))))))
+  (Function H::~H
+    (Returns (Void))
+    (Param this (Pointer (Struct H)))
+    (Body
+      (Block)))
+  (Function heavy
+    (Returns (Struct H))
+    (Param k (Int 32 signed))
+    (Local __tmp_0 (Struct H))
+    (Body
+      (Block
+        (Block
+          (Return
+            (Construct H
+              (LValueToRValue
+                (VarRef k))))
+          (Cleanup
+            (ExprStmt
+              (Call ~H
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
+  (Function plain
+    (Returns (Struct Plain))
+    (Param k (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (Construct Plain
+            (LValueToRValue
+              (VarRef k)))))))
+  (Function hr
+    (Returns (Reference (Struct H)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (GlobalRef gh))))))
+  (Function f
+    (Returns (Void))
+    (Local h (Struct H))
+    (Local ph (Pointer (Struct H)))
+    (Local __tmp_0 (Struct H))
+    (Local __tmp_1 (Struct H))
+    (Local c (Bool))
+    (Local __tmp_2 (Struct H))
+    (Body
+      (Block
+        (Block
+          (VarDecl h)
+          (ExprStmt
+            (Call H
+              (UnaryOp AddrOf
+                (VarRef h))
+              (IntConst 1))))
+        (VarDecl ph
+          (UnaryOp AddrOf
+            (VarRef h)))
+        (Block
+          (ExprStmt
+            (Materialize
+              (Call heavy
+                (IntConst 1))))
+          (Cleanup
+            (ExprStmt
+              (Call ~H
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0))))))
+        (ExprStmt
+          (Call plain
+            (IntConst 1)))
+        (Block
+          (ExprStmt
+            (Construct H
+              (IntConst 2)))
+          (Cleanup
+            (ExprStmt
+              (Call ~H
+                (UnaryOp AddrOf
+                  (VarRef __tmp_1))))))
+        (VarDecl c
+          (BoolConst true))
+        (Block
+          (ExprStmt
+            (Materialize
+              (Ternary
+                (LValueToRValue
+                  (VarRef c))
+                (Materialize
+                  (Call heavy
+                    (IntConst 1)))
+                (Materialize
+                  (Call heavy
+                    (IntConst 2))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~H
+                (UnaryOp AddrOf
+                  (VarRef __tmp_2))))))
+        (ExprStmt
+          (VarRef h))
+        (ExprStmt
+          (UnaryOp Deref
+            (LValueToRValue
+              (VarRef ph))))
+        (ExprStmt
+          (Call hr))
+        (Cleanup
+          (ExprStmt
+            (Call ~H
+              (UnaryOp AddrOf
+                (VarRef h))))))))
+  (Function Plain::~Plain
+    (Returns (Void))
+    (Param this (Pointer (Struct Plain)))
+    (Body
+      (Block)))
+  (GlobalVar gh (Struct H)
+    (Construct H
+      (IntConst 0))))

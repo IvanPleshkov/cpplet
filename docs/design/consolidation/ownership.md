@@ -508,6 +508,37 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
      releases; the discarded position is the one consumer the census cannot
      see because nothing reads the value) and #1174 (`return {…}` whose
      element ctor throws leaks the built element, #1163 family).
+   - **The discarded value becomes a consumer**: DONE (#1173, 2026-09-05).
+     `ConsumerKind::Discarded` + `SlotPolicy::FullExpr`, adapter
+     `own_discarded_value` (lower_byval.cpp), called from the three
+     syntactic positions that discard a value — the expression statement
+     (`lower_expr_stmt`), every comma operand but the last (lower_expr.cpp
+     `CommaExpr`) and a for-statement's iteration-expression in both its
+     forms (lower_stmt.cpp). [expr.context]/2 + [class.temporary]/4: a
+     discarded class PRVALUE materialises a temporary destroyed at the end
+     of the full-expression, and `f(1);` had none — the callee built the
+     return object, handed it back as a value and nothing named it, so an
+     RAII guard returned by value and discarded released nothing. The row
+     is the funnel's narrowest: only `ArgShape::Prvalue` enters (a
+     discarded glvalue or value image leaves untouched — no lvalue-to-
+     rvalue conversion applies to a class, and copying an image would make
+     an object nobody asked for), `elide_conditional` is OFF because its
+     fallback CONSTRUCTS a copy and a discarded prvalue's result object IS
+     the temporary, and an `Assign` is asked for by name because
+     `classify_arg`'s `default:` arm calls it a prvalue while [expr.ass]/3
+     makes it an lvalue. What the funnel returns is always `Elided`: with a
+     result slot (`T(3);`) the registration under `FullExpr` already gives
+     the object its `~T` and the IR is byte-identical; with none (a
+     by-value `Call`, a `Ternary` of them) the adapter mints one through
+     `make_materialize`, which is also where #1000's one-slot retargeting
+     of a conditional runs. A class that is not `passed_by_address` keeps
+     byte-identical IR. The census row is `MaterializeInit` — `Discarded`
+     has no IR position of its own, exactly as B8 (d) noted, because
+     nothing reads the value: over the 114-file corpus every row is
+     unchanged (no discarded class prvalue in it), and over the new tests
+     `MaterializeInit` goes 1 → 11 / 0 → 1, `bad=0`. A/B of
+     `--dump-tree-ir` over the whole `tree_ir` + `tree_interp` corpus (1436
+     files): two dumps move, both the new tests.
 
 Each step gates alone: `./cpplet-test --suite tests/unit` + full `tests/std` +
 `tools/self-interp-rung.sh parser scopes`, plus one ladder run after 4, 5 and 7 (ownership/key

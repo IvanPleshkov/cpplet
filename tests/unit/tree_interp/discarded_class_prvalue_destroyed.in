@@ -1,0 +1,134 @@
+// #1173 — [expr.context]/2 + [class.temporary]/4: a DISCARDED class
+// prvalue materialises a temporary, and that temporary is destroyed at
+// the end of the full-expression.  Before the fix the object a
+// by-value call returns was dropped on the floor — no slot, no cleanup
+// entry, no destructor — so an RAII guard returned by value and
+// discarded (`(Guard(m));`) never released anything.
+// 42 = every check passed; the first failing check names itself.
+int made = 0;
+int gone = 0;
+struct R {
+  int x;
+  R(int v) : x(v) { made++; }
+  R(const R& o) : x(o.x) { made++; }
+  R(R&& o) : x(o.x) { made++; }
+  ~R() { gone++; }
+};
+struct P { R a; R b; };            // aggregate of two R
+P mk(int k) { return {R(k), R(k + 1)}; }
+R one(int k) { return R(k); }
+R two(int k) { return R(k + 100); }
+R gr(0);
+R& ref() { return gr; }
+
+struct A {
+  int x;
+  A(int v) : x(v) { made++; }
+  A(const A& o) : x(o.x) { made++; }
+  A& operator=(const A& o) { x = o.x; return *this; }
+  ~A() { gone++; }
+};
+A mkA(int k) { return A(k); }
+
+struct B {
+  virtual ~B() {}
+  virtual R vf(int k) { return R(k); }
+};
+struct D : B {
+  R vf(int k) override { return R(k + 1); }
+};
+
+struct Guard {
+  int* slot;
+  Guard(int* s) : slot(s) { *slot = 1; }
+  ~Guard() { *slot = 2; }
+};
+
+int main() {
+  // 50: the issue's own shape — a discarded aggregate prvalue built by
+  // a by-value call.  2 objects made, 2 destroyed.
+  made = 0; gone = 0;
+  mk(1);
+  if (made != 2 || gone != 2) return 50;
+  // 51: a single-object by-value call result.
+  made = 0; gone = 0;
+  one(3);
+  if (made != 1 || gone != 1) return 51;
+  // 52: a discarded call in a loop body — one destructor per round.
+  made = 0; gone = 0;
+  for (int i = 0; i < 4; i++) { one(i); }
+  if (made != 4 || gone != 4) return 52;
+  // 53: a discarded prvalue CONDITIONAL — whichever arm runs, its one
+  // result object is destroyed once.
+  made = 0; gone = 0;
+  bool c = true;
+  c ? one(5) : two(5);
+  if (made != 1 || gone != 1) return 53;
+  c = false;
+  c ? one(5) : two(5);
+  if (made != 2 || gone != 2) return 54;
+  // 55: a comma expression — every operand but the last is discarded,
+  // and the temporary dies at the end of the whole full-expression.
+  made = 0; gone = 0;
+  int z = (one(6), 7);
+  if (z != 7 || made != 1 || gone != 1) return 55;
+  // 56: a for-statement iteration-expression, comma form.
+  made = 0; gone = 0;
+  for (int i = 0; i < 3; i++, one(i)) { }
+  if (made != 3 || gone != 3) return 56;
+  // 57: the iteration-expression on its own.
+  made = 0; gone = 0;
+  for (int i = 0; i < 3; one(i), i++) { }
+  if (made != 3 || gone != 3) return 57;
+  // 58: a functional cast / explicit temporary — already correct before
+  // the fix (the `Construct` owns a registered slot), pinned so the new
+  // row cannot give it a SECOND destructor.
+  made = 0; gone = 0;
+  R(9);
+  if (made != 1 || gone != 1) return 58;
+  made = 0; gone = 0;
+  R{9};
+  if (made != 1 || gone != 1) return 59;
+  made = 0; gone = 0;
+  static_cast<R>(R(9));
+  if (made != 1 || gone != 1) return 60;
+  // 61: a discarded GLVALUE gets NO temporary and NO destructor —
+  // neither a name, nor a dereference, nor a reference-returning call.
+  made = 0; gone = 0;
+  R local(1);
+  R* p = &local;
+  local;
+  *p;
+  ref();
+  if (made != 1 || gone != 0) return 61;
+  // 62: the RAII shape the issue names.  `Guard(m);` would DECLARE m,
+  // so the guard is discarded through a parenthesised temporary.
+  int slot = 0;
+  {
+    (Guard(&slot));
+    if (slot != 2) return 62;      // destroyed at the `;`, not later
+  }
+  // 63: an assignment expression is an LVALUE ([expr.ass]/3) — the
+  // assigned-to object must not gain a second destructor run.  `R` has
+  // a user-declared move ctor, so its copy assignment is deleted; `A`
+  // is the same shape with an assignment operator.
+  made = 0; gone = 0;
+  A lhs(1);
+  A* lp = &lhs;
+  *lp = mkA(2);
+  if (gone != 1 || lhs.x != 2) return 63;
+  // 64: a discarded VIRTUAL call result — the same by-value shape
+  // reached through the `VirtualCall` node.
+  made = 0; gone = 0;
+  D d;
+  B* pb = &d;
+  pb->vf(1);
+  if (made != 1 || gone != 1) return 64;
+  // 65: a for-statement INIT clause is an expression statement of its
+  // own, so its temporary dies before the first round, not at the loop's
+  // exit.
+  made = 0; gone = 0;
+  for (one(7); false; ) { }
+  if (made != 1 || gone != 1) return 65;
+  return 42;
+}

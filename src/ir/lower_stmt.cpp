@@ -1041,7 +1041,10 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
             auto iter_block = make_node(IrKind::Block, iter_ast);
             for (const auto& e : iter_ast.children) {
                 if (!e) continue;
-                IrNodePtr ir = lower_expr(*e);
+                // #1173 — each comma operand of the iteration-expression
+                // is a discarded value of its own; `stepf` above is the
+                // frame whose cleanup runs at the end of EACH round.
+                IrNodePtr ir = own_discarded_value(lower_expr(*e), *e);
                 if (!ir) continue;
                 auto stmt = make_node(IrKind::ExprStmt, *e);
                 stmt->children.push_back(std::move(ir));
@@ -1049,7 +1052,9 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
             }
             step = std::move(iter_block);
         } else {
-            step = to_rvalue(lower_expr(iter_ast));
+            // #1173 — the iteration-expression is a discarded value.
+            step = own_discarded_value(to_rvalue(lower_expr(iter_ast)),
+                                       iter_ast);
         }
         std::vector<Variable*> temps = stepf.close();
         if (!temps.empty() && step) {
@@ -2932,7 +2937,15 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
     FullExprFrame frame(*this, FrameKind::FullExpr);
     auto out = make_node(IrKind::ExprStmt, n);
     if (!n.children.empty() && n.children[0]) {
-        out->children.push_back(lower_expr(*n.children[0]));
+        // #1173 — the value of an expression statement is DISCARDED,
+        // and a discarded class prvalue materialises a temporary the
+        // frame above destroys at the `;` ([class.temporary]/4). The
+        // shapes that already own a registered slot (`T(3);`,
+        // `T{3};`) pass through unchanged; a by-value call result
+        // (`f(1);`) gets the slot it never had.
+        out->children.push_back(
+            own_discarded_value(lower_expr(*n.children[0]),
+                                *n.children[0]));
     }
     return frame.close_around(std::move(out), n);
 }

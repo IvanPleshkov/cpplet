@@ -754,6 +754,28 @@ OwnTraits traits_for(ConsumerKind kind) {
         case ConsumerKind::ThrowObject:
             return OwnTraits{TypePos::ThrowOperand,
                              "exception object of ", false, true, false};
+        // #1173 — the DISCARDED value. There is no consumer slot and
+        // no conversion: the temporary's type IS the prvalue's own
+        // ([class.temporary]/4), so there is no base subobject to
+        // narrow to (`slice_to_base` false) and nothing whose category
+        // a peel would decide (`peel_early` false — the adapter only
+        // ever hands this row a prvalue, which no peel touches).
+        // Every remaining flag is dead for the same reason: the
+        // copy/move stage below is unreachable from a row that only
+        // ever sees a prvalue, so `materialize_bitwise` and
+        // `report_deleted_pick` decide nothing. `elide_conditional` is
+        // deliberately OFF even though `c ? f() : g();` needs #1000's
+        // one-slot retargeting: its FALLBACK constructs a copy of a
+        // non-elidable conditional, and a discarded prvalue must never
+        // be copied ([class.temporary]/4 — the prvalue's result object
+        // IS the temporary). A `Ternary` therefore leaves the funnel as
+        // an `Elided` value naming no slot, and the adapter's
+        // `make_materialize` tail runs the SAME #1000 retargeting with
+        // no copy behind it.
+        case ConsumerKind::Discarded:
+            return OwnTraits{TypePos::DiscardedValue,
+                             "discarded value of ", false, false, true,
+                             false, false, false};
         default:
             // B2 review nit 1: a consumer kind without traits must not
             // silently borrow the by-value-parameter row — B3/B6 add a
@@ -1363,6 +1385,73 @@ IrNodePtr Lowerer::own_class_prvalue(IrNodePtr val, TypePtr target,
     return out;
 }
 
+// #1173 — see lower_internal.h. The discarded-value entry.
+//
+// [expr.context]/2: a discarded-value expression of class type is
+// evaluated for its side effects and NO lvalue-to-rvalue conversion is
+// applied to it; [class.temporary]/4: when it is a prvalue, a
+// temporary object is materialised as its result object and destroyed
+// at the end of the full-expression. Before this row `f(1);` lowered
+// to a bare `ExprStmt(Call f)` — the callee built the return object,
+// handed it back as a value, and nothing ever named it, so no slot and
+// no cleanup entry existed and `~P` never ran (an RAII guard returned
+// by value and discarded silently released nothing).
+//
+// Only the funnel's `Prvalue` row may fire here, which is why the
+// shape is decided BEFORE `own_into` rather than left to the copy/move
+// stage: a discarded GLVALUE (`x;`, `*p;`, a `T&`-returning call) gets
+// no temporary at all, and a value IMAGE of one (`LValueToRValue`, a
+// mixed conditional whose arms `own_conditional_arm` already
+// materialised into registered slots) must not be copied into a second
+// object nobody asked for. Both leave with the node they came in with.
+//
+// A class that is not `passed_by_address` — trivial destructor, trivial
+// copy — also declines, so its IR stays byte-identical: there is
+// nothing to destroy, and a temp would only add a slot no cleanup ever
+// visits.
+IrNodePtr Lowerer::own_discarded_value(IrNodePtr val, const Node& src) {
+    if (!val || !val->type || val->type->kind != TypeKind::Struct
+        || !val->type->class_def) {
+        return val;
+    }
+    if (!class_passed_by_address(val->type->class_def)) return val;
+    // [expr.ass]/3 — an assignment expression is an LVALUE designating
+    // the left operand, so `*pq = Q(11);` discards a glvalue and
+    // materialises nothing. `classify_arg`'s `default:` arm calls an
+    // `Assign` a prvalue (it never had to answer for one: an
+    // assignment reaches the other consumers already read to a value),
+    // and materialising here gave the assigned-to object a SECOND
+    // destructor run (`deref_assign_from_class_temp`, check 9). Asked
+    // separately rather than by widening `classify_arg`, whose answer
+    // every consumer of the funnel reads — the review measured both
+    // root-level alternatives worse; the D8 table's `Assign` entry is
+    // #1183, and this line goes when it lands.
+    if (val->kind == IrKind::Assign) return val;
+    if (classify_arg(*val) != ArgShape::Prvalue) return val;
+    TypePtr target = val->type;
+    OwnedValue owned = own_into(std::move(val), target, src,
+                                ConsumerKind::Discarded,
+                                SlotPolicy::FullExpr);
+    const OwnDecision decision = owned.decision();
+    Variable* slot = owned.slot();
+    IrNodePtr out = owned.release();
+    // Only an ELISION may come back: the shape gate above admits none
+    // of the rows that copy, and the untyped guard cannot fire on a
+    // node whose type this function already read as a class. Anything
+    // else is returned as the funnel left it rather than trusted.
+    if (!out || decision != OwnDecision::Elided || slot) return out;
+    // The one tail no other consumer needs: a prvalue that names no
+    // result slot of its own. That is a by-value `Call` / `VirtualCall`
+    // — the callee computes the return object and yields it as a value,
+    // and every other consumer of such a value has a slot of its own to
+    // store it in (B5's `into`, an aggregate's field, a parameter). The
+    // discarded position has none, so the temporary [class.temporary]/4
+    // asks for has to be minted here. `make_materialize` is the one
+    // minter and registers the slot with the enclosing
+    // `FullExprFrame`, which is what emits the `Cleanup` at the `;`.
+    return make_materialize(std::move(out), target, src);
+}
+
 // #1050 B6 — see lower_internal.h. The new-expression entry: `New`
 // modes 2 and 5 COPY `children[0]`'s value into the freshly allocated
 // cell, so the heap object — not the enclosing full-expression — is
@@ -1522,6 +1611,7 @@ const char* consumer_name(ConsumerKind k) {
         case ConsumerKind::ReturnValue:      return "ReturnValue";
         case ConsumerKind::NewInit:          return "NewInit";
         case ConsumerKind::MaterializeInit:  return "MaterializeInit";
+        case ConsumerKind::Discarded:        return "Discarded";
         case ConsumerKind::ThrowObject:      return "ThrowObject";
         case ConsumerKind::ByValueParam:     return "ByValueParam";
         case ConsumerKind::CondArm:          return "CondArm";
