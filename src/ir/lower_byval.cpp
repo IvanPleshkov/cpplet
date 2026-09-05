@@ -41,6 +41,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <unordered_map>
+#include <unordered_set>
 #include <string>
 
 namespace ir {
@@ -2162,6 +2164,54 @@ struct TypedVerifier {
 
 }  // namespace
 
+// ---------------------------------------------------------------------
+// #1179 — the dependent-key stamp, AST side -> IR side.
+//
+// `Instance::key_is_dependent` is the single definition (decided once
+// at `materialize_one`, instantiate.cpp). Every downstream instrument
+// reads the IR bit this pass writes, so the census, the dump, the
+// per-TU tool and the ladder cannot drift apart the way the census's
+// old body scan (`tree_has_dependent_name_ref`) drifted from the key.
+//
+// Two carriers, because an instance owns two kinds of Function:
+//   - a FUNCTION instance (and every method whose FuncDef the
+//     substituted tree contains) is reached by ast_back identity;
+//   - a synthesised ctor/dtor/assignment of a CLASS instance has no
+//     FuncDef in that tree at all, so it is reached through
+//     `owning_class`.
+// A template PRIMARY is deliberately NOT stamped: it has no key, and
+// the untyped census exempts it on its own separate ground.
+// ---------------------------------------------------------------------
+void Lowerer::stamp_dependent_key_bodies() {
+    if (!module_) return;
+    std::unordered_multimap<const ::Node*, Function*> by_ast;
+    for (const auto& fn : module_->functions) {
+        if (fn && fn->ast_back) by_ast.emplace(fn->ast_back, fn.get());
+    }
+    std::unordered_set<const Class*> dep_classes;
+    std::function<void(const ::Node&)> mark = [&](const ::Node& n) {
+        auto range = by_ast.equal_range(&n);
+        for (auto it = range.first; it != range.second; ++it) {
+            it->second->key_is_dependent = true;
+        }
+        for (const auto& c : n.children) if (c) mark(*c);
+    };
+    for (const auto& inst : reg_.entries()) {
+        if (!inst || !inst->key_is_dependent || !inst->tree) continue;
+        mark(*inst->tree);
+        auto ci = class_ast_to_ir_.find(NodeKey{inst->tree.get()});
+        if (ci != class_ast_to_ir_.end() && ci->second) {
+            dep_classes.insert(ci->second);
+        }
+    }
+    if (dep_classes.empty()) return;
+    for (const auto& fn : module_->functions) {
+        if (fn && fn->owning_class && dep_classes.count(fn->owning_class)) {
+            fn->key_is_dependent = true;
+        }
+    }
+}
+
 void Lowerer::verify_typed_operands() {
     static const bool on = std::getenv("CPPLET_DBG_UNTYPED") != nullptr;
     if (!on || !module_) return;
@@ -2169,13 +2219,23 @@ void Lowerer::verify_typed_operands() {
     for (const auto& fn : module_->functions) {
         if (!fn || !fn->body) continue;
         v.fn = fn.get();
-        // #854's gate one phase later: a body that still names a
-        // template parameter is an uninstantiated primary or a
-        // dependent-key instance. It is lowered speculatively and is
-        // never what runs, so its untyped operands are noise — 93 % of
-        // the raw count, per docs/design/consolidation/untyped.md.
-        v.fn_dependent = fn->ast_back
-                         && tree_has_dependent_name_ref(*fn->ast_back);
+        // A body that is not a concrete instance's is lowered
+        // speculatively and is never what runs, so its untyped
+        // operands are noise — 93 % of the raw count, per
+        // docs/design/consolidation/untyped.md. Two disjoint grounds,
+        // and #1179 separated them:
+        //   - the KEY is still dependent — read from the STORED stamp
+        //     (`Function::key_is_dependent`, one definition shared
+        //     with the dump, the census script and the ladder). This
+        //     used to be re-derived here as "the body still names a
+        //     template parameter", which is a different question and
+        //     answered NO for a decoy whose dependent argument never
+        //     reaches a NameRef in the body.
+        //   - an uninstantiated PRIMARY, which has no key at all; the
+        //     body scan is the only signal there, and it stays.
+        v.fn_dependent = fn->key_is_dependent
+                         || (fn->ast_back
+                             && tree_has_dependent_name_ref(*fn->ast_back));
         v.walk(*fn->body, v.fn_dependent ? Exempt::DependentKey : Exempt::No);
     }
     std::size_t null_total = 0, half_total = 0, bad_total = 0, ex_total = 0;

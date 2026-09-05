@@ -1175,6 +1175,19 @@ struct Function {
     // (same position in the inherited vtable). Backends index
     // `dyn_class->vtable[slot]` for O(1) virtual dispatch.
     int vtable_slot = -1;
+    // #1179 — MEASUREMENT ONLY: this body is not the body of a
+    // concrete instance. Stamped once, in `stamp_dependent_key_bodies`
+    // (lower_byval.cpp), from `Instance::key_is_dependent` — the
+    // single definition, decided at `materialize_one` — and inherited
+    // by every method of a stamped class instance. Nothing in the
+    // pipeline branches on it; it moves `--dump-tree-ir` by one
+    // ` dependent-key` token on this Function's header line, and it is
+    // what the `CPPLET_DBG_UNTYPED` census, tools/placeholder-census.sh
+    // and the two-number ladder all read to split noise from debt: a
+    // decoy instance clang never builds (`reverse_iterator<iterator>`,
+    // `begin<C>`) carries ~93 % of the Placeholders and none of them
+    // is a defect.
+    bool key_is_dependent = false;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
 };

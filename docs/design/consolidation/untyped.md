@@ -167,6 +167,34 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
    `materialize_one`, plus a `Function::key_is_dependent` stamp for the
    census bucket. Removes 93% of the noise. **Fable-only** (key changes are
    whole-program regressions — #1040; re-ladder after each).
+
+   The **instrument half landed first** (#1179), because the fix half
+   cannot be judged without it. `Instance::key_is_dependent` is decided
+   ONCE at `materialize_one` — `mapping_key_is_dependent`, the gate's own
+   traversal one notch wider: the gate refuses a mapping only when an
+   argument is neither concrete nor a bare renaming, while the stamp asks
+   whether the argument is concrete AFTER peeling a class-scope alias of
+   the PRIMARY (`array<T, N>`'s `using iterator = T*;`, #991), which the
+   gate must NOT do (run/local/b4/c4-notes.md: peeling inside the gate
+   costs cb74, search_searcher and move_iterator_spaceship the byproduct
+   instances they need). So the stamp is a strict superset of the gate's
+   reject and there is no second notion of "dependent".
+   `stamp_dependent_key_bodies` (lower_byval.cpp) carries it to every
+   `ir::Function` of a stamped instance — by `ast_back` identity, and via
+   `owning_class` for a class instance's synthesised members — and
+   `--dump-tree-ir` prints it as one ` dependent-key` token on the
+   `(Function` header. Measurement only; the IR is byte-identical
+   otherwise (A/B over tree_ir + tree_interp + std/{vector,string,
+   iterator,memory}: 1566 files, 0 diffs beyond the token).
+
+   Every instrument now reports `placeholders=N concrete=A dependent=B`
+   from ONE code path (`placeholder-census.sh --counts`, called by
+   `self-interp-ladder.sh` and `self-interp-tu.sh`): `concrete` is the
+   debt and must not get worse, `dependent` is the decoy noise and may
+   only fall. The census's own exemption reads the stamp instead of the
+   `tree_has_dependent_name_ref` proxy — the hole this file records at
+   step C5 above. The proxy is KEPT alongside it, ORed, because a
+   template PRIMARY has no key at all and only the body scan can see it.
 5. **Make the 51 consumers loud** — one commit per file: lower_byval (done) →
    lower_call (done) → lower_operators (done) → lower_stmt →
    lower_class_init / lower_collect (done).
@@ -279,9 +307,11 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
      `tree_has_dependent_name_ref(*fn->ast_back)` does not fire inside
      `subrange<<expr>, <expr>, …>::next`, because the injected-class-name
      `subrange` in `subrange r = *this;` is not a dependent `NameRef`.
-     Step 4's `Function::key_is_dependent` stamp is the real gate; until
-     it lands, a C5 site that can see a dependent instance body needs a
-     second, independent condition. The second gate is the PRODUCER
+     Step 4's `Function::key_is_dependent` stamp is the real gate, and it
+     landed with #1179 — but as a MEASUREMENT bit only, stamped after all
+     bodies are lowered (`stamp_dependent_key_bodies`), so a lowering-time
+     site still cannot read it and a C5 site that can see a dependent
+     instance body still needs a second, independent condition. The second gate is the PRODUCER
      itself — `auto` deduced from a `unique_ptr`-returning call or from
      `std::move(subscript)` stays untyped in cpplet's own src/ (#1122),
      and only the `parser` rung saw it: neither suite nor census did, so a

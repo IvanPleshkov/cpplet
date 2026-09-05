@@ -13,6 +13,15 @@
 #                 on.  An UPPER BOUND on remaining work, NOT a distance to
 #                 self-interpretation and NOT a correctness measure: a silent
 #                 wrong answer removes a Placeholder exactly like a fix does.
+#   concrete /    #1179 — that total SPLIT by the `dependent-key` stamp the
+#   dependent     dump puts on every Function whose instance's registry key
+#                 still contains a dependent argument.  `concrete` is the
+#                 DEBT and must not get worse; `dependent` is decoy bodies
+#                 clang never instantiates (`reverse_iterator<iterator>`,
+#                 `begin<C>`) and may only fall.  Judge a key-moving step on
+#                 the PAIR: reading the total alone hides a real regression
+#                 inside the order-of-magnitude drop such a step produces,
+#                 and makes a step that adds one decoy look like one.
 #   histogram     Placeholders by message kind (@line:col stripped)
 #   functions     how many IR functions carry at least one Placeholder — the
 #                 cut that separates "our own code" from unreached std/
@@ -44,8 +53,15 @@ t0=$(date +%s)
 rc=$?
 t1=$(date +%s)
 
+# The `placeholders=/concrete=/dependent=` triple comes from the census
+# itself (`--counts`), so the two instruments cannot drift apart.
+if [ "$rc" -eq 0 ]; then
+    counts=$(tools/placeholder-census.sh "$outdir/ir.out" --counts)
+else
+    counts="placeholders=$(grep -c '(Placeholder' "$outdir/ir.out") concrete=? dependent=?"
+fi
 echo "rc=$rc secs=$((t1 - t0)) tus=$(wc -l < "$outdir/tu-list.txt" | tr -d ' ')" \
-     "placeholders=$(grep -c '(Placeholder' "$outdir/ir.out")" \
+     "$counts" \
      "errbytes=$(wc -c < "$outdir/ir.err" | tr -d ' ')" \
      "outdir=$outdir"
 

@@ -1,3 +1,4 @@
+#include "semantics/scope_predicates.h"
 #include "semantics/instantiate.h"
 #include "semantics/overload.h"
 
@@ -107,16 +108,19 @@ bool has_dependent(const Node& subtree) {
 // flag (which `substitute` inherits verbatim from the dependent
 // primary source — and so stays TRUE even after every NameRef has
 // been substituted), this re-derives dependency from the live
-// `resolved_decl` pin. Unresolved NameRefs are conservatively
-// treated as dependent — they may name a still-bound template
-// param that the resolver hasn't pinned yet. Critical for
+// `resolved_decl` pin. An UNRESOLVED NameRef (no pin, no
+// `is_dependent` flag) reads as CONCRETE here — it is not treated as
+// dependent, whatever an earlier comment claimed (#1179 review;
+// docs/design/consolidation/instance-aliases.md C-4 decides what an
+// unresolved name in a key must mean). Critical for
 // post-instantiate scans on substituted bodies: a TemplateId like
 // `alloc_size_type<allocator<int>>` materialised inside the
 // `allocator_traits<allocator<int>>` instance still carries the
 // stale `is_dependent` flag, but its NameRef leaves all resolve
 // to concrete classes — so this check queues the inner
 // instantiation correctly.
-bool args_are_concrete(const Node& subtree) {
+bool args_are_concrete_at(const Node& subtree, int depth,
+                          bool peel_primary_aliases) {
     if (subtree.kind == NodeKind::NameRef) {
         // `is_dependent` on a leaf NameRef is the reliable signal:
         // the resolver sets it at template-DEFINITION scope for
@@ -126,16 +130,53 @@ bool args_are_concrete(const Node& subtree) {
         // dependent leaves in a substituted subtree therefore
         // accurately mark unresolved template-param references.
         if (subtree.is_dependent) return false;
-        if (subtree.resolved_decl
-            && subtree.resolved_decl->kind == DeclKind::TemplateParam) {
-            return false;
+        const Declaration* d = subtree.resolved_decl;
+        if (d && d->kind == DeclKind::TemplateParam) return false;
+        // #1179, MEASUREMENT ONLY (`peel_primary_aliases`, reached
+        // solely from `mapping_key_is_dependent`) — a name that
+        // resolves to an alias declared in the body of a template
+        // PRIMARY spells that primary's own, here-unbound parameters:
+        // `array<T, N>`'s `using iterator = T*;` reached as the bare
+        // `iterator` makes `reverse_iterator<iterator>` look concrete
+        // to the by-name answer below, and the walk of the primary
+        // materialises a decoy whose body then meets an
+        // `iterator_traits<iterator>::difference_type` it can never
+        // resolve (#991). The #854 GATE must not ask this — an
+        // instance that binds the parameters resolves the same name
+        // concretely, and refusing those keys costs real instances
+        // (run/local/b4/c4-notes.md: cb74, search_searcher,
+        // move_iterator_spaceship). Depth-bounded: an alias chain is
+        // short and a cycle is ill-formed.
+        if (peel_primary_aliases && d && depth < 8
+            && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias)
+            && d->ast_node && d->owning_scope
+            && scope_pred::is_class(d->owning_scope)
+            && scope_pred::is_template_params(d->owning_scope->parent)) {
+            const Node* a = d->ast_node;
+            const Node* target = nullptr;
+            if (a->kind == NodeKind::UsingAliasDecl && a->children.size() >= 2) {
+                target = a->children[1].get();
+            } else if (a->kind == NodeKind::TypedefDecl
+                       && a->children.size() >= 2) {
+                target = a->children[0].get();
+            }
+            if (target) {
+                return args_are_concrete_at(*target, depth + 1,
+                                            peel_primary_aliases);
+            }
         }
         return true;
     }
     for (const auto& c : subtree.children) {
-        if (!args_are_concrete(*c)) return false;
+        if (c && !args_are_concrete_at(*c, depth, peel_primary_aliases)) {
+            return false;
+        }
     }
     return true;
+}
+
+bool args_are_concrete(const Node& subtree) {
+    return args_are_concrete_at(subtree, 0, /*peel_primary_aliases=*/false);
 }
 
 // Pull the template-name from a TemplateId's first child.
@@ -3496,6 +3537,41 @@ bool mapping_binds_dependent_arg(const SubstitutionMap& mapping,
     return false;
 }
 
+// #1179 — the ONE definition of "this instance's KEY is still
+// dependent", evaluated once at `materialize_one` and stored on the
+// `Instance` (and from there on the `ir::Function`, which is what the
+// census, the census script and the ladder all read). Measurement
+// only: nothing branches on it.
+//
+// Same traversal as the gate above, one notch WIDER on purpose — it
+// answers about the KEY, the gate answers about what may be BUILT:
+//
+//   gate rejects  = !args_are_concrete(v) && !is_bare_dependent_name(v)
+//   key dependent = !args_are_concrete_at(v, peel_primary_aliases=true)
+//
+// so the two shapes the gate deliberately keeps are exactly the two
+// the stamp adds. A bare renaming (`min<T>`; SCOPE 2 of the gate's
+// comment) has a dependent key by construction, and an argument
+// naming a class-scope alias of the primary (`reverse_iterator<
+// iterator>`, #991) has one after the peel the gate is not allowed to
+// do. Everything the gate rejects is dependent here too, so the stamp
+// is a strict superset and there is no third notion of "dependent".
+bool mapping_key_is_dependent(const SubstitutionMap& mapping,
+                              const SubstitutionPackMap& pack_mapping) {
+    auto dep = [](const Node& v) {
+        return !args_are_concrete_at(v, 0, /*peel_primary_aliases=*/true);
+    };
+    for (const auto& kv : mapping) {
+        if (kv.second && dep(*kv.second)) return true;
+    }
+    for (const auto& kv : pack_mapping) {
+        for (const Node* elem : kv.second) {
+            if (elem && dep(*elem)) return true;
+        }
+    }
+    return false;
+}
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -3522,6 +3598,11 @@ Instance* materialize_one(const Node& template_decl,
     // ever created, aliased, or offered to a later cache hit.
     const bool reject_dependent =
         mapping_binds_dependent_arg(mapping, pack_mapping);
+    // #1179 — the measurement stamp, evaluated HERE (once, on the
+    // mapping that becomes the key) and stored on the Instance below.
+    // Superset of `reject_dependent`; see `mapping_key_is_dependent`.
+    const bool key_dependent =
+        reject_dependent || mapping_key_is_dependent(mapping, pack_mapping);
     // #1036 — the degenerate member of SCOPE 2, rejected too.
     const bool reject_identity =
         !reject_dependent && mapping_is_identity(mapping, pack_mapping);
@@ -4184,6 +4265,11 @@ Instance* materialize_one(const Node& template_decl,
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth, &template_decl);
+    // #1179 — store the stamp once; every consumer (the IR
+    // `Function::key_is_dependent` bit, the `CPPLET_DBG_UNTYPED`
+    // census, tools/placeholder-census.sh, the two-number ladder)
+    // reads it instead of re-deriving its own notion of "dependent".
+    inst->key_is_dependent = key_dependent;
     // Stash the synth TemplateArgList so a downstream member-
     // template instantiation under this class instance can read
     // the outer args without re-deducing them — see the

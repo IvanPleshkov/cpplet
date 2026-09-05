@@ -72,6 +72,14 @@ self-interp fix is `tools/self-interp-tu.sh <tu>` — one TU in seconds,
 prints the Placeholder delta against the previous run of the same TU —
 and `tools/placeholder-census.sh <dump>` clusters any dump's sites by
 reason and by file so a wave is ordered by impact, not by first sighting.
+All three report the #1179 PAIR — `placeholders=N concrete=A dependent=B`
+— from one code path (`placeholder-census.sh --counts`): `dependent` is
+the sites in decoy bodies whose registry key is still dependent
+(`--dump-tree-ir` stamps ` dependent-key` on those `(Function` headers),
+which is most of the count and pure noise; `concrete` is the debt. Judge
+a key-moving change on BOTH — concrete not worse, dependent only falling
+— never on the total, which a decoy-removing step drops by an order of
+magnitude with any real regression hidden inside the drop.
 Status, method and history: **docs/self-interp-recon.md** — read §3
 before trusting any number from them. Two rules learned the hard way on
 2026-08-29: a sweep TIMEOUT (45 s per stage) is NOT a clean TU — re-run
@@ -281,8 +289,9 @@ the count the `!param->type` early-out drops, lower_byval.cpp) ·
 `CPPLET_DBG_UNTYPED=1` (the untyped-operand census, #1051 C0 — every
 operand reaching a type-deciding consumer with no type or a half type
 (`(Pointer ?)`/`(Reference ?)`), bucketed by consumer position and split
-exempt (dependent-key body / under a Placeholder / discarded value) vs
-NON-EXEMPT, which is the debt of docs/design/consolidation/untyped.md;
+exempt (dependent-key body — read from the STORED #1179 stamp, ORed with
+the uninstantiated-primary body scan / under a Placeholder / discarded
+value) vs NON-EXEMPT, which is the debt of docs/design/consolidation/untyped.md;
 measurement only, lower_byval.cpp; since C1 it also prints one
 `require_typed refused <pos> = N` row per position the shared funnel of
 `src/ir/require_typed.h` already turned into a Placeholder — those are

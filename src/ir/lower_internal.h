@@ -562,6 +562,13 @@ public:
                                                // the pass above: it reuses
                                                // the same dtor-call
                                                // builders.
+        stamp_dependent_key_bodies();          // #1179 — carry
+                                               // `Instance::key_is_dependent`
+                                               // onto every Function it
+                                               // owns. MUST run before the
+                                               // two censuses below: the
+                                               // untyped one reads the
+                                               // stamp as its exemption.
         verify_by_value_args();                // CPPLET_DBG_OWNERSHIP=1 —
                                                // D3 completeness: every
                                                // by-address class
@@ -2797,6 +2804,15 @@ private:
     // argument at a by-address class parameter that is NOT an address
     // (an unmigrated site): the structural completeness check for D3.
     void verify_by_value_args();
+
+    // #1179 — carry the ONE stored answer to "is this instance's
+    // registry key still dependent?" (`Instance::key_is_dependent`,
+    // decided at `materialize_one`) onto the IR: every Function whose
+    // AST lives in a stamped instance's tree, plus every method of a
+    // stamped class instance (a synthesised ctor/dtor has no AST of
+    // its own inside that tree). Measurement only; the sole visible
+    // effect is the ` dependent-key` token on the dumped header.
+    void stamp_dependent_key_bodies();
 
     // CPPLET_DBG_UNTYPED=1 (#1051 C0) — walk every lowered body and
     // count the operands that reach a type-deciding consumer with no

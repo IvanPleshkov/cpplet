@@ -1517,11 +1517,11 @@
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block)))
-  (Function declval<U>
+  (Function declval<U> dependent-key
     (Returns (RvalueReference ?)))
-  (Function declval<Fn>
+  (Function declval<Fn> dependent-key
     (Returns (RvalueReference ?)))
-  (Function declval<Args>
+  (Function declval<Args> dependent-key
     (Returns (RvalueReference ?)))
   (Function aligned_storage::~aligned_storage
     (Returns (Void))

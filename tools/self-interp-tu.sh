@@ -39,6 +39,14 @@ if [ $rc -ne 0 ]; then
 fi
 grep -o '(Placeholder "[^"]*" @[^) ]*' "$out" | sed -E 's/^\(Placeholder //' | sort > "$dir/cur.sites"
 n=$(grep -c . "$dir/cur.sites")
+# #1179 — the same triple the census and the ladder print, from the same
+# code path (`--counts`): a decoy body whose registry KEY is still
+# dependent is noise, and a step that removes decoys must be judged on the
+# concrete half. Stored next to the sites so a baseline comparison can show
+# BOTH halves moving, not just the total.
+counts=$(tools/placeholder-census.sh "$out" --counts)
+split=$(printf '%s\n' "$counts" | sed -E 's/^placeholders=[0-9]+ //; s/ functions=.*//')
+printf '%s\n' "$counts" > "$dir/cur.counts"
 [ -z "$vs" ] && [ -f "$dir/last.sites" ] && vs=last
 # The delta keys on the COORDINATE (a multiset: template instances repeat
 # one site), not on the reason text — a reason that merely got reworded
@@ -49,15 +57,19 @@ if [ -n "$vs" ] && [ -f "$dir/$vs.sites" ]; then
     locs "$dir/$vs.sites" > "$dir/.base.locs"; locs "$dir/cur.sites" > "$dir/.cur.locs"
     added=$(comm -13 "$dir/.base.locs" "$dir/.cur.locs"); removed=$(comm -23 "$dir/.base.locs" "$dir/.cur.locs")
     na=$(printf '%s\n' "$added" | grep -c .); nr=$(printf '%s\n' "$removed" | grep -c .)
-    echo "tu=$tu rc=0 secs=$secs placeholders=$n (baseline '$vs': $m, +$na -$nr sites by coordinate)"
+    base_split="(no baseline split)"
+    [ -f "$dir/$vs.counts" ] && base_split=$(sed -E 's/ functions=.*//' "$dir/$vs.counts")
+    echo "tu=$tu rc=0 secs=$secs placeholders=$n $split (baseline '$vs': $m, +$na -$nr sites by coordinate; was $base_split)"
     show() { sort -u | head -20 | while IFS= read -r loc; do
                  r=$(grep -m1 -F "@$loc" "$1" | sed -E 's/^"([^"]*)".*/\1/')
                  printf '    @%s  %s\n' "$loc" "$r"; done; }
     [ $nr -gt 0 ] && { echo "--- removed (fixed) sites:"; printf '%s\n' "$removed" | show "$dir/$vs.sites"; }
     [ $na -gt 0 ] && { echo "--- ADDED sites:"; printf '%s\n' "$added" | show "$dir/cur.sites"; }
 else
-    echo "tu=$tu rc=0 secs=$secs placeholders=$n (no baseline)"
+    echo "tu=$tu rc=0 secs=$secs placeholders=$n $split (no baseline)"
 fi
 cp "$dir/cur.sites" "$dir/$save.sites"
-echo "--- census:"; tools/placeholder-census.sh "$out" -n 8 | sed -n '1,12p'
+cp "$dir/cur.counts" "$dir/$save.counts"
+echo "--- census (the by-reason table is the CONCRETE-key bucket — the debt):"
+tools/placeholder-census.sh "$out" -n 8 | sed -n '1,12p'
 echo "(saved as baseline '$save'; dump: $out)"

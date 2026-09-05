@@ -63,6 +63,30 @@ by reason, by reason+file, and prints example coordinates per reason;
 the ladder prints it too. With #979 the reasons carry the callee /
 receiver type / statement kind, so a cluster names the construct to fix.
 
+**Read the PAIR, not the total (#1179).** Every instrument's headline is
+now `placeholders=N concrete=A dependent=B`, split on the
+` dependent-key` token `--dump-tree-ir` stamps on the header of a
+Function belonging to an instance whose registry KEY still contains a
+dependent argument (`Instance::key_is_dependent`, decided once at
+instantiate.cpp's `materialize_one`; nothing branches on it). Those are
+decoy bodies clang never instantiates — `reverse_iterator<iterator>`,
+`begin<C>`, `__begin_fn::operator()<R&>` (#991 #1066 #1067 #992) — and
+they carry the bulk of the sites, so:
+
+* `concrete` is the DEBT; a step must not make it worse. A template
+  PRIMARY has no key and is not stamped, so its sites sit here as a
+  constant offset no key-moving step can shift.
+* `dependent` is the NOISE; it may only fall, and the C steps of
+  docs/design/consolidation/untyped.md remove it at the source.
+
+Judging a key-moving step on the total alone hides a real regression
+inside the order-of-magnitude drop the step produces, and makes a step
+that adds one decoy read as a regression. `placeholder-census.sh`'s
+by-reason / by-file / example tables are the CONCRETE bucket only; the
+dependent keys get their own list at the end. `--counts` prints just the
+headline, and is the single code path the ladder and `self-interp-tu.sh`
+both call, so the three instruments cannot drift apart.
+
 ### 1.2 Whole-program ladder — `tools/self-interp-ladder.sh`
 
 ```

@@ -410,6 +410,12 @@ void dump_function(std::ostream& out, const Function& f, int indent,
     if (f.is_consteval) out << " consteval";
     if (f.is_inline)    out << " inline";
     if (f.is_virtual)   out << " virtual";
+    // #1179 — measurement annotation: this body is an instance whose
+    // registry KEY still contains a dependent argument (a decoy clang
+    // never instantiates). tools/placeholder-census.sh and the two
+    // ladder scripts split `total` into `concrete` / `dependent` on
+    // this token; nothing else in the dump moves.
+    if (f.key_is_dependent) out << " dependent-key";
 
     // Single-line body if there's nothing past the signature
     // (declaration-only entries with no params).

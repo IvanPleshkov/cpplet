@@ -69,6 +69,24 @@ struct Instance {
     // against the call site's `<…>`) accepts whichever Decl
     // ordinary lookup surfaces first.
     NodePtr spec_args_owned;
+    // #1179 — the STORED answer to "does this instance's registry key
+    // still contain a dependent argument?", evaluated ONCE at
+    // `materialize_one` (instantiate.cpp `mapping_key_is_dependent`)
+    // and never re-derived by a consumer. Measurement only: nothing in
+    // the pipeline branches on it, and `--dump-tree-ir` moves by one
+    // annotation token on the `(Function` header.
+    //
+    // It is a strict SUPERSET of what the #854 gate rejects. The gate
+    // deliberately KEEPS two shapes whose key is still dependent — a
+    // bare renaming (`min<T>`, SCOPE 2 of the gate's comment) and an
+    // argument naming a class-scope alias of the PRIMARY
+    // (`reverse_iterator<iterator>` for `array<T, N>`'s `using
+    // iterator = T*;`, #991) — because removing them loses instances
+    // real code needs. Their bodies are decoys clang never
+    // instantiates, so their Placeholders are noise, not debt: the
+    // `dependent-key` bucket of tools/placeholder-census.sh and of the
+    // two-number ladder.
+    bool key_is_dependent = false;
 };
 
 // Append-only store of all instantiated templates, keyed by canonical
