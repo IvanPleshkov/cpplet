@@ -6,6 +6,7 @@
 #include "semantics/declaration.h"
 #include "semantics/instantiate.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
@@ -125,6 +126,101 @@ FoldedValue eval_unary(const Node& expr, const FoldedValue& o) {
     return {};
 }
 
+FoldedValue eval(const Node& expr, int depth);
+
+// C-4 rule (b), review note N1. The value of an enumerator IN THIS
+// INSTANCE, folded through the ONE folder. An enumerator WITH an
+// explicit initialiser folds that initialiser; one WITHOUT is its
+// PREDECESSOR's value + 1 ([dcl.enum]/5), so the chase walks back to
+// the nearest preceding explicit initialiser and adds the distance.
+//
+// `Declaration::enumerator_value` must NOT be the fallback, and this
+// is the whole point of the note: that field is filled at scope-build
+// time, BEFORE any substitution, and its documented gap is "non-literal
+// initialisers fall back to 0". For `enum : int { k = sizeof(T) * 2, m
+// };` it therefore reads `m == 1` in EVERY instance — so `Arr<m>` would
+// be filed as the single plausible key `Arr<1>` (true values 9 and 3),
+// a fabricated literal `materialize_one`'s refusal can never catch,
+// which is strictly worse than the bare shared name the pre-C-4
+// compiler filed. When any link of the chain cannot fold, this returns
+// nothing and the loud refusal fires instead.
+FoldedValue fold_enumerator(const Declaration& ed, int depth) {
+    const Node* en = ed.ast_node;
+    const Node* decl = ed.enum_decl_node;
+    if (!en || en->kind != NodeKind::Enumerator || !decl) return {};
+    // PER-INSTANCE enumerators only. A namespace-scope enum names one
+    // value program-wide, so its name is already a stable key component
+    // and folding it CHANGES an existing key spelling — a whole-program
+    // hazard (#1040). Measured: folding `subrange_kind::sized` re-spells
+    // `subrange<…, subrange_kind::sized>` as `subrange<…, 1>`, which
+    // files a second decoy beside the first and gains two Placeholders
+    // in `subrange::next` / `::prev`. Only an enum declared inside a
+    // template has a different value per instance, which is the whole
+    // reason [temp.type]/1 needs the value here.
+    const Scope* home = ed.owning_scope;
+    if (!home || !scope_pred::is_class(home)) return {};
+    if (!scope_inside_template(home)
+        && !(home->owning_decl && home->owning_decl->is_specialization)) {
+        return {};
+    }
+    auto explicit_init = [](const Node& e) -> const Node* {
+        return (e.children.size() >= 2 && e.children[1]) ? e.children[1].get()
+                                                          : nullptr;
+    };
+    // The enumerators of this EnumDecl, in source order (the decl may
+    // also carry a name and an underlying-type child).
+    std::vector<const Node*> es;
+    for (const auto& c : decl->children) {
+        if (c && c->kind == NodeKind::Enumerator) es.push_back(c.get());
+    }
+    std::size_t idx = es.size();
+    for (std::size_t i = 0; i < es.size(); ++i) {
+        if (es[i] == en) { idx = i; break; }
+    }
+    if (idx == es.size()) {
+        // The pin reaches an enumerator of a DIFFERENT copy of the enum
+        // (a primary's, a C-2 residue): its `sizeof(T)` cannot fold
+        // here and guessing would fabricate a value. Refuse.
+        const Node* init = explicit_init(*en);
+        if (!init) return {};
+        const FoldedValue v = eval(*init, depth + 1);
+        if (v.kind == FoldedValue::Int) return v;
+        if (v.kind == FoldedValue::Bool) {
+            return {FoldedValue::Int, v.bool_val ? 1 : 0, false};
+        }
+        return {};
+    }
+    std::size_t j = idx;
+    const Node* init = nullptr;
+    while (true) {
+        init = explicit_init(*es[j]);
+        if (init || j == 0) break;
+        --j;
+    }
+    std::int64_t base = 0;
+    if (init) {
+        const FoldedValue v = eval(*init, depth + 1);
+        if (v.kind == FoldedValue::Int)       base = v.int_val;
+        else if (v.kind == FoldedValue::Bool) base = v.bool_val ? 1 : 0;
+        else                                  return {};   // -> loud refusal
+    }
+    return {FoldedValue::Int,
+            base + static_cast<std::int64_t>(idx - j), false};
+}
+
+// The Declaration behind a name that denotes an ENUMERATOR, or null.
+// Mirrors `integral_object_type`'s two-step pin lookup: a NameRef
+// carries the pin itself, a QualifiedName (`E::k`, `Box<int>::E::k`)
+// carries it on its last component.
+const Declaration* enumerator_decl(const Node& name) {
+    const Declaration* d = name.resolved_decl;
+    if (!d && !name.children.empty() && name.children.back()) {
+        d = name.children.back()->resolved_decl;
+    }
+    if (!d || d->kind != DeclKind::Enumerator) return nullptr;
+    return d;
+}
+
 // The declared type of the VarDecl a constant name is pinned to, peeled
 // through `const` / `volatile` wrappers — or null when the declaration
 // is not a plain builtin object. A REFERENCE or POINTER NTTP argument
@@ -208,6 +304,28 @@ FoldedValue eval(const Node& expr, int depth) {
             // sizeof(T);`, both file the key `Arr<n>` and the second
             // silently runs the first's body.
             if (depth >= kMaxNameFoldDepth) return {};
+            // C-4 rule (b) — an ENUMERATOR of an enum declared in the
+            // class is a per-instance constant object exactly like the
+            // `static constexpr int n` #1186 fixed: `Arr<E::k>` must
+            // spell k's value in THIS instance, not the bare name
+            // every instance shares. scope_builder already computed
+            // the value (`Declaration::enumerator_value`), so this leg
+            // only has to read it. A scoped enum's enumerator is still
+            // an integral constant expression once converted, and the
+            // key needs the same number either way.
+            if (const Declaration* ed = enumerator_decl(expr)) {
+                // Prefer the enumerator's OWN initialiser over
+                // scope-builder's `enumerator_value`: that field is
+                // filled at scope-build time, which is before any
+                // substitution, and its documented gap is "non-literal
+                // initialisers fall back to 0" — exactly the
+                // per-instance shape here (`enum : int { k = sizeof(T)
+                // * 2 };` would fold to 0 for every instance and file
+                // ONE `Arr<0>`, which is the collision, not the fix).
+                // Only an enumerator with no explicit initialiser
+                // (the implicit 0/previous+1 form) reads the field.
+                return fold_enumerator(*ed, depth);
+            }
             const Node* type = integral_object_type(expr);
             if (!type) return {};
             const Node* init = constant_var_initializer(expr);
@@ -243,6 +361,57 @@ FoldedValue eval(const Node& expr, int depth) {
             const std::int64_t sz = sizeof_of_type_ast(*expr.children[0]);
             if (sz < 0) return {};
             return {FoldedValue::Int, sz, false};
+        }
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr: {
+            // C-4 rule (b) — a cast to an integral type around a
+            // foldable operand. `static constexpr int n =
+            // static_cast<int>(sizeof(T));` is the IDIOMATIC spelling
+            // of #1186's shape (the review's q1), and without this leg
+            // the initialiser does not fold, the argument keeps its
+            // NAME, and `Arr<n>` is silently shared by every instance.
+            // Only a cast whose TARGET is a builtin integral type
+            // folds, and the value is narrowed to it exactly as the
+            // named-object leg narrows — so the literal this produces
+            // and the key canonical_name.cpp would spell agree.
+            // `const_cast` / `reinterpret_cast` / `dynamic_cast` never
+            // produce a value here.
+            if (expr.kind == NodeKind::NamedCast
+                && expr.keyword_id != KeywordId::StaticCast) {
+                return {};
+            }
+            if (expr.children.size() != 2 || !expr.children[0]
+                || !expr.children[1]) {
+                return {};
+            }
+            const Node* t = expr.children[0].get();
+            while (t && t->kind == NodeKind::QualifiedType
+                   && !t->children.empty()) {
+                t = t->children[0].get();
+            }
+            if (!t || t->kind != NodeKind::BuiltinType) return {};
+            const FoldedValue v = eval(*expr.children[1], depth);
+            std::int64_t raw = 0;
+            if (v.kind == FoldedValue::Int)       raw = v.int_val;
+            else if (v.kind == FoldedValue::Bool) raw = v.bool_val ? 1 : 0;
+            else                                  return {};
+            if (t->keyword_id == KeywordId::Bool) {
+                return {FoldedValue::Bool, 0, raw != 0};
+            }
+            switch (t->keyword_id) {
+                case KeywordId::Char:
+                case KeywordId::Char8T:
+                case KeywordId::Char16T:
+                case KeywordId::Char32T:
+                case KeywordId::WCharT:
+                case KeywordId::Short:
+                case KeywordId::Int:
+                case KeywordId::Long:
+                    break;
+                default:
+                    return {};   // float/double/void/auto: not an NTTP value
+            }
+            return {FoldedValue::Int, narrow_to_builtin(raw, *t), false};
         }
         case NodeKind::IntegerLit:
             return {FoldedValue::Int, expr.int_value, false};

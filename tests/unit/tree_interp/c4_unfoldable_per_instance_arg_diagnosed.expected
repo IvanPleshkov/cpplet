@@ -1,0 +1,2 @@
+<unknown>:11:1: error: non-type template argument `n` for parameter `N` of `Arr<n>` names a constant object instead of its value: it could not be folded, so this key would be shared by every instance ([temp.type]/1)
+<unknown>:11:1: error: non-type template argument `n` for parameter `N` of `Arr<n>` names a constant object instead of its value: it could not be folded, so this key would be shared by every instance ([temp.type]/1)

@@ -135,7 +135,7 @@
       (TemplateId
         (NameRef Arr -> Arr@10:18)
         (TemplateArgList
-          (NameRef ea -> ea@13:14)))
+          (IntegerLit 2)))
       (NameRef two))))
 
 == Instance: Wrap<node> ==
@@ -156,13 +156,13 @@
         (IntegerLit 4))
       (NameRef a))))
 
-== Instance: Arr<ea> ==
+== Instance: Arr<2> ==
 (ClassDecl struct
-  (NameRef Arr<ea>)
+  (NameRef Arr<2>)
   (ClassBody struct
     (VarDecl
       (ArrayType
         (BuiltinType int)
-        (NameRef ea -> ea@13:14))
+        (IntegerLit 2))
       (NameRef a))))
 

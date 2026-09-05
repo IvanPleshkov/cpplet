@@ -1,0 +1,26 @@
+// C-4 rule (b), review note N1 — an enumerator with NO initialiser
+// FOLLOWING a non-literal one. `Declaration::enumerator_value` is filled
+// at scope-build time, before any substitution, and falls back to 0 for
+// a non-literal initialiser, so reading it here would give `m == 1` in
+// every instance and file the single fabricated key `Arr<1>` — a
+// plausible literal the refusal can never catch, strictly worse than the
+// shared bare name `Arr<m>` the pre-C-4 compiler filed. An implicit
+// enumerator is its PREDECESSOR's folded value + 1 ([dcl.enum]/5),
+// computed through the same folder in THIS instance.
+template <int N>
+struct Arr { int a[N]; int size() const { return N; } };
+
+template <class T>
+struct Box {
+    enum : int { k = sizeof(T) * 2, m };
+    Arr<m> arr;
+    int size() const { return arr.size(); }
+};
+
+int main() {
+    Box<int> bi;
+    Box<char> bc;
+    if (bi.size() != 9) return 50;   // 50: int instance (k=8, m=9)
+    if (bc.size() != 3) return 51;   // 51: char instance (k=2, m=3)
+    return 42;
+}

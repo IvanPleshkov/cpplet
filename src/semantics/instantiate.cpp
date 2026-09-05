@@ -122,7 +122,9 @@ bool has_dependent(const Node& subtree) {
 // to concrete classes — so this check queues the inner
 // instantiation correctly.
 bool args_are_concrete_at(const Node& subtree, int depth,
-                          bool peel_primary_aliases) {
+                          bool peel_primary_aliases,
+                          bool unresolved_is_concrete = true,
+                          bool in_qname = false) {
     if (subtree.kind == NodeKind::NameRef) {
         // `is_dependent` on a leaf NameRef is the reliable signal:
         // the resolver sets it at template-DEFINITION scope for
@@ -134,6 +136,19 @@ bool args_are_concrete_at(const Node& subtree, int depth,
         if (subtree.is_dependent) return false;
         const Declaration* d = subtree.resolved_decl;
         if (d && d->kind == DeclKind::TemplateParam) return false;
+        // C-4 rule (a) / #1179 — the KEY-side reading of an
+        // UNRESOLVED name (`unresolved_is_concrete=false`, asked only
+        // by `arg_has_no_identity` below). The comment above this
+        // function claimed the code did this and it did not; the
+        // design doc (consolidation/instance-aliases.md C-4) decides
+        // it here, and deliberately does NOT make it the default: a
+        // null `resolved_decl` is common on perfectly concrete
+        // argument names — a lambda closure type (`isort<int, 4,
+        // __lambda_0>`), an enum type (`to_underlying<Scoped>`), a
+        // nested class (`Box::emplace_like<E1, E1&>`) — and eight
+        // tree_interp tests trap when the gate refuses those
+        // (measured, run/local/991-appendix.md §1).
+        if (!d && !unresolved_is_concrete && !in_qname) return false;
         // #1179, MEASUREMENT ONLY (`peel_primary_aliases`, reached
         // solely from `mapping_key_is_dependent`) — a name that
         // resolves to an alias declared in the body of a template
@@ -164,13 +179,27 @@ bool args_are_concrete_at(const Node& subtree, int depth,
             }
             if (target) {
                 return args_are_concrete_at(*target, depth + 1,
-                                            peel_primary_aliases);
+                                            peel_primary_aliases,
+                                            unresolved_is_concrete, in_qname);
             }
         }
         return true;
     }
+    // No component of a QualifiedName is a type identity the resolver
+    // pins — neither the namespace qualifier (`std` in
+    // `std::uint64_t`) nor the member tail
+    // (`iterator_traits<InputIt>::difference_type`'s tail) — so the
+    // unresolved-name reading above must not fire inside one. Measured:
+    // without this exemption `array<std::uint64_t, 2>` and
+    // `is_execution_policy<execution::parallel_policy>` stop being
+    // filed and the #991 repro's own `main` gains three Placeholders.
+    // A qualified name that really IS dependent still says so through
+    // `is_dependent` and the TemplateParam pin, both still tested.
+    const bool qname = subtree.kind == NodeKind::QualifiedName;
     for (const auto& c : subtree.children) {
-        if (c && !args_are_concrete_at(*c, depth, peel_primary_aliases)) {
+        if (c && !args_are_concrete_at(*c, depth, peel_primary_aliases,
+                                       unresolved_is_concrete,
+                                       in_qname || qname)) {
             return false;
         }
     }
@@ -3678,6 +3707,50 @@ bool mapping_is_identity(const SubstitutionMap& mapping,
     return true;
 }
 
+// C-4 rule (a), the SPELLABILITY arm — asked ONLY about a NON-TYPE
+// argument position (see the loop in `materialize_one`). An argument the
+// canonical speller cannot spell has no value identity at all: the key it
+// produces carries the literal `<expr>` placeholder, so EVERY request
+// that fails to spell that position collapses onto ONE registry entry.
+// The shape it is for is a non-type argument that never folded inside a
+// PRIMARY: a deduction guide (`basic_fixed_string(const CharT (&)[N]) ->
+// basic_fixed_string<CharT, N - 1>`, std/string:1445) does not fold into
+// a declaration at all, so its `N - 1` reaches the gate as a live
+// BinaryOp over names the resolver never pinned, `args_are_concrete`
+// calls it CONCRETE (#1179's corrected comment) and the primary is
+// materialised as `basic_fixed_string<CharT, <expr>>` — the decoy whose
+// body requests `reverse_iterator<const CharT*>` and the two #991
+// compound-assign Placeholders under it.
+//
+// THREE narrowings, each measured, each paid for by a suite:
+//  * NOT #1179's "an unresolved NameRef reads dependent": `resolved_decl`
+//    is null on plenty of concrete argument names — a lambda closure
+//    type, an enum type, a nested class — and 8 tree_interp tests trap
+//    (run/local/991-appendix.md §1).
+//  * NOT unspellability alone: the speller has real gaps (a char /
+//    floating NTTP literal, a `decltype` argument) and refusing those
+//    fails nttp_literal_template_arg_in_call and
+//    decltype_template_arg_is_reduced.
+//  * NOT type positions — the round-3 server gate's finding. A type
+//    parameter deduced from `decltype(vis(v.__store_.head_))` is an
+//    unspellable node over unpinned names, so asking this question about
+//    `__variant_detail::vrun<V, R, Head, Tail...>`'s `R` refused the
+//    whole variant `visit` chain and trapped tests/std/variant/
+//    visit_basic. A TYPE argument's identity IS the type; only a NON-TYPE
+//    argument must be a VALUE ([temp.type]/1) — the same rule (b)
+//    enforces one function down, so both now live in one loop.
+bool arg_has_no_identity(const Node& v) {
+    // A bare NAME always has an identity — its own spelling — even when
+    // the resolver could not pin it and `canonical::spell` declines it.
+    if (v.kind == NodeKind::NameRef || v.kind == NodeKind::QualifiedName) {
+        return false;
+    }
+    std::string probe;
+    if (canonical::spell(v, probe)) return false;
+    return !args_are_concrete_at(v, 0, /*peel_primary_aliases=*/false,
+                                 /*unresolved_is_concrete=*/false);
+}
+
 bool mapping_binds_dependent_arg(const SubstitutionMap& mapping,
                                  const SubstitutionPackMap& pack_mapping) {
     auto bad = [](const Node& v) {
@@ -3729,6 +3802,30 @@ bool mapping_key_is_dependent(const SubstitutionMap& mapping,
     return false;
 }
 
+// F5 / C-4 rule (a). True when `template_decl` is declared inside the
+// body of a CLASS TEMPLATE (its enclosing class scope sits under a
+// template-parameter scope) and that enclosing class is a PRIMARY, not
+// an instance. A request for such a template carries its identity in
+// the outer instance, so materialising it with none produces a key
+// with no owner at all.
+bool request_needs_outer_instance(const Node& template_decl,
+                                  const SymbolTable& st) {
+    const Scope* sc = st.scope_for(&template_decl);
+    for (; sc; sc = sc->parent) {
+        if (!scope_pred::is_class(sc)) continue;
+        // An INSTANCE's class scope is fine — CB-206's local-template
+        // swap hands those out and their bodies are already
+        // substituted; only a primary's body has no owner to name.
+        if (sc->owning_decl && sc->owning_decl->is_specialization) {
+            return false;
+        }
+        if (sc->parent && scope_pred::is_template_params(sc->parent)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -3763,6 +3860,140 @@ Instance* materialize_one(const Node& template_decl,
     // #1036 — the degenerate member of SCOPE 2, rejected too.
     const bool reject_identity =
         !reject_dependent && mapping_is_identity(mapping, pack_mapping);
+    // C-4 rule (b) — a key is NEVER filed holding a NameRef that
+    // denotes a per-instance OBJECT. [temp.type]/1 says two template-
+    // ids name the same entity iff their non-type arguments have
+    // identical VALUES, so an integral non-type argument still spelled
+    // as the NAME of a constant object means C-3b's fold could not
+    // produce that value — and filing it gives EVERY instance the same
+    // key. `Box<int>` and `Box<char>` then share one `Arr<n>` and the
+    // second silently runs the first's body with the first's size
+    // (#1189: `static constexpr int n = f(sizeof(T));` for a constexpr
+    // `f`, and `Other<T>::n + 1`; #1187 was the enumerator flavour,
+    // which the fold now handles). The shapes the folder CAN reach —
+    // a named constant object, `sizeof`, a cast to an integral type
+    // around either, an enumerator's own initialiser — are folded one
+    // layer up in `fold_template_arg_constants` before the request
+    // gets here, so reaching this point means the value is genuinely
+    // out of the folder's reach and a silent wrong answer is the only
+    // alternative. Restricted to parameters declared with a BUILTIN
+    // integral type: a reference / pointer NTTP (`Ref<slot>`,
+    // `Ptr<&slot>`) legitimately names the object itself.
+    std::string bad_arg, bad_param;
+    bool reject_no_identity = false;
+    if (!reject_dependent) {
+        const Node& tparams = *template_decl.children[0];
+        if (tparams.kind == NodeKind::TemplateParamList) {
+            for (const auto& p : tparams.children) {
+                if (!p || p->kind != NodeKind::TemplateNonTypeParam) continue;
+                if (p->children.size() < 2 || !p->children[0]
+                    || !p->children[1]) {
+                    continue;
+                }
+                auto it = mapping.find(p->children[1]->text);
+                if (it == mapping.end() || !it->second) continue;
+                const Node& v = *it->second;
+                if (v.kind != NodeKind::NameRef
+                    && v.kind != NodeKind::QualifiedName) {
+                    // C-4 rule (a) at a NON-TYPE position: an unspellable
+                    // expression over names with no identity. Asked for
+                    // EVERY non-type parameter, whatever its declared
+                    // type is spelled as — `basic_fixed_string<class
+                    // CharT, size_t N>`'s `N` is an ALIAS, not a
+                    // BuiltinType, and it is the #991 decoy.
+                    if (arg_has_no_identity(v)) {
+                        // SILENT, unlike rule (b) below: this request was
+                        // raised off a PRIMARY that the scan should never
+                        // have treated as concrete, and the program that
+                        // contains it is perfectly valid — a bare
+                        // `#include <array>` reaches it through
+                        // std/string's deduction guide. Refusing it
+                        // loudly rejects the translation unit.
+                        reject_no_identity = true;
+                        break;
+                    }
+                    continue;
+                }
+                // Rule (b) below is about an integral VALUE the fold
+                // should have produced, so it keeps the builtin-type
+                // requirement rule (a) does not need: a reference /
+                // pointer NTTP legitimately names its object.
+                const Node* ty = p->children[0].get();
+                while (ty && ty->kind == NodeKind::QualifiedType
+                       && !ty->children.empty()) {
+                    ty = ty->children[0].get();
+                }
+                if (!ty || ty->kind != NodeKind::BuiltinType) continue;
+                const Declaration* d = v.resolved_decl;
+                if (!d && !v.children.empty() && v.children.back()) {
+                    d = v.children.back()->resolved_decl;
+                }
+                if (!d) continue;
+                if (d->kind != DeclKind::Variable
+                    && d->kind != DeclKind::Enumerator) {
+                    continue;
+                }
+                // PER-INSTANCE only. A namespace- or block-scope
+                // constant names ONE value for the whole program, so a
+                // key holding its name collides with nothing, and the
+                // BACKEND folder (`fold_template_arg_constants_with_
+                // backend`, a later pass than this one) still turns
+                // `const int a2 = twice(3);` into a literal —
+                // tests/unit/tree_interp/nttp_const_constexpr_
+                // initializer_folds is exactly that and must keep
+                // passing. Only a class-scope member of a TEMPLATE has
+                // a different value per instance, which is what makes
+                // the shared name wrong rather than merely ugly.
+                const Scope* home = d->owning_scope;
+                if (!home || !scope_pred::is_class(home)) continue;
+                const bool per_instance =
+                    scope_inside_template(home)
+                    || (home->owning_decl
+                        && home->owning_decl->is_specialization);
+                if (!per_instance) continue;
+                bad_param.assign(p->children[1]->text);
+                std::string spelled;
+                if (!canonical::spell(v, spelled)) spelled = "<expr>";
+                bad_arg = std::move(spelled);
+                break;
+            }
+        }
+    }
+    if (reject_no_identity) {
+        if (std::getenv("CPPLET_DBG_CHAIN")) {
+            std::string key;
+            if (!spell_canonical(template_decl, mapping, st, pack_mapping,
+                                  key)) {
+                key = "<unspellable>";
+            }
+            std::fprintf(stderr,
+                          "[DBG-CHAIN] materialize_one reject no-identity"
+                          " %s\n", key.c_str());
+        }
+        return nullptr;
+    }
+    if (!bad_arg.empty()) {
+        std::string key;
+        if (!spell_canonical(template_decl, mapping, st, pack_mapping, key)) {
+            key = "<unspellable>";
+        }
+        diagnostics.error({std::string(),
+                           static_cast<std::uint32_t>(
+                               template_decl.start_loc.line),
+                           static_cast<std::uint32_t>(
+                               template_decl.start_loc.column)},
+            "non-type template argument `" + bad_arg + "` for parameter `"
+            + bad_param + "` of `" + key
+            + "` names a constant object instead of its value: it could not"
+              " be folded, so this key would be shared by every instance"
+              " ([temp.type]/1)");
+        if (std::getenv("CPPLET_DBG_CHAIN")) {
+            std::fprintf(stderr,
+                          "[DBG-CHAIN] materialize_one reject per-instance-arg"
+                          " %s\n", key.c_str());
+        }
+        return nullptr;
+    }
     if (reject_dependent || reject_identity) {
         if (std::getenv("CPPLET_DBG_CHAIN")) {
             std::string key;
@@ -4981,6 +5212,43 @@ int instantiate_all(SymbolTable& st,
         } else {
             effective_mapping_seed = std::move(mapping);
             effective_pack_seed = std::move(pack_mapping);
+        }
+        // F5 / C-4 rule (a) — a member template of a CLASS TEMPLATE
+        // whose request carries no outer instance would be filed
+        // OWNERLESS: `Outer::Box<int*>` beside the correct
+        // `Outer<int>::Box<int*>` (run/local/1175rv/p6-neverouter,
+        // where the head is written inside another primary — `Holder<
+        // U>`'s `typename Outer<U>::template Box<int*> b;` — so the
+        // outer TID's own argument is still `U` and CB-214's registry
+        // probe above has nothing to find). The ownerless twin then
+        // WINS the receiver lookup over the correctly owned one and
+        // runs a body whose `id<O>::v()` never resolved. There is no
+        // instance identity to file: the request is dependent on an
+        // outer template nobody has instantiated yet.
+        if (!outer_class_inst
+            && request_needs_outer_instance(*effective_template_decl, st)) {
+            // Review note N2 asked for this refusal to be as LOUD as
+            // rule (b)'s. MEASURED AND REVERTED: a `diagnostics.error`
+            // here costs 58 unit tests, because a member template of a
+            // class template legitimately reaches this loop with no
+            // outer use site all over ordinary std code (`vector<T>`'s
+            // member templates, every `program/` and `multi_input/`
+            // case). The discriminator the note wants — "this refusal
+            // actually cost the use site its type" — is not knowable
+            // here; it needs the Placeholder-at-the-request-site
+            // mechanism (an IR-side signal, like rule (b)'s consumers
+            // get), not a Diagnostics error from the instantiator. The
+            // trace line stays, and run/local/991rv/d2_alias_route
+            // (`using OI = Outer<int>; OI::Box<char>`) is pinned by
+            // tests/unit/tree_interp/
+            // c4_ownerless_member_template_alias_diagnosed as the shape
+            // that is still only loud one frame deeper.
+            if (std::getenv("CPPLET_DBG_CHAIN")) {
+                std::fprintf(stderr,
+                    "[DBG-CHAIN] materialize_one reject ownerless-key %s\n",
+                    std::string(template_name_of(*req.template_id)).c_str());
+            }
+            continue;
         }
         Instance* inst = materialize_one(*effective_template_decl,
                                           effective_mapping_seed,

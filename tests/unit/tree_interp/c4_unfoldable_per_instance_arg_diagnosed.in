@@ -1,0 +1,25 @@
+// C-4 rule (b), the REFUSAL half — the shape no folder reaches. A
+// constexpr CALL in a per-instance constant's initializer is beyond the
+// AST folder, so the argument arrives at `materialize_one` still spelled
+// as the member's NAME. Filing that key would give `Box<int>` and
+// `Box<char>` one `Arr<n>` and a silent wrong answer (both reported 12
+// before this rule). A key is never filed holding a NameRef that denotes
+// a per-instance object: the request is refused loudly instead, naming
+// the argument, the parameter and the key.
+constexpr int f(int x) { return x * 3; }
+
+template <int N>
+struct Arr { int a[N]; int size() const { return N; } };
+
+template <class T>
+struct Box {
+    static constexpr int n = f(sizeof(T));
+    Arr<n> arr;
+    int size() const { return arr.size(); }
+};
+
+int main() {
+    Box<int> bi;
+    Box<char> bc;
+    return bi.size() + bc.size();
+}

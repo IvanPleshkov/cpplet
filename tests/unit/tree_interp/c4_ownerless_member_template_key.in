@@ -1,0 +1,36 @@
+// C-4 rule (a) / F5 (run/local/1175-report.md) — a member template of a
+// class template requested from inside ANOTHER primary, with the head
+// written so the outer TID's own argument is still that primary's
+// parameter (`Holder<U>`'s `typename Outer<U>::template Box<int*> b;`).
+// CB-214's registry probe has nothing to find, so the request used to be
+// materialised OWNERLESS as `Outer::Box<int*>` — and that twin then WON
+// the receiver lookup over the correctly owned `Outer<int>::Box<int*>`,
+// running a body whose `id<O>::v()` never resolved (a Placeholder trap).
+// There is no instance identity to file: the request is dependent on an
+// outer template nobody has instantiated yet.
+template <class T>
+struct id { static int v() { return 9; } };
+template <>
+struct id<int> { static int v() { return 4; } };
+
+template <class O>
+struct Outer {
+    template <class It>
+    struct Box {
+        It c_;
+        Box(It c) : c_(c) {}
+        int tag() const { return id<O>::v(); }
+    };
+};
+
+template <class U>
+struct Holder {
+    typename Outer<U>::template Box<int*> b;
+};
+
+int main() {
+    int v = 1;
+    Outer<int>::Box<int*> a(&v);
+    if (a.tag() != 4) return 50;   // 50: the ownerless twin's body ran
+    return 42;
+}

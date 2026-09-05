@@ -1,0 +1,32 @@
+// C-4 rule (a) / F5, review note N2 — a PIN of today's outcome on a
+// shape that is still wrong, so the next step can see it move.
+// CB-214's registry probe spells the outer USE SITE, and a
+// namespace-scope alias is not a TemplateId, so `OI::Box<char>` reaches
+// the queue loop with no outer instance and no outer use site at all.
+// Before rule (a) the ownerless `Outer::Box<char>` was filed and this
+// program trapped one frame deeper (`sizeof: type unresolved` inside
+// the twin's body); now the request is refused, `a` is left untyped and
+// the trap is `member-access on non-class type` in `main`. Both are
+// exit 1 — this is not a regression, and it is not a fix either.
+// Making the refusal itself loud (a `diagnostics.error` here) was
+// measured and REVERTED: it costs 58 unit tests, because a member
+// template of a class template legitimately reaches that loop with no
+// outer use site all over ordinary std code. The real fix is a
+// Placeholder AT THE REQUEST SITE, like rule (b)'s consumers get.
+// (A request raised inside a template's own body — `typename
+// Outer<U>::template Box<int*>` — is a correct quiet refusal and DOES
+// work: see c4_ownerless_member_template_key, which returns 42.)
+template <class O>
+struct Outer {
+    template <class It>
+    struct Box { It c; int tag() const { return sizeof(It) + sizeof(O); } };
+};
+
+using OI = Outer<int>;
+
+int main() {
+    OI::Box<char> a;
+    a.c = 'z';
+    if (a.tag() != 5) return 50;
+    return 42;
+}
