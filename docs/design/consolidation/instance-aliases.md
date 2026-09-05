@@ -4,7 +4,7 @@ Status: DESIGN, 2026-09-05 03:30 (night run). Owner decision (2026-09-05):
 only the root fix; gates and census tricks are not fixes. This document
 names the root, the invariant that closes it, and the steps with their
 gates. Numbers marked *recon* come from `run/local/c-recon-report.md`
-(the night's measurement slot) and are filled in as it lands.
+(the night's measurement slot, landed 03:15).
 
 Family: #991 (`reverse_iterator<iterator>` decoys), #992 (a second dead
 instance keyed on an explicit argument alone), #1066 (`.begin/.end`
@@ -108,9 +108,38 @@ work around the gap are retired by measurement (C-5).
 | `materialize_one reject dependent-key` (#854) | instantiate.cpp | refuses a partially concrete key | C-4: an assertion, never a silent refusal |
 | the `key_is_dependent` stamp (#1179) | registry / census / ladder | the instrument | stays: the two-number ladder is how every step is judged |
 
-*recon* fills the call counts and the shape histogram (`using`,
-`typedef`, alias template, nested enum, function-scope alias, alias via
-a dependent base, injected-class-name).
+**Recon (03:15, run/local/c-recon-report.md + appendix, instrument
+`c-recon-instrument.patch`):** the design's corrected root is CONFIRMED
+by measurement. A counter at both `lookup()` exits (a name resolved FROM
+a materialized-instance scope TO a Type/TypeAlias owned by a PRIMARY's
+scope) reads **0** over 422 681 lookups on the #991 repro, the 114-file
+corpus and lookup.cpp / lower_stmt.cpp / cps_interp.cpp — 78 886 land on
+the instance's OWN class scope. The debt is one phase earlier, at
+`materialize_one` before `registry.add`: keys spelled in the PRIMARY's
+alias vocabulary — 40 118 `using`-member hits over the 114-file corpus
+(1942 on the #991 repro; ~2 500 per self-interp TU), 750 function-scope
+(the cb74 `D` in make/push/pop_heap), 101 nested-class; **zero**
+typedef-member, alias-template, nested-enum, injected-class-name. Top
+names: `Base` 37 073 (ranges' `using Base = conditional_t<Const, const V,
+V>` — a TemplateId target with a dependent argument, by far the largest
+shape), `iterator` 1141, `const_iterator` 967, `D` 750, `__iter` 348,
+`size_type` 226, `InnerBase` 226, `value_type` 125, `pointer` 113.
+Inventory fates measured: `alias_reduce_hook` (4 sites),
+`try_reduce_alias_nameref` (3), `reduce_member_alias_args` (1 STEP + 3),
+`reduce_sibling_alias_template_args` (#517.3, 1 — the direct compensation
+for a substituted body still spelling `Rev<iterator>`) DIE with the
+invariant; `args_are_concrete` (9), `try_reduce_alias_template_id` (10 —
+alias templates are a language feature), `reduce_typename_member_aliases_
+in_template_args` (3), `mapping_binds_dependent_arg` (#854, 1),
+`peel_alias_by_name` (6), `peel_alias_target` (2) STAY; `alias_target_scope`
+and `bare_name_alias` are unrelated. The sharpest lead: `alias_reduce_hook`
+→ `try_reduce_alias_nameref` already chases `pointer` to
+`allocator_traits<Allocator>::pointer`, asks `args_are_concrete(target)`,
+gets NO and returns nullptr (instantiate.cpp:2141) — while `materialize_one`'s
+own `args_are_concrete(NameRef pointer)` says YES and files the key. Two
+predicates, one argument, opposite answers; a dependent alias DECLARATION
+makes them agree by construction (and covers `array<T,N>::iterator`,
+whose `T*` target the reducer never handled).
 
 ## 4. Steps
 
@@ -136,8 +165,22 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   loses exactly the decoy keys (list them); the two byproduct-dependent
   tests (tests/std/algorithm/search_searcher, tests/std/iterator/
   move_iterator_spaceship) MUST pass — their instances have to come from
-  their real call sites (*recon* §3 names them); if they do not, that is
-  a real lookup bug to fix at the root inside the step, never a park.
+  their real call sites; if they do not, that is a real lookup bug to
+  fix at the root inside the step, never a park. *Recon provenance:*
+  BOTH trace to ONE alias, std/vector:28 `using pointer = typename
+  allocator_traits<Allocator>::pointer;`. search_searcher: the decoy
+  `default_searcher<pointer, equal_to<void>>` is the ONLY class carrying
+  `operator()<int*>`; the correctly keyed `default_searcher<int*,
+  equal_to<void>>` has ctor+dtor only, because the substituted
+  `search<int*, default_searcher<int*, …>>`'s `searcher` parameter was
+  typed with the DECOY's struct (`first_`/`last_` untyped). The instance
+  really needed is `default_searcher<int*, equal_to<void>>::operator()
+  <int*>`, trigger std/algorithm:3194 `searcher(first, last)` — once the
+  decoy is gone the parameter is typed with the real instance and the
+  member-template request must fire from that call. move_iterator_
+  spaceship: `move_iterator<int*>` already has a typed `base`; the decoy
+  only supplied the parameter TYPE `operator<int*,int*>` was substituted
+  to — same alias, same fix.
 * **C-1b — dependent nested types and members.** A class / enum /
   enumerator declared inside a template's scope chain is dependent; a
   member (static data member, member function used as a value) whose
@@ -179,10 +222,17 @@ reason and file. Every key movement is a whole-program hazard (#1040).
 ## 5. Decisions the steps need (owner)
 
 1. **Keys.** Once an instance's alias peels to its concrete target, is
-   there any reason to keep alias NAMES in filed keys (#405)? The
-   candidate answer is no: a key is type identity, the alias was only
-   there because it could not be peeled. C-3 measures it; the decision
-   is taken on the capture diff, not in advance.
+   there any reason to keep alias NAMES in filed keys (#405)? *Recon:*
+   across all 784 `.expected` goldens exactly ONE pins an alias name
+   inside an instance key (tree_ir/coroutine_template_promise: `integral_
+   constant<size_t, 0>`, and `size_t` is a NAMESPACE-scope typedef, not a
+   class-scope alias); none of the 72 `== Instance: … ==` keys does, and
+   the four alias-key tests pin the REDUCED spelling. The corpus does not
+   defend `Alias::PeelNone` for class-scope aliases at all, so the
+   decision rests on #405/#946's reasoning, not on goldens. The candidate
+   answer stands: a key is type identity; the alias name was only there
+   because the instance's alias could not be peeled. C-3 measures it on
+   the capture diff and retires the datum by the A9 rule if byte-identical.
 2. **Dependent members (C-1b).** Marking a primary's member functions
    dependent widens "no decision in the primary's body". Anything that
    deliberately resolves inside a primary today (constant folding of
