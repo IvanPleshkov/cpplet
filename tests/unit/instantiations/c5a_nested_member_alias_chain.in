@@ -1,0 +1,38 @@
+// C-5a (#1193), the KEY side of tree_interp/c5a_nested_member_alias_chain
+// (same twelve-deep chain, without that test's round-trip plumbing, so
+// the golden is the key list and nothing else).
+//
+// What this golden pins is what the instance keys SAY. The chain must
+// spell to POINTERS — `Tr<Al<char>>`, `Tr<Al<char*>>`, … up to
+// `Box<char************>` — and NO key may name the level below in its
+// alias vocabulary. On cpplet.prefix (e1f6092b) there is no dump to
+// compare at all: the program is rejected, exit 1, "residual
+// instantiation/resolution loop did not converge after 8 rounds",
+// because each round mints one more decoy (`Al<Tr<Al<char>>::pointer*>`
+// and deeper) instead of converging.
+//
+// Neutering the engine's instance-member leg — the one callback of
+// `canonical::MemberAliasReduceFn` — brings the decoys back and this
+// golden fails, which is the whole reason it exists: the three C-5
+// reducers rewrite argument TREES and cannot spell this shape, so no
+// other mechanism in the compiler keeps it green.
+template <class T> struct Al { using ptr = T*; };
+template <class A> struct Tr { using pointer = typename A::ptr; };
+template <class T> struct Box { T v; int f() { return 42; } };
+using L0 = char;
+using L1 = typename Tr<Al<L0> >::pointer;
+using L2 = typename Tr<Al<L1> >::pointer;
+using L3 = typename Tr<Al<L2> >::pointer;
+using L4 = typename Tr<Al<L3> >::pointer;
+using L5 = typename Tr<Al<L4> >::pointer;
+using L6 = typename Tr<Al<L5> >::pointer;
+using L7 = typename Tr<Al<L6> >::pointer;
+using L8 = typename Tr<Al<L7> >::pointer;
+using L9 = typename Tr<Al<L8> >::pointer;
+using L10 = typename Tr<Al<L9> >::pointer;
+using L11 = typename Tr<Al<L10> >::pointer;
+using L12 = typename Tr<Al<L11> >::pointer;
+int main() {
+    Box<L12> b;
+    return b.f();
+}

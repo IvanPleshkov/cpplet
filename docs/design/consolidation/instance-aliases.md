@@ -101,7 +101,9 @@ work around the gap are retired by measurement (C-5).
 | `mark_dependent_names(st, *inst->tree)` after substitution | instantiate.cpp:4471 | re-resolves what CB-75 dropped | the ONE re-resolution, now covering everything C-2 drops |
 | `mark_dependent_names_with_instances` starting at the class scope | resolver.cpp:584 | member-template instances lose their class context (CB-135) | unchanged |
 | `reduce_member_alias_args` pass (+ `_all` from constraint.cpp:1569) | instantiate.cpp:2177 | reduces `X<…>::alias` in keys at request time because the alias would otherwise spell itself | **C-5: 4 of its 5 call sites RETIRED** on byte-identical captures (1567 unit+probe, 373 std) — the per-round call at the head of `instantiate_all`, the `fold_intrinsics` call, and both `_all` calls in constraint.cpp; `_all` itself is deleted (no callers). The `run_pipeline` STEP alone reproduces every capture; without it four `static_assert`s of tree_interp/{member_alias_as_template_arg,partial_spec_alias_pack_identity} fail (#494), so the STEP STAYS |
-| `alias_reduce_hook` (CB-212) on registry keys | canonical_name.cpp / registry | keys through a raw alias must still hit | **C-5: STOP, kept.** Neutered at its 3 real sites (`spell_with_st`, lower_type.cpp ×2): 133 of 1567 captures move, 98 worse, and `[key-stat]` rises 372→397 / 78→79 / 376→402 — 25 new decoy keys on `keys.in` alone |
+| `alias_reduce_hook` (CB-212) on registry keys | canonical_name.cpp / registry | keys through a raw alias must still hit | **C-5: STOP, kept.** Neutered at its 3 real sites (`spell_with_st`, lower_type.cpp ×2): 133 of 1567 captures move, 98 worse, and `[key-stat]` rises 372→397 / 78→79 / 376→402 — 25 new decoy keys on `keys.in` alone. **C-5a: PARTIALLY RETIRED.** Its `try_reduce_alias_nameref` leg is gone (row below); the whole hook is still STOP — neutered again on top of C-5a's leg, 134 of 1582 unit+probe captures move (67 worse) and 322 of 373 std (235 worse), the dominant shape an ALIAS TEMPLATE the engine leg does not cover (`__iter_move_fn::operator()<I&>` → `__iter_move_fn::operator()<add_rvalue_reference_t<I&>>`, i.e. `try_reduce_alias_template_id`). The three legs that stay are `try_reduce_alias_template_id`, the C-5 depth-cut marker, `try_reduce_decltype_arg` and `try_reduce_plain_alias_tid` (#1027 default-arg fill) |
+| `try_reduce_alias_nameref` (3 sites) | instantiate.cpp | a NameRef arg whose alias chain ends in `Cls<concrete>::member` had to be reduced by hand — the engine stopped at the QualifiedName target | **C-5a: 1 of 3 sites RETIRED, 2 STOP.** The SPELLING site (the CB-212 hook's leg) is gone: 92 of 1582 unit+probe and 181 of 373 std captures move, **0 worse** — 88 + 180 of them differ only in the `CPPLET_DBG_CHAIN` `pins=` counter, and the one real move is the #1066 circular alias, which drops 100 `[alias-depth] cut` diagnostics and re-keys `ct<ct<R>::type>` → `ct<R>` at an unchanged 7 instances / 7 keys. The two sites that REWRITE A TREE stay, and the shape proves they are a different mechanism: removing `reduce_template_args_of`'s NameRef arm and the `effective_mapping` reduction turns `size_type(0)` in an instance body into `Placeholder "call target unresolved: size_type (0 args)"` (4 in tree_interp/class_member_alias_template_var alone) and leaves `reverse_iterator`'s `(Field current ?)` untyped — a speller may not type a field |
+| `reduce_sibling_alias_template_args` (#517.3) | instantiate.cpp:768 | a substituted body still spells `Rev<iterator>` in the primary's vocabulary | **C-5: STOP** (10 moved, a MISCOMPILE). **C-5a: STOP again**, and now with the mechanism named: 95 of 1582 unit+probe move with 2 worse and 181 of 373 std with 3 worse, and `CPPLET_DBG_KEYS=all` says which contract fails — `[key-miss] head=Rev asked=Rev<iterator> (by scope-walk (member-call receiver))` under `engine spell Rev<It<int>> HIT` / `scope-walk ns=0 • ns=1 • fill-defaults Rev<iterator> miss`. The engine spells it right; the SCOPE-WALK contract does not, because `Alias::PeelNamespaceScope` refuses a class-scope alias HEAD in `peel_under` (cb105). A spelling leg cannot retire it (it also rewrites the substituted tree, which a speller may not) — C-5b |
 | `Alias::PeelNone` in `as_registered()` (#405) | canonical_name.h | instance keys were FILED with alias names because the instance's alias could not be peeled | contract decision in C-3 (see §5) |
 | `bare_name_alias` Declaration | instantiate.cpp:4424 | unqualified lookup of an instance by its bare name | unrelated to the gap; stays |
 | #1024 within-TU alias dedup | scope_builder.cpp:2570 | legal redeclaration of an identical alias | stays; D7 folds merge_program's textual dedup into it |
@@ -450,6 +452,48 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   the textual Opaque key did no work the structural check was not
   redoing; a same-name / different-type alias across TUs is diagnosed by
   neither and traps late (#1194).
+
+  *C-5a landed 09-06 (#1193): run/local/1193-report.md, appendix §8.*
+  The engine leg is `canonical::peel_alias_target`'s QualifiedName arm
+  plus exactly ONE environment callback (canonical_name.h):
+  `MemberAliasReduceFn` → instantiate.cpp's
+  `reduce_member_alias_for_key`, which substitutes the PRIMARY's member
+  alias with the head's arguments. No instance is asked for and none
+  can be: the member alias lives in the primary's body and the head
+  carries the arguments, so the answer exists whether or not the
+  instance has been materialised, and a speller that could REQUEST one
+  would be the #1040 hazard itself. Round 1 had a second callback that
+  looked a materialised instance up; on
+  tests/unit/tree_interp/vector_of_alias_to_pointer the decoy key
+  `reverse_iterator<__detail::alloc_pointer<allocator<char>>::type>` is
+  spelled at depth 2 while `alloc_pointer<allocator<char>, void>` only
+  reaches the registry at depth 3, so 90 of 1581 captures regressed;
+  with the reduce callback in front of it the instance leg then
+  answered **0 of 61 063** leg calls over the unit corpus +
+  std/{algorithm,vector,string} (round-2 review) and was deleted, with
+  deduce.h's `class_decl_for_type` export and the registry half of the
+  `run_pipeline` installation. Its round-1 `active.size() >= 8` bound
+  went the same way — max active depth is 1 everywhere, and a dead
+  SILENT cut that spells a bare alias name into a key is the decoy this
+  family removes; what is left is one per-node re-entry set, loud under
+  `CPPLET_DBG_KEYS=1`, the same shape as the C-2 guard. Two further
+  corrections the measurement forced: the leg is tried BEFORE the alias
+  pin (a member alias of a class template is pinned to the PRIMARY's
+  declaration, whose target is dependent and stops the peel), and its
+  answer is TERMINAL — peeling on took
+  `allocator_traits<A>::size_type` → `size_t` → `decltype(sizeof(0))`,
+  which no contract can spell, so the arg fell back to the literal
+  `size_type` (`numeric_limits<size_type>`, 10 captures). Pins:
+  tree_interp/c5a_nested_member_alias_chain (12 nested
+  `Tr<Al<L>>::pointer`; exit 1 "resolve loop did not converge" on the
+  prefix, 42 here, clang's identity `char************`) and two
+  `instantiations` goldens of the same shapes — neuter the leg and both
+  regain their decoy keys (`Tr<Al<Tr<Al<char>>::pointer>>`,
+  `Rev<Traits<Alloc<char>>::pointer>`). Fates:
+  `try_reduce_alias_nameref` 1 of 3 sites retired, `alias_reduce_hook`
+  partially retired (that leg), `reduce_sibling_alias_template_args`
+  STOP — all three rows in §3. `[key-stat]` unmoved on the three
+  probes (368/367, 78/78, 375/374).
 
 ## 5. Decisions the steps need (owner)
 

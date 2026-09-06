@@ -1,0 +1,53 @@
+// C-5a (#1193), the KEY side of
+// tree_interp/instance_member_alias_key_peel — same program, and this
+// is the half that DISCRIMINATES.
+//
+// The behavioural test runs green on cpplet.prefix too, because the
+// three C-5 reducers produce the same spelling from instantiate.cpp;
+// what it cannot see is WHICH mechanism did it. This golden can: with
+// the engine's instance-member leg neutered (the one callback of
+// `canonical::MemberAliasReduceFn` answering null), the reducers' own
+// retired spelling site is gone and the decoy
+//   == Instance: Rev<Traits<Alloc<char>>::pointer> ==
+// reappears next to `Rev<char*>` — two instances for one type, which
+// is the #1024 decoy shape and exactly what C-5a removes the
+// mechanisms for. So the ONE thing to read in this golden is that
+// `Rev<char*>` is the only `Rev` key in it.
+
+template <class T>
+struct Alloc {
+    using ptr = T*;
+};
+
+template <class A>
+struct Traits {
+    using pointer = typename A::ptr;
+};
+
+template <class T>
+struct Rev {
+    T cur;
+    T get() { return cur; }
+};
+
+template <class C, class A>
+struct Str {
+    using pointer = typename Traits<A>::pointer;
+    Rev<pointer> mk(C* p) {
+        Rev<pointer> r;
+        r.cur = p;
+        return r;
+    }
+};
+
+int main() {
+    char c = 'x';
+    Str<char, Alloc<char>> s;
+    Rev<char*> r = s.mk(&c);
+    // 50 — the instance `Rev<char*>` `main` names is not the one
+    // `Str<…>::mk` returned.
+    if (r.get() != &c) return 50;
+    // 51 — the peeled member type is not `char*`.
+    if (*r.get() != 'x') return 51;
+    return 42;
+}

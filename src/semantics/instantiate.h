@@ -146,6 +146,19 @@ private:
 // registry under different keys and downstream lookups miss.
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st);
 
+// C-5a (#1193) — the environment half of the canonical engine's
+// instance-member alias leg (`canonical::MemberAliasReduceFn`), and
+// the ONLY half: it needs no instance, so the engine is given no way
+// to ask for one (#1040). Turns a CONCRETE `Head::member`
+// QualifiedName into the member's type by substituting the primary's
+// body with the head's arguments — no registry, no materialisation,
+// so the answer does not depend on how far instantiation has got.
+// Null when the shape is still dependent or the reduction is not
+// total. Ownership goes to the CALLER, which is the pipeline: the
+// engine borrows the node for the spelling, `Compiler::run_pipeline`
+// keeps it alive for the run and no longer.
+NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st);
+
 // CB-212: reduce an alias-template TemplateId
 // (`remove_cvref_t<vector<int>>`) to its underlying type by
 // substituting the alias body and chain-reducing typename-member

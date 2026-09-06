@@ -1,0 +1,49 @@
+// C-5a (#1193) round 5 — a member-alias chain that walks through TWO
+// same-named class templates, each spelled UNQUALIFIED inside its own
+// namespace: `a::Start<A>::pointer -> a::Tr -> b::Mid -> b::Tr ->
+// A::ptr`. Both `a::Tr<A>::pointer` and `b::Tr<A>::pointer` are
+// written as `typename Tr<A>::pointer`, so they are ONE string and
+// two different types.
+//
+// `MemberExpansionGuard`'s key used to be that string (round 4). This
+// program then fired 245 `[instance-member] cycle cut` lines, the
+// decoy `Rev<Start<b::Alloc<char>>::pointer>` reappeared next to
+// `Rev<char*>` — the #1024 two-keys-for-one-type shape — and cpplet
+// REJECTED the program (exit 1). Keying the head on the Declaration
+// the resolver pinned it to (canonical_name.cpp
+// `append_member_expansion_key`) tells the two heads apart: 0 cuts,
+// one `Rev<char*>` key, exit 42.
+//
+// The `instantiations` golden beside this file is the half that
+// discriminates; this one pins that the program still RUNS.
+
+namespace b {
+template <class T> struct Alloc { using ptr = T*; };
+template <class A> struct Tr { using pointer = typename A::ptr; };
+template <class A> struct Mid { using pointer = typename Tr<A>::pointer; };
+}
+
+namespace a {
+template <class A> struct Tr { using pointer = typename b::Mid<A>::pointer; };
+template <class A> struct Start { using pointer = typename Tr<A>::pointer; };
+}
+
+template <class T> struct Rev { T cur; T get() { return cur; } };
+
+namespace a {
+template <class C, class A> struct Str {
+    using pointer = typename Start<A>::pointer;
+    Rev<pointer> mk(C* p) { Rev<pointer> r; r.cur = p; return r; }
+};
+}
+
+int main() {
+    char c = 'x';
+    a::Str<char, b::Alloc<char>> s;
+    Rev<char*> r = s.mk(&c);
+    // 50 — the `Rev<char*>` `main` names is not the one `mk` returned.
+    if (r.get() != &c) return 50;
+    // 51 — the peeled member type is not `char*`.
+    if (*r.get() != 'x') return 51;
+    return 42;
+}

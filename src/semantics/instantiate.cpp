@@ -610,6 +610,9 @@ void reduce_template_args_of(Node& n, SymbolTable& st) {
         // Plain NameRef naming an alias whose chain ends in a
         // `TID::member` shape (`using CR = common_reference<…>::type;
         // is_same_v<CR, …>`): same reduction, one indirection away.
+        // NOT a spelling — this REWRITES the arg node the var-template
+        // fold matches specializations against (#494), which the
+        // engine's C-5a leg cannot do for it.
         if (a->kind == NodeKind::NameRef) {
             if (NodePtr rep = try_reduce_alias_nameref_arg(*a, st)) {
                 rep->start_loc = a->start_loc;
@@ -826,6 +829,20 @@ void reduce_member_alias_args_walk(Node& n, SymbolTable& st,
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
+    // C-5a (#1193) — the cycle cut, and the ONLY one this expansion
+    // has (canonical_name.h `MemberExpansionGuard`). Both routes back
+    // here close at this line: the tail recursion at the bottom of
+    // this function, and a key spelling that peels through the
+    // engine's instance-member leg and asks again. Keyed on the
+    // IDENTITY of `Head::member` — the head template's Declaration,
+    // the shape of its arguments, the member name — because every turn
+    // hands back a fresh tree, because the arguments are what tells a
+    // 12-deep chain from a cycle, and because two same-named heads in
+    // two namespaces must not share one expansion. Answering nullptr
+    // leaves the key on the alias-vocabulary spelling, which is what
+    // it was before C-5a.
+    canonical::MemberExpansionGuard cycle_guard(qname);
+    if (cycle_guard.cycle()) return nullptr;
     const Node* head_p = qname.children[qname.children.size() - 2].get();
     const Node& leaf = *qname.children.back();
     // A NameRef head naming a plain (non-template) alias whose chain
@@ -2326,29 +2343,18 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
 }
 
 // A plain NameRef template-arg naming a class-scope alias whose
-// chain ENDS in a `Cls<args>::member` qualified name.
+// chain ENDS in a `Cls<args>::member` qualified name, reduced to that
+// member's TYPE.
 //
-// `spell_impl`'s NameRef peel walks the alias chain and then spells
-// whatever it lands on verbatim, so `map<int,int>::insert`'s return
-// type `pair<iterator, bool>` (iterator → pointer → `typename
-// allocator_traits<allocator<pair<int,int>>>::pointer`) keys as
-// `pair<allocator_traits<allocator<pair<int, int>>>::pointer, bool>`
-// — a spelling no other site produces. The real
-// `pair<pair<int,int>*, bool>` instance is therefore never found,
-// the return type doesn't lower, and every `return pair<iterator,
-// bool>(…)` in the body becomes a "call target unresolved"
-// Placeholder that traps at run time.
-//
-// `try_reduce_qname_member` already knows how to turn that qualified
-// name into the underlying type; the arg just never reached it
-// because `reduce_typename_member_aliases_in_template_args` only
-// fires on args that are THEMSELVES QualifiedNames. Reduce here, in
-// the spelling hook, so both the registration and the lookup paths
-// agree on the underlying-type key.
-//
-// Only the alias chain is followed (bounded, same 4-hop budget as
-// `canonical::peel_alias_target`); a chain reaching anything other
-// than a `TID::member` qualified name is left to the existing peel.
+// C-5a (#1193) — this is NO LONGER a spelling mechanism. The ONE
+// engine now peels exactly this shape for every key
+// (`canonical::peel_alias_target`'s QualifiedName leg ->
+// `reduce_member_alias_for_key`), and the reducer's third caller, the
+// CB-212 `alias_reduce_hook`, was retired on a measured capture. What
+// is left are the two sites that REWRITE A TREE, which a speller may
+// not do: the arg nodes a var-template fold matches against, and the
+// substitution mapping an instance's body is built from. See the
+// design doc's C-5a row for the captures that pinned each.
 NodePtr try_reduce_alias_nameref(const Node& a, SymbolTable& st) {
     if (a.kind != NodeKind::NameRef) return nullptr;
     const Node* cur = &a;
@@ -2368,7 +2374,7 @@ NodePtr try_reduce_alias_nameref(const Node& a, SymbolTable& st) {
         if (tgt->kind == NodeKind::QualifiedName) {
             // A still-dependent target means we are looking at the
             // primary template's own body — reducing there would
-            // bake an unbound parameter into the key.
+            // bake an unbound parameter into the tree.
             if (!args_are_concrete(*tgt)) return nullptr;
             NodePtr rep = try_reduce_qname_member(*tgt, st);
             if (rep && tree_is_fully_reduced(*rep)) return rep;
@@ -2387,6 +2393,36 @@ NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
 
 NodePtr try_reduce_alias_nameref_arg(const Node& a, SymbolTable& st) {
     return try_reduce_alias_nameref(a, st);
+}
+
+// C-5a (#1193) — the environment's answer to the ONE engine's
+// `Head::member` question (`canonical::MemberAliasReduceFn`,
+// canonical_name.h). This is `try_reduce_alias_nameref`'s body with
+// its NameRef-chain walk removed: the engine's `peel_alias_target`
+// already walks the alias chain and hands the QualifiedName TARGET
+// over, so the only thing left that lived in instantiate.cpp is the
+// reduction itself — which stays here because it substitutes the
+// primary's body, and a speller may not.
+//
+// Same two guards the retired reducer carried, for the same reasons:
+// a still-dependent shape is the PRIMARY's own body and reducing
+// there would bake an unbound parameter into a key; a partially
+// reduced result (`decay<int>::type`) would key the registry under a
+// THIRD spelling, so it is refused and the alias spelling stands.
+//
+// Ownership is the CALLER's: the engine borrows a `const Node*` that
+// has to outlive the spelling, so somebody must keep the tree, and
+// that somebody is the pipeline — `Compiler::run_pipeline` parks it in
+// the same object that owns the callback and frees the lot when the
+// run ends. A `static` here would have been a process-lifetime cache
+// (~240 small type nodes per TU) in a compiler whose ladder already
+// sits at 39 GB.
+NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st) {
+    if (qname.kind != NodeKind::QualifiedName) return nullptr;
+    if (!args_are_concrete(qname)) return nullptr;
+    NodePtr rep = try_reduce_qname_member(qname, st);
+    if (!rep || !tree_is_fully_reduced(*rep)) return nullptr;
+    return rep;
 }
 
 void reduce_alias_types_deep(NodePtr& n, SymbolTable& st) {
@@ -2639,12 +2675,15 @@ NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
 // same reason. It is keyed on the alias DECLARATION and has no depth
 // backstop on purpose (a silent depth cut would spell a bare alias
 // name into a key, i.e. mint a decoy); the key is sufficient because
-// the only reducer below that recurses back into spelling,
-// `try_reduce_alias_nameref`, requires `resolved_decl` on its first
-// hop — the same pointer the guard holds — while the other three
-// carry their own bounds (`try_reduce_alias_template_id_impl` depth 8,
+// every leg left below carries its own bound
+// (`try_reduce_alias_template_id_impl` depth 8,
 // `try_reduce_plain_alias_tid` through `peel_alias_target`'s 4 hops,
-// `try_reduce_decltype_arg` no alias chase). See canonical_name.h.
+// `try_reduce_decltype_arg` no alias chase). C-5a retired the one leg
+// that recursed back into spelling, `try_reduce_alias_nameref`; that
+// recursion now runs through the ONE engine's instance-member leg and
+// is cut by the SAME rule as here — one re-entry key, no depth
+// backstop, loud when it cuts — in `canonical::MemberExpansionGuard`,
+// held at the top of `try_reduce_qname_member`. See canonical_name.h.
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
     return [&st](const Node& a) -> NodePtr {
         canonical::AliasExpansionGuard guard(a.resolved_decl);
@@ -2671,7 +2710,6 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
             return marker;
         }
         if (NodePtr r = try_reduce_decltype_arg(a, st)) return r;
-        if (NodePtr r = try_reduce_alias_nameref(a, st)) return r;
         return try_reduce_plain_alias_tid(a, st);
     };
 }
@@ -4703,11 +4741,13 @@ Instance* materialize_one(const Node& template_decl,
         }
         // Same treatment for a class-scope alias NameRef whose chain
         // ends in `Cls<args>::member` (`map<int,int>::iterator`).
-        // The registry KEY already reduces via `alias_reduce_hook`;
-        // the body needs the reduced value too, or the instance's
-        // fields stay typed through the alias NameRef and member
-        // access through them (`m.insert(kv).first->second`) has no
-        // class to look the member up in.
+        // C-5a: the registry KEY no longer needs this — the ONE engine
+        // peels it — but the BODY does. Retiring this site alone left
+        // `reverse_iterator`'s `(Field current ?)` untyped and minted
+        // `allocation_result<char*, size_type>`: the instance's fields
+        // stay typed through the alias NameRef and member access
+        // through them has no class to look the member up in. A
+        // speller cannot type a field.
         if (v && v->kind == NodeKind::NameRef) {
             if (NodePtr reduced = try_reduce_alias_nameref(*v, st)) {
                 mapping_reduced_storage.push_back(std::move(reduced));

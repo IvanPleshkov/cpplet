@@ -381,6 +381,192 @@ void note_alias_depth_cut(const char* where, std::string_view name) {
                  kAliasDepthExceeded);
 }
 
+namespace {
+
+// C-5a (#1193) — the installed node -> instance Declaration map.
+// Null until a `canonical::InstanceLookupScope` is alive (see the
+// header for why it is installed once for the pipeline rather than
+// carried on `Contract`); with it null the leg below is inert, and
+// every contract spells what it spelled before C-5a.
+struct InstanceLookupState {
+    MemberAliasReduceFn reduce = nullptr;
+    void* ctx = nullptr;
+};
+InstanceLookupState& instance_lookup() {
+    // Single-threaded compiler, same note as `alias_expansion_active`.
+    static InstanceLookupState s;
+    return s;
+}
+
+// Does this QualifiedName itself NAME an alias (so the ordinary hop
+// loop already knows how to continue through it)? One predicate, two
+// readers — the terminal test and the C-5a leg, which must not fire
+// on a shape the ordinary peel handles.
+bool qname_names_alias(const Node& n) {
+    if (n.kind != NodeKind::QualifiedName) return false;
+    const ::Declaration* d = head_decl(n);
+    return d && d->ast_node
+           && (d->ast_node->kind == NodeKind::UsingAliasDecl
+               || d->ast_node->kind == NodeKind::TypedefDecl);
+}
+
+// C-5a (#1193) — the SYNTACTIC half of the member-expansion identity:
+// node KIND and TEXT, children in order. No locations (a substituted
+// copy carries the QualifiedName's, not the original's) and no
+// `resolved_decl` (the copy sites are free to drop it, #472), because
+// two spellings of the same written type must key alike or a cycle is
+// invisible. This spells the ARGUMENTS and the unpinned-head fallback
+// of `append_member_expansion_key` below; the HEAD gets its identity
+// from the resolver instead (round 5).
+void append_member_shape(const Node& n, std::string& out) {
+    out += std::to_string(static_cast<int>(n.kind));
+    out += ':';
+    out += n.text;
+    out += '(';
+    for (const auto& c : n.children) {
+        if (c) append_member_shape(*c, out);
+        out += ',';
+    }
+    out += ')';
+}
+
+// The expansions in progress, by that identity. See the header.
+std::vector<std::string>& member_expansion_active() {
+    static std::vector<std::string> active;
+    return active;
+}
+
+// C-5a (#1193) round 5 — the Declaration a `Head::member`'s HEAD
+// names. Appendix §1 measured the pin on all 906 terminal
+// QualifiedNames of the speller corpus: the TemplateId itself carries
+// no `resolved_decl`, but its head NameRef resolves to the PRIMARY
+// class template. That Declaration IS the head's identity — `a::Tr`
+// and `b::Tr` are two Declarations spelling one text.
+const ::Declaration* member_head_decl(const Node* head) {
+    if (!head) return nullptr;
+    if (head->resolved_decl) return head->resolved_decl;
+    if (head->kind == NodeKind::TemplateId && !head->children.empty()
+        && head->children[0]) {
+        return head->children[0]->resolved_decl;
+    }
+    return nullptr;
+}
+
+// C-5a (#1193) round 5 — THE re-entry identity of a `Head::member`
+// expansion, used by `MemberExpansionGuard` below.
+//
+//   key := "M(" <head> "::" <member> ")"
+//
+// <head> is the head's IDENTITY, not its text: the Declaration the
+// resolver pinned the head template to, plus the SHAPE of its
+// arguments (the arguments are what tells a 12-deep chain from a
+// cycle — see the header). Round 4 keyed the whole node by text and
+// made `a::Tr<char>::pointer` and `b::Tr<char>::pointer` ONE
+// expansion, so a legitimate 4-hop chain through same-named templates
+// in two namespaces was cut 82 times (run/local/1193rv-nsshadow.in).
+// Keying the head by Declaration also makes the QUALIFIED and the
+// unqualified spelling of one template key alike, which is the
+// property the cut needs.
+//
+// FALLBACK, when the head carries no pin at all: the qualified TEXT —
+// every component the source wrote before the member, so a namespace
+// qualifier that IS present still separates two heads. Never the bare
+// head text alone, which is exactly the collision above. A fallback
+// key can still collide with another unqualified same-named head; the
+// cost of that is a lost reduction (the guard answers nullptr and the
+// key keeps its alias-vocabulary spelling), never a wrong type.
+void append_member_expansion_key(const Node& qname, std::string& out) {
+    const std::size_t n = qname.children.size();
+    out += "M(";
+    const Node* head = (n >= 2) ? qname.children[n - 2].get() : nullptr;
+    if (const ::Declaration* hd = member_head_decl(head)) {
+        char buf[2 + sizeof(void*) * 2 + 4];
+        std::snprintf(buf, sizeof buf, "D%p", static_cast<const void*>(hd));
+        out += buf;
+        out += '<';
+        for (std::size_t i = 1; i < head->children.size(); ++i) {
+            if (head->children[i]) {
+                append_member_shape(*head->children[i], out);
+            }
+            out += ',';
+        }
+        out += '>';
+    } else {
+        // FALLBACK. Measured on the unit corpus (a temporary counter,
+        // appendix §11): 120 of 1589 inputs reach it at all, every one
+        // of them a std-including program, and the shape is the one
+        // the loop below this guard's call site names — a
+        // namespace-qualified spelling (`std::chrono::milliseconds::
+        // rep`) whose MIDDLE components the resolver leaves unpinned.
+        // Those carry their qualifier in the text, so the round-4
+        // collision (a BARE head name shared by two namespaces) cannot
+        // reach this arm: all 1469 other inputs, both cycle probes,
+        // the 12-deep chain and the two-namespace pin take it zero
+        // times.
+        out += 'T';
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            if (qname.children[i]) append_member_shape(*qname.children[i], out);
+        }
+    }
+    out += "::";
+    if (n != 0 && qname.children.back()) out += qname.children.back()->text;
+    out += ')';
+}
+
+// C-5a (#1193) — THE LEG. `qn` is a `Head::member` QualifiedName that
+// does not itself name an alias; when `Head` is a CONCRETE class
+// TemplateId, ask the environment to reduce the member through the
+// primary's body and return the member alias's TARGET, so the caller
+// keeps peeling and the key spells the member's TYPE
+// (`reverse_iterator<char*>`) instead of the instance's alias
+// vocabulary (`reverse_iterator<allocator_traits<allocator<char>>::
+// pointer>`).
+//
+// ONE callback answers, and that is deliberate (canonical_name.h): the
+// member alias lives in the PRIMARY's body and the head carries the
+// arguments, so no instance is needed — and none may be REQUESTED,
+// because a speller that materialises is a speller that changes the
+// program it only describes (#1040). Round 1's second callback looked
+// a materialised instance up and answered 0 of 61 063 leg calls; it is
+// deleted, so the engine now has no registry-facing door at all.
+const Node* instance_member_alias_target(const Node& qn) {
+    InstanceLookupState& env = instance_lookup();
+    if (!env.reduce) return nullptr;
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
+        return nullptr;
+    }
+    const Node* leaf = qn.children.back().get();
+    if (!leaf || leaf->kind != NodeKind::NameRef || leaf->text.empty()) {
+        return nullptr;
+    }
+    const Node* headn = qn.children[qn.children.size() - 2].get();
+    // A namespace-qualified head (`__detail::alloc_pointer<A>::type`)
+    // hangs its TemplateId off a QualifiedName component; the
+    // TemplateId is what names the instance.
+    if (headn && headn->kind == NodeKind::QualifiedName
+        && !headn->children.empty()) {
+        headn = headn->children.back().get();
+    }
+    if (!headn || headn->kind != NodeKind::TemplateId) return nullptr;
+    // A DEPENDENT head is the PRIMARY's own body — `allocator_traits<
+    // Allocator>::pointer` before substitution. Peeling there would
+    // bake an unbound parameter into a key; it stops exactly as it
+    // does today, and a primary's alias is never spelled into a key.
+    if (subtree_has_unbound_template_param(*headn)) return nullptr;
+
+    // No cut here. The recursion this leg can start closes INSIDE the
+    // environment's expansion — `A<int>::x` reduces to `B<int>::y`
+    // reduces to `A<int>::x` — and the round-4 trace shows the engine
+    // is re-entered exactly ONCE and never returns, so a guard here
+    // can never see the cycle. It sits at the point both routes home
+    // pass through instead (the expansion's own tail recursion, and a
+    // spelling that peels its way back): `MemberExpansionGuard`, held
+    // by instantiate.cpp's `try_reduce_qname_member`.
+    return env.reduce(env.ctx, qn);
+}
+
+}  // namespace
+
 const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
     int peel = 0;
     const Node* cur = &head;
@@ -401,6 +587,27 @@ const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
                    && ad.children.size() >= 2) {
             tgt = ad.children[0].get();
         }
+        // C-5a (#1193) — the ENTRY shape of the same leg: a
+        // QualifiedName that names no alias at all may still be
+        // `Inst::member` (the substituted body carries
+        // `__detail::alloc_pointer<allocator<char>>::type` written
+        // out, not the `pointer` NameRef that named it). `head_decl`
+        // answers null for it — the member alias lives at CLASS scope
+        // and the #1029 widening is namespace-scope only — so without
+        // this the key keeps the instance's alias vocabulary.
+        // C-5a — try the LEG before the alias pin. A member alias of a
+        // class template is pinned to the PRIMARY's declaration, whose
+        // target (`typename __detail::alloc_size_type<Alloc>::type`)
+        // is dependent and stops the peel; the instance's arguments
+        // are right here in the head, and reducing with them is the
+        // answer the retired reducers gave.
+        bool leg_fired = false;
+        if (cur->kind == NodeKind::QualifiedName) {
+            if (const Node* m = instance_member_alias_target(*cur)) {
+                tgt = m;
+                leg_fired = true;
+            }
+        }
         if (!tgt) return nullptr;
         // C-5 — THE CUT, and it is now loud. Tested HERE, after the
         // hop's own target is in hand, so it fires only when the chain
@@ -415,17 +622,39 @@ const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
             return nullptr;
         }
         if (subtree_has_unbound_template_param(*tgt)) return nullptr;
+        // C-5a (#1193) — before calling a QualifiedName target
+        // terminal, resolve it through the INSTANCE its head names:
+        // `using pointer = typename allocator_traits<A>::pointer;`
+        // grafted into `basic_string<char, …>` is CONCRETE, and the
+        // instance's own scope holds `pointer`'s target. Each such
+        // resolution is a hop and spends the same budget.
+        while (tgt->kind == NodeKind::QualifiedName) {
+            const Node* member = instance_member_alias_target(*tgt);
+            if (!member) break;
+            if (peel >= 4) {
+                note_alias_depth_cut("peel_alias_target (4 hops)",
+                                     cut_name_of(*tgt));
+                if (depth_exceeded) *depth_exceeded = true;
+                return nullptr;
+            }
+            ++peel;
+            if (subtree_has_unbound_template_param(*member)) return nullptr;
+            tgt = member;
+            leg_fired = true;
+        }
+        // C-5a — the member's TYPE is terminal, whatever its node kind.
+        // Peeling on is what the three retired reducers never did, and
+        // measurement says why: `allocator_traits<A>::size_type`
+        // reduces to the NameRef `size_t`, whose own target is
+        // `decltype(sizeof(0))` — a node no contract can spell, so the
+        // whole spelling failed and the arg fell back to the literal
+        // `size_type` (`numeric_limits<size_type>`,
+        // `allocation_result<int*, size_type>`; 10 unit captures).
+        if (leg_fired) return tgt;
         // A QualifiedName target keeps chasing (`using NP = app::NP;`
         // over `namespace app { using NP = lib::Box<N1>; }`) only when
         // it too names an alias; otherwise it IS the terminal shape.
-        if (tgt->kind != NodeKind::NameRef
-            && !(tgt->kind == NodeKind::QualifiedName
-                 && head_decl(*tgt)
-                 && head_decl(*tgt)->ast_node
-                 && (head_decl(*tgt)->ast_node->kind
-                         == NodeKind::UsingAliasDecl
-                     || head_decl(*tgt)->ast_node->kind
-                            == NodeKind::TypedefDecl))) {
+        if (tgt->kind != NodeKind::NameRef && !qname_names_alias(*tgt)) {
             return tgt;
         }
         cur = tgt;
@@ -466,6 +695,66 @@ AliasExpansionGuard::AliasExpansionGuard(const ::Declaration* alias_decl) {
 AliasExpansionGuard::~AliasExpansionGuard() {
     if (!decl_) return;
     alias_expansion_active().pop_back();
+}
+
+// C-5a (#1193) — the member-expansion cycle cut. See canonical_name.h
+// for what the key is: the head's Declaration IDENTITY plus the shape
+// of its arguments and the member name.
+MemberExpansionGuard::MemberExpansionGuard(const Node& qname) {
+    std::string ident;
+    append_member_expansion_key(qname, ident);
+    std::vector<std::string>& active = member_expansion_active();
+    if (std::find(active.begin(), active.end(), ident) != active.end()) {
+        cycle_ = true;
+        if (keydbg::enabled()) {
+            std::string where;
+            if (qname.children.size() >= 2) {
+                const Node* h =
+                    qname.children[qname.children.size() - 2].get();
+                const Node* l = qname.children.back().get();
+                if (h && !h->children.empty() && h->children[0]) {
+                    where += h->children[0]->text;
+                } else if (h) {
+                    where += h->text;
+                }
+                where += "::";
+                if (l) where += l->text;
+            } else {
+                where = "?";
+            }
+            std::fprintf(stderr,
+                         "[instance-member] cycle cut on `%s` at %zu:%zu — "
+                         "that shape is already expanding; key keeps the "
+                         "alias spelling\n",
+                         where.c_str(), qname.start_loc.line,
+                         qname.start_loc.column);
+        }
+        return;
+    }
+    active.push_back(std::move(ident));
+    entered_ = true;
+}
+
+MemberExpansionGuard::~MemberExpansionGuard() {
+    if (entered_) member_expansion_active().pop_back();
+}
+
+// C-5a (#1193) — see canonical_name.h. Saves and restores, so a
+// nested pipeline (`--program`'s per-TU runs) cannot leave a dead
+// SymbolTable installed.
+InstanceLookupScope::InstanceLookupScope(MemberAliasReduceFn reduce,
+                                         void* ctx) {
+    InstanceLookupState& s = instance_lookup();
+    prev_reduce_ = s.reduce;
+    prev_ctx_ = s.ctx;
+    s.reduce = reduce;
+    s.ctx = ctx;
+}
+
+InstanceLookupScope::~InstanceLookupScope() {
+    InstanceLookupState& s = instance_lookup();
+    s.reduce = prev_reduce_;
+    s.ctx = prev_ctx_;
 }
 
 namespace {

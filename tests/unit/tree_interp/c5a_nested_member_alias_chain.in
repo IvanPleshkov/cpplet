@@ -1,0 +1,58 @@
+// C-5a (#1193) — a NESTED chain of instance member aliases. Each
+// `L(k)` is `typename Tr<Al<L(k-1)>>::pointer`, i.e. an instance's own
+// member alias whose ARGUMENT is the previous one, twelve deep; the
+// identity clang gives `L12` is `char************`.
+//
+// On cpplet.prefix (e1f6092b) this program is REJECTED — exit 1,
+//   "residual instantiation/resolution loop did not converge after 8
+//    rounds (--max-resolve-rounds); refusing to continue"
+// — because the key of each level is spelled in the level below's
+// alias vocabulary (`Al<Tr<Al<char>>::pointer*>` and deeper), so every
+// round mints a fresh decoy instead of reaching a fixpoint. The three
+// C-5 reducers cannot help: they rewrite argument TREES, and the
+// argument here is already written out.
+//
+// With the engine's instance-member leg the head's arguments reduce
+// through the primary's body at KEY time, so level k keys as
+// `Tr<Al<char*…k>>` and the chain converges in the ordinary number of
+// rounds. Eleven levels still converge on the prefix; twelve is the
+// smallest depth that does not, so the depth here is load-bearing.
+//
+// Exit: 42 = ran and passed. 50 = the chain's identity is not the
+// pointer type clang gives it.
+template <class T> struct Al { using ptr = T*; };
+template <class A> struct Tr { using pointer = typename A::ptr; };
+template <class T> struct Box { T v; int f() { return 42; } };
+using L0 = char;
+using L1 = typename Tr<Al<L0> >::pointer;
+using L2 = typename Tr<Al<L1> >::pointer;
+using L3 = typename Tr<Al<L2> >::pointer;
+using L4 = typename Tr<Al<L3> >::pointer;
+using L5 = typename Tr<Al<L4> >::pointer;
+using L6 = typename Tr<Al<L5> >::pointer;
+using L7 = typename Tr<Al<L6> >::pointer;
+using L8 = typename Tr<Al<L7> >::pointer;
+using L9 = typename Tr<Al<L8> >::pointer;
+using L10 = typename Tr<Al<L9> >::pointer;
+using L11 = typename Tr<Al<L10> >::pointer;
+using L12 = typename Tr<Al<L11> >::pointer;
+int main() {
+    Box<L12> b;
+    char c = 'x';
+    char* p1 = &c;
+    char** p2 = &p1;
+    char*** p3 = &p2;
+    char**** p4 = &p3;
+    char***** p5 = &p4;
+    char****** p6 = &p5;
+    char******* p7 = &p6;
+    char******** p8 = &p7;
+    char********* p9 = &p8;
+    char********** p10 = &p9;
+    char*********** p11 = &p10;
+    // 50 — `L12` is not `char************`, so this assignment would
+    // not type-check and the value would not survive the round trip.
+    b.v = &p11;
+    if (************ b.v != 'x') return 50;
+    return b.f();
+}

@@ -2553,12 +2553,13 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // (`NodePtr` in substitute.h:9 and parser/ast.h:271). A
             // second Declaration makes every unqualified lookup of the
             // name AMBIGUOUS, so the resolver refuses to pin
-            // `resolved_decl`, `try_reduce_alias_nameref`
-            // (instantiate.cpp) can no longer reduce the alias, and the
-            // instance key of e.g. `std::vector<NP>` is spelled through
-            // the raw alias — a DECOY instance next to the
-            // engine-spelled one, which under `--program` hijacks other
-            // TUs' uses of the same specialization (#1018 mechanism 2).
+            // `resolved_decl`, the canonical engine's alias peel
+            // (`peel_alias_target`, and with it C-5a's instance-member
+            // leg) has no declaration to start from, and the instance
+            // key of e.g. `std::vector<NP>` is spelled through the raw
+            // alias — a DECOY instance next to the engine-spelled one,
+            // which under `--program` hijacks other TUs' uses of the
+            // same specialization (#1018 mechanism 2).
             // So: reuse the existing declaration instead of adding one.
             if (g_template_wrapped_depth == 0 && current) {
                 const Node* target = alias_target_of(node);

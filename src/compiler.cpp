@@ -12,6 +12,7 @@
 #include "semantics/derive_comparison_ops.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
+#include "semantics/canonical_name.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
 #include "semantics/merge_program.h"
@@ -62,6 +63,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <deque>
 #include <vector>
 
 namespace {
@@ -683,6 +685,41 @@ int Compiler::run_pipeline(Stage stop) {
     NodePtr root;
     SymbolTable st;
     InstanceRegistry registry;
+
+    // C-5a (#1193) — the ONE environment datum the canonical engine's
+    // instance-member alias leg needs (canonical_name.h):
+    // `Head::member` -> the member's TYPE, reduced from the PRIMARY's
+    // body with the head's arguments. Installed HERE, for the whole
+    // pipeline, so every spelling contract and every key site sees the
+    // same answer — a key spelled with the leg and one spelled without
+    // it must never both exist (#1040). The registry is deliberately
+    // NOT reachable from it: the reduction needs no instance, so the
+    // engine gets no door through which it could request one.
+    //
+    // `owned` is the reduced trees' home and it is PIPELINE-scoped, not
+    // process-scoped: `reduce_member_alias_for_key` hands back an owning
+    // `NodePtr` and the engine borrows `const Node*`, so the borrow has
+    // to outlive the spelling but must not outlive the run (the ladder
+    // sits at 39 GB; ~240 small type nodes per TU is not much, but it is
+    // not the compiler's to keep either). Declared BEFORE the scope
+    // below, so it is destroyed after it.
+    struct InstanceLookupCtx {
+        SymbolTable* st;
+        std::deque<NodePtr> owned;
+    } instance_lookup_ctx{&st, {}};
+    canonical::InstanceLookupScope instance_alias_lookup(
+        [](void* ctx, const Node& qname) -> const Node* {
+            auto* c = static_cast<InstanceLookupCtx*>(ctx);
+            // instantiate.cpp's member-alias reduction — the one the
+            // three C-5 reducers each called for themselves. No
+            // registry argument: it substitutes the primary's body and
+            // materialises nothing.
+            NodePtr rep = reduce_member_alias_for_key(qname, *c->st);
+            if (!rep) return nullptr;
+            c->owned.push_back(std::move(rep));
+            return c->owned.back().get();
+        },
+        &instance_lookup_ctx);
 
     auto finish_ast_dump = [&]() {
         print_ast(*root, std::cout);

@@ -428,13 +428,16 @@ void note_alias_depth_cut(const char* where, std::string_view name);
 //     `head_decl(*cur)`; a null decl (or one whose `ast_node` is not a
 //     `UsingAliasDecl` / `TypedefDecl`) returns nullptr, so a null key
 //     means no peel and nothing to re-enter.
-//   * `alias_reduce_hook` keys on `a.resolved_decl`. The ONE reducer
-//     that recurses back into spelling, `try_reduce_alias_nameref`,
-//     requires `resolved_decl` on its first hop — the same pointer.
-//     The other three carry their own bounds:
+//   * `alias_reduce_hook` keys on `a.resolved_decl`. Each of its three
+//     remaining legs carries its own bound:
 //     `try_reduce_alias_template_id_impl` caps at depth 8,
 //     `try_reduce_plain_alias_tid` goes through `peel_alias_target`'s
 //     4-hop chase, and `try_reduce_decltype_arg` does not chase aliases.
+//     Its fourth, `try_reduce_alias_nameref`, was the one that recursed
+//     back into spelling and C-5a retired it; the same recursion now
+//     runs through the engine's instance-member leg, cut by the same
+//     rule as here — ONE re-entry key, no depth backstop, loud when it
+//     cuts — in `MemberExpansionGuard` below.
 // Chain LENGTH is therefore never what the guard measures: a 70-deep
 // typedef chain and a 70-deep alias-template chain spell byte-identically
 // with and without it (#1066 review, probes p5/p6). Only a true cycle
@@ -454,6 +457,133 @@ public:
 private:
     const ::Declaration* decl_ = nullptr;
     bool entered_ = false;
+};
+
+// C-5a (#1193) — the SECOND and last re-entry guard in this file, for
+// the one expansion `AliasExpansionGuard` above cannot key: an
+// INSTANCE's member alias, `Head::member`. Held by instantiate.cpp's
+// `try_reduce_qname_member`, which is where every route back closes —
+// its own tail recursion on the substituted target, and a spelling
+// that peels through the engine's leg (below) and asks again.
+//
+// `A<T>::x = typename B<T>::y` with `B<T>::y = typename A<T>::x` is
+// ill-formed (clang: "no type named 'x' in 'A<int>'") but must
+// TERMINATE, and before C-5a it did — nothing reached this expansion
+// with that shape. The leg reaches it, and the expansion then
+// substitutes its way around the cycle forever.
+//
+// The key is the IDENTITY of the `Head::member` node — the head
+// template's Declaration, the SHAPE of its ARGUMENTS, the member name
+// (`append_member_expansion_key`, canonical_name.cpp). Every part of
+// that is load-bearing:
+//   * NOT the node. Every turn of the cycle is a FRESH tree (the
+//     expansion hands back a new node), so a `const Node*` key never
+//     repeats. That was round 3's guard, and it is why the two probes
+//     hung.
+//   * NOT the member alias's Declaration either. The legitimate
+//     12-deep chain `L(k) = Tr<Al<L(k-1)>>::pointer`
+//     (tests/unit/tree_interp/c5a_nested_member_alias_chain) reaches
+//     the very same member-alias declaration `Tr::pointer` at every
+//     level, so keying on it would cut a valid program. The ARGUMENTS
+//     are what tells the two apart: a cycle REPEATS one identity, a
+//     chain expands twelve different ones.
+//   * the HEAD by Declaration, not by text (round 5). `a::Tr<char>::
+//     pointer` and `b::Tr<char>::pointer` spell ONE string when each
+//     is written unqualified inside its own namespace, and a text key
+//     cut that legitimate 4-hop chain 82 times
+//     (run/local/1193rv-nsshadow.in). The head's Declaration is at
+//     hand — the resolver pins the TemplateId's head NameRef to the
+//     PRIMARY class template — and it also makes the qualified and
+//     the unqualified spelling of one head key alike, which is the
+//     property the cut needs. An UNPINNED head falls back to the
+//     qualified text (every component the source wrote), never to the
+//     bare head name; a fallback collision costs a lost reduction,
+//     never a wrong type.
+//
+// NO depth backstop, deliberately — the same rule as the guard above.
+// A numeric bound silently spells a bare alias name into a key (a
+// decoy) the moment a legitimate chain is deeper than the number,
+// which is the thing C-2/C-5 removed; termination comes from the
+// program being finite. `cycle()` true means the caller must answer
+// nullptr, and the key then keeps the alias-vocabulary spelling — the
+// pre-C-5a answer.
+class MemberExpansionGuard {
+public:
+    explicit MemberExpansionGuard(const Node& qname);
+    ~MemberExpansionGuard();
+    MemberExpansionGuard(const MemberExpansionGuard&) = delete;
+    MemberExpansionGuard& operator=(const MemberExpansionGuard&) = delete;
+    bool cycle() const { return cycle_; }
+
+private:
+    bool cycle_ = false;
+    bool entered_ = false;
+};
+
+// C-5a (#1193) — the ONE piece of environment the engine needs, and
+// there is exactly ONE: `Head::member` -> the member's TYPE.
+//
+// `peel_alias_target`'s QualifiedName leg (canonical_name.cpp) turns
+// an INSTANCE's own `Cls<concrete>::member` alias into the member's
+// type — the spelling three C-5 reducers
+// (`reduce_sibling_alias_template_args`, `try_reduce_alias_nameref`,
+// the CB-212 `alias_reduce_hook`) existed to produce and which the
+// engine could not do, so retiring any of them regressed keys
+// (`reverse_iterator<char*>` back to
+// `reverse_iterator<allocator_traits<allocator<char>>::pointer>`;
+// run/local/c5-appendix.md §1/§2/§4). With the leg,
+// `try_reduce_alias_nameref`'s spelling site is retired on
+// byte-identical captures; the other two mechanisms STOPPED for
+// reasons no spelling leg can reach (design doc §3).
+//
+// The reduction itself may not live here: it substitutes the
+// PRIMARY's body with the head's arguments, which is instantiation
+// work (instantiate.cpp `try_reduce_qname_member`), and
+// canonical_name.cpp must not include instantiate.h. So it arrives
+// as one plain callback — the same shape, and the same reason, as
+// `template_arg_is_default_filled` being declared rather than
+// included.
+//
+// NO INSTANCE IS ASKED FOR, and that is the point. The member alias
+// lives in the primary's body and the head carries the arguments, so
+// substituting the one gives the other: the answer exists whether or
+// not the instance has been materialised, and a key therefore cannot
+// depend on WHEN it was spelled. Round 1 of C-5a had a second
+// callback that looked a MATERIALISED instance up and answered from
+// its grafted scope; on
+// tests/unit/tree_interp/vector_of_alias_to_pointer the decoy key
+// `reverse_iterator<__detail::alloc_pointer<allocator<char>>::type>`
+// is spelled at depth 2 while `alloc_pointer<allocator<char>, void>`
+// only reaches the registry at depth 3, so 90 of 1581 captures
+// regressed; with the reduce callback in front of it, the instance
+// leg then answered 0 of 61 063 leg calls over the unit corpus +
+// std/{algorithm,vector,string} (round-2 review, run/local/
+// 1193rv-legstats-*.txt) and was deleted. REQUESTING an instance at
+// key time would be the #1040 hazard in its purest form — a speller
+// that changes the program it is only supposed to describe — so the
+// engine must not be able to: there is no registry-facing callback
+// left to do it with.
+//
+// INSTALLED ONCE for the whole pipeline, not threaded through
+// `Contract`, on purpose: a key spelled WITH the leg and a key
+// spelled WITHOUT it must never both exist (#1040), exactly the flaw
+// the per-contract CB-212 hook has. With no scope installed the leg
+// is inert and every contract spells what it spelled before C-5a.
+//
+// The returned node is owned by the environment and must outlive the
+// spelling; a null answer leaves the peel exactly where it was.
+using MemberAliasReduceFn = const Node* (*)(void* ctx, const Node& qname);
+
+class InstanceLookupScope {
+public:
+    InstanceLookupScope(MemberAliasReduceFn reduce, void* ctx);
+    ~InstanceLookupScope();
+    InstanceLookupScope(const InstanceLookupScope&) = delete;
+    InstanceLookupScope& operator=(const InstanceLookupScope&) = delete;
+
+private:
+    MemberAliasReduceFn prev_reduce_ = nullptr;
+    void* prev_ctx_ = nullptr;
 };
 
 // #657 — enclosing-CLASS qualification for a nested type. When `d`

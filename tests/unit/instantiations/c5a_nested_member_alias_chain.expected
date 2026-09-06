@@ -1,0 +1,496 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Al)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef ptr dependent)
+          (PointerType
+            (NameRef T dependent))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef A dependent)))
+    (ClassDecl struct
+      (NameRef Tr)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef pointer dependent)
+          (QualifiedName
+            (NameRef A dependent)
+            (NameRef ptr))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef v dependent))
+        (FuncDef
+          (BuiltinType int)
+          (NameRef f)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (IntegerLit 42)))))))
+  (UsingAliasDecl
+    (NameRef L0 -> L0@22:1)
+    (BuiltinType char))
+  (UsingAliasDecl
+    (NameRef L1 -> L1@23:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L0 -> L0@22:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L2 -> L2@24:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L1 -> L1@23:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L3 -> L3@25:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L2 -> L2@24:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L4 -> L4@26:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L3 -> L3@25:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L5 -> L5@27:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L4 -> L4@26:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L6 -> L6@28:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L5 -> L5@27:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L7 -> L7@29:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L6 -> L6@28:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L8 -> L8@30:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L7 -> L7@29:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L9 -> L9@31:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L8 -> L8@30:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L10 -> L10@32:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L9 -> L9@31:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L11 -> L11@33:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L10 -> L10@32:1)))))
+      (NameRef pointer)))
+  (UsingAliasDecl
+    (NameRef L12 -> L12@34:1)
+    (QualifiedName
+      (TemplateId
+        (NameRef Tr -> Tr@20:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Al -> Al@19:20)
+            (TemplateArgList
+              (NameRef L11 -> L11@33:1)))))
+      (NameRef pointer)))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@21:20)
+          (TemplateArgList
+            (NameRef L12 -> L12@34:1)))
+        (NameRef b))
+      (ReturnStmt
+        (CallExpr -> f@21:38
+          (MemberAccess .
+            (NameRef b -> b@36:5)
+            (NameRef f -> f@21:38))
+          (ArgList))))))
+
+== Instance: Tr<Al<char>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (NameRef L0 -> L0@22:1)))
+        (NameRef ptr)))))
+
+== Instance: Al<char> ==
+(ClassDecl struct
+  (NameRef Al<char>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (NameRef L0 -> L0@22:1)))))
+
+== Instance: Tr<Al<char*>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char*>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L0 -> L0@22:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char*> ==
+(ClassDecl struct
+  (NameRef Al<char*>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L0 -> L0@22:1))))))
+
+== Instance: Tr<Al<char**>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char**>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L1 -> L1@23:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char**> ==
+(ClassDecl struct
+  (NameRef Al<char**>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L1 -> L1@23:1))))))
+
+== Instance: Tr<Al<char***>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char***>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L2 -> L2@24:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char***> ==
+(ClassDecl struct
+  (NameRef Al<char***>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L2 -> L2@24:1))))))
+
+== Instance: Tr<Al<char****>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char****>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L3 -> L3@25:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char****> ==
+(ClassDecl struct
+  (NameRef Al<char****>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L3 -> L3@25:1))))))
+
+== Instance: Tr<Al<char*****>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char*****>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L4 -> L4@26:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char*****> ==
+(ClassDecl struct
+  (NameRef Al<char*****>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L4 -> L4@26:1))))))
+
+== Instance: Tr<Al<char******>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char******>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L5 -> L5@27:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char******> ==
+(ClassDecl struct
+  (NameRef Al<char******>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L5 -> L5@27:1))))))
+
+== Instance: Tr<Al<char*******>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char*******>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L6 -> L6@28:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char*******> ==
+(ClassDecl struct
+  (NameRef Al<char*******>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L6 -> L6@28:1))))))
+
+== Instance: Tr<Al<char********>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char********>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L7 -> L7@29:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char********> ==
+(ClassDecl struct
+  (NameRef Al<char********>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L7 -> L7@29:1))))))
+
+== Instance: Tr<Al<char*********>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char*********>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L8 -> L8@30:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char*********> ==
+(ClassDecl struct
+  (NameRef Al<char*********>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L8 -> L8@30:1))))))
+
+== Instance: Tr<Al<char**********>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char**********>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L9 -> L9@31:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char**********> ==
+(ClassDecl struct
+  (NameRef Al<char**********>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L9 -> L9@31:1))))))
+
+== Instance: Tr<Al<char***********>> ==
+(ClassDecl struct
+  (NameRef Tr<Al<char***********>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@20:32)
+      (QualifiedName
+        (TemplateId
+          (NameRef Al -> Al@19:20)
+          (TemplateArgList
+            (PointerType
+              (NameRef L10 -> L10@32:1))))
+        (NameRef ptr)))))
+
+== Instance: Al<char***********> ==
+(ClassDecl struct
+  (NameRef Al<char***********>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef ptr -> ptr@19:32)
+      (PointerType
+        (PointerType
+          (NameRef L10 -> L10@32:1))))))
+
+== Instance: Box<char************> ==
+(ClassDecl struct
+  (NameRef Box<char************>)
+  (ClassBody struct
+    (VarDecl
+      (PointerType
+        (NameRef L11 -> L11@33:1))
+      (NameRef v))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 42))))))
+

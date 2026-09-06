@@ -1,0 +1,49 @@
+// C-5a (#1193) — a registry KEY must peel an INSTANCE's own
+// `Cls<concrete>::member` alias to the member's TYPE.
+//
+// `Str<char, Alloc<char>>`'s grafted `pointer` is
+// `typename Traits<Alloc<char>>::pointer` — CONCRETE, but spelled in
+// the instance's alias vocabulary. `mk()` therefore asks for
+// `Rev<pointer>` while `main` asks for `Rev<char*>`; unless the key
+// peels the member alias through the instance's own scope, those are
+// two instances and the assignment below has no common type.
+//
+// Exit: 42 = ran and passed. 50/51 = the numbered check failed.
+
+template <class T>
+struct Alloc {
+    using ptr = T*;
+};
+
+template <class A>
+struct Traits {
+    using pointer = typename A::ptr;
+};
+
+template <class T>
+struct Rev {
+    T cur;
+    T get() { return cur; }
+};
+
+template <class C, class A>
+struct Str {
+    using pointer = typename Traits<A>::pointer;
+    Rev<pointer> mk(C* p) {
+        Rev<pointer> r;
+        r.cur = p;
+        return r;
+    }
+};
+
+int main() {
+    char c = 'x';
+    Str<char, Alloc<char>> s;
+    Rev<char*> r = s.mk(&c);
+    // 50 — the instance `Rev<char*>` `main` names is not the one
+    // `Str<…>::mk` returned.
+    if (r.get() != &c) return 50;
+    // 51 — the peeled member type is not `char*`.
+    if (*r.get() != 'x') return 51;
+    return 42;
+}
