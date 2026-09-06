@@ -84,7 +84,14 @@ the ladder scripts parse it, and a non-zero `dependent` from an older
 binary still means what it always meant: decoy bodies whose Placeholders
 are noise, not debt. Judge a key-moving change on `concrete`, BY
 FUNCTION per TU — never on a total that a decoy-removing step drops by
-an order of magnitude with a real regression hidden inside the drop.
+an order of magnitude with a real regression hidden inside the drop:
+`tools/ladder-judge.py BASE/ir.out NEW/ir.out` over the two ladders is
+the landing rule for a key / lookup / IR change — NO pre-existing
+function may GAIN a concrete Placeholder (closures are judged by their
+reason multiset, because `__lambda_N` renumbers when a decoy vanishes),
+and every gain left is the patch's OWN code at a named pre-existing
+gap, written into the commit message (#1192's first ladder fell by 52
+with ten real regressions inside it — the rule's origin).
 Status, method and history: **docs/self-interp-recon.md** — read §3
 before trusting any number from them. Two rules learned the hard way on
 2026-08-29: a sweep TIMEOUT (45 s per stage) is NOT a clean TU — re-run
