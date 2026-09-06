@@ -38,7 +38,11 @@ public:
 
         auto rep = fresh(NodeKind::SpliceExpr, *open, *close);
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
-        return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
+        // Three ALIVE siblings matched (`[:`, expr, `:]`) — `consumed`
+        // is a RAW span, so convert (#1209).
+        const std::size_t consumed = raw_span(p, i, 3);
+        if (!consumed) return {};
+        return {consumed, std::move(rep)};
     }
 };
 
@@ -64,8 +68,15 @@ public:
         if (!spl || spl->kind != NodeKind::SpliceExpr) return {};
         // Replace the `[typename, SpliceExpr]` pair with just the
         // SpliceExpr, mirroring its existing source span.
+        // Two ALIVE siblings (`typename`, SpliceExpr) — a tombstone
+        // between them (the SpliceExpr fold's own leftovers land right
+        // after it, and an earlier firing can leave more) makes the RAW
+        // span longer, and a literal 2 would then strand the SpliceExpr
+        // slot moved-from but alive (#1209).
+        const std::size_t consumed = raw_span(p, i, 2);
+        if (!consumed) return {};
         RuleResult result;
-        result.consumed = 2;
+        result.consumed = consumed;
         result.replacement = std::move(
             p.children[index_alive_offset(p, i, 1)]);
         return result;
@@ -90,8 +101,11 @@ public:
         const Node* spl = peek(p, i, 1);
         if (!is_kw(kw, KeywordId::Template)) return {};
         if (!spl || spl->kind != NodeKind::SpliceExpr) return {};
+        // ALIVE -> RAW, as in `typename-splice` above (#1209).
+        const std::size_t consumed = raw_span(p, i, 2);
+        if (!consumed) return {};
         RuleResult result;
-        result.consumed = 2;
+        result.consumed = consumed;
         result.replacement = std::move(
             p.children[index_alive_offset(p, i, 1)]);
         return result;

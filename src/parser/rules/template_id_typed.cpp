@@ -808,7 +808,18 @@ public:
                     rt->punct_id = amp->punct_id;
                     rt->children.push_back(std::move(result.replacement));
                     result.replacement = std::move(rt);
-                    result.consumed += 1;
+                    // #1209 — `amp` is the next ALIVE sibling of the
+                    // closing `>`; `consumed` is a RAW span, so the `&`
+                    // may sit further than one slot away (the `>>`
+                    // split refills `gt_idx` and leaves its tombstones
+                    // right after it). A literal `+= 1` would leave the
+                    // `&` alive next to the ReferenceType that already
+                    // claimed it. Not `raw_span`: that helper is anchored
+                    // at `i` (an ALIVE count from the rule's own start),
+                    // while this window is anchored at `gt_idx`, the
+                    // refilled `>` — the raw index of the NEXT alive
+                    // sibling after it is what the span needs (#1209).
+                    result.consumed = index_alive_offset(p, gt_idx, 1) + 1 - i;
                 }
             }
         }

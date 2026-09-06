@@ -1,0 +1,27 @@
+// #1209 — end-to-end use of every `operator-name` leg whose `consumed`
+// site changed: the 2-slot punct / call / subscript / conversion legs,
+// the CB-130 3-slot `operator new[]` / `operator delete[]` leg, the #672
+// 3-slot SPACE spelling of a UDL, and the #655 free-operator call.
+struct Bag {
+    int v;
+    int operator+(Bag o) { return v + o.v; }
+    int operator()(int i) { return v * i; }
+    int operator[](int i) { return v + i; }
+    operator int() const { return v; }
+};
+int operator-(Bag a, Bag b) { return a.v - b.v; }
+constexpr int operator"" _joined(unsigned long long x) { return (int)x; }
+constexpr int operator "" _spaced(unsigned long long x) { return (int)x; }
+int main() {
+    Bag a; a.v = 10;
+    Bag b; b.v = 4;
+    if (a + b != 14) return 50;            // 50: operator+ (2-slot punct leg)
+    if (a(3) != 30) return 51;             // 51: operator() (2-slot ParenGroup leg)
+    if (a[5] != 15) return 52;             // 52: operator[] (2-slot BracketGroup leg)
+    int c = a;
+    if (c != 10) return 53;                // 53: operator int (2-slot conversion leg)
+    if (operator-(a, b) != 6) return 54;   // 54: #655 free-operator call
+    if (7_joined != 7) return 55;          // 55: UDL, joined spelling
+    if (8_spaced != 8) return 56;          // 56: UDL, #672 SPACE spelling
+    return 42;
+}

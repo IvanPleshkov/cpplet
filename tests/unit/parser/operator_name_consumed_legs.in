@@ -1,0 +1,22 @@
+// #1209 — one golden per `consumed` site of the `operator-name` rule,
+// which now converts its ALIVE match window into the RAW sibling span
+// `RuleResult::consumed` demands (`rules::raw_span`). The four legs:
+//   2 slots  `operator <punct>` / `operator()` / `operator[]` /
+//            `operator <conversion-target>`
+//   2 slots  the #655 free-operator CALL, rewritten to a NameRef
+//   3 slots  CB-130 `operator new[]` / `operator delete[]`
+//   3 slots  #672 the SPACE spelling `operator "" _sfx`
+struct Bag {
+    int operator+(Bag o);
+    int operator()(int i);
+    int operator[](int i);
+    operator int() const;
+    operator const char*() const;
+    void* operator new[](unsigned long n);
+    void operator delete[](void* p);
+};
+int operator-(Bag a, Bag b);
+constexpr int operator"" _joined(unsigned long long v) { return (int)v; }
+constexpr int operator "" _spaced(unsigned long long v) { return (int)v; }
+int use(Bag a, Bag b) { return operator-(a, b); }
+int lits() { return 1_joined + 2_spaced; }

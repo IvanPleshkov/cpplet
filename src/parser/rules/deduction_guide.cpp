@@ -150,12 +150,13 @@ public:
         // `consumed` is a RAW sibling span (the driver tombstones
         // `[i+1, i+consumed)` by index), while every `peek(p, i, k)`
         // above counted ALIVE siblings. With tombstones between them
-        // — earlier firings in this same block leave them — a raw
-        // count of the alive slots erases the wrong window and leaves
-        // the tail of the guide live with its children moved out.
-        const std::size_t last_raw = index_alive_offset(p, i, last_off);
-        if (last_raw == static_cast<std::size_t>(-1)) return {};
-        const std::size_t consumed = last_raw + 1 - i;
+        // — the `W < T >` -> TemplateId fold in the guide's own result
+        // leaves three — a raw count of the alive slots erases the
+        // wrong window and leaves the tail of the guide live with its
+        // children moved out. ONE conversion for all three rules that
+        // hit this (#1209).
+        const std::size_t consumed = raw_span(p, i, static_cast<std::size_t>(last_off) + 1);
+        if (!consumed) return {};
 
         auto rep = fresh(NodeKind::DeductionGuide, *tpl, *tail);
         rep->children.push_back(

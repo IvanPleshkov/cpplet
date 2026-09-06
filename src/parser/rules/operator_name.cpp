@@ -72,7 +72,10 @@ public:
         if (!arg) return {};
 
         auto rep = fresh(NodeKind::OperatorName, *kw, *arg);
-        std::size_t consumed = 2;
+        // #1209 — counted in ALIVE siblings (what `peek` walks); the
+        // conversion to the RAW span `RuleResult::consumed` wants
+        // happens once, at the return.
+        std::size_t alive = 2;
 
         if (arg->kind == NodeKind::TokenPunct
             && is_overloadable_punct(arg->punct_id)) {
@@ -130,7 +133,9 @@ public:
                     if (!sp.empty()) {
                         auto nr = fresh(NodeKind::NameRef, *kw, *arg);
                         nr->text = sp;
-                        return {2, std::move(nr)};
+                        const std::size_t span = raw_span(p, i, 2);
+                        if (!span) return {};
+                        return {span, std::move(nr)};
                     }
                 }
             }
@@ -159,7 +164,7 @@ public:
             if (third && third->kind == NodeKind::BracketGroup
                 && third->children.empty()) {
                 rep->punct_id = PunctuatorId::LeftBracket;
-                consumed = 3;
+                alive = 3;
             }
         } else if (arg->kind == NodeKind::BuiltinType) {
             // Conversion operator with builtin target: `operator int()`,
@@ -232,10 +237,12 @@ public:
             }
             rep->ud_suffix = suffix->text;
             rep->end_loc = suffix->end_loc;
-            consumed = 3;
+            alive = 3;
         } else {
             return {};
         }
+        const std::size_t consumed = raw_span(p, i, alive);
+        if (!consumed) return {};
         return {consumed, std::move(rep)};
     }
 };

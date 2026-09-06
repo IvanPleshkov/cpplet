@@ -1,0 +1,20 @@
+// #1209 — the one NON-latent site of the alive-vs-raw fix: template_id_typed.cpp's
+// CB-187 trailing `&`/`&&` leg counted `consumed += 1` over an ALIVE peek. When
+// the template-id's own inner `>>` split refills `gt_idx` through `trailing`,
+// tombstones sit at `gt_idx+1…`, the erase stopped short, the `&` stayed alive
+// and `reference_type` folded it a SECOND time: the prefix dumped
+// `(ReferenceType (ReferenceType (TemplateId A …)))` for the member below —
+// invisible at run time only because [dcl.ref]/6 collapses `& &` to `&`.
+// Parameters (`f(A<B<int>>&)`), `&&`, 3-deep nesting and function-type
+// arguments did not hit; the class-member / VarDecl context did.
+template <class T> struct B { T v; };
+template <class T> struct A { T w; };
+struct S {
+    A<B<int>>& m;
+    explicit S(A<B<int>>& r) : m(r) {}
+};
+int main() {
+    A<B<int>> a{{7}};
+    S s(a);
+    return s.m.w.v;
+}

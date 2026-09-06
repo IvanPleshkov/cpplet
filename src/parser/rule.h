@@ -15,6 +15,17 @@
 // consume and a fresh node to replace them with. If it doesn't match,
 // `replacement` is null and `consumed` is ignored.
 //
+// `consumed` is a RAW sibling span, NOT a count of alive siblings:
+// `commit_rule_result` below tombstones `[i + 1, i + consumed)` by
+// VECTOR INDEX, tombstones included. Every matcher helper
+// (`peek(p, i, k)`, `index_alive_offset`) counts ALIVE siblings instead,
+// skipping the tombstones an earlier firing in the same block left
+// behind. A rule that peeked across N alive siblings must therefore
+// convert with `rules::raw_span(p, i, N)` (rule_helpers.h) before
+// returning; handing back the literal alive count erases a live
+// neighbour and leaves one of the rule's own inputs alive with its
+// children moved out of it (#1191's infinite hang, #1209).
+//
 // The optional `trailing` slot lets a rule splay a token back into the
 // parent's child list — specifically used by template-id closing to
 // split a `>>` punctuator into two `>` (one closes the inner template

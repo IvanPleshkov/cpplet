@@ -44,6 +44,13 @@ On a **successful** match (`Match` returned):
   not access them again.
 - The dispatcher's firing path subsequently tombstones the slots
   via `erase_tomb_range(i + 1, i + consumed)`.
+- Because that erase is BY INDEX, `consumed` is a RAW span while
+  every matcher helper (`peek(p, i, k)`, `index_alive_offset`)
+  counts ALIVE siblings. A rule that matched over N alive siblings
+  must convert with `rules::raw_span(p, i, N)` (rule_helpers.h)
+  before returning; a literal N erases a live neighbour and leaves
+  one of the rule's own inputs alive with its children moved out
+  (#1191's infinite hang, #1209).
 
 On a **failed** match (`nullopt` returned):
 - `p.children[…]` is left in its original state. The function is

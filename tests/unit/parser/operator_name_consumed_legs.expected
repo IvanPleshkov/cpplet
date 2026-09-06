@@ -1,0 +1,117 @@
+(Root
+  (ClassDecl struct
+    (NameRef Bag)
+    (ClassBody struct
+      (FuncDecl
+        (BuiltinType int)
+        (OperatorName operator+)
+        (ParamList
+          (ParamDecl
+            (NameRef Bag)
+            (NameRef o))))
+      (FuncDecl
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef i))))
+      (FuncDecl
+        (BuiltinType int)
+        (OperatorName operator[])
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef i))))
+      (FuncDecl const
+        (BuiltinType int)
+        (OperatorName operator int)
+        (ParamList))
+      (FuncDecl const
+        (PointerType
+          (QualifiedType const
+            (BuiltinType char)))
+        (OperatorName operator<punct>
+          (QualifiedType const
+            (BuiltinType char)))
+        (ParamList))
+      (FuncDecl
+        (PointerType
+          (BuiltinType void))
+        (OperatorName operator new[])
+        (ParamList
+          (ParamDecl
+            (BuiltinType unsigned long int)
+            (NameRef n))))
+      (FuncDecl
+        (BuiltinType void)
+        (OperatorName operator delete[])
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (BuiltinType void))
+            (NameRef p))))))
+  (FuncDecl
+    (BuiltinType int)
+    (OperatorName operator-)
+    (ParamList
+      (ParamDecl
+        (NameRef Bag)
+        (NameRef a))
+      (ParamDecl
+        (NameRef Bag)
+        (NameRef b))))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (FuncDef
+      (BuiltinType int)
+      (OperatorName operator""_joined)
+      (ParamList
+        (ParamDecl
+          (BuiltinType unsigned long long int)
+          (NameRef v)))
+      (Block
+        (ReturnStmt
+          (CastExpr
+            (BuiltinType int)
+            (NameRef v))))))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (FuncDef
+      (BuiltinType int)
+      (OperatorName operator""_spaced)
+      (ParamList
+        (ParamDecl
+          (BuiltinType unsigned long long int)
+          (NameRef v)))
+      (Block
+        (ReturnStmt
+          (CastExpr
+            (BuiltinType int)
+            (NameRef v))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef use)
+    (ParamList
+      (ParamDecl
+        (NameRef Bag)
+        (NameRef a))
+      (ParamDecl
+        (NameRef Bag)
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (NameRef operator-)
+          (ArgList
+            (NameRef a)
+            (NameRef b))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef lits)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (IntegerLit 1)
+          (IntegerLit 2))))))

@@ -1,0 +1,85 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef B)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef v)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef A)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef w)))))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (VarDecl
+        (ReferenceType
+          (TemplateId
+            (NameRef A)
+            (TemplateArgList
+              (TemplateId
+                (NameRef B)
+                (TemplateArgList
+                  (BuiltinType int))))))
+        (NameRef m))
+      (DeclModifierList
+        (TokenKw explicit)
+        (CtorDef
+          (NameRef S)
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (TemplateId
+                  (NameRef A)
+                  (TemplateArgList
+                    (TemplateId
+                      (NameRef B)
+                      (TemplateArgList
+                        (BuiltinType int))))))
+              (NameRef r)))
+          (MemInitList
+            (MemInit
+              (NameRef m)
+              (ArgList
+                (NameRef r))))
+          (Block)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef A)
+          (TemplateArgList
+            (TemplateId
+              (NameRef B)
+              (TemplateArgList
+                (BuiltinType int)))))
+        (NameRef a)
+        (InitList
+          (InitList
+            (IntegerLit 7))))
+      (VarDecl
+        (NameRef S)
+        (NameRef s)
+        (ParenExpr
+          (NameRef a)))
+      (ReturnStmt
+        (MemberAccess .
+          (MemberAccess .
+            (MemberAccess .
+              (NameRef s)
+              (NameRef m))
+            (NameRef w))
+          (NameRef v))))))

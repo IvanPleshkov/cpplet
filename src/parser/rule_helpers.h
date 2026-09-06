@@ -364,6 +364,43 @@ inline std::size_t index_alive_offset(const Node& parent, std::size_t i, long de
     }
 }
 
+// ---------------------------------------------------------------------
+// ALIVE count -> RAW span (#1191, #1209).
+//
+// `RuleResult::consumed` is a RAW sibling span: `commit_rule_result`
+// (rule.h) tombstones `[i + 1, i + consumed)` BY VECTOR INDEX. But
+// `peek(p, i, k)` and `index_alive_offset(p, i, k)` count ALIVE
+// siblings, stepping over the tombstones an earlier firing in this same
+// block left behind. The two numbers are equal only when the window is
+// tombstone-free, and a rule must never assume that: rules run to a
+// fixpoint inside one block and compaction happens once at the end, so a
+// nested fold (`W < T >` -> TemplateId, `[: r :]` -> SpliceExpr, ...)
+// leaves its tombstones sitting INSIDE the window a later rule matches.
+//
+// A rule that `peek()`s its way across `alive_count` siblings and then
+// returns that LITERAL count consumes the wrong slots: the erase stops
+// short, a live neighbour beyond the window is left untouched while one
+// of the rule's OWN inputs stays alive with its children moved out of
+// it. That half-moved node is what `paren-expr` spun on forever in
+// #1191.
+//
+// So: every rule that matched over ALIVE siblings must convert before
+// returning. `raw_span(p, i, alive_count)` is the ONE implementation of
+// that conversion — the raw distance from `i` through the last of the
+// `alive_count` alive siblings starting AT `i`, inclusive.
+//
+// Returns 0 when the window runs off the end of the child list; a
+// `consumed` of 0 is not a valid fold, so a caller that cannot prove the
+// window exists must treat 0 as "no match" and `return {};`.
+inline std::size_t raw_span(const Node& parent, std::size_t i,
+                            std::size_t alive_count) {
+    if (alive_count == 0) return 0;
+    const std::size_t last =
+        index_alive_offset(parent, i, static_cast<long>(alive_count) - 1);
+    if (last == static_cast<std::size_t>(-1) || last < i) return 0;
+    return last + 1 - i;
+}
+
 inline bool is_kw(const Node* n, KeywordId id) {
     return n && n->kind == NodeKind::TokenKw && n->keyword_id == id;
 }
