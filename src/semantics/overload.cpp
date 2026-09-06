@@ -2388,17 +2388,6 @@ int rank_args_vec(const Declaration& cand,
     return total;
 }
 
-int args_total_rank(const Declaration& cand,
-                     const Node& args,
-                     SymbolTable& st,
-                     const Scope* scope) {
-    if (args.kind != NodeKind::ArgList) return 0;
-    std::vector<const Node*> v;
-    v.reserve(args.children.size());
-    for (const auto& c : args.children) v.push_back(c.get());
-    return rank_args_vec(cand, v, st, scope);
-}
-
 // Result of overload picking. Exactly one of `concrete` / `template_decl`
 // is set on success; both null means no winner. Template wins carry the
 // deduced SubstitutionMap and lifetime storage so the caller can
@@ -3919,7 +3908,7 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
             if ((ra == nullptr) != (rb == nullptr)) return false;
             if (ra && rb && !types_equal_modulo_tparams(*ra, *rb, ma, mb)) {
                 if (std::getenv("CPPLET_DBG_SFINAE")) {
-                    std::fprintf(stderr, "ret-split %s @%u:%u vs @%u:%u ra=%d rb=%d\n",
+                    std::fprintf(stderr, "ret-split %s @%zu:%zu vs @%zu:%zu ra=%d rb=%d\n",
                                  std::string(a->name).c_str(),
                                  a->location.line, a->location.column,
                                  b->location.line, b->location.column,

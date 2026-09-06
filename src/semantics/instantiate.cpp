@@ -39,22 +39,6 @@ NodePtr try_reduce_alias_nameref_arg(const Node& a, SymbolTable& st);
 
 namespace {
 
-// Canonical-spelling wrapper. Delegates to the shared
-// `canonical::spell` helper (see `semantics/canonical_name.h`) so
-// the instantiator's registration spelling stays in sync with the
-// alias-target lookup in `lookup.cpp` and the class-instance match
-// in `lower_type.cpp`. Falls back to an `<expr>` placeholder on
-// unrecognised shapes — for the instantiator the canonical name
-// still needs to be produced, even when one of the args is a
-// shape the canonicaliser doesn't reduce (e.g. a still-unsubstituted
-// CallExpr inside an NTTP body); the placeholder keeps the
-// position filled while making the mismatch loud at the dump.
-void spell(const Node& n, std::string& out) {
-    if (!canonical::spell(n, out)) {
-        out += "<expr>";
-    }
-}
-
 // CB-212: build a PreSpellHook over `st` that reduces alias-template
 // TIDs (`remove_cvref_t<vector<int>>` → `vector<int>`). The hook
 // captures `st` by reference; the caller's stack frame owns the
@@ -2817,20 +2801,6 @@ void apply_member_specializations(SymbolTable& st,
         if (key != canonical && key != bare) continue;
         semantics::splice_member_specialization(class_tree, *ms.def);
     }
-}
-
-// Type slot of a variable-like Declaration's AST node. Returns null
-// when the ast_node isn't a VarDecl / ParamDecl shape, or when the
-// type slot is missing.
-const Node* var_type_slot(const Declaration* d) {
-    if (!d || !d->ast_node) return nullptr;
-    if (d->ast_node->kind != NodeKind::VarDecl
-        && d->ast_node->kind != NodeKind::ParamDecl
-        && d->ast_node->kind != NodeKind::FieldDecl) {
-        return nullptr;
-    }
-    if (d->ast_node->children.empty()) return nullptr;
-    return d->ast_node->children[0].get();
 }
 
 // Walk a subtree and replace any NameRef whose `text` matches a key

@@ -177,30 +177,6 @@ NodePtr frame_ref(Declaration* frame_decl, const Node& src) {
     return fp;
 }
 
-// Replace `co_yield E` (a CoYieldExpr child of an ExprStmt) with
-// `co_await __frame->promise.yield_value(E);`. Returns the new
-// ExprStmt node. The caller swaps it for the original slot.
-NodePtr rewrite_co_yield_stmt(Node& cy, Declaration* frame_decl) {
-    if (cy.children.empty()) return nullptr;
-    NodePtr arg = std::move(cy.children[0]);
-    std::vector<NodePtr> args;
-    args.push_back(std::move(arg));
-    auto yield_call = make_call(
-        make_member_access(promise_ref(frame_decl, cy),
-                            "yield_value", cy),
-        std::move(args), cy);
-    // NOT named `co_await`: that is a KEYWORD since C++20, and while the
-    // Makefile builds this file as C++17 (where it is still an ordinary
-    // identifier), cpplet's own default is C++26 — so cpplet reading its
-    // own source treated the declaration as a keyword, failed to fold it,
-    // and left 14 Placeholders in this function on the self-hosting
-    // ladder. The compiler's source has to be valid in the standard the
-    // compiler itself targets.
-    auto await_expr = make_node(NodeKind::CoAwaitExpr, cy);
-    await_expr->children.push_back(std::move(yield_call));
-    return make_expr_stmt(std::move(await_expr), cy);
-}
-
 // Build the suspend-protocol sibling statements for a single
 // `co_await E` (at statement context). Tier 2 state-machine
 // expansion:

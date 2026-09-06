@@ -323,24 +323,6 @@ NodePtr tfor_int_lit(std::int64_t v, const Node& src) {
     return n;
 }
 
-NodePtr tfor_auto_type(const Node& src) {
-    auto n = tfor_make_node(NodeKind::BuiltinType, src);
-    n->keyword_id = KeywordId::Auto;
-    return n;
-}
-
-// `auto&` wrapper — used for both the hidden range alias (so it
-// binds to the source object instead of copying) and the per-iter
-// loop variable (matching the C++ standard's binding rules, where
-// the loop variable's type is the same as the user-written one;
-// for `auto x : tup` it's `auto` by value, but `get<i>` returns
-// `T&` so we always bind by reference to keep semantics simple).
-NodePtr tfor_auto_ref_type(const Node& src) {
-    auto n = tfor_make_node(NodeKind::ReferenceType, src);
-    n->children.push_back(tfor_auto_type(src));
-    return n;
-}
-
 // `get<i>(__range)` shape — matches the tuple-like `[dcl.struct.
 // bind]/4.1` desugaring used by `desugar_tuple_like_bindings`.
 NodePtr tfor_make_get_call(std::int64_t i, std::string_view range_name,
