@@ -1,0 +1,221 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Wrap)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef v dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Tag)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (VarDecl
+            (QualifiedType const
+              (BuiltinType int))
+            (NameRef n)
+            (IntegerLit 1))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef pick)
+      (ParamList
+        (ParamDecl
+          (TemplateId
+            (NameRef Wrap -> Wrap@30:1)
+            (TemplateArgList
+              (NameRef T dependent)))
+          (NameRef w)))
+      (Block
+        (ReturnStmt
+          (MemberAccess .
+            (NameRef w -> w@40:8)
+            (NameRef v))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Holder)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R dependent)))
+    (ClassDecl struct
+      (NameRef Holder)
+      (ClassBody struct
+        (VarDecl
+          (TemplateId
+            (NameRef Wrap -> Wrap@30:1)
+            (TemplateArgList
+              (NameRef R dependent)))
+          (NameRef w dependent))
+        (FuncDef
+          (NameRef R dependent)
+          (NameRef get dependent)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (CallExpr -> pick@40:1
+                (NameRef pick -> pick@40:1)
+                (ArgList
+                  (NameRef w dependent))))))
+        (DeclModifierList
+          (TokenKw friend)
+          (FuncDef
+            (BuiltinType int)
+            (NameRef probe)
+            (ParamList
+              (ParamDecl
+                (NameRef Holder -> Holder@48:1)
+                (NameRef h)))
+            (Block
+              (VarDecl
+                (TemplateId
+                  (NameRef Wrap -> Wrap@30:1)
+                  (TemplateArgList
+                    (NameRef R dependent)))
+                (NameRef t)
+                (MemberAccess .
+                  (NameRef h -> h@54:22)
+                  (NameRef w)))
+              (ReturnStmt
+                (BinaryOp +
+                  (CallExpr -> pick@40:1
+                    (NameRef pick -> pick@40:1)
+                    (ArgList
+                      (NameRef t -> t@55:9)))
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef Tag -> Tag@35:1)
+                      (TemplateArgList
+                        (NameRef R dependent)))
+                    (NameRef n))))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Holder -> Holder@48:1)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef h))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (MemberAccess .
+              (NameRef h -> h@61:5)
+              (NameRef w))
+            (NameRef v))
+          (IntegerLit 41)))
+      (ReturnStmt
+        (CallExpr -> probe@54:12
+          (NameRef probe -> probe@54:12)
+          (ArgList
+            (NameRef h -> h@61:5)))))))
+
+== Instance: Holder<int> ==
+(ClassDecl struct
+  (NameRef Holder<int>)
+  (ClassBody struct
+    (VarDecl
+      (TemplateId
+        (NameRef Wrap -> Wrap@30:1)
+        (TemplateArgList
+          (BuiltinType int)))
+      (NameRef w))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef get)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (CallExpr -> pick@40:1
+            (NameRef pick -> pick@40:1)
+            (ArgList
+              (NameRef w -> w@52:5))))))
+    (DeclModifierList
+      (TokenKw friend)
+      (FuncDef
+        (BuiltinType int)
+        (NameRef probe)
+        (ParamList
+          (ParamDecl
+            (TemplateId
+              (NameRef Holder -> Holder@48:1)
+              (TemplateArgList
+                (BuiltinType int)))
+            (NameRef h)))
+        (Block
+          (VarDecl
+            (TemplateId
+              (NameRef Wrap -> Wrap@30:1)
+              (TemplateArgList
+                (BuiltinType int)))
+            (NameRef t)
+            (MemberAccess .
+              (NameRef h -> h@54:22)
+              (NameRef w)))
+          (ReturnStmt
+            (BinaryOp +
+              (CallExpr -> pick@40:1
+                (NameRef pick -> pick@40:1)
+                (ArgList
+                  (NameRef t -> t@55:9)))
+              (QualifiedName
+                (TemplateId
+                  (NameRef Tag -> Tag@35:1)
+                  (TemplateArgList
+                    (BuiltinType int)))
+                (NameRef n)))))))))
+
+== Instance: Wrap<int> ==
+(ClassDecl struct
+  (NameRef Wrap<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef v))))
+
+== Instance: Tag<int> ==
+(ClassDecl struct
+  (NameRef Tag<int>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (VarDecl
+        (QualifiedType const
+          (BuiltinType int))
+        (NameRef n)
+        (IntegerLit 1)))))
+
+== Instance: pick<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef pick<int>)
+  (ParamList
+    (ParamDecl
+      (TemplateId
+        (NameRef Wrap -> Wrap@30:1)
+        (TemplateArgList
+          (BuiltinType int)))
+      (NameRef w)))
+  (Block
+    (ReturnStmt
+      (MemberAccess .
+        (NameRef w -> w@40:8)
+        (NameRef v)))))
+

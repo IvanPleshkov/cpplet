@@ -1,0 +1,64 @@
+// #1202 — a template-parameter name inside a PRIMARY's body must read
+// DEPENDENT, never UNRESOLVED, at the instantiation request scan.
+//
+// Two scope-construction gaps left such a name with neither a pin nor
+// `is_dependent`, so `args_are_concrete_at` read it as a CONCRETE name
+// the resolver had failed to pin and #1192's `mapping_binds_unresolved_
+// name` arm refused the request as `unresolved-name` instead of the
+// root refusing it as `dependent-key`:
+//   * a class template FORWARD-DECLARED and then defined — the
+//     definition's body was bound to the FORWARD declaration's
+//     TemplateParams scope (scope_builder's forward -> body upgrade
+//     read `introduced_scope`, which the TemplateDecl handler had
+//     already re-pointed at that scope), so `R` in the body resolved
+//     to nothing and the forward declaration's own `T` was in scope
+//     instead.  std/utility's `template<class... T> class tuple;`
+//     ahead of std/tuple's `template<class... Types> class tuple {…}`
+//     is the shape in the wild;
+//   * a friend DEFINED in the class body — its Function scope was
+//     parented at the enclosing namespace together with its
+//     Declaration, so no class-scope name and no enclosing template
+//     parameter was reachable from its signature ([class.friend]/6).
+//     std/ranges' `friend constexpr bool operator==(const
+//     iterator_t<Base>&, …)` is the shape in the wild.
+//
+// The pin: NO instance keyed on `R` — no `Wrap<R>`, no `pick<R>`,
+// no `Tag<R>` — and the concrete twins `Wrap<int>` / `pick<int>` /
+// `Tag<int>` filed.
+
+template <class T>
+struct Wrap {
+    T v;
+};
+
+template <class T>
+struct Tag {
+    static const int n = 1;
+};
+
+template <class T>
+T pick(Wrap<T> w) {
+    return w.v;
+}
+
+// The forward declaration deliberately spells its parameter `T`, the
+// definition `R`: with the bug the body saw `T` (the wrong one) and
+// never saw `R`.
+template <class T>
+struct Holder;
+
+template <class R>
+struct Holder {
+    Wrap<R> w;
+    R get() { return pick(w); }
+    friend int probe(Holder h) {
+        Wrap<R> t = h.w;
+        return pick(t) + Tag<R>::n;
+    }
+};
+
+int main() {
+    Holder<int> h;
+    h.w.v = 41;
+    return probe(h);
+}

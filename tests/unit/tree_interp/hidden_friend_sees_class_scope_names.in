@@ -1,0 +1,52 @@
+// #1202 — name lookup inside a PRIMARY class template's body must reach
+// the class's own scope, so a parameter (or a class-scope alias over
+// one) reads DEPENDENT rather than unresolved.  Two scope-construction
+// gaps broke that:
+//   * a friend DEFINED in the class body got its Function scope
+//     parented at the enclosing NAMESPACE together with its
+//     Declaration, so no class-scope name was reachable from its
+//     signature ([class.friend]/6 says lookup there proceeds as in a
+//     member function).  `Held` below then resolved to nothing and the
+//     call lowered to `Placeholder "call target unresolved: val"`;
+//   * a class template forward-declared and then defined bound its
+//     body to the FORWARD declaration's TemplateParams scope, so the
+//     definition's own parameter `R` was invisible while the forward
+//     declaration's `T` was in scope.
+// 42 = both shapes ran; 50/51 = a wrong value; 1 = a cpplet diagnostic.
+
+struct A {
+    int v;
+};
+
+template <class T>
+struct Box {
+    T v;
+    using Held = T;
+    // The parameter type is a CLASS-SCOPE alias: only reachable if the
+    // friend's own scope sits under the class scope.
+    friend int val(Box b, Held x) { return b.v.v + x.v; }
+};
+
+template <class T>
+struct Fwd;
+
+template <class R>
+struct Fwd {
+    // `R` is THIS declaration's parameter; the forward declaration
+    // above spells its own `T`, which must not be what the body sees.
+    Box<R> boxed;
+    R unwrap() { return boxed.v; }
+};
+
+int main() {
+    Box<A> ba;
+    ba.v.v = 20;
+    A a;
+    a.v = 22;
+    if (val(ba, a) != 42) return 50;   // 50: hidden friend mis-resolved
+
+    Fwd<A> f;
+    f.boxed.v.v = 7;
+    if (f.unwrap().v != 7) return 51;  // 51: forward-declared body mis-resolved
+    return 42;
+}

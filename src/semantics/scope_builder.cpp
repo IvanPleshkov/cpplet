@@ -557,6 +557,33 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             decl->ast_node = &sd;
         }
         class_scope = decl->introduced_scope;
+        // #1202 — a PREVIOUS `TemplateDecl` of this same class spliced
+        // its own TemplateParams scope between the class scope and the
+        // enclosing one and re-pointed `introduced_scope` at THAT (see
+        // the redeclaration path in the TemplateDecl handler below).
+        // So on a forward -> definition upgrade of a class TEMPLATE
+        // `introduced_scope` is the FORWARD declaration's parameter
+        // scope, not the class scope. Binding the body to it put every
+        // member into the prior declaration's parameter scope, whose
+        // parent is the enclosing namespace — so this declaration's own
+        // template parameters were NOT on the body's lookup path
+        // (`template<class... T> class tuple;` in std/utility followed
+        // by `template<class... Types> class tuple {...}` left every
+        // `Types` in the body unresolved: no pin and no `is_dependent`,
+        // which reached the instantiation request scan as an
+        // UNRESOLVED name instead of a DEPENDENT one) while the prior
+        // declaration's parameter NAMES were, silently shadowing them
+        // when the two spellings happen to match. Unwrap to the class
+        // scope, exactly as that handler does.
+        if (class_scope && class_scope->kind == ScopeKind::TemplateParams) {
+            for (Scope* child : class_scope->children) {
+                if (child && child->kind == ScopeKind::Class
+                    && child->owning_decl == decl) {
+                    class_scope = child;
+                    break;
+                }
+            }
+        }
         if (!class_scope) {
             class_scope = st.make_scope(ScopeKind::Class, parent, &sd);
             class_scope->owning_decl = decl;
@@ -2377,6 +2404,37 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 register_var_decl(st, inner, visit_target, &node);
             } else {
                 visit(st, inner, visit_target);
+            }
+            if (inline_friend) {
+                // #1202 — a friend DEFINED inside a class body is a
+                // member of the enclosing namespace (which is why the
+                // Declaration was registered in `visit_target`), but it
+                // is LEXICALLY inside the class, and name lookup in its
+                // signature and body proceeds as in a member function
+                // ([class.friend]/6, [basic.lookup.unqual]/9): the
+                // class's members, its base classes and — the reason
+                // this issue exists — the enclosing class TEMPLATE's
+                // parameters are all visible. Registering the
+                // Declaration outward is right; parenting its own
+                // scope outward is not, and it left every class-scope
+                // name in a hidden friend's signature unresolved:
+                // `friend constexpr bool operator==(const iterator_t<
+                // Base>&, ...)` in std/ranges and `friend constexpr
+                // iter_rvalue_reference_t<I> iter_move(const
+                // common_iterator&)` in std/iterator reached the
+                // instantiation request scan with `Base` / `I` carrying
+                // neither a pin nor `is_dependent`. Re-parent the
+                // function's own scope at the class; the Declaration
+                // itself stays where it was registered.
+                if (Scope* fs = st.scope_for(&inner)) {
+                    if (fs->parent && fs->parent != current) {
+                        auto& sib = fs->parent->children;
+                        sib.erase(std::remove(sib.begin(), sib.end(), fs),
+                                  sib.end());
+                        fs->parent = current;
+                        current->children.push_back(fs);
+                    }
+                }
             }
             if (reroute_friend) {
                 // Locate the class's own Declaration (in current's
