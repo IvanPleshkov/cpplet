@@ -364,6 +364,15 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     if (target && target->kind == TypeKind::Reference) {
         return bind_ref(lower_expr(val_ast), target, val_ast);
     }
+    // #1205 — a string literal against an ARRAY member, on the value
+    // route: `f(S{"abc"})` / `return S{"abc"};` / a namespace-scope
+    // `S g{"abc"}` all build a `Construct` value list rather than
+    // statements, so the literal has to become the element cells here
+    // too. Without it `own_converted_aggregate_element` stored the
+    // `StringConst` POINTER in the array slot.
+    if (const Node* str_lit = string_lit_for_array_init(val_ast, target)) {
+        return build_string_lit_array_value(*str_lit, target);
+    }
     if (val_ast.kind == NodeKind::InitList && target) {
         if (target->kind == TypeKind::Struct && target->class_def) {
             if (list_init_needs_call(target->class_def, val_ast)) {
@@ -674,10 +683,23 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     // Required by `std::array{1, 2, 3}`-style prvalues that flow
     // through `substitute_constexpr_locals` (which wraps multi-
     // element InitLists as `CallExpr(Type, InitList)`).
+    // #1205 — the prvalue half of the same guard the block builder
+    // carries: a lone string literal or designator is not an elided
+    // element list, it initialises the array MEMBER (see
+    // `emit_class_aggregate_assigns`).
+    const Node* pv_elision_only =
+        init_list.children.size() == 1 ? init_list.children[0].get() : nullptr;
+    const bool pv_elision_blocked =
+        pv_elision_only
+        && ((pv_elision_only->kind == NodeKind::StringLit
+             && string_lit_for_array_init(*pv_elision_only,
+                                          single_field_type))
+            || pv_elision_only->kind == NodeKind::DesignatedInit);
     if (own_count == 1
         && single_field_type
         && single_field_type->kind == TypeKind::Array
         && init_list.children.size() >= 1
+        && !pv_elision_blocked
         && (init_list.children.size() > 1
              || (init_list.children[0]
                   && init_list.children[0]->kind != NodeKind::InitList))) {
@@ -3700,10 +3722,30 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
     // already-canonical `array{ {1, 2, 3} }` form has a single
     // InitList child that the generic per-element loop below
     // handles via the nested-init path the caller may invoke).
+    // #1205 — two single-element shapes are NOT brace elision and must
+    // fall through to the positional loop below, which knows the FIELD
+    // they name:
+    //  * a string literal (`struct S { char d[4]; }; S a{"abc"}`) —
+    //    [dcl.init.string] initialises the whole member element-wise;
+    //    elision handed the literal to `d[0]` and the member kept the
+    //    zero image (a `char` slot holding a `StringConst` pointer).
+    //  * a designator (`S a{.d = "abc"}` / `S a{.d = {1, 2}}`) — the
+    //    element names the array member itself, and lowering the
+    //    `DesignatedInit` node as an array ELEMENT yielded a
+    //    `Placeholder "unsupported expression kind: DesignatedInit"`.
+    const Node* elision_only =
+        init_list.children.size() == 1 ? init_list.children[0].get() : nullptr;
+    const bool elision_blocked =
+        elision_only
+        && ((elision_only->kind == NodeKind::StringLit
+             && string_lit_for_array_init(*elision_only,
+                                          elision_field_type))
+            || elision_only->kind == NodeKind::DesignatedInit);
     if (own_field_count == 1
         && elision_field_type
         && elision_field_type->kind == TypeKind::Array
         && init_list.children.size() >= 1
+        && !elision_blocked
         && (init_list.children.size() > 1
              || (init_list.children[0]
                   && init_list.children[0]->kind != NodeKind::InitList))) {
@@ -3931,6 +3973,16 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         // `Subscript(FieldAccess(v, i), k) = value_ast[k]`
         // so the per-slot assignment flows through Subscript
         // (the IR has no class-level array-Assign).
+        // #1205 — `struct S { char d[4]; }; S a{"abc"}` (and the
+        // designated `S a{.d = "abc"}`): a string literal initialises
+        // the array MEMBER element-wise, the same leg the local
+        // `char d[4] = "abc"` uses.
+        if (const Node* str_lit =
+                string_lit_for_array_init(*value_ast, field_type)) {
+            emit_string_lit_array_init(block, *str_lit, *fa, field_type,
+                                        *str_lit);
+            continue;
+        }
         if (value_ast->kind == NodeKind::InitList
             && field_type
             && field_type->kind == TypeKind::Array) {
@@ -3948,6 +4000,15 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 idx_const->int_value = static_cast<std::int64_t>(kk);
                 idx_const->type = module_->types.int_t(32, true);
                 subs->children.push_back(std::move(idx_const));
+                // #1205 — an array-of-arrays member whose element is
+                // a string literal: `struct S { char n[2][4]; };
+                // S s{{"ab", "cd"}}`.
+                if (const Node* str_lit =
+                        string_lit_for_array_init(*el, arr_elem_type)) {
+                    emit_string_lit_array_init(block, *str_lit, *subs,
+                                                arr_elem_type, *str_lit);
+                    continue;
+                }
                 // An array of aggregates (`Inner xs[2] = {{1,2},…}`)
                 // decomposes one more level (#272).
                 if (el->kind == NodeKind::InitList

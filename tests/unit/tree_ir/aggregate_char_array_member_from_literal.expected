@@ -1,0 +1,61 @@
+(Module
+  (Class S
+    (Field d (Array (Int 8 signed) 4))
+    (Methods ~S))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct S))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (Subscript
+                (FieldAccess S.d
+                  (VarRef a))
+                (IntConst 0))
+              (IntConst 97)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (FieldAccess S.d
+                  (VarRef a))
+                (IntConst 1))
+              (IntConst 98)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (FieldAccess S.d
+                  (VarRef a))
+                (IntConst 2))
+              (IntConst 99)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (FieldAccess S.d
+                  (VarRef a))
+                (IntConst 3))
+              (IntConst 0))))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (Subscript
+                  (FieldAccess S.d
+                    (VarRef a))
+                  (IntConst 0)))
+              (IntConst 97))
+            (IntConst 42)
+            (IntConst 50)))
+        (Cleanup
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block)))
+  (Entry main))

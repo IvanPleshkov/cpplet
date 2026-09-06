@@ -1,0 +1,121 @@
+// #1205 — [dcl.init.string]: a string literal initialises a character
+// ARRAY element-wise, in every position an array can be initialised.
+// Before the fix only the top-level local `char d[4] = "abc"` copied;
+// an aggregate MEMBER (`S a{"abc"}`) took the brace-ELISION arm and
+// stored the literal's pointer into `d[0]`, leaving the member zero,
+// and the array-of-arrays / prvalue / namespace-scope routes trapped
+// with "Subscript base isn't an array value".
+
+#include <array>
+
+struct S { char d[4]; };
+// #1205 round 2 — NOT a [dcl.init.string] shape: the single array
+// member is an array of POINTERS, so [dcl.init.aggr]/16 brace elision
+// stands and the literal decays into element 0.
+struct Q { const char* p[1]; };
+// An NSDMI on a character array member (the 7th route).
+struct N { char d[4] = "abc"; };
+struct T { S s; };
+struct Two { int n; char d[4]; };
+struct Grid { char n[2][4]; };
+struct W { wchar_t d[4]; };
+struct U8 { char8_t d[4]; };
+struct U16 { char16_t d[4]; };
+
+char g_arr[4] = "abc";      // namespace scope, array variable
+S g_obj{"abc"};             // namespace scope, aggregate member
+
+int by_value(S s) { return s.d[0] == 'a' && s.d[3] == 0; }
+
+int main() {
+    // 50 — the local leg that already worked (control).
+    char loc[4] = "abc";
+    if (!(loc[0] == 'a' && loc[1] == 'b' && loc[2] == 'c' && loc[3] == 0))
+        return 50;
+    // 51 — the braced spelling of the same thing.
+    char locb[4] = {"abc"};
+    if (!(locb[0] == 'a' && locb[3] == 0)) return 51;
+    // 52 — the issue: a char[N] MEMBER of an aggregate.
+    S a{"abc"};
+    if (!(a.d[0] == 'a' && a.d[1] == 'b' && a.d[2] == 'c' && a.d[3] == 0))
+        return 52;
+    // 53 — the doubly-braced member spelling.
+    S ab{{"abc"}};
+    if (!(ab.d[0] == 'a' && ab.d[2] == 'c' && ab.d[3] == 0)) return 53;
+    // 54 — a designated initialiser naming the array member.
+    S ad{.d = "abc"};
+    if (!(ad.d[0] == 'a' && ad.d[2] == 'c')) return 54;
+    // 55 — the member is not the only one (no elision in sight).
+    Two t2{7, "abc"};
+    if (!(t2.n == 7 && t2.d[0] == 'a' && t2.d[2] == 'c' && t2.d[3] == 0))
+        return 55;
+    // 56 — nested aggregate.
+    T t{{"abc"}};
+    if (!(t.s.d[0] == 'a' && t.s.d[1] == 'b' && t.s.d[3] == 0)) return 56;
+    // 57 — literal SHORTER than the array: the tail zero-fills
+    //      ([dcl.init.string]/3), it is not left indeterminate.
+    struct Six { char d[6]; };
+    Six s6{"ab"};
+    if (!(s6.d[0] == 'a' && s6.d[1] == 'b' && s6.d[2] == 0
+          && s6.d[4] == 0 && s6.d[5] == 0)) return 57;
+    // 58 — array-of-arrays member.
+    Grid gr{{"ab", "cd"}};
+    if (!(gr.n[0][0] == 'a' && gr.n[0][1] == 'b' && gr.n[0][2] == 0
+          && gr.n[1][0] == 'c' && gr.n[1][1] == 'd')) return 58;
+    // 59 — array-of-arrays LOCAL, both spellings.
+    char loc2[2][4] = {"ab", "cd"};
+    char loc3[2][4] = {{"ab"}, {"cd"}};
+    if (!(loc2[0][0] == 'a' && loc2[1][1] == 'd'
+          && loc3[0][0] == 'a' && loc3[1][1] == 'd')) return 59;
+    // 60 — an array of aggregates, each with a literal member.
+    S arr[2] = {{"ab"}, {"cd"}};
+    if (!(arr[0].d[0] == 'a' && arr[0].d[2] == 0
+          && arr[1].d[0] == 'c' && arr[1].d[1] == 'd')) return 60;
+    // 61 — the PRVALUE route (a `Construct` value list, not assigns).
+    if (!by_value(S{"abc"})) return 61;
+    // 62 — namespace-scope array variable and aggregate member.
+    if (!(g_arr[0] == 'a' && g_arr[2] == 'c' && g_arr[3] == 0)) return 62;
+    if (!(g_obj.d[0] == 'a' && g_obj.d[2] == 'c')) return 63;   // 63
+    // 64 — wide / UTF literals keep their element width.
+    W w{L"abc"};
+    if (!(w.d[0] == L'a' && w.d[2] == L'c' && w.d[3] == 0)) return 64;
+    U8 u8v{u8"abc"};
+    if (!(u8v.d[0] == u8'a' && u8v.d[3] == 0)) return 65;       // 65
+    U16 u16v{u"abc"};
+    if (!(u16v.d[1] == u'b' && u16v.d[3] == 0)) return 66;      // 66
+    // (The exact-fit case `char d[3] = "abc"` — no room for the null —
+    //  is ill-formed [dcl.init.string]/2 and clang rejects it, so it is
+    //  deliberately NOT pinned here. cpplet accepts it silently and
+    //  truncates the copy to the extent; no validate pass owns the
+    //  rule yet.)
+    // 68 — assigning THROUGH the member still works (the slot really
+    //      holds array storage, not a pointer image).
+    a.d[1] = 'z';
+    if (!(a.d[1] == 'z' && a.d[0] == 'a')) return 68;
+    // 69 — the guard must NOT block brace elision into a non-character
+    //      array: `Q{"xy"}` initialises `p[0]` with the decayed
+    //      pointer ([dcl.init.aggr]/16), it is not a string copy.
+    Q q{"xy"};
+    if (!(q.p[0][0] == 'x' && q.p[0][1] == 'y')) return 69;
+    // 70 — same shape through std::array (one `T elems[N]` member).
+    std::array<const char*, 1> ap = {"xy"};
+    if (!(ap[0][0] == 'x' && ap[0][1] == 'y')) return 70;
+    // 71 — and the CHARACTER std::array, both spellings: here the
+    //      literal really does initialise the member element-wise.
+    std::array<char, 4> sa = {"abc"};
+    std::array<char, 4> sb{"abc"};
+    if (!(sa[0] == 'a' && sa[2] == 'c' && sa[3] == 0
+          && sb[0] == 'a' && sb[2] == 'c' && sb[3] == 0)) return 71;
+    // 72 — a default member initializer on a character array.
+    N nn{};
+    if (!(nn.d[0] == 'a' && nn.d[1] == 'b' && nn.d[3] == 0)) return 72;
+    // 73 — deduced extent, BRACED ([dcl.init.string]/1 admits it);
+    //      and the pointer array next to it still deduces from the
+    //      LIST, not from the literal's units.
+    char da[] = {"abc"};
+    const char* pa[] = {"ab", "cd"};
+    if (!(sizeof(da) == 4 && da[2] == 'c' && da[3] == 0
+          && sizeof(pa) == 2 * sizeof(const char*)
+          && pa[1][0] == 'c')) return 73;
+    return 42;
+}

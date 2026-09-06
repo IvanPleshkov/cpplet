@@ -147,6 +147,67 @@ inline std::size_t string_lit_units(const Node& n) {
     return stride ? n.text.size() / stride : n.text.size();
 }
 
+// [dcl.init.string] — the code-unit VALUES a string literal writes
+// into an array of `len` elements. ONE decoder for every route that
+// can meet the shape (#1205): the local `char a[4] = "abc"` VarDecl,
+// an aggregate class FIELD (`S a{"abc"}`), an element of an array of
+// arrays (`char n[2][4] = {"ab","cd"}`), the prvalue `S{"abc"}` /
+// namespace-scope value list. Exactly `len` entries come back: the
+// literal's units, each reassembled from the raw little-endian bytes
+// `text` holds and sign-extended the way the element type reads it
+// back, then zeros for the terminator and any slack
+// ([dcl.init.string]/3 value-initialises the rest). A literal too
+// long for the array is truncated here — the ill-formed case
+// ([dcl.init.string]/2) has no validate pass yet.
+inline std::vector<std::int64_t> string_lit_array_cells(const Node& lit,
+                                                        std::size_t len) {
+    int bits = 8;
+    bool sgn = true;
+    char_lit_element_shape(lit, bits, sgn);
+    const std::size_t stride = static_cast<std::size_t>(bits) / 8;
+    const std::size_t units = string_lit_units(lit);
+    std::vector<std::int64_t> cells(len, 0);
+    for (std::size_t k = 0; k < units && k < len; ++k) {
+        std::uint64_t raw = 0;
+        for (std::size_t b = 0; b < stride; ++b) {
+            raw |= static_cast<std::uint64_t>(
+                       static_cast<std::uint8_t>(lit.text[k * stride + b]))
+                   << (8 * b);
+        }
+        std::int64_t value = static_cast<std::int64_t>(raw);
+        if (sgn && bits < 64 && (raw >> (bits - 1)) & 1u) {
+            value -= (static_cast<std::int64_t>(1) << bits);
+        }
+        cells[k] = value;
+    }
+    return cells;
+}
+
+// The string literal that initialises the array type `target`
+// element-wise ([dcl.init.string]), or null when `val_ast` is not
+// that shape. The one predicate every route asks before reaching for
+// the two emitters below — storing the `StringConst` itself into an
+// array slot leaves a POINTER there and the first subscript traps
+// ("Subscript base isn't an array value", #618 / #1205).
+// [dcl.init.string]/1 admits the BRACED spelling as well
+// (`char a[4] = {"abc"}`, `S a{{"abc"}}`), so a single-element
+// `InitList` wrapper is peeled here — once, rather than at each of
+// the six routes.
+inline const Node* string_lit_for_array_init(const Node& val_ast,
+                                             TypePtr target) {
+    if (!target || target->kind != TypeKind::Array
+        || !target->array.elem
+        || target->array.elem->kind != TypeKind::Int) {
+        return nullptr;
+    }
+    const Node* v = &val_ast;
+    if (v->kind == NodeKind::InitList && v->children.size() == 1
+        && v->children[0]) {
+        v = v->children[0].get();
+    }
+    return v->kind == NodeKind::StringLit ? v : nullptr;
+}
+
 // ---- #1050 B2 — the ownership funnel's vocabulary ------------------
 // docs/design/consolidation/ownership.md §Target design. ONE
 // mechanism decides who owns a class value that lands in a slot:
@@ -1421,6 +1482,23 @@ private:
     // Otherwise builds an `Assign(lhs_prefix, lower_expr(elem_ast))`
     // ExprStmt.
     void emit_array_assigns(IrNode& block, const Node& elem_ast, IrNodePtr lhs_prefix, TypePtr elem_type, const Node& src);
+
+    // #1205 — the two emitters of the ONE [dcl.init.string] leg.
+    // `is_string_lit_array_init` is their shared gate and
+    // `string_lit_array_cells` their shared decoder, so the statement
+    // route and the value route cannot drift.
+    //
+    // Statement form: append `Subscript(<lvalue>, k) = <unit k>`
+    // ExprStmts for every element of the array, cloning `lvalue`
+    // (a `VarRef`, a `FieldAccess`, a `Subscript` chain) per element.
+    void emit_string_lit_array_init(IrNode& block, const Node& lit,
+                                    const IrNode& lvalue,
+                                    TypePtr array_type, const Node& src);
+    // Value form: the `Construct` value list (`class_ref == nullptr`)
+    // the prvalue and namespace-scope routes store, one `IntConst`
+    // child per element.
+    IrNodePtr build_string_lit_array_value(const Node& lit,
+                                           TypePtr array_type);
     bool array_lvalue_flat_index(const IrNode& lvalue, std::size_t& out);  // #705
 
     // Per-element default/value-initialisation of an array-of-class

@@ -2851,6 +2851,17 @@ void Lowerer::lower_global_initializers() {
         // from the children in declaration order. Used for
         // namespace-scope `constexpr int arr[3] = {1, 2, 3};` so
         // the global cell holds the array's element values.
+        // #1205 — namespace-scope `char g[4] = "abc";`. The global
+        // cell holds a VALUE, so the literal becomes the element list
+        // here rather than the per-element `Assign`s the local
+        // `char a[4] = "abc"` emits; both come off one decoder. Before
+        // this the generic tail below stored the `StringConst` pointer
+        // and `g[0]` trapped ("Subscript base isn't an array value").
+        if (const Node* str_lit =
+                string_lit_for_array_init(init_ast, gv->type)) {
+            gv->init = build_string_lit_array_value(*str_lit, gv->type);
+            continue;
+        }
         if (gv->type
             && gv->type->kind == TypeKind::Array
             && init_ast.kind == NodeKind::InitList) {
@@ -4307,6 +4318,18 @@ void Lowerer::lower_member_initializers() {
             // `default_value`'s ValueList walks into the Construct
             // op).
             TypePtr field_t = cls->fields[i].type;
+            // #1205 — the SEVENTH route into the one
+            // [dcl.init.string] leg: a default member initializer on
+            // a character array (`struct N { char d[4] = "abc"; };`).
+            // The generic lowering below stored the `StringConst`
+            // POINTER into the array slot the interpreter fills from
+            // `field_init_ir`, so `N n{}; n.d[1]` trapped ("Subscript
+            // base isn't an array value"). Value form, like the
+            // namespace-scope route.
+            if (const Node* nsdmi_str =
+                    string_lit_for_array_init(*ast, field_t)) {
+                ir = build_string_lit_array_value(*nsdmi_str, field_t);
+            }
             Class* field_cls = (field_t && field_t->kind == TypeKind::Struct)
                                   ? field_t->class_def : nullptr;
             if (field_cls

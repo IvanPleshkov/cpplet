@@ -1,0 +1,7 @@
+// #1205 — the IR shape of `S a{"abc"}` for `struct S { char d[4]; }`.
+// The member must be filled ELEMENT-WISE ([dcl.init.string]); before
+// the fix the brace-elision arm emitted the single store
+// `Assign(Subscript(FieldAccess S.d, 0), StringConst "abc")`, which
+// left a literal pointer in a `char` slot and the member zero.
+struct S { char d[4]; };
+int main() { S a{"abc"}; return a.d[0] == 'a' ? 42 : 50; }

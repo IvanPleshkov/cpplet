@@ -3122,6 +3122,65 @@ IrNodePtr Lowerer::lower_throw(const Node& n) {
     return out;
 }
 
+// #1205 — statement form of the ONE [dcl.init.string] leg: the
+// literal's code units become per-element `Assign`s into the array
+// lvalue. `lvalue` is the array-typed prefix the caller owns — a
+// `VarRef` for a local, a `FieldAccess` for an aggregate member, a
+// `Subscript` chain for an element of an array of arrays — and is
+// cloned once per element (the tree owns its children). Every slot is
+// written, including the null terminator and the tail
+// ([dcl.init.string]/3), so the routes that do NOT pre-zero the
+// storage get the same answer as the ones that do.
+void Lowerer::emit_string_lit_array_init(IrNode& block, const Node& lit,
+                                         const IrNode& lvalue,
+                                         TypePtr array_type,
+                                         const Node& src) {
+    TypePtr elem_type = array_type->array.elem;
+    const std::vector<std::int64_t> cells =
+        string_lit_array_cells(lit, array_type->array.size);
+    for (std::size_t k = 0; k < cells.size(); ++k) {
+        auto subscript = make_node(IrKind::Subscript, src);
+        subscript->type = elem_type;
+        subscript->children.push_back(clone_lvalue_ir(lvalue, src));
+        auto idx_const = make_node(IrKind::IntConst, src);
+        idx_const->int_value = static_cast<std::int64_t>(k);
+        idx_const->type = module_->types.int_t(32, true);
+        subscript->children.push_back(std::move(idx_const));
+        auto ch = make_node(IrKind::IntConst, src);
+        ch->int_value = cells[k];
+        ch->type = elem_type;
+        auto assign = make_node(IrKind::Assign, src);
+        assign->type = elem_type;
+        assign->children.push_back(std::move(subscript));
+        assign->children.push_back(std::move(ch));
+        auto stmt = make_node(IrKind::ExprStmt, src);
+        stmt->children.push_back(std::move(assign));
+        block.children.push_back(std::move(stmt));
+    }
+}
+
+// #1205 — value form of the same leg, for the routes that store a
+// VALUE instead of running statements: the prvalue aggregate builder
+// (`lower_aggregate_element`) and the namespace-scope initialiser
+// (lower_collect.cpp). Same `Construct` shape an array brace list
+// yields there (`class_ref == nullptr`), one `IntConst` per element.
+IrNodePtr Lowerer::build_string_lit_array_value(const Node& lit,
+                                                TypePtr array_type) {
+    TypePtr elem_type = array_type->array.elem;
+    const std::vector<std::int64_t> cells =
+        string_lit_array_cells(lit, array_type->array.size);
+    auto arr = make_node(IrKind::Construct, lit);
+    arr->class_ref = nullptr;
+    arr->type = array_type;
+    for (std::int64_t cell : cells) {
+        auto ch = make_node(IrKind::IntConst, lit);
+        ch->int_value = cell;
+        ch->type = elem_type;
+        arr->children.push_back(std::move(ch));
+    }
+    return arr;
+}
+
 // Append per-element assignment IR for an array-typed lvalue prefix
 // `lhs_prefix` (e.g. `Subscript(VarRef(v), k)`). When `elem_ast` is
 // itself an `InitList` and `elem_type` is an array, recurse —
@@ -3134,6 +3193,17 @@ void Lowerer::emit_array_assigns(IrNode& block,
                           IrNodePtr lhs_prefix,
                           TypePtr elem_type,
                           const Node& src) {
+    // #1205 — `char n[2][4] = {"ab", "cd"};`: the element of an array
+    // OF ARRAYS is itself initialised from a string literal
+    // ([dcl.init.string]), element-wise. Without this the `StringConst`
+    // was stored into the inner array's slot and `n[0][0]` trapped
+    // ("Subscript base isn't an array value"), exactly as the top-level
+    // `char a[4] = "abc"` did before #618 — same leg, one level down.
+    if (const Node* str_lit = string_lit_for_array_init(elem_ast, elem_type)) {
+        emit_string_lit_array_init(block, *str_lit, *lhs_prefix,
+                                    elem_type, src);
+        return;
+    }
     if (elem_ast.kind == NodeKind::InitList
         && elem_type
         && elem_type->kind == TypeKind::Array) {
@@ -3399,6 +3469,43 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // child, so we lift the count from the InitList and synthesize
     // an Array type of that size. Without this the local stays
     // typed as `?` and any subscript / element-init lowering bails.
+    // `char a[] = "hi";` — same size-deduced shape, but the extent
+    // comes from the literal's code units plus its terminating null
+    // ([dcl.init.string]/1), not from a brace list. Without this the
+    // local stayed typed `?` and every use of it Placeholder'd (#618).
+    // #1205 — [dcl.init.string]/1 admits the BRACED spelling too
+    // (`char a[] = {"abc"}`), the same single-element wrapper
+    // `string_lit_for_array_init` peels for the emitters below. It has
+    // to run BEFORE the brace-list block, which would otherwise deduce
+    // the extent from the LIST (one element) instead of the literal.
+    const Node* deduced_extent_lit =
+        (n.children.size() >= 3 && n.children[2]) ? n.children[2].get()
+                                                  : nullptr;
+    if (deduced_extent_lit
+        && deduced_extent_lit->kind == NodeKind::InitList
+        && deduced_extent_lit->children.size() == 1
+        && deduced_extent_lit->children[0]) {
+        deduced_extent_lit = deduced_extent_lit->children[0].get();
+    }
+    if (!v->type
+        && n.children[0]
+        && n.children[0]->kind == NodeKind::ArrayType
+        && !n.children[0]->children.empty()
+        && deduced_extent_lit
+        && deduced_extent_lit->kind == NodeKind::StringLit) {
+        TypePtr elem = lower_type(*n.children[0]->children[0]);
+        // Only a CHARACTER array takes its extent from the literal's
+        // units: `const char* a[] = {"abc"}` is an array of ONE
+        // pointer ([dcl.init.aggr]), and falls through to the
+        // brace-list block below. Same element gate as
+        // `string_lit_for_array_init`, which lowers the value.
+        if (elem && elem->kind == TypeKind::Int) {
+            v->type = module_->types.array_of(
+                elem,
+                static_cast<std::uint32_t>(
+                    string_lit_units(*deduced_extent_lit) + 1));
+        }
+    }
     if (!v->type
         && n.children[0]
         && n.children[0]->kind == NodeKind::ArrayType
@@ -3412,25 +3519,6 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 elem,
                 static_cast<std::uint32_t>(
                     n.children[2]->children.size()));
-        }
-    }
-    // `char a[] = "hi";` — same size-deduced shape, but the extent
-    // comes from the literal's code units plus its terminating null
-    // ([dcl.init.string]/1), not from a brace list. Without this the
-    // local stayed typed `?` and every use of it Placeholder'd (#618).
-    if (!v->type
-        && n.children[0]
-        && n.children[0]->kind == NodeKind::ArrayType
-        && !n.children[0]->children.empty()
-        && n.children.size() >= 3
-        && n.children[2]
-        && n.children[2]->kind == NodeKind::StringLit) {
-        TypePtr elem = lower_type(*n.children[0]->children[0]);
-        if (elem) {
-            v->type = module_->types.array_of(
-                elem,
-                static_cast<std::uint32_t>(
-                    string_lit_units(*n.children[2]) + 1));
         }
     }
     // #1109 — an OBJECT of an incomplete class type (`class F; F f;`).
@@ -3781,61 +3869,20 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // per-element Assign block the brace-list path builds; the tail
     // (the null terminator and any slots past the literal) is already
     // zero from `default_value`.
-    if (v_ptr->type
-        && v_ptr->type->kind == TypeKind::Array
-        && v_ptr->type->array.elem
-        && v_ptr->type->array.elem->kind == TypeKind::Int
-        && n.children.size() >= 3
-        && n.children[2]
-        && n.children[2]->kind == NodeKind::StringLit) {
-        const Node& lit = *n.children[2];
-        int lit_bits = 8;
-        bool lit_signed = true;
-        char_lit_element_shape(lit, lit_bits, lit_signed);
-        const std::size_t stride = static_cast<std::size_t>(lit_bits) / 8;
-        const std::size_t units = string_lit_units(lit);
-        TypePtr elem_type = v_ptr->type->array.elem;
+    const Node* decl_str_lit =
+        (n.children.size() >= 3 && n.children[2])
+            ? string_lit_for_array_init(*n.children[2], v_ptr->type)
+            : nullptr;
+    if (decl_str_lit) {
+        const Node& lit = *decl_str_lit;
         auto block = make_node(IrKind::Block, n);
         auto vd = make_node(IrKind::VarDecl, n);
         vd->var_ref = v_ptr;
         block->children.push_back(std::move(vd));
-        for (std::size_t k = 0;
-             k < units && k < v_ptr->type->array.size; ++k) {
-            // Reassemble one code unit from the raw little-endian
-            // bytes `text` holds, then sign-extend it the way the
-            // element type reads it back.
-            std::uint64_t raw = 0;
-            for (std::size_t b = 0; b < stride; ++b) {
-                raw |= static_cast<std::uint64_t>(
-                           static_cast<std::uint8_t>(lit.text[k * stride + b]))
-                       << (8 * b);
-            }
-            std::int64_t value = static_cast<std::int64_t>(raw);
-            if (lit_signed && lit_bits < 64
-                && (raw >> (lit_bits - 1)) & 1u) {
-                value -= (static_cast<std::int64_t>(1) << lit_bits);
-            }
-            auto vr = make_node(IrKind::VarRef, n);
-            vr->var_ref = v_ptr;
-            vr->type = v_ptr->type;
-            auto subscript = make_node(IrKind::Subscript, n);
-            subscript->type = elem_type;
-            subscript->children.push_back(std::move(vr));
-            auto idx_const = make_node(IrKind::IntConst, n);
-            idx_const->int_value = static_cast<std::int64_t>(k);
-            idx_const->type = module_->types.int_t(32, true);
-            subscript->children.push_back(std::move(idx_const));
-            auto ch = make_node(IrKind::IntConst, n);
-            ch->int_value = value;
-            ch->type = elem_type;
-            auto assign = make_node(IrKind::Assign, n);
-            assign->type = elem_type;
-            assign->children.push_back(std::move(subscript));
-            assign->children.push_back(std::move(ch));
-            auto stmt = make_node(IrKind::ExprStmt, n);
-            stmt->children.push_back(std::move(assign));
-            block->children.push_back(std::move(stmt));
-        }
+        auto vr = make_node(IrKind::VarRef, n);
+        vr->var_ref = v_ptr;
+        vr->type = v_ptr->type;
+        emit_string_lit_array_init(*block, lit, *vr, v_ptr->type, n);
         return block;
     }
 
