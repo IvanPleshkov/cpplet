@@ -1,0 +1,81 @@
+(Module
+  (Class Box
+    (Field v (Int 32 signed))
+    (Methods ~Box))
+  (Class Arr
+    (Field items (Array (Pointer (Struct Box)) 2))
+    (Methods operator[] ~Arr))
+  (Function Arr::operator[]
+    (Returns (Reference (Pointer (Struct Box))))
+    (Param this (Pointer (Struct Arr)))
+    (Param i (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (Subscript
+              (FieldAccess Arr.items
+                (UnaryOp Deref
+                  (VarRef this)))
+              (LValueToRValue
+                (VarRef i))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local b (Struct Box))
+    (Local w (Struct Arr))
+    (Body
+      (Block
+        (Block
+          (VarDecl b)
+          (ExprStmt
+            (Assign
+              (FieldAccess Box.v
+                (VarRef b))
+              (IntConst 42))))
+        (Block
+          (VarDecl w)
+          (ExprStmt
+            (Assign
+              (Subscript
+                (FieldAccess Arr.items
+                  (VarRef w))
+                (IntConst 0))
+              (UnaryOp AddrOf
+                (VarRef b))))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (FieldAccess Arr.items
+                  (VarRef w))
+                (IntConst 1))
+              (UnaryOp AddrOf
+                (VarRef b)))))
+        (Return
+          (LValueToRValue
+            (FieldAccess Box.v
+              (UnaryOp Deref
+                (LValueToRValue
+                  (Call operator[]
+                    (UnaryOp AddrOf
+                      (VarRef w))
+                    (IntConst 0)))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Arr
+              (UnaryOp AddrOf
+                (VarRef w))))
+          (ExprStmt
+            (Call ~Box
+              (UnaryOp AddrOf
+                (VarRef b))))))))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block)))
+  (Function Arr::~Arr
+    (Returns (Void))
+    (Param this (Pointer (Struct Arr)))
+    (Body
+      (Block)))
+  (Entry main))

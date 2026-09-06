@@ -80,6 +80,119 @@ bool declared_as_variable_earlier(const Node& p, std::size_t i,
     return false;
 }
 
+// #1215 — the DECLARATOR proof for a reference-to-pointer `T*&` /
+// `T*&&` outside a parameter list.
+//
+// `pointer-type` must fold `[Type, *]` into a `PointerType` BEFORE
+// `reference-type` runs, or reference-type sees a bare `TokenPunct *`
+// in its type slot, declines, and the whole declarator is left as
+// loose siblings — a SILENT no-parse, not a diagnostic. `Box*&
+// operator[](int)` then never becomes a member function at all, so
+// `w[0]->v` resolves to nothing and lowers to an untyped Placeholder
+// (#1215). CB-195 covered only the parameter-list case (`T*& expected`
+// inside an `is_pack` ParenGroup); every other position — a function
+// return type, a variable, a trailing return type, a template
+// argument — was left behind.
+//
+// The `&` is TRANSPARENT to the decision: what proves a declarator is
+// the slot AFTER it, exactly as for a plain `T*`. Two proof strengths,
+// mirroring the branches of the plain-pointer path:
+//   Loose  — the `&` cannot be address-of / bitwise-and here at all
+//            (an OperatorName, a trailing-return body, a bare
+//            terminator). Only the Expr-left / `::`-left guards apply.
+//   Strict — a NameRef declarator, which collides with the expression
+//            `a * &b`. The full named-branch left guard applies.
+enum class RefPtrProof { None, Loose, Strict };
+
+RefPtrProof ref_to_pointer_proof(const Node& p, std::size_t i) {
+    const Node* d = peek(p, i, 3);      // declared name, or a terminator
+    const Node* after = peek(p, i, 4);  // what follows that name
+    // `(T*&)` as the LAST slot of a paren group: an unnamed parameter
+    // or a C-style cast head. `(a * &)` is not an expression.
+    if (!d) {
+        return p.kind == NodeKind::ParenGroup ? RefPtrProof::Loose
+                                              : RefPtrProof::None;
+    }
+    // `Box*& operator[](int)`, `S*& operator*()` — an OperatorName can
+    // only ever open a declarator.
+    if (d->kind == NodeKind::OperatorName) return RefPtrProof::Loose;
+    // `-> T*& { body }` / `-> T*& try {…}` — a trailing return type on
+    // a definition or a lambda (the twin of #720).
+    if ((d->kind == NodeKind::Block || d->kind == NodeKind::TryStmt)
+        && left_is_trailing_return_arrow(p, i)) {
+        return RefPtrProof::Loose;
+    }
+    // Name-less: `using R = int*&;`, `vector<int*&>`, `-> T*&;`,
+    // `f(int*&)`.
+    if (d->kind == NodeKind::TokenPunct) {
+        switch (d->punct_id) {
+            case PunctuatorId::Semicolon:
+            case PunctuatorId::Assign:
+            case PunctuatorId::Comma:
+            case PunctuatorId::RightParen:
+            case PunctuatorId::Greater:
+            case PunctuatorId::RightShift:
+                return RefPtrProof::Loose;
+            default:
+                return RefPtrProof::None;
+        }
+    }
+    // `int*& f(…)`, `int*& A::f(…)` — a function declarator: the name
+    // is followed by the parameter paren.
+    if ((d->kind == NodeKind::NameRef
+         || d->kind == NodeKind::QualifiedName
+         || d->kind == NodeKind::TemplateId)
+        && after && (after->kind == NodeKind::ParenGroup
+                     || after->kind == NodeKind::ParenExpr)) {
+        return RefPtrProof::Strict;
+    }
+    // `int*& r = p;` / `int*& r{p};` / `for (int*& r : v)` — a
+    // variable declarator.
+    if (d->kind == NodeKind::NameRef && after) {
+        if (after->kind == NodeKind::Block
+            || after->kind == NodeKind::InitList) {
+            return RefPtrProof::Strict;
+        }
+        if (after->kind == NodeKind::TokenPunct) {
+            switch (after->punct_id) {
+                // `T*& r ;` — a declarator with NO initializer, which
+                // only exists where a MEMBER / block / namespace
+                // declaration is legal (`struct A { Box*& r; };`).
+                // The parent has to prove that, because inside a
+                // ParenGroup a `;` sibling is a for-header SEPARATOR,
+                // not a declarator terminator: `for (init; a * &b;
+                // step)` is the multiplication, and every declarator
+                // a for-header can legally hold carries an
+                // initializer instead — `= ` (init or condition),
+                // `{`, or `:` (range-for), i.e. the arms around this
+                // one, which is why only this arm needs the check.
+                // Without it the condition folded to
+                // `VarDecl(Reference(Pointer(m)), y)` and the loop
+                // trapped on a Placeholder (round-1 regression,
+                // reviewer probe rv/c_for.in). Parent set = var-decl's
+                // own `accepts_parent_kind`: `is_decl_scope_kind`
+                // (Root / NamespaceBody) plus the two containers it
+                // adds for locals and fields.
+                case PunctuatorId::Semicolon:
+                    if (!is_decl_scope_kind(p.kind)
+                        && p.kind != NodeKind::Block
+                        && p.kind != NodeKind::ClassBody) {
+                        return RefPtrProof::None;
+                    }
+                    return RefPtrProof::Strict;
+                case PunctuatorId::Assign:
+                case PunctuatorId::Comma:
+                case PunctuatorId::RightParen:
+                case PunctuatorId::Colon:
+                    return RefPtrProof::Strict;
+                default:
+                    break;
+            }
+        }
+    }
+    return RefPtrProof::None;
+}
+
 // `[Type, *, Name, term]` → consume `[Type, *]` into a `PointerType`,
 // leaving the Name (and trailing terminator) for `var-decl` /
 // `param-list` to pick up. Two context checks keep this from firing
@@ -146,11 +259,57 @@ public:
         // `T*& expected`.
         if (is_punct(name, PunctuatorId::Amp)
             || is_punct(name, PunctuatorId::LogicalAnd)) {
+            const Node* prev = (i > 0) ? peek(p, i, -1) : nullptr;
             if (p.kind == NodeKind::ParenGroup && p.is_pack) {
-                if (i > 0) {
-                    const Node* prev = peek(p, i, -1);
-                    if (prev && is_expr_kind(prev->kind)) return {};
+                if (prev && is_expr_kind(prev->kind)) return {};
+                auto rep = fresh(NodeKind::PointerType, *t, *star);
+                rep->children.push_back(std::move(p.children[i]));
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+            }
+            // #1215 — the same fold everywhere else a `T*&` declarator
+            // can stand: a function return type (`Box*& operator[](int)`,
+            // `S*& pick(A&, int)`, `int*& A::f()`), a variable, a
+            // trailing return type, a template argument. See
+            // `ref_to_pointer_proof` for why the `&` is transparent and
+            // what each proof strength costs.
+            const RefPtrProof proof = ref_to_pointer_proof(p, i);
+            bool ok = false;
+            if (proof == RefPtrProof::Loose) {
+                ok = !(prev && (is_expr_kind(prev->kind)
+                                || is_punct(prev,
+                                            PunctuatorId::ScopeResolution)));
+            } else if (proof == RefPtrProof::Strict) {
+                ok = !block_proves_no_declaration(p);
+                // #813 — inside a paren group that shows itself to be
+                // a call ARGUMENT list, `f(y * &z, w)` is a
+                // multiplication, not a `y*& z` declarator. Same proof
+                // the plain-pointer named branch uses.
+                if (ok && p.kind == NodeKind::ParenGroup
+                    && t->kind == NodeKind::NameRef
+                    && paren_group_shows_call_argument_proof(p)) ok = false;
+                if (ok && t->kind == NodeKind::NameRef && prev) {
+                    if (prev->kind == NodeKind::TokenKw
+                        && (prev->keyword_id == KeywordId::Return
+                            || prev->keyword_id == KeywordId::Case)) ok = false;
+                    if (is_punct(prev, PunctuatorId::Dot)
+                        || is_punct(prev, PunctuatorId::Arrow)) ok = false;
                 }
+                if (ok && t->kind == NodeKind::NameRef
+                    && p.kind == NodeKind::Block
+                    && declared_as_variable_earlier(p, i, t->text)) ok = false;
+                if (ok && prev) {
+                    if (is_expr_kind(prev->kind)) ok = false;
+                    else if (prev->kind == NodeKind::TokenPunct
+                             && op_precedence(prev->punct_id) > 0) ok = false;
+                    else if (is_punct(prev, PunctuatorId::ScopeResolution))
+                        ok = false;
+                    else if (left_punct_pins_expression_operand(prev)
+                             && !left_colon_closes_switch_label(p, i))
+                        ok = false;
+                    else if (is_builtin_cast_head(prev)) ok = false;
+                }
+            }
+            if (ok) {
                 auto rep = fresh(NodeKind::PointerType, *t, *star);
                 rep->children.push_back(std::move(p.children[i]));
                 return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};

@@ -1,0 +1,138 @@
+// #1215 — a user accessor whose RETURN type is a reference to a
+// POINTER (`T*&`) must be typed at the use.  The parser dropped the
+// whole declarator: `pointer-type` folded `[Type, *]` in front of a
+// `&` only inside a parameter list, so `Box*& operator[](int)` never
+// became a member function and `w[0]->v` lowered to an untyped
+// Placeholder ("member-access on non-class type: <untyped>.v").
+struct Box { int v; };
+
+struct Arr {
+    Box* items[2];
+    Box*& operator[](int i) { return items[i]; }
+    Box*& at(int i) { return items[i]; }
+    template <class I> Box*& tat(I i) { return items[i]; }
+};
+
+struct Dbl {
+    Box** slots[1];
+    Box**& slot(int i) { return slots[i]; }
+};
+
+struct CArr {
+    const Box* citems[1];
+    Box* kitems[1];
+    const Box*& cat(int i) { return citems[i]; }
+    Box* const& kat(int i) { return kitems[i]; }
+};
+
+struct Out {
+    Box* p[1];
+    Box*& get(int i);
+};
+Box*& Out::get(int i) { return p[i]; }
+
+Box*& pick(Arr& a, int i) { return a.items[i]; }
+
+// Round 2 — the EXPRESSION side of the same fold.  `a * &b` with an
+// overloaded `operator*(const M&, int*)` is a multiplication in every
+// position, including a for-HEADER, where the condition's name has a
+// `;` SIBLING.  A `;`-terminated declarator is only a declaration
+// where a member / block / namespace declaration is legal, never
+// inside a ParenGroup (reviewer probe rv/c_for.in).
+struct M { int n; };
+int operator*(const M& m, int* q) { int v = *q; return m.n * v; }
+
+// A `T*& r;` MEMBER declaration: the one shape that legitimately
+// reaches the `Semicolon` arm.
+struct RefMem {
+    Box*& r;
+    RefMem(Box*& x) : r(x) {}
+    Box*& get() { return r; }
+};
+
+auto tr(Arr& a, int i) -> Box*& { return a.items[i]; }
+
+int main() {
+    Box b{42};
+    Box other{7};
+    Arr w{{&b, &b}};
+
+    // 1. member operator[] returning Box*&, read through `->`
+    if (w[0]->v != 42) return 50;
+    // 2. same, read through `(*r).m`
+    if ((*w[1]).v != 42) return 51;
+    // 3. named member accessor
+    if (w.at(0)->v != 42) return 52;
+    // 4. member template accessor
+    if (w.tat(0)->v != 42) return 53;
+    // 5. free-function accessor
+    if (pick(w, 0)->v != 42) return 54;
+    // 6. out-of-line member definition
+    Out o{{&b}};
+    if (o.get(0)->v != 42) return 55;
+    // 7. trailing return type `-> Box*&`
+    if (tr(w, 1)->v != 42) return 56;
+    // 8. lambda with a `-> Box*&` trailing return type
+    auto lam = [&](int i) -> Box*& { return w.items[i]; };
+    if (lam(0)->v != 42) return 57;
+    // 9. `T**&` accessor
+    Box* one = &b;
+    Box** onep = &one;
+    Dbl d{{onep}};
+    if ((*d.slot(0))->v != 42) return 58;
+    // 10. `const T*&` accessor
+    CArr c{{&b}, {&b}};
+    if (c.cat(0)->v != 42) return 59;
+    // 11. `T* const&` accessor
+    if (c.kat(0)->v != 42) return 60;
+    // 12. WRITE through the returned reference
+    w[0] = &other;
+    if (w.items[0] != &other) return 61;
+    if (w[0]->v != 7) return 62;
+    // 13. write through the named accessor too
+    w.at(1) = &other;
+    if (w.items[1]->v != 7) return 63;
+    // 14. a `T*&` LOCAL variable bound to the accessor's result
+    Box*& r = w.at(0);
+    r = &b;
+    if (w.items[0] != &b) return 64;
+
+    // 15. for-CONDITION: `m * &y` is the overloaded multiply, not a
+    //     `m*& y` declarator (round-1 regression: it folded to
+    //     `VarDecl(Reference(Pointer(m)), y)` and trapped).
+    M m{3};
+    int y = 6;
+    int acc = 0;
+    for (int i = 0; m * &y; ++i) { acc += m * &y; break; }
+    if (acc != 18) return 65;
+    // 16. for-INIT expression statement, same shape
+    for (m * &y; acc < 19; ++acc) { }
+    if (acc != 19) return 66;
+    // 17. while condition
+    int wacc = 0;
+    while (m * &y) { wacc = m * &y; break; }
+    if (wacc != 18) return 67;
+    // 18. if condition
+    if (!(m * &y)) return 68;
+    // 19. ternary arm
+    int tv = (acc > 0) ? m * &y : 0;
+    if (tv != 18) return 69;
+    // 20. sizeof operand
+    if (sizeof(m * &y) != sizeof(int)) return 70;
+    // 21. a `T*& r;` MEMBER declaration — a ClassBody `;` IS a
+    //     declarator terminator, so this must still parse.
+    Box* mp = &b;
+    RefMem rm(mp);
+    if (rm.get()->v != 42) return 71;
+    // 22. block-scope `int*& q = p;`
+    int iv = 42;
+    int* ip = &iv;
+    int*& iq = ip;
+    if (*iq != 42) return 72;
+    // 23. a `T*&` declarator inside a for-HEADER still works — it
+    //     carries an initializer, so it never uses the `;` arm.
+    int fseen = 0;
+    for (int*& fr = ip; *fr == 42; fr = nullptr) { fseen = 1; break; }
+    if (fseen != 1) return 73;
+    return 42;
+}

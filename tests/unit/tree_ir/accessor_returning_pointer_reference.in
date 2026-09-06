@@ -1,0 +1,6 @@
+// #1215 — the issue's program: the `Call operator[]` must be typed
+// `(Reference (Pointer (Struct Box)))` and the `->` must lower to a
+// member access on a Deref, not to an untyped Placeholder.
+struct Box { int v; };
+struct Arr { Box* items[2]; Box*& operator[](int i) { return items[i]; } };
+int main() { Box b{42}; Arr w{{&b, &b}}; return w[0]->v; }
