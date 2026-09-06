@@ -1,0 +1,26 @@
+[fire] binary-op parent=Root pos=15 consumed=3 -> BinaryOp
+[fire] template-id-typed parent=Root pos=11 consumed=8 -> TemplateId
+[fire] func-param-rescue parent=Root pos=9 consumed=1 -> ParenGroup
+[fire] deduction-guide parent=Root pos=0 consumed=20 -> DeductionGuide
+(Root
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef C))
+      (TemplateNonTypeParam
+        (BuiltinType unsigned long int)
+        (NameRef N)))
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (ArrayType
+            (QualifiedType const
+              (NameRef C))
+            (NameRef N)))))
+    (TemplateId
+      (NameRef FS)
+      (TemplateArgList
+        (NameRef C)
+        (BinaryOp -
+          (NameRef N)
+          (IntegerLit 1))))))

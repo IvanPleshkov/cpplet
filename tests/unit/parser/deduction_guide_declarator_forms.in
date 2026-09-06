@@ -1,0 +1,14 @@
+// #1191 — every deduction-guide parameter shape folds into ONE node:
+// `DeductionGuide(TemplateParamList, ParamList, TemplateId)`, with the
+// terminating `;` consumed. Before the fix only the first (whose
+// parameter clause is also a valid expression) folded at all, and even
+// that left a stray `(TokenPunct ;)` behind at Root.
+template<class T> struct W { T v; };
+template<class T> W(T) -> W<T>;
+template<class T> W(const T&) -> W<T>;
+template<class T> W(T*) -> W<T>;
+template<class T> W(T, T) -> W<T>;
+template<class C, unsigned long N> struct FS { C d[N + 1]; };
+template<class C, unsigned long N> FS(const C (&)[N]) -> FS<C, N - 1>;
+template<class... Ts> struct Tup { int n; };
+template<class... Ts> Tup(Ts...) -> Tup<Ts...>;

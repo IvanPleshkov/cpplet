@@ -1,0 +1,7 @@
+// #1191 — attribution: the array-reference parameter clause of a
+// deduction guide is decoded by the SAME rules a function
+// declaration's is (`func-param-rescue` here), and `deduction-guide`
+// folds the whole `template-head NAME ( params ) -> template-id ;`
+// declaration — including the terminating `;`, which is why its
+// consumed span covers every raw sibling of the guide.
+template<class C, unsigned long N> FS(const C (&)[N]) -> FS<C, N - 1>;

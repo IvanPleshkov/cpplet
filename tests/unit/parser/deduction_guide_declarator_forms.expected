@@ -1,0 +1,120 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef W)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef v)))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ParamList
+      (ParamDecl
+        (NameRef T)))
+    (TemplateId
+      (NameRef W)
+      (TemplateArgList
+        (NameRef T))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef T)))))
+    (TemplateId
+      (NameRef W)
+      (TemplateArgList
+        (NameRef T))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (NameRef T))))
+    (TemplateId
+      (NameRef W)
+      (TemplateArgList
+        (NameRef T))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ParamList
+      (ParamDecl
+        (NameRef T))
+      (ParamDecl
+        (NameRef T)))
+    (TemplateId
+      (NameRef W)
+      (TemplateArgList
+        (NameRef T))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef C))
+      (TemplateNonTypeParam
+        (BuiltinType unsigned long int)
+        (NameRef N)))
+    (ClassDecl struct
+      (NameRef FS)
+      (ClassBody struct
+        (VarDecl
+          (ArrayType
+            (NameRef C)
+            (BinaryOp +
+              (NameRef N)
+              (IntegerLit 1)))
+          (NameRef d)))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef C))
+      (TemplateNonTypeParam
+        (BuiltinType unsigned long int)
+        (NameRef N)))
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (ArrayType
+            (QualifiedType const
+              (NameRef C))
+            (NameRef N)))))
+    (TemplateId
+      (NameRef FS)
+      (TemplateArgList
+        (NameRef C)
+        (BinaryOp -
+          (NameRef N)
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class pack
+        (NameRef Ts)))
+    (ClassDecl struct
+      (NameRef Tup)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef n)))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class pack
+        (NameRef Ts)))
+    (ParamList
+      (ParamDecl pack
+        (NameRef Ts)))
+    (TemplateId
+      (NameRef Tup)
+      (TemplateArgList
+        (PackExpansion
+          (NameRef Ts))))))

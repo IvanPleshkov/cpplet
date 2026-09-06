@@ -12333,15 +12333,16 @@
             (NameRef T1))
           (TemplateTypeParam class
             (NameRef T2)))
-        (ArgList
-          (NameRef T1)
-          (NameRef T2))
+        (ParamList
+          (ParamDecl
+            (NameRef T1))
+          (ParamDecl
+            (NameRef T2)))
         (TemplateId
           (NameRef pair)
           (TemplateArgList
             (NameRef T1)
             (NameRef T2))))
-      (TokenPunct ;)
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

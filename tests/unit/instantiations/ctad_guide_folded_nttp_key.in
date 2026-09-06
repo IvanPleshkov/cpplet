@@ -1,0 +1,16 @@
+// #1191 — the guide's result `FS<C, N - 1>` must be substituted AND
+// FOLDED before the instance key is spelled. A key `FS<char, 4 - 1>`
+// or `FS<char, <expr>>` is the decoy this issue was found through
+// (the C-4 request-scan gate refuses the latter); the only instance
+// this program may produce is `FS<char, 3>`.
+template<class C, unsigned long N>
+struct FS {
+    C d[N + 1];
+    unsigned long size() const { return N; }
+};
+template<class C, unsigned long N> FS(const C (&)[N]) -> FS<C, N - 1>;
+
+int main() {
+    FS a{"abc"};
+    return static_cast<int>(a.size());
+}

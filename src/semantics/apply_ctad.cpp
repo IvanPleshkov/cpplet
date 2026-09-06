@@ -198,6 +198,17 @@ const Node* call_args_of_init(const Node& init_n, bool& is_brace) {
     return nullptr;
 }
 
+// The TYPE a guide parameter deduces against. Since #1191 the
+// `DeductionGuide` node carries a `ParamList` — the very shape a
+// function declaration's parameter clause folds into — so the pattern
+// is the ParamDecl's first child, exactly what the function-template
+// path deduces against.
+const Node* guide_param_type(const Node& slot) {
+    if (slot.kind != NodeKind::ParamDecl) return nullptr;
+    if (slot.children.empty() || !slot.children[0]) return nullptr;
+    return slot.children[0].get();
+}
+
 // Run one explicit `DeductionGuide` against `args_holder`'s children.
 // Returns the substituted result TemplateId on success (transferring
 // ownership of the deduced TemplateId AST to the caller), null on any
@@ -218,7 +229,7 @@ NodePtr try_apply_guide(SymbolTable& st,
     const Node& gparams = *guide.children[1];
     const Node& result_tid = *guide.children[2];
     if (tpl_params.kind != NodeKind::TemplateParamList) return nullptr;
-    if (gparams.kind != NodeKind::ArgList) return nullptr;
+    if (gparams.kind != NodeKind::ParamList) return nullptr;
     if (result_tid.kind != NodeKind::TemplateId) return nullptr;
 
     // Collect template-param names; identify the (at most one) pack
@@ -236,19 +247,20 @@ NodePtr try_apply_guide(SymbolTable& st,
         param_names.insert(nm->text);
     }
 
-    // Locate a pack `PackExpansion(NameRef pack)` in the guide's
-    // ArgList. V1 supports it only at the trailing slot (the
-    // common shape for variadic guides). Mid-list packs would need
-    // greedier matching; skip.
+    // Locate the pack slot in the guide's ParamList. `param-list`
+    // moves the pack-ness onto the ParamDecl and unwraps the
+    // `PackExpansion` type wrapper (CB-104), so the slot is a
+    // `ParamDecl pack` whose type names the pack template param.
+    // V1 supports it only at the trailing slot (the common shape for
+    // variadic guides). Mid-list packs would need greedier matching;
+    // skip.
     int pack_idx = -1;
     for (std::size_t i = 0; i < gparams.children.size(); ++i) {
         const Node* p = gparams.children[i].get();
         if (!p) continue;
-        if (p->kind == NodeKind::PackExpansion
-            && !p->children.empty()
-            && p->children[0]
-            && p->children[0]->kind == NodeKind::NameRef
-            && p->children[0]->text == pack_param) {
+        const Node* ty = guide_param_type(*p);
+        if (p->is_pack && ty && ty->kind == NodeKind::NameRef
+            && ty->text == pack_param) {
             pack_idx = static_cast<int>(i);
         }
     }
@@ -278,8 +290,10 @@ NodePtr try_apply_guide(SymbolTable& st,
          i < (has_pack
                 ? static_cast<std::size_t>(pack_idx)
                 : gparams.children.size()); ++i) {
-        const Node* gparam = gparams.children[i].get();
-        if (!gparam) continue;
+        const Node* gslot = gparams.children[i].get();
+        if (!gslot) continue;
+        const Node* gparam = guide_param_type(*gslot);
+        if (!gparam) return nullptr;
         const Node* arg = nullptr;
         std::size_t cur = 0;
         for (const auto& c : args_holder.children) {
@@ -288,7 +302,16 @@ NodePtr try_apply_guide(SymbolTable& st,
             ++cur;
         }
         if (!arg) return nullptr;
-        NodePtr arg_type = infer_type(*arg, st, scope);
+        // [temp.deduct.call]/2 — array-to-pointer decay is suppressed
+        // at a REFERENCE parameter, so `"abc"` against `const C (&)[N]`
+        // has type `const char[4]`, not `infer_type`'s decayed
+        // `const char*`. The function-template path makes exactly this
+        // adjustment before deducing (deduce.cpp
+        // `adjust_arg_for_param`); a guide's parameter is the same kind
+        // of parameter, so it goes through the SAME predicate instead
+        // of a hand-rolled twin (#1191).
+        NodePtr arg_type = undecayed_string_literal_arg(*arg, *gparam);
+        if (!arg_type) arg_type = infer_type(*arg, st, scope);
         if (!arg_type) return nullptr;
         owned.push_back(std::move(arg_type));
         if (!deduce_pattern_public(*gparam, *owned.back(),

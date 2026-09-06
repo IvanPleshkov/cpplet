@@ -652,6 +652,56 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                         }
                     }
                 }
+                // #1191 — the DEDUCTION-GUIDE head. A guide's
+                // declarator name follows the template head
+                // DIRECTLY (`template<class T> W(const T&) ->
+                // W<T>;`), so the slot before the name is the
+                // closing `>` of the TEMPLATE PARAMETER LIST, not a
+                // return type: CB-194 above tests `is_type_shape`
+                // on it and cannot fire, so the parameter clause
+                // stayed unmarked and `param-list` refused the
+                // single-unnamed shape `(const T&)` as a possible
+                // C-style cast — the whole guide then stranded as
+                // loose Root siblings. Reuse the same S5 angle
+                // matcher; what separates a guide head from a call
+                // through a template-id (`template<class T> int v =
+                // f<int>(1);`) is that the `<` it lands on must be
+                // preceded by the `template` KEYWORD itself. The
+                // member-template constructor head
+                // (`template<class U> C(U);` in a ClassBody) wears
+                // the same silhouette and is a parameter clause too.
+                if (!decl_context && decl_parent && prev_is_name) {
+                    auto live_before2 = [&](std::size_t from,
+                                            std::size_t& out) -> const Node* {
+                        for (std::size_t q = from; q-- > 0;) {
+                            if (sibs[q]) { out = q; return sibs[q].get(); }
+                        }
+                        return nullptr;
+                    };
+                    std::size_t pi = 0;
+                    bool have_pi = false;
+                    for (std::size_t z = sibs.size(); z-- > 0;) {
+                        if (sibs[z] && sibs[z].get() == prev) {
+                            pi = z; have_pi = true; break;
+                        }
+                    }
+                    std::size_t q = 0;
+                    const Node* gt = have_pi ? live_before2(pi, q) : nullptr;
+                    if (gt && gt->kind == NodeKind::TokenPunct
+                        && (gt->punct_id == PunctuatorId::Greater
+                             || gt->punct_id == PunctuatorId::RightShift)) {
+                        const std::size_t lt =
+                            angle::skip_angle_span_back(sibs, q);
+                        if (lt != static_cast<std::size_t>(-1)) {
+                            std::size_t q2 = 0;
+                            const Node* head = live_before2(lt, q2);
+                            if (head && head->kind == NodeKind::TokenKw
+                                && head->keyword_id == KeywordId::Template) {
+                                decl_context = true;
+                            }
+                        }
+                    }
+                }
                 // #988 — the same silhouette one declarator level in:
                 // `Type ( *Name ) (params)` / `Type ( C::*Name )
                 // (params)` — a function-pointer or pointer-to-member

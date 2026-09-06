@@ -1,0 +1,88 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef C dependent))
+      (TemplateNonTypeParam
+        (BuiltinType unsigned long int)
+        (NameRef N dependent)))
+    (ClassDecl struct
+      (NameRef FS)
+      (ClassBody struct
+        (VarDecl
+          (ArrayType
+            (NameRef C dependent)
+            (BinaryOp +
+              (NameRef N dependent)
+              (IntegerLit 1)))
+          (NameRef d dependent))
+        (FuncDef const
+          (BuiltinType unsigned long int)
+          (NameRef size)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef N dependent)))))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef C dependent))
+      (TemplateNonTypeParam
+        (BuiltinType unsigned long int)
+        (NameRef N dependent)))
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (ArrayType
+            (QualifiedType const
+              (NameRef C dependent))
+            (NameRef N dependent)))))
+    (TemplateId
+      (NameRef FS -> FS@7:1)
+      (TemplateArgList
+        (NameRef C dependent)
+        (BinaryOp -
+          (NameRef N dependent)
+          (IntegerLit 1)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef FS -> FS@7:1)
+          (TemplateArgList
+            (BuiltinType char)
+            (IntegerLit 3)))
+        (NameRef a)
+        (InitList
+          (StringLit "abc")))
+      (ReturnStmt
+        (NamedCast static_cast
+          (BuiltinType int)
+          (CallExpr -> size@9:5
+            (MemberAccess .
+              (NameRef a -> a@14:5)
+              (NameRef size -> size@9:5))
+            (ArgList)))))))
+
+== Instance: FS<char, 3> ==
+(ClassDecl struct
+  (NameRef FS<char, 3>)
+  (ClassBody struct
+    (VarDecl
+      (ArrayType
+        (BuiltinType char)
+        (BinaryOp +
+          (IntegerLit 3)
+          (IntegerLit 1)))
+      (NameRef d))
+    (FuncDef const
+      (BuiltinType unsigned long int)
+      (NameRef size)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 3))))))
+

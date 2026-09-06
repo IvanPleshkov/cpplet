@@ -5,26 +5,37 @@ using namespace rules;
 
 namespace {
 
-// C++17 class-template argument deduction guide:
+// C++17 class-template argument deduction guide
+// ([temp.deduct.guide]) — a FUNCTION-DECLARATION shape, not a call:
 //
-//   template<class T, class U> Tmpl(T, U) -> Tmpl<T, U>;
+//   template-head NAME ( parameter-declaration-clause ) ->
+//       simple-template-id ;
 //
-// Parses as the following 4-sibling raw shape after the inner rules
-// have run:
+// #1191 — prefold now marks the guide's parameter parens as a
+// declarator context (`parser.cpp`, the `template < … > NAME (`
+// silhouette), so the clause is decoded by the SAME machinery a
+// function declaration's is (`param-list` / `array-ref-param` /
+// `func-param-rescue`) and the raw shape reaching this rule is
 //
 //   TemplateParamList(<T, U>)
-//   CallExpr(NameRef Tmpl, ArgList(NameRef T, NameRef U))
+//   NameRef Tmpl
+//   ParenGroup( ParamList(ParamDecl…) )
 //   TokenPunct(->)
-//   ExprStmt(TemplateId(NameRef Tmpl, TemplateArgList(T, U)))
+//   TemplateId | ExprStmt(TemplateId)
+//   TokenPunct(;)                       // when the tail is bare
 //
-// The semicolon was consumed by `expr-stmt` wrapping the trailing
-// TemplateId, so we don't see a separate punctuator at the tail.
-//
-// Folds into a `DeductionGuide` node:
+// Before #1191 only the EXPRESSION-shaped clause folded — `W(T)`
+// became `CallExpr(NameRef, ArgList)` — so every guide whose
+// parameter is a declarator that is not also an expression
+// (`const C (&)[N]`, `const T&`, `T*`, `Ts...`) stranded as loose
+// Root siblings and CTAD through it could not work at all. That
+// legacy shape is still accepted (a template head ending in `>>`
+// never gets the prefold mark) and is CONVERTED to a ParamList here,
+// so the node has ONE representation:
 //
 //   DeductionGuide
 //     TemplateParamList   // explicit template params
-//     ArgList             // guide parameter types (NameRef T, NameRef U)
+//     ParamList           // guide parameter declarations
 //     TemplateId          // result type spelled `Tmpl<T, U>`
 //
 // `apply_ctad` (semantics) walks the enclosing class template's
@@ -41,61 +52,139 @@ public:
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root || k == NodeKind::NamespaceBody;
     }
+
+    // The trailing `Tmpl<…>` result type, in either of the two shapes
+    // the sweep can leave it in: bare, or already wrapped by
+    // `expr-stmt`. Returns null when `n` is neither.
+    static const Node* result_tid(const Node* n) {
+        if (!n) return nullptr;
+        if (n->kind == NodeKind::TemplateId) return n;
+        if (n->kind == NodeKind::ExprStmt
+            && n->children.size() == 1
+            && n->children[0]
+            && n->children[0]->kind == NodeKind::TemplateId) {
+            return n->children[0].get();
+        }
+        return nullptr;
+    }
+
+    // One `ArgList` child of the legacy expression-shaped clause as a
+    // `ParamDecl`. Mirrors what `param-list` builds for the same
+    // source text: the PackExpansion wrapper is unwrapped and the
+    // pack-ness moved onto the ParamDecl (CB-104's contract), so
+    // downstream sees one shape whichever path produced it.
+    static NodePtr arg_as_param_decl(const Node& a) {
+        const Node* pattern = &a;
+        bool is_pack = a.is_pack;
+        if (a.kind == NodeKind::PackExpansion
+            && !a.children.empty() && a.children[0]) {
+            pattern = a.children[0].get();
+            is_pack = true;
+        }
+        auto pd = fresh(NodeKind::ParamDecl, a, a);
+        pd->is_pack = is_pack;
+        pd->children.push_back(deep_copy(*pattern));
+        return pd;
+    }
+
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* tpl = peek(p, i);
         if (!tpl || tpl->kind != NodeKind::TemplateParamList) return {};
-        const Node* call = peek(p, i, 1);
-        if (!call || call->kind != NodeKind::CallExpr
-            || call->children.size() != 2) return {};
-        const Node* callee = call->children[0].get();
-        const Node* args = call->children[1].get();
-        if (!callee || callee->kind != NodeKind::NameRef) return {};
-        if (!args || args->kind != NodeKind::ArgList) return {};
-        const Node* arrow = peek(p, i, 2);
-        if (!is_punct(arrow, PunctuatorId::Arrow)) return {};
-        const Node* tail = peek(p, i, 3);
-        if (!tail) return {};
-        // After `expr-stmt` wrapped the trailing `TemplateId;`, the
-        // tail is `ExprStmt(TemplateId)`. Earlier in the rule sweep
-        // it may still be a raw `TemplateId` followed by a `;`. Both
-        // shapes are accepted.
-        // Total sibling count to consume.
-        // ExprStmt(TemplateId) shape: 4 slots (Tpl, Call, ->, ExprStmt).
-        // Bare TemplateId + `;` shape: 5 slots.
-        std::size_t consumed = 0;
-        if (tail->kind == NodeKind::ExprStmt
-            && tail->children.size() == 1
-            && tail->children[0]
-            && tail->children[0]->kind == NodeKind::TemplateId) {
-            consumed = 4;
-        } else if (tail->kind == NodeKind::TemplateId) {
-            const Node* semi = peek(p, i, 4);
-            if (!is_punct(semi, PunctuatorId::Semicolon)) return {};
-            consumed = 5;
+
+        // Slot 1 is either the folded declarator (`NameRef` +
+        // `ParenGroup(ParamList)`, two siblings) or the legacy
+        // expression fold (`CallExpr(NameRef, ArgList)`, one).
+        const Node* second = peek(p, i, 1);
+        if (!second) return {};
+        std::size_t decl_slots = 0;   // siblings the declarator occupies
+        const Node* gname = nullptr;  // the guide's NAME
+        const Node* clause = nullptr; // ParamList or legacy ArgList
+        if (second->kind == NodeKind::NameRef) {
+            const Node* pg = peek(p, i, 2);
+            if (!pg || pg->kind != NodeKind::ParenGroup) return {};
+            // An empty parameter clause is a ParenGroup with no
+            // children — `param-list` has nothing to fold there.
+            if (!pg->children.empty()) {
+                if (pg->children.size() != 1 || !pg->children[0]
+                    || pg->children[0]->kind != NodeKind::ParamList) {
+                    return {};
+                }
+                clause = pg->children[0].get();
+            }
+            gname = second;
+            decl_slots = 2;
+        } else if (second->kind == NodeKind::CallExpr
+                   && second->children.size() == 2
+                   && second->children[0] && second->children[1]
+                   && second->children[0]->kind == NodeKind::NameRef
+                   && second->children[1]->kind == NodeKind::ArgList) {
+            gname = second->children[0].get();
+            clause = second->children[1].get();
+            decl_slots = 1;
         } else {
             return {};
         }
 
+        const Node* arrow = peek(p, i, 1 + decl_slots);
+        if (!is_punct(arrow, PunctuatorId::Arrow)) return {};
+        const Node* tail = peek(p, i, 2 + decl_slots);
+        const Node* tid = result_tid(tail);
+        if (!tid) return {};
+        // [temp.deduct.guide]: the guide's name is the class
+        // template's own name, which is also the result's head.
+        if (!tid->children.empty() && tid->children[0]
+            && tid->children[0]->kind == NodeKind::NameRef
+            && gname->text != tid->children[0]->text) return {};
+
+        // The `;` terminating the declaration. When `expr-stmt`
+        // already claimed it the tail is an ExprStmt and there is
+        // nothing left; otherwise it is still a sibling and must be
+        // consumed here — leaving it behind stranded a stray
+        // `(TokenPunct ;)` at Root for every guide (#1191).
+        long last_off = 2 + static_cast<long>(decl_slots);
+        if (is_punct(peek(p, i, last_off + 1), PunctuatorId::Semicolon)) {
+            ++last_off;
+        } else if (tail->kind != NodeKind::ExprStmt) {
+            return {};
+        }
+        // `consumed` is a RAW sibling span (the driver tombstones
+        // `[i+1, i+consumed)` by index), while every `peek(p, i, k)`
+        // above counted ALIVE siblings. With tombstones between them
+        // — earlier firings in this same block leave them — a raw
+        // count of the alive slots erases the wrong window and leaves
+        // the tail of the guide live with its children moved out.
+        const std::size_t last_raw = index_alive_offset(p, i, last_off);
+        if (last_raw == static_cast<std::size_t>(-1)) return {};
+        const std::size_t consumed = last_raw + 1 - i;
+
         auto rep = fresh(NodeKind::DeductionGuide, *tpl, *tail);
-        // Move TemplateParamList.
         rep->children.push_back(
             std::move(p.children[index_alive_offset(p, i, 0)]));
-        // Move the CallExpr's ArgList — it becomes the guide's
-        // parameter-type list (each child is a type-shape NameRef or
-        // similar). The CallExpr's callee NameRef is implicit (it
-        // must equal the result template-id's head, which we keep).
-        Node& call_mut =
-            *p.children[index_alive_offset(p, i, 1)];
-        rep->children.push_back(std::move(call_mut.children[1]));
-        // Move the result TemplateId. Tail's owning Node varies by
-        // shape (ExprStmt wrapper or bare TemplateId).
-        if (tail->kind == NodeKind::ExprStmt) {
-            Node& es =
-                *p.children[index_alive_offset(p, i, 3)];
-            rep->children.push_back(std::move(es.children[0]));
+        // ONE representation for the parameter clause: a ParamList of
+        // ParamDecls, whether it arrived folded by `param-list` or as
+        // the legacy ArgList.
+        if (clause && clause->kind == NodeKind::ParamList) {
+            Node& pg = *p.children[index_alive_offset(p, i, 2)];
+            rep->children.push_back(std::move(pg.children[0]));
+        } else {
+            auto pl = clause ? fresh(NodeKind::ParamList, *clause, *clause)
+                             : fresh(NodeKind::ParamList, *tpl, *tpl);
+            if (clause) {
+                for (const auto& a : clause->children) {
+                    if (a) pl->children.push_back(arg_as_param_decl(*a));
+                }
+            }
+            rep->children.push_back(std::move(pl));
+        }
+        // The result TemplateId, out of whichever wrapper holds it.
+        Node& tail_owner =
+            *p.children[index_alive_offset(p, i, 2 + decl_slots)];
+        if (tail_owner.kind == NodeKind::ExprStmt) {
+            rep->children.push_back(std::move(tail_owner.children[0]));
         } else {
             rep->children.push_back(
-                std::move(p.children[index_alive_offset(p, i, 3)]));
+                std::move(p.children[index_alive_offset(p, i,
+                                                        2 + decl_slots)]));
         }
         return {consumed, std::move(rep)};
     }

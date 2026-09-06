@@ -1,0 +1,65 @@
+// #1191 — a deduction guide written in DECLARATOR form. Before the
+// fix only the expression-shaped parameter clause (`W(T)`) folded:
+// any guide whose parameter is a declarator that is not also an
+// expression (`const C (&)[N]`, `const T&`, `T*`, a pack) left
+// `TemplateParamList NameRef ParenGroup -> TemplateId ;` as loose
+// Root siblings, so CTAD through it could not work at all. The
+// std face is std/string's `basic_fixed_string(const CharT (&)[N])
+// -> basic_fixed_string<CharT, N - 1>`.
+//
+// This also pins the two halves the parse alone does not give:
+//   * the array-reference parameter deduces N from the string
+//     literal WITHOUT array-to-pointer decay ([temp.deduct.call]/2),
+//   * and the result's non-type expression `N - 1` is FOLDED before
+//     the instance key is spelled — `FS<char, 3>`, never
+//     `FS<char, 4 - 1>`.
+
+template<class C, unsigned long N>
+struct FS {
+    C d[N + 1];
+    unsigned long size() const { return N; }
+};
+template<class C, unsigned long N> FS(const C (&)[N]) -> FS<C, N - 1>;
+
+template<class T>
+struct Ref { T v; };
+template<class T> Ref(const T&) -> Ref<T>;
+
+template<class T>
+struct Ptr { T* p; };
+template<class T> Ptr(T*) -> Ptr<T>;
+
+template<class... Ts>
+struct Tup { int n; };
+template<class... Ts> Tup(Ts...) -> Tup<Ts...>;
+
+int main() {
+    // 1. `const C (&)[N]` — brace init.
+    FS a{"abc"};
+    if (a.size() != 3) return 50;
+    if (sizeof(a.d) != 4) return 51;
+    a.d[0] = 'x';
+    if (a.d[0] != 'x') return 52;
+
+    // 2. same guide, paren init, different length.
+    FS b("wxyz");
+    if (b.size() != 4) return 53;
+    if (sizeof(b.d) != 5) return 54;
+
+    // 3. `const T&` parameter.
+    int i = 7;
+    Ref r(i);
+    r.v = r.v + 1;
+    if (r.v != 8) return 55;
+
+    // 4. `T*` parameter.
+    int* ip = &i;
+    Ptr q{ip};
+    if (*q.p != 7) return 56;
+
+    // 5. a pack guide still deduces through the ParamList shape.
+    Tup t{5};
+    if (t.n != 5) return 57;
+
+    return 42;
+}

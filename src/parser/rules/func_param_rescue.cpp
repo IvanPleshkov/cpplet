@@ -49,11 +49,27 @@ public:
         //      disambiguate single-arg NameRef-typed params from
         //      arithmetic without a trailing comma.
         const Node* type = nullptr;
-        const bool ctor_shape = (i == 1) || (peek(p, i, -2) == nullptr)
-            || !is_type_kind(peek(p, i, -2)->kind);
+        // #1191 — the DEDUCTION-GUIDE head `template<class T> W(
+        // const T (&)[N]) -> W<T, N>;`. Its declarator has no return
+        // type: the slot at i-2 is the TemplateParamList, so the
+        // `Type Name (` test below reads it as the ctor spelling and
+        // demands a ClassBody. The trailing `->` is what makes the
+        // head unambiguous at namespace scope — nothing else spells
+        // `<template-head> NAME ( … ) ->` there. Accepting it here
+        // means the guide's parameter clause is decoded by the SAME
+        // rescue a function declaration's is (CB-56's unnamed
+        // reference/pointer-to-array branch below), not by a twin.
+        const bool guide_shape =
+            (p.kind == NodeKind::Root || p.kind == NodeKind::NamespaceBody)
+            && i >= 2 && peek(p, i, -2)
+            && peek(p, i, -2)->kind == NodeKind::TemplateParamList
+            && is_punct(peek(p, i, 1), PunctuatorId::Arrow);
+        const bool ctor_shape = !guide_shape
+            && ((i == 1) || (peek(p, i, -2) == nullptr)
+                 || !is_type_kind(peek(p, i, -2)->kind));
         if (ctor_shape) {
             if (p.kind != NodeKind::ClassBody) return {};
-        } else {
+        } else if (!guide_shape) {
             type = peek(p, i, -2);
             if (!type || !is_type_kind(type->kind)) return {};
         }

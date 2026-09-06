@@ -1,0 +1,1 @@
+--rule=template-param-list,array-ref-param,param-list,array-type,binary-op,template-id-ambig,template-id-typed,func-param-rescue,deduction-guide
