@@ -150,6 +150,15 @@ bool decltype_names_an_entity(const Node& e) {
 // An `inferred` that is ALREADY a ReferenceType is left alone: that
 // means `infer_type` surfaced the reference itself (a `T&`/`T&&`-
 // returning call), and wrapping again would spell `T& &`.
+}  // namespace
+
+// #1203 — SHARED. `try_reduce_decltype_arg` (instantiate.cpp) used to
+// carry its own narrower copy of this rule for the registry KEY: it
+// applied the reference wrap only to the PARENTHESISED form, so
+// `decltype(*p)` / `decltype(p[0])` keyed as `int` instead of `int&`,
+// and the `ReferenceType` it built carried NO `punct_id` — the `&` vs
+// `&&` discriminator every consumer reads and two of them default
+// OPPOSITE ways. One rule, one definition.
 NodePtr apply_decltype_category(NodePtr inferred, const Node& e) {
     if (!inferred) return inferred;
     if (decltype_names_an_entity(e)) return inferred;
@@ -174,6 +183,8 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e) {
     ref->children.push_back(std::move(inferred));
     return ref;
 }
+
+namespace {
 
 // True iff the `auto`-anchor wrapper chain contains a
 // `ReferenceType`, i.e. the user wrote `auto&` / `auto&&` /

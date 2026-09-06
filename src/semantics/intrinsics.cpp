@@ -265,6 +265,8 @@ void reduce_alias_ids_in_type(NodePtr& slot, SymbolTable& st, int depth) {
 // overload set though — a prototype plus its definition are two
 // Declarations of one function — so candidates that agree on their
 // return type answer, and only a genuine disagreement declines.
+}  // namespace
+
 const Node* unique_callee_return_type(const Node& callee,
                                        SymbolTable& st,
                                        Scope* from_scope) {
@@ -314,6 +316,8 @@ const Node* unique_callee_return_type(const Node& callee,
     }
     return ret;
 }
+
+namespace {
 
 // Look at the AST shape behind a NameRef / QualifiedName to classify
 // the type as class / struct / union / enum. Returns `None` when the

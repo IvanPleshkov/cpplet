@@ -11,8 +11,10 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
+#include "semantics/intrinsics.h"
 #include "semantics/lookup.h"
 #include "semantics/merge_out_of_line_template_members.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/resolver.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
@@ -2475,52 +2477,18 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
     if (a.kind != NodeKind::DecltypeExpr) return nullptr;
     if (a.children.empty() || !a.children[0]) return nullptr;
     if (has_dependent(a)) return nullptr;
-    const Node* inner = a.children[0].get();
-    // `decltype(auto)` is a placeholder, not an operand to type.
-    if (inner->kind == NodeKind::BuiltinType) return nullptr;
-    // A PARENTHESISED operand is typed by its value category, not by
-    // the declared type of the name inside it
-    // ([dcl.type.decltype]/1.2): `decltype((x))` is `int&` where
-    // `decltype(x)` is `int`. Peel every layer — `((x))` is still a
-    // parenthesised lvalue — and re-add the reference below. The same
-    // fold, against the same shared classifier, already guards the
-    // intrinsic-argument path (intrinsics.cpp, `was_paren_form`) and
-    // the IR type path (lower_type.cpp, #644).
-    const bool paren_form = (inner->kind == NodeKind::ParenExpr);
-    while (inner->kind == NodeKind::ParenExpr
-           && inner->children.size() == 1
-           && inner->children[0]) {
-        inner = inner->children[0].get();
-    }
-    NodePtr ty = infer_type(*inner, st, nullptr);
-    // `infer_type(NameRef)` consults `lookup_name_decl`, which needs a
-    // scope handle; spelling runs scope-less, so fall back to the
-    // `resolved_decl` the resolve passes pinned — the same fallback
-    // `fold_intrinsics` keeps for its own `decltype` operands. Only
-    // the parenthesised form needs this: `canonical::spell` already
-    // peels a bare `decltype(name)` itself.
-    if (!ty && inner->kind == NodeKind::NameRef && inner->resolved_decl) {
-        const Declaration& d = *inner->resolved_decl;
-        if (d.ast_node
-            && (d.ast_node->kind == NodeKind::VarDecl
-                || d.ast_node->kind == NodeKind::ParamDecl
-                || d.ast_node->kind == NodeKind::FieldDecl)
-            && !d.ast_node->children.empty()
-            && d.ast_node->children[0]) {
-            ty = deep_copy(*d.ast_node->children[0]);
-        }
-    }
+    // #1203 — ONE authority for "what type does this `decltype`
+    // denote" (deduce.cpp, `infer_decltype_type`), shared with the IR
+    // type lowerer. The private copy this replaced typed only a BARE
+    // name and a parenthesised one: every compound operand (`s.m`,
+    // `*p`, `a + b`, `p[0]`, `f()`) fell through to the caller's BARE
+    // `<expr>` placeholder, so every unspellable `decltype` argument in
+    // the TU collapsed onto ONE instance. It also wrapped the reference
+    // for the parenthesised form only — `decltype(*p)` keyed as `int`
+    // where the declaration denotes `int&` — and left the synthesised
+    // `ReferenceType` with no `punct_id` at all.
+    NodePtr ty = infer_decltype_type(a, st, nullptr);
     if (!ty || spells_placeholder(*ty)) return nullptr;
-    if (paren_form
-        && ty->kind != NodeKind::ReferenceType
-        && value_category::is_lvalue_expr_shape(*inner)) {
-        auto ref = std::make_unique<Node>();
-        ref->kind = NodeKind::ReferenceType;
-        ref->start_loc = a.start_loc;
-        ref->end_loc = a.end_loc;
-        ref->children.push_back(std::move(ty));
-        ty = std::move(ref);
-    }
     // Only accept a replacement the speller can actually render;
     // otherwise the key would degrade to `<expr>` anyway and we would
     // have paid for the inference for nothing.

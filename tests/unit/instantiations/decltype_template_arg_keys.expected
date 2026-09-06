@@ -1,0 +1,195 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef v dependent)))))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef m))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef d))))
+  (FuncDecl
+    (NameRef S -> S@12:1)
+    (NameRef make)
+    (ParamList))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef use)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 0))
+      (VarDecl
+        (BuiltinType double)
+        (NameRef b)
+        (IntegerLit 0))
+      (VarDecl
+        (NameRef S -> S@12:1)
+        (NameRef s)
+        (InitList
+          (IntegerLit 0)
+          (IntegerLit 0)))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)
+        (UnaryOp &
+          (NameRef a -> a@16:5)))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (DecltypeExpr
+              (NameRef a -> a@16:5))))
+        (NameRef b1)
+        (InitList))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (DecltypeExpr
+              (ParenExpr
+                (NameRef a -> a@16:5)))))
+        (NameRef b2)
+        (InitList))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (DecltypeExpr
+              (NameRef b -> b@16:16))))
+        (NameRef b3)
+        (InitList))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (DecltypeExpr
+              (MemberAccess .
+                (NameRef s -> s@16:30)
+                (NameRef m)))))
+        (NameRef b4)
+        (InitList))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (DecltypeExpr
+              (UnaryOp *
+                (NameRef p -> p@16:41)))))
+        (NameRef b5)
+        (InitList))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (DecltypeExpr
+              (SubscriptExpr
+                (NameRef p -> p@16:41)
+                (IntegerLit 0)))))
+        (NameRef b6)
+        (InitList))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (DecltypeExpr
+              (BinaryOp +
+                (NameRef a -> a@16:5)
+                (NameRef b -> b@16:16)))))
+        (NameRef b7)
+        (InitList))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (DecltypeExpr
+              (CallExpr -> make@13:1
+                (NameRef make -> make@13:1)
+                (ArgList)))))
+        (NameRef b8)
+        (InitList))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef b1 -> b1@17:5)))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef b2 -> b2@18:5)))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef b3 -> b3@19:5)))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef b4 -> b4@20:5)))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef b5 -> b5@21:5)))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef b6 -> b6@22:5)))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef b7 -> b7@23:5)))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef b8 -> b8@24:5))))))
+
+== Instance: Box<int> ==
+(ClassDecl struct
+  (NameRef Box<int>)
+  (ClassBody struct
+    (VarDecl
+      (DecltypeExpr
+        (NameRef a -> a@16:5))
+      (NameRef v))))
+
+== Instance: Box<int&> ==
+(ClassDecl struct
+  (NameRef Box<int&>)
+  (ClassBody struct
+    (VarDecl
+      (DecltypeExpr
+        (ParenExpr
+          (NameRef a -> a@16:5)))
+      (NameRef v))))
+
+== Instance: Box<double> ==
+(ClassDecl struct
+  (NameRef Box<double>)
+  (ClassBody struct
+    (VarDecl
+      (DecltypeExpr
+        (NameRef b -> b@16:16))
+      (NameRef v))))
+
+== Instance: Box<S> ==
+(ClassDecl struct
+  (NameRef Box<S>)
+  (ClassBody struct
+    (VarDecl
+      (DecltypeExpr
+        (CallExpr -> make@13:1
+          (NameRef make -> make@13:1)
+          (ArgList)))
+      (NameRef v))))
+

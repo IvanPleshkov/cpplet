@@ -1,0 +1,27 @@
+// #1203 — the KEY face of the same bug: a `decltype(expr)` template
+// argument must be filed under the TYPE it denotes. Before the fix
+// every operand shape the speller could not render (a member access, a
+// dereference, a subscript, an arithmetic expression, a call) fell back
+// to the instantiator's BARE `<expr>` placeholder, so all of them
+// collapsed onto one `bump<<expr>>` instance.
+//
+// The golden must show `bump<int>`, `bump<double>`, `bump<int&>` and
+// `bump<S>` — and NO `bump<<expr>>`.
+template <class T> struct Box { T v; };
+
+struct S { int m; double d; };
+S make();
+
+void use() {
+    int a = 0; double b = 0; S s{0, 0}; int* p = &a;
+    Box<decltype(a)> b1{};        // int
+    Box<decltype((a))> b2{};      // int&   ([dcl.type.decltype]/1.2)
+    Box<decltype(b)> b3{};        // double
+    Box<decltype(s.m)> b4{};      // int    (names the entity)
+    Box<decltype(*p)> b5{};       // int&   (lvalue, names nothing)
+    Box<decltype(p[0])> b6{};     // int&
+    Box<decltype(a + b)> b7{};    // double (prvalue)
+    Box<decltype(make())> b8{};   // S      (prvalue)
+    (void)b1; (void)b2; (void)b3; (void)b4;
+    (void)b5; (void)b6; (void)b7; (void)b8;
+}

@@ -39,6 +39,36 @@ NodePtr infer_type(const Node& expr,
                     const Scope* scope,
                     const InstanceRegistry* registry = nullptr);
 
+// #1203 — the ONE authority for "what type does this `decltype(expr)`
+// denote". Takes the `DecltypeExpr` NODE (parentheses included: they
+// change the answer) and returns a freshly built type node, or null
+// when the operand cannot be typed here — `decltype(auto)`, an operand
+// whose type is still an `auto` placeholder, or a shape nothing can
+// resolve.
+//
+// It composes the three pieces the answer needs, each of which already
+// existed but was re-implemented, and differently, at every consumer:
+//   * `infer_type` on the paren-peeled operand (plus the `resolved_decl`
+//     fallback the SCOPE-LESS callers need);
+//   * `unique_callee_return_type` for `decltype(f())`, whose CallExpr
+//     never carries an overload-resolution pin;
+//   * `apply_decltype_category` for [dcl.type.decltype]/1's category
+//     rule (entity -> declared type, lvalue -> `T&`, xvalue -> `T&&`,
+//     prvalue -> `T`), which also STAMPS the synthesised reference's
+//     `punct_id`.
+//
+// Two consumers must agree here or a program silently runs the wrong
+// code: the registry KEY spelled for a `decltype` template argument
+// (`try_reduce_decltype_arg`, instantiate.cpp) and the IR TYPE the
+// lowerer gives the same spelling (`lower_type.cpp`). When they
+// disagreed, `bump<decltype(a)>` and `bump<decltype(b)>` over an `int`
+// and a `double` shared one key — one body, one `static`, one counter.
+//
+// `scope` may be null; the pinned `resolved_decl` answers then.
+NodePtr infer_decltype_type(const Node& decltype_expr,
+                             SymbolTable& st,
+                             const Scope* scope);
+
 // Recursive structural equality on type-shape nodes. Same-kind +
 // same-payload + same-children, locations ignored. Used by deduction
 // to check consistency across multiple template-param occurrences,

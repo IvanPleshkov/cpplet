@@ -363,58 +363,28 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             return t.children.empty()
                 ? nullptr
                 : lower_type(*t.children[0]);
-        case NodeKind::DecltypeExpr:
-            // #644 — a PARENTHESISED operand is typed by its VALUE
-            // CATEGORY, not by the declared type of the name inside
-            // it ([dcl.type.decltype]/1.2): `decltype((x))` is `int&`
-            // where `decltype(x)` is `int`. Without the reference the
-            // declared alias becomes a copy and writes through it
-            // never reach the referent. xvalues would want `T&&`,
-            // which the IR doesn't model separately — they take the
-            // same lvalue-reference path the runtime already uses.
-            // The mirror-image fold for intrinsic template arguments
-            // lives in intrinsics.cpp (`was_paren_form`).
-            if (!t.children.empty()
-                && t.children[0]
-                && t.children[0]->kind == NodeKind::ParenExpr
-                && t.children[0]->children.size() == 1
-                && t.children[0]->children[0]) {
-                const Node& inner = *t.children[0]->children[0];
-                NodePtr inner_ast = infer_type(inner, st_, current_scope_);
-                // `infer_type` needs a scope handle for a NameRef;
-                // when lowering runs scope-less fall back to the
-                // `resolved_decl` the resolve passes pinned.
-                if (!inner_ast
-                    && inner.kind == NodeKind::NameRef
-                    && inner.resolved_decl
-                    && inner.resolved_decl->ast_node) {
-                    const Node& dn = *inner.resolved_decl->ast_node;
-                    if ((dn.kind == NodeKind::VarDecl
-                          || dn.kind == NodeKind::ParamDecl
-                          || dn.kind == NodeKind::FieldDecl)
-                        && !dn.children.empty()
-                        && dn.children[0]) {
-                        inner_ast = deep_copy(*dn.children[0]);
-                    }
-                }
-                if (inner_ast) {
-                    if (TypePtr it = lower_type(*inner_ast)) {
-                        if (it->kind != TypeKind::Reference
-                            && value_category::is_lvalue_expr_shape(inner)) {
-                            // [dcl.type.decltype]/1: an lvalue operand
-                            // yields `T&` — an LVALUE reference. The
-                            // xvalue arm (`T&&`) never reaches here:
-                            // `apply_decltype_category` already spelled
-                            // it as a ReferenceType node with the `&&`
-                            // punct, which the case above lowers.
-                            return a.reference_to(it, RefKind::LValue);
-                        }
-                        return it;
-                    }
-                }
-                // Nothing pinned the inner type — fall through to the
-                // shape-specific arms below, which see the ParenExpr
-                // and answer null exactly as they did before.
+        case NodeKind::DecltypeExpr: {
+            // #644 / #1203 — a `decltype(expr)` type slot denotes the
+            // type of `expr` under [dcl.type.decltype]/1: an
+            // unparenthesised id-expression or class member access
+            // gives the DECLARED type, every other lvalue gives `T&`,
+            // an xvalue `T&&`, a prvalue `T`.
+            //
+            // This used to handle the PARENTHESISED operand only, with
+            // its own inline copy of the inference and the category
+            // rule; every other shape fell through to the arms below
+            // and answered null, so the declaration got NO IR type at
+            // all. That is the other half of #1203: the registry KEY
+            // and the IR TYPE must agree about what a `decltype`
+            // spelling denotes, so both now ask the same authority
+            // (`infer_decltype_type`, deduce.cpp) — the same one
+            // `try_reduce_decltype_arg` asks when it spells the key.
+            //
+            // `decltype(sizeof(X))` and the other shape-specific arms
+            // below still answer for operands the inference declines.
+            if (NodePtr denoted = infer_decltype_type(t, st_,
+                                                       current_scope_)) {
+                if (TypePtr it = lower_type(*denoted)) return it;
             }
             // `decltype(sizeof(X))` / `decltype(sizeof X)` lowers
             // to `unsigned long` (cpplet's `size_t`). The
@@ -673,6 +643,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 }
             }
             return nullptr;
+        }
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
             // `Cls<args>::member` — QualifiedName whose second-

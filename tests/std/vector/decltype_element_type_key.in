@@ -1,0 +1,54 @@
+// #1203 — a `decltype(expr)` template argument is filed under the TYPE
+// it denotes. Before the fix an operand shape the speller could not
+// render (a member access, a dereference, a subscript, an arithmetic
+// expression) degraded to a shared bare `<expr>` key, so
+// `vector<decltype(i)>` and `vector<decltype(d)>` were ONE instance —
+// the second container ran the first's body, over the wrong element
+// type, silently.
+#include <vector>
+#include <array>
+
+struct P { int i; double d; };
+
+int main() {
+    int i = 0; double d = 0; P p{0, 0}; int* q = &i;
+
+    std::vector<decltype(i)> vi;          // vector<int>
+    vi.push_back(7);
+    if (vi.size() != 1) return 50;        // 50
+    if (vi[0] != 7) return 51;            // 51
+
+    std::vector<decltype(d)> vd;          // vector<double> — a SEPARATE instance
+    vd.push_back(0.5);
+    if (vd.size() != 1) return 52;        // 52
+    if (vd[0] <= 0.4 || vd[0] >= 0.6) return 53;   // 53
+
+    std::vector<decltype(p.d)> vm;        // an unparenthesised member
+    vm.push_back(2.5);                    // access names the entity: double
+    if (vm.size() != 1) return 54;        // 54
+    if (vm[0] <= 2.4 || vm[0] >= 2.6) return 55;   // 55
+
+    std::vector<decltype(i + d)> vx;      // a prvalue: double
+    vx.push_back(1.5);
+    if (vx[0] <= 1.4 || vx[0] >= 1.6) return 56;   // 56
+
+    // `decltype(*q)` is `int&` — an lvalue that names no entity. A
+    // vector of references is ill-formed, so pin the type through a
+    // reference-holding alias instead; the point is that it is a
+    // DIFFERENT key from `decltype(i)`.
+    std::vector<int> vq{1, 2};
+    decltype(*q) er = vq[0];
+    er = 8;
+    if (vq[0] != 8) return 57;            // 57: er must alias vq[0]
+
+    std::array<decltype(p.i), 3> ai{};    // array<int, 3>
+    ai[0] = 1; ai[1] = 2; ai[2] = 3;
+    if (ai.size() != 3) return 58;        // 58
+    if (ai[0] + ai[1] + ai[2] != 6) return 59;     // 59
+
+    std::array<decltype(i - i), 2> aj{};  // array<int, 2>, same element type
+    aj[0] = 4; aj[1] = 5;
+    if (aj[0] + aj[1] != 9) return 60;    // 60
+
+    return 42;
+}

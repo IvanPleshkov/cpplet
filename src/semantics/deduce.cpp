@@ -5,9 +5,11 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/instantiate.h"
+#include "semantics/intrinsics.h"
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
@@ -1628,6 +1630,96 @@ const Declaration* addressed_member_decl(const Node& operand) {
 
 }  // namespace
 
+// #1203 — see deduce.h. The ONE place that answers "what type does
+// this `decltype(expr)` denote", shared by the registry-key reduction
+// (instantiate.cpp) and the IR type lowerer (lower_type.cpp).
+NodePtr infer_decltype_type(const Node& decltype_expr,
+                             SymbolTable& st,
+                             const Scope* scope) {
+    if (decltype_expr.kind != NodeKind::DecltypeExpr) return nullptr;
+    if (decltype_expr.children.size() != 1 || !decltype_expr.children[0]) {
+        return nullptr;
+    }
+    // The operand EXACTLY as written. The parentheses are not noise:
+    // `decltype((x))` is `int&` where `decltype(x)` is `int`
+    // ([dcl.type.decltype]/1.2 vs /1.1), so the category rule below
+    // reads THIS node, not the peeled one.
+    const Node& operand = *decltype_expr.children[0];
+    // `decltype(auto)` is a placeholder, not an operand to type.
+    if (operand.kind == NodeKind::BuiltinType) return nullptr;
+    // `infer_type` has no ParenExpr arm; peel every layer for the
+    // INFERENCE only — `((x))` is still a parenthesised lvalue.
+    const Node* inner = &operand;
+    while (inner->kind == NodeKind::ParenExpr
+           && inner->children.size() == 1
+           && inner->children[0]) {
+        inner = inner->children[0].get();
+    }
+    NodePtr ty = infer_type(*inner, st, scope);
+    // A `decltype` operand inside a SUBSTITUTED instance body was
+    // copied from wherever the use site wrote it — `array<decltype
+    // (p.i), 3>` puts `p`, a local of `main`, inside `array`'s class
+    // scope, where ordinary lookup cannot see it. The pins
+    // `mark_dependent_names` left on that copy are then the only
+    // truth, so retry the inference scope-lessly: `infer_type`'s
+    // NameRef arm consults `resolved_decl` when, and only when, it has
+    // no scope to look in. Confined to this path — widening the pin
+    // fallback to every scoped `infer_type` caller changed which
+    // `operator=` the picker chose for `c = d = e = 7`
+    // (tests/unit/tree_interp/chained_user_assignment_uses_implicit_
+    // copy), because arguments that used to reach `rank_args_vec`
+    // untyped suddenly ranked.
+    if (!ty && scope) ty = infer_type(*inner, st, nullptr);
+    // A bare name whose declaration `infer_type` could not reach (no
+    // scope, no usable type slot) still has its declared type hanging
+    // off the pin `mark_dependent_names` left.
+    if (!ty && inner->kind == NodeKind::NameRef && inner->resolved_decl) {
+        const Declaration& d = *inner->resolved_decl;
+        if (d.ast_node
+            && (d.ast_node->kind == NodeKind::VarDecl
+                || d.ast_node->kind == NodeKind::ParamDecl
+                || d.ast_node->kind == NodeKind::FieldDecl)
+            && !d.ast_node->children.empty()
+            && d.ast_node->children[0]) {
+            ty = deep_copy(*d.ast_node->children[0]);
+        }
+    }
+    // `decltype(f())` — `infer_type` types a CallExpr only from a pin
+    // overload resolution left on the node, and a `decltype` operand
+    // never carries one: it is a type, so nothing ever resolved it as
+    // a call. The callee's declared return type answers instead, when
+    // the name denotes exactly one function.
+    if (!ty
+        && inner->kind == NodeKind::CallExpr
+        && !inner->children.empty()
+        && inner->children[0]
+        && (inner->children[0]->kind == NodeKind::NameRef
+            || inner->children[0]->kind == NodeKind::QualifiedName)) {
+        // `unique_callee_return_type` takes a mutable scope handle
+        // because `LookupRequest::from_scope` does; it only reads.
+        if (const Node* rt = semantics::unique_callee_return_type(
+                *inner->children[0], st,
+                const_cast<Scope*>(scope))) {
+            ty = deep_copy(*rt);
+        }
+    }
+    if (!ty) return nullptr;
+    // The operand's declared type is still an `auto` anchor — this can
+    // run before `resolve_auto_types`, and a placeholder is the ABSENCE
+    // of an answer, not an answer. Decline; a later pass retries.
+    {
+        std::vector<const Node*> work{ty.get()};
+        while (!work.empty()) {
+            const Node* cur = work.back();
+            work.pop_back();
+            if (!cur) continue;
+            if (ast_helpers::is_auto_builtin(*cur)) return nullptr;
+            for (const auto& c : cur->children) work.push_back(c.get());
+        }
+    }
+    return apply_decltype_category(std::move(ty), operand);
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
@@ -1836,7 +1928,31 @@ NodePtr infer_type(const Node& expr,
             return nr;
         }
         case NodeKind::NameRef: {
-            if (const Declaration* d = lookup_name_decl(expr, st, scope)) {
+            const Declaration* d = lookup_name_decl(expr, st, scope);
+            // #1203 — `lookup_name_decl` needs a live scope handle, and
+            // several callers run SCOPE-LESS: `try_reduce_decltype_arg`
+            // (instantiate.cpp) spells a registry key with `scope ==
+            // nullptr`, and the IR lowerer walks off-tree instance
+            // bodies the same way. Those callers each grew their OWN
+            // one-shot fallback to the `resolved_decl` that
+            // `mark_dependent_names` pinned — but only for a BARE
+            // top-level NameRef, so the moment the operand was compound
+            // (`s.m`, `*p`, `a + b`, `p[0]`, `f()`) this arm was reached
+            // by RECURSION, answered null, and the whole inference
+            // failed. Ask the pin here, at the one place that knows the
+            // name, so every recursive caller gets the same answer.
+            // Deliberately confined to the SCOPE-LESS callers. With a
+            // live scope, `lookup_name_decl` is authoritative and a
+            // miss is an answer — widening the arm there changed which
+            // `operator=` the picker chose for `c = d = e = 7`
+            // (tests/unit/tree_interp/chained_user_assignment_uses_
+            // implicit_copy), because an argument that used to reach
+            // `rank_args_vec` untyped (and skip its conversion check)
+            // suddenly ranked. Scope-less there is no lookup at all, so
+            // the pin is strictly more information than the null the
+            // old code returned.
+            if (!d && !scope) d = expr.resolved_decl;
+            if (d) {
                 if (const Node* t = type_slot_of(*d)) {
                     // The slot may still be an unresolved `auto`
                     // placeholder when we run ahead of

@@ -1,0 +1,52 @@
+// #1203 — a `decltype(expr)` TEMPLATE ARGUMENT whose operand is not a
+// bare name was not typed at key-spelling time, so the instantiator's
+// speller filled the position with its bare `<expr>` placeholder: every
+// unspellable decltype argument in the TU collapsed onto ONE instance,
+// running one body with one `static`. Two `bump<...>` over different
+// types then shared a counter — a wrong answer, silently.
+//
+// Each `bump<T>` below must be its OWN instance, so every counter that
+// is asked for the first time reads 1. The types come straight from
+// [dcl.type.decltype]/1: an unparenthesised id-expression or class
+// member access yields the DECLARED type, every other lvalue yields
+// `T&`, a prvalue yields `T`.
+template <class T> int bump() { static int n = 0; return ++n; }
+
+struct S { int m; double d; };
+S make() { return S{0, 0}; }
+
+int main() {
+    int a = 0; double b = 0; S s{0, 0}; int* p = &a;
+
+    // decltype(a) = int, decltype(b) = double — the issue's program.
+    if (bump<decltype(a)>() != 1) return 50;   // 50: int, first ask
+    if (bump<decltype(a)>() != 2) return 51;   // 51: same key, counts on
+    if (bump<decltype(b)>() != 1) return 52;   // 52: double is a SEPARATE instance
+
+    // decltype((a)) = int& — a parenthesised lvalue, a different type
+    // from decltype(a), and so a different key.
+    if (bump<decltype((a))>() != 1) return 53; // 53
+    if (bump<decltype(((a)))>() != 2) return 54; // 54: every paren layer peels
+
+    // decltype(s.m) = int — an unparenthesised member access names the
+    // entity, so no reference is added: same key as decltype(a).
+    if (bump<decltype(s.m)>() != 3) return 55; // 55
+    if (bump<decltype(s.d)>() != 2) return 56; // 56: double again
+
+    // decltype(*p) = int&, decltype(p[0]) = int& — lvalues that do NOT
+    // name an entity, so both are int& and share the decltype((a)) key.
+    if (bump<decltype(*p)>() != 3) return 57;  // 57
+    if (bump<decltype(p[0])>() != 4) return 58; // 58
+
+    // decltype(a + b) = double (prvalue), decltype(-a) = int (prvalue).
+    if (bump<decltype(a + b)>() != 3) return 59; // 59
+    if (bump<decltype(-a)>() != 4) return 60;    // 60
+
+    // decltype(make()) = S — a call to a named function; the operand
+    // carries no overload-resolution pin, so the callee's declared
+    // return type answers.
+    if (bump<decltype(make())>() != 1) return 61; // 61
+    if (bump<decltype(s)>() != 2) return 62;      // 62: S again
+
+    return 42;
+}

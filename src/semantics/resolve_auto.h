@@ -1,7 +1,32 @@
 #pragma once
 
+#include "parser/ast.h"
+
 struct Node;
 class SymbolTable;
+
+// [dcl.type.decltype]/1's value-category rule, applied to the type
+// `infer_type` produced for `operand`:
+//
+//   operand names an entity  (unparenthesised id-expression or class
+//                             member access) -> declared type, as-is
+//   operand is an xvalue                     -> T&&
+//   operand is an lvalue                     -> T&
+//   operand is a prvalue                     -> T, as-is
+//
+// The ONE authority for that rule (#1203). Three consumers share it:
+// `decltype(auto)`'s two deduction legs (resolve_auto.cpp) and the
+// registry-KEY reduction of a `decltype(expr)` template argument
+// (`try_reduce_decltype_arg`, instantiate.cpp). They must not
+// disagree: the key a use site spells and the type the declaration
+// denotes have to be the same type, or two `decltype` arguments over
+// DIFFERENT types collapse onto one instance body.
+//
+// The synthesised `ReferenceType` carries `punct_id` (`Amp` /
+// `LogicalAnd`), which is load-bearing — an unstamped ReferenceType
+// is UNDEFINED, not defaulted (lower_type reads it as `&`,
+// substitute's [dcl.ref]/6 collapser as `&&`).
+NodePtr apply_decltype_category(NodePtr inferred, const Node& operand);
 
 // M5 (narrow): infer `auto` types from initializers and rewrite the
 // type slots in place. Runs after overload resolution so call sites

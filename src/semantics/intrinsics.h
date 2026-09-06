@@ -12,6 +12,26 @@ struct Scope;
 
 namespace semantics {
 
+// The declared return type of the function a callee name refers to,
+// or null when the name does not UNAMBIGUOUSLY name one (an overload
+// set declines: picking from it needs the arguments, which is
+// overload resolution's job).
+//
+// `decltype(f(args))` needs this because a `decltype` operand is never
+// resolved as a call — it is a type, so overload resolution leaves no
+// pin on the CallExpr and `infer_type` has nothing to answer from
+// ([dcl.type.decltype]/1). Shared since #1203 by the two consumers
+// that type a `decltype` operand: the intrinsic-argument fold here and
+// `try_reduce_decltype_arg` (instantiate.cpp), which spells the
+// registry KEY. They must agree — a key the reduction cannot spell
+// degrades to a BARE `<expr>` shared by every unspellable argument.
+//
+// Answers scope-lessly when the callee carries a `resolved_decl` pin;
+// `from_scope` may be null.
+const Node* unique_callee_return_type(const Node& callee,
+                                       SymbolTable& st,
+                                       Scope* from_scope);
+
 // Walk the AST and fold every recognised compiler intrinsic call to a
 // literal (BoolLit / IntegerLit / StringLit / FloatLit) or simpler
 // AST shape. Intrinsics are name-mangled with `__is_*`, `__has_*`,
