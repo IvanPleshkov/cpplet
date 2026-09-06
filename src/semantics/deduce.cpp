@@ -1182,9 +1182,18 @@ const Node* type_slot_of_enumerator(Declaration& d) {
     nr->text = name_child->text;
     nr->start_loc = d.ast_node ? d.ast_node->start_loc : SourceLocation{};
     nr->end_loc = d.ast_node ? d.ast_node->end_loc : SourceLocation{};
-    nr->resolved_decl = const_cast<Declaration*>(
-        d.owning_scope && d.owning_scope->owning_decl
-            ? d.owning_scope->owning_decl : nullptr);
+    // #1192 — the ENUM's own Declaration, stamped by scope-builder
+    // next to `enum_decl_node`. The previous source, `d.owning_scope
+    // ->owning_decl`, was wrong for BOTH flavours: a scoped enum's
+    // introduced scope never had `owning_decl` set at all (scope
+    // builder populates it for CLASS declarations only), so
+    // `to_underlying<Scoped>` carried an unpinned argument; and an
+    // UNSCOPED enum's `owning_scope` is the ENCLOSING scope, so
+    // `struct Holder { enum Member { M0 }; };` pinned the synthesised
+    // `NameRef Member` at `Holder` — a different entity. Both are the
+    // "an enum type used as a template argument is unpinned" half of
+    // #1192.
+    nr->resolved_decl = d.enum_type_decl;
     // CB-163 — for a namespace-scoped enum, wrap the bare NameRef
     // in a QualifiedName(ns, E) so the inferred type matches a
     // param pattern spelled as `ns::E` (param-list keeps the
@@ -1806,6 +1815,24 @@ NodePtr infer_type(const Node& expr,
             nr->text = expr.text;
             nr->start_loc = expr.start_loc;
             nr->end_loc = expr.end_loc;
+            // #1192 — PIN the closure class. This node is BORN here,
+            // long after `mark_dependent_names` walked the tree, so
+            // the resolver's phase-1 binding never sees it and the
+            // pin stayed null on a type that is as concrete as any
+            // other class. Deduction then copies the unpinned leaf
+            // into the mapping, and every key holding a closure type
+            // (`isort<int, 4, __lambda_0>`) reads "unresolved name" to
+            // any consumer that asks about the pin — which is exactly
+            // what C-4 rule (a) of docs/design/consolidation/
+            // instance-aliases.md wants to be able to refuse. The
+            // closure class is hoisted to the front of its innermost
+            // enclosing namespace by `lower_lambdas`, so ordinary
+            // lookup from the lambda's own scope reaches it; the name
+            // is `__lambda_N`, unique by construction, so the
+            // single-candidate rule `lookup_name_decl` enforces is
+            // never in doubt.
+            nr->resolved_decl =
+                lookup_name_decl(*nr, st, scope ? scope : &st.root());
             return nr;
         }
         case NodeKind::NameRef: {

@@ -1,0 +1,50 @@
+// #1192, kind 2 of 3 — an ENUM TYPE as a template argument.
+//
+// `type_slot_of_enumerator` (deduce.cpp) synthesises the enum's own
+// name as the deduced type of an enumerator, and pinned it at
+// `d.owning_scope->owning_decl`.  That source was wrong for BOTH
+// flavours: a SCOPED enum's introduced scope never had `owning_decl`
+// set at all (scope-builder populates it for classes only), so
+// `to_underlying<Scoped>` carried an unpinned argument; and an
+// UNSCOPED enumerator's `owning_scope` is the ENCLOSING scope, so
+// `Holder::M0` pinned the synthesised `NameRef Member` at `Holder` —
+// a different entity.  The enum type's own Declaration now travels on
+// the enumerator (`Declaration::enum_type_decl`).
+//
+// The assertion is again the consequence: four different enum types
+// must key four different instances of the same primary.
+
+enum class Scoped { S0 = 7, S1 = 8 };      // scoped, global scope
+enum class Other  { O0 = 20 };             // scoped, global scope
+enum Global { G0 = 5 };                    // unscoped, global scope
+
+struct Holder {
+    enum Member { M0 = 9 };                // unscoped, CLASS scope
+};
+
+template <class E>
+struct Tag { static int id() { return 0; } };
+template <> struct Tag<Scoped> { static int id() { return 1; } };
+template <> struct Tag<Other>  { static int id() { return 2; } };
+template <> struct Tag<Global> { static int id() { return 3; } };
+template <> struct Tag<Holder::Member> { static int id() { return 4; } };
+
+template <class E>
+int idof(E) { return Tag<E>::id(); }
+
+template <class E>
+int widen(E e) { return static_cast<int>(e) + 100; }
+
+int main() {
+    // 50-53: each enum type keys its OWN `Tag<E>` instance.  One
+    // shared key would answer with whichever arm was filed first.
+    if (idof(Scoped::S0) != 1) return 50;
+    if (idof(Other::O0) != 2) return 51;
+    if (idof(G0) != 3) return 52;
+    if (idof(Holder::M0) != 4) return 53;
+    // 54-55: the class-scope unscoped enum used to pin at `Holder`,
+    // so `widen` deduced the enclosing CLASS instead of the enum.
+    if (widen(Holder::M0) != 109) return 54;
+    if (widen(Scoped::S1) != 108) return 55;
+    return 42;
+}

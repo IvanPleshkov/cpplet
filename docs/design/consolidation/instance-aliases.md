@@ -343,8 +343,7 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   #1191, guides do not PARSE; #992's explicit prefix; F5's ownerless
   request), rule (b) landed (cast + enumerator folds, a loud refusal for
   the rest — #1187 #1189). NOT done, with reasons: "an unresolved NameRef
-  reads dependent" removes REAL keys until #1192 (the resolver leaves
-  closure types, enum types, unqualified nested classes unpinned);
+  reads dependent" was blocked until #1192 and is now ARMED (below);
   residue (ii) `gcd<R, R>` is pinned to the block alias, not the hatch's;
   and **the assertion is not armed: the corpus's `dependent` bucket reads
   35 and every site is a SCOPE-2 "bare renaming" the #854 gate keeps ON
@@ -367,6 +366,31 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   Lesson, again: a widening or narrowing of the request gate needs the
   FULL std in the author's own gate before review — picked dirs and
   probes do not see `std::visit`.
+  *C-4 rule (a) ARMED 09-05 (#1192).* The three CONCRETE declaration
+  kinds phase 1 left unpinned were each fixed at their own root, not at
+  the gate: a LAMBDA CLOSURE type is born in `infer_type`
+  (deduce.cpp, the `LambdaExpr` case) after `mark_dependent_names` has
+  walked the tree, so the pin is written there; an ENUM type reached
+  through an enumerator was pinned at `owning_scope->owning_decl`,
+  which is NULL for a scoped enum and the ENCLOSING CLASS for an
+  unscoped one, so scope-builder now hands the enum type Declaration to
+  every enumerator (`Declaration::enum_type_decl`) and
+  `type_slot_of_enumerator` reads that; and a CLASS NAME reached from
+  inside a derived class found the BASE class constructors, which
+  `collect_from_bases` (lookup.cpp) inherited like ordinary member
+  functions and which stopped the scope walk before the class template
+  one scope out - constructors are not found by name lookup at all
+  ([class.ctor.general]/2), so they are dropped from the inherited half.
+  The gate is then `mapping_binds_unresolved_name`
+  (instantiate.cpp), one `materialize_one reject unresolved-name <key>`
+  line under `CPPLET_DBG_CHAIN=1`, and `args_are_concrete`'s comment lie
+  is closed. Cost across the WHOLE unit corpus: ONE test, and it is
+  #1194's ill-formed cross-TU `using QT` conflict, where the name is
+  AMBIGUOUS and has no identity to have - the same trap, exit 1, one
+  Placeholder earlier, and the alternative is giving both TUs one shared
+  `Box<QT>` key. `[key-stat]` on the wave's probes: keys.in 368/367 ->
+  340/339, qualhead.in 78 -> 73, both Placeholder-clean before and
+  after.
 * **C-5 — retire the workarounds.** `reduce_member_alias_args` (+ the
   constraint.cpp call), `alias_reduce_hook`, and whatever *recon* §1
   lists as (a) — each by the A9 recipe, one at a time, ladder after each.

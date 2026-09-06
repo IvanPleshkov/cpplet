@@ -1,0 +1,22 @@
+// #1192 — the PIN itself, for a lambda closure type.  Every
+// `__lambda_N` NameRef in the dump below must carry a `-> __lambda_N@`
+// annotation: the deduced argument is synthesised by `infer_type`
+// (deduce.cpp, LambdaExpr) after the resolver's phase-1 walk is over,
+// so the pin has to be written there.  Without it the key
+// `Holder<__lambda_0>` holds an unresolved name and C-4 rule (a)
+// refuses to file it.  Behaviour: tree_interp/pin_closure_type_in_key.
+template <class F>
+struct Holder { F f; int call(int x) { return f(x); } };
+
+template <class F>
+Holder<F> make(F f) { return Holder<F>{f}; }
+
+int main() {
+    // `auto c = <lambda>` resolves the declared type through the same
+    // `infer_type` call, and its VarDecl type slot is where the missing
+    // pin is visible without any later pass filling it in.
+    auto c = [](int x) { return x - 1; };
+    auto a = make([](int x) { return x + 1; });
+    auto b = make([](int x) { return x * 10; });
+    return a.call(3) + b.call(3) + c(1);
+}

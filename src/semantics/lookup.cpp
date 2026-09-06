@@ -460,6 +460,26 @@ Scope* instantiated_base_scope(const Declaration* derived,
     return found;
 }
 
+// #1192 — a constructor is NOT a member found by name lookup
+// ([class.ctor.general]/2: "constructors do not have names ... a
+// constructor is never found by name lookup"), and it is not inherited
+// either: `using Base::Base` is its own mechanism and files nothing
+// under the DERIVED name. It registers under the class's own name all
+// the same, so `struct E4 : A<A<int>> { … }` looking `A` up from E4's
+// class scope found A's THREE CONSTRUCTORS through the base walk, and
+// — because a non-empty inherited hit stops the scope walk — never
+// reached the class template `A` one scope further out. The resolver's
+// phase-1 binding then saw three Function candidates, no Type, and
+// left `A` unpinned in every `A<…>` head, including the one that is a
+// template ARGUMENT (`A<A<int>>`) and travels into the instance key.
+// The same rule as `is_invisible_dtor_entry` below, one special member
+// over.
+bool is_inherited_invisible_ctor_entry(const Declaration* d) {
+    return d && d->ast_node
+        && (d->ast_node->kind == NodeKind::CtorDef
+            || d->ast_node->kind == NodeKind::CtorDecl);
+}
+
 // Walk the (transitive) public bases of a Class scope's `owning_decl`,
 // collecting any direct hits for `name` from each base's class scope.
 // `out` is appended in declaration order. `seen` guards against
@@ -533,6 +553,14 @@ void collect_from_bases(const Declaration* cls,
                         && (!d || d->kind != DeclKind::Function)) {
                         continue;
                     }
+                    // #1192 — the base's own constructors are not
+                    // inherited names (see the predicate above). The
+                    // base's INJECTED-CLASS-NAME is inherited and does
+                    // denote the base type, but it is not in `by_name`;
+                    // dropping the ctors lets the walk continue outward
+                    // to the class's real Type declaration, which is
+                    // the same entity.
+                    if (is_inherited_invisible_ctor_entry(d)) continue;
                     bool dup = false;
                     for (Declaration* e : out) {
                         if (e == d) { dup = true; break; }

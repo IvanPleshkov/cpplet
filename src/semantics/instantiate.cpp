@@ -111,11 +111,18 @@ bool has_dependent(const Node& subtree) {
 // primary source — and so stays TRUE even after every NameRef has
 // been substituted), this re-derives dependency from the live
 // `resolved_decl` pin. An UNRESOLVED NameRef (no pin, no
-// `is_dependent` flag) reads as CONCRETE here — it is not treated as
-// dependent, whatever an earlier comment claimed (#1179 review;
-// docs/design/consolidation/instance-aliases.md C-4 decides what an
-// unresolved name in a key must mean). Critical for
-// post-instantiate scans on substituted bodies: a TemplateId like
+// `is_dependent` flag) reads as CONCRETE by DEFAULT and as a REFUSAL
+// under `unresolved_is_concrete=false`: C-4 rule (a) of
+// docs/design/consolidation/instance-aliases.md, which the KEY gate
+// asks (`mapping_binds_unresolved_name`) and which
+// `arg_has_no_identity` asks at a non-type position. The default
+// stays permissive because this same walk also answers what may be
+// BUILT, not only what may be KEYED: a post-instantiate scan on a
+// substituted body must still queue the inner instantiation. #1179
+// found the comment here claiming the walk already refused an
+// unpinned name while the code returned true unconditionally; #1192
+// made the claim real, and made it explicit at each call site.
+// Critical for post-instantiate scans on substituted bodies: a TemplateId like
 // `alloc_size_type<allocator<int>>` materialised inside the
 // `allocator_traits<allocator<int>>` instance still carries the
 // stale `is_dependent` flag, but its NameRef leaves all resolve
@@ -124,7 +131,7 @@ bool has_dependent(const Node& subtree) {
 bool args_are_concrete_at(const Node& subtree, int depth,
                           bool peel_primary_aliases,
                           bool unresolved_is_concrete = true,
-                          bool in_qname = false) {
+                          bool unpinned_ok = false) {
     if (subtree.kind == NodeKind::NameRef) {
         // `is_dependent` on a leaf NameRef is the reliable signal:
         // the resolver sets it at template-DEFINITION scope for
@@ -136,19 +143,20 @@ bool args_are_concrete_at(const Node& subtree, int depth,
         if (subtree.is_dependent) return false;
         const Declaration* d = subtree.resolved_decl;
         if (d && d->kind == DeclKind::TemplateParam) return false;
-        // C-4 rule (a) / #1179 — the KEY-side reading of an
-        // UNRESOLVED name (`unresolved_is_concrete=false`, asked only
-        // by `arg_has_no_identity` below). The comment above this
-        // function claimed the code did this and it did not; the
-        // design doc (consolidation/instance-aliases.md C-4) decides
-        // it here, and deliberately does NOT make it the default: a
-        // null `resolved_decl` is common on perfectly concrete
-        // argument names — a lambda closure type (`isort<int, 4,
-        // __lambda_0>`), an enum type (`to_underlying<Scoped>`), a
-        // nested class (`Box::emplace_like<E1, E1&>`) — and eight
-        // tree_interp tests trap when the gate refuses those
-        // (measured, run/local/991-appendix.md §1).
-        if (!d && !unresolved_is_concrete && !in_qname) return false;
+        // C-4 rule (a), ARMED by #1192. Refusing an unpinned name here
+        // was measured by C-4 and cost eight tree_interp tests
+        // (run/local/991-appendix.md section 1), because phase 1 was
+        // leaving three CONCRETE declaration kinds unpinned. #1192
+        // fixed each at its own root: a lambda closure type (born in
+        // `infer_type` after the resolver had walked the tree), an
+        // enum type (pinned at the ENCLOSING class, or at nothing for
+        // a scoped enum), and a class name that unqualified lookup
+        // reached through a base class CONSTRUCTOR set (the ctors
+        // stopped the scope walk before the class template). What
+        // still reaches this refusal is a name with no identity to
+        // have: #1194 cross-TU `using QT` conflict, whose two
+        // conflicting aliases must not share one `Box<QT>` key.
+        if (!d && !unresolved_is_concrete && !unpinned_ok) return false;
         // #1179, MEASUREMENT ONLY (`peel_primary_aliases`, reached
         // solely from `mapping_key_is_dependent`) — a name that
         // resolves to an alias declared in the body of a template
@@ -180,26 +188,64 @@ bool args_are_concrete_at(const Node& subtree, int depth,
             if (target) {
                 return args_are_concrete_at(*target, depth + 1,
                                             peel_primary_aliases,
-                                            unresolved_is_concrete, in_qname);
+                                            unresolved_is_concrete,
+                                            unpinned_ok);
             }
         }
         return true;
     }
-    // No component of a QualifiedName is a type identity the resolver
-    // pins — neither the namespace qualifier (`std` in
-    // `std::uint64_t`) nor the member tail
-    // (`iterator_traits<InputIt>::difference_type`'s tail) — so the
-    // unresolved-name reading above must not fire inside one. Measured:
-    // without this exemption `array<std::uint64_t, 2>` and
-    // `is_execution_policy<execution::parallel_policy>` stop being
-    // filed and the #991 repro's own `main` gains three Placeholders.
-    // A qualified name that really IS dependent still says so through
+    // A NameRef only reads UNRESOLVED where phase 1 would have pinned
+    // it. Three positions it deliberately never pins, and in which the
+    // rule above must therefore stay silent:
+    //  * every component of a QualifiedName - neither the namespace
+    //    qualifier (`std` in `std::uint64_t`) nor the member tail
+    //    (`iterator_traits<InputIt>::difference_type`). Measured:
+    //    without this `array<std::uint64_t, 2>` and
+    //    `is_execution_policy<execution::parallel_policy>` stop being
+    //    filed and #991's repro gains three Placeholders in `main`;
+    //  * a MemberAccess member slot, which `mark_walk` skips because
+    //    ordinary lookup runs in the WRONG scope for it (the object
+    //    class's scope is the right one, and `lower_member_access`
+    //    does that at lower time);
+    //  * the operand of a `decltype`, whose identity IS the type it
+    //    computes and whose leaves are an EXPRESSION - member names,
+    //    and overload sets, which phase 1 leaves unbound on purpose so
+    //    the picker can narrow at the call site. Measured (#1192, the
+    //    FULL std gate): without this, `visit`'s
+    //    `using __R = decltype(vis(v.__store_.head_));` makes the
+    //    deduced `R` of `__variant_detail::vrun<V, R, Head, Tail...>`
+    //    read unresolved on `__store_` / `head_`, the whole variant
+    //    visit chain stops being instantiated and tests/std/variant/
+    //    visit_basic traps - the same shape C-4 round 3 hit and the
+    //    reason the design doc says a request-gate change needs the
+    //    full std in the author's own gate.
+    // A position that really IS dependent still says so through
     // `is_dependent` and the TemplateParam pin, both still tested.
-    const bool qname = subtree.kind == NodeKind::QualifiedName;
+    const bool unpinned_here = subtree.kind == NodeKind::QualifiedName
+                            || subtree.kind == NodeKind::MemberAccess
+                            || subtree.kind == NodeKind::DecltypeExpr;
+    // A parameter inside a FUNCTION TYPE argument (`function<void(
+    // string_view message)>`, `Fn<int(int x)>`) may carry a declarator
+    // NAME: it declares, it does not refer, and the resolver rightly
+    // pins nothing on it. Only the parameter's TYPE (child 0) is part
+    // of the argument's identity — [temp.type]/1 compares function
+    // types by parameter TYPES. Walking the name as if it were a use
+    // made #1192's unresolved-name refusal drop `function<void(
+    // string_view message)>` whole-program (the ladder: `callbacks_.
+    // report_error(message)` in src/preprocessor lost `operator()` and
+    // `operator bool`), while the same field without the name kept
+    // its key. A default argument after the name is ill-formed here
+    // ([dcl.fct.default]/3) and is not walked either.
+    if (subtree.kind == NodeKind::ParamDecl) {
+        if (subtree.children.empty() || !subtree.children[0]) return true;
+        return args_are_concrete_at(*subtree.children[0], depth,
+                                    peel_primary_aliases,
+                                    unresolved_is_concrete, unpinned_ok);
+    }
     for (const auto& c : subtree.children) {
         if (c && !args_are_concrete_at(*c, depth, peel_primary_aliases,
                                        unresolved_is_concrete,
-                                       in_qname || qname)) {
+                                       unpinned_ok || unpinned_here)) {
             return false;
         }
     }
@@ -3723,10 +3769,12 @@ bool mapping_is_identity(const SubstitutionMap& mapping,
 // compound-assign Placeholders under it.
 //
 // THREE narrowings, each measured, each paid for by a suite:
-//  * NOT #1179's "an unresolved NameRef reads dependent": `resolved_decl`
-//    is null on plenty of concrete argument names — a lambda closure
-//    type, an enum type, a nested class — and 8 tree_interp tests trap
-//    (run/local/991-appendix.md §1).
+//  * NOT #1179's "an unresolved NameRef reads dependent" any more:
+//    that was true until #1192 pinned the three kinds that left
+//    `resolved_decl` null on concrete argument names. The rule now
+//    lives one function up, in `mapping_binds_unresolved_name`, and
+//    this predicate keeps its own narrower job (an UNSPELLABLE
+//    argument at a NON-TYPE position).
 //  * NOT unspellability alone: the speller has real gaps (a char /
 //    floating NTTP literal, a `decltype` argument) and refusing those
 //    fails nttp_literal_template_arg_in_call and
@@ -3786,6 +3834,35 @@ bool mapping_binds_dependent_arg(const SubstitutionMap& mapping,
 // iterator>`, #991) has one after the peel the gate is not allowed to
 // do. Everything the gate rejects is dependent here too, so the stamp
 // is a strict superset and there is no third notion of "dependent".
+// C-4 rule (a) of docs/design/consolidation/instance-aliases.md, in
+// its FULL form: an UNRESOLVED NameRef in a key is a refusal, never a
+// filed key. #1179 found that `args_are_concrete`'s comment claimed the
+// walk already read an unpinned name as dependent and the code did the
+// opposite; C-4 decided the rule and #1192 made it reachable, by
+// pinning the three CONCRETE declaration kinds phase 1 had been leaving
+// unpinned (a lambda closure type, an enum type, a class whose name
+// arrived through a base's constructor set). Split from
+// `mapping_binds_dependent_arg` only so the DBG_CHAIN line can say
+// which rule fired; the QualifiedName exemption lives in
+// `args_are_concrete_at` and is measured there.
+bool mapping_binds_unresolved_name(const SubstitutionMap& mapping,
+                                   const SubstitutionPackMap& pack_mapping) {
+    auto bad = [](const Node& v) {
+        return !args_are_concrete_at(v, 0, /*peel_primary_aliases=*/false,
+                                     /*unresolved_is_concrete=*/false)
+               && !is_bare_dependent_name(v);
+    };
+    for (const auto& kv : mapping) {
+        if (kv.second && bad(*kv.second)) return true;
+    }
+    for (const auto& kv : pack_mapping) {
+        for (const Node* elem : kv.second) {
+            if (elem && bad(*elem)) return true;
+        }
+    }
+    return false;
+}
+
 bool mapping_key_is_dependent(const SubstitutionMap& mapping,
                               const SubstitutionPackMap& pack_mapping) {
     auto dep = [](const Node& v) {
@@ -3852,14 +3929,22 @@ Instance* materialize_one(const Node& template_decl,
     // ever created, aliased, or offered to a later cache hit.
     const bool reject_dependent =
         mapping_binds_dependent_arg(mapping, pack_mapping);
+    // C-4 rule (a), FULL form (#1192): a key is never filed holding an
+    // UNRESOLVED NameRef. Measured separately from `reject_dependent`
+    // only so `CPPLET_DBG_CHAIN` can name which rule fired.
+    const bool reject_unresolved =
+        !reject_dependent
+        && mapping_binds_unresolved_name(mapping, pack_mapping);
     // #1179 — the measurement stamp, evaluated HERE (once, on the
     // mapping that becomes the key) and stored on the Instance below.
     // Superset of `reject_dependent`; see `mapping_key_is_dependent`.
     const bool key_dependent =
-        reject_dependent || mapping_key_is_dependent(mapping, pack_mapping);
+        reject_dependent || reject_unresolved
+        || mapping_key_is_dependent(mapping, pack_mapping);
     // #1036 — the degenerate member of SCOPE 2, rejected too.
     const bool reject_identity =
-        !reject_dependent && mapping_is_identity(mapping, pack_mapping);
+        !reject_dependent && !reject_unresolved
+        && mapping_is_identity(mapping, pack_mapping);
     // C-4 rule (b) — a key is NEVER filed holding a NameRef that
     // denotes a per-instance OBJECT. [temp.type]/1 says two template-
     // ids name the same entity iff their non-type arguments have
@@ -3994,7 +4079,7 @@ Instance* materialize_one(const Node& template_decl,
         }
         return nullptr;
     }
-    if (reject_dependent || reject_identity) {
+    if (reject_dependent || reject_identity || reject_unresolved) {
         if (std::getenv("CPPLET_DBG_CHAIN")) {
             std::string key;
             if (!spell_canonical(template_decl, mapping, st, pack_mapping,
@@ -4003,7 +4088,9 @@ Instance* materialize_one(const Node& template_decl,
             }
             std::fprintf(stderr,
                           "[DBG-CHAIN] materialize_one reject %s %s\n",
-                          reject_identity ? "identity-key" : "dependent-key",
+                          reject_unresolved ? "unresolved-name"
+                              : (reject_identity ? "identity-key"
+                                                 : "dependent-key"),
                           key.c_str());
         }
         return nullptr;

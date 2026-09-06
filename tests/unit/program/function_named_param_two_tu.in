@@ -1,0 +1,17 @@
+// #1192 round 2 — the WHOLE-PROGRAM shape that the ladder caught and
+// no single-TU test had: TU aux_function_named_param.cpp calls a
+// `std::function<void(std::string_view message)>` member (a NAMED
+// parameter in the function-type argument) that this TU assigns.
+// Round 1 of #1192 read the parameter NAME as an unresolved use,
+// refused the key, and the other TU's `if (c.report) c.report(...)`
+// lost `operator bool` and `operator()`: exit 50 (the callback never
+// ran). Prefix e1f6092b and round 2 both return 42. No unnamed
+// spelling of the type anywhere in either TU, on purpose.
+#include "aux_function_named_param.h"
+static int total = 0;
+int main() {
+    Callbacks c;
+    c.report = [](std::string_view m) { total += static_cast<int>(m.size()); };
+    run(c);
+    return total == 3 ? 42 : 50;
+}

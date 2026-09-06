@@ -1,0 +1,19 @@
+// #1192 round 2 — the key of a class template instantiated with a
+// FUNCTION TYPE whose parameter carries a NAME. Exactly ONE instance
+// `Fn<int(int)>` must be filed for the three spellings `Fn<int(int
+// value)>`, `Fn<int(int)>` and `Fn<int(int a)>`: the name is a
+// declarator and is not part of the type's identity. Round 1 refused
+// the named spellings as "unresolved-name" and filed nothing for them.
+template <class Sig> struct Fn;
+template <class R, class A> struct Fn<R(A)> {
+    int tag;
+    R call(A a) const { return a * 2 + tag; }
+};
+struct Holder { Fn<int(int value)> cb; };
+int main() {
+    Holder h{};
+    Fn<int(int)> same{2};
+    using FnA = Fn<int(int a)>;
+    FnA* alias = &same;
+    return h.cb.call(1) + same.call(2) + alias->call(3);
+}

@@ -39,7 +39,7 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef __lambda_0)
+        (NameRef __lambda_0 -> __lambda_0@5:19)
         (NameRef plain)
         (LambdaExpr
           (CaptureList)
@@ -48,7 +48,7 @@
             (ReturnStmt
               (IntegerLit 1)))))
       (VarDecl
-        (NameRef __lambda_1)
+        (NameRef __lambda_1 -> __lambda_1@6:19)
         (NameRef stat)
         (LambdaExpr
           (CaptureList)
@@ -57,7 +57,7 @@
             (ReturnStmt
               (IntegerLit 2)))))
       (VarDecl
-        (NameRef __lambda_2)
+        (NameRef __lambda_2 -> __lambda_2@7:19)
         (NameRef mixed)
         (LambdaExpr
           (CaptureList)

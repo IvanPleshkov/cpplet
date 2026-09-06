@@ -176,6 +176,15 @@ struct Declaration {
     // synthesise the enum's own type for template-argument deduction
     // (CB-60).
     const Node* enum_decl_node = nullptr;
+    // For `DeclKind::Enumerator`, the enum TYPE's own Declaration —
+    // the Type decl scope-builder files for the EnumDecl's name. Same
+    // reason as `enum_decl_node` above, one level up: the enum type
+    // is not recoverable from `owning_scope` for either flavour (a
+    // SCOPED enum's introduced scope carries no `owning_decl`, and an
+    // UNSCOPED enumerator's `owning_scope` is the ENCLOSING scope,
+    // whose `owning_decl` is a different entity). Null for an
+    // unnamed enum, which has no type name to spell. #1192.
+    const Declaration* enum_type_decl = nullptr;
 
     // Monotonic creation index set by `SymbolTable::make_declaration`
     // / `make_specialization`. Used as a deterministic tie-break in

@@ -1,0 +1,30 @@
+// #1192 round 2 — a PARAMETER NAME inside a function-type template
+// argument is a declarator, not a use. `Fn<void(int x)>` and
+// `Fn<void(int)>` are ONE type ([temp.type]/1 compares parameter
+// TYPES), and the resolver pins nothing on `x` because `x` declares.
+// Round 1 of #1192 walked that NameRef as if it referred to something,
+// read it as UNRESOLVED and refused to file the key — whole-program
+// the ladder lost `operator()` and `operator bool` of every
+// `std::function<void(std::string_view message)>` member in
+// src/preprocessor (`callbacks_.report_error(message)` became
+// `Placeholder "method not found"`). Returns 42; the shapes below fail
+// from 50 upward.
+template <class Sig> struct Fn;
+template <class R, class A> struct Fn<R(A)> {
+    int tag;
+    R call(A a) const { return a * 2 + tag; }
+    explicit operator bool() const { return tag != 0; }
+};
+// The ONLY spelling in this program is the NAMED one: round 1 refused
+// its request (`reject unresolved-name Fn<int(int)>`), nothing else
+// filed the instance, and `h.cb.call` was "method not found" (exit 1).
+struct Holder { Fn<int(int value)> cb; };
+int main() {
+    Holder h{};
+    if (h.cb) return 50;                     // operator bool through the named-param key (tag 0)
+    h.cb.tag = 1;
+    if (!h.cb) return 51;
+    if (h.cb.call(20) != 41) return 52;      // call() through the same key
+    h.cb.tag = 2;
+    return h.cb.call(20) == 42 ? 42 : 53;
+}

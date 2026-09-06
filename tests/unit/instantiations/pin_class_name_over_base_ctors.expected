@@ -1,0 +1,243 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef A)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef x dependent))
+        (CtorDef
+          (NameRef A)
+          (ParamList)
+          (MemInitList
+            (MemInit
+              (NameRef x dependent)
+              (ArgList
+                (CallExpr
+                  (NameRef T dependent)
+                  (ArgList)))))
+          (Block))
+        (CtorDef
+          (NameRef A)
+          (ParamList
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef a)))
+          (MemInitList
+            (MemInit
+              (NameRef x dependent)
+              (ArgList
+                (NameRef a -> a@13:7))))
+          (Block))
+        (CtorDef
+          (NameRef A)
+          (ParamList
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef a))
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef b)))
+          (MemInitList
+            (MemInit
+              (NameRef x dependent)
+              (ArgList
+                (NamedCast static_cast
+                  (NameRef T dependent)
+                  (BinaryOp +
+                    (BinaryOp *
+                      (NameRef a -> a@14:7)
+                      (IntegerLit 10))
+                    (NameRef b -> b@14:12))))))
+          (Block)))))
+  (ClassDecl struct
+    (NameRef D)
+    (BaseSpec
+      (TemplateId
+        (NameRef A -> A@10:1)
+        (TemplateArgList
+          (BuiltinType int))))
+    (ClassBody struct
+      (CtorDef
+        (NameRef D)
+        (ParamList)
+        (MemInitList
+          (MemInit
+            (TemplateId
+              (NameRef A -> A@10:1)
+              (TemplateArgList
+                (BuiltinType int)))
+            (ArgList
+              (IntegerLit 4)
+              (IntegerLit 2))))
+        (Block))
+      (FuncDef
+        (BuiltinType int)
+        (NameRef nested)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (MemberAccess .
+              (MemberAccess .
+                (CallExpr
+                  (TemplateId
+                    (NameRef A -> A@10:1)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef A -> A@10:1)
+                        (TemplateArgList
+                          (BuiltinType int)))))
+                  (ArgList
+                    (CallExpr
+                      (TemplateId
+                        (NameRef A -> A@10:1)
+                        (TemplateArgList
+                          (BuiltinType int)))
+                      (ArgList
+                        (IntegerLit 7)))))
+                (NameRef x))
+              (NameRef x)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef D -> D@17:1)
+        (NameRef d))
+      (ReturnStmt
+        (BinaryOp +
+          (MemberAccess .
+            (NameRef d -> d@22:14)
+            (NameRef x))
+          (CallExpr -> nested@19:5
+            (MemberAccess .
+              (NameRef d -> d@22:14)
+              (NameRef nested -> nested@19:5))
+            (ArgList)))))))
+
+== Instance: A<int> ==
+(ClassDecl struct
+  (NameRef A<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef x))
+    (CtorDef
+      (NameRef A)
+      (ParamList)
+      (MemInitList
+        (MemInit
+          (NameRef x -> x@11:5)
+          (ArgList
+            (CallExpr
+              (BuiltinType int)
+              (ArgList)))))
+      (Block))
+    (CtorDef
+      (NameRef A)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef a)))
+      (MemInitList
+        (MemInit
+          (NameRef x -> x@11:5)
+          (ArgList
+            (NameRef a -> a@13:7))))
+      (Block))
+    (CtorDef
+      (NameRef A)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef a))
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef b)))
+      (MemInitList
+        (MemInit
+          (NameRef x -> x@11:5)
+          (ArgList
+            (NamedCast static_cast
+              (BuiltinType int)
+              (BinaryOp +
+                (BinaryOp *
+                  (NameRef a -> a@14:7)
+                  (IntegerLit 10))
+                (NameRef b -> b@14:12))))))
+      (Block))))
+
+== Instance: A<A<int>> ==
+(ClassDecl struct
+  (NameRef A<A<int>>)
+  (ClassBody struct
+    (VarDecl
+      (TemplateId
+        (NameRef A -> A@10:1)
+        (TemplateArgList
+          (BuiltinType int)))
+      (NameRef x))
+    (CtorDef
+      (NameRef A)
+      (ParamList)
+      (MemInitList
+        (MemInit
+          (NameRef x -> x@11:5)
+          (ArgList
+            (CallExpr -> A@12:5
+              (TemplateId -> A@12:5
+                (NameRef A -> A@12:5)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (ArgList)))))
+      (Block))
+    (CtorDef
+      (NameRef A)
+      (ParamList
+        (ParamDecl
+          (TemplateId
+            (NameRef A -> A@10:1)
+            (TemplateArgList
+              (BuiltinType int)))
+          (NameRef a)))
+      (MemInitList
+        (MemInit
+          (NameRef x -> x@11:5)
+          (ArgList
+            (NameRef a -> a@13:7))))
+      (Block))
+    (CtorDef
+      (NameRef A)
+      (ParamList
+        (ParamDecl
+          (TemplateId
+            (NameRef A -> A@10:1)
+            (TemplateArgList
+              (BuiltinType int)))
+          (NameRef a))
+        (ParamDecl
+          (TemplateId
+            (NameRef A -> A@10:1)
+            (TemplateArgList
+              (BuiltinType int)))
+          (NameRef b)))
+      (MemInitList
+        (MemInit
+          (NameRef x -> x@11:5)
+          (ArgList
+            (NamedCast static_cast
+              (TemplateId
+                (NameRef A -> A@10:1)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (BinaryOp +
+                (BinaryOp *
+                  (NameRef a -> a@14:7)
+                  (IntegerLit 10))
+                (NameRef b -> b@14:12))))))
+      (Block))))
+

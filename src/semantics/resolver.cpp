@@ -411,7 +411,24 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                            // `W` in `W::at` unpinned (ctor Function vs
                            // injected-class-name Type), and the out-of-
                            // line body never binds (#561).
-                           || parent_kind == NodeKind::QualifiedName)) {
+                           || parent_kind == NodeKind::QualifiedName
+                           // #1192 — a TemplateId's HEAD (slot 0) names
+                           // a TEMPLATE, so it is a type-only position
+                           // by construction ([temp.names]/1); the
+                           // argument list that follows lives in slot 1
+                           // and is unaffected. Without it a class
+                           // template that declares ANY constructor
+                           // leaves every `A<…>` head unpinned — the
+                           // ctors register under the class's own name
+                           // and tie with the injected-class-name, so
+                           // the single-candidate rule above never
+                           // fires — and a NESTED template argument
+                           // (`A<A<int>>`, mem_init_template_base)
+                           // carries that unpinned head straight into
+                           // the instance KEY, where it reads as an
+                           // unresolved name.
+                           || (parent_kind == NodeKind::TemplateId
+                               && index_in_parent == 0))) {
                 // Type-position NameRef with multiple candidates —
                 // prefer the unique non-dependent, non-specialization
                 // Type Decl, ignoring Function / Variable candidates

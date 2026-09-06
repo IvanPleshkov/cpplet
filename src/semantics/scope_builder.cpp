@@ -2630,6 +2630,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // enumerators live in that scope alone, unscoped ones are
             // registered in the enclosing scope as well (below).
             Scope* enum_scope = nullptr;
+            Declaration* enum_type_decl = nullptr;
             if (enum_name) {
                 const std::string_view nm = name_of(*enum_name, st);
                 if (!nm.empty()) {
@@ -2638,6 +2639,13 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     decl->location = node.start_loc;
                     enum_scope = st.make_scope(ScopeKind::Class, current, &node);
                     decl->introduced_scope = enum_scope;
+                    // #1192 — the enum TYPE's Declaration, handed to
+                    // every enumerator below. Deliberately NOT written
+                    // to `enum_scope->owning_decl`: that field means
+                    // "the CLASS this scope belongs to" to a dozen IR
+                    // readers (lower_type.cpp, lower_collect.cpp), and
+                    // an enum is not a class to them.
+                    enum_type_decl = decl;
                     if (node.keyword_id == KeywordId::Class) {
                         enumerator_scope = enum_scope;
                     }
@@ -2675,6 +2683,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 d->location = e.start_loc;
                 d->enumerator_value = value;
                 d->enum_decl_node = &node;
+                d->enum_type_decl = enum_type_decl;
                 // Unscoped enum: the enumerator is *also* reachable as
                 // `E::A`, so mirror it into the enum's own scope. Same
                 // Enumerator node, same value — only the owning scope
@@ -2686,6 +2695,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     qd->location = e.start_loc;
                     qd->enumerator_value = value;
                     qd->enum_decl_node = &node;
+                    qd->enum_type_decl = enum_type_decl;
                 }
             }
             return;

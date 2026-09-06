@@ -1,0 +1,106 @@
+(Root
+  (EnumDecl class
+    (NameRef Scoped)
+    (Enumerator
+      (NameRef S0)
+      (IntegerLit 7)))
+  (ClassDecl struct
+    (NameRef Holder)
+    (ClassBody struct
+      (EnumDecl
+        (NameRef Member)
+        (Enumerator
+          (NameRef M0)
+          (IntegerLit 9)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef E dependent)))
+    (ClassDecl struct
+      (NameRef Tag)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (FuncDef
+            (BuiltinType int)
+            (NameRef id)
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (IntegerLit 0))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef E dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef idof)
+      (ParamList
+        (ParamDecl
+          (NameRef E dependent)))
+      (Block
+        (ReturnStmt
+          (CallExpr
+            (QualifiedName
+              (TemplateId
+                (NameRef Tag -> Tag@12:1)
+                (TemplateArgList
+                  (NameRef E dependent)))
+              (NameRef id))
+            (ArgList))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (CallExpr -> idof@15:1
+            (NameRef idof -> idof@15:1)
+            (ArgList
+              (QualifiedName -> S0@8:21
+                (NameRef Scoped -> Scoped@8:1)
+                (NameRef S0))))
+          (CallExpr -> idof@15:1
+            (NameRef idof -> idof@15:1)
+            (ArgList
+              (QualifiedName -> M0@9:31
+                (NameRef Holder -> Holder@9:1)
+                (NameRef M0)))))))))
+
+== Instance: idof<Scoped> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef idof<Scoped>)
+  (ParamList
+    (ParamDecl
+      (NameRef Scoped -> Scoped@8:1)))
+  (Block
+    (ReturnStmt
+      (CallExpr
+        (QualifiedName
+          (TemplateId
+            (NameRef Tag -> Tag@12:1)
+            (TemplateArgList
+              (NameRef Scoped -> Scoped@8:1)))
+          (NameRef id))
+        (ArgList)))))
+
+== Instance: idof<Holder::Member> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef idof<Holder::Member>)
+  (ParamList
+    (ParamDecl
+      (NameRef Member -> Member@9:17)))
+  (Block
+    (ReturnStmt
+      (CallExpr
+        (QualifiedName
+          (TemplateId
+            (NameRef Tag -> Tag@12:1)
+            (TemplateArgList
+              (NameRef Member -> Member@9:17)))
+          (NameRef id))
+        (ArgList)))))
+

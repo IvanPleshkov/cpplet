@@ -39,7 +39,7 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef __lambda_0)
+        (NameRef __lambda_0 -> __lambda_0@4:14)
         (NameRef f)
         (LambdaExpr
           (CaptureList)
@@ -60,7 +60,7 @@
           (ArgList
             (IntegerLit 5))))
       (VarDecl
-        (NameRef __lambda_1)
+        (NameRef __lambda_1 -> __lambda_1@11:14)
         (NameRef g)
         (LambdaExpr
           (CaptureList)

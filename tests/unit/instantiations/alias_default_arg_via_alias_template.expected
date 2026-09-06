@@ -123,7 +123,7 @@
     (ParamList)
     (Block
       (VarDecl
-        (NameRef __lambda_0)
+        (NameRef __lambda_0 -> __lambda_0@18:14)
         (NameRef g)
         (LambdaExpr
           (CaptureList)

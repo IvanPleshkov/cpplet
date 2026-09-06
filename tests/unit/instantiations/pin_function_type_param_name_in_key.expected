@@ -1,0 +1,138 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef Sig dependent)))
+    (ClassDecl struct
+      (NameRef Fn)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R dependent))
+      (TemplateTypeParam class
+        (NameRef A dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef Fn -> Fn@7:22)
+        (TemplateArgList
+          (FunctionType
+            (NameRef R dependent)
+            (ParamList
+              (ParamDecl
+                (NameRef A dependent))))))
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef tag))
+        (FuncDef const
+          (NameRef R dependent)
+          (NameRef call dependent)
+          (ParamList
+            (ParamDecl
+              (NameRef A dependent)
+              (NameRef a)))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (BinaryOp *
+                  (NameRef a -> a@10:12)
+                  (IntegerLit 2))
+                (NameRef tag -> tag@9:5))))))))
+  (ClassDecl struct
+    (NameRef Holder)
+    (ClassBody struct
+      (VarDecl
+        (TemplateId
+          (NameRef Fn -> Fn@7:22)
+          (TemplateArgList
+            (FunctionType
+              (BuiltinType int)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int)
+                  (NameRef value))))))
+        (NameRef cb))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Holder -> Holder@12:1)
+        (NameRef h)
+        (InitList))
+      (VarDecl
+        (TemplateId
+          (NameRef Fn -> Fn@7:22)
+          (TemplateArgList
+            (FunctionType
+              (BuiltinType int)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int))))))
+        (NameRef same)
+        (InitList
+          (IntegerLit 2)))
+      (UsingAliasDecl
+        (NameRef FnA -> FnA@16:5)
+        (TemplateId
+          (NameRef Fn -> Fn@7:22)
+          (TemplateArgList
+            (FunctionType
+              (BuiltinType int)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int)
+                  (NameRef a)))))))
+      (VarDecl
+        (PointerType
+          (NameRef FnA -> FnA@16:5))
+        (NameRef alias)
+        (UnaryOp &
+          (NameRef same -> same@15:5)))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (CallExpr -> call@10:5
+              (MemberAccess .
+                (MemberAccess .
+                  (NameRef h -> h@14:5)
+                  (NameRef cb))
+                (NameRef call -> call@10:5))
+              (ArgList
+                (IntegerLit 1)))
+            (CallExpr -> call@10:5
+              (MemberAccess .
+                (NameRef same -> same@15:5)
+                (NameRef call -> call@10:5))
+              (ArgList
+                (IntegerLit 2))))
+          (CallExpr -> call@10:5
+            (MemberAccess ->
+              (NameRef alias -> alias@17:5)
+              (NameRef call -> call@10:5))
+            (ArgList
+              (IntegerLit 3))))))))
+
+== Instance: Fn<int(int)> ==
+(ClassDecl struct
+  (NameRef Fn<int(int)>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef tag))
+    (FuncDef const
+      (BuiltinType int)
+      (NameRef call)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef a)))
+      (Block
+        (ReturnStmt
+          (BinaryOp +
+            (BinaryOp *
+              (NameRef a -> a@10:12)
+              (IntegerLit 2))
+            (NameRef tag -> tag@9:5)))))))
+

@@ -1,0 +1,213 @@
+(Root
+  (ClassDecl struct
+    (NameRef __lambda_0)
+    (ClassBody struct
+      (FuncDef
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x)))
+        (Block
+          (ReturnStmt
+            (BinaryOp -
+              (NameRef x -> x@18:17)
+              (IntegerLit 1)))))))
+  (ClassDecl struct
+    (NameRef __lambda_1)
+    (ClassBody struct
+      (FuncDef
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x)))
+        (Block
+          (ReturnStmt
+            (BinaryOp +
+              (NameRef x -> x@19:22)
+              (IntegerLit 1)))))))
+  (ClassDecl struct
+    (NameRef __lambda_2)
+    (ClassBody struct
+      (FuncDef
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x)))
+        (Block
+          (ReturnStmt
+            (BinaryOp *
+              (NameRef x -> x@20:22)
+              (IntegerLit 10)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef F dependent)))
+    (ClassDecl struct
+      (NameRef Holder)
+      (ClassBody struct
+        (VarDecl
+          (NameRef F dependent)
+          (NameRef f dependent))
+        (FuncDef
+          (BuiltinType int)
+          (NameRef call)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (CallExpr
+                (NameRef f dependent)
+                (ArgList
+                  (NameRef x -> x@9:31)))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef F dependent)))
+    (FuncDef
+      (TemplateId
+        (NameRef Holder -> Holder@9:1)
+        (TemplateArgList
+          (NameRef F dependent)))
+      (NameRef make)
+      (ParamList
+        (ParamDecl
+          (NameRef F dependent)
+          (NameRef f)))
+      (Block
+        (ReturnStmt
+          (CallExpr
+            (TemplateId
+              (NameRef Holder -> Holder@9:1)
+              (TemplateArgList
+                (NameRef F dependent)))
+            (InitList
+              (NameRef f -> f@12:16)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef __lambda_0 -> __lambda_0@18:14)
+        (NameRef c)
+        (LambdaExpr
+          (CaptureList)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (BinaryOp -
+                (NameRef x -> x@18:17)
+                (IntegerLit 1))))))
+      (VarDecl
+        (TemplateId
+          (NameRef Holder -> Holder@9:1)
+          (TemplateArgList
+            (NameRef __lambda_1 -> __lambda_1@19:19)))
+        (NameRef a)
+        (CallExpr -> make@12:1
+          (NameRef make -> make@12:1)
+          (ArgList
+            (LambdaExpr
+              (CaptureList)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int)
+                  (NameRef x)))
+              (Block
+                (ReturnStmt
+                  (BinaryOp +
+                    (NameRef x -> x@19:22)
+                    (IntegerLit 1))))))))
+      (VarDecl
+        (TemplateId
+          (NameRef Holder -> Holder@9:1)
+          (TemplateArgList
+            (NameRef __lambda_2 -> __lambda_2@20:19)))
+        (NameRef b)
+        (CallExpr -> make@12:1
+          (NameRef make -> make@12:1)
+          (ArgList
+            (LambdaExpr
+              (CaptureList)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int)
+                  (NameRef x)))
+              (Block
+                (ReturnStmt
+                  (BinaryOp *
+                    (NameRef x -> x@20:22)
+                    (IntegerLit 10))))))))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (CallExpr
+              (MemberAccess .
+                (NameRef a -> a@19:5)
+                (NameRef call))
+              (ArgList
+                (IntegerLit 3)))
+            (CallExpr
+              (MemberAccess .
+                (NameRef b -> b@20:5)
+                (NameRef call))
+              (ArgList
+                (IntegerLit 3))))
+          (CallExpr -> operator()@18:14
+            (NameRef c -> operator()@18:14)
+            (ArgList
+              (IntegerLit 1))))))))
+
+== Instance: make<__lambda_1> ==
+(FuncDef
+  (TemplateId
+    (NameRef Holder -> Holder@9:1)
+    (TemplateArgList
+      (NameRef __lambda_1 -> __lambda_1@19:19)))
+  (NameRef make<__lambda_1>)
+  (ParamList
+    (ParamDecl
+      (NameRef __lambda_1 -> __lambda_1@19:19)
+      (NameRef f)))
+  (Block
+    (ReturnStmt
+      (CallExpr
+        (TemplateId
+          (NameRef Holder -> Holder@9:1)
+          (TemplateArgList
+            (NameRef __lambda_1 -> __lambda_1@19:19)))
+        (InitList
+          (NameRef f -> f@12:16))))))
+
+== Instance: make<__lambda_2> ==
+(FuncDef
+  (TemplateId
+    (NameRef Holder -> Holder@9:1)
+    (TemplateArgList
+      (NameRef __lambda_2 -> __lambda_2@20:19)))
+  (NameRef make<__lambda_2>)
+  (ParamList
+    (ParamDecl
+      (NameRef __lambda_2 -> __lambda_2@20:19)
+      (NameRef f)))
+  (Block
+    (ReturnStmt
+      (CallExpr
+        (TemplateId
+          (NameRef Holder -> Holder@9:1)
+          (TemplateArgList
+            (NameRef __lambda_2 -> __lambda_2@20:19)))
+        (InitList
+          (NameRef f -> f@12:16))))))
+

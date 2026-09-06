@@ -1,0 +1,54 @@
+// #1192, kind 3 of 3 — a CLASS NAME that unqualified lookup reached
+// through a BASE's constructor set.
+//
+// A constructor registers under its class's own name, and
+// `collect_from_bases` (lookup.cpp) inherited it like any other member
+// function.  So looking `A` up from a scope inside `struct D : A<int>`
+// found A's CONSTRUCTORS — and, because a non-empty inherited hit stops
+// the scope walk, never reached the class template `A` one scope
+// further out.  Phase 1 then saw N Function candidates, no Type, and
+// left `A` unpinned in every `A<…>` head, including the head that is
+// itself a template ARGUMENT (`A<A<int>>`) and travels into the key.
+// Constructors are not found by name lookup at all
+// ([class.ctor.general]/2), so they are now dropped from the inherited
+// half.
+//
+// The assertion is the consequence: `A<int>` and `A<char>` and
+// `A<A<int>>` are three types and must key three instances, reached
+// from inside a derived class whose base contributes the ctor set.
+
+template <class T>
+struct A {
+    T x;
+    A() : x(T()) {}
+    A(T a) : x(a) {}
+    A(T a, T b) : x(static_cast<T>(a * 10 + b)) {}
+    int get() const { return static_cast<int>(x); }
+};
+
+template <class T>
+struct Wrap { T w; Wrap(T a) : w(a) {} };
+
+struct D : A<int> {
+    D() : A<int>(4, 2) {}
+    // Every `A` below is looked up from a scope whose enclosing class
+    // has A<int> as a base, i.e. exactly where the ctor set used to
+    // win over the class template.
+    int nested() { return A<A<int>>(A<int>(7)).x.get(); }
+    int other()  { return A<char>('a').get(); }
+    int wrapped() { return Wrap<A<int>>(A<int>(6)).w.get(); }
+};
+
+int main() {
+    D d;
+    // 50: the derived's own base subobject.
+    if (d.get() != 42) return 50;
+    // 51: `A<A<int>>` — the nested template ARGUMENT, whose head is
+    //     the NameRef that went into the key unpinned.
+    if (d.nested() != 7) return 51;
+    // 52: a second, differently-keyed instance from the same scope.
+    if (d.other() != 97) return 52;
+    // 53: the argument reaching a different primary.
+    if (d.wrapped() != 6) return 53;
+    return 42;
+}

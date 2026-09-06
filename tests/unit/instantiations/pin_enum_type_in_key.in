@@ -1,0 +1,17 @@
+// #1192 — the PIN itself, for an enum type reached through one of its
+// enumerators.  `type_slot_of_enumerator` (deduce.cpp) synthesises the
+// enum's name as the deduced type and used to pin it at
+// `owning_scope->owning_decl`: null for a SCOPED enum (that scope never
+// gets an `owning_decl`) and the enclosing CLASS for an UNSCOPED one.
+// Both spellings below must now name the ENUM.  Behaviour:
+// tree_interp/pin_enum_type_in_key.
+enum class Scoped { S0 = 7 };
+struct Holder { enum Member { M0 = 9 }; };
+
+template <class E>
+struct Tag { static int id() { return 0; } };
+
+template <class E>
+int idof(E) { return Tag<E>::id(); }
+
+int main() { return idof(Scoped::S0) + idof(Holder::M0); }

@@ -1,0 +1,22 @@
+// #1192 — the PIN itself, for a class name that unqualified lookup
+// reached through a BASE's constructor set.  Constructors register
+// under the class's own name and `collect_from_bases` inherited them,
+// so `A` looked up from inside `D : A<int>` found three Functions, no
+// Type, and the walk stopped before the class template one scope out.
+// Every `A` head below — including the one that is itself the template
+// ARGUMENT of `A<A<int>>` — must now carry a pin.  Behaviour:
+// tree_interp/pin_class_name_over_base_ctors.
+template <class T>
+struct A {
+    T x;
+    A() : x(T()) {}
+    A(T a) : x(a) {}
+    A(T a, T b) : x(static_cast<T>(a * 10 + b)) {}
+};
+
+struct D : A<int> {
+    D() : A<int>(4, 2) {}
+    int nested() { return A<A<int>>(A<int>(7)).x.x; }
+};
+
+int main() { D d; return d.x + d.nested(); }

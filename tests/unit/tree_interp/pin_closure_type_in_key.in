@@ -1,0 +1,41 @@
+// #1192, kind 1 of 3 — a LAMBDA CLOSURE TYPE as a template argument.
+//
+// `lower_lambdas` synthesises the closure class `__lambda_N` and
+// `infer_type` (deduce.cpp, the LambdaExpr case) hands the deduced
+// argument back as a bare `NameRef __lambda_N`.  That node is BORN
+// after `mark_dependent_names` has walked the tree, so the resolver's
+// phase-1 binding never saw it and `resolved_decl` stayed null on a
+// type as concrete as any other class.  Every key holding a closure
+// (`Holder<__lambda_0>`) therefore read "unresolved name" to the
+// instance gate, which is exactly the reading C-4 rule (a) of
+// docs/design/consolidation/instance-aliases.md arms.
+//
+// What this test asserts is the CONSEQUENCE the pin has to keep true:
+// two different lambdas are two different types, so they must get TWO
+// keys.  One shared key would run the second closure's call through
+// the first closure's body and every check below would read 4.
+
+template <class F>
+struct Holder {
+    F f;
+    int call(int x) { return f(x); }
+};
+
+template <class F>
+Holder<F> make(F f) { return Holder<F>{f}; }
+
+template <class F>
+int apply_twice(F f, int x) { return f(f(x)); }
+
+int main() {
+    auto a = make([](int x) { return x + 1; });
+    auto b = make([](int x) { return x * 10; });
+    // 50-51: the two closure types must key two distinct instances.
+    if (a.call(3) != 4) return 50;
+    if (b.call(3) != 30) return 51;
+    // 52-53: the same, one level down — a function template deducing
+    // the closure type directly rather than through a class instance.
+    if (apply_twice([](int x) { return x + 2; }, 1) != 5) return 52;
+    if (apply_twice([](int x) { return x * 3; }, 2) != 18) return 53;
+    return 42;
+}

@@ -1,0 +1,24 @@
+// #1192 round 2 — `std::function<void(std::string_view message)>` (a
+// NAMED parameter in the signature, the spelling src/preprocessor uses
+// for its callbacks) is the same type as `std::function<void(
+// std::string_view)>` and must keep `operator bool` and `operator()`.
+// The whole-program ladder lost both under #1192 round 1. 42 = passed;
+// failures count from 50.
+#include <functional>
+#include <string_view>
+struct Callbacks { std::function<void(std::string_view message)> report; };
+static int total = 0;
+static void run(Callbacks& c) { if (c.report) c.report("xyz"); }
+int main() {
+    Callbacks c;
+    if (c.report) return 50;                          // empty: operator bool is false
+    c.report = [](std::string_view m) { total += static_cast<int>(m.size()); };
+    run(c);
+    if (total != 3) return 51;                        // operator() through the named-param key
+    // NO unnamed spelling anywhere in this program on purpose: a second
+    // `std::function<void(std::string_view)>` would file the instance and
+    // let the named spelling hit it, hiding the refusal (round 1 passed
+    // exactly such a version).
+    run(c);
+    return total == 6 ? 42 : 52;
+}
