@@ -69,24 +69,6 @@ struct Instance {
     // against the call site's `<…>`) accepts whichever Decl
     // ordinary lookup surfaces first.
     NodePtr spec_args_owned;
-    // #1179 — the STORED answer to "does this instance's registry key
-    // still contain a dependent argument?", evaluated ONCE at
-    // `materialize_one` (instantiate.cpp `mapping_key_is_dependent`)
-    // and never re-derived by a consumer. Measurement only: nothing in
-    // the pipeline branches on it, and `--dump-tree-ir` moves by one
-    // annotation token on the `(Function` header.
-    //
-    // It is a strict SUPERSET of what the #854 gate rejects. The gate
-    // deliberately KEEPS two shapes whose key is still dependent — a
-    // bare renaming (`min<T>`, SCOPE 2 of the gate's comment) and an
-    // argument naming a class-scope alias of the PRIMARY
-    // (`reverse_iterator<iterator>` for `array<T, N>`'s `using
-    // iterator = T*;`, #991) — because removing them loses instances
-    // real code needs. Their bodies are decoys clang never
-    // instantiates, so their Placeholders are noise, not debt: the
-    // `dependent-key` bucket of tools/placeholder-census.sh and of the
-    // two-number ladder.
-    bool key_is_dependent = false;
 };
 
 // Append-only store of all instantiated templates, keyed by canonical
@@ -249,6 +231,24 @@ void reduce_alias_types_deep(NodePtr& n, SymbolTable& st);
 // by SFINAE-shape detection. The pruned trees ARE printed so the
 // reader can see why substitution failed.
 void print_instances(const InstanceRegistry& registry, std::ostream& out);
+
+// #854 / #1201 — THE question every site that RAISES an instantiation
+// request must ask FIRST: "would this mapping be filed under a key
+// that still names an unbound template parameter?"
+//
+// True means the request has no answer YET, not that it is wrong: the
+// call / TemplateId sits in an UNINSTANTIATED PRIMARY body, and the
+// per-instance resolve raises it again with concrete arguments. Filing
+// it now creates a decoy under a key no use site can ever spell, whose
+// body lowers with every type still dependent (#854's `move_iterator<
+// Iter>` phantom; the 53 renaming decoys SCOPE 2 used to admit).
+//
+// `materialize_one` asks the SAME predicate as an ASSERTION — a `true`
+// there is a compiler defect (a raising site that skipped the
+// question), reported like the #298 / #316 parser fatals. One
+// predicate, two roles; never a second notion of "dependent".
+bool request_key_is_dependent(const SubstitutionMap& mapping,
+                              const SubstitutionPackMap& pack_mapping);
 
 // On-demand materialisation of a single template instance from a
 // known (TemplateDecl, SubstitutionMap). Returns the concrete

@@ -14,8 +14,10 @@
 //     that means nothing outside `heapify`. It now reads
 //     `== Instance: sift<int*, long int> ==`, the concrete key, and
 //     that ONE line is the A/B of this step.
-//     (`sift<It, D>`, the primary's own bare-renaming entry, is #854's
-//     SCOPE-2 hatch and is unchanged by C-2 — see #1066's report.)
+//     (`sift<It, D>`, the primary's own bare-renaming entry, was #854's
+//     SCOPE-2 hatch — unchanged by C-2, and RETIRED by #1201: the
+//     golden now has no `sift<It, D>` block at all, which is what this
+//     test's own name asks for.)
 // The same pair vanished from std's own heap algorithms on
 // run/local/census-6-repro.cpp: `__heap_sift_down<RandomIt, D, Compare>`
 // and `__heap_sift_up<RandomIt, D, Compare>`, 2 keys removed / 0 added.

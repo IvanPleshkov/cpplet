@@ -1942,6 +1942,10 @@ Function* Lowerer::instantiate_member_template_late(
     // where the tail starts; the drain below is followed by the
     // resolve pass those instances missed.
     const std::size_t pre_inst_entries = reg_.entries().size();
+    // #1201 — a request root: a late instantiation whose deduced
+    // mapping still binds an unbound parameter has no key to be filed
+    // under, so do not ask (the gate now ASSERTS on it).
+    if (request_key_is_dependent(mapping, pack_mapping)) return nullptr;
     Declaration* inst_decl = outer_inst
         ? instantiate_on_demand(member, mapping, pack_mapping,
                                  outer_inst, st_, reg_, diag_)

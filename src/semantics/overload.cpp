@@ -3309,6 +3309,20 @@ const Declaration* materialise_pick(PickResult& pick,
                                      Diagnostics& diagnostics) {
     if (pick.concrete) return pick.concrete;
     if (pick.template_decl && pick.template_decl->template_decl_node) {
+        // #1201 — the picker is the request root that raised 75 701 of
+        // the 75 701 refused requests on the unit corpus: this call is
+        // being resolved inside an UNINSTANTIATED PRIMARY body, so the
+        // deduced mapping binds the primary's own parameters
+        // (`declval<U>`, `swap<T1>`, `__swap_fn::operator()<U>`). There
+        // is no answer to materialise yet — the per-instance resolve
+        // picks the same call again with concrete arguments. Ask the
+        // gate's own predicate here rather than letting the gate refuse
+        // us, so a dependent key reaching `materialize_one` can be the
+        // internal-invariant assertion it now is.
+        if (request_key_is_dependent(pick.template_mapping,
+                                     pick.template_pack_mapping)) {
+            return nullptr;
+        }
         return instantiate_on_demand(
             *pick.template_decl->template_decl_node,
             pick.template_mapping,
@@ -3326,6 +3340,14 @@ const Declaration* materialise_pick_with_outer(
     Diagnostics& diagnostics) {
     if (pick.concrete) return pick.concrete;
     if (pick.template_decl && pick.template_decl->template_decl_node) {
+        // #1201 — same root, same question (see `materialise_pick`).
+        // The outer instance binds the ENCLOSING class's parameters;
+        // it does not make the picked member template's own deduced
+        // arguments concrete.
+        if (request_key_is_dependent(pick.template_mapping,
+                                     pick.template_pack_mapping)) {
+            return nullptr;
+        }
         return instantiate_on_demand(
             *pick.template_decl->template_decl_node,
             pick.template_mapping,
@@ -6318,6 +6340,8 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
                                    mapping, pack_mapping, storage)) {
             continue;
         }
+        // #1201 — a request root: only ask for what can be filed.
+        if (request_key_is_dependent(mapping, pack_mapping)) return;
         instantiate_on_demand(*member, mapping, pack_mapping, cls_decl,
                                st, registry, diagnostics);
         return;

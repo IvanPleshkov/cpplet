@@ -7,7 +7,7 @@
       (NameRef Traits)
       (ClassBody struct
         (UsingAliasDecl
-          (NameRef diff -> diff@26:5)
+          (NameRef diff -> diff@28:5)
           (BuiltinType long int)))))
   (TemplateDecl
     (TemplateParamList
@@ -29,22 +29,22 @@
         (VarDecl
           (NameRef It dependent)
           (NameRef cur)
-          (NameRef first -> first@30:11))
+          (NameRef first -> first@32:11))
         (VarDecl
           (NameRef Dist dependent)
           (NameRef k)
-          (NameRef n -> n@30:21))
+          (NameRef n -> n@32:21))
         (WhileStmt
           (BinaryOp >
-            (NameRef k -> k@32:5)
+            (NameRef k -> k@34:5)
             (IntegerLit 0))
           (Block
             (ExprStmt
               (UnaryOp ++
-                (NameRef cur -> cur@31:5)))
+                (NameRef cur -> cur@33:5)))
             (ExprStmt
               (UnaryOp --
-                (NameRef k -> k@32:5))))))))
+                (NameRef k -> k@34:5))))))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam class
@@ -64,7 +64,7 @@
           (NameRef D dependent)
           (QualifiedName
             (TemplateId
-              (NameRef Traits -> Traits@25:1)
+              (NameRef Traits -> Traits@27:1)
               (TemplateArgList
                 (NameRef It dependent)))
             (NameRef diff)))
@@ -76,22 +76,22 @@
           (VarDecl
             (NameRef It dependent)
             (NameRef p)
-            (NameRef first -> first@37:14))
+            (NameRef first -> first@39:14))
           (ExprStmt
             (BinaryOp !=
-              (NameRef p -> p@40:10)
-              (NameRef last -> last@37:24)))
+              (NameRef p -> p@42:10)
+              (NameRef last -> last@39:24)))
           (UnaryOp ++
-            (NameRef p -> p@40:10))
+            (NameRef p -> p@42:10))
           (ExprStmt
             (UnaryOp ++
-              (NameRef n -> n@39:5))))
+              (NameRef n -> n@41:5))))
         (ExprStmt
-          (CallExpr -> sift@30:1
-            (NameRef sift -> sift@30:1)
+          (CallExpr -> sift@32:1
+            (NameRef sift -> sift@32:1)
             (ArgList
-              (NameRef first -> first@37:14)
-              (NameRef n -> n@39:5)))))))
+              (NameRef first -> first@39:14)
+              (NameRef n -> n@41:5)))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -108,47 +108,15 @@
           (IntegerLit 4)
           (IntegerLit 1)))
       (ExprStmt
-        (CallExpr -> heapify@37:1
-          (NameRef heapify -> heapify@37:1)
+        (CallExpr -> heapify@39:1
+          (NameRef heapify -> heapify@39:1)
           (ArgList
-            (NameRef a -> a@45:5)
+            (NameRef a -> a@47:5)
             (BinaryOp +
-              (NameRef a -> a@45:5)
+              (NameRef a -> a@47:5)
               (IntegerLit 4)))))
       (ReturnStmt
         (IntegerLit 42)))))
-
-== Instance: sift<It, D> ==
-(FuncDef
-  (BuiltinType void)
-  (NameRef sift<It, D>)
-  (ParamList
-    (ParamDecl
-      (NameRef It dependent)
-      (NameRef first))
-    (ParamDecl
-      (NameRef D dependent)
-      (NameRef n)))
-  (Block
-    (VarDecl
-      (NameRef It dependent)
-      (NameRef cur)
-      (NameRef first -> first@30:11))
-    (VarDecl
-      (NameRef D dependent)
-      (NameRef k)
-      (NameRef n -> n@30:21))
-    (WhileStmt
-      (BinaryOp >
-        (NameRef k -> k@32:5)
-        (IntegerLit 0))
-      (Block
-        (ExprStmt
-          (UnaryOp ++
-            (NameRef cur -> cur@31:5)))
-        (ExprStmt
-          (UnaryOp --
-            (NameRef k -> k@32:5)))))))
 
 == Instance: heapify<int*> ==
 (FuncDef
@@ -165,16 +133,16 @@
       (NameRef last)))
   (Block
     (UsingAliasDecl
-      (NameRef D -> D@38:5)
+      (NameRef D -> D@40:5)
       (QualifiedName
         (TemplateId
-          (NameRef Traits -> Traits@25:1)
+          (NameRef Traits -> Traits@27:1)
           (TemplateArgList
             (PointerType
               (BuiltinType int))))
         (NameRef diff)))
     (VarDecl
-      (NameRef D -> D@38:5)
+      (NameRef D -> D@40:5)
       (NameRef n)
       (IntegerLit 0))
     (ForStmt
@@ -182,22 +150,22 @@
         (PointerType
           (BuiltinType int))
         (NameRef p)
-        (NameRef first -> first@37:14))
+        (NameRef first -> first@39:14))
       (ExprStmt
         (BinaryOp !=
-          (NameRef p -> p@40:10)
-          (NameRef last -> last@37:24)))
+          (NameRef p -> p@42:10)
+          (NameRef last -> last@39:24)))
       (UnaryOp ++
-        (NameRef p -> p@40:10))
+        (NameRef p -> p@42:10))
       (ExprStmt
         (UnaryOp ++
-          (NameRef n -> n@39:5))))
+          (NameRef n -> n@41:5))))
     (ExprStmt
-      (CallExpr -> sift@30:1
-        (NameRef sift -> sift@30:1)
+      (CallExpr -> sift@32:1
+        (NameRef sift -> sift@32:1)
         (ArgList
-          (NameRef first -> first@37:14)
-          (NameRef n -> n@39:5))))))
+          (NameRef first -> first@39:14)
+          (NameRef n -> n@41:5))))))
 
 == Instance: sift<int*, long int> ==
 (FuncDef
@@ -216,20 +184,20 @@
       (PointerType
         (BuiltinType int))
       (NameRef cur)
-      (NameRef first -> first@30:11))
+      (NameRef first -> first@32:11))
     (VarDecl
       (BuiltinType long int)
       (NameRef k)
-      (NameRef n -> n@30:21))
+      (NameRef n -> n@32:21))
     (WhileStmt
       (BinaryOp >
-        (NameRef k -> k@32:5)
+        (NameRef k -> k@34:5)
         (IntegerLit 0))
       (Block
         (ExprStmt
           (UnaryOp ++
-            (NameRef cur -> cur@31:5)))
+            (NameRef cur -> cur@33:5)))
         (ExprStmt
           (UnaryOp --
-            (NameRef k -> k@32:5)))))))
+            (NameRef k -> k@34:5)))))))
 

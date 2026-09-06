@@ -415,7 +415,6 @@ void dump_function(std::ostream& out, const Function& f, int indent,
     // never instantiates). tools/placeholder-census.sh and the two
     // ladder scripts split `total` into `concrete` / `dependent` on
     // this token; nothing else in the dump moves.
-    if (f.key_is_dependent) out << " dependent-key";
 
     // Single-line body if there's nothing past the signature
     // (declaration-only entries with no params).

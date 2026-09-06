@@ -105,8 +105,8 @@ work around the gap are retired by measurement (C-5).
 | `Alias::PeelNone` in `as_registered()` (#405) | canonical_name.h | instance keys were FILED with alias names because the instance's alias could not be peeled | contract decision in C-3 (see §5) |
 | `bare_name_alias` Declaration | instantiate.cpp:4424 | unqualified lookup of an instance by its bare name | unrelated to the gap; stays |
 | #1024 within-TU alias dedup | scope_builder.cpp:2570 | legal redeclaration of an identical alias | stays; D7 folds merge_program's textual dedup into it |
-| `materialize_one reject dependent-key` (#854) | instantiate.cpp | refuses a partially concrete key | C-4: an assertion, never a silent refusal |
-| the `key_is_dependent` stamp (#1179) | registry / census / ladder | the instrument | stays: the two-number ladder is how every step is judged |
+| `materialize_one reject dependent-key` (#854) | instantiate.cpp | refuses a partially concrete key | DONE #1201: an assertion; the refusal lives at the request roots (`request_key_is_dependent`) |
+| the `key_is_dependent` stamp (#1179) | registry / census / ladder | the instrument | RETIRED #1201 — dead once the gate is armed; `--counts` keeps its shape and prints `dependent=0` |
 
 **Recon (03:15, run/local/c-recon-report.md + appendix, instrument
 `c-recon-instrument.patch`):** the design's corrected root is CONFIRMED
@@ -345,12 +345,44 @@ reason and file. Every key movement is a whole-program hazard (#1040).
   the rest — #1187 #1189). NOT done, with reasons: "an unresolved NameRef
   reads dependent" was blocked until #1192 and is now ARMED (below);
   residue (ii) `gcd<R, R>` is pinned to the block alias, not the hatch's;
-  and **the assertion is not armed: the corpus's `dependent` bucket reads
-  35 and every site is a SCOPE-2 "bare renaming" the #854 gate keeps ON
+  and the assertion was not armed: the corpus's `dependent` bucket read
+  35 and every site was a SCOPE-2 "bare renaming" the #854 gate kept ON
   PURPOSE (`template<class R> using Id = R; Id<T>` requested from a
-  primary), so `dependent = 0` == retiring SCOPE 2, which costs
-  cb130_unique_ptr_array_form — an OWNER decision.** Until it is taken the
-  two-number ladder's `dependent` floor is those 35 sites. *Round 3 (the
+  primary), so `dependent = 0` == retiring SCOPE 2, believed to cost
+  cb130_unique_ptr_array_form.
+  **#1201 CLOSED IT (2026-09-06).** The cost was already gone: since
+  C-1a / C-2 the instance's grafted body requests the CONCRETE twin
+  itself, so cb130 passes with the hatch deleted (`[ran, 712 steps]`).
+  The three moving parts, in order:
+  1. SCOPE 2 (`is_bare_dependent_name`) deleted. `[key-stat]` on the
+     spellers probes 368 instances / 367 keys -> 315 / 315 and 78 -> 73;
+     the #1179 pair on keys.in `167 = 132 + 35` -> `132 = 132 + 0` with
+     `concrete` unchanged; 53 renaming decoys gone (`unique<FwdIt>`,
+     `swap<T1>`, `sort<FwdIt>`, `__swap_fn::operator()<U>`, …).
+  2. The refusal moved UP to the request ROOTS, which the trace named:
+     **75 701 of 75 701** refused requests on the unit corpus came from
+     `materialise_pick` (overload.cpp) — a call resolved inside an
+     UNINSTANTIATED PRIMARY body, whose deduced mapping binds that
+     primary's own parameters. `request_key_is_dependent` is now public
+     (instantiate.h) and asked at all six roots (the picker ×3, the
+     instantiator's two queue loops, the late IR-side instantiation, the
+     reflection intrinsic). ONE predicate, never two.
+  3. The gate ARMED: a dependent key reaching `materialize_one` is a
+     loud internal-invariant error ("the tree is unfinished", the #298 /
+     #316 channel), not a user diagnostic. Measured 0 rejects over the
+     unit (2 115) and full std (872) corpora before arming.
+  `mapping_is_identity` (#1036) is NOT subsumed and stays: the dependent
+  rule reads an UNPINNED NameRef as concrete on purpose, and 643 unit /
+  5 159 std identity requests survive it. The #1179 measurement stamp is
+  RETIRED with the hatch (`Instance::key_is_dependent`, `Function::
+  key_is_dependent`, `stamp_dependent_key_bodies`, the ` dependent-key`
+  token, the `peel_primary_aliases` mode) — proven dead first: 0 stamped
+  instances over unit + std + both probes + four self-interp TUs. What
+  that costs is honest to state: the peel arm was strictly WIDER than
+  the gate (it caught a #991-shaped `reverse_iterator<iterator>` decoy
+  that IS filed), so `dependent = 0` is now a construction, not a
+  measurement; a returning decoy of that family shows up as a filed
+  instance with an unresolvable body in the CONCRETE bucket instead. *Round 3 (the
   SERVER GATE stopped round 2 — the FULL std trapped std/variant/
   visit_basic, `holds_alternative<Value*>` was lost in cps_interp.cpp, the
   variant/tuple machinery was no longer instantiated, two sweep TIMEOUTs

@@ -1,0 +1,209 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Del)
+      (ClassBody struct
+        (TemplateDecl
+          (TemplateParamList
+            (TemplateTypeParam class
+              (NameRef U dependent)))
+          (FuncDef const
+            (BuiltinType void)
+            (OperatorName operator())
+            (ParamList
+              (ParamDecl
+                (PointerType
+                  (NameRef U dependent))
+                (NameRef p)))
+            (Block
+              (ExprStmt
+                (DeleteExpr pack
+                  (NameRef p -> p@29:21)))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class
+        (NameRef D dependent)))
+    (ClassDecl struct
+      (NameRef Ptr)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class
+        (NameRef D dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef Ptr -> Ptr@39:14)
+        (TemplateArgList
+          (ArrayType
+            (NameRef T dependent))
+          (NameRef D dependent)))
+      (ClassBody struct
+        (VarDecl
+          (PointerType
+            (NameRef T dependent))
+          (NameRef ptr_ dependent))
+        (VarDecl
+          (NameRef D dependent)
+          (NameRef del_ dependent))
+        (DeclModifierList
+          (TokenKw explicit)
+          (CtorDef
+            (NameRef Ptr)
+            (ParamList
+              (ParamDecl
+                (PointerType
+                  (NameRef T dependent))
+                (NameRef p)))
+            (MemInitList
+              (MemInit
+                (NameRef ptr_ dependent)
+                (ArgList
+                  (NameRef p -> p@39:18))))
+            (Block)))
+        (DtorDef
+          (NameRef Ptr)
+          (Block
+            (ExprStmt
+              (CallExpr
+                (NameRef del_ dependent)
+                (ArgList
+                  (NameRef ptr_ dependent))))))
+        (FuncDef
+          (ReferenceType
+            (NameRef T dependent))
+          (OperatorName operator[])
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef i)))
+          (Block
+            (ReturnStmt
+              (SubscriptExpr
+                (NameRef ptr_ dependent)
+                (NameRef i -> i@41:19))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Ptr -> Ptr@33:1)
+          (TemplateArgList
+            (ArrayType
+              (BuiltinType int))
+            (TemplateId
+              (NameRef Del -> Del@27:1)
+              (TemplateArgList
+                (ArrayType
+                  (BuiltinType int))))))
+        (NameRef a)
+        (ParenExpr
+          (NewExpr
+            (ArrayType
+              (BuiltinType int)
+              (IntegerLit 3)))))
+      (ExprStmt
+        (BinaryOp =
+          (SubscriptExpr
+            (NameRef a -> a@45:5)
+            (IntegerLit 0))
+          (IntegerLit 42)))
+      (ReturnStmt
+        (SubscriptExpr
+          (NameRef a -> a@45:5)
+          (IntegerLit 0))))))
+
+== Instance: Ptr<int[], Del<int[]>> ==
+(ClassDecl struct
+  (NameRef Ptr<int[], Del<int[]>>)
+  (ClassBody struct
+    (VarDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef ptr_))
+    (VarDecl
+      (TemplateId
+        (NameRef Del -> Del@27:1)
+        (TemplateArgList
+          (ArrayType
+            (BuiltinType int))))
+      (NameRef del_))
+    (DeclModifierList
+      (TokenKw explicit)
+      (CtorDef
+        (NameRef Ptr)
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (BuiltinType int))
+            (NameRef p)))
+        (MemInitList
+          (MemInit
+            (NameRef ptr_ -> ptr_@37:5)
+            (ArgList
+              (NameRef p -> p@39:18))))
+        (Block)))
+    (DtorDef
+      (NameRef Ptr)
+      (Block
+        (ExprStmt
+          (CallExpr -> operator()<int>@29:5
+            (NameRef del_ -> operator()<int>@29:5)
+            (ArgList
+              (NameRef ptr_ -> ptr_@37:5))))))
+    (FuncDef
+      (ReferenceType
+        (BuiltinType int))
+      (OperatorName operator[])
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef i)))
+      (Block
+        (ReturnStmt
+          (SubscriptExpr
+            (NameRef ptr_ -> ptr_@37:5)
+            (NameRef i -> i@41:19)))))))
+
+== Instance: Del<int[]> ==
+(ClassDecl struct
+  (NameRef Del<int[]>)
+  (ClassBody struct
+    (TemplateDecl
+      (TemplateParamList
+        (TemplateTypeParam class
+          (NameRef U dependent)))
+      (FuncDef const
+        (BuiltinType void)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (NameRef U dependent))
+            (NameRef p)))
+        (Block
+          (ExprStmt
+            (DeleteExpr pack
+              (NameRef p -> p@29:21))))))))
+
+== Instance: Del<int[]>::operator()<int> ==
+(FuncDef const
+  (BuiltinType void)
+  (NameRef operator()<int>)
+  (ParamList
+    (ParamDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef p)))
+  (Block
+    (ExprStmt
+      (DeleteExpr pack
+        (NameRef p -> p@29:21)))))
+

@@ -63,27 +63,38 @@ by reason, by reason+file, and prints example coordinates per reason;
 the ladder prints it too. With #979 the reasons carry the callee /
 receiver type / statement kind, so a cluster names the construct to fix.
 
-**Read the PAIR, not the total (#1179).** Every instrument's headline is
-now `placeholders=N concrete=A dependent=B`, split on the
-` dependent-key` token `--dump-tree-ir` stamps on the header of a
-Function belonging to an instance whose registry KEY still contains a
-dependent argument (`Instance::key_is_dependent`, decided once at
-instantiate.cpp's `materialize_one`; nothing branches on it). Those are
-decoy bodies clang never instantiates — `reverse_iterator<iterator>`,
-`begin<C>`, `__begin_fn::operator()<R&>` (#991 #1066 #1067 #992) — and
-they carry the bulk of the sites, so:
+**Read the PAIR, not the total (#1179) — and since #1201 `dependent`
+reads 0.** Every instrument's headline is `placeholders=N concrete=A
+dependent=B`. `dependent` used to be split off by a ` dependent-key`
+token `--dump-tree-ir` stamped on the header of a Function belonging to
+an instance whose registry KEY still contained a dependent argument
+(`Instance::key_is_dependent`, decided once at instantiate.cpp's
+`materialize_one`; nothing ever branched on it) — the decoy bodies clang
+never instantiates: `reverse_iterator<iterator>`, `begin<C>`,
+`__begin_fn::operator()<R&>` (#991 #1066 #1067 #992).
 
-* `concrete` is the DEBT; a step must not make it worse. A template
-  PRIMARY has no key and is not stamped, so its sites sit here as a
-  constant offset no key-moving step can shift.
-* `dependent` is the NOISE; it may only fall, and the C steps of
-  docs/design/consolidation/untyped.md remove it at the source.
+**#1201 retired the stamp.** The #854 gate's SCOPE 2 hatch (the "bare
+renaming" `U -> T`) is gone, every site that RAISES an instantiation
+request asks the gate's own predicate first, and the gate itself is an
+ASSERTION — so no instance with a dependent key can be filed, and the
+bucket is empty by construction. Proven before deleting: 0 stamped
+instances over the whole unit (2 115) and std (872) corpora, both
+spellers probes and four self-interp TUs. The `--counts` SHAPE is
+unchanged (the ladder scripts parse it) and now always prints
+`dependent=0`.
+
+* `concrete` is the DEBT and is now the whole count; a step must not
+  make it worse, compared BY FUNCTION per TU. A template PRIMARY has no
+  key and was never stamped, so its sites sit here as a constant offset
+  no key-moving step can shift.
+* `dependent` is 0. A non-zero reading can only come from a binary
+  older than #1201, where it meant NOISE that may only fall.
 
 Judging a key-moving step on the total alone hides a real regression
 inside the order-of-magnitude drop the step produces, and makes a step
 that adds one decoy read as a regression. `placeholder-census.sh`'s
 by-reason / by-file / example tables are the CONCRETE bucket only; the
-dependent keys get their own list at the end. `--counts` prints just the
+dependent-key list at the end is empty against any post-#1201 binary. `--counts` prints just the
 headline, and is the single code path the ladder and `self-interp-tu.sh`
 both call, so the three instruments cannot drift apart.
 

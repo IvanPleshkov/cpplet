@@ -1697,6 +1697,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     if (pname.empty()) continue;
                     mapping[pname] = arg_types[i];
                 }
+                // #1201 — a request root: only ask for what can be
+                // filed (the gate now ASSERTS on a dependent key).
+                SubstitutionPackMap no_packs;
+                if (request_key_is_dependent(mapping, no_packs)) {
+                    return nullptr;
+                }
                 Declaration* inst = instantiate_on_demand(
                     tmpl_decl, mapping, st, *registry, *diagnostics);
                 return make_reflection_of(inst, call, st);

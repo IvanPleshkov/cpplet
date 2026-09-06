@@ -73,13 +73,18 @@ prints the Placeholder delta against the previous run of the same TU —
 and `tools/placeholder-census.sh <dump>` clusters any dump's sites by
 reason and by file so a wave is ordered by impact, not by first sighting.
 All three report the #1179 PAIR — `placeholders=N concrete=A dependent=B`
-— from one code path (`placeholder-census.sh --counts`): `dependent` is
-the sites in decoy bodies whose registry key is still dependent
-(`--dump-tree-ir` stamps ` dependent-key` on those `(Function` headers),
-which is most of the count and pure noise; `concrete` is the debt. Judge
-a key-moving change on BOTH — concrete not worse, dependent only falling
-— never on the total, which a decoy-removing step drops by an order of
-magnitude with any real regression hidden inside the drop.
+— from one code path (`placeholder-census.sh --counts`). Since **#1201**
+`dependent` reads **0 by construction** and the whole count is
+`concrete`, the debt: the #854 gate is now an ASSERTION, so no instance
+with a still-dependent registry key can be filed at all, and the
+` dependent-key` token that used to split the two is retired
+(`Instance::key_is_dependent`, `Function::key_is_dependent`,
+`stamp_dependent_key_bodies` deleted). The PAIR's SHAPE is kept because
+the ladder scripts parse it, and a non-zero `dependent` from an older
+binary still means what it always meant: decoy bodies whose Placeholders
+are noise, not debt. Judge a key-moving change on `concrete`, BY
+FUNCTION per TU — never on a total that a decoy-removing step drops by
+an order of magnitude with a real regression hidden inside the drop.
 Status, method and history: **docs/self-interp-recon.md** — read §3
 before trusting any number from them. Two rules learned the hard way on
 2026-08-29: a sweep TIMEOUT (45 s per stage) is NOT a clean TU — re-run
@@ -227,9 +232,12 @@ compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug: CB-200 per-round
 `round=N inst_created=M` trace (compiler.cpp) plus the per-call
 `resolve_overloads pins=N inst_created=M` progress signal (overload.cpp) —
 a `pins=0 inst_created>0` line is the #330 under-iteration shape — plus one
-`materialize_one reject dependent-key <key>` line per instance refused by
-the #854 partially-concrete-key gate (and `reject identity-key <key>` for
-the #1036 no-op mapping `T -> T`, whose "instance" is the primary itself)
+`materialize_one reject identity-key <key>` line per instance refused by
+the #854 partially-concrete-key gate (its `dependent-key` arm is ARMED
+since #1201: it is a loud internal-invariant error, not a trace line,
+because every request site now asks `request_key_is_dependent` first —
+the #1036 no-op mapping `T -> T`, whose "instance" is the primary
+itself, is what the surviving line reports)
 (instantiate.cpp), plus one
 `[inst-add] depth=N key=<key>` line per registry add (InstanceRegistry::add)
 — the go-to trace for a DECOY instance keyed through an unresolved alias
@@ -289,8 +297,9 @@ the count the `!param->type` early-out drops, lower_byval.cpp) ·
 `CPPLET_DBG_UNTYPED=1` (the untyped-operand census, #1051 C0 — every
 operand reaching a type-deciding consumer with no type or a half type
 (`(Pointer ?)`/`(Reference ?)`), bucketed by consumer position and split
-exempt (dependent-key body — read from the STORED #1179 stamp, ORed with
-the uninstantiated-primary body scan / under a Placeholder / discarded
+exempt (an uninstantiated-primary body scan — the STORED #1179
+dependent-key stamp it used to be ORed with went with #1201, which made
+that bucket empty by construction / under a Placeholder / discarded
 value) vs NON-EXEMPT, which is the debt of docs/design/consolidation/untyped.md;
 measurement only, lower_byval.cpp; since C1 it also prints one
 `require_typed refused <pos> = N` row per position the shared funnel of

@@ -128,8 +128,7 @@ bool has_dependent(const Node& subtree) {
 // stale `is_dependent` flag, but its NameRef leaves all resolve
 // to concrete classes — so this check queues the inner
 // instantiation correctly.
-bool args_are_concrete_at(const Node& subtree, int depth,
-                          bool peel_primary_aliases,
+bool args_are_concrete_at(const Node& subtree,
                           bool unresolved_is_concrete = true,
                           bool unpinned_ok = false) {
     if (subtree.kind == NodeKind::NameRef) {
@@ -157,41 +156,22 @@ bool args_are_concrete_at(const Node& subtree, int depth,
         // have: #1194 cross-TU `using QT` conflict, whose two
         // conflicting aliases must not share one `Box<QT>` key.
         if (!d && !unresolved_is_concrete && !unpinned_ok) return false;
-        // #1179, MEASUREMENT ONLY (`peel_primary_aliases`, reached
-        // solely from `mapping_key_is_dependent`) — a name that
-        // resolves to an alias declared in the body of a template
-        // PRIMARY spells that primary's own, here-unbound parameters:
-        // `array<T, N>`'s `using iterator = T*;` reached as the bare
-        // `iterator` makes `reverse_iterator<iterator>` look concrete
-        // to the by-name answer below, and the walk of the primary
-        // materialises a decoy whose body then meets an
-        // `iterator_traits<iterator>::difference_type` it can never
-        // resolve (#991). The #854 GATE must not ask this — an
-        // instance that binds the parameters resolves the same name
-        // concretely, and refusing those keys costs real instances
-        // (run/local/b4/c4-notes.md: cb74, search_searcher,
-        // move_iterator_spaceship). Depth-bounded: an alias chain is
-        // short and a cycle is ill-formed.
-        if (peel_primary_aliases && d && depth < 8
-            && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias)
-            && d->ast_node && d->owning_scope
-            && scope_pred::is_class(d->owning_scope)
-            && scope_pred::is_template_params(d->owning_scope->parent)) {
-            const Node* a = d->ast_node;
-            const Node* target = nullptr;
-            if (a->kind == NodeKind::UsingAliasDecl && a->children.size() >= 2) {
-                target = a->children[1].get();
-            } else if (a->kind == NodeKind::TypedefDecl
-                       && a->children.size() >= 2) {
-                target = a->children[0].get();
-            }
-            if (target) {
-                return args_are_concrete_at(*target, depth + 1,
-                                            peel_primary_aliases,
-                                            unresolved_is_concrete,
-                                            unpinned_ok);
-            }
-        }
+        // NOTE (#1201): there used to be a second, WIDER mode here
+        // (`peel_primary_aliases`, #1179 measurement only) that peeled
+        // a class-scope alias of a template PRIMARY before answering,
+        // so `reverse_iterator<iterator>` — `array<T, N>`'s `using
+        // iterator = T*;` reached as the bare name — read dependent.
+        // The GATE was never allowed to ask it (an instance that binds
+        // the parameters resolves the same name concretely, and
+        // refusing those keys costs real instances: cb74,
+        // search_searcher, move_iterator_spaceship), so it existed only
+        // to STAMP the residue the gate deliberately kept. With SCOPE 2
+        // retired that residue is empty on every corpus we can measure
+        // (0 stamped instances over 2 115 unit + 872 std inputs, the
+        // two spellers probes and four self-interp TUs), so the mode
+        // and the stamp went with it. If a `#991`-shaped decoy ever
+        // comes back it is a FILED instance with an unresolvable body,
+        // which the Placeholder census sees directly.
         return true;
     }
     // A NameRef only reads UNRESOLVED where phase 1 would have pinned
@@ -238,13 +218,11 @@ bool args_are_concrete_at(const Node& subtree, int depth,
     // ([dcl.fct.default]/3) and is not walked either.
     if (subtree.kind == NodeKind::ParamDecl) {
         if (subtree.children.empty() || !subtree.children[0]) return true;
-        return args_are_concrete_at(*subtree.children[0], depth,
-                                    peel_primary_aliases,
+        return args_are_concrete_at(*subtree.children[0],
                                     unresolved_is_concrete, unpinned_ok);
     }
     for (const auto& c : subtree.children) {
-        if (c && !args_are_concrete_at(*c, depth, peel_primary_aliases,
-                                       unresolved_is_concrete,
+        if (c && !args_are_concrete_at(*c, unresolved_is_concrete,
                                        unpinned_ok || unpinned_here)) {
             return false;
         }
@@ -253,7 +231,7 @@ bool args_are_concrete_at(const Node& subtree, int depth,
 }
 
 bool args_are_concrete(const Node& subtree) {
-    return args_are_concrete_at(subtree, 0, /*peel_primary_aliases=*/false);
+    return args_are_concrete_at(subtree);
 }
 
 // Pull the template-name from a TemplateId's first child.
@@ -2119,6 +2097,36 @@ NodePtr synth_template_id(const Node& template_decl,
 
 }  // namespace
 
+// #854 / #1201 — THE predicate. "Would filing this request produce a
+// registry key that still names an unbound template parameter?"
+//
+// It is deliberately PUBLIC and deliberately the only one: every site
+// that RAISES an instantiation request asks it BEFORE asking, and
+// `materialize_one` asks it again as an ASSERTION (a `true` there is
+// an internal invariant violation, not a user error). Two predicates
+// for one question is what let the #854 gate refuse silently, once per
+// request, 75 701 times over the unit corpus alone — every one of them
+// a call resolved inside an UNINSTANTIATED PRIMARY body, where the
+// deduced mapping binds one of the primary's own parameters. Such a
+// call has no answer yet: the per-instance resolve picks it again with
+// concrete arguments, and materialising it now files a decoy under a
+// key naming an unbound parameter, which no use site can ever find.
+//
+// See the #854 comment on `materialize_one` for the shape that
+// motivated the gate and for what SCOPE 2's retirement measured.
+bool request_key_is_dependent(const SubstitutionMap& mapping,
+                              const SubstitutionPackMap& pack_mapping) {
+    for (const auto& kv : mapping) {
+        if (kv.second && !args_are_concrete(*kv.second)) return true;
+    }
+    for (const auto& kv : pack_mapping) {
+        for (const Node* elem : kv.second) {
+            if (elem && !args_are_concrete(*elem)) return true;
+        }
+    }
+    return false;
+}
+
 // CB-212: a tree is "fully reduced" when it carries no
 // QualifiedName whose preceding sibling is a TemplateId (those
 // are unresolved `typename TID::member` qname-member shapes) AND
@@ -2616,19 +2624,15 @@ NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
 // recurses until the stack dies: `using R = typename ct<R>::type;`
 // reduces `R` to a shape containing `R`, which reduces again.
 //
-// Such an alias is not hypothetical. A function-template instance
-// keyed on a dependent alias NAME (`lcm<R>` — the #854 SCOPE-2
-// "bare renaming" hatch, written when a dependent NameRef could only
-// be a template PARAMETER and now also admitting a dependent alias,
-// see `is_bare_dependent_name`) substitutes `M -> R` into the very
-// body that declares `R`, and the substituted alias names itself.
-// The decoy predates C-2 (`cpplet.prefix` files it too); what C-2
-// changes is that the instance's NameRef now re-resolves to that
-// grafted self-referential alias instead of keeping a pin to the
-// primary's `R`, whose still-dependent target stopped the walk by
-// accident. Removing the decoy is C-4's job (the gate as an
-// assertion); refusing to loop on a circular alias is this
-// function's, and belongs here whatever admits the alias.
+// Such an alias was not hypothetical. A function-template instance
+// keyed on a dependent alias NAME (`lcm<R>` — the #854 SCOPE-2 "bare
+// renaming" hatch, written when a dependent NameRef could only be a
+// template PARAMETER and later also admitting a dependent alias)
+// substituted `M -> R` into the very body that declares `R`, and the
+// substituted alias named itself. #1201 retired SCOPE 2, so that
+// decoy is no longer filed at all; refusing to loop on a circular
+// alias stays this function's job, because the speller reaches the
+// same shape from a key that IS fileable.
 //
 // The cut is `canonical::AliasExpansionGuard` — ONE mechanism shared
 // with the speller's own peel, which is re-entrant for exactly the
@@ -3676,37 +3680,59 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
 // substituted argument passes even when the stale subtree flag says
 // otherwise.
 //
-// SCOPE 2 — PARTIALLY concrete args only. A value that is nothing
-// but ONE unbound parameter name (`U -> T`, deducing a member
-// template's parameter from the enclosing template's) is a pure
-// RENAMING: the resulting body is the primary's, with one name
-// swapped for another equally-unbound one, so nothing in it can
-// mis-resolve that wouldn't already mis-resolve in the primary. std
-// leans on those today — `unique_ptr<T[]>`'s `~unique_ptr` binds
-// `del_(ptr_)` to `default_delete::operator()<T>`, and no concrete
-// twin is ever built for it (tests/unit/tree_interp/
-// cb130_unique_ptr_array_form.in). The harmful shape is the MIXED
-// one — `move_iterator<Iter>`, `T*`, `Wrap<T*>` — where a partly
-// concrete spelling is concrete ENOUGH to drive overload resolution
-// inside the substituted body and pick a candidate the real type
-// never would. Rejecting mixed args and keeping bare renamings is
-// the narrowest cut that kills the #854 phantom.
-bool is_bare_dependent_name(const Node& arg) {
-    if (arg.kind != NodeKind::NameRef) return false;
-    return arg.is_dependent
-        || (arg.resolved_decl
-            && arg.resolved_decl->kind == DeclKind::TemplateParam);
-}
+// SCOPE 2 — RETIRED by #1201. The gate used to let a "bare renaming"
+// through (`U -> T`: a value that is nothing but ONE unbound
+// parameter name, deducing a member template's parameter from the
+// enclosing template's), on the argument that the resulting body is
+// the primary's with one unbound name swapped for another, so nothing
+// in it can mis-resolve that would not already mis-resolve in the
+// primary. Its stated reason was that std leaned on those —
+// `unique_ptr<T[]>`'s `~unique_ptr` binds `del_(ptr_)` to
+// `default_delete::operator()<T>` and, at the time, no concrete twin
+// was ever built for it (tests/unit/tree_interp/
+// cb130_unique_ptr_array_form.in).
+//
+// That reason DIED with C-1a / C-2 (326b2f38, 7425e7b8): an instance
+// now owns its own declarations and its grafted body requests the
+// CONCRETE twin itself, so cb130 passes with the hatch gone (and
+// tests/unit/instantiations/c4_array_deleter_concrete_twin (a
+// miniature of cb130) pins the twin `Del<int[]>::operator()<int>` that
+// it binds to, so
+// a future loss is visible instead of hidden behind the hatch).
+// Measured on the corpus with SCOPE 2 deleted: unit and the full std
+// suite green, `[key-stat]` on the spellers probe 368 instances / 367
+// keys -> 315 / 315, and the #1179 `dependent` bucket 35 -> 0 with
+// `concrete` unchanged — every one of those 53 lost entries was a
+// renaming decoy (`unique<FwdIt>`, `swap<T1>`, `sort<FwdIt>`,
+// `reverse<ForwardIt>`, `__swap_fn::operator()<U>`, ...) whose body
+// lowered with every type still dependent.
+//
+// So the rule is now the whole rule, with no hatch: a key that names
+// an unbound parameter is not filed. What SCOPE 1 always caught — the
+// MIXED spelling `move_iterator<Iter>`, `T*`, `Wrap<T*>`, concrete
+// ENOUGH to drive overload resolution inside the substituted body and
+// pick a candidate the real type never would — is the same defect one
+// notch less visible.
 
 // #1036 — the IDENTITY mapping (`T -> T`, `N -> N`, …: every parameter
 // bound to a bare dependent name spelled EXACTLY like the parameter it
 // binds) asks to materialise a copy of the primary template under the
-// primary's own spelling (`array<T, N>`). #854's SCOPE 2 lets a bare
-// renaming through on purpose — `U -> T` swaps one unbound name for
-// another and the body still resolves the way the primary's does — but
-// the identity is the degenerate member of that family: the "instance"
-// IS the primary, so it adds nothing a use site could ever want, and no
-// object can have that type because the key names unbound parameters.
+// primary's own spelling (`array<T, N>`): the "instance" IS the
+// primary, so it adds nothing a use site could ever want, and no object
+// can have that type because the key names unbound parameters.
+//
+// #1201 asked whether the dependent rule (now hatchless) subsumes this
+// one. IT DOES NOT, and the difference is the UNRESOLVED name.
+// `args_are_concrete` reads a NameRef with no `resolved_decl` and no
+// `is_dependent` flag as CONCRETE on purpose (a lambda closure type, an
+// enum type, a nested class all reach it that way — eight tree_interp
+// tests trap when they are refused, run/local/991-appendix.md §1),
+// while `renames_itself` below accepts exactly that unpinned leaf. So
+// an identity mapping over unpinned names — `array<remove_cv_t<T>, N>`
+// reduced inside `to_array`'s own uninstantiated body — passes the
+// dependent rule and is caught only here. Measured with SCOPE 2 gone:
+// 643 `reject identity-key` lines survive on the unit corpus and 5 159
+// on the full std suite, so this predicate is load-bearing and stays.
 //
 // What it costs is not neutral. The registry entry is collected by
 // src/ir/lower_collect.cpp like any other instance and its member
@@ -3718,11 +3744,11 @@ bool is_bare_dependent_name(const Node& arg) {
 // docs/design/consolidation/untyped.md, family C: the #854 gate is
 // "one-sided — dependent bodies still reach IR").
 //
-// The cut is deliberately narrower than "reject every bare renaming":
-// a DIFFERENT unbound name (`U -> T`) still passes, because std leans
-// on those (`unique_ptr<T[]>`'s `~unique_ptr` binding `del_(ptr_)` to
-// `default_delete::operator()<T>` — tests/unit/tree_interp/
-// cb130_unique_ptr_array_form.in). Only the no-op is refused.
+// It stays a SILENT refusal, unlike the dependent rule's armed
+// assertion: an identity request is raised off ordinary valid code
+// (that `to_array` body) thousands of times per std-including TU, and
+// nothing downstream loses anything by not getting a copy of the
+// primary under the primary's own name.
 bool mapping_is_identity(const SubstitutionMap& mapping,
                          const SubstitutionPackMap& pack_mapping) {
     if (mapping.empty() && pack_mapping.empty()) return false;
@@ -3795,45 +3821,9 @@ bool arg_has_no_identity(const Node& v) {
     }
     std::string probe;
     if (canonical::spell(v, probe)) return false;
-    return !args_are_concrete_at(v, 0, /*peel_primary_aliases=*/false,
-                                 /*unresolved_is_concrete=*/false);
+    return !args_are_concrete_at(v, /*unresolved_is_concrete=*/false);
 }
 
-bool mapping_binds_dependent_arg(const SubstitutionMap& mapping,
-                                 const SubstitutionPackMap& pack_mapping) {
-    auto bad = [](const Node& v) {
-        return !args_are_concrete(v) && !is_bare_dependent_name(v);
-    };
-    for (const auto& kv : mapping) {
-        if (kv.second && bad(*kv.second)) return true;
-    }
-    for (const auto& kv : pack_mapping) {
-        for (const Node* elem : kv.second) {
-            if (elem && bad(*elem)) return true;
-        }
-    }
-    return false;
-}
-
-// #1179 — the ONE definition of "this instance's KEY is still
-// dependent", evaluated once at `materialize_one` and stored on the
-// `Instance` (and from there on the `ir::Function`, which is what the
-// census, the census script and the ladder all read). Measurement
-// only: nothing branches on it.
-//
-// Same traversal as the gate above, one notch WIDER on purpose — it
-// answers about the KEY, the gate answers about what may be BUILT:
-//
-//   gate rejects  = !args_are_concrete(v) && !is_bare_dependent_name(v)
-//   key dependent = !args_are_concrete_at(v, peel_primary_aliases=true)
-//
-// so the two shapes the gate deliberately keeps are exactly the two
-// the stamp adds. A bare renaming (`min<T>`; SCOPE 2 of the gate's
-// comment) has a dependent key by construction, and an argument
-// naming a class-scope alias of the primary (`reverse_iterator<
-// iterator>`, #991) has one after the peel the gate is not allowed to
-// do. Everything the gate rejects is dependent here too, so the stamp
-// is a strict superset and there is no third notion of "dependent".
 // C-4 rule (a) of docs/design/consolidation/instance-aliases.md, in
 // its FULL form: an UNRESOLVED NameRef in a key is a refusal, never a
 // filed key. #1179 found that `args_are_concrete`'s comment claimed the
@@ -3842,15 +3832,18 @@ bool mapping_binds_dependent_arg(const SubstitutionMap& mapping,
 // pinning the three CONCRETE declaration kinds phase 1 had been leaving
 // unpinned (a lambda closure type, an enum type, a class whose name
 // arrived through a base's constructor set). Split from
-// `mapping_binds_dependent_arg` only so the DBG_CHAIN line can say
-// which rule fired; the QualifiedName exemption lives in
-// `args_are_concrete_at` and is measured there.
+// `request_key_is_dependent` only so the DBG_CHAIN line can say which
+// rule fired; the QualifiedName / MemberAccess / decltype-operand
+// exemptions live in `args_are_concrete_at` and are measured there.
+//
+// It only ever sees names that already passed the DEPENDENT rule: a
+// bare parameter name is refused at the request ROOT since #1201 (the
+// SCOPE 2 hatch and its `is_bare_dependent_name` exemption are gone),
+// so this arm is exactly "pinned nowhere", not "pinned to a parameter".
 bool mapping_binds_unresolved_name(const SubstitutionMap& mapping,
                                    const SubstitutionPackMap& pack_mapping) {
     auto bad = [](const Node& v) {
-        return !args_are_concrete_at(v, 0, /*peel_primary_aliases=*/false,
-                                     /*unresolved_is_concrete=*/false)
-               && !is_bare_dependent_name(v);
+        return !args_are_concrete_at(v, /*unresolved_is_concrete=*/false);
     };
     for (const auto& kv : mapping) {
         if (kv.second && bad(*kv.second)) return true;
@@ -3858,22 +3851,6 @@ bool mapping_binds_unresolved_name(const SubstitutionMap& mapping,
     for (const auto& kv : pack_mapping) {
         for (const Node* elem : kv.second) {
             if (elem && bad(*elem)) return true;
-        }
-    }
-    return false;
-}
-
-bool mapping_key_is_dependent(const SubstitutionMap& mapping,
-                              const SubstitutionPackMap& pack_mapping) {
-    auto dep = [](const Node& v) {
-        return !args_are_concrete_at(v, 0, /*peel_primary_aliases=*/true);
-    };
-    for (const auto& kv : mapping) {
-        if (kv.second && dep(*kv.second)) return true;
-    }
-    for (const auto& kv : pack_mapping) {
-        for (const Node* elem : kv.second) {
-            if (elem && dep(*elem)) return true;
         }
     }
     return false;
@@ -3925,22 +3902,24 @@ Instance* materialize_one(const Node& template_decl,
     }
     if (template_decl.children.size() < 2) return nullptr;
     // #854 — mapping-malformed: a still-dependent argument in the KEY.
-    // Rejected before the registry is consulted so no phantom entry is
-    // ever created, aliased, or offered to a later cache hit.
+    // Since #1201 this is an ASSERTION, not a filter: `request_key_is_
+    // dependent` is asked at every site that RAISES a request, so a
+    // `true` here means a raising site skipped the question. Reported
+    // through the same channel as the #298 / #316 parser fatals — "the
+    // tree is unfinished", never "your code is wrong" — and, like
+    // them, it stops the pipeline at the next segment gate instead of
+    // filing a phantom the registry can never serve.
     const bool reject_dependent =
-        mapping_binds_dependent_arg(mapping, pack_mapping);
+        request_key_is_dependent(mapping, pack_mapping);
     // C-4 rule (a), FULL form (#1192): a key is never filed holding an
     // UNRESOLVED NameRef. Measured separately from `reject_dependent`
-    // only so `CPPLET_DBG_CHAIN` can name which rule fired.
+    // only so `CPPLET_DBG_CHAIN` can name which rule fired; unlike it,
+    // this one stays a SILENT refusal (the name has no identity to
+    // have — #1194's cross-TU `using QT` conflict — so the request is
+    // not a compiler invariant violation).
     const bool reject_unresolved =
         !reject_dependent
         && mapping_binds_unresolved_name(mapping, pack_mapping);
-    // #1179 — the measurement stamp, evaluated HERE (once, on the
-    // mapping that becomes the key) and stored on the Instance below.
-    // Superset of `reject_dependent`; see `mapping_key_is_dependent`.
-    const bool key_dependent =
-        reject_dependent || reject_unresolved
-        || mapping_key_is_dependent(mapping, pack_mapping);
     // #1036 — the degenerate member of SCOPE 2, rejected too.
     const bool reject_identity =
         !reject_dependent && !reject_unresolved
@@ -4080,18 +4059,30 @@ Instance* materialize_one(const Node& template_decl,
         return nullptr;
     }
     if (reject_dependent || reject_identity || reject_unresolved) {
+        std::string key;
+        if (!spell_canonical(template_decl, mapping, st, pack_mapping, key)) {
+            key = "<unspellable>";
+        }
         if (std::getenv("CPPLET_DBG_CHAIN")) {
-            std::string key;
-            if (!spell_canonical(template_decl, mapping, st, pack_mapping,
-                                  key)) {
-                key = "<unspellable>";
-            }
             std::fprintf(stderr,
                           "[DBG-CHAIN] materialize_one reject %s %s\n",
                           reject_unresolved ? "unresolved-name"
                               : (reject_identity ? "identity-key"
                                                  : "dependent-key"),
                           key.c_str());
+        }
+        if (reject_dependent) {
+            // ARMED (#1201, C-4 rule (a)). Every raising site asks
+            // `request_key_is_dependent` first, so reaching here is a
+            // COMPILER invariant violation: some path built a mapping
+            // that still binds an unbound template parameter and asked
+            // to file it anyway.
+            diagnostics.error({},
+                "internal: instantiation requested with a still-dependent"
+                " key `" + key + "` — the tree is unfinished at this point"
+                " and filing it would create an instance no use site can"
+                " find (#854 / #1201); this is a compiler defect, not an"
+                " error in the input");
         }
         return nullptr;
     }
@@ -4746,11 +4737,6 @@ Instance* materialize_one(const Node& template_decl,
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth, &template_decl);
-    // #1179 — store the stamp once; every consumer (the IR
-    // `Function::key_is_dependent` bit, the `CPPLET_DBG_UNTYPED`
-    // census, tools/placeholder-census.sh, the two-number ladder)
-    // reads it instead of re-deriving its own notion of "dependent".
-    inst->key_is_dependent = key_dependent;
     // Stash the synth TemplateArgList so a downstream member-
     // template instantiation under this class instance can read
     // the outer args without re-deducing them — see the
@@ -5337,6 +5323,15 @@ int instantiate_all(SymbolTable& st,
             }
             continue;
         }
+        // #1201 — a request root. The scan queues a TemplateId whose
+        // own arguments looked concrete at the WRITTEN site; the
+        // mapping `build_mapping` derives from it can still bind an
+        // unbound parameter (a defaulted argument spelled in the
+        // primary's own parameters, a pack element). Ask before asking.
+        if (request_key_is_dependent(effective_mapping_seed,
+                                     effective_pack_seed)) {
+            continue;
+        }
         Instance* inst = materialize_one(*effective_template_decl,
                                           effective_mapping_seed,
                                           effective_pack_seed, st,
@@ -5423,6 +5418,8 @@ void drain_pending_instances(SymbolTable& st,
         SubstitutionPackMap pack_mapping;
         if (!build_mapping(*req.template_decl, *req.template_id,
                             mapping, pack_mapping, st)) continue;
+        // #1201 — a request root (see the main queue loop above).
+        if (request_key_is_dependent(mapping, pack_mapping)) continue;
         Instance* sub = materialize_one(*req.template_decl, mapping,
                                           pack_mapping, st, registry,
                                           diagnostics, req.depth, max_depth);

@@ -1,0 +1,94 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (NameRef T dependent)
+      (NameRef id)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef v)))
+      (Block
+        (ReturnStmt
+          (NameRef v -> v@26:6)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef U dependent)))
+    (FuncDef
+      (NameRef U dependent)
+      (NameRef call)
+      (ParamList
+        (ParamDecl
+          (NameRef U dependent)
+          (NameRef v)))
+      (Block
+        (ReturnStmt
+          (CallExpr
+            (TemplateId
+              (NameRef id -> id@26:1)
+              (TemplateArgList
+                (NameRef U dependent)))
+            (ArgList
+              (NameRef v -> v@29:8)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef plain)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef v)))
+    (Block
+      (ReturnStmt
+        (NameRef v -> v@31:11))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (CallExpr -> call@29:1
+            (TemplateId -> call@29:1
+              (NameRef call -> call@29:1)
+              (TemplateArgList
+                (BuiltinType int)))
+            (ArgList
+              (IntegerLit 42)))
+          (CallExpr -> plain@31:1
+            (NameRef plain -> plain@31:1)
+            (ArgList
+              (IntegerLit 0))))))))
+
+== Instance: call<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef call<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef v)))
+  (Block
+    (ReturnStmt
+      (CallExpr -> id@26:1
+        (TemplateId -> id@26:1
+          (NameRef id -> id@26:1)
+          (TemplateArgList
+            (BuiltinType int)))
+        (ArgList
+          (NameRef v -> v@29:8))))))
+
+== Instance: id<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef id<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef v)))
+  (Block
+    (ReturnStmt
+      (NameRef v -> v@26:6))))
+

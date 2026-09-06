@@ -1,0 +1,48 @@
+// #1201 / C-4 rule (a) — THE HATCH'S OWN REASON, pinned.
+//
+// #854's SCOPE 2 was written for exactly this shape and named it in
+// its comment: `unique_ptr<T[]>`'s `~unique_ptr` calls `del_(ptr_)`,
+// which binds to `default_delete<T[]>::operator()<U>` — a MEMBER
+// TEMPLATE whose own parameter `U` is deduced from `T*`, i.e. from the
+// enclosing class template's still-unbound `T` while the primary is
+// being resolved. The gate let that renaming through because, at the
+// time, no CONCRETE twin was ever built for it and refusing it left
+// the destructor bound to nothing (tests/unit/tree_interp/
+// cb130_unique_ptr_array_form).
+//
+// C-1a / C-2 (326b2f38, 7425e7b8) killed that reason: an instance owns
+// its own declarations, so `Ptr<int[], Del<int[]>>`'s grafted body
+// re-resolves `del_(ptr_)` with `T` bound and requests the CONCRETE
+// twin itself. This test is the miniature of cb130 that says so in the
+// dump cb130 cannot show (its own `--dump-instantiations` is 34 757
+// lines of std):
+//   * `== Instance: Del<int []>::operator()<int> ==` IS filed — the
+//     twin the destructor actually binds to. Lose it again and this
+//     golden moves instead of the loss hiding behind a hatch.
+//   * NO `Del<T []>::operator()<U>` (or any other) entry keyed on an
+//     unbound parameter.
+// Behaviour is pinned separately by cb130 itself and by
+// tests/unit/tree_interp/c4_bare_renaming_runs.
+template <class T>
+struct Del {
+    template <class U>
+    void operator()(U* p) const { delete[] p; }
+};
+
+template <class T, class D>
+struct Ptr;
+
+template <class T, class D>
+struct Ptr<T[], D> {
+    T* ptr_;
+    D del_;
+    explicit Ptr(T* p) : ptr_(p) {}
+    ~Ptr() { del_(ptr_); }
+    T& operator[](int i) { return ptr_[i]; }
+};
+
+int main() {
+    Ptr<int[], Del<int[]>> a(new int[3]);
+    a[0] = 42;
+    return a[0];
+}

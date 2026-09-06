@@ -34,7 +34,7 @@ classified below, not sampled.
 | semantics/deduce.cpp:1688 `infer_type` | AST-level inference | 103 `return nullptr` exits; 56 call sites in 20 files | #1000, #1032 — a gap is indistinguishable from "not a type" |
 | semantics/resolve_auto.cpp:365/366/373/408 | `auto` deduction | 22 `return false` = leave un-deduced; :404 says *"so downstream lowering surfaces a clean diagnostic"* | **the contract it assumes does not exist** |
 | semantics/bind_capture_types.cpp:156 `pin_local_type_names` | capture-field types | re-pins function-local + class-scope names only | #1031, #997 — anything else stays `(Reference ?)` |
-| semantics/instantiate.cpp:3421 `mapping_binds_dependent_arg` | #854 dependent-key gate | one-sided: `materialize_one` only | `min<T>`, `array<T,…>` bodies still reach IR with `(Reference ?)` params (#991 #992 #1027) |
+| semantics/instantiate.cpp `request_key_is_dependent` | #854 dependent-key rule — asked at the six request ROOTS and ASSERTED at `materialize_one` since #1201 (SCOPE 2 retired) | closed: a dependent key is never filed | `min<T>`, `array<T,…>` bodies still reach IR with `(Reference ?)` params (#991 #992 #1027) |
 | ~~ir/lower_collect.cpp:343~~ → semantics/instantiate.cpp `mapping_is_identity` | class/field collection | ~~dependent array extent stays untyped~~ | #1036 CLOSED — the extent was never the producer: the `elems` cluster lived entirely in the **identity** instance `array<T, N>` (mapping `T -> T`, `N -> N`, filed from `to_array`'s `array<remove_cv_t<T>, N> out{}` once the alias reduced to a bare `T`). Its members are dependent by construction, so `(Field elems ?)` and 11 `subscript: base has no type: elems` + 17 `ambiguous or unresolved name: N` were unavoidable downstream. Refusing the no-op mapping in `materialize_one` — the degenerate member of #854's SCOPE 2, which still admits `U -> T` — removes it at the source. |
 
 ### Consumers — LOUD today (6)
@@ -186,6 +186,17 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
    `(Function` header. Measurement only; the IR is byte-identical
    otherwise (A/B over tree_ir + tree_interp + std/{vector,string,
    iterator,memory}: 1566 files, 0 diffs beyond the token).
+   **History since #1201 (2026-09-06):** with SCOPE 2 of the #854 gate
+   retired, the stamp read 0 over every corpus (0 disagreements with
+   the gate's predicate over 2 987 unit + std inputs), so
+   `Instance::key_is_dependent`, `Function::key_is_dependent`,
+   `stamp_dependent_key_bodies`, `mapping_key_is_dependent` and the
+   ` dependent-key` token were DELETED; the paragraph above describes
+   what they measured while they existed. The census's exemption is
+   now the uninstantiated-primary body scan alone
+   (`Exempt::PrimaryBody`, lower_byval.cpp), and `dependent` in the
+   #1179 pair reads 0 by construction — a dependent key reaching
+   `materialize_one` is an internal invariant violation.
 
    Every instrument now reports `placeholders=N concrete=A dependent=B`
    from ONE code path (`placeholder-census.sh --counts`, called by
@@ -308,7 +319,8 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
      `subrange<<expr>, <expr>, …>::next`, because the injected-class-name
      `subrange` in `subrange r = *this;` is not a dependent `NameRef`.
      Step 4's `Function::key_is_dependent` stamp is the real gate, and it
-     landed with #1179 — but as a MEASUREMENT bit only, stamped after all
+     landed with #1179 — but as a MEASUREMENT bit only (and was retired
+     again by #1201 once it read 0 everywhere), stamped after all
      bodies are lowered (`stamp_dependent_key_bodies`), so a lowering-time
      site still cannot read it and a C5 site that can see a dependent
      instance body still needs a second, independent condition. The second gate is the PRODUCER

@@ -1,0 +1,33 @@
+// #1201 / C-4 rule (a) — A BARE RENAMING IS NOT AN INSTANCE.
+//
+// Was tests/unit/tree_ir/dependent_key_stamp (#1179), which pinned the
+// ` dependent-key` token on `(Function id<U>` as the stamp's only
+// example. That entry existed ONLY because of the #854 gate's SCOPE 2
+// hatch: `call<U>`'s body writes `id<U>(v)` with `U` still unbound, so
+// the request mapping is the pure renaming `T -> U`, and the gate let
+// it through on the argument that a body with one unbound name swapped
+// for another cannot mis-resolve.
+//
+// #1201 retired the hatch, so this file now pins the OPPOSITE, and in
+// the dump that can actually say it — the instance list:
+//   * NO `== Instance: id<U> ==` block. The key names `U`, a parameter
+//     nobody bound, so no use site can ever spell it; its body lowered
+//     with every type untyped (`(Param v ?)`).
+//   * `== Instance: id<int> ==` and `== Instance: call<int> ==` ARE
+//     filed — the real instances, reached when `call<int>` substitutes
+//     `U -> int` and its grafted body requests `id<int>`.
+// The stamp itself is gone with the hatch (`dependent` reads 0 by
+// construction), so there is no token left to pin.
+//
+// The behavioural half — that refusing the request costs the program
+// nothing, because `call<int>` still resolves and runs — is
+// tests/unit/tree_interp/c4_bare_renaming_runs.
+template <class T>
+T id(T v) { return v; }
+
+template <class U>
+U call(U v) { return id<U>(v); }
+
+int plain(int v) { return v; }
+
+int main() { return call<int>(42) + plain(0); }

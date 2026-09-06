@@ -1,0 +1,46 @@
+// #1201 / C-4 rule (a), the BEHAVIOURAL half: refusing to file a bare
+// renaming costs the program nothing, and the armed assertion stays
+// silent on valid code.
+//
+// Every call below is written inside an UNINSTANTIATED PRIMARY body
+// over that primary's own unbound parameter, which is exactly the
+// shape #854's SCOPE 2 used to admit as an instance. Both request
+// roots are covered:
+//   * `id<U>(v)` — an EXPLICIT TemplateId, raised by the instantiator's
+//     own scan queue;
+//   * `deduced(v)` — an implicit deduction, raised by the overload
+//     picker (`materialise_pick`), which is where 75 701 of the unit
+//     corpus's 75 701 refused requests came from before this step.
+//   * `Wrap<U>::get(v)` — a member of a class template, the same
+//     question one scope deeper.
+// None of them is filed. All of them resolve and RUN once `run<int>`
+// substitutes `U -> int` and its grafted body requests the concrete
+// twins.
+//
+// A/B: identical output on cpplet.prefix; what moves is the instance
+// list (tests/unit/instantiations/c4_bare_renaming_not_filed).
+template <class T>
+T id(T v) { return v; }
+
+template <class T>
+T deduced(T v) { return v + 1; }
+
+template <class T>
+struct Wrap {
+    static T get(T v) { return v * 2; }
+};
+
+template <class U>
+U run(U v) {
+    U a = id<U>(v);          // explicit TID over an unbound parameter
+    U b = deduced(a);        // deduction over an unbound parameter
+    U c = Wrap<U>::get(b);   // member of a class template, same shape
+    return c;
+}
+
+int main() {
+    // run<int>(20) = ((20) + 1) * 2 = 42
+    if (run<int>(20) != 42) return 50;   // 50: the chain did not run
+    if (id<char>('a') != 'a') return 51; // 51: the concrete twin broke
+    return 42;
+}

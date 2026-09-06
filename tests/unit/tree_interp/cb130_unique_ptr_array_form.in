@@ -3,6 +3,15 @@
 // unique_ptr(U p)` inside the `unique_ptr<T[], Deleter>` partial
 // spec now materialises on a `new T[N]` argument.
 //
+// #1201: this test was ALSO the named reason for the #854 gate's
+// SCOPE 2 hatch — `~unique_ptr`'s `del_(ptr_)` binding to
+// `default_delete<T[]>::operator()<U>` with `T` unbound. That reason
+// died with C-1a / C-2: the instance's grafted body requests the
+// CONCRETE twin `default_delete<int[]>::operator()<int>` itself, so
+// this test passes with the hatch retired. The twin is pinned in a
+// dump the way this one cannot be (34 757 lines of std) by
+// tests/unit/instantiations/c4_array_deleter_concrete_twin.
+//
 // Two landings:
 //
 //   1. `src/semantics/deduce.cpp`'s `infer_type` learned the
