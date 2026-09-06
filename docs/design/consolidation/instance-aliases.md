@@ -1,6 +1,12 @@
 # Dependent declarations — the root fix for the dependent-key family (C4, variant C)
 
-Status: DESIGN, 2026-09-05 03:30 (night run). Owner decision (2026-09-05):
+Status: LANDED to its floor, 2026-09-06 (nights 1–3): C-1a C-2 C-1b C-3b
+C-3 C-4 C-5 + `PeelNone` + #1173 #1184 (nights 1–2), then #1192 (rule (a)
+ARMED), #1201 (SCOPE 2 retired by MEASUREMENT — the owner decision cost
+nothing: cb130's twin is built since C-1a/C-2 — the refusal at the six
+request roots, the gate an ARMED assertion, `dependent` = 0 by
+construction, the #1179 stamp retired) and C-5a (night 3). Open: C-5b
+(#1193), #1202 #1203 #1204 #1213. Owner decision (2026-09-05):
 only the root fix; gates and census tricks are not fixes. This document
 names the root, the invariant that closes it, and the steps with their
 gates. Numbers marked *recon* come from `run/local/c-recon-report.md`

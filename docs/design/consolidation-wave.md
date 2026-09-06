@@ -9,9 +9,38 @@ one per family): [spellers](consolidation/spellers.md) ·
 in [consolidation/landing-log.md](consolidation/landing-log.md) — history,
 not status. **This file is the status page: §0 is the session start.**
 
-## 0. Session start — status as of 2026-09-03 (HEAD 11ee7134 + the day's landings, §3)
+## 0. Session start — status as of 2026-09-06 (HEAD 4e1df37e + the cleanup commit; night 3 below, the table in §3)
 
-**Where the wave is.** 22 of 29 steps landed (table in §3); every delegable
+**Night 3 (2026-09-05 23:12 → 09-06 ~08:00, 10 h, three Opus slots + the
+server queue) — the dependent-declarations family is at its floor.**
+Four landings, each reviewed adversarially, gated on the server (unit /
+FULL std / sweep / both rungs) and laddered against ONE base with the
+per-function judge: **#1192** f3379b91 (three phase-1 pins — closure
+type, enum type, a class name hidden by its base's inherited CONSTRUCTORS
+— and C-4 rule (a) ARMED: an unresolved NameRef in a key is a refusal;
+round 2 after the ladder's per-function judge caught what unit + full
+std + sweep + an ACCEPT review had all missed: a parameter NAME inside a
+function-type argument read as an unresolved use, `std::function<void(
+string_view message)>` members losing `operator()` whole-program —
+ladder 760 = 724 + 36 vs 822 = 786 + 36), **#1201** f2ca3ff6 (SCOPE 2 of
+the #854 gate DELETED — the owner decision resolved by MEASUREMENT: cb130
+no longer needed the hatch, cost 0 — the refusal moved UP to the six
+request roots behind ONE predicate, `materialize_one`'s dependent-key
+arm is an ARMED internal invariant, the #1179 stamp retired; ladder
+**720 = 720 + 0**, `dependent` reads 0 by construction from here on),
+**#1191** 4f62178c (deduction guides in declarator form parse — four
+stacked parser defects incl. a `consumed` raw-vs-alive hang; ladder
+neutral), **C-5a** 4e1df37e (the ONE engine peels an instance's member
+alias through one environment callback; one of C-5's three STOPPED
+retirements lands byte-clean; five rounds: a dead second callback, a
+silent depth bound, a per-node guard that let cyclic aliases HANG, a
+text key that collided across namespaces — the guard now keys on the
+primary DECLARATION + arguments + member; ladder +5 = own code at
+pre-existing gaps). Final ladder at 4e1df37e: **725 = 725 concrete + 0 dependent / 68 507 functions / 453 with Placeholders** (the per-function judge vs the #1192 ladder: the only two non-lambda gains are C-5a's own — the guard ctor's `stderr` trace and the `deque<unique_ptr<Node>>` initialiser #1214; closures 237 → 238, own lambdas; every pre-existing function at or below its count). `[key-stat]`
+keys.in 368/367 → **288/288**. Filed #1201–#1214. The `scopes` rung is
+unchanged at #1140 — it is the queue now.
+
+**Where the wave is.** 26 of 29 steps landed (table in §3); every delegable
 step is done. B4 / B5 / B7 got their whole-program ladder on 2026-09-03 once
 the server came back: **788 / 67 842 / 503 at 11ee7134** — Placeholders and
 the census by reason+file IDENTICAL to cb7efa8b, +206 functions = the
@@ -30,7 +59,19 @@ byte-identical). The delegation lesson: with the engine and the funnel in
 place, the remaining steps are "route one more site through the existing
 thing" and Opus does them — Fable reads verdicts and ladder deltas.
 
-**Next session, in order:**
+**Next session, in order** (updated 09-06 — items 1–6 below are the
+history of how the list was worked; the LIVE order is: (0) the `scopes`
+rung #1140 as the queue, picking up B residue and C-5b (#1193: the
+scope-walk contract's cb105 refusal + the tree rewrite a speller may not
+do; `alias_reduce_hook`'s alias-template leg) when the rung hits them;
+(1) #1202 (a primary-body parameter name reads UNRESOLVED, not
+DEPENDENT — the arm masks it), #1203 (`decltype` arguments spell as
+`auto`: one key for two types, HIGH), #1204 / #1213 (member-alias
+chains: the silent alias-vocabulary key; the guard's unpinned fallback),
+#1205 (a `char[N]` member from a string literal never copies, HIGH),
+#1207 (guides unranked), #1209 (`consumed` raw-vs-alive in two more
+rules), #1211 #1214; (2) the B residue: `AssignRhs 216`, #1174/#1163,
+catch-by-value; (3) C2, C6, the four remaining A9 data):
 
 1. **Server hygiene (learned 09-03, costs an hour if forgotten).** The gate
    dirs' `origin` is the LOCAL hub `/root/cpplet-hub.git`, not GitHub —
@@ -176,7 +217,11 @@ thing" and Opus does them — Fable reads verdicts and ladder deltas.
    qualification); #1188. The measurement rule the night taught: compare
    the CONCRETE bucket BY FUNCTION per TU, never totals (C-1a's round 1
    hid a +9 inside falling totals). Closes #1066 #1067 #1175 #1176 #1186
-   (done); #991 #992 close with C-4.
+   (done); #991 #992 close with C-4. **Night 3 (09-05/06) closed the
+   family to its floor: #1192 (pins + rule (a) armed), #1201 (SCOPE 2
+   retired, refusal at the roots, the assertion armed, `dependent` = 0 by
+   construction, #1179's stamp retired), C-5a (the engine leg + one
+   retirement; C-5b = #1193 stays open), #1191; the ladder chain in §4.**
 6. Then, unordered: **C2** (stop minting half-types — the `lower_type.cpp`
    producers), **D7** (alias-dedup reconciliation, merge_program vs
    scope_builder), **B6 remainder** (#1127 #1128 #1129 — root causes
@@ -324,12 +369,16 @@ had 0 diffs and no golden moved. Landing evidence per step:
 | C-4 | rule (a): three of four `dependent` residues closed at their sources (`arg_has_no_identity` at the #854 gate — the deduction-guide debris, #1191; #992's explicit prefix; F5's ownerless request refused); rule (b): a per-instance non-type argument folds (cast, enumerator) or is REFUSED loudly, never a bare-name key | done PARTIAL (Opus, 3 review rounds; the SERVER GATE stopped round 2 — the full std trapped std/variant/visit_basic and `holds_alternative<Value*>` was lost: the #992 explicit-prefix rule DROPPED, rule (a) narrowed to non-type positions, the enumerator fold restricted to per-instance enums), ladder 822 = 786 + 36 (concrete −11, 47 decoys gone, +3 own `stderr` prints) | 09-05 | the assertion NOT armed: the residue (35) is SCOPE-2's bare renaming kept on purpose — owner decision; #1192 blocks "unresolved = dependent"; closes #992 #1187 #1189 |
 | C-5 | retirements by the A9 recipe: `reduce_member_alias_args`'s 4 sites + `_all` retired, three reducers STOPPED on evidence (one engine gap, #1193 = C-5a); both depth cuts loud; D7 = one `alias_decls_equivalent` | done PARTIAL (Opus, 1 review round), ladder 833 = 797 + 36 (+3 = own code at pre-existing gaps, +188 own functions) | 09-05 | std captures 0 diffs; #1194 filed |
 | #1184 | a TEMPORARY's cleanup is armed when its constructor RETURNS: `emit_frame_temp_dtors` is THE closer for all five frame-closing routes, `construct_calls_ctor` the ONE predicate for stamping and arming; `byval_param_throw.skip` (#1003) deleted | done (Opus, 2 review rounds), ladder-neutral (833 = 797 + 36, +134 own functions) | 09-05 | 1456 dumps byte-identical (payload stamps only); #1174's two faces and #1163 measured, not fixed; filed #1199 #1200 |
+| #1192 | three phase-1 pins (closure type born after `mark_dependent_names`; enum type pinned at the enclosing class; a class name hidden by its base's inherited CTORS — a lookup bug) + C-4 rule (a) ARMED (`mapping_binds_unresolved_name`); round 2 = a `ParamDecl` contributes its TYPE only (the per-function judge caught `function<void(string_view message)>` losing `operator()` whole-program) | done (Opus, 2 reviews + a delta review) f3379b91 | 760 = 724 + 36 vs 822 = 786 + 36 | keys.in 368 → 342 (26 decoys) |
+| #1201 | SCOPE 2 of the #854 gate DELETED (cb130 measured: the hatch's reason died with C-1a/C-2), the dependent-key refusal at the SIX request roots behind ONE predicate `request_key_is_dependent`, the gate ARMED (loud internal invariant), the #1179 stamp retired (0 disagreements over 2987 inputs), `reject dependent-key` 75 701 → 0 | done (Opus, 1 review; rebased onto #1192 by a merge agent) f2ca3ff6 | **720 = 720 + 0** | keys.in → 315 alone, 289 with #1192 |
+| #1191 | a deduction guide in DECLARATOR form parses (close_frame silhouette `template<…> NAME (`; func_param_rescue's guide context; the rule's `consumed` as a RAW span — an infinite hang; apply_ctad's decayed literal) — ONE `DeductionGuide(TemplateParamList, ParamList, TemplateId)` | done (Opus, 1 review) 4f62178c | 760 (neutral) | #1205–#1210 filed |
+| C-5a | the ONE engine peels an instance's member alias (`peel_alias_target`'s QualifiedName leg → ONE environment callback `reduce_member_alias_for_key`, no registry door); `try_reduce_alias_nameref`'s spelling site RETIRED byte-clean; two retirements STOP with shapes (C-5b); cyclic aliases cut LOUDLY by `MemberExpansionGuard` keyed on the primary Declaration + args + member | done (Opus, 5 rounds / 4 reviews) 4e1df37e | 765 = 729 + 36 vs 760 (+5 own code at pre-existing gaps, #1214) | #1204 #1212 #1213 |
 | `Alias::PeelNone` retired | the datum DELETED: `as_registered()` peels like every other contract; #405's reason died with C-1a/C-2 | done (Opus, 1 review round; rebased onto C-5 by a 3-way apply), ladder 815 = 779 + 36 | 09-05 | concrete −18, all removals (`make_move_iterator` ×4, `std::move` through container aliases ×14); 8 of 1940 captures moved, 0 exit codes; `[key-stat]` unmoved; filed #1197 #1198 |
 | A9 | retire the A4 data (`Reach` first) | **4 of 9 retired** (`Reach`, `qualified_name_per_component`, `fill_strips_nested`, `DefaultsAt`), byte-identical, ladder-neutral; `FillGap` measured TWICE and STOPPED for real (owner allowed a laddered key-move step on 09-04; the full measurement with tests/std/algorithm in the corpus showed the fallback spells a `::std` head with its path where #1025/#989 file it BARE → two std tests regress; the CLASS-nested improvement it also brings is #1172's root fix instead) | fd63b69e 09-03; e7f5c41d 09-04 | `run/local/1049-a9-appendix.md`, `1049-a9b-appendix.md`, `1049-fillgap-appendix.md`; left: `Fallback`, `FillHead`, `TruncatedLeaf`, `strip_filled_set`; `FillGap` is KEPT for a reason (#1172 landed 09-04 and the retirement still regresses std/algorithm: the `::std` head takes `apply_fallback` → `base_of` and never reaches the truncation — spellers.md A9d) |
 | A6 | IR class names fully qualified (#1037): the registry key through `spell_owner_class_prefix`; `Class::leaf` for the 18 source-text consumers; base mem-inits resolved by identity | done (Opus, 2 review rounds), ladder-neutral (852; one message spells `ir::Type`) | 74fac384 09-04 | `run/local/1037-appendix.md` (121-site table); 4 goldens re-blessed; left #1167 |
-| C4 | dependent-key hygiene (#991 #992 #1066 #1067) | **parked — Fable, ladder-gated** | — | `run/local/b4/c4-notes.md` |
+| C4 | dependent-key hygiene (#991 #992 #1066 #1067) | **DONE as the C-1a … C-5a chain + #1192 + #1201** (the assertion armed 09-06) | see the rows above | instance-aliases.md |
 | C2 | stop minting half-types | **open — Fable** | — | untyped.md producers |
-| D7 | alias-dedup reconciliation | **open — Fable** | — | dups.md |
+| D7 | alias-dedup reconciliation | **done in C-5** (`alias_decls_equivalent`, 55f4d255) | — | dups.md |
 | C6 | census as a pre-`lower_to_ir` check | **open** | — | after C2–C5 |
 
 Dependencies still in force: A9 before A6 (A6 moves keys; A9 must measure
@@ -338,10 +387,10 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
 
 ## 4. Gates and measures — current baselines
 
-- `./cpplet-test --suite tests/unit` — **2048/0/5** at 6c189303 (2013 at
-  81291979 + 12 tests of 09-03). FULL std (`./cpplet-test --suite tests/std
-  -j 3`, ~20 min locally) — **869/0/2** at 609d2789 (868 at 3b131f4a; +1 =
-  std/utility/pair_move_only_second) (skips: one pre-existing, plus
+- `./cpplet-test --suite tests/unit` — **2134/0/4** at 4e1df37e (2048/0/5
+  at 6c189303; 2111/0/4 at e1f6092b). FULL std (`./cpplet-test --suite
+  tests/std -j 3`, ~20 min locally) — **871/0/2** at 4e1df37e (869 at
+  609d2789; +1 = std/functional/function_named_param_type, 09-06) (skips: one pre-existing, plus
   `tests/std/vector/converting_elem_ownership.skip` = #1144). The full std
   caught what picked tests missed three times in the wave — it is not
   optional for a widening change.
@@ -349,7 +398,7 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   12–14 TIMEOUTs under Mac load, each re-run alone with
   `tools/self-interp-tu.sh`, rc=0). A TIMEOUT is not a clean TU.
 - `tools/self-interp-ladder.sh` — last good **788 / 67 636 / 503 at
-  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions) = 795 / 68 198 / 509 at e7f5c41d (A9b: histogram identical; +27 functions = #1155's interpreter containers) = **851 / 68 200 / 564 at a77a9883** (the decline flip: +54 loud `initializer of unique_ptr<…>: no callable copy constructor` in the 3 dead `const T&` bodies of `std::vector` × 18 element types, +3 `call target unresolved` = the patch's own new lower_collect.cpp calls hitting the pre-existing gap, `<untyped>.push_back` −1) = 852 / 68 205 / 564 at 5a17608a (#1157: +1 = its own changed `pick_constructor_by_types` call) = **852 / 68 228 / 564 at 74fac384** (A6: histogram identical, one message spells `ir::Type`; +23 own functions) = **859 / 68 231 / 570 at 6c189303** (#1129: +6 = the dead `pair(const pair&)` bodies now loud as `no callable copy`, +1 own-code site) = 859 / 68 231 / 570 with #1172 (census identical: a key-spelling fix whose two moved captures are unit probes) = **861 / 68 241 / 571 with B8 (d)** (+1 `stderr (no decl)` = the census's new `fprintf`, +1 `call target unresolved: f (1 args: a_0)` = the patch's own `std::function<bool(ir::Class*)>` callback instantiating one more `__fn_invoker` body at the pre-existing std/functional gap, 9 → 10). = 859 / 68 231 / 570 with 1172b alone on the base (census identical to the #1172 ladder; the key-head owner walk in `materialize_one`) = 859 / 68 239 / 570 with #1150 alone on the base (census identical; +8 own functions = `contextual_convert`) = **866 = 797 concrete + 69 dependent / 68 328 / 573 with #1179** (the TWO-NUMBER BASELINE for the dependent-declarations steps, 09-05: +7 = the instrument's own code at pre-existing gaps — its `fprintf`, two `std::function` callbacks at the `f (1 args)` gap, an untyped `pair`, `.key_is_dependent` through an untyped pointer, one `method not found`; +89 own functions; whole-program, dependent-key bodies are 8 % of the ladder, not the ~93 % assumed — the debt is the 797) = **840 = 801 + 39 / 68 194 / 547 with C-1a** (dependent −30, 134 decoy functions gone, no NEW reason text; concrete +4 = the `reverse_iterator<iterator|const_iterator>` decoys now requested from INSTANCES under alias-NAME keys — `Alias::PeelNone`, #405, whose retirement C-3 measured — no longer classified dependent by the stamp's peel mode (the patch adds no print — the `stderr` sites are line shifts); 27 Placeholder sites removed) = **828 = 792 + 36 / 68 152 / 536 with C-2** (concrete −9, dependent −3, 42 decoy functions gone, no function gains, only `comp` / compound-assign / `subscript current` counts fell) = **829 = 793 + 36 / 68 301 / 536 with C-1b + C-3b** (one job; +1 concrete = C-3b's own `fold_template_arg_constants(*inst->tree)` call at that function's pre-existing gap, +149 own/real functions) = **830 = 794 + 36 / 68 316 / 537 with C-3** (+1 concrete = the patch's own `std::function` callback at the `f (1 args)` gap, +15 own functions) = **833 = 797 + 36 / 68 504 / 539 with C-5** (night 2; +3 concrete = the patch's own `kAliasDepthExceeded` constant and `[alias-depth]` print at pre-existing gaps, +188 own functions) = 833 = 797 + 36 / 68 638 / 539 with #1184 (identical; +134 own functions) = **815 = 779 + 36 / 68 531 / 525 with `Alias::PeelNone` retired** (concrete −18, all removals: `make_move_iterator` ×4 and `std::move` through container aliases ×14 now resolve) = **822 = 786 + 36 / 68 457 / 527 with C-4** (vs C-5 on the same base: concrete −11, 47 decoy functions gone, +3 own `stderr` prints; `[key-stat]` 372 → 368) Watch reasons:
+  cb7efa8b** = **788 / 67 842 / 503 at 11ee7134** (2026-09-03, 2910 s, 39 GB resident; B4/B5/B7 ladder-neutral, census identical by reason+file) = 788 / 67 842 / 503 with #1127 + A9 (census identical) = **789 / 67 850 / 503 at 4df7cc34** (B8: the +1 is `stderr (no decl)` in lower_byval.cpp, the census's new `fprintf`, #877) = **795 / 68 041 / 509 at 609d2789** (#1128: +6 = two NEW loud reasons, `assignment RHS of unique_ptr<…>: no callable move constructor`, in the dead `pair(const T1&, const T2&)` bodies the removed refusal imaged silently) = **795 / 68 171 / 509 at e747a602** (#1149: histogram identical, +130 functions) = 795 / 68 198 / 509 at e7f5c41d (A9b: histogram identical; +27 functions = #1155's interpreter containers) = **851 / 68 200 / 564 at a77a9883** (the decline flip: +54 loud `initializer of unique_ptr<…>: no callable copy constructor` in the 3 dead `const T&` bodies of `std::vector` × 18 element types, +3 `call target unresolved` = the patch's own new lower_collect.cpp calls hitting the pre-existing gap, `<untyped>.push_back` −1) = 852 / 68 205 / 564 at 5a17608a (#1157: +1 = its own changed `pick_constructor_by_types` call) = **852 / 68 228 / 564 at 74fac384** (A6: histogram identical, one message spells `ir::Type`; +23 own functions) = **859 / 68 231 / 570 at 6c189303** (#1129: +6 = the dead `pair(const pair&)` bodies now loud as `no callable copy`, +1 own-code site) = 859 / 68 231 / 570 with #1172 (census identical: a key-spelling fix whose two moved captures are unit probes) = **861 / 68 241 / 571 with B8 (d)** (+1 `stderr (no decl)` = the census's new `fprintf`, +1 `call target unresolved: f (1 args: a_0)` = the patch's own `std::function<bool(ir::Class*)>` callback instantiating one more `__fn_invoker` body at the pre-existing std/functional gap, 9 → 10). = 859 / 68 231 / 570 with 1172b alone on the base (census identical to the #1172 ladder; the key-head owner walk in `materialize_one`) = 859 / 68 239 / 570 with #1150 alone on the base (census identical; +8 own functions = `contextual_convert`) = **866 = 797 concrete + 69 dependent / 68 328 / 573 with #1179** (the TWO-NUMBER BASELINE for the dependent-declarations steps, 09-05: +7 = the instrument's own code at pre-existing gaps — its `fprintf`, two `std::function` callbacks at the `f (1 args)` gap, an untyped `pair`, `.key_is_dependent` through an untyped pointer, one `method not found`; +89 own functions; whole-program, dependent-key bodies are 8 % of the ladder, not the ~93 % assumed — the debt is the 797) = **840 = 801 + 39 / 68 194 / 547 with C-1a** (dependent −30, 134 decoy functions gone, no NEW reason text; concrete +4 = the `reverse_iterator<iterator|const_iterator>` decoys now requested from INSTANCES under alias-NAME keys — `Alias::PeelNone`, #405, whose retirement C-3 measured — no longer classified dependent by the stamp's peel mode (the patch adds no print — the `stderr` sites are line shifts); 27 Placeholder sites removed) = **828 = 792 + 36 / 68 152 / 536 with C-2** (concrete −9, dependent −3, 42 decoy functions gone, no function gains, only `comp` / compound-assign / `subscript current` counts fell) = **829 = 793 + 36 / 68 301 / 536 with C-1b + C-3b** (one job; +1 concrete = C-3b's own `fold_template_arg_constants(*inst->tree)` call at that function's pre-existing gap, +149 own/real functions) = **830 = 794 + 36 / 68 316 / 537 with C-3** (+1 concrete = the patch's own `std::function` callback at the `f (1 args)` gap, +15 own functions) = **833 = 797 + 36 / 68 504 / 539 with C-5** (night 2; +3 concrete = the patch's own `kAliasDepthExceeded` constant and `[alias-depth]` print at pre-existing gaps, +188 own functions) = 833 = 797 + 36 / 68 638 / 539 with #1184 (identical; +134 own functions) = **815 = 779 + 36 / 68 531 / 525 with `Alias::PeelNone` retired** (concrete −18, all removals: `make_move_iterator` ×4 and `std::move` through container aliases ×14 now resolve) = **822 = 786 + 36 / 68 457 / 527 with C-4** (vs C-5 on the same base: concrete −11, 47 decoy functions gone, +3 own `stderr` prints; `[key-stat]` 372 → 368) = **760 = 724 + 36 / 68 456 / 475 at f3379b91** (#1192 round 2, 09-06: concrete −62, the per-function judge 0 non-lambda gains; round 1 had read 770 = 734 + 36 with TEN real gains in src/preprocessor hidden inside the falling total — the lesson of the night) = **720 = 720 + 0 / 68 340 / 451 with #1201 on f3379b91** (`dependent` 0 by construction; concrete −4; 116 decoy functions gone) = 760 = 724 + 36 with #1191 on f3379b91 (neutral; the closures +2 = its own new lambda at the capture-typing gap) = 765 = 729 + 36 / 68 628 with C-5a on f3379b91 (+5 = own code at pre-existing gaps: a `stderr` trace, `<untyped>.st` ×3 in the callback lambda, one `deque<unique_ptr<Node>>` element initialiser #1214; +172 functions = instances reached under their peeled keys) = **725 = 725 concrete + 0 dependent / 68 507 functions / 453 with Placeholders** (the per-function judge vs the #1192 ladder: the only two non-lambda gains are C-5a's own — the guard ctor's `stderr` trace and the `deque<unique_ptr<Node>>` initialiser #1214; closures 237 → 238, own lambdas; every pre-existing function at or below its count) at 4e1df37e (the four together; vs 822 = 786 + 36 at e1f6092b: concrete −61, dependent −36 by construction). Watch reasons:
   `(Reference ?).begin/.end` (51, #1066), `compound-assign` (25, #991),
   `method not found` (23), `<untyped>.push_back` (19), `p_` (18, #990),
   `stderr` (167, #877 — grows with every new `fprintf(stderr…)` in src/).
@@ -369,7 +418,8 @@ against a fixed key set); C6 after C2–C5; C4 needs the ladder; B8's
   nondeterministic ±1 run to run — not a signal);
   `AssignRhs bad 216` with `exempt memberwise-ctor seed = 1269`
   since B8 (was 1487/1489 with the seed counted); `MaterializeInit bad 4` since B8 (d) (was 7; the 4 = cps_interp.cpp `Value::payload` variant temps) with `exempt dtor-only bitwise copy (ownership.md D5, by design) = 1`; `ThrowObject checked=3607 bad=0 funnel-issued=3607` since #1149. `CPPLET_DBG_UNTYPED=1` exempt/non-exempt totals
-  byte-identical since C5. `[key-stat]` 404 instances / 403 keys (09-04; 449 on 08-28) on
+  byte-identical since C5. `[key-stat]` **288 instances / 288 keys** (09-06 at 4e1df37e; 368/367 at
+  e1f6092b, 404 on 09-04, 449 on 08-28) on
   `run/local/consolidation/spellers-probes/keys.in`; ONE `vector<…>` key on
   `run/local/1024-key3.cpp`.
 - Goldens: 57 dump goldens contain a `<`; A6 will move some — bless per
