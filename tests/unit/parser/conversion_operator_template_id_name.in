@@ -1,0 +1,26 @@
+// #1217 — the conversion-type-id of a conversion operator is kept
+// WHOLE as the OperatorName's one child (the #814 encoding), instead
+// of being flattened into `text` with the template arguments dropped.
+// The four shapes that cannot survive the flat encoding:
+//   `operator W<int>`        — a bare template-id
+//   `operator ns::Q<int>`    — a qualified name ending in one
+//   `operator ns::Tag`       — a qualified name with no arguments
+//   `operator const W<int>&` — a cv-qualified template-id (+ CB-196
+//                              reference wrapper on the return type)
+// The `punct_id` of such an OperatorName is deliberately Invalid —
+// that blank field is what `conv_target_of_operator_name` keys on —
+// so the dump prints a bare `operator` and lets the child show the
+// target, rather than the `operator<punct>` it used to print.
+template <class T> struct W { T v; };
+namespace ns {
+template <class T> struct Q { T v; };
+struct Tag { int v; };
+}
+
+struct S {
+    operator W<int>() const;
+    operator ns::Q<int>() const;
+    operator ns::Tag() const;
+    operator const W<int>&() const;
+    operator int() const;
+};

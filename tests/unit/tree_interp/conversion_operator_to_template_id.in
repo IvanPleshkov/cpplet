@@ -1,0 +1,65 @@
+// #1217 — a conversion operator whose target is a TEMPLATE-ID.
+// `operator W<int>()` used to fold to `(OperatorName operator W)`:
+// the template arguments were dropped, `< int >` stayed as raw
+// siblings in the ClassBody, `conversion-op-decl` never saw its
+// silhouette, the class had NO conversion function at all, and
+// `W<int> r = s;` silently degraded to a bitwise copy of `s` with no
+// diagnostic. Every payload below is offset from the source class's
+// own first field so that degradation cannot pass by accident.
+template <class T> struct W { T v; };
+
+namespace ns { template <class T> struct Q { T v; }; }
+
+struct S {
+    int x = 42;
+    operator W<int>() const { return W<int>{x + 100}; }
+    operator ns::Q<int>() const { return ns::Q<int>{x + 200}; }
+};
+
+// The dependent spelling inside a class template: two instantiations,
+// two DIFFERENT conversions, each picked by its own target type.
+template <class U> struct C {
+    U u;
+    operator W<U>() const { return W<U>{u}; }
+};
+
+int take_w(W<int> w) { return w.v; }
+int take_q(ns::Q<int> q) { return q.v; }
+
+int main() {
+    S s;
+
+    // 1 — the issue's program: copy-init through the template-id
+    // conversion.
+    W<int> r = s;
+    if (r.v != 142) return 50;
+
+    // 2 — the same conversion at a by-value function argument, which
+    // reaches it through overload ranking instead of copy-init.
+    if (take_w(s) != 142) return 51;
+
+    // 3 — a QUALIFIED template-id target, `operator ns::Q<int>()`.
+    // The qualified-name composer folds `ns::Q` before template-id-
+    // typed reaches `ns::Q<int>`, so this pins the second half of the
+    // deferral too.
+    ns::Q<int> q = s;
+    if (q.v != 242) return 52;
+    if (take_q(s) != 242) return 53;
+
+    // 4 — dependent `operator W<U>()`, instantiated twice. Each
+    // instance's conversion must match only its own target.
+    C<int> ci{7};
+    W<int> wi = ci;
+    if (wi.v != 7) return 54;
+
+    C<char> cc{'A'};
+    W<char> wc = cc;
+    if (wc.v != 'A') return 55;
+
+    // 5 — an explicit cast still reaches an `explicit` conversion to a
+    // template-id.
+    W<int> e = static_cast<W<int>>(s);
+    if (e.v != 142) return 56;
+
+    return 42;
+}

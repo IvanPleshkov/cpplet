@@ -50,6 +50,42 @@ bool is_overloadable_punct(PunctuatorId p) {
     }
 }
 
+// #1217 — is the conversion target at `i+1` still only the HEAD of a
+// bigger conversion-type-id? This rule runs in the SKELETON composer
+// ahead of `qualified-name` and `template-id-typed` in the same
+// restart-zero loop (skeleton_compose.cpp), so on the first sweep
+// `operator W<int>` / `operator ns::W<int>` present a bare NameRef or
+// a half-built QualifiedName with the rest of the type still raw
+// siblings. Folding there would file the conversion under the head
+// alone and strand `< int >` in the ClassBody — `conversion-op-decl`
+// never sees its silhouette, the class gets NO conversion function,
+// and `W<int> r = s;` silently degrades to a value-initialised `r`.
+// Declining lets those two composers run; the restart-zero loop then
+// re-enters here with the WHOLE target. Same deferral the
+// `constrained-auto` composer uses for `ns::C auto` / `C<int> auto`.
+bool target_still_growing(Node& p, std::size_t i) {
+    const Node* after = peek(p, i, 2);
+    return is_punct(after, PunctuatorId::Less)
+        || is_punct(after, PunctuatorId::ScopeResolution);
+}
+
+// Does `t` bottom out in a conversion-type-id the ONE shared speller
+// (`spell_conversion_target`, ast.cpp) can put in a symbol-table key?
+// Anything else is not a conversion-operator name and must stay
+// unfolded rather than fold into an OperatorName nothing downstream
+// can spell.
+bool spellable_conversion_target(const Node& t) {
+    const Node* base = &t;
+    while (base->kind == NodeKind::QualifiedType) {
+        if (base->children.size() != 1 || !base->children[0]) return false;
+        base = base->children[0].get();
+    }
+    if (base->kind == NodeKind::BuiltinType) return true;
+    if (base->kind == NodeKind::NameRef) return !base->text.empty();
+    std::string probe;
+    return spell_conversion_target(*base, probe);
+}
+
 // `[operator, <op>]` → OperatorName. `<op>` is one of:
 //   - a single overloadable punctuator (`+`, `<<`, `==`, …) → punct_id
 //   - an empty ParenGroup (for `operator()`)            → punct_id=LeftParen
@@ -172,10 +208,53 @@ public:
             rep->keyword_id = arg->keyword_id;
             rep->type_modifiers = arg->type_modifiers;
         } else if (arg->kind == NodeKind::NameRef) {
+            // #1217 — DEFER while the target is still only the HEAD of
+            // a bigger conversion-type-id. This rule runs in the
+            // SKELETON composer, ahead of `qualified-name` and
+            // `template-id-typed` in the same restart-zero loop
+            // (skeleton_compose.cpp), so on the first sweep
+            // `operator W<int>` and `operator ns::W` present their
+            // target as a BARE NameRef with the rest of the type still
+            // raw siblings. Folding here would file the conversion
+            // under the head alone (`operator W`, `operator ns`) and
+            // strand `< int >` / `:: W` in the ClassBody, which is
+            // exactly #1217: `conversion-op-decl` never sees its
+            // silhouette, the class gets NO conversion function and
+            // `W<int> r = s;` silently degrades to a value-initialised
+            // `r`. Declining lets the two composers that own those
+            // shapes run first; the restart-zero loop then re-enters
+            // here with a TemplateId / QualifiedName argument, which
+            // the branch below claims whole. Same deferral the
+            // `constrained-auto` composer uses for `ns::C auto` /
+            // `C<int> auto`.
+            if (target_still_growing(p, i)) return {};
             // Conversion operator with a user-defined target type:
             // `operator MyClass()`. Stash the type's spelling in
             // `text`; downstream stages compose `operator <text>`.
             rep->text = arg->text;
+        } else if (arg->kind == NodeKind::TemplateId
+                    || arg->kind == NodeKind::QualifiedName) {
+            // #1217 — a conversion-type-id that is a TEMPLATE-ID
+            // (`operator W<int>()`) or a QUALIFIED name, possibly
+            // ending in one (`operator std::string()`, `operator
+            // ns::W<int>()`). Neither flattens into the `text` /
+            // `keyword_id` encoding the bare-name branches use — the
+            // template arguments have nowhere to go, and dropping them
+            // is #1217 — so the whole target rides as the
+            // OperatorName's ONE child, the #814 encoding
+            // `conv_target_of_operator_name` keys on. From there
+            // `conversion-op-decl` deep-copies it into the synthesised
+            // RETURN type (which is what the IR's class -> class
+            // conversion arm matches on, by type identity, not by
+            // name) and `scope_builder` / `lower_collect` spell the
+            // symbol key and the IR handle through the one shared
+            // `spell_conversion_target`.
+            // The same deferral: `ns::W` folds before `template-id-
+            // typed` gets to `ns::W<int>`, so a QualifiedName still
+            // trailed by `<` is only half the conversion-type-id.
+            if (target_still_growing(p, i)) return {};
+            if (!spellable_conversion_target(*arg)) return {};
+            rep->children.push_back(deep_copy(*arg));
         } else if (arg->kind == NodeKind::QualifiedType) {
             // #814 — cv-QUALIFIED conversion target: `operator const
             // char*()`, `operator const MyClass&()`. The two branches
@@ -198,15 +277,7 @@ public:
             // The target must bottom out in a shape the other two
             // branches would have accepted; anything else is not a
             // conversion-operator name and must stay unfolded.
-            const Node* base = arg;
-            while (base->kind == NodeKind::QualifiedType) {
-                if (base->children.size() != 1 || !base->children[0]) {
-                    return {};
-                }
-                base = base->children[0].get();
-            }
-            if (base->kind != NodeKind::BuiltinType
-                && base->kind != NodeKind::NameRef) return {};
+            if (!spellable_conversion_target(*arg)) return {};
             rep->children.push_back(deep_copy(*arg));
         } else if ((arg->kind == NodeKind::TokenStringLit
                      || arg->kind == NodeKind::StringLit)

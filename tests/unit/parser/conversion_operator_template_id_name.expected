@@ -1,0 +1,86 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef W)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef v)))))
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (NameRef Q)
+          (ClassBody struct
+            (VarDecl
+              (NameRef T)
+              (NameRef v)))))
+      (ClassDecl struct
+        (NameRef Tag)
+        (ClassBody struct
+          (VarDecl
+            (BuiltinType int)
+            (NameRef v))))))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (FuncDecl const
+        (TemplateId
+          (NameRef W)
+          (TemplateArgList
+            (BuiltinType int)))
+        (OperatorName operator
+          (TemplateId
+            (NameRef W)
+            (TemplateArgList
+              (BuiltinType int))))
+        (ParamList))
+      (FuncDecl const
+        (TemplateId
+          (QualifiedName
+            (NameRef ns)
+            (NameRef Q))
+          (TemplateArgList
+            (BuiltinType int)))
+        (OperatorName operator
+          (TemplateId
+            (QualifiedName
+              (NameRef ns)
+              (NameRef Q))
+            (TemplateArgList
+              (BuiltinType int))))
+        (ParamList))
+      (FuncDecl const
+        (QualifiedName
+          (NameRef ns)
+          (NameRef Tag))
+        (OperatorName operator
+          (QualifiedName
+            (NameRef ns)
+            (NameRef Tag)))
+        (ParamList))
+      (FuncDecl const
+        (ReferenceType
+          (QualifiedType const
+            (TemplateId
+              (NameRef W)
+              (TemplateArgList
+                (BuiltinType int)))))
+        (OperatorName operator
+          (QualifiedType const
+            (TemplateId
+              (NameRef W)
+              (TemplateArgList
+                (BuiltinType int)))))
+        (ParamList))
+      (FuncDecl const
+        (BuiltinType int)
+        (OperatorName operator int)
+        (ParamList)))))

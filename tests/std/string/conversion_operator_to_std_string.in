@@ -1,0 +1,27 @@
+// #1217 — `operator std::string()`: the conversion-type-id is a
+// QUALIFIED name whose leaf is a class ALIAS (`std::string` ->
+// `basic_string<char, …>`). The operator-name rule used to fold
+// `operator std` and strand `:: string`, so the class had no
+// conversion function; the copy-init below then read `S`'s own
+// payload as a `basic_string` and trapped on a field index.
+#include <string>
+
+struct S {
+    operator std::string() const { return std::string("hi"); }
+};
+
+int take(std::string s) { return static_cast<int>(s.size()); }
+
+int main() {
+    S s;
+
+    // 1 — copy-initialisation through the conversion.
+    std::string a = s;
+    if (a.size() != 2) return 50;
+    if (a[0] != 'h' || a[1] != 'i') return 51;
+
+    // 2 — the same conversion at a by-value function argument.
+    if (take(s) != 2) return 52;
+
+    return 42;
+}

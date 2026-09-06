@@ -642,6 +642,16 @@ void dump(const Node& n, std::ostream& out, int indent) {
                         && n.punct_id == PunctuatorId::Invalid) {
                 // User-defined literal (`operator""_kg`).
                 out << " operator\"\"" << n.ud_suffix;
+            } else if (conv_target_of_operator_name(n)) {
+                // #814 / #1217 — the whole conversion-type-id rides as
+                // the ONE child, which the child dump below prints, so
+                // the name itself is just `operator`. Without this arm
+                // the node falls through to the punctuator spelling
+                // and dumps `operator<punct>` for a `punct_id` that is
+                // deliberately Invalid — the field being blank is
+                // exactly what `conv_target_of_operator_name` keys on,
+                // so the fix is here and NOT a stamp on the node.
+                out << " operator";
             } else if (n.punct_id == PunctuatorId::LeftParen) {
                 out << " operator()";
             } else if (n.punct_id == PunctuatorId::LeftBracket) {
@@ -727,7 +737,16 @@ const Node* conv_target_of_operator_name(const Node& op) {
     if (!op.text.empty() || !op.ud_suffix.empty()) return nullptr;
     if (op.children.size() != 1) return nullptr;
     const Node* t = op.children[0].get();
-    if (!t || t->kind != NodeKind::QualifiedType) return nullptr;
+    // #814 spelled a cv-QUALIFIED target this way; #1217 added the two
+    // shapes that equally cannot be flattened into `text` — a
+    // TEMPLATE-ID (`operator W<int>`) and a QUALIFIED name, which may
+    // itself end in one (`operator std::string`, `operator
+    // ns::W<int>`). Dropping their tail into `text` is what left the
+    // conversion filed under a bare head and never matched.
+    if (!t) return nullptr;
+    if (t->kind != NodeKind::QualifiedType
+        && t->kind != NodeKind::TemplateId
+        && t->kind != NodeKind::QualifiedName) return nullptr;
     return t;
 }
 
@@ -743,6 +762,67 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         t = t->children[0].get();
     }
     if (t->kind == NodeKind::NameRef) {
+        if (t->text.empty()) return false;
+        out.append(t->text.data(), t->text.size());
+        return true;
+    }
+    // #1217 — the two composite spellings a conversion-type-id can
+    // have. Both recurse through THIS function, so the symbol-table
+    // key (`scope_builder`) and the IR handle (`lower_collect`) keep
+    // sharing one speller no matter how deep the target nests.
+    // NOT shared yet: overload.cpp's `conversion_op_name` spells the
+    // same name by hand and answers `{}` for a TemplateId — no
+    // behavioural cost measured today (the IR-side user-conversion
+    // step is return-type keyed, #494/#1150), and the retirement is
+    // #1223, together with the `operator W&` / `operator W` key
+    // collision (the `&` lives on the return type, not here) and the
+    // non-type-argument target `operator W<3>` that this speller does
+    // not yet match.
+    if (t->kind == NodeKind::QualifiedName) {
+        if (t->children.empty()) return false;
+        for (std::size_t i = 0; i < t->children.size(); ++i) {
+            if (!t->children[i]) return false;
+            if (i) out += "::";
+            if (!spell_conversion_target(*t->children[i], out)) return false;
+        }
+        return true;
+    }
+    if (t->kind == NodeKind::TemplateId) {
+        if (t->children.size() != 2 || !t->children[0] || !t->children[1]) {
+            return false;
+        }
+        if (!spell_conversion_target(*t->children[0], out)) return false;
+        const Node& args = *t->children[1];
+        if (args.kind != NodeKind::TemplateArgList) return false;
+        out += '<';
+        for (std::size_t i = 0; i < args.children.size(); ++i) {
+            if (!args.children[i]) return false;
+            if (i) out += ", ";
+            if (!spell_conversion_target(*args.children[i], out)) return false;
+        }
+        out += '>';
+        return true;
+    }
+    if (t->kind == NodeKind::PointerType) {
+        if (t->children.size() != 1 || !t->children[0]) return false;
+        if (!spell_conversion_target(*t->children[0], out)) return false;
+        out += '*';
+        return true;
+    }
+    if (t->kind == NodeKind::ReferenceType) {
+        if (t->children.size() != 1 || !t->children[0]) return false;
+        if (!spell_conversion_target(*t->children[0], out)) return false;
+        // The `&` / `&&` discriminator is `punct_id` (never a separate
+        // node kind); an UNSTAMPED node is undefined, so refuse it
+        // rather than guess a spelling the two readers disagree on.
+        if (t->punct_id == PunctuatorId::Amp) out += '&';
+        else if (t->punct_id == PunctuatorId::LogicalAnd) out += "&&";
+        else return false;
+        return true;
+    }
+    // A non-type template argument (`operator W<3>`): the literal's
+    // own spelling is its identity.
+    if (t->kind == NodeKind::IntegerLit) {
         if (t->text.empty()) return false;
         out.append(t->text.data(), t->text.size());
         return true;

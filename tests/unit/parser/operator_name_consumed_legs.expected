@@ -31,7 +31,7 @@
         (PointerType
           (QualifiedType const
             (BuiltinType char)))
-        (OperatorName operator<punct>
+        (OperatorName operator
           (QualifiedType const
             (BuiltinType char)))
         (ParamList))
