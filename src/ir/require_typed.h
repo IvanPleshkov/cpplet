@@ -123,5 +123,33 @@ struct ClassOf {
 
 ClassOf class_of_operand(const IrNode& expr);
 
+// #1140 — the MEMBER-ACCESS OBJECT contract. `class_of_operand` peels
+// ONE Pointer *or* Reference level, which is what a subscript base or
+// an argument slot wants; a member-access OBJECT is not that. By
+// [expr.ref]/1 `E1->E2` is defined as `(*E1).E2`, so by the time a
+// receiver reaches the class test the pointer has ALREADY been
+// dereferenced — peeling a second one reads `S**` as an `S` object and
+// runs `S`'s members (and its DESTRUCTOR, via `p->~T()` with `T = S*`
+// inside `allocator_traits::construct`) on a pointer-sized value. This
+// answers the same three ways for a Reference and a direct Struct, and
+// `No` for a Pointer: a pointer is never an object of the pointee's
+// class. Same family as #1125 / lower_expr.cpp's conversion-operator
+// guard, hoisted out of the two receiver sites that need it.
+ClassOf class_of_object_operand(const IrNode& expr);
+
+// #1140 — the result type of a `*`, explicit or the one `->` emits.
+// `*` takes a POINTER, so the operand's lvalue-to-rvalue peel comes
+// FIRST and the pointer deref second. Peeling ONE level of "Pointer or
+// Reference" is one short for the `T*&` any reference-returning
+// accessor hands back (`operator[]`, `front()`, `*it`): `*v[0]` typed
+// `T*` instead of `T`, so a second `*` over it picked the BUILT-IN
+// deref instead of `T::operator*` (a null read at run time), a
+// built-in `==` over it saw the pointee's class ("no implicit
+// conversion from 'T' to a built-in operand type"), and `v[0]->m`
+// indexed `T`'s fields out of a pointer. Returns null when the operand
+// is not a pointer after that peel, so a caller keeps its own
+// fallback.
+TypePtr deref_result_type(TypePtr operand_type);
+
 }  // namespace detail
 }  // namespace ir

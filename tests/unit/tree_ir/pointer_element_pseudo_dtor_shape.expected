@@ -1,0 +1,98 @@
+(Module
+  (Class S
+    (Field m (Int 32 signed))
+    (Methods ~S))
+  (Class Slots<S*>
+    (Field d (Array (Pointer (Struct S)) 2))
+    (Methods operator[] ~Slots<S*>))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess S.m
+              (UnaryOp Deref
+                (VarRef this)))
+            (UnaryOp Neg
+              (IntConst 1)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct S))
+    (Local q (Pointer (Struct S)))
+    (Local pp (Pointer (Pointer (Struct S))))
+    (Local s (Struct Slots<S*>))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (FieldAccess S.m
+                (VarRef a))
+              (IntConst 3))))
+        (VarDecl q
+          (UnaryOp AddrOf
+            (VarRef a)))
+        (VarDecl pp
+          (UnaryOp AddrOf
+            (VarRef q)))
+        (ExprStmt
+          (Call destroy_one<S*>
+            (LValueToRValue
+              (VarRef pp))))
+        (VarDecl s)
+        (ExprStmt
+          (Assign
+            (Subscript
+              (FieldAccess Slots<S*>.d
+                (VarRef s))
+              (IntConst 0))
+            (UnaryOp AddrOf
+              (VarRef a))))
+        (Return
+          (LValueToRValue
+            (FieldAccess S.m
+              (UnaryOp Deref
+                (LValueToRValue
+                  (Call operator[]
+                    (UnaryOp AddrOf
+                      (VarRef s))
+                    (IntConst 0)))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Slots<S*>
+              (UnaryOp AddrOf
+                (VarRef s))))
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function Slots<S*>::operator[]
+    (Returns (Reference (Pointer (Struct S))))
+    (Param this (Pointer (Struct Slots<S*>)))
+    (Param i (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (Subscript
+              (FieldAccess Slots<S*>.d
+                (UnaryOp Deref
+                  (VarRef this)))
+              (LValueToRValue
+                (VarRef i))))))))
+  (Function destroy_one<S*>
+    (Returns (Void))
+    (Param p (Pointer (Pointer (Struct S))))
+    (Body
+      (Block
+        (ExprStmt
+          (IntConst 0)))))
+  (Function Slots<S*>::~Slots<S*>
+    (Returns (Void))
+    (Param this (Pointer (Struct Slots<S*>)))
+    (Body
+      (Block)))
+  (Entry main))

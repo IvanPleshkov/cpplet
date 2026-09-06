@@ -1,0 +1,105 @@
+// #1140 — a POINTER to a class is not an object of that class.
+// `class_of_operand` peels one Pointer *or* Reference level; the
+// member-access / member-call receiver sites used it AFTER the `->`
+// arm had already emitted the deref, so an `S**` receiver read as an
+// `S` object and ran S's members — including its DESTRUCTOR, which is
+// how `p->~T()` with `T = S*` (allocator_traits::construct on a
+// `vector<unique_ptr<X>*>` element) ran `~unique_ptr<X>` on a
+// pointer-sized value. No std/ headers: the shapes are hand-rolled.
+
+int g_dtors = 0;
+
+struct Cls {
+    int m;
+    ~Cls() { ++g_dtors; }
+};
+
+struct Plain { int x; };
+
+// The exact std shape: `allocator_traits::construct` does `p->~T()`
+// before the placement-new. With `T` a POINTER type this is a scalar
+// pseudo-destructor call and must be a no-op ([expr.call]/5).
+template<class T>
+void destroy_one(T* p) { p->~T(); }
+
+// A hand-rolled `vector<Cls*>`-alike: element type is a pointer, so
+// nothing here owns a `Cls`.
+template<class T>
+struct Slots {
+    T d[4];
+    int n = 0;
+    void push(T v) { destroy_one(&d[n]); d[n] = v; ++n; }
+    T& operator[](int i) { return d[i]; }
+};
+
+struct Holder { Cls* p; };
+
+// A class with `operator*`, so `*(*w[0])` is two DIFFERENT derefs:
+// the built-in one on the `Box*&` element, then `Box::operator*`.
+struct Box {
+    int v;
+    int& operator*() { return v; }
+    explicit operator bool() const { return v != 0; }
+};
+
+int take_rref(Cls*&& q) { return q->m; }
+int take_cref(Cls* const& q) { return q->m; }
+
+int main() {
+    // 1. pseudo-destructor on a pointer element must not touch the
+    //    pointee (`T = Plain*`, a class with no user dtor).
+    Plain a{7};
+    Plain* pa = &a;
+    Plain** ppa = &pa;
+    destroy_one(ppa);
+    if (a.x != 7) return 50;
+
+    {
+        Cls c{11};
+        Cls c2{22};
+        if (g_dtors != 0) return 51;
+
+        // 2. a container of POINTERS: pushing must run no dtor.
+        Slots<Cls*> s;
+        s.push(&c);
+        s.push(&c2);
+        if (g_dtors != 0) return 52;
+        if (s[0] != &c) return 53;
+        if (s[0]->m != 11) return 54;
+        if (s[1]->m != 22) return 55;
+
+        // 3. aggregate init of a struct holding `Cls*` from `&c`.
+        Holder h{&c};
+        if (h.p->m != 11) return 56;
+        if (g_dtors != 0) return 57;
+
+        // 4. pointer parameters, forwarding-style and by const ref.
+        if (take_rref(&c) != 11) return 58;
+        if (take_cref(&c2) != 22) return 59;
+        if (g_dtors != 0) return 60;
+
+        // 5. a pointer to a class OBJECT stored, then dereferenced:
+        //    `(*q)->m` — two levels, only the object level is a class.
+        Cls* pc = &c;
+        Cls** q = &pc;
+        if ((*q)->m != 11) return 61;
+        if (g_dtors != 0) return 62;
+
+        // 6. `*(*w[0])` — the element is a `Box*&`, so the inner `*`
+        //    must type `Box`, not `Box*`. It used to type one level
+        //    short, which picked the BUILT-IN deref for the outer `*`
+        //    (a null read) and made a built-in `==` over it see a
+        //    class operand ("'operator bool' is explicit").
+        Box bx{42};
+        Slots<Box*> w;
+        w.push(&bx);
+        if (w[0] != &bx) return 64;
+        if (*(*w[0]) != 42) return 65;
+        bool ok = (1 == 1 && *(*w[0]) == 42);
+        if (!ok) return 66;
+    }
+    // Only `c` and `c2` themselves are destroyed — the container of
+    // pointers owns nothing.
+    if (g_dtors != 2) return 63;
+    return 42;
+}

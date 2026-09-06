@@ -1,0 +1,87 @@
+// #1140 — the `scopes` self-interp rung's mechanism 6, in std shapes.
+// The element type is a POINTER to a class, so the container owns
+// nothing: `allocator_traits::construct` does `p->~T()` before its
+// placement-new, and with `T = unique_ptr<X>*` that is a scalar
+// pseudo-destructor ([expr.call]/5), a NO-OP. It used to run
+// `~unique_ptr<X>` on the pointer value and trap in `FieldAccess`.
+#include <functional>
+#include <map>
+#include <memory>
+#include <vector>
+
+int g_dtors = 0;
+struct Cls {
+    int m;
+    ~Cls() { ++g_dtors; }
+};
+
+int main() {
+    // 1. the exact rung shape: vector<unique_ptr<int>*>::push_back.
+    {
+        std::vector<std::unique_ptr<int>*> v;
+        std::unique_ptr<int> p(new int(42));
+        v.push_back(&p);
+        if (v.size() != 1) return 50;
+        if (v[0] != &p) return 51;
+        if (v[0]->get() == nullptr) return 52;   // 2. read-back via ->get()
+        if (*(v[0]->get()) != 42) return 53;
+        if (p.get() == nullptr) return 54;       // p still owns its int
+        // 3. emplace_back of the same pointer element.
+        std::unique_ptr<int> p2(new int(7));
+        v.emplace_back(&p2);
+        if (v.size() != 2) return 55;
+        if (*(v[1]->get()) != 7) return 56;
+        // 4. `unique_ptr<X>*` stored, then dereferenced.
+        std::unique_ptr<int>* q = v[0];
+        if (*(*q) != 42) return 57;
+        // and straight off the element: the inner `*` must type
+        // `unique_ptr<int>`, so the outer one picks its `operator*`.
+        if (*(*v[0]) != 42) return 72;
+    }
+
+    // 5. vector<Cls*> — the vector's death must destroy no Cls.
+    {
+        Cls a{1};
+        Cls b{2};
+        if (g_dtors != 0) return 58;
+        {
+            std::vector<Cls*> w;
+            w.push_back(&a);
+            w.push_back(&b);
+            if (g_dtors != 0) return 59;
+            if (w[0]->m != 1) return 60;
+            if (w[1]->m != 2) return 61;
+        }
+        if (g_dtors != 0) return 62;             // the vector owned nothing
+    }
+    if (g_dtors != 2) return 63;                 // only a and b themselves
+
+    // 6. map<int, Cls*> — the mapped type is a pointer too.
+    g_dtors = 0;
+    {
+        Cls c{9};
+        {
+            std::map<int, Cls*> m;
+            m[1] = &c;
+            if (m.size() != 1) return 64;
+            if (m[1]->m != 9) return 65;
+            if (g_dtors != 0) return 66;
+        }
+        if (g_dtors != 0) return 67;
+    }
+    if (g_dtors != 1) return 68;
+
+    // 7. std::function<void(Cls*)> called with `&c`.
+    g_dtors = 0;
+    {
+        Cls c{5};
+        int seen = 0;
+        std::function<void(Cls*)> f = [&seen](Cls* q) { seen = q->m; };
+        f(&c);
+        if (seen != 5) return 69;
+        if (g_dtors != 0) return 70;
+    }
+    if (g_dtors != 1) return 71;
+
+    return 42;
+}

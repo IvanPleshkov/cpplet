@@ -1592,13 +1592,15 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         // AddrOf: result is `pointer-to-operand`. Deref: result
         // is the pointee. Inc/dec keep the operand's type
         // (a pointer stays a pointer; an int stays an int).
+        // #1140 — `*` takes a POINTER: the lvalue-to-rvalue peel
+        // first, the pointer deref second (require_typed.h). Null
+        // when the operand is not a pointer after that peel.
+        const TypePtr deref_ty = (op == UnOp::Deref)
+            ? deref_result_type(operand->type) : nullptr;
         if (op == UnOp::AddrOf && operand->type) {
             out->type = module_->types.pointer_to(operand->type);
-        } else if (op == UnOp::Deref && operand->type
-                   && (operand->type->kind == TypeKind::Pointer
-                        || operand->type->kind == TypeKind::Reference)
-                   && operand->type->pointee) {
-            out->type = operand->type->pointee;
+        } else if (deref_ty) {
+            out->type = deref_ty;
         } else {
             out->type = operand->type;
         }
@@ -2077,11 +2079,11 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
         }
         auto deref = make_node(IrKind::UnaryOp, n);
         deref->un_op = UnOp::Deref;
-        if (obj_ir->type
-            && (obj_ir->type->kind == TypeKind::Pointer
-                 || obj_ir->type->kind == TypeKind::Reference)
-            && obj_ir->type->pointee) {
-            deref->type = obj_ir->type->pointee;
+        // #1140 — see the twin in lower_call.cpp: the lvalue-to-rvalue
+        // peel comes first, THEN the pointer deref, or a `T*&` receiver
+        // (`v[0]->m`) types the object one indirection short.
+        if (TypePtr dt = deref_result_type(obj_ir->type)) {
+            deref->type = dt;
         }
         // #1050 B8 — the `->` object is a pointer, never an owner.
         obj_ir = decay(std::move(obj_ir), "`->` object", n);
@@ -2091,7 +2093,12 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
     // C1 of #1051 — one of the 51 class-deciding consumers. Today
     // `Unknown` still takes the same exit as `No` (the Placeholder
     // below already names the untyped receiver); C5 splits them.
-    Class* cls = class_of_operand(*obj_ir).class_or_null_folding_unknown();
+    // #1140 — the OBJECT contract, not the operand one: the `->` arm
+    // above has already emitted the deref, so a receiver still typed
+    // `Pointer` here is an `S**`, not an `S`. `class_of_operand` would
+    // peel that second level and index `S`'s fields out of a pointer.
+    Class* cls =
+        class_of_object_operand(*obj_ir).class_or_null_folding_unknown();
     if (!cls) {
         // #979 — name the receiver's IR type and the field being
         // accessed instead of a bare bucket.

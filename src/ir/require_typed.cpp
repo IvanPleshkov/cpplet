@@ -124,5 +124,41 @@ ClassOf class_of_operand(const IrNode& expr) {
     return ClassOf{ClassAnswer::No, nullptr};
 }
 
+// #1140 — see the header. The member-access OBJECT contract: a
+// Reference is transparent (a `T&` receiver IS the object), a Pointer
+// is not.
+ClassOf class_of_object_operand(const IrNode& expr) {
+    if (!expr.type) return ClassOf{ClassAnswer::Unknown, nullptr};
+    TypePtr t = expr.type;
+    if (t->kind == TypeKind::Reference) {
+        if (!t->pointee) {
+            // A half-type `(Reference ?)` — the referent could have
+            // been anything, so the question is unanswered.
+            return ClassOf{ClassAnswer::Unknown, nullptr};
+        }
+        t = t->pointee;
+    }
+    if (t->kind == TypeKind::Struct) {
+        if (!t->class_def) return ClassOf{ClassAnswer::Unknown, nullptr};
+        return ClassOf{ClassAnswer::Yes, t->class_def};
+    }
+    // Every other KNOWN type, Pointer included, is not a class object.
+    return ClassOf{ClassAnswer::No, nullptr};
+}
+
+// #1140 — see the header.
+TypePtr deref_result_type(TypePtr t) {
+    if (!t) return nullptr;
+    if (t->kind == TypeKind::Reference && t->pointee
+        && t->pointee->kind == TypeKind::Pointer && t->pointee->pointee) {
+        t = t->pointee;
+    }
+    if ((t->kind == TypeKind::Pointer || t->kind == TypeKind::Reference)
+        && t->pointee) {
+        return t->pointee;
+    }
+    return nullptr;
+}
+
 }  // namespace detail
 }  // namespace ir

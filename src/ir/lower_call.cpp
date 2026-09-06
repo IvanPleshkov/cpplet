@@ -3344,11 +3344,16 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             }
             auto deref = make_node(IrKind::UnaryOp, callee);
             deref->un_op = UnOp::Deref;
-            if (obj_ir->type
-                && (obj_ir->type->kind == TypeKind::Pointer
-                     || obj_ir->type->kind == TypeKind::Reference)
-                && obj_ir->type->pointee) {
-                deref->type = obj_ir->type->pointee;
+            // #1140 — `->` takes a POINTER, so the operand's
+            // lvalue-to-rvalue peel comes FIRST and the pointer deref
+            // second. Peeling ONE level of "Pointer or Reference" is
+            // one short for the `T*&` an `operator[]` / any
+            // reference-returning accessor hands back: `v[0]->m` typed
+            // the object `T*` instead of `T`, and only
+            // `class_of_operand`'s extra pointer peel hid it — the same
+            // peel that read `S**` as an `S`.
+            if (TypePtr dt = deref_result_type(obj_ir->type)) {
+                deref->type = dt;
             }
             obj_ir = to_rvalue(std::move(obj_ir));
             deref->children.push_back(std::move(obj_ir));
@@ -3357,7 +3362,17 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // C1 of #1051 — `Unknown` (an untyped receiver) still takes the
         // same exit as a KNOWN non-class type, as `class_of` did,
         // EXCEPT at the pseudo-destructor no-op below, which C5 armed.
-        Class* cls = class_of_operand(*obj_ir).class_or_null_folding_unknown();
+        // #1140 — the OBJECT contract (require_typed.h): the `->`
+        // arm above already emitted the deref, so a receiver still
+        // typed `Pointer` is a pointer-to-pointer-to-class, not an
+        // object. `class_of_operand` peels that second level and runs
+        // the pointee's members on a pointer value — which is how
+        // `p->~T()` with `T = S*` (`allocator_traits::construct` on a
+        // `vector<unique_ptr<X>*>` element) ran `~unique_ptr<X>` on the
+        // pointer. Answering `No` here routes it to the [expr.call]/5
+        // scalar pseudo-destructor no-op just below, which is correct.
+        Class* cls =
+            class_of_object_operand(*obj_ir).class_or_null_folding_unknown();
         if (!cls) {
             // C5 of #1051 — the [expr.call]/5 no-op is for a receiver
             // whose type is KNOWN and scalar. An UNTYPED receiver is

@@ -1,0 +1,32 @@
+// #1140 — the IR shape behind `vector<unique_ptr<X>*>::push_back`,
+// with no std/ headers so the golden stays readable.
+//
+// `destroy_one<S*>`: `p->~T()` with `T` a POINTER type is a scalar
+// pseudo-destructor ([expr.call]/5). Its body must be the void no-op
+// (`IntConst 0`), NOT a `Call ~S` — the receiver `*p` is an `S*`, and
+// a pointer is not an object of the pointee's class.
+//
+// `s[0]->m` in main, where `operator[]` returns `S*&`. The `->`
+// takes a POINTER, so the lvalue-to-rvalue peel comes first and the
+// pointer deref second; the FieldAccess parent must be typed
+// `(Struct S)`, never `(Pointer (Struct S))`.
+struct S { int m; ~S() { m = -1; } };
+
+template<class T>
+void destroy_one(T* p) { p->~T(); }
+
+template<class T>
+struct Slots {
+    T d[2];
+    T& operator[](int i) { return d[i]; }
+};
+
+int main() {
+    S a{3};
+    S* q = &a;
+    S** pp = &q;
+    destroy_one(pp);
+    Slots<S*> s;
+    s.d[0] = &a;
+    return s[0]->m;
+}
