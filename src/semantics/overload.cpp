@@ -5509,66 +5509,119 @@ const Declaration* try_member_operator(SymbolTable& st,
         }
         return false;
     };
-    if (probe->kind == NodeKind::NameRef) {
-        class_path.push_back(probe->text);
-    } else if (probe->kind == NodeKind::QualifiedName) {
-        // Multi-component qualified path. Try with TemplateId
-        // components canonicalised first (CB-81 — needed for
-        // `outer<int>::iter` to land on the nested instance). If
-        // that path lookup fails, fall through to the legacy
-        // single-component-of-head extraction so existing
-        // single-step shapes (`n::size_type`) continue to resolve
-        // through the primary-template path.
-        for (const auto& c : probe->children) {
-            if (!c) { class_path.clear(); break; }
-            if (!push_component(*c)) { class_path.clear(); break; }
-        }
-    } else if (probe->kind == NodeKind::TemplateId
-               && !probe->children.empty()
-               && probe->children[0]) {
-        // Plain TemplateId receiver (e.g. `vector<int>`). Use the
-        // primary's bare name as the lookup key — mirrors
-        // `resolve_member_call`. The picker handles the
-        // template-vs-instance ranking when ordinary lookup lands
-        // on the primary Type Decl.
-        if (probe->children[0]->kind == NodeKind::NameRef) {
-            class_path.push_back(probe->children[0]->text);
-        } else if (probe->children[0]->kind == NodeKind::QualifiedName) {
-            for (const auto& c : probe->children[0]->children) {
-                if (c && c->kind == NodeKind::NameRef) {
-                    class_path.push_back(c->text);
+    // #1235 — the operand's type name may be a type ALIAS (`using
+    // NodePtr = std::unique_ptr<Node>;`). The looked-up Declaration is
+    // then the alias, which carries no member scope, and this search
+    // used to give up right here: `*ty` never pinned
+    // `unique_ptr::operator*`, so the expression stayed UNTYPED and
+    // `pick_best` declined every overload set with more than one
+    // candidate — `canonical::spell(*ty, out)` in cpplet's own
+    // instantiate.cpp was left unresolved. Chase the alias target and
+    // retry, bounded, exactly like the #729 loop in
+    // `resolve_member_call`. Names inside an alias's target are
+    // written in the ALIAS'S OWN scope (`using string =
+    // basic_string<...>` spells a bare `basic_string` only resolvable
+    // from inside std), so each hop looks up from there.
+    const Declaration* class_d = nullptr;
+    Scope* lookup_from = const_cast<Scope*>(scope);
+    for (int hop = 0; hop < 4; ++hop) {
+        class_path.clear();
+        if (probe->kind == NodeKind::NameRef) {
+            class_path.push_back(probe->text);
+        } else if (probe->kind == NodeKind::QualifiedName) {
+            // Multi-component qualified path. Try with TemplateId
+            // components canonicalised first (CB-81 — needed for
+            // `outer<int>::iter` to land on the nested instance). If
+            // that path lookup fails, fall through to the legacy
+            // single-component-of-head extraction so existing
+            // single-step shapes (`n::size_type`) continue to resolve
+            // through the primary-template path.
+            for (const auto& c : probe->children) {
+                if (!c) { class_path.clear(); break; }
+                if (!push_component(*c)) { class_path.clear(); break; }
+            }
+        } else if (probe->kind == NodeKind::TemplateId
+                   && !probe->children.empty()
+                   && probe->children[0]) {
+            // Plain TemplateId receiver (e.g. `vector<int>`). Use the
+            // primary's bare name as the lookup key — mirrors
+            // `resolve_member_call`. The picker handles the
+            // template-vs-instance ranking when ordinary lookup lands
+            // on the primary Type Decl.
+            if (probe->children[0]->kind == NodeKind::NameRef) {
+                class_path.push_back(probe->children[0]->text);
+            } else if (probe->children[0]->kind
+                           == NodeKind::QualifiedName) {
+                for (const auto& c : probe->children[0]->children) {
+                    if (c && c->kind == NodeKind::NameRef) {
+                        class_path.push_back(c->text);
+                    }
                 }
             }
         }
-    }
-    if (class_path.empty()) return nullptr;
-    LookupRequest class_req;
-    class_req.path = class_path;
-    class_req.from_scope = const_cast<Scope*>(scope);
-    class_req.kind = LookupKind::Ordinary;
-    LookupResult class_res = lookup(st, class_req);
-    const Declaration* class_d = nullptr;
-    if (class_res.found_any() && !class_res.is_ambiguous) {
-        for (const Declaration* d : class_res.candidates) {
-            if (d && d->kind == DeclKind::Type) { class_d = d; break; }
+        if (class_path.empty()) return nullptr;
+        LookupRequest class_req;
+        class_req.path = class_path;
+        class_req.from_scope = lookup_from;
+        class_req.kind = LookupKind::Ordinary;
+        LookupResult class_res = lookup(st, class_req);
+        class_d = nullptr;
+        if (class_res.found_any() && !class_res.is_ambiguous) {
+            for (const Declaration* d : class_res.candidates) {
+                if (d && d->kind == DeclKind::Type) { class_d = d; break; }
+            }
         }
+        // Fallback: when ordinary path lookup couldn't find the class
+        // (the receiver type is a NameRef pinned to a nested Type
+        // inside a class-template primary — `auto b = l.begin();`
+        // deduces to the primary's `iter` since the instance
+        // instantiates lazily), use the NameRef's `resolved_decl`
+        // directly. CB-81 — without this the member-operator dispatch
+        // falls through to a primitive struct comparison for any
+        // nested-iterator type whose declaration site is inside a
+        // class template body.
+        if (!class_d
+            && probe->kind == NodeKind::NameRef
+            && probe->resolved_decl
+            && probe->resolved_decl->kind == DeclKind::Type) {
+            class_d = probe->resolved_decl;
+        }
+        if (!class_d) return nullptr;
+        if (class_d->introduced_scope) break;
+        // An alias Declaration — retarget `probe` at what it names and
+        // go around. A TemplateId target also feeds the instance
+        // lookup below, which is what lets `NodePtr` reach
+        // `unique_ptr<Node>::operator*` rather than the primary's.
+        if (!class_d->ast_node) return nullptr;
+        const Node& ad = *class_d->ast_node;
+        const Node* tgt = nullptr;
+        if (ad.kind == NodeKind::UsingAliasDecl
+            && ad.children.size() >= 2) {
+            tgt = ad.children[1].get();
+        } else if (ad.kind == NodeKind::TypedefDecl
+                   && !ad.children.empty()) {
+            tgt = ad.children[0].get();
+        }
+        if (!tgt) return nullptr;
+        // Keep the cv-qualification the alias itself adds (`using CP =
+        // const P;`) so the const/non-const member narrowing below
+        // still sees a const receiver.
+        for (const Node* q = tgt;
+             q && (q->kind == NodeKind::ReferenceType
+                    || q->kind == NodeKind::QualifiedType);
+             q = q->children.empty() ? nullptr : q->children[0].get()) {
+            if (q->kind == NodeKind::QualifiedType
+                && q->keyword_id == KeywordId::Const) {
+                lhs_is_const = true;
+            }
+        }
+        probe = &strip_cv_ref(*tgt);
+        if (class_d->owning_scope) {
+            lookup_from = const_cast<Scope*>(class_d->owning_scope);
+        }
+        class_d = nullptr;
     }
-    // Fallback: when ordinary path lookup couldn't find the class
-    // (the receiver type is a NameRef pinned to a nested Type inside
-    // a class-template primary — `auto b = l.begin();` deduces to
-    // the primary's `iter` since the instance instantiates lazily),
-    // use the NameRef's `resolved_decl` directly. CB-81 — without
-    // this the member-operator dispatch falls through to a
-    // primitive struct comparison for any nested-iterator type
-    // whose declaration site is inside a class template body.
-    if (!class_d
-        && probe->kind == NodeKind::NameRef
-        && probe->resolved_decl
-        && probe->resolved_decl->kind == DeclKind::Type) {
-        class_d = probe->resolved_decl;
-    }
-    if (!class_d) return nullptr;
-    if (!class_d->introduced_scope) return nullptr;
+    if (!class_d || !class_d->introduced_scope) return nullptr;
     // For class templates, `introduced_scope` is the TemplateParams
     // wrapper — the actual member scope is the Class child. Walk one
     // level down to land on the Class scope (mirrors

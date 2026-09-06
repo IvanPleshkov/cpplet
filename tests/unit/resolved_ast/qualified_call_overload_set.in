@@ -1,0 +1,34 @@
+// #1235 — the candidate set of a QUALIFIED call is the named scope's
+// own overload set. `c::spell(*ty, out)` must pin the 2-arg
+// `c::spell`, and `c::spell(*ty, out, 1)` the 3-arg one, even though
+// the argument dereferences an ALIAS-typed class-template instance and
+// an unrelated `spell` sits in the anonymous namespace. The pins to
+// watch are the `-> spell@...` chips on the two QualifiedName callees
+// and the `-> operator*@...` chip on each argument.
+struct Node { int x; };
+
+namespace n {
+template <class T>
+struct Ptr {
+    T* p;
+    T& operator*() const noexcept { return *p; }
+};
+}
+
+using NodePtr = n::Ptr<Node>;
+
+namespace c {
+bool spell(const Node& v, int& out);
+bool spell(const Node& v, int& out, int extra);
+}
+
+namespace {
+bool spell(const Node& v, int& out);
+}
+
+int probe(NodePtr& ty) {
+    int out = 0;
+    if (!c::spell(*ty, out)) return 7;
+    if (!c::spell(*ty, out, 1)) return 8;
+    return 3;
+}

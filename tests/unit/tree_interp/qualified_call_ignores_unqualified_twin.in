@@ -1,0 +1,68 @@
+// #1235 — a QUALIFIED call `c::spell(*ptr, out)` whose first argument
+// dereferences an ALIAS-typed smart pointer must bind to the named
+// namespace's own 2-arg overload. Before the fix the alias hid the
+// class-template instance from `try_member_operator` /
+// `substitute_member_ret`, `*ptr` stayed untyped, `pick_best` declined
+// the 3-candidate set, and the IR layer rescued the call by leaf NAME
+// — landing on the unrelated anonymous-namespace `spell` below (this
+// is exactly what cpplet's own instantiate.cpp did until 08dc2c7a
+// deleted that twin and three sites became Placeholders).
+struct Node { int x; };
+
+namespace n {
+template <class T>
+struct Ptr {
+    T* p;
+    T& operator*() const noexcept { return *p; }
+};
+}
+
+using NodePtr = n::Ptr<Node>;
+
+namespace c {
+struct Contract { int q; };
+bool spell(const Node& v, const Contract& ct, int& out) {
+    out = ct.q;
+    return true;
+}
+bool spell(const Node& v, int& out) {
+    out = v.x + 10;
+    return true;
+}
+bool spell(const Node& v, int& out, int extra) {
+    out = v.x + extra;
+    return true;
+}
+}
+
+namespace {
+// The unrelated twin: same leaf name, compatible 2-arg signature, a
+// DIFFERENT answer.
+bool spell(const Node& v, int& out) {
+    out = v.x + 100;
+    return true;
+}
+}
+
+int main() {
+    Node node{5};
+    NodePtr ptr{&node};
+
+    int out = 0;
+    // 50: the qualified call did not resolve at all
+    if (!c::spell(*ptr, out)) return 50;
+    // 51: bound to the anonymous-namespace twin (that would give 105)
+    if (out != 15) return 51;
+
+    int three = 0;
+    // 52: the 3-arg sibling in the same namespace stopped resolving
+    if (!c::spell(*ptr, three, 7)) return 52;
+    if (three != 12) return 53;
+
+    int twin = 0;
+    // 54: the unqualified name must still find the anon-namespace twin
+    if (!spell(node, twin)) return 54;
+    if (twin != 105) return 55;
+
+    return 42;
+}

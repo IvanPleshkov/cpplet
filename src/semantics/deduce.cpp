@@ -1496,6 +1496,19 @@ NodePtr substitute_member_ret(const Declaration& member,
            && !base_t->children.empty()) {
         base_t = base_t->children[0].get();
     }
+    // #1235 — the receiver's declared type may be a type ALIAS
+    // (`using NodePtr = std::unique_ptr<Node>;`), which hides the
+    // TemplateId this substitution needs: without the peel the
+    // member's `T&` return stayed DEPENDENT, `*ty` came back untyped
+    // and `pick_best` then declined every overload set with more than
+    // one candidate (`canonical::spell(*ty, out)` in cpplet's own
+    // instantiate.cpp).
+    if (base_t && base_t->kind != NodeKind::TemplateId) {
+        if (const Node* peeled =
+                strip_wrappers_and_aliases(base_t, st, scope, registry)) {
+            base_t = peeled;
+        }
+    }
     if (!base_t || base_t->kind != NodeKind::TemplateId
         || base_t->children.size() < 2 || !base_t->children[1]) {
         return nullptr;

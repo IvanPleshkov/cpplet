@@ -1,0 +1,125 @@
+(Root
+  (ClassDecl struct
+    (NameRef Node)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (NamespaceDecl
+    (NameRef n)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (ClassDecl struct
+          (NameRef Ptr)
+          (ClassBody struct
+            (VarDecl
+              (PointerType
+                (NameRef T dependent))
+              (NameRef p dependent))
+            (FuncDef const
+              (ReferenceType
+                (NameRef T dependent))
+              (OperatorName operator*)
+              (ParamList)
+              (Block
+                (ReturnStmt
+                  (UnaryOp *
+                    (NameRef p dependent))))))))))
+  (UsingAliasDecl
+    (NameRef NodePtr -> NodePtr@18:1)
+    (TemplateId
+      (QualifiedName -> Ptr@12:1
+        (NameRef n -> n@10:1)
+        (NameRef Ptr))
+      (TemplateArgList
+        (NameRef Node -> Node@8:1))))
+  (NamespaceDecl
+    (NameRef c)
+    (NamespaceBody
+      (FuncDecl
+        (BuiltinType bool)
+        (NameRef spell)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Node -> Node@8:1)))
+            (NameRef v))
+          (ParamDecl
+            (ReferenceType
+              (BuiltinType int))
+            (NameRef out))))
+      (FuncDecl
+        (BuiltinType bool)
+        (NameRef spell)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Node -> Node@8:1)))
+            (NameRef v))
+          (ParamDecl
+            (ReferenceType
+              (BuiltinType int))
+            (NameRef out))
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef extra))))))
+  (NamespaceDecl
+    (NamespaceBody
+      (FuncDecl
+        (BuiltinType bool)
+        (NameRef spell)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Node -> Node@8:1)))
+            (NameRef v))
+          (ParamDecl
+            (ReferenceType
+              (BuiltinType int))
+            (NameRef out))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef probe)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (NameRef NodePtr -> NodePtr@18:1))
+        (NameRef ty)))
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef out)
+        (IntegerLit 0))
+      (IfStmt
+        (UnaryOp !
+          (CallExpr -> spell@21:1
+            (QualifiedName -> spell@21:1
+              (NameRef c -> c@20:1)
+              (NameRef spell -> spell@21:1))
+            (ArgList
+              (UnaryOp * -> operator*@14:5
+                (NameRef ty -> ty@29:11))
+              (NameRef out -> out@30:5))))
+        (ReturnStmt
+          (IntegerLit 7)))
+      (IfStmt
+        (UnaryOp !
+          (CallExpr -> spell@22:1
+            (QualifiedName -> spell@22:1
+              (NameRef c -> c@20:1)
+              (NameRef spell -> spell@22:1))
+            (ArgList
+              (UnaryOp * -> operator*@14:5
+                (NameRef ty -> ty@29:11))
+              (NameRef out -> out@30:5)
+              (IntegerLit 1))))
+        (ReturnStmt
+          (IntegerLit 8)))
+      (ReturnStmt
+        (IntegerLit 3)))))
