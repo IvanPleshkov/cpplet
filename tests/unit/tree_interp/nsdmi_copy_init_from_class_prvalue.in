@@ -1,0 +1,65 @@
+// #1244 — an NSDMI COPY-initialised from a class PRVALUE
+// (`struct P { U m_ = U(7); };`) must CONSTRUCT the member from the
+// prvalue's own constructor pick ([dcl.init]/17.6.1, guaranteed
+// elision), not decompose the ctor's ARGUMENTS into the member's
+// fields positionally. A class with any user-declared constructor is
+// not an aggregate ([dcl.init.aggr]/1).
+//
+// Before the fix `p.m_` came out as `{tag = 7, n = 0}` — the raw
+// argument written into field 0 — whenever two constructors shared the
+// argument's arity, because the ctor leg of `build_class_init_prvalue`
+// required an enclosing function and an NSDMI has none.
+
+int copies = 0;
+
+struct V { int v; V(int x) : v(x) {} };
+
+struct U {
+    int tag; int n;
+    U(int x) : tag(1), n(x) {}
+    U(double d) : tag(2), n((int)d) {}     // second arity-1 ctor
+    U(V s) : tag(3), n(s.v) {}             // converting ctor
+    U(const U& o) : tag(o.tag), n(o.n) { copies = copies + 1; }
+};
+
+struct P  { U m_ = U(7); };                // the issue's program
+struct Q  { U m_{U(7)}; };                 // brace spelling, same prvalue
+struct R  { U m_ = U(2.5); };              // the OTHER arity-1 ctor
+struct S  { U m_ = V(9); };                // prvalue of a DIFFERENT class
+
+// A private field: the positional decomposition is not even
+// expressible here, so the old route was ill-formed as well as wrong.
+class W {
+public:
+    W() {}
+    int get() const { return m_.tag * 100 + m_.n; }
+private:
+    U m_ = U(4);
+};
+
+int main() {
+    P p;
+    if (p.m_.tag != 1) return 50;          // 50: ctor pick, not field 0
+    if (p.m_.n != 7) return 51;            // 51: argument reached the ctor
+
+    Q q;
+    if (q.m_.tag != 1) return 52;          // 52: brace spelling agrees
+    if (q.m_.n != 7) return 53;            // 53:
+
+    R r;
+    if (r.m_.tag != 2) return 54;          // 54: the double ctor is pickable
+    if (r.m_.n != 2) return 55;            // 55:
+
+    S s;
+    if (s.m_.tag != 3) return 56;          // 56: converting ctor U(V)
+    if (s.m_.n != 9) return 57;            // 57:
+
+    W w;
+    if (w.get() != 104) return 58;         // 58: private member, U(4)
+
+    // [dcl.init]/17.6.1 — the prvalue is constructed straight into the
+    // member, so no copy constructor runs for any of the five above.
+    if (copies != 0) return 59;            // 59: elision, not a copy
+
+    return 42;
+}

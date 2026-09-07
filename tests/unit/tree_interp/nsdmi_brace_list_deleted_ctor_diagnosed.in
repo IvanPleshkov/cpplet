@@ -1,0 +1,15 @@
+// #1271, second half of the issue — a brace-list NSDMI whose best-match
+// constructor is DELETED must be REJECTED, not written positionally.
+//
+// `build_global_ctor_construct` (the NSDMI / namespace-scope ctor route)
+// crowned `U(int)`, saw `is_deleted`, and declined SILENTLY; the caller
+// then fell into the aggregate leg, which wrote `{7, 0}` into the two
+// fields and RAN. clang++ says "call to deleted constructor of 'U'" at
+// the same 2:16. The site now reports through the one
+// `report_deleted_ctor_pick` body, ahead of the body gate that used to
+// swallow a `= delete`d (hence body-less) `CtorDecl` as "not callable".
+//
+// Rejected before execution, so this test legitimately never runs.
+struct U { int a, b; U(int) = delete; U(double) : a(1), b(2) {} };
+struct C { U m_{7}; };
+int main() { C c; return c.m_.a + c.m_.b; }

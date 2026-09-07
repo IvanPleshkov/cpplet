@@ -93,6 +93,18 @@ std::vector<Function*> ctors_accepting(Class* c, std::size_t argc);
 // in lower_class_init.cpp for why each leg is required.
 Function* sole_ctor_for_arity(Class* c, std::size_t argc);
 
+// #1271 — [dcl.init.aggr]/1 leg 1: the class has a user-declared (or
+// inherited) constructor, so it is NOT an aggregate and a brace list
+// on it is [dcl.init.list]/3.6 constructor overload resolution
+// ([over.match.list] phase 1 then phase 2), NEVER a member-wise
+// positional write. Reads the ONE aggregate predicate's stamp
+// (`stamp_aggregate_verdicts`, `semantics::classify_aggregate`) — leg
+// 1 is tested first there, so verdict `DeclaredCtor` is exactly this
+// question and no leg of it is re-derived here. Verdict 0 ("the stamp
+// pass never reached this Class": synth closures, alias-reached
+// instances) answers FALSE — unknown is not a licence to refuse.
+bool class_has_declared_ctor(const Class* c);
+
 // #680 / #702 — does this default-member-initializer expression read
 // the object under construction (`this`, or a name bound to a
 // non-static data member)? Such an initializer has to be evaluated at

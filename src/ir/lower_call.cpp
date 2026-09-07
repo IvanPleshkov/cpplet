@@ -1534,6 +1534,28 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             }
         }
     }
+    // #1271 — the ctor arm above is gated on `current_fn_`, because the
+    // temp it mints is a FullExpr-policy LOCAL. A default member
+    // initializer and a namespace-scope initializer have no function,
+    // so `struct H { V m = V(5); };` picked its ctor and then dropped
+    // it on the floor, falling into the aggregate leg below — a
+    // POSITIONAL field write on a class with user-declared ctors, which
+    // happened to agree with `V(int) : tag(5)` and hid the hole until
+    // half (b) made that leg loud. `build_global_ctor_construct` is the
+    // same phase-2 selector (`select_init_ctor`) with the ModuleStatic
+    // temp those two contexts need; it is what the sibling NSDMI and
+    // global routes already call.
+    if (!current_fn_ && !has_designated && cls_type->class_def
+        && class_has_declared_ctor(cls_type->class_def)) {
+        std::vector<const Node*> arg_nodes;
+        for (const auto& c : args.children) {
+            if (c) arg_nodes.push_back(c.get());
+        }
+        if (auto out = build_global_ctor_construct(n, cls_type, arg_nodes,
+                                                   ConvInit::Direct)) {
+            return out;
+        }
+    }
     if (auto built = lower_class_construct(
             args, cls_type->class_def, cls_type)) {
         return built;

@@ -273,6 +273,12 @@ bool Lowerer::list_init_needs_call(Class* c, const Node& init_list) {
            != nullptr;
 }
 
+bool class_has_declared_ctor(const Class* c) {
+    return c && c->aggregate_verdict
+                    == static_cast<signed char>(
+                           semantics::AggregateVerdict::DeclaredCtor);
+}
+
 // #882 — the ONE ctor a brace list of `argc` elements must run when
 // type-based overload resolution could not pick one, or null when the
 // answer is not forced. Deliberately narrow, because its whole job is
@@ -292,6 +298,7 @@ bool Lowerer::list_init_needs_call(Class* c, const Node& init_list) {
 // Zero candidates is the ill-formed case `validate_aggregate_init`
 // already rejects at compile time for the VarDecl spelling (#882
 // step 4); here it simply declines and leaves the existing path alone.
+// See declaration in lower_internal.h.
 Function* sole_ctor_for_arity(Class* c, std::size_t argc) {
     if (!c || c->aggregate_verdict <= 1) return nullptr;
     std::vector<Function*> cands = ctors_accepting(c, argc);
@@ -643,6 +650,56 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                                    cls, reach.front()));
             }
         }
+    }
+    // #1271 — half (b): everything below this line is the AGGREGATE
+    // reading of the brace list (the class's fields written in
+    // declaration order), and a class with a user-declared constructor
+    // is NOT an aggregate ([dcl.init.aggr]/1 leg 1) — a brace list on
+    // it is [over.match.list] constructor overload resolution and
+    // nothing else. Reaching here with such a class means every ctor
+    // route above declined (no viable ctor, a DELETED best match, an
+    // arity nobody accepts), i.e. the program is ill-formed or cpplet
+    // cannot select here; either way the old behaviour was a SILENT
+    // positional field-write — `U m_{7}` with `U(int) = delete` wrote
+    // `{7, 0}` and ran. One check at the decomposition's entry covers
+    // all six callers of this builder (prvalue `T{…}`, `return {…}`, a
+    // nested aggregate element, an NSDMI, a namespace-scope global, the
+    // member-init route), which is the half #1244 left open. The #882
+    // sole-ctor rescue and the #1106 declared-only report above still
+    // run first — this only refuses what they could not claim.
+    // An EMPTY list is out of scope: `T{}` is value-initialization
+    // ([dcl.init.list]/3.4), which the decomposition below expresses
+    // correctly (every field gets its NSDMI or a zero), and refusing it
+    // would take out every `piecewise_construct_t{}`-shaped tag object.
+    //
+    // One-sided, like every other cpplet diagnostic: a NESTED brace
+    // element (`levels.push_back({cut[k], {}})` over `pair<size_t,
+    // vector<Sub>>`, from cpplet's own lower_collect.cpp) carries no
+    // type of its own, so none of the ctor selectors above can score
+    // it — the #1051 untyped debt, not an ill-formed program. Refusing
+    // there would blame the program for cpplet's gap and would take out
+    // a route that works today (for `pair` the positional write and
+    // `pair(const T1&, const T2&)` agree field for field), so a list
+    // with any nested-brace element keeps the decomposition. That
+    // exemption is the remaining silent bypass of this leg.
+    std::size_t live_elems = 0;
+    bool has_nested_brace = false;
+    for (const auto& e : init_list.children) {
+        if (!e) continue;
+        ++live_elems;
+        if (e->kind == NodeKind::InitList) has_nested_brace = true;
+    }
+    if (live_elems > 0 && !has_nested_brace && class_has_declared_ctor(cls)) {
+        trace_aggregate_gate("value", cls, init_list.children.size(),
+                             "refused-nonaggregate");
+        std::string why = "aggregate route on a class with constructors: '";
+        why.append(cls->name.data(), cls->name.size());
+        why += "' has a user-declared constructor, so the brace list of ";
+        why += std::to_string(init_list.children.size());
+        why += " element(s) is constructor overload resolution"
+               " ([dcl.init.list]/3), not a member-wise write;"
+               " no constructor claimed it here";
+        return hard_placeholder(init_list, why);
     }
     trace_aggregate_gate("value", cls, init_list.children.size(),
                          "positional");

@@ -1,0 +1,53 @@
+// #1271 — a BRACE-list DEFAULT MEMBER INITIALIZER on a class with
+// user-declared constructors is [dcl.init.list]/3 CONSTRUCTOR OVERLOAD
+// RESOLUTION, never a member-wise positional write.
+//
+// `lower_member_initializers` handed an InitList with >= 2 children to
+// `lower_class_construct` — the AGGREGATE leg — before asking whether
+// the member's class is an aggregate at all ([dcl.init.aggr]/1 leg 1: a
+// class with any user-declared constructor is not). The only rescue
+// inside that leg was #882's `sole_ctor_for_arity`, which re-forces a
+// ctor call only when EXACTLY ONE declared ctor fits the arity; TWO
+// arity-2 ctors defeat it and the elements were written straight into
+// the fields — `U m_{3, 4}` produced `{a = 3, b = 4}` (cpplet 7) where
+// the ctor gives `{a = 30, b = 4}` (clang 34).
+//
+// The NSDMI brace route now declines the aggregate leg for such a class
+// and hands the list to the SAME phase-2 selector the local-variable
+// route runs (`select_init_ctor`), which ranks the candidates by
+// conversion. Phase 1 (the `initializer_list` ctor, #1243) still runs
+// first — pinned by nsdmi_brace_list_il_ctor_two_elems.
+//
+// Verified against clang++ (exit 42).
+
+struct U {
+    int a, b;
+    U(int x, int y) : a(x * 10), b(y) {}
+    U(double, double) : a(1), b(2) {}
+};
+struct C { U m_{3, 4}; };
+
+// Two arity-1 ctors: the pick is by CONVERSION rank, not by arity.
+struct W { int t; W(long) : t(1) {} W(int) : t(2) {} };
+struct D { W m_{7}; };
+
+// The `= {…}` copy-list-init spelling is the same initialisation.
+struct E { U m_ = {3, 4}; };
+
+// A NESTED aggregate whose own member is a ctor-class, used as an NSDMI.
+struct A { U u{3, 4}; int k = 1; };
+
+int main() {
+    // 50 — the issue's program: `U(int, int)` runs, so a == 30.
+    C c; if (c.m_.a != 30 || c.m_.b != 4) return 50;
+    // 51 — `W m_{7}`: `W(int)` beats `W(long)` on conversion rank.
+    D d; if (d.m_.t != 2) return 51;
+    // 52 — the `= {3, 4}` spelling picks the same constructor.
+    E e; if (e.m_.a != 30 || e.m_.b != 4) return 52;
+    // 53 — the local-variable CONTROL, which was already right.
+    U u{3, 4}; if (u.a != 30 || u.b != 4) return 53;
+    // 54 — an aggregate holding a ctor-class member initialised by an
+    //      NSDMI brace list, plus the aggregate's own scalar NSDMI.
+    A a; if (a.u.a != 30 || a.u.b != 4 || a.k != 1) return 54;
+    return 42;
+}

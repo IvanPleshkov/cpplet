@@ -1,0 +1,29 @@
+// #1271 companion pin — the phase ORDER of [over.match.list]/1 for a
+// brace-list NSDMI with TWO elements.
+//
+// #1243 gave the NSDMI route phase 1 (the `initializer_list` ctor gets
+// first refusal); #1271 makes the >= 2-element case fall through to
+// phase 2 (all constructors) instead of the aggregate leg. This pins
+// that #1271 did not move phase 1 out of the way: with an il ctor
+// present, `U m_{3, 4}` runs the il ctor (tag 2, two elements) and NOT
+// the arity-2 `U(int, int)` phase-2 candidate.
+//
+// Verified against clang++ (exit 42).
+#include <initializer_list>
+
+struct U {
+    int tag; int n;
+    U(int x, int y) : tag(1), n(x * 10 + y) {}
+    U(double, double) : tag(3), n(0) {}
+    U(std::initializer_list<int> il) : tag(2), n((int)il.size()) {}
+};
+struct C { U m_{3, 4}; };
+
+int main() {
+    C c;
+    // 50 — phase 1 wins: the initializer_list ctor, not `U(int, int)`.
+    if (c.m_.tag != 2) return 50;
+    // 51 — and it saw both elements.
+    if (c.m_.n != 2) return 51;
+    return 42;
+}

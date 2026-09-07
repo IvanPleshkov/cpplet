@@ -2645,6 +2645,21 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     // resume that runs after this pass. Refusing it would drop the
     // very ctor this route just selected.
     if (!ctor) return nullptr;
+    // #1271 — the DELETED best match. Declining silently here left the
+    // initialisation to the aggregate leg below, which wrote the
+    // elements into the fields positionally and RAN — `struct C { U
+    // m_{7}; };` with `U(int) = delete` produced `{7, 0}` where clang
+    // says "call to deleted constructor". Overload resolution already
+    // crowned this ctor ([over.match.list] phase 2), so the program is
+    // ill-formed and the site says so, through the same one report body
+    // the ctor-call route and the ownership funnel use. Ahead of the
+    // body gate below: a `= delete`d ctor is a body-less `CtorDecl`, so
+    // that gate used to swallow it as "not callable" and the site went
+    // silent.
+    if (ctor->ast_back && ctor->ast_back->is_deleted) {
+        report_deleted_ctor_pick(site, *ctor);
+        return nullptr;
+    }
     if (!ctor->body) {
         if (!ctor->ast_back) return nullptr;
         const Node& cb = *ctor->ast_back;
@@ -2662,7 +2677,6 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         }
         if (cb.kind != NodeKind::CtorDef || cb.is_defaulted) return nullptr;
     }
-    if (ctor->ast_back && ctor->ast_back->is_deleted) return nullptr;
     Variable* tmp = mint_temp(
         type, site, SlotPolicy::ModuleStatic,
         TempSpec{"__ginit_", /*numbered=*/true, /*is_temp=*/false});
@@ -4388,9 +4402,27 @@ void Lowerer::lower_member_initializers() {
                         pending_il_globals);
                 }
             }
+            // #1271 — half (a): [dcl.init.list]/3 for a DEFAULT MEMBER
+            // INITIALIZER spelled `U m_{3, 4}`. This leg is the
+            // AGGREGATE one (positional member-wise write), and it ran
+            // BEFORE anyone asked whether `field_cls` is an aggregate at
+            // all: a class with user-declared constructors is not
+            // ([dcl.init.aggr]/1 leg 1), and a brace list on it is
+            // constructor overload resolution. The only rescue inside
+            // the aggregate builder was #882's `sole_ctor_for_arity`,
+            // which re-forces a call only when EXACTLY ONE declared ctor
+            // fits the arity — two arity-2 ctors (`U(int, int)` /
+            // `U(double, double)`) defeated it and the elements were
+            // written into the fields positionally (`{3, 4}` instead of
+            // `U(3, 4)`'s `{30, 4}`). Declining here hands the list to
+            // the phase-2 leg below (`build_global_ctor_construct` ->
+            // `select_init_ctor`, the SAME selector the local-variable
+            // route runs), which ranks the candidates by conversion.
+            // Phase 1 (the `initializer_list` ctor) already ran above.
             if (!ir && field_cls
                 && ast->kind == NodeKind::InitList
-                && ast->children.size() >= 2) {
+                && ast->children.size() >= 2
+                && !class_has_declared_ctor(field_cls)) {
                 ir = lower_class_construct(*ast, field_cls, field_t);
             }
             // #680 — a class-typed member whose default initializer

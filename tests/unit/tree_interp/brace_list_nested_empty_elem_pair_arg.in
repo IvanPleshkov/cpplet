@@ -1,0 +1,34 @@
+// #1271 — the ONE-SIDEDNESS of the aggregate leg's new refusal.
+//
+// Half (b) makes `lower_class_construct`'s positional decomposition
+// REFUSE a class with user-declared constructors ([dcl.init.aggr]/1
+// leg 1). A brace list with a NESTED brace element is deliberately
+// exempt: `{7, {}}` has an element with no type of its own, so none of
+// the constructor selectors can score it (the #1051 untyped debt, not
+// an ill-formed program), and for `std::pair` the positional write and
+// `pair(const T1&, const T2&)` agree field for field. Refusing it broke
+// cpplet's OWN `levels.push_back({cut[k], {}})` in
+// src/ir/lower_collect.cpp's `wrap_ctors_for_subobject_unwind` — caught
+// by the single-TU Placeholder judge, which is why this shape is pinned.
+//
+// Verified against clang++ (exit 42).
+#include <vector>
+#include <utility>
+
+struct Sub { int v; };
+
+int main() {
+    std::vector<std::pair<int, std::vector<Sub>>> levels;
+    levels.push_back({7, {}});
+    // 50 — the push happened.
+    if (levels.size() != 1) return 50;
+    // 51 — `first` got the scalar, not the whole list.
+    if (levels[0].first != 7) return 51;
+    // 52 — `second` is a real, EMPTY vector.
+    if (levels[0].second.size() != 0) return 52;
+    // 53/54 — and a usable one.
+    levels.back().second.push_back(Sub{3});
+    if (levels[0].second.size() != 1) return 53;
+    if (levels[0].second[0].v != 3) return 54;
+    return 42;
+}
