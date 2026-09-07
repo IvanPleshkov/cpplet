@@ -1,0 +1,41 @@
+// #1243 — the IR shape behind the behavioural pin of the same name. A
+// DEFAULT MEMBER INITIALIZER spelled with a BRACE list runs
+// [over.match.list]/1 phase 1: the class's `initializer_list` ctor gets
+// first refusal, and the member's init is built the way a namespace-scope
+// `U g{7};` is (#929) — a `Construct` over an `initializer_list<int>`
+// whose elements live in a hidden `__il_garr_N` backing GLOBAL. Hidden
+// globals are the reason: an NSDMI is lowered with no enclosing function,
+// so the block-scope builders (which park the array in the function's
+// locals) cannot be used. Before the fix this route had NO phase 1 and
+// handed `{7}` on as a POSITIONAL argument list, so the arity-matched
+// `U(int)` won.
+//
+// `Class::field_init_ir` is not part of the dump, so what the golden PINS
+// is the phase-1 signature that is: exactly TWO `__il_garr_*` array
+// globals — one for `HasBrace`'s `{7}` and one for `HasEqList`'s `= {7}`,
+// and NONE for the three rows that must keep running `U(int)` (a
+// mem-initializer's parentheses, a copy-init from an `int`, the local
+// `U p(7)`). On the pre-fix binary there are none at all. Zero
+// Placeholders anywhere.
+#include <initializer_list>
+
+struct U {
+    int tag;
+    int n;
+    U(int x) : tag(1), n(x) {}
+    U(std::initializer_list<int> il) : tag(2), n((int)il.size()) {}
+};
+
+struct HasBrace   { U m_{7}; };                        // phase 1
+struct HasEqList  { U m_ = {7}; };                     // phase 1
+struct HasMemInit { U m_; HasMemInit() : m_(7) {} };   // U(int)
+struct HasEqInt   { U m_ = 7; };                       // U(int)
+
+int main() {
+    HasBrace a;
+    HasEqList b;
+    HasMemInit c;
+    HasEqInt d;
+    U p(7);
+    return a.m_.tag + b.m_.tag + c.m_.tag + d.m_.tag + p.tag;
+}

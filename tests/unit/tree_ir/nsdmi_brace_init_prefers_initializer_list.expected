@@ -1,0 +1,406 @@
+(Module
+  (Class U
+    (Field tag (Int 32 signed))
+    (Field n (Int 32 signed))
+    (Methods U U ~U))
+  (Class HasBrace
+    (Field m_ (Struct U))
+    (Methods ~HasBrace))
+  (Class HasEqList
+    (Field m_ (Struct U))
+    (Methods ~HasEqList))
+  (Class HasMemInit
+    (Field m_ (Struct U))
+    (Methods HasMemInit ~HasMemInit))
+  (Class HasEqInt
+    (Field m_ (Struct U))
+    (Methods ~HasEqInt))
+  (Class initializer_list<int>
+    (Field begin_ (Pointer (Int 32 signed)))
+    (Field size_ (Int 64 unsigned))
+    (Methods initializer_list<int> size begin end initializer_list<int> ~initializer_list<int>))
+  (Function operator|= constexpr
+    (Returns (Reference (Int 8 unsigned)))
+    (Param l (Reference (Int 8 unsigned)))
+    (Param r (Int 8 unsigned))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitOr
+                (LValueToRValue
+                  (VarRef l))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator| constexpr
+    (Returns (Int 8 unsigned))
+    (Param l (Int 8 unsigned))
+    (Param r (Int 8 unsigned))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitOr
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator&= constexpr
+    (Returns (Reference (Int 8 unsigned)))
+    (Param l (Reference (Int 8 unsigned)))
+    (Param r (Int 8 unsigned))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitAnd
+                (LValueToRValue
+                  (VarRef l))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator& constexpr
+    (Returns (Int 8 unsigned))
+    (Param l (Int 8 unsigned))
+    (Param r (Int 8 unsigned))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitAnd
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator^= constexpr
+    (Returns (Reference (Int 8 unsigned)))
+    (Param l (Reference (Int 8 unsigned)))
+    (Param r (Int 8 unsigned))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitXor
+                (LValueToRValue
+                  (VarRef l))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator^ constexpr
+    (Returns (Int 8 unsigned))
+    (Param l (Int 8 unsigned))
+    (Param r (Int 8 unsigned))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitXor
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator~ constexpr
+    (Returns (Int 8 unsigned))
+    (Param b (Int 8 unsigned))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (UnaryOp BitNot
+              (Convert
+                (LValueToRValue
+                  (VarRef b)))))))))
+  (Function U::U
+    (Returns (Void))
+    (Param this (Pointer (Struct U)))
+    (Param x (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess U.tag
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 1)))
+        (ExprStmt
+          (Assign
+            (FieldAccess U.n
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef x)))))))
+  (Function U::U
+    (Returns (Void))
+    (Param this (Pointer (Struct U)))
+    (Param il (Struct initializer_list<int>))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess U.tag
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 2)))
+        (ExprStmt
+          (Assign
+            (FieldAccess U.n
+              (UnaryOp Deref
+                (VarRef this)))
+            (Convert
+              (Call size
+                (UnaryOp AddrOf
+                  (VarRef il)))))))))
+  (Function HasMemInit::HasMemInit
+    (Returns (Void))
+    (Param this (Pointer (Struct HasMemInit)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Call U
+            (UnaryOp AddrOf
+              (FieldAccess HasMemInit.m_
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 7)))
+        (Try
+          (Block)
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~U
+                  (UnaryOp AddrOf
+                    (FieldAccess HasMemInit.m_
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct HasBrace))
+    (Local b (Struct HasEqList))
+    (Local c (Struct HasMemInit))
+    (Local d (Struct HasEqInt))
+    (Local p (Struct U))
+    (Body
+      (Block
+        (VarDecl a)
+        (VarDecl b)
+        (Block
+          (VarDecl c)
+          (ExprStmt
+            (Call HasMemInit
+              (UnaryOp AddrOf
+                (VarRef c)))))
+        (VarDecl d)
+        (Block
+          (VarDecl p)
+          (ExprStmt
+            (Call U
+              (UnaryOp AddrOf
+                (VarRef p))
+              (IntConst 7))))
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (BinaryOp Add
+                (BinaryOp Add
+                  (LValueToRValue
+                    (FieldAccess U.tag
+                      (FieldAccess HasBrace.m_
+                        (VarRef a))))
+                  (LValueToRValue
+                    (FieldAccess U.tag
+                      (FieldAccess HasEqList.m_
+                        (VarRef b)))))
+                (LValueToRValue
+                  (FieldAccess U.tag
+                    (FieldAccess HasMemInit.m_
+                      (VarRef c)))))
+              (LValueToRValue
+                (FieldAccess U.tag
+                  (FieldAccess HasEqInt.m_
+                    (VarRef d)))))
+            (LValueToRValue
+              (FieldAccess U.tag
+                (VarRef p)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~U
+              (UnaryOp AddrOf
+                (VarRef p))))
+          (ExprStmt
+            (Call ~HasEqInt
+              (UnaryOp AddrOf
+                (VarRef d))))
+          (ExprStmt
+            (Call ~HasMemInit
+              (UnaryOp AddrOf
+                (VarRef c))))
+          (ExprStmt
+            (Call ~HasEqList
+              (UnaryOp AddrOf
+                (VarRef b))))
+          (ExprStmt
+            (Call ~HasBrace
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function initializer_list<int>::initializer_list<int> constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct initializer_list<int>)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess initializer_list<int>.begin_
+              (UnaryOp Deref
+                (VarRef this)))
+            (NullPtrConst null)))
+        (ExprStmt
+          (Assign
+            (FieldAccess initializer_list<int>.size_
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 0))))))
+  (Function initializer_list<int>::size constexpr
+    (Returns (Int 64 unsigned))
+    (Param this (Pointer (Struct initializer_list<int>)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess initializer_list<int>.size_
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function initializer_list<int>::begin constexpr
+    (Returns (Pointer (Int 32 signed)))
+    (Param this (Pointer (Struct initializer_list<int>)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess initializer_list<int>.begin_
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function initializer_list<int>::end constexpr
+    (Returns (Pointer (Int 32 signed)))
+    (Param this (Pointer (Struct initializer_list<int>)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (FieldAccess initializer_list<int>.begin_
+                (UnaryOp Deref
+                  (VarRef this))))
+            (LValueToRValue
+              (FieldAccess initializer_list<int>.size_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function initializer_list<int>::initializer_list<int> constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct initializer_list<int>)))
+    (Param b (Pointer (Int 32 signed)))
+    (Param s (Int 64 unsigned))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess initializer_list<int>.begin_
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef b))))
+        (ExprStmt
+          (Assign
+            (FieldAccess initializer_list<int>.size_
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef s)))))))
+  (Function U::~U
+    (Returns (Void))
+    (Param this (Pointer (Struct U)))
+    (Body
+      (Block)))
+  (Function HasBrace::~HasBrace
+    (Returns (Void))
+    (Param this (Pointer (Struct HasBrace)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~U
+            (UnaryOp AddrOf
+              (FieldAccess HasBrace.m_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function HasEqList::~HasEqList
+    (Returns (Void))
+    (Param this (Pointer (Struct HasEqList)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~U
+            (UnaryOp AddrOf
+              (FieldAccess HasEqList.m_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function HasMemInit::~HasMemInit
+    (Returns (Void))
+    (Param this (Pointer (Struct HasMemInit)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~U
+            (UnaryOp AddrOf
+              (FieldAccess HasMemInit.m_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function HasEqInt::~HasEqInt
+    (Returns (Void))
+    (Param this (Pointer (Struct HasEqInt)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~U
+            (UnaryOp AddrOf
+              (FieldAccess HasEqInt.m_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function initializer_list<int>::~initializer_list<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct initializer_list<int>)))
+    (Body
+      (Block)))
+  (GlobalVar __il_garr_1 (Array (Int 32 signed) 1)
+    (Construct ?
+      (IntConst 7)))
+  (GlobalVar __il_garr_4 (Array (Int 32 signed) 1)
+    (Construct ?
+      (IntConst 7)))
+  (Entry main))

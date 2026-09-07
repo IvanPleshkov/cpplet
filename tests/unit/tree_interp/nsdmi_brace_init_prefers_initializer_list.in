@@ -1,0 +1,74 @@
+// #1243 — a DEFAULT MEMBER INITIALIZER spelled with a BRACE list must run
+// [over.match.list]/1 phase 1: the class's `initializer_list` constructor
+// gets first refusal, exactly as it does for a local variable and for a
+// namespace-scope global. The NSDMI route had no phase 1 at all, so the
+// brace list was handed on as a POSITIONAL argument list and the
+// arity-matched ctor won — `std::vector<int> v_{7};` built a SEVEN-element
+// vector (silent wrong answer) and `std::vector<const D*> reg_{nullptr};`
+// ran a ctor whose argument is a raw pointer image, leaving a NON-struct
+// value in the member slot that trapped in `~vector` (the `scopes`
+// self-interp rung's mechanism 8, src/semantics/symbol_table.h:188).
+//
+// Every row of the issue's measurement table is pinned here, together with
+// the two routes that were already RIGHT (a local and a mem-initializer) —
+// the fix must not move those.
+#include <vector>
+
+struct D {};
+
+// --- the six NSDMI rows -----------------------------------------------
+struct A { std::vector<int> v_{7}; };                    // one element, not size 7
+struct B { std::vector<const D*> reg_{nullptr}; };       // the trapping row
+struct C { std::vector<const D*> reg_ = {nullptr}; };    // the `= {…}` spelling
+struct E { std::vector<const D*> reg_{nullptr, nullptr}; };  // NOT vector(n, value)
+
+// --- the two controls -------------------------------------------------
+struct G {
+    std::vector<const D*> reg_;
+    G() : reg_{nullptr} {}                               // mem-initializer route
+};
+
+// --- a USER class with BOTH an initializer_list and an int ctor -------
+struct U {
+    int tag;
+    int n;
+    U(int x) : tag(1), n(x) {}
+    U(std::initializer_list<int> il) : tag(2), n((int)il.size()) {}
+};
+struct HasBrace  { U m_{7}; };                 // phase 1 → the il ctor
+struct HasEqList { U m_ = {7}; };              // phase 1 too — same list-init
+struct HasMemInit { U m_; HasMemInit() : m_(7) {} };  // parens → the int ctor
+struct HasEqInt  { U m_ = 7; };                // copy-init → the int ctor
+
+int main() {
+    // row 1: `std::vector<int> v_{7}` is a ONE-element vector holding 7.
+    { A a; if (a.v_.size() != 1) return 50; if (a.v_[0] != 7) return 51; }
+
+    // row 2: the trapping row — one null element, and ~vector must survive.
+    { B b; if (b.reg_.size() != 1) return 52; if (b.reg_[0] != nullptr) return 53; }
+
+    // row 3: the `= {…}` NSDMI spelling is the same list-initialisation.
+    { C c; if (c.reg_.size() != 1) return 54; if (c.reg_[0] != nullptr) return 55; }
+
+    // row 4: two elements pick the il ctor, NOT `vector(n, value)`.
+    { E e; if (e.reg_.size() != 2) return 56; }
+
+    // control 1: the local-variable route was already correct.
+    { std::vector<int> v{7}; if (v.size() != 1) return 57; if (v[0] != 7) return 58; }
+
+    // control 2: the mem-initializer route was already correct.
+    { G g; if (g.reg_.size() != 1) return 59; if (g.reg_[0] != nullptr) return 60; }
+
+    // the user class: a BRACE list is phase 1 (tag 2, one element), while
+    // parentheses and a copy-init from an `int` stay the `U(int)` ctor.
+    { HasBrace   h; if (h.m_.tag != 2) return 61; if (h.m_.n != 1) return 62; }
+    { HasEqList  h; if (h.m_.tag != 2) return 63; if (h.m_.n != 1) return 64; }
+    { HasMemInit h; if (h.m_.tag != 1) return 65; if (h.m_.n != 7) return 66; }
+    { HasEqInt   h; if (h.m_.tag != 1) return 67; if (h.m_.n != 7) return 68; }
+
+    // and the same two spellings as LOCALS, which must not have moved.
+    { U b{7}; if (b.tag != 2) return 69; if (b.n != 1) return 70; }
+    { U p(7); if (p.tag != 1) return 71; if (p.n != 7) return 72; }
+
+    return 42;
+}

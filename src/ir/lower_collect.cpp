@@ -4252,6 +4252,12 @@ static bool ir_uses_var(const IrNode& n, const Variable* v) {
 // constructing a Value of class type — see
 // `Interpreter::default_value` in tree_interp.cpp.
 void Lowerer::lower_member_initializers() {
+    // #1243 — hidden `initializer_list` backing arrays minted by the
+    // phase-1 leg below, buffered exactly as `lower_global_initializers`
+    // buffers its own: the builders are shared with that pass and take
+    // the pending list by reference. Flushed into `module_->globals`
+    // after the loop.
+    std::vector<std::unique_ptr<GlobalVar>> pending_il_globals;
     for (const auto& cls : module_->classes) {
         if (!cls) continue;
         // #704 — resize (never assign): the pass can run more than
@@ -4332,7 +4338,57 @@ void Lowerer::lower_member_initializers() {
             }
             Class* field_cls = (field_t && field_t->kind == TypeKind::Struct)
                                   ? field_t->class_def : nullptr;
-            if (field_cls
+            // #1243 — [over.match.list]/1 phase 1 for a DEFAULT MEMBER
+            // INITIALIZER spelled with a brace list. KNOWN LIMIT (#1251):
+            // the builder borrowed below is the NAMESPACE-SCOPE one, so
+            // the backing array is a module-static `__il_garr_N`,
+            // evaluated ONCE and receiver-blind — complete for a
+            // CONSTANT element list (the rung's `{nullptr}`, `{7}`);
+            // an element naming a sibling member traps loudly, a
+            // side-effecting element runs once for every object, a
+            // converting element still fails. Per-constructor lowering
+            // with the block-scope builder is #1251. (`std::vector<int>
+            // v_{7};`, `std::vector<const D*> reg_ = {nullptr};`). The
+            // local-variable route (lower_call.cpp's four #853 sites)
+            // and the namespace-scope route (#929, `lower_global_
+            // initializers`) both give an `initializer_list` ctor first
+            // refusal; this route had NO phase 1 at all, so the brace
+            // list was handed on as a POSITIONAL argument list and the
+            // arity-matched ctor won — `v_{7}` ran `vector(size_type)`
+            // (a silent seven-element vector), `reg_{nullptr}` ran a
+            // ctor whose argument is a raw pointer image and left a
+            // NON-struct value in the member slot, which trapped in
+            // `~vector` (the `scopes` rung's mechanism 8, symbol_
+            // table.h:188). Same selector, same builders as the two
+            // routes that were right: `select_il_ctor` (#860/#932 owns
+            // the spelling gate, the ctor shape and the element
+            // viability) then `build_global_il_ctor_construct` (#929),
+            // which parks the backing array as a hidden global —
+            // required here because an NSDMI is lowered with no
+            // `current_fn_`, exactly like a namespace-scope global.
+            if (!ir && field_cls && ast->kind == NodeKind::InitList
+                && !ast->children.empty()) {
+                bool designated = false;
+                for (const auto& c : ast->children) {
+                    if (c && c->kind == NodeKind::DesignatedInit) {
+                        designated = true;
+                        break;
+                    }
+                }
+                Class* il_cls = nullptr;
+                Function* il_ctor =
+                    designated ? nullptr
+                               : select_il_ctor(field_cls, *ast,
+                                                /*arg_types=*/nullptr,
+                                                il_cls,
+                                                /*at_global_scope=*/true);
+                if (il_ctor && il_cls && il_ctor->body) {
+                    ir = build_global_il_ctor_construct(
+                        field_t, *ast, il_ctor, il_cls,
+                        pending_il_globals);
+                }
+            }
+            if (!ir && field_cls
                 && ast->kind == NodeKind::InitList
                 && ast->children.size() >= 2) {
                 ir = lower_class_construct(*ast, field_cls, field_t);
@@ -4488,6 +4544,11 @@ void Lowerer::lower_member_initializers() {
                 }
             }
         }
+    }
+    // #1243 — publish the hidden IL backing arrays, same flush
+    // `lower_global_initializers` performs.
+    for (auto& g : pending_il_globals) {
+        module_->globals.push_back(std::move(g));
     }
 }
 
