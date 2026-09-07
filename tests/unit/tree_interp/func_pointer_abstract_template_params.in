@@ -1,0 +1,34 @@
+// #1225 — an ABSTRACT function-pointer declarator `R(*)(A...)` whose
+// parameter clause names TEMPLATE PARAMETERS. `paren-expr` folds the
+// trailing `(A)` / `(A...)` into a ParenExpr, because a bare name and
+// a pack expansion are both expression-shaped, and `func-pointer-type`
+// used to accept only a raw ParenGroup there — so the whole run stayed
+// unfolded and the member's type never resolved. This is the shape
+// std/functional:303's deduction guide
+// `function(R(*)(Args...)) -> function<R(Args...)>` is built from; the
+// guide's own fold is pinned by tests/unit/parser and
+// tests/unit/rule_probe/deduction_guide_func_pointer_param.
+int twice(int x) { return x * 2; }
+
+template<class R, class A> struct Box {
+    using fp = R(*)(A);
+    fp f;
+    R call(A x) const { return f(x); }
+};
+
+template<class R, class... A> struct VBox {
+    using fp = R(*)(A...);
+    fp f;
+};
+
+int main() {
+    Box<int, int> b{&twice};
+    if (b.call(3) != 6) return 50;      // 50: `R(*)(A)` never folded
+
+    VBox<int, int> v{&twice};
+    if (v.f(4) != 8) return 51;         // 51: `R(*)(A...)` never folded
+
+    // The guide itself folds (see the parser goldens); a deduction
+    // guide whose parameter is a fn pointer is exercised there.
+    return 42;
+}

@@ -1,0 +1,1 @@
+--rule=template-param-list,param-list,pack-expansion,paren-expr,func-pointer-type,template-id-ambig,template-id-typed,func-param-rescue,deduction-guide

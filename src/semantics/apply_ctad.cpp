@@ -3,11 +3,15 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
 #include <cstdint>
+#include <string_view>
+#include <vector>
 #include <unordered_set>
 
 namespace semantics {
@@ -209,6 +213,220 @@ const Node* guide_param_type(const Node& slot) {
     return slot.children[0].get();
 }
 
+// Does this class declaration have a BODY (a definition), as opposed to
+// a forward declaration? An incomplete class can gain members later, so
+// the oracle below must never answer "missing" from one.
+bool class_is_complete(const Declaration* cls) {
+    return cls && cls->ast_node
+        && first_child_of_kind(*cls->ast_node, NodeKind::ClassBody);
+}
+
+// The Class scope of a (possibly templated) class declaration: for a
+// class template `introduced_scope` is the TemplateParams wrapper and
+// the members live in its Class child.
+const Scope* class_body_scope_of(const Declaration* d) {
+    const Scope* s = d ? d->introduced_scope : nullptr;
+    if (s && s->kind == ScopeKind::TemplateParams) {
+        for (const Scope* c : s->children) {
+            if (c && c->kind == ScopeKind::Class) return c;
+        }
+        return nullptr;
+    }
+    return (s && s->kind == ScopeKind::Class) ? s : nullptr;
+}
+
+// Is the WHOLE base hierarchy of `cls` visible to `collect_class_base_
+// members`? Anything it cannot see through means the member walk's
+// silence proves nothing:
+//   * scope_builder recorded fewer bases than the class head spells
+//     (a base shape its BaseSpec sweep drops: `typename X::type`,
+//     `decltype(..)`, …) — count mismatch;
+//   * a null slot: an unresolved base or a dependent template
+//     parameter (`struct D : T`);
+//   * a base whose scope is still the TemplateParams wrapper, i.e. an
+//     UNINSTANTIATED class-template base (`struct traits :
+//     base_traits<X>`): `collect_from_bases` deliberately inherits
+//     only FUNCTIONS out of a primary's scope, so a `using type = X;`
+//     in there is invisible to the walk;
+//   * an incomplete base.
+// Transitive, because the member walk is. #681's shared
+// `bases_may_hide_member` (constraint.h) is the coarse ancestor of this
+// test — "has any base at all" — and would also be sound here; the
+// walk above plus this visibility check keep the same one-sidedness
+// without giving up every trait that happens to have a concrete base.
+bool bases_fully_visible(const Declaration* cls, int depth) {
+    if (!cls || depth > 8) return false;
+    const Node* ast = cls->ast_node;
+    if (!ast) return false;
+    std::size_t specs = 0;
+    for (const auto& c : ast->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec) {
+            ++specs;
+        } else if (c->kind == NodeKind::BaseSpecList) {
+            for (const auto& b : c->children) {
+                if (b && b->kind == NodeKind::BaseSpec) ++specs;
+            }
+        }
+    }
+    if (specs != cls->bases.size()) return false;
+    for (const Declaration* b : cls->bases) {
+        if (!b) return false;
+        const Scope* bs = b->introduced_scope;
+        if (!bs || bs->kind != ScopeKind::Class) return false;
+        if (!class_is_complete(b)) return false;
+        if (!bases_fully_visible(b, depth + 1)) return false;
+    }
+    return true;
+}
+
+// Three-valued member probe over a class AND its bases. `Missing` is
+// only ever returned for a shape that is provably closed: a complete
+// class whose entire base hierarchy is visible, where neither the class
+// itself nor any base declares the name. Everything else — an
+// unresolved / dependent / uninstantiated-template base, an incomplete
+// or unfindable class — is `Unknown`, which the caller treats exactly
+// like `Present`. #1225 round 2.
+enum class MemberVerdict { Present, Missing, Unknown };
+
+MemberVerdict probe_class_member(const Declaration* d, std::string_view leaf) {
+    const Scope* cs = class_body_scope_of(d);
+    if (!cs) return MemberVerdict::Unknown;
+    // `bases` and the AST live on the Declaration the Class scope owns
+    // (for a template that is not necessarily the one lookup handed us).
+    const Declaration* cls = cs->owning_decl ? cs->owning_decl : d;
+    if (!class_is_complete(cls)) return MemberVerdict::Unknown;
+    if (const auto* hit = cs->find_direct(leaf)) {
+        if (!hit->empty()) return MemberVerdict::Present;
+    }
+    // The inherited half of [class.member.lookup] — the SAME base-aware
+    // lookup the rest of semantics uses (lookup.cpp's
+    // `collect_from_bases`, which `walk_chain` and #742's
+    // `qualified_member_provably_missing` both reach through). Own
+    // members hide inherited ones, so this runs only after the
+    // `find_direct` miss above, exactly as lookup.h documents.
+    std::vector<Declaration*> inherited;
+    bool ambiguous = false;
+    collect_class_base_members(cls, leaf, inherited, ambiguous);
+    if (!inherited.empty()) return MemberVerdict::Present;
+    if (!bases_fully_visible(cls, 0)) return MemberVerdict::Unknown;
+    return MemberVerdict::Missing;
+}
+
+// [temp.deduct]/8 for a DEDUCTION GUIDE's already-SUBSTITUTED result
+// type. `qualified_member_provably_missing` (#742, overload.cpp) is the
+// shared oracle for a function template's signature, but its
+// TemplateId leg is built around the `enable_if<B, T>::type` idiom: it
+// hands the FIRST template argument to the constraint evaluator, which
+// fails OPEN on an argument that is a TYPE. std/vector's guide fails
+// the OTHER way — `typename iterator_traits<InputIt>::value_type` with
+// `InputIt = int` selects the EMPTY primary because no
+// specialisation matches, while `InputIt = int*` selects
+// `iterator_traits<T*>` and does have the member. Ask the
+// specialisation picker directly instead. One-sided like the shared
+// oracle: every shape it cannot introspect passes, and the member probe
+// itself answers "missing" only for a provably closed class (#1225
+// round 2 — `find_direct` alone skipped bases and dropped a VALID guide
+// whose trait INHERITS the member).
+bool substituted_member_provably_missing(const Node& n, SymbolTable& st,
+                                          const Scope* scope) {
+    if (n.kind == NodeKind::QualifiedName && n.children.size() == 2
+        && n.children[0] && n.children[1]
+        && n.children[0]->kind == NodeKind::TemplateId
+        && n.children[1]->kind == NodeKind::NameRef) {
+        const Node& tid = *n.children[0];
+        std::string_view leaf = n.children[1]->text;
+        if (tid.children.size() >= 2 && tid.children[0] && tid.children[1]
+            && tid.children[1]->kind == NodeKind::TemplateArgList) {
+            const Node* head = tid.children[0].get();
+            const Declaration* prim = head->resolved_decl;
+            if (!prim) {
+                LookupRequest req;
+                req.path = {head->text};
+                req.from_scope = const_cast<Scope*>(scope);
+                req.kind = LookupKind::TypeOnly;
+                LookupResult res = lookup(st, req);
+                for (const Declaration* d : res.candidates) {
+                    if (d && d->kind == DeclKind::Type) { prim = d; break; }
+                }
+            }
+            if (prim && prim->is_template
+                && probe_class_member(prim, leaf) == MemberVerdict::Missing) {
+                // The primary provably does not have it, directly or by
+                // inheritance; only a matching specialisation can. Ask
+                // the picker with the args as substituted.
+                std::vector<const Node*> req_args;
+                for (const auto& a : tid.children[1]->children) {
+                    if (a) req_args.push_back(a.get());
+                }
+                SpecMatch sm = select_specialization(st, *prim, req_args);
+                if (!sm.spec) return true;
+                if (probe_class_member(sm.spec, leaf)
+                    == MemberVerdict::Missing) {
+                    return true;
+                }
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && substituted_member_provably_missing(*c, st, scope)) return true;
+    }
+    return false;
+}
+
+// Is this parameter type `initializer_list<X>` — possibly behind a
+// top-level `const` / reference wrapper, possibly qualified? Shared by
+// the ctor-derived pass 0 below and by `guide_is_init_list_candidate`.
+bool is_init_list_param_type(const Node& pt) {
+    const Node* probe = &pt;
+    while (probe
+            && (probe->kind == NodeKind::QualifiedType
+                 || probe->kind == NodeKind::ReferenceType)
+            && !probe->children.empty()) {
+        probe = probe->children[0].get();
+    }
+    if (!probe || probe->kind != NodeKind::TemplateId
+        || probe->children.empty() || !probe->children[0]) {
+        return false;
+    }
+    const Node& head = *probe->children[0];
+    if (head.kind == NodeKind::NameRef) {
+        return head.text == "initializer_list";
+    }
+    return head.kind == NodeKind::QualifiedName
+        && !head.children.empty()
+        && head.children.back()
+        && head.children.back()->kind == NodeKind::NameRef
+        && head.children.back()->text == "initializer_list";
+}
+
+// [over.match.list]/1 — the FIRST phase of list-initialization
+// considers only the initializer-list candidates. For CTAD that is an
+// explicit guide whose first parameter is `initializer_list<X>` and
+// whose remaining parameters are all defaulted (`vector(
+// initializer_list<T>, A = A()) -> vector<T, A>`). Everything else is
+// a second-phase candidate. #1225.
+bool guide_is_init_list_candidate(const Node& guide) {
+    if (guide.children.size() < 3) return false;
+    const Node& gparams = *guide.children[1];
+    if (gparams.kind != NodeKind::ParamList) return false;
+    const Node* first = nullptr;
+    for (const auto& c : gparams.children) {
+        if (!c || c->kind != NodeKind::ParamDecl) continue;
+        if (!first) { first = c.get(); continue; }
+        // A later parameter must be defaulted — ParamDecl shape is
+        // (Type, NameRef?, default-Expr?), so a default shows up as a
+        // 3rd child or as a 2nd child that is not the declarator name.
+        const bool has_default =
+            c->children.size() >= 3
+            || (c->children.size() == 2 && c->children[1]
+                 && c->children[1]->kind != NodeKind::NameRef);
+        if (!has_default) return false;
+    }
+    return first && !first->children.empty() && first->children[0]
+        && is_init_list_param_type(*first->children[0]);
+}
+
 // Run one explicit `DeductionGuide` against `args_holder`'s children.
 // Returns the substituted result TemplateId on success (transferring
 // ownership of the deduced TemplateId AST to the caller), null on any
@@ -274,9 +492,32 @@ NodePtr try_apply_guide(SymbolTable& st,
     for (const auto& c : args_holder.children) {
         if (c) ++arg_count;
     }
+    // [temp.deduct.guide]/3 — a guide's parameter-declaration-clause may
+    // carry DEFAULT ARGUMENTS, and CTAD uses them: std/vector's
+    // `vector(InputIt, InputIt, Allocator = Allocator())` is called with
+    // TWO arguments by `std::vector v(first, last);`. Count the required
+    // (undefaulted) parameters separately from the total and accept any
+    // arity in between; the omitted trailing slots deduce nothing, so
+    // their template parameters fall back to their own defaults below.
+    // ParamDecl shape is (Type, NameRef?, default-Expr?) — the same
+    // "3rd child, or a 2nd child that is not the declarator name"
+    // reading the ctor sweep uses. #1225.
+    std::size_t total_gparams = 0;
+    std::size_t required_gparams = 0;
+    for (const auto& c : gparams.children) {
+        if (!c || c->kind != NodeKind::ParamDecl) continue;
+        ++total_gparams;
+        const bool has_default =
+            c->children.size() >= 3
+            || (c->children.size() == 2 && c->children[1]
+                 && c->children[1]->kind != NodeKind::NameRef);
+        if (!has_default) ++required_gparams;
+    }
     const bool has_pack = pack_idx >= 0;
     if (!has_pack) {
-        if (arg_count != gparams.children.size()) return nullptr;
+        if (arg_count > total_gparams || arg_count < required_gparams) {
+            return nullptr;
+        }
     } else {
         if (arg_count < static_cast<std::size_t>(pack_idx)) return nullptr;
     }
@@ -301,7 +542,10 @@ NodePtr try_apply_guide(SymbolTable& st,
             if (cur == k) { arg = c.get(); break; }
             ++cur;
         }
-        if (!arg) return nullptr;
+        // A trailing parameter the call omitted (it carries a default
+        // — the arity gate above already refused an omitted REQUIRED
+        // one). It deduces nothing; stop the sweep. #1225.
+        if (!arg) break;
         // [temp.deduct.call]/2 — array-to-pointer decay is suppressed
         // at a REFERENCE parameter, so `"abc"` against `const C (&)[N]`
         // has type `const char[4]`, not `infer_type`'s decayed
@@ -338,8 +582,49 @@ NodePtr try_apply_guide(SymbolTable& st,
         pack_mapping[pack_param] = std::move(pack_elements);
     }
 
+    // A guide template parameter that nothing deduced takes its own
+    // DEFAULT template-argument, substituted with what the call DID
+    // deduce ([temp.arg.explicit] / [temp.param]/14): `vector(first,
+    // last)` binds only `InputIt`, and `Allocator` becomes
+    // `allocator<typename iterator_traits<InputIt>::value_type>`.
+    // Without this the result `vector<…, Allocator>` kept a NameRef to
+    // a template parameter that no longer has a scope. Schemas are the
+    // ones the ctor-derived builder below already documents:
+    //   TemplateTypeParam    children: (NameRef, default-type)
+    //   TemplateNonTypeParam children: (Type, NameRef, default-expr)
+    // Iterated in declaration order so a later default may name an
+    // earlier parameter. #1225.
+    for (const auto& tp : tpl_params.children) {
+        if (!tp || tp->is_pack) continue;
+        const Node* nm = param_name(*tp);
+        if (!nm || mapping.count(nm->text)) continue;
+        std::size_t def_idx =
+            (tp->kind == NodeKind::TemplateTypeParam) ? 1 : 2;
+        if (def_idx >= tp->children.size() || !tp->children[def_idx]) {
+            continue;
+        }
+        SubstitutionResult ds = substitute(*tp->children[def_idx],
+                                             mapping, pack_mapping);
+        if (!ds.ok || !ds.tree) return nullptr;
+        owned.push_back(std::move(ds.tree));
+        mapping[nm->text] = owned.back().get();
+    }
+
     SubstitutionResult sr = substitute(result_tid, mapping, pack_mapping);
     if (!sr.ok || !sr.tree) return nullptr;
+    // [temp.deduct]/8 — a substitution failure in the guide's signature
+    // removes it from the candidate set SILENTLY. std/vector leans on
+    // exactly that: `vector(InputIt, InputIt, Allocator = Allocator())
+    // -> vector<typename iterator_traits<InputIt>::value_type,
+    // Allocator>` must not be viable for `std::vector p(3, 5)`
+    // (`iterator_traits<int>` selects the empty primary), while it IS
+    // viable for `std::vector v(first, last)` over `int*` (the
+    // `iterator_traits<T*>` partial spec supplies `value_type`).
+    // Without this the defaulted-parameter arity above would let the
+    // guide steal every two-argument paren-init. #1225.
+    if (substituted_member_provably_missing(*sr.tree, st, scope)) {
+        return nullptr;
+    }
     return std::move(sr.tree);
 }
 
@@ -398,7 +683,14 @@ NodePtr synth_init_list_type(SymbolTable& st, const Scope* scope,
 NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                                   const Declaration& primary,
                                   const Node& args_holder,
-                                  bool is_brace) {
+                                  bool is_brace,
+                                  // #1225 — run ONLY the
+                                  // [over.match.list]/1 first phase
+                                  // (pass 0, the initializer-list
+                                  // ctors) and stop. The caller uses it
+                                  // to interleave that phase ahead of
+                                  // the EXPLICIT second-phase guides.
+                                  bool init_list_phase_only = false) {
     const Node* td = primary.template_decl_node;
     if (!td || td->kind != NodeKind::TemplateDecl) return nullptr;
     if (td->children.empty()) return nullptr;
@@ -473,7 +765,10 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
     // So brace-init sweeps the ctor list twice: pass 0 accepts only the
     // initializer-list shortcut below, pass 1 is the general match. Paren
     // init starts at pass 1 — there is no init-list phase for it.
-    for (int pass = is_brace ? 0 : 1; pass <= 1; ++pass)
+    const int first_pass = is_brace ? 0 : 1;
+    const int last_pass = init_list_phase_only ? 0 : 1;
+    if (first_pass > last_pass) return nullptr;
+    for (int pass = first_pass; pass <= last_pass; ++pass)
     for (const Declaration* ctor_decl : *hits) {
         if (!ctor_decl || !ctor_decl->ast_node) continue;
         const Node& ctor_ast = *ctor_decl->ast_node;
@@ -547,33 +842,10 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
             const Node* pd0 = ctor_params[0];
             if (pd0 && !pd0->children.empty()) {
                 const Node& pt = *pd0->children[0];
-                // Peel `const T&` etc. — the ctor param often takes
+                // Peels `const T&` etc. — the ctor param often takes
                 // `initializer_list<T>` by-value, but tolerate
                 // top-level Reference / QualifiedType wrappers too.
-                const Node* probe = &pt;
-                while (probe
-                        && (probe->kind == NodeKind::QualifiedType
-                             || probe->kind == NodeKind::ReferenceType)
-                        && !probe->children.empty()) {
-                    probe = probe->children[0].get();
-                }
-                bool il_head = false;
-                if (probe && probe->kind == NodeKind::TemplateId
-                    && !probe->children.empty()
-                    && probe->children[0]) {
-                    const Node& head = *probe->children[0];
-                    if (head.kind == NodeKind::NameRef
-                        && head.text == "initializer_list") {
-                        il_head = true;
-                    } else if (head.kind == NodeKind::QualifiedName
-                                && !head.children.empty()
-                                && head.children.back()
-                                && head.children.back()->kind == NodeKind::NameRef
-                                && head.children.back()->text == "initializer_list") {
-                        il_head = true;
-                    }
-                }
-                if (il_head) {
+                if (is_init_list_param_type(pt)) {
                     NodePtr il_arg_type = synth_init_list_type(st, scope,
                                                                   args_holder);
                     if (il_arg_type) {
@@ -1067,6 +1339,36 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
                                                           args_holder)) {
         rebind_head(deduced);
         return deduced;
+    }
+
+    // 0b) [over.match.list]/1 — for a BRACED initializer the first
+    //     phase of list-initialization considers only the
+    //     initializer-list candidates; the element-wise ones are
+    //     reached only if that phase finds nothing viable. #710 built
+    //     that two-pass sweep inside `try_implicit_ctor_guide`, but the
+    //     EXPLICIT guides below ran unconditionally BEFORE it, so an
+    //     element-wise explicit guide whose arity happens to match the
+    //     brace element count won outright: once std/vector's
+    //     `vector(InputIt, InputIt, Allocator = Allocator())` guide
+    //     started folding (#1225), `std::vector v{3,1,4}` deduced
+    //     `InputIt = int, Allocator = int`. Run the whole first phase —
+    //     explicit initializer-list guides, then the initializer-list
+    //     CTORS — ahead of every second-phase candidate. #1225.
+    if (is_brace) {
+        for (const Node* guide : d->deduction_guides) {
+            if (!guide || !guide_is_init_list_candidate(*guide)) continue;
+            if (NodePtr deduced = try_apply_guide(st, scope, *guide,
+                                                     args_holder)) {
+                rebind_head(deduced);
+                return deduced;
+            }
+        }
+        if (NodePtr deduced = try_implicit_ctor_guide(
+                st, scope, *d, args_holder, is_brace,
+                /*init_list_phase_only=*/true)) {
+            rebind_head(deduced);
+            return deduced;
+        }
     }
 
     // 1) Try explicit deduction guides.

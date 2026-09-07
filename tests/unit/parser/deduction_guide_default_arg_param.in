@@ -1,0 +1,14 @@
+// #1225 — a deduction guide whose parameter clause carries a DEFAULT
+// ARGUMENT and whose RESULT type spells a `typename`-qualified
+// template argument (std/vector:730's shape). Before the fix the
+// `typename` disambiguator inside the result's arg list was stripped
+// in no context reachable at namespace scope, so `template-id-typed`
+// refused the raw `TokenKw` slot, the result never became a
+// TemplateId, `deduction-guide` never matched, and the whole
+// declaration stayed a run of loose siblings under Root.
+template<class I> struct traits { using value_type = int; };
+template<class T> struct alloc { };
+template<class T, class A = alloc<T>> struct vec { T a; };
+
+template<class I, class A = alloc<typename traits<I>::value_type>>
+vec(I, I, A = A()) -> vec<typename traits<I>::value_type, A>;

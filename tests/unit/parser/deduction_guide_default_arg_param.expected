@@ -1,0 +1,70 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef I)))
+    (ClassDecl struct
+      (NameRef traits)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef value_type)
+          (BuiltinType int)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef alloc)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateTypeParam class
+        (NameRef A)
+        (TemplateId
+          (NameRef alloc)
+          (TemplateArgList
+            (NameRef T)))))
+    (ClassDecl struct
+      (NameRef vec)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef a)))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef I))
+      (TemplateTypeParam class
+        (NameRef A)
+        (TemplateId
+          (NameRef alloc)
+          (TemplateArgList
+            (QualifiedName
+              (TemplateId
+                (NameRef traits)
+                (TemplateArgList
+                  (NameRef I)))
+              (NameRef value_type))))))
+    (ParamList
+      (ParamDecl
+        (NameRef I))
+      (ParamDecl
+        (NameRef I))
+      (ParamDecl
+        (NameRef A)
+        (NameRef )
+        (CallExpr
+          (NameRef A)
+          (ArgList))))
+    (TemplateId
+      (NameRef vec)
+      (TemplateArgList
+        (QualifiedName
+          (TemplateId
+            (NameRef traits)
+            (TemplateArgList
+              (NameRef I)))
+          (NameRef value_type))
+        (NameRef A)))))

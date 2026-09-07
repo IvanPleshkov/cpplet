@@ -1,0 +1,5 @@
+// #1225 — attribution: the abstract function-pointer parameter of a
+// deduction guide is folded by `func-pointer-type`, the same rule a
+// function declaration's is, and only after `paren-expr` has claimed
+// the trailing `(Args...)` group.
+template<class R, class... Args> F(R(*)(Args...)) -> F<R>;

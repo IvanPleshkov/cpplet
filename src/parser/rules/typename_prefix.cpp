@@ -332,6 +332,73 @@ public:
             }
             return false;
         }();
+        // #1225 — a template-argument list inside the DECLARATION
+        // introduced by a template head that has already folded into a
+        // `TemplateParamList`, at any decl scope (Root / NamespaceBody
+        // / ClassBody — `in_block_targs` above covers statement
+        // position only, and refuses on a TemplateParamList because in
+        // a Block that node can only be a nested template head).
+        //   template<class I, class A = allocator<…>>
+        //   vector(I, I, A = A()) -> vector<typename
+        //                                   iterator_traits<I>::value_type, A>;
+        // Left un-stripped the keyword sits between `<` and the type,
+        // `template-id-typed`'s arg-slot loop rejects a raw `TokenKw`
+        // (see `in_spec_head_targs` above), the trailing return type
+        // never becomes a TemplateId, and with it the whole
+        // `deduction-guide` window fails to match — the guide stayed a
+        // run of loose siblings at namespace scope, so no
+        // `TemplateDecl`, no parameter scope, and its template-
+        // parameter names were UNRESOLVED at the request scan (#1202's
+        // 16 `reject unresolved-name` survivors: std/vector:729/967 and
+        // std/string's twins).
+        //
+        // Safe because a template-PARAMETER `typename` can only appear
+        // INSIDE the head's `< … >`, and once that head has folded
+        // into a TemplateParamList node those keywords are no longer
+        // loose siblings. Stand down at a class-declaration head
+        // (`class`/`struct`/`union`/`template`), which is the
+        // partial-specialisation arg list `in_spec_head_targs` owns,
+        // and at a `;` / `{` / `}` (the template head belongs to an
+        // earlier declaration, not to this one). Nested arg lists hop
+        // out through their own NameRef-headed opener, bounded to 4
+        // hops like `in_spec_head_targs`.
+        const bool in_template_decl_targs = outer_lt >= 0 && [&] {
+            int depth = 0;
+            int hops = 0;
+            for (long k = outer_lt - 1; k >= 0; --k) {
+                const Node* prev = peek(p, static_cast<std::size_t>(k));
+                if (!prev) continue;
+                if (is_punct(prev, PunctuatorId::Greater)) { ++depth; continue; }
+                if (is_punct(prev, PunctuatorId::RightShift)) { depth += 2; continue; }
+                if (is_punct(prev, PunctuatorId::Less)) {
+                    if (depth > 0) { --depth; continue; }
+                    if (++hops > 4) return false;
+                    long j = k - 1;
+                    while (j >= 0 && !peek(p, static_cast<std::size_t>(j))) --j;
+                    const Node* head =
+                        j < 0 ? nullptr : peek(p, static_cast<std::size_t>(j));
+                    if (!head
+                        || (head->kind != NodeKind::NameRef
+                            && head->kind != NodeKind::QualifiedName)) {
+                        return false;
+                    }
+                    k = j;
+                    continue;
+                }
+                if (depth > 0) continue;
+                if (prev->kind == NodeKind::TemplateParamList) return true;
+                if (is_kw(prev, KeywordId::Class)
+                    || is_kw(prev, KeywordId::Struct)
+                    || is_kw(prev, KeywordId::Union)
+                    || is_kw(prev, KeywordId::Template)
+                    || is_punct(prev, PunctuatorId::Semicolon)
+                    || is_punct(prev, PunctuatorId::LeftBrace)
+                    || is_punct(prev, PunctuatorId::RightBrace)) {
+                    return false;
+                }
+            }
+            return false;
+        }();
         // #903 — the type operand of a named cast:
         //   `static_cast<typename rr<T>::type&&>(x)` (the hand-written
         //   `std::move` shape). The `<` right after `static_cast` /
@@ -398,6 +465,7 @@ public:
             && !after_template_head
             && !in_using_target
             && !in_spec_head_targs
+            && !in_template_decl_targs
             && !in_named_cast_type) {
             return {};
         }

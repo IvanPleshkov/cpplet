@@ -1,0 +1,60 @@
+// #1225 — CTAD through a deduction guide whose parameter carries a
+// DEFAULT ARGUMENT ([temp.deduct.guide]/3), with a `typename`-qualified
+// template argument in the guide's RESULT (std/vector:730's shape).
+// Two things are pinned: the guide folds at all (before the fix the
+// `typename` kept the whole declaration a run of loose tokens at
+// namespace scope), and a call that OMITS the defaulted trailing
+// parameter still deduces — the guide's own template parameter falls
+// back to its default template-argument.
+template<class X> struct traits { using type = X; };
+
+// #1225 round 2 — the guide-local [temp.deduct]/8 oracle must walk
+// BASES: a trait that INHERITS its `type` (one level, and two) is not
+// "provably missing" the member, and the guide using it must survive.
+template<class X> struct base_traits { using type = X; };
+template<class X> struct inh_traits : base_traits<X> {};
+template<class X> struct inh2_traits : inh_traits<X> {};
+
+template<class T, class U> struct W {
+    T a;
+    U b;
+    int sum() const { return static_cast<int>(a) + static_cast<int>(b); }
+};
+
+template<class T, class U = int>
+W(T, U = U()) -> W<typename traits<T>::type, U>;
+
+template<class T> struct H { T v; };
+template<class T> H(T) -> H<typename inh_traits<T>::type>;
+
+template<class T> struct H2 { T v; };
+template<class T> H2(T) -> H2<typename inh2_traits<T>::type>;
+
+int main() {
+    // Two arguments: both guide parameters bind from the call.
+    W two(3, 4);
+    if (two.sum() != 7) return 50;      // 50: two-argument deduction
+
+    // One argument: the defaulted parameter is omitted, so `U` takes
+    // its own default template-argument.
+    W one(5);
+    if (one.a != 5) return 51;          // 51: first argument lost
+    if (one.b != 0) return 52;          // 52: defaulted member not zero
+    if (one.sum() != 5) return 53;      // 53: one-argument deduction
+
+    // The deduced type is the explicitly-spelled one.
+    W<int, int> spelled{5, 0};
+    if (spelled.sum() != one.sum()) return 54;  // 54: types disagree
+
+    // The trait INHERITS `type` from one base: the guide is valid and
+    // must not be pruned (before round 2 `find_direct` skipped bases,
+    // the oracle said "provably missing" and the guide vanished).
+    H h(7);
+    if (h.v != 7) return 55;            // 55: one-level inherited member
+
+    // Two levels of inheritance — the walk is transitive.
+    H2 h2(9);
+    if (h2.v != 9) return 56;           // 56: two-level inherited member
+
+    return 42;
+}

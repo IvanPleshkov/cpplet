@@ -1,0 +1,65 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R)))
+    (ClassDecl struct
+      (NameRef F)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef x)))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R))
+      (TemplateTypeParam class pack
+        (NameRef A)))
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (NameRef R)
+            (ParamList
+              (ParamDecl
+                (PackExpansion
+                  (NameRef A))))))))
+    (TemplateId
+      (NameRef F)
+      (TemplateArgList
+        (NameRef R))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R))
+      (TemplateTypeParam class pack
+        (NameRef A)))
+    (FuncDecl
+      (BuiltinType void)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (FunctionType
+              (NameRef R)
+              (ParamList
+                (ParamDecl
+                  (PackExpansion
+                    (NameRef A))))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R))
+      (TemplateTypeParam class
+        (NameRef A)))
+    (FuncDecl
+      (BuiltinType void)
+      (NameRef h)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (FunctionType
+              (NameRef R)
+              (ParamList
+                (ParamDecl
+                  (NameRef A))))))))))

@@ -1,0 +1,12 @@
+// #1225 — a deduction guide (and a plain function declaration) whose
+// parameter is an ABSTRACT function-pointer declarator `R(*)(A...)`.
+// `paren-expr` folds the trailing `(A...)` into a ParenExpr because a
+// pack expansion is expression-shaped, and `func-pointer-type` used to
+// accept only a raw ParenGroup there, so the whole `R(*)(A...)` run
+// never became a PointerType(FunctionType(...)).
+template<class R> struct F { int x; };
+
+template<class R, class... A> F(R(*)(A...)) -> F<R>;
+
+template<class R, class... A> void g(R(*)(A...));
+template<class R, class A> void h(R(*)(A));

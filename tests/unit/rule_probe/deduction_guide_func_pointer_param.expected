@@ -1,0 +1,24 @@
+[fire] paren-expr parent=ParenGroup pos=2 consumed=1 -> ParenExpr
+[fire] func-pointer-type parent=ParenGroup pos=0 consumed=3 -> PointerType
+[fire] param-list parent=ParenGroup pos=0 consumed=3 -> ParamList
+[fire] deduction-guide parent=Root pos=0 consumed=6 -> DeductionGuide
+(Root
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R))
+      (TemplateTypeParam class pack
+        (NameRef Args)))
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (NameRef R)
+            (ParamList
+              (ParamDecl
+                (PackExpansion
+                  (NameRef Args))))))))
+    (TemplateId
+      (NameRef F)
+      (TemplateArgList
+        (NameRef R)))))

@@ -250,7 +250,23 @@ public:
         if (star_pg->children.size() != 1) return {};
         if (!is_punct(star_pg->children[0].get(), PunctuatorId::Star)) return {};
         const Node* params_pg = peek(p, i, 2);
-        if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
+        // ParenGroup (raw params) OR ParenExpr — #1225. When every
+        // element of the trailing `(...)` is expression-SHAPED as well
+        // as type-shaped (a bare template-parameter name `(A)`, a pack
+        // expansion `(Args...)`), `paren-expr` folds the group into a
+        // ParenExpr before this rule runs and the old ParenGroup-only
+        // test declined forever: `R(*)(Args...)` stayed a raw
+        // `[NameRef R, ParenGroup{*}, ParenExpr]` run, which is why
+        // std/functional's `function(R(*)(Args...)) -> …` deduction
+        // guide never folded. `take_param_list_from` already
+        // normalises both node kinds, and slot 1 is the abstract
+        // `(*)` declarator — not a well-formed expression in ANY
+        // context — so widening the slot-2 test cannot claim an
+        // expression. `func-pointer-param` (the NAMED twin below)
+        // has accepted both kinds since it was written.
+        if (!params_pg
+            || (params_pg->kind != NodeKind::ParenGroup
+                && params_pg->kind != NodeKind::ParenExpr)) return {};
 
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
