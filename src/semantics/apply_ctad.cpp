@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
@@ -625,6 +626,23 @@ NodePtr try_apply_guide(SymbolTable& st,
     if (substituted_member_provably_missing(*sr.tree, st, scope)) {
         return nullptr;
     }
+    // #1280 — reduce `typename iterator_traits<int*>::value_type` in
+    // the guide's RESULT to the member's actual type (`int`) before it
+    // becomes the deduced type of the variable. `substitute` only
+    // rewrote the guide's own parameters (`InputIt → int*`); the
+    // qualified-member spelling that survives keys a SECOND vector
+    // instance (`vector<iterator_traits<int*, void>::value_type,
+    // allocator<…>>`) next to the `vector<int, allocator<int>>` every
+    // other site produces. That decoy used to be self-consistent —
+    // nothing under it reduced either — and only became fatal once the
+    // `iterator_traits<T*>` partial spec started matching a
+    // default-filled request (the arity leg in specialize.cpp): its
+    // members then reduced everywhere EXCEPT here, so the decoy's body
+    // looked for `allocator_traits<allocator<iterator_traits<int*,
+    // void>::value_type>>::construct`, which no longer existed.
+    // One call, the same public reducer instantiate.cpp runs after its
+    // own substitutions.
+    reduce_alias_types_deep(sr.tree, st);
     return std::move(sr.tree);
 }
 

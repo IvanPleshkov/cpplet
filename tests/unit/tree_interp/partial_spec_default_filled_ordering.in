@@ -1,0 +1,72 @@
+// #1280 round 2 — a partial specialisation whose argument list is
+// SHORTER than the primary's parameter list is completed from the
+// primary's DEFAULTS before it is matched ([temp.spec.partial.match]/1)
+// AND before it is ORDERED against the other specialisations
+// ([temp.spec.partial.order]). Completing only the match side made
+// `patterns_more_specialized` (deduce.cpp) — which answers false in
+// BOTH directions on lists of different length — find no unique winner
+// whenever a longer spec matched too, so `select_specialization`
+// returned none and the PRIMARY was instantiated silently.
+
+template <class T, class U = void> struct C { static int tag() { return 1; } };
+template <class X> struct C<X*> { static int tag() { return 2; } };
+template <class X> struct C<X**, void> { static int tag() { return 4; } };
+
+// The same pair with the completed list on the OTHER side, declared in
+// the opposite order: the written two-arg spec vs the short one.
+template <class T, class U = void> struct D { static int tag() { return 1; } };
+template <class X> struct D<X*, void> { static int tag() { return 2; } };
+template <class X> struct D<X**> { static int tag() { return 4; } };
+
+// A longer spec that is NOT more specialised in the second position:
+// the completed `B<X*, void>` beats `B<X*, Y>` for `B<int*>`.
+template <class I, class = void> struct B { static int tag() { return 1; } };
+template <class X> struct B<X*> { static int tag() { return 2; } };
+template <class X, class Y> struct B<X*, Y> { static int tag() { return 4; } };
+
+// A pack primary: a spec containing a PackExpansion absorbs the tail
+// itself and is never completed.
+template <class... Ts> struct Pk { static int tag() { return 1; } };
+template <class A, class... Rest> struct Pk<A*, Rest...> {
+    static int tag() { return 2; }
+};
+
+// The SFINAE twin, unaffected by the completion — both arguments are
+// WRITTEN, so the spec's list is already full length. (`S<double>` is a
+// pre-existing cpplet miss: it picks the spec although `enable_if_t`
+// has no `type`. Same on both binaries, so it is not pinned here.)
+template <class...> using void_t = void;
+template <class T> struct is_int { static const bool value = false; };
+template <> struct is_int<int> { static const bool value = true; };
+template <bool Bv, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+template <bool Bv, class T = void>
+using enable_if_t = typename enable_if<Bv, T>::type;
+template <class T, class = void> struct S { static int tag() { return 1; } };
+template <class T> struct S<T, enable_if_t<is_int<T>::value>> {
+    static int tag() { return 2; }
+};
+
+// NOT pinned, and deliberately so: a default that NAMES an earlier
+// parameter (`template <class T, class A = Box<T>>`) cannot be
+// completed structurally — nothing binds the primary's `T` in this
+// matcher — so such a spec keeps missing a default-filled request, as
+// it did before #1280. clang picks the spec there; cpplet stays on the
+// primary. A conservative miss, not a contract.
+
+int main() {
+    if (C<int**>::tag() != 4) return 50;       // 50: the longer spec wins the ordering
+    if (C<int*>::tag() != 2) return 51;        // 51: only the completed short spec matches
+    if (C<int>::tag() != 1) return 52;         // 52: neither spec — the primary
+    if (D<int**>::tag() != 4) return 53;       // 53: same pair, declaration order swapped
+    if (D<int*>::tag() != 2) return 54;        // 54: the written two-arg spec
+    if (B<int*>::tag() != 2) return 55;        // 55: <X*, void> beats <X*, Y>
+    // `B<int*, char>` — a spec matched through a WRITTEN non-default
+    // trailing argument — is a pre-existing miss (Placeholder
+    // `B<...>::tag`) on both binaries and is deliberately not pinned.
+    if (Pk<int*, char>::tag() != 2) return 56; // 56: pack spec, head matches
+    if (Pk<int, char>::tag() != 1) return 57;  // 57: pack spec, head misses
+    if (Pk<int*>::tag() != 2) return 58;       // 58: pack spec, empty tail
+    if (S<int>::tag() != 2) return 59;         // 59: the SFINAE spec, both args written
+    return 42;
+}

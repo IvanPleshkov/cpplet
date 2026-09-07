@@ -1,0 +1,49 @@
+// #1280 — a structured binding (and a plain `auto&`) whose SOURCE is
+// `*rit` over a `std::reverse_iterator`. `reverse_iterator::operator*`
+// returns `typename iterator_traits<Iterator>::reference`, and
+// `iterator_traits<T*>` is a partial specialisation writing ONE
+// argument against a TWO-parameter primary — so the request
+// `iterator_traits<pair<int,int>*, void>` used to pick the EMPTY
+// primary, the alias answered nothing, and every binding name stayed
+// untyped: `std::move(d)` lowered to a Placeholder while `jt->first`
+// on the SAME iterator was typed fine.
+
+#include <vector>
+#include <utility>
+
+int main() {
+    std::vector<std::pair<int, int>> w;
+    w.emplace_back(5, 7);
+    w.emplace_back(9, 11);
+
+    // 50-51: the forward iterator (a raw pointer) always worked.
+    auto it = w.begin();
+    auto& [a, b] = *it;
+    if (a != 5) return 50;
+    if (std::move(b) != 7) return 51;
+
+    // 52-53: the reverse iterator — the #1280 shape.
+    auto jt = w.rbegin();
+    auto& [c, d] = *jt;
+    if (c != 9) return 52;
+    if (std::move(d) != 11) return 53;
+
+    // 54: a plain `auto&` over the same call needs the same type.
+    auto& q = *jt;
+    if (std::move(q.second) != 11) return 54;
+
+    // 55-56: the whole-program shape — a reverse loop binding each
+    // element (src/semantics/lower_lambdas.cpp:808).
+    int sum = 0;
+    for (auto rt = w.rbegin(); rt != w.rend(); ++rt) {
+        auto& [p, r] = *rt;
+        sum += p + std::move(r);
+    }
+    if (sum != 32) return 55;
+    if (w.size() != 2) return 56;
+
+    // 57: `jt->first` — typed before the fix too, kept as the control.
+    if (jt->first != 9) return 57;
+
+    return 42;
+}

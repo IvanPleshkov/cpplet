@@ -1,0 +1,74 @@
+// #1280 — a structured binding whose SOURCE is a CALL expression whose
+// return type is a class-scope alias into a TRAITS instance
+// (`reverse_iterator<T*>::reference` =
+// `typename iterator_traits<T*>::reference`). The traits primary has a
+// defaulted second parameter and the pointer specialisation writes only
+// one argument, so the request `Traits<P*, void>` used to select the
+// EMPTY primary; the alias then answered nothing, `infer_type` on `*r`
+// answered nothing, every binding name stayed UNTYPED and every
+// downstream use — `mv(y)`, a range-for over a member reached through
+// the binding — lowered to a Placeholder. `it->a` on the same iterator
+// was always typed, which is what kept this hidden.
+
+struct Box { int v; };
+struct Item { int n; };
+// A minimal range: the range-for through a binding needs a member with
+// `begin`/`end`, which is the `for (auto& c : ns->children)` shape the
+// whole-program sites use.
+struct Items {
+    Item data[2];
+    Item* begin() { return data; }
+    Item* end() { return data + 2; }
+};
+struct P { int a; Box b; Items items; };
+
+template <class I, class = void> struct Traits {};
+template <class T> struct Traits<T*> { using reference = T&; };
+
+template <class I> struct Rev {
+    I cur;
+    using reference = typename Traits<I>::reference;
+    reference operator*() const { return *(cur - 1); }
+};
+
+template <class T> T&& mv(T& x) { return static_cast<T&&>(x); }
+
+P& deref(P* p) { return *p; }
+
+int main() {
+    P arr[2];
+    arr[1].a = 5;
+    arr[1].b.v = 7;
+    arr[1].items.data[0].n = 11;
+    arr[1].items.data[1].n = 13;
+
+    // `auto&` over the class iterator's `operator*`.
+    Rev<P*> r{arr + 2};
+    auto& [x, y, its] = *r;
+    if (x != 5) return 50;                  // 50: binding 0 reads back
+    Box moved = mv(y);                      // needs y's TYPE, not just its slot
+    if (moved.v != 7) return 51;            // 51: move-through-binding
+
+    // A range-for over an array member reached THROUGH the binding —
+    // the `(Reference ?).begin/.end` cluster of #1066.
+    int sum = 0;
+    for (auto& e : its) sum += e.n;
+    if (sum != 24) return 52;               // 52: range-for through binding
+
+    // NOT pinned here: `decltype(y)` over a binding name is #1236 —
+    // cpplet still answers the REFERENCE type where
+    // [dcl.type.decltype]/1.2 says the referenced type.
+
+    // `auto&&` over a plain function returning `P&`.
+    auto&& [x2, y2, its2] = deref(arr + 1);
+    if (x2 != 5) return 54;                 // 54: function-call source
+    y2.v = 21;
+    if (arr[1].b.v != 21) return 55;        // 55: same object, not a copy
+
+    // `const auto&` over the same call.
+    const auto& [x3, y3, its3] = deref(arr + 1);
+    if (x3 != 5) return 56;                 // 56: const binding
+    if (its3.data[1].n != 13) return 57;    // 57: member through it
+
+    return 42;
+}

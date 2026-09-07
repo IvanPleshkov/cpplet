@@ -1,0 +1,36 @@
+// #1280 — a partial specialisation whose argument list is SHORTER than
+// the primary's parameter list still matches a request whose trailing
+// arguments the instantiator filled from the primary's DEFAULTS
+// ([temp.spec.partial.match]/1: the spec's own argument list is
+// completed from the same defaults). `template<class T> struct
+// Traits<T*>` is implicitly `Traits<T*, void>`, so it matches the
+// request `Traits<int*, void>`. Before the fix the arity test rejected
+// it and the EMPTY primary was instantiated — exactly the shape
+// std/iterator's `iterator_traits<T*>` has, which is why
+// `reverse_iterator<T*>::reference` (and every structured binding or
+// `auto&` over `*rit`) answered nothing.
+
+template <class I, class = void> struct Traits { static int tag() { return 1; } };
+template <class T> struct Traits<T*> { static int tag() { return 2; } };
+template <class T> struct Traits<T&> { static int tag() { return 3; } };
+
+struct Q { using x = int; };
+
+// The member-alias route the issue actually travelled: a class-scope
+// alias whose target is a member of the traits instance.
+template <class T, class = void> struct Traits2 { using type = char; };
+template <class T> struct Traits2<T*> { using type = T; };
+template <class I> struct Holder {
+    using kind = typename Traits2<I>::type;
+    kind v;
+};
+
+int main() {
+    if (Traits<int>::tag() != 1) return 50;     // 50: primary
+    if (Traits<int*>::tag() != 2) return 51;    // 51: the short pointer spec
+    if (Traits<int&>::tag() != 3) return 52;    // 52: the short reference spec
+    if (Traits<Q>::tag() != 1) return 53;       // 53: class arg → primary
+    Holder<int*> h{7};
+    if (h.v != 7) return 54;                    // 54: the member-alias route
+    return 42;
+}

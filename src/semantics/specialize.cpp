@@ -505,7 +505,123 @@ NodePtr strip_default_filled_args(const Node& arg) {
     return copy;
 }
 
+// The DEFAULT template argument of one primary template parameter, or
+// null when the parameter has none. Mirrors `instantiate.cpp`'s
+// `param_default` lambda (the fill side of the same rule) so the spec
+// matcher and the instantiator read a parameter list identically —
+// including the UNNAMED-with-default shape `class = void`, whose single
+// child IS the default rather than a NameRef.
+const Node* primary_param_default(const Node& p) {
+    if (p.kind == NodeKind::TemplateTypeParam) {
+        if (p.children.size() >= 2) return p.children[1].get();
+        if (p.children.size() == 1 && p.children[0]
+            && p.children[0]->kind != NodeKind::NameRef) {
+            return p.children[0].get();
+        }
+        return nullptr;
+    }
+    if ((p.kind == NodeKind::TemplateNonTypeParam
+         || p.kind == NodeKind::TemplateTemplateParam)
+        && p.children.size() >= 3) {
+        return p.children[2].get();
+    }
+    return nullptr;
+}
+
+// Does any NameRef (or TemplateId head) under `n` spell one of
+// `names`? Used to refuse completing a spec's argument list with a
+// primary default that is not self-contained — see
+// `completed_spec_args`.
+bool mentions_any_name(const Node& n,
+                       const std::unordered_set<std::string_view>& names) {
+    if ((n.kind == NodeKind::NameRef || n.kind == NodeKind::TemplateId)
+        && !n.text.empty() && names.count(n.text)) {
+        return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && mentions_any_name(*c, names)) return true;
+    }
+    return false;
+}
+
+// A partial specialisation's OWN argument list, COMPLETED from the
+// primary's DEFAULT template arguments (#1280).
+//
+// [temp.spec.partial.match]/1 matches a partial specialisation against
+// the template argument list of the specialization; like a use-site
+// list, the spec's own list is completed from the primary's defaults
+// first ([temp.arg]/9). For
+//
+//   template<class Iter, class = void> struct iterator_traits {};
+//   template<class T>    struct iterator_traits<T*> { … };
+//
+// the spec's list IS `<T*, void>`, so it matches the request
+// `iterator_traits<P*, void>` the instantiator built by filling that
+// same `void` — and, being a full-length list, it also ORDERS against
+// the other specialisations ([temp.spec.partial.order]), which is what
+// `patterns_more_specialized` needs: that comparison answers false in
+// BOTH directions on lists of different length, so an uncompleted short
+// spec next to a longer one left `select_specialization` with no unique
+// winner and the PRIMARY was instantiated silently. Completing the list
+// HERE, once, feeds both the match and the ordering; before this the
+// arity test rejected the short spec outright and everything reached
+// through the empty primary answered nothing
+// (`reverse_iterator<P*>::reference` → `member_return_type(…,
+// "operator*")` → an untyped `auto& q = *rit;` / `auto& [a, b] = *rit;`
+// and a Placeholder at every downstream use).
+//
+// Three deliberate limits keep this from ever turning a match into a
+// non-match:
+//  * never past `limit` (the requested list's length) — a request may
+//    itself be short (`tuple_size<T>`), and padding the spec beyond it
+//    would break a match that works today;
+//  * a spec containing a PackExpansion absorbs the tail itself and is
+//    left alone;
+//  * a default that is not SELF-CONTAINED — it mentions a template
+//    parameter of the primary (`class A = allocator<T>`, whose `T`
+//    belongs to the primary's list and is bound by nothing here) or,
+//    by coincidence of spelling, one of the spec's own parameters
+//    (which would DEDUCE against the request instead of being compared
+//    to it) — stops the completion, and the spec keeps missing a
+//    default-filled request exactly as before.
+// Top-level analogue of #1030's `strip_default_filled_args`, which does
+// the same one level down inside a single argument.
+std::vector<const Node*> completed_spec_args(const Declaration& primary,
+                                             const Declaration& spec,
+                                             std::size_t limit) {
+    std::vector<const Node*> args;
+    if (!spec.specialization_args) return args;
+    const Node& spec_args = *spec.specialization_args;
+    bool has_pack = false;
+    for (const auto& c : spec_args.children) {
+        args.push_back(c.get());
+        if (c && c->kind == NodeKind::PackExpansion) has_pack = true;
+    }
+    if (has_pack || args.size() >= limit) return args;
+    const Node* prim_params = nullptr;
+    if (primary.template_decl_node
+        && !primary.template_decl_node->children.empty()
+        && primary.template_decl_node->children[0]
+        && primary.template_decl_node->children[0]->kind
+               == NodeKind::TemplateParamList) {
+        prim_params = primary.template_decl_node->children[0].get();
+    }
+    if (!prim_params) return args;
+    std::unordered_set<std::string_view> opaque = spec_type_params(spec);
+    for (std::string_view n : spec_type_params(primary)) opaque.insert(n);
+    for (std::size_t i = args.size(); i < limit; ++i) {
+        if (i >= prim_params->children.size()) break;
+        if (!prim_params->children[i]) break;
+        const Node* defv = primary_param_default(*prim_params->children[i]);
+        if (!defv) break;
+        if (mentions_any_name(*defv, opaque)) break;
+        args.push_back(defv);
+    }
+    return args;
+}
+
 bool try_match_spec(const SymbolTable& st,
+                    const Declaration& primary,
                     const Declaration& spec,
                     const std::vector<const Node*>& requested_args,
                     SpecMatch& out) {
@@ -514,30 +630,40 @@ bool try_match_spec(const SymbolTable& st,
     if (spec_args.kind != NodeKind::TemplateArgList) return false;
     auto spec_tp = spec_type_params(spec);
 
+    // The spec's argument list as the standard sees it: written args
+    // plus the primary's defaults (#1280). Identical to
+    // `spec_args.children` whenever nothing is completable, and the
+    // SAME list `select_specialization` orders on.
+    const std::vector<const Node*> args =
+        completed_spec_args(primary, spec, requested_args.size());
+
     // Locate at most one PackExpansion in spec args.
     std::size_t pack_pos = SIZE_MAX;
-    for (std::size_t i = 0; i < spec_args.children.size(); ++i) {
-        if (spec_args.children[i]->kind == NodeKind::PackExpansion) {
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (!args[i]) return false;
+        if (args[i]->kind == NodeKind::PackExpansion) {
             if (pack_pos != SIZE_MAX) return false;  // multiple packs
             pack_pos = i;
         }
     }
 
     if (pack_pos == SIZE_MAX) {
-        // No pack in spec — arity must match exactly.
-        if (spec_args.children.size() != requested_args.size()) return false;
+        // No pack in spec — arity must match exactly. The completed
+        // list already carries the default-filled positions, so this
+        // is the same test it always was.
+        if (args.size() != requested_args.size()) return false;
     } else {
-        // head + tail = spec_args.size() - 1; need at least that many.
-        if (requested_args.size() < spec_args.children.size() - 1) {
+        // head + tail = args.size() - 1; need at least that many.
+        if (requested_args.size() < args.size() - 1) {
             return false;
         }
     }
 
     const std::size_t head_count =
-        (pack_pos == SIZE_MAX) ? spec_args.children.size() : pack_pos;
+        (pack_pos == SIZE_MAX) ? args.size() : pack_pos;
     const std::size_t tail_count =
         (pack_pos == SIZE_MAX) ? 0
-                                : (spec_args.children.size() - pack_pos - 1);
+                                : (args.size() - pack_pos - 1);
 
     // Peel a single using-alias / typedef hop off a NameRef arg.
     // Mirrors the standard's typedef-equivalence rule: spec match
@@ -729,13 +855,13 @@ bool try_match_spec(const SymbolTable& st,
 
     // Head positions.
     for (std::size_t i = 0; i < head_count; ++i) {
-        if (!match_at(*spec_args.children[i], *requested_args[i])) return false;
+        if (!match_at(*args[i], *requested_args[i])) return false;
     }
     // Tail positions.
     if (tail_count > 0) {
         const std::size_t tail_base = requested_args.size() - tail_count;
         for (std::size_t k = 0; k < tail_count; ++k) {
-            if (!match_at(*spec_args.children[pack_pos + 1 + k],
+            if (!match_at(*args[pack_pos + 1 + k],
                           *requested_args[tail_base + k])) return false;
         }
     }
@@ -748,7 +874,7 @@ bool try_match_spec(const SymbolTable& st,
         // For the common case `Ts...` the pattern is the bare pack
         // name; pattern matching at each element via deduce_pattern
         // covers more complex shapes like `T*...` if they appear.
-        const Node& pack_pattern_holder = *spec_args.children[pack_pos];
+        const Node& pack_pattern_holder = *args[pack_pos];
         if (pack_pattern_holder.children.empty()) return false;
         const Node& elem_pattern = *pack_pattern_holder.children[0];
         // For each middle arg, run a per-element deduction. The pack
@@ -837,7 +963,7 @@ bool try_match_spec(const SymbolTable& st,
     // Substitution-failure gate: reject the spec when its own
     // pattern demands a nested member off a binding that provably
     // has none. See `pattern_needs_impossible_member`.
-    for (const auto& sa : spec_args.children) {
+    for (const Node* sa : args) {
         if (sa && pattern_needs_impossible_member(*sa, spec_tp,
                                                    out.spec_mapping, &st)) {
             return false;
@@ -906,7 +1032,7 @@ bool try_match_spec(const SymbolTable& st,
         return false;
     };
     for (std::size_t i = 0; i < head_count; ++i) {
-        if (!dependent_arg_agrees(*spec_args.children[i],
+        if (!dependent_arg_agrees(*args[i],
                                   *requested_args[i])) {
             return false;
         }
@@ -914,7 +1040,7 @@ bool try_match_spec(const SymbolTable& st,
     if (tail_count > 0) {
         const std::size_t tail_base = requested_args.size() - tail_count;
         for (std::size_t k = 0; k < tail_count; ++k) {
-            if (!dependent_arg_agrees(*spec_args.children[pack_pos + 1 + k],
+            if (!dependent_arg_agrees(*args[pack_pos + 1 + k],
                                       *requested_args[tail_base + k])) {
                 return false;
             }
@@ -944,7 +1070,7 @@ SpecMatch select_specialization(const SymbolTable& st,
     for (Declaration* spec : specs) {
         Candidate cand;
         cand.spec = spec;
-        if (try_match_spec(st, *spec, requested_args, cand.match)) {
+        if (try_match_spec(st, primary, *spec, requested_args, cand.match)) {
             matches.push_back(std::move(cand));
         }
     }
@@ -959,13 +1085,20 @@ SpecMatch select_specialization(const SymbolTable& st,
     }
 
     // Multiple matches → partial ordering tie-break.
+    // The lists ordered here are the COMPLETED ones the match used
+    // (#1280) — `patterns_more_specialized` answers false in BOTH
+    // directions on lists of different length, so a spec written
+    // shorter than the primary's parameter list (`C<X*>` against
+    // `template<class T, class U = void> struct C`) would tie with
+    // every longer one, `winner` would stay unset, and the PRIMARY
+    // would be instantiated for a program that has an unambiguously
+    // best specialisation ([temp.spec.partial.order]).
     std::vector<std::vector<const Node*>> spec_args_cache(matches.size());
     std::vector<std::unordered_set<std::string_view>> spec_tp_cache(matches.size());
     for (std::size_t i = 0; i < matches.size(); ++i) {
-        const Node& sa = *matches[i].spec->specialization_args;
-        for (const auto& c : sa.children) {
-            spec_args_cache[i].push_back(c.get());
-        }
+        spec_args_cache[i] =
+            completed_spec_args(primary, *matches[i].spec,
+                                requested_args.size());
         spec_tp_cache[i] = spec_type_params(*matches[i].spec);
     }
 
