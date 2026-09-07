@@ -1035,14 +1035,14 @@ const Node* peel_under(const Node& head, const Contract& c,
 // cvref_t<int>>` inside `ref_view<remove_cvref_t<…>>`) keeps
 // reducing.
 bool spell_arg_via_hook(const Node& a, std::string& out,
-                        const Contract& c) {
+                        const Contract& c, Pos pos = Pos::Arg) {
     if (c.reduce && *c.reduce) {
         if (NodePtr reduced = (*c.reduce)(a)) {
             // The hook returned a replacement. Spell the
             // replacement THROUGH the same hook so nested arg
             // positions keep reducing.
             const std::size_t pre = out.size();
-            if (spell_impl(*reduced, out, c, Pos::Arg)
+            if (spell_impl(*reduced, out, c, pos)
                 && out.size() > pre) {
                 return true;
             }
@@ -1051,7 +1051,7 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
             // spelling so the caller still gets a stable key.
         }
     }
-    return spell_impl(a, out, c, Pos::Arg);
+    return spell_impl(a, out, c, pos);
 }
 
 // ---------------------------------------------------------------
@@ -1419,7 +1419,21 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     bool cut = false;
                     if (const Node* tgt = peel_under(n, c, &cut)) {
                         std::string scratch;
-                        if (spell_impl(*tgt, scratch, c, pos)) {
+                        // #1241 part 1 — the peeled TARGET goes through
+                        // the CB-212 reduce hook, exactly as a written
+                        // argument does (`spell_arg_via_hook`). An alias
+                        // whose target is itself an alias-TEMPLATE
+                        // specialization (`using duration =
+                        // common_type_t<Duration, seconds>;`, chrono:1332)
+                        // peeled ONE hop and then spelled the
+                        // unreduced `common_type_t<…>` verbatim: the
+                        // instance was filed under a key naming an alias
+                        // that names no class, so every qualified walk
+                        // through that parameter (`Duration::min()`,
+                        // chrono:337) landed nowhere. `spell_impl` alone
+                        // never reduces an alias template — only the hook
+                        // does — so the peel has to ask it.
+                        if (spell_arg_via_hook(*tgt, scratch, c, pos)) {
                             out += scratch;
                             return true;
                         }
@@ -1484,7 +1498,21 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     bool cut = false;
                     if (const Node* tgt = peel_under(n, c, &cut)) {
                         std::string scratch;
-                        if (spell_impl(*tgt, scratch, c, pos)) {
+                        // #1241 part 1 — the peeled TARGET goes through
+                        // the CB-212 reduce hook, exactly as a written
+                        // argument does (`spell_arg_via_hook`). An alias
+                        // whose target is itself an alias-TEMPLATE
+                        // specialization (`using duration =
+                        // common_type_t<Duration, seconds>;`, chrono:1332)
+                        // peeled ONE hop and then spelled the
+                        // unreduced `common_type_t<…>` verbatim: the
+                        // instance was filed under a key naming an alias
+                        // that names no class, so every qualified walk
+                        // through that parameter (`Duration::min()`,
+                        // chrono:337) landed nowhere. `spell_impl` alone
+                        // never reduces an alias template — only the hook
+                        // does — so the peel has to ask it.
+                        if (spell_arg_via_hook(*tgt, scratch, c, pos)) {
                             out += scratch;
                             return true;
                         }

@@ -48,8 +48,8 @@
     (Methods operator value_type operator() ~integral_constant<bool, true>))
   (Class integral_constant<bool, false>
     (Methods operator value_type operator() ~integral_constant<bool, false>))
-  (Class integral_constant<size_t, 0>
-    (Methods operator value_type operator() ~integral_constant<size_t, 0>))
+  (Class integral_constant<unsigned long int, 0>
+    (Methods operator value_type operator() ~integral_constant<unsigned long int, 0>))
   (Class add_lvalue_reference<void>
     (Methods ~add_lvalue_reference<void>))
   (Class add_lvalue_reference<const void>
@@ -1299,16 +1299,16 @@
       (Block
         (Return
           (BoolConst false)))))
-  (Function integral_constant<size_t, 0>::operator value_type constexpr
+  (Function integral_constant<unsigned long int, 0>::operator value_type constexpr
     (Returns (Int 64 unsigned))
-    (Param this (Pointer (Struct integral_constant<size_t, 0>)))
+    (Param this (Pointer (Struct integral_constant<unsigned long int, 0>)))
     (Body
       (Block
         (Return
           (IntConst 0)))))
-  (Function integral_constant<size_t, 0>::operator() constexpr
+  (Function integral_constant<unsigned long int, 0>::operator() constexpr
     (Returns (Int 64 unsigned))
-    (Param this (Pointer (Struct integral_constant<size_t, 0>)))
+    (Param this (Pointer (Struct integral_constant<unsigned long int, 0>)))
     (Body
       (Block
         (Return
@@ -1628,9 +1628,9 @@
     (Param this (Pointer (Struct integral_constant<bool, false>)))
     (Body
       (Block)))
-  (Function integral_constant<size_t, 0>::~integral_constant<size_t, 0>
+  (Function integral_constant<unsigned long int, 0>::~integral_constant<unsigned long int, 0>
     (Returns (Void))
-    (Param this (Pointer (Struct integral_constant<size_t, 0>)))
+    (Param this (Pointer (Struct integral_constant<unsigned long int, 0>)))
     (Body
       (Block)))
   (Function add_lvalue_reference<void>::~add_lvalue_reference<void>

@@ -1,0 +1,28 @@
+// #1241 part 1 — `time_point<Clock, Duration>::min()` / `max()`
+// (std/chrono:337-338) call `Duration::min()` / `Duration::max()`
+// through the SUBSTITUTED template parameter. New-test exit-code
+// convention: 42 = ran and passed, 50+ = a numbered check failed.
+
+#include <chrono>
+
+int main() {
+    using namespace std::chrono;
+    using TP = time_point<system_clock, milliseconds>;
+
+    TP lo = TP::min();
+    TP hi = TP::max();
+
+    // 50 — min() must not be above max().
+    if (lo.time_since_epoch().count() >= hi.time_since_epoch().count()) return 50;
+    // 51 — min() must agree with the duration's own extremum.
+    if (lo.time_since_epoch() != milliseconds::min()) return 51;
+    // 52 — and so must max().
+    if (hi.time_since_epoch() != milliseconds::max()) return 52;
+    // 53 — the epoch sits above min.
+    TP zero;
+    if (zero.time_since_epoch().count() <= lo.time_since_epoch().count()) return 53;
+    // 54 — and below max.
+    if (zero.time_since_epoch().count() >= hi.time_since_epoch().count()) return 54;
+
+    return 42;
+}

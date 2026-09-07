@@ -1,0 +1,94 @@
+(Module
+  (Class Dur<int>
+    (Field r (Int 32 signed))
+    (Methods mn ~Dur<int>))
+  (Class Zoned<Dur<int>>
+    (Methods get ~Zoned<Dur<int>>))
+  (Class TP<int, Dur<int>>
+    (Field d (Struct Dur<int>))
+    (Methods lo z rp ~TP<int, Dur<int>>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local z (Struct Zoned<Dur<int>>))
+    (Local __tmp_0 (Struct Dur<int>))
+    (Body
+      (Block
+        (VarDecl z)
+        (Block
+          (Return
+            (BinaryOp Add
+              (BinaryOp Add
+                (LValueToRValue
+                  (FieldAccess Dur<int>.r
+                    (Materialize
+                      (Call lo))))
+                (Call z))
+              (Call rp)))
+          (Cleanup
+            (ExprStmt
+              (Call ~Dur<int>
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Zoned<Dur<int>>
+              (UnaryOp AddrOf
+                (VarRef z))))))))
+  (Function Dur<int>::mn
+    (Returns (Struct Dur<int>))
+    (Body
+      (Block
+        (Return
+          (Construct Dur<int>
+            (IntConst 1))))))
+  (Function Zoned<Dur<int>>::get
+    (Returns (Struct TP<int, Dur<int>>))
+    (Param this (Pointer (Struct Zoned<Dur<int>>)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function TP<int, Dur<int>>::lo
+    (Returns (Struct Dur<int>))
+    (Body
+      (Block
+        (Return
+          (Call mn)))))
+  (Function TP<int, Dur<int>>::z
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (GlobalRef Dur<int>::zero))))))
+  (Function TP<int, Dur<int>>::rp
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct TP<int, Dur<int>>)))
+    (Body
+      (Block
+        (Return
+          (IntConst 5)))))
+  (Function Dur<int>::~Dur<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct Dur<int>)))
+    (Body
+      (Block)))
+  (Function Zoned<Dur<int>>::~Zoned<Dur<int>>
+    (Returns (Void))
+    (Param this (Pointer (Struct Zoned<Dur<int>>)))
+    (Body
+      (Block)))
+  (Function TP<int, Dur<int>>::~TP<int, Dur<int>>
+    (Returns (Void))
+    (Param this (Pointer (Struct TP<int, Dur<int>>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Dur<int>
+            (UnaryOp AddrOf
+              (FieldAccess TP<int, Dur<int>>.d
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (GlobalVar Dur<int>::zero (Int 32 signed)
+    (IntConst 7))
+  (Entry main))

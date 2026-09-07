@@ -1,0 +1,42 @@
+// #1241 part 1 — a class-scope ALIAS whose target is itself an
+// alias-TEMPLATE specialization must peel ALL the way when it is used
+// as a template argument. `Zoned<Dur<int>>::duration` peels one hop to
+// `ct_t<Dur<int>, Dur<int>>`; before the fix the speller stopped there
+// and filed a SECOND instance `TP<int, ct_t<Dur<int>, Dur<int>>>` next
+// to the real `TP<int, Dur<int>>`. Nothing in that decoy could resolve:
+// its `D` names an alias, not a class, so the qualified call
+// `D::mn()`, the qualified static data member `D::zero` and the member
+// type `typename D::rep` all failed — the call lowered to an indirect
+// `(Call ? (FuncAddr))`, which is the shape std/chrono:337-338
+// (`Duration::min()` inside `time_point<Clock, Duration>`) produced.
+// The golden pins the ONE instance: `TP<int, ct_t<...>>` must not
+// appear at all.
+template <class A, class B> struct CT { using type = A; };
+template <class A, class B> using ct_t = typename CT<A, B>::type;
+
+template <class R> struct Dur {
+    R r;
+    static Dur mn() { return Dur{1}; }
+    static const int zero = 7;
+    using rep = R;
+};
+
+template <class C, class D> struct TP {
+    D d;
+    static D lo() { return D::mn(); }
+    static int z() { return D::zero; }
+    static typename D::rep rp() { return 5; }
+};
+
+template <class D> using LT = TP<int, D>;
+
+template <class Duration> struct Zoned {
+    using duration = ct_t<Duration, Dur<int>>;
+    LT<duration> get() const { throw 0; }
+};
+
+int main() {
+    Zoned<Dur<int>> z;
+    return TP<int, Dur<int>>::lo().r + TP<int, Dur<int>>::z()
+         + TP<int, Dur<int>>::rp();
+}
