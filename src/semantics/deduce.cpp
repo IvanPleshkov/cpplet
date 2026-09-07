@@ -1733,6 +1733,13 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     return apply_decltype_category(std::move(ty), operand);
 }
 
+const Declaration* class_decl_for_type(const Node& type_node,
+                                        SymbolTable& st,
+                                        const Scope* scope,
+                                        const InstanceRegistry* registry) {
+    return resolve_class_decl_for_type(&type_node, st, scope, registry);
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,

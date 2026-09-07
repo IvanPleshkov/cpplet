@@ -1,0 +1,69 @@
+// #1231 round 2 — an already-MATERIALISED specialization is not an overload
+// candidate.
+//
+// `deque<string>::emplace_back` is a variadic member template.
+// `materialise_pick` files every instance it creates back into the RECEIVER
+// INSTANCE's class scope under the member's bare name, so the candidate set
+// `resolve_member_call` looks up grows with each distinct deduction: the
+// primary alone, then primary + `emplace_back<string>` (from an xvalue), then
+// primary + that + `emplace_back<const string&>` (from an lvalue binding name,
+// which the `string&&` instance cannot bind, so a second one is filed). At
+// THREE candidates `pick_best` finds no unique best, `materialise_pick`
+// returns null, and every call site of that member is left with NO
+// `resolved_decl` pin. The IR side cannot recover it — instances live on the
+// IR Class under their MANGLED names (`emplace_back<...>`) while the call
+// spells the bare one — so `find_method` misses and the site becomes
+// `Placeholder "method not found"`. That is what broke 8 sites over 6
+// functions of src/preprocessor/preprocessor.cpp and rejected #1231's first
+// round.
+//
+// The ORDER below matters: the xvalue call is seen first so the `string&&`
+// instance is filed first; the structured-binding lvalue then cannot re-use it
+// and files a second; the remaining calls are the ones that used to lose their
+// pin.
+#include <deque>
+#include <map>
+#include <string>
+#include <utility>
+
+struct Store {
+    std::deque<std::string> items;
+
+    // Deduction 1: Args = std::string (xvalue) — filed FIRST.
+    void take(std::string s) { items.emplace_back(std::move(s)); }
+    // Deduction 2: Args = const std::string& (a structured-binding name).
+    void copy_keys(const std::map<std::string, int>& m) {
+        for (const auto& [name, val] : m) {
+            (void)val;
+            items.emplace_back(name);
+        }
+    }
+    // These are the sites that lost their pin once both instances existed.
+    void make(const char* p) { items.emplace_back(std::string(p)); }
+    void take2(std::string s) { items.emplace_back(std::move(s)); }
+};
+
+int main() {
+    std::map<std::string, int> m;
+    m["aa"] = 1;
+    m["bbb"] = 2;
+
+    Store st;
+    st.take(std::string("c"));       // "c"
+    st.copy_keys(m);                 // "aa", "bbb"
+    st.make("dddd");                 // "dddd"
+    st.take2(std::string("eeeee"));  // "eeeee"
+
+    if (st.items.size() != 5) return 50;    // 50: wrong element count
+    if (st.items[0] != "c") return 51;      // 51: xvalue deduction lost
+    if (st.items[1] != "aa") return 52;     // 52: const string& deduction lost
+    if (st.items[2] != "bbb") return 53;    // 53: const string& deduction lost
+    if (st.items[3] != "dddd") return 54;   // 54: prvalue site lost its pin
+    if (st.items[4] != "eeeee") return 55;  // 55: xvalue site lost its pin
+
+    int total = 0;
+    for (const std::string& s : st.items) total += (int)s.size();
+    if (total != 1 + 2 + 3 + 4 + 5) return 56;  // 56: stored sizes wrong
+
+    return 42;
+}

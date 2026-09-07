@@ -1064,33 +1064,6 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
     }
 }
 
-// Find the Nth field-like data member in a class's ClassBody, in
-// declaration order. Returns nullptr if the source type isn't a
-// class we can introspect or the index is out of range. Fields here
-// are VarDecl / BitFieldDecl / FieldDecl nodes — methods,
-// nested-class declarations, AccessSpecs, etc. are skipped.
-const Node* aggregate_field_type_at(const Declaration& class_decl,
-                                     std::size_t index) {
-    if (!class_decl.ast_node) return nullptr;
-    const Node& cd = *class_decl.ast_node;
-    if (cd.kind != NodeKind::ClassDecl) return nullptr;
-    const Node* body = nullptr;
-    for (const auto& c : cd.children) {
-        if (c->kind == NodeKind::ClassBody) { body = c.get(); break; }
-    }
-    if (!body) return nullptr;
-    std::size_t cur = 0;
-    for (const auto& c : body->children) {
-        if (c->kind != NodeKind::VarDecl
-            && c->kind != NodeKind::BitFieldDecl
-            && c->kind != NodeKind::FieldDecl) continue;
-        if (c->children.empty()) continue;
-        if (cur == index) return c->children[0].get();
-        ++cur;
-    }
-    return nullptr;
-}
-
 // Walk a structured-binding Type slot to detect the user-written
 // qualifier set: `&`/`&&` (any ReferenceType wrap) and `const` (a
 // QualifiedType{const,…} wrap). The parser builds this slot in a
@@ -1132,6 +1105,19 @@ NodePtr wrap_per_binding_type(const Node& base, bool has_const,
     if (has_ref) {
         auto rt = std::make_unique<Node>();
         rt->kind = NodeKind::ReferenceType;
+        // #1231 — STAMP the `&` vs `&&` discriminator. An unstamped
+        // `ReferenceType` is not "defaulted", it is UNDEFINED: the two
+        // consumers read it OPPOSITE ways (lower_type.cpp tests
+        // `== LogicalAnd` so unstamped reads `&`; substitute.cpp's
+        // [dcl.ref]/6 collapser tests `== Amp` so unstamped reads
+        // `&&`), and `value_category::is_lvalue_ref_type` reads it as
+        // neither. `Amp` is the right stamp for EVERY spelling of the
+        // declaration: a structured-binding name always denotes an
+        // lvalue naming the subobject, so `auto&& [a, b]` and
+        // `auto& [a, b]` alias the same object — the same conclusion
+        // lower_stmt.cpp's `lower_structured_binding_decl` reaches for
+        // the hidden `__sb` and for each binding's IR type.
+        rt->punct_id = PunctuatorId::Amp;
         rt->start_loc = cur->start_loc;
         rt->end_loc = cur->end_loc;
         rt->children.push_back(std::move(cur));
@@ -1140,102 +1126,160 @@ NodePtr wrap_per_binding_type(const Node& base, bool has_const,
     return cur;
 }
 
-// Register names introduced by a `StructuredBindingDecl` against the
-// current scope. Children layout: (Type, BracketGroup(NameRefs), Init).
-// Each name binds to either:
-//   - an element of an array source (T[N]) — type becomes T,
-//   - a public data member of an aggregate class — type becomes the
-//     i-th field's declared type.
-// Other source shapes (tuple-like via std::tuple_size, etc.) are
-// out of MVP scope; we leave the names typeless in those cases.
+// [dcl.struct.bind] — the ONE per-binding type computation, shared by
+// the scope builder's first attempt (below) and resolve_auto.cpp's late
+// retry (`type_structured_binding_names`, declared in scope_builder.h).
 //
-// Reference / const qualifiers on the binding (`auto&`, `const auto&`,
-// `auto&&`) are mirrored into each binding's `synthesized_type`. We
-// don't distinguish lvalue vs rvalue references — both fold into a
-// `ReferenceType` wrapper.
-void register_structured_binding(SymbolTable& st, const Node& sbd,
-                                  Scope* parent) {
-    if (sbd.children.size() < 3) return;
+// Two protocols are covered: an array source (T[N]) gives every binding
+// `T`, and a class source gives the i-th binding the i-th public data
+// member's DECLARED type. The tuple-like protocol
+// (`std::tuple_size`/`get<I>`) is not here — `desugar_tuple_like_bindings`
+// rewrites those sources into ordinary VarDecls before this ever runs.
+//
+// `registry` may be null (it is at build_scopes time, when no instance
+// exists yet); with one, `class_decl_for_type` reaches a class-template
+// INSTANCE, whose `ClassDecl` carries the members already substituted —
+// `pair<const string, vector<D*>>::second` is `vector<D*>`, not `T2`.
+// Returns how many bindings it newly typed, so the caller can count it
+// as fixpoint progress.
+//
+// #1231: the first attempt cannot succeed for the shape that matters
+// most — `for (auto& [k, v] : container)`, whose synthesized initializer
+// is `*__it_K` over an `auto` iterator that nothing has deduced yet at
+// build_scopes time. Every binding then stayed TYPELESS for the rest of
+// the run, so `infer_type` answered null for the NAME and any later
+// `auto`/`auto&` deduced from it (`for (T x : v)` over a binding, i.e.
+// the inner loop) collapsed to the half type `(Reference ?)`.
+int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
+                                        const Scope* scope,
+                                        const InstanceRegistry* registry) {
+    if (!scope || sbd.children.size() < 3) return 0;
     const Node& type_slot = *sbd.children[0];
     const Node& bracket = *sbd.children[1];
     const Node& init = *sbd.children[2];
-    if (bracket.kind != NodeKind::BracketGroup) return;
+    if (bracket.kind != NodeKind::BracketGroup) return 0;
 
     // Collect binding name nodes (NameRef children, comma-separated).
     std::vector<const Node*> names;
     for (const auto& c : bracket.children) {
-        if (c->kind == NodeKind::NameRef) names.push_back(c.get());
+        if (c && c->kind == NodeKind::NameRef) names.push_back(c.get());
     }
-    if (names.empty()) return;
+    if (names.empty()) return 0;
+
+    // The Declarations this SBD introduced, still keyed by it. A
+    // tuple-like source has had them re-pointed at synthesized VarDecls
+    // by `desugar_tuple_like_bindings`, which also cleared the type —
+    // those must NOT be typed from here, and the `ast_node == &sbd`
+    // test is what keeps this pass off them.
+    std::vector<Declaration*> decls(names.size(), nullptr);
+    bool any_open = false;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto* hit = scope->find_direct(names[i]->text);
+        if (!hit) continue;
+        for (Declaration* d : *hit) {
+            if (d->ast_node == &sbd) { decls[i] = d; break; }
+        }
+        if (decls[i] && !decls[i]->synthesized_type) any_open = true;
+    }
+    if (!any_open) return 0;
 
     bool has_ref = false;
     bool has_const = false;
     inspect_binding_qualifiers(type_slot, has_ref, has_const);
 
     // Resolve source type via the initializer.
-    NodePtr source_type = infer_type(init, st, parent);
+    NodePtr source_type = infer_type(init, st, scope, registry);
+    if (!source_type) return 0;
 
-    // Decide how to assign types to each binding position.
-    enum class Mode { Unknown, Array, Aggregate };
-    Mode mode = Mode::Unknown;
-    const Node* array_elem_type = nullptr;     // when Mode::Array
-    const Declaration* class_decl = nullptr;   // when Mode::Aggregate
-
-    if (source_type) {
-        if (source_type->kind == NodeKind::ArrayType
-            && !source_type->children.empty()) {
-            array_elem_type = source_type->children[0].get();
-            mode = Mode::Array;
-        } else if (source_type->kind == NodeKind::NameRef
-                   || source_type->kind == NodeKind::QualifiedName) {
-            // Look up the class declaration so we can introspect its
-            // members.
-            std::vector<std::string_view> path;
-            if (source_type->kind == NodeKind::NameRef) {
-                path = {source_type->text};
-            } else {
-                for (const auto& c : source_type->children) {
-                    if (c->kind != NodeKind::NameRef) { path.clear(); break; }
-                    path.push_back(c->text);
-                }
-            }
-            if (!path.empty()) {
-                LookupRequest req;
-                req.path = std::move(path);
-                req.from_scope = parent;
-                req.kind = LookupKind::Ordinary;
-                LookupResult res = lookup(st, req);
-                if (res.found_any() && !res.is_ambiguous) {
-                    for (const Declaration* d : res.candidates) {
-                        if (d->kind == DeclKind::Type) {
-                            class_decl = d;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (class_decl) mode = Mode::Aggregate;
+    // Array source: peel the reference/cv the initializer's inferred
+    // type may carry (`auto& [a, b] = arr;` infers `int (&)[2]`) before
+    // asking whether it is an array at all.
+    const Node* array_elem_type = nullptr;
+    {
+        const Node* base = source_type.get();
+        while (base && (base->kind == NodeKind::ReferenceType
+                        || base->kind == NodeKind::QualifiedType)) {
+            base = ast_helpers::child_at(*base, 0);
+        }
+        if (base && base->kind == NodeKind::ArrayType
+            && !base->children.empty()) {
+            array_elem_type = base->children[0].get();
+        }
+    }
+    // Class source: the member-wise protocol. `class_decl_for_type`
+    // does the reference / cv / alias peeling and the instance-key
+    // ladder itself, so it is handed the inferred type as it came.
+    const Declaration* class_decl =
+        array_elem_type ? nullptr
+                        : class_decl_for_type(*source_type, st, scope,
+                                              registry);
+    if (!array_elem_type && !class_decl) return 0;
+    if (class_decl) {
+        // [dcl.struct.bind]/4 — the member-wise protocol applies only
+        // when the class has EXACTLY as many data members as there are
+        // bindings. The check is what keeps this off a tuple-like
+        // source that the `get<I>` rewrite is the right answer for and
+        // that reached here anyway because its initializer was not
+        // inferable when `desugar_tuple_like_bindings` ran: cpplet's
+        // `std::tuple` holds its elements in ONE recursive `__elems_`
+        // member, so a member-wise walk would confidently hand binding
+        // 0 the type of the whole storage. Without a count that
+        // matches, answer nothing and leave the binding untyped.
+        if (!class_decl->ast_node) return 0;
+        if (!ast_helpers::field_decl_type_at(*class_decl->ast_node,
+                                             names.size() - 1)
+            || ast_helpers::field_decl_type_at(*class_decl->ast_node,
+                                               names.size())) {
+            return 0;
         }
     }
 
+    int typed = 0;
     for (std::size_t i = 0; i < names.size(); ++i) {
-        const std::string_view nm = name_of(*names[i], st);
+        Declaration* d = decls[i];
+        if (!d || d->synthesized_type) continue;
+        const Node* per_type =
+            array_elem_type
+                ? array_elem_type
+                : (class_decl->ast_node
+                       ? ast_helpers::field_decl_type_at(*class_decl->ast_node, i)
+                       : nullptr);
+        if (!per_type) continue;
+        d->synthesized_type = wrap_per_binding_type(*per_type, has_const,
+                                                     has_ref);
+        ++typed;
+    }
+    return typed;
+}
+
+// Register names introduced by a `StructuredBindingDecl` against the
+// current scope. Children layout: (Type, BracketGroup(NameRefs), Init).
+// The Declarations are created here unconditionally; their TYPE is a
+// separate question answered by `type_structured_binding_names_impl`
+// above, which is re-asked from resolve_auto.cpp for as long as the
+// resolve fixpoint runs.
+//
+// Reference / const qualifiers on the binding (`auto&`, `const auto&`,
+// `auto&&`) are mirrored into each binding's `synthesized_type`; the
+// reference is always stamped `&` (see `wrap_per_binding_type`).
+void register_structured_binding(SymbolTable& st, const Node& sbd,
+                                  Scope* parent) {
+    if (sbd.children.size() < 3) return;
+    const Node& bracket = *sbd.children[1];
+    if (bracket.kind != NodeKind::BracketGroup) return;
+
+    bool any = false;
+    for (const auto& c : bracket.children) {
+        if (!c || c->kind != NodeKind::NameRef) continue;
+        const std::string_view nm = name_of(*c, st);
         if (nm.empty()) continue;
         Declaration* d = st.make_declaration(nm, DeclKind::Variable,
                                               parent, &sbd);
-        d->location = names[i]->start_loc;
-        // Compute per-position type.
-        const Node* per_type = nullptr;
-        if (mode == Mode::Array) {
-            per_type = array_elem_type;
-        } else if (mode == Mode::Aggregate) {
-            per_type = aggregate_field_type_at(*class_decl, i);
-        }
-        if (per_type) {
-            d->synthesized_type = wrap_per_binding_type(*per_type,
-                                                        has_const, has_ref);
-        }
+        d->location = c->start_loc;
+        any = true;
     }
+    if (!any) return;
+    type_structured_binding_names_impl(sbd, st, parent, nullptr);
 }
 
 // Forward decl so register_template_decl can dispatch back into the
@@ -3273,6 +3317,13 @@ void inject_compiler_builtins(SymbolTable& st) {
     // whitespace-skipping + number parsing without exposing host
     // line buffering to user code.
     inject_fn("__cpplet_read_stdin_byte");
+}
+
+int type_structured_binding_names(const Node& sbd, SymbolTable& st,
+                                   const Scope* scope,
+                                   const InstanceRegistry* registry) {
+    if (sbd.kind != NodeKind::StructuredBindingDecl) return 0;
+    return type_structured_binding_names_impl(sbd, st, scope, registry);
 }
 
 void build_scopes(SymbolTable& st, const Node& root) {

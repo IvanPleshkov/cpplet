@@ -9,6 +9,7 @@
 class SymbolTable;
 struct Node;
 struct Scope;
+struct Declaration;
 class InstanceRegistry;
 
 // Expression type inference and template-argument deduction — the
@@ -68,6 +69,22 @@ NodePtr infer_type(const Node& expr,
 NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,
                              const Scope* scope);
+
+// The class Declaration a TYPE node names, after peeling reference /
+// cv wrappers and any alias chain: a plain / qualified name resolves
+// through its `resolved_decl` (else ordinary lookup), a `TemplateId`
+// through the instance-key ladder and, with a `registry`, the
+// structural instance match. Null when the node does not name a class
+// this TU can introspect — never a wrong pin.
+//
+// Exposed for the [dcl.struct.bind] member-wise walk (#1231), which
+// needs the INSTANCE's own `ClassDecl` so the i-th member's declared
+// type comes back already substituted (`pair<const string,
+// vector<D*>>::second` -> `vector<D*>`, not `T2`).
+const Declaration* class_decl_for_type(const Node& type_node,
+                                        SymbolTable& st,
+                                        const Scope* scope,
+                                        const InstanceRegistry* registry);
 
 // Recursive structural equality on type-shape nodes. Same-kind +
 // same-payload + same-children, locations ignored. Used by deduction

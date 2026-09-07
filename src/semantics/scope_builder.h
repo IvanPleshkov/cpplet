@@ -36,3 +36,21 @@ void register_declaration(SymbolTable& st, const Node& decl, Scope* parent);
 // `fold_variable_templates` in the compiler pipeline; safe to call
 // multiple times.
 void rebind_constraint_exprs(SymbolTable& st);
+
+// [dcl.struct.bind] — (re)compute the per-binding `synthesized_type` for
+// every name a `StructuredBindingDecl` introduces, and return how many
+// bindings this call newly typed. Bindings that already carry a type are
+// left alone, so the call is idempotent and safe to repeat.
+//
+// #1231: `build_scopes` gets the FIRST attempt, but the range-for shape
+// `for (auto& [k, v] : c)` cannot be answered there — its synthesized
+// initializer is `*__it_K` over an `auto` iterator no pass has deduced
+// yet. resolve_auto.cpp re-asks inside the resolve fixpoint, where the
+// iterator's type is known and `registry` reaches the class-template
+// INSTANCE whose members are already substituted. Untyped bindings used
+// to stay untyped forever, and every `auto`/`auto&` deduced from such a
+// name collapsed to the half type `(Reference ?)`.
+class InstanceRegistry;
+int type_structured_binding_names(const Node& sbd, SymbolTable& st,
+                                   const Scope* scope,
+                                   const InstanceRegistry* registry);

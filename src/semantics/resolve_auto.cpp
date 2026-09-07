@@ -3,6 +3,8 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/resolve_auto.h"
 
+#include "semantics/scope_builder.h"
+
 #include "parser/ast.h"
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
@@ -531,6 +533,20 @@ int walk(Node& n, SymbolTable& st, const Scope* current,
         if (resolve_var_decl(n, st, current, reg)) ++changed;
     } else if (n.kind == NodeKind::FuncDef) {
         if (resolve_func_def(n, st, current, reg)) ++changed;
+    } else if (n.kind == NodeKind::StructuredBindingDecl) {
+        // #1231 — a structured binding's per-binding type is a DEDUCED
+        // type like any other `auto`, and belongs in the same fixpoint.
+        // `build_scopes` gets the first attempt, but the range-for shape
+        // `for (auto& [k, v] : c)` is unanswerable there: the
+        // synthesized initializer is `*__it_K` over an `auto` iterator
+        // that nothing has deduced yet, so every binding stayed
+        // TYPELESS for the whole run and each `auto`/`auto&` deduced
+        // from the NAME (the inner `for (T x : v)`'s `__range`)
+        // collapsed to the half type `(Reference ?)`. Here the
+        // iterator is already resolved (its VarDecl is an earlier
+        // sibling, and the loop re-runs anyway) and `reg` reaches the
+        // instance whose members are substituted.
+        changed += type_structured_binding_names(n, st, current, reg);
     }
     const Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;

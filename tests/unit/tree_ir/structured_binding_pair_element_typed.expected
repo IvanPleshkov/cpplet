@@ -1,0 +1,313 @@
+(Module
+  (Class Inner
+    (Field b (Pointer (Int 32 signed)))
+    (Field e (Pointer (Int 32 signed)))
+    (Methods begin end ~Inner))
+  (Class Elem
+    (Field k (Int 32 signed))
+    (Field vals (Struct Inner))
+    (Methods ~Elem))
+  (Class It
+    (Field p (Pointer (Struct Elem)))
+    (Methods operator* operator++ operator!= ~It))
+  (Class Cont
+    (Field first (Pointer (Struct Elem)))
+    (Field last (Pointer (Struct Elem)))
+    (Methods begin end ~Cont))
+  (Function Inner::begin
+    (Returns (Pointer (Int 32 signed)))
+    (Param this (Pointer (Struct Inner)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Inner.b
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function Inner::end
+    (Returns (Pointer (Int 32 signed)))
+    (Param this (Pointer (Struct Inner)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Inner.e
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function It::operator*
+    (Returns (Reference (Struct Elem)))
+    (Param this (Pointer (Struct It)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (FieldAccess It.p
+                  (UnaryOp Deref
+                    (VarRef this))))))))))
+  (Function It::operator++
+    (Returns (Void))
+    (Param this (Pointer (Struct It)))
+    (Body
+      (Block
+        (ExprStmt
+          (UnaryOp PreInc
+            (FieldAccess It.p
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function It::operator!=
+    (Returns (Bool))
+    (Param this (Pointer (Struct It)))
+    (Param o (Reference (Struct It)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess It.p
+                (UnaryOp Deref
+                  (VarRef this))))
+            (LValueToRValue
+              (FieldAccess It.p
+                (VarRef o))))))))
+  (Function Cont::begin
+    (Returns (Struct It))
+    (Param this (Pointer (Struct Cont)))
+    (Body
+      (Block
+        (Return
+          (Construct It
+            (LValueToRValue
+              (FieldAccess Cont.first
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function Cont::end
+    (Returns (Struct It))
+    (Param this (Pointer (Struct Cont)))
+    (Body
+      (Block
+        (Return
+          (Construct It
+            (LValueToRValue
+              (FieldAccess Cont.last
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Array (Int 32 signed) 2))
+    (Local elems (Array (Struct Elem) 1))
+    (Local c (Struct Cont))
+    (Local sum (Int 32 signed))
+    (Local __range_1 (Reference (Struct Cont)))
+    (Local __it_1 (Struct It))
+    (Local __end_1 (Struct It))
+    (Local __sb_0 (Reference (Struct Elem)))
+    (Local k (Reference (Int 32 signed)))
+    (Local vals (Reference (Struct Inner)))
+    (Local __range_2 (Reference (Struct Inner)))
+    (Local __it_2 (Pointer (Int 32 signed)))
+    (Local __end_2 (Pointer (Int 32 signed)))
+    (Local y (Int 32 signed))
+    (Local __ca_1 (Pointer (Int 32 signed)))
+    (Local __cr_2 (Int 32 signed))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 0))
+              (IntConst 40)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef a)
+                (IntConst 1))
+              (IntConst 2))))
+        (VarDecl elems)
+        (ExprStmt
+          (Assign
+            (FieldAccess Elem.k
+              (Subscript
+                (VarRef elems)
+                (IntConst 0)))
+            (IntConst 1)))
+        (ExprStmt
+          (Assign
+            (FieldAccess Inner.b
+              (FieldAccess Elem.vals
+                (Subscript
+                  (VarRef elems)
+                  (IntConst 0))))
+            (UnaryOp AddrOf
+              (Subscript
+                (VarRef a)
+                (IntConst 0)))))
+        (ExprStmt
+          (Assign
+            (FieldAccess Inner.e
+              (FieldAccess Elem.vals
+                (Subscript
+                  (VarRef elems)
+                  (IntConst 0))))
+            (BinaryOp Add
+              (UnaryOp AddrOf
+                (Subscript
+                  (VarRef a)
+                  (IntConst 0)))
+              (IntConst 2))))
+        (Block
+          (VarDecl c)
+          (ExprStmt
+            (Assign
+              (FieldAccess Cont.first
+                (VarRef c))
+              (UnaryOp AddrOf
+                (Subscript
+                  (VarRef elems)
+                  (IntConst 0)))))
+          (ExprStmt
+            (Assign
+              (FieldAccess Cont.last
+                (VarRef c))
+              (BinaryOp Add
+                (UnaryOp AddrOf
+                  (Subscript
+                    (VarRef elems)
+                    (IntConst 0)))
+                (IntConst 1)))))
+        (VarDecl sum
+          (IntConst 0))
+        (Block
+          (VarDecl __range_1
+            (UnaryOp AddrOf
+              (VarRef c)))
+          (VarDecl __it_1
+            (Call begin
+              (UnaryOp AddrOf
+                (VarRef __range_1))))
+          (VarDecl __end_1
+            (Call end
+              (UnaryOp AddrOf
+                (VarRef __range_1))))
+          (For
+            (Block)
+            (Call operator!=
+              (UnaryOp AddrOf
+                (VarRef __it_1))
+              (UnaryOp AddrOf
+                (VarRef __end_1)))
+            (Call operator++
+              (UnaryOp AddrOf
+                (VarRef __it_1)))
+            (Block
+              (Block
+                (VarDecl __sb_0
+                  (Call operator*
+                    (UnaryOp AddrOf
+                      (VarRef __it_1))))
+                (VarDecl k
+                  (UnaryOp AddrOf
+                    (FieldAccess Elem.k
+                      (VarRef __sb_0))))
+                (VarDecl vals
+                  (UnaryOp AddrOf
+                    (FieldAccess Elem.vals
+                      (VarRef __sb_0)))))
+              (Block
+                (Block
+                  (VarDecl __range_2
+                    (UnaryOp AddrOf
+                      (VarRef vals)))
+                  (VarDecl __it_2
+                    (Call begin
+                      (UnaryOp AddrOf
+                        (VarRef __range_2))))
+                  (VarDecl __end_2
+                    (Call end
+                      (UnaryOp AddrOf
+                        (VarRef __range_2))))
+                  (For
+                    (Block)
+                    (BinaryOp Ne
+                      (LValueToRValue
+                        (VarRef __it_2))
+                      (LValueToRValue
+                        (VarRef __end_2)))
+                    (UnaryOp PreInc
+                      (VarRef __it_2))
+                    (Block
+                      (VarDecl y
+                        (LValueToRValue
+                          (UnaryOp Deref
+                            (LValueToRValue
+                              (VarRef __it_2)))))
+                      (ExprStmt
+                        (ExprBlock
+                          (VarDecl __ca_1)
+                          (VarDecl __cr_2)
+                          (ExprStmt
+                            (Assign
+                              (VarRef __cr_2)
+                              (LValueToRValue
+                                (VarRef y))))
+                          (ExprStmt
+                            (Assign
+                              (VarRef __ca_1)
+                              (UnaryOp AddrOf
+                                (VarRef sum))))
+                          (Assign
+                            (UnaryOp Deref
+                              (VarRef __ca_1))
+                            (BinaryOp Add
+                              (LValueToRValue
+                                (UnaryOp Deref
+                                  (VarRef __ca_1)))
+                              (VarRef __cr_2)))))))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~It
+                (UnaryOp AddrOf
+                  (VarRef __end_1))))
+            (ExprStmt
+              (Call ~It
+                (UnaryOp AddrOf
+                  (VarRef __it_1))))))
+        (Return
+          (LValueToRValue
+            (VarRef sum)))
+        (Cleanup
+          (ExprStmt
+            (Call ~Cont
+              (UnaryOp AddrOf
+                (VarRef c))))))))
+  (Function Inner::~Inner
+    (Returns (Void))
+    (Param this (Pointer (Struct Inner)))
+    (Body
+      (Block)))
+  (Function Elem::~Elem
+    (Returns (Void))
+    (Param this (Pointer (Struct Elem)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Inner
+            (UnaryOp AddrOf
+              (FieldAccess Elem.vals
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function It::~It
+    (Returns (Void))
+    (Param this (Pointer (Struct It)))
+    (Body
+      (Block)))
+  (Function Cont::~Cont
+    (Returns (Void))
+    (Param this (Pointer (Struct Cont)))
+    (Body
+      (Block)))
+  (Entry main))

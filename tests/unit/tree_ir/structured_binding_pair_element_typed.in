@@ -1,0 +1,41 @@
+// #1231 — the IR shape behind tests/unit/tree_interp/
+// structured_binding_pair_element_typed, written without std/ so the
+// golden stays readable. `Cont`'s iterator yields an `Elem&`, so the
+// range-for's structured binding is initialised from `*__it_1` — a type
+// nothing can infer when build_scopes runs. `vals` must still end up
+// typed, because the inner `for (int y : vals)` deduces `__range_2`
+// from the BINDING's type: before the fix the binding carried no type
+// at all, `__range_2` became the half type `(Reference ?)`, and its
+// `begin` / `end` lowered to Placeholders.
+struct Inner {
+    int* b;
+    int* e;
+    int* begin() { return b; }
+    int* end() { return e; }
+};
+struct Elem { int k; Inner vals; };
+struct It {
+    Elem* p;
+    Elem& operator*() { return *p; }
+    void operator++() { ++p; }
+    bool operator!=(const It& o) { return p != o.p; }
+};
+struct Cont {
+    Elem* first;
+    Elem* last;
+    It begin() { return It{first}; }
+    It end() { return It{last}; }
+};
+int main() {
+    int a[2] = {40, 2};
+    Elem elems[1];
+    elems[0].k = 1;
+    elems[0].vals.b = a;
+    elems[0].vals.e = a + 2;
+    Cont c{elems, elems + 1};
+    int sum = 0;
+    for (auto& [k, vals] : c) {
+        for (int y : vals) sum += y;
+    }
+    return sum;
+}

@@ -1,0 +1,101 @@
+// #1231 — a structured-binding NAME must carry the element's real type,
+// not the half type `(Reference ?)`. Every case below binds a name to a
+// CONTAINER element through a range-for (whose synthesized initializer
+// `*__it_K` is not inferable when build_scopes runs) and then uses that
+// name as a range of its own, which is only possible if the binding's
+// declared type resolved to a class.
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+struct D { int v; };
+struct Sc { std::unordered_map<std::string, std::vector<D*>> by_name; };
+struct P { int x; std::vector<int> ys; };
+
+int main() {
+    // 1. the issue's program: `auto& [k, v]` over an unordered_map
+    //    reached through a POINTER, with an inner range-for over the
+    //    binding. Traps `member-call on non-class type:
+    //    (Reference ?).begin` before the fix.
+    Sc s; D d{40}; D e{2};
+    s.by_name["a"].push_back(&d);
+    s.by_name["b"].push_back(&e);
+    Sc* p = &s;
+    int sum = 0;
+    for (auto& [name, decls] : p->by_name) {
+        for (D* x : decls) sum += x->v;
+    }
+    if (sum != 42) return 50;
+
+    // 2. `const auto& [k, v]` over a std::map element.
+    std::map<int, std::vector<int>> m;
+    m[1].push_back(10);
+    m[2].push_back(20);
+    m[2].push_back(5);
+    int msum = 0;
+    for (const auto& [k, v] : m) {
+        msum += k;
+        for (int y : v) msum += y;
+    }
+    if (msum != 38) return 51;
+
+    // 3. a USER aggregate: `auto& [x, ys] = p;` then a range-for over
+    //    the second binding (the member-wise protocol on a plain
+    //    struct, which build_scopes could already answer).
+    P up;
+    up.x = 6;
+    up.ys.push_back(1);
+    up.ys.push_back(2);
+    {
+        auto& [x, ys] = up;
+        int t = x;
+        for (int y : ys) t += y;
+        if (t != 9) return 52;
+    }
+
+    // 4. a range-for over `vector<pair<int, vector<int>>>` with a
+    //    nested binding — the shape that made the bug whole-program.
+    std::pair<int, std::vector<int>> pr;
+    pr.first = 7;
+    pr.second.push_back(3);
+    pr.second.push_back(4);
+    std::vector<std::pair<int, std::vector<int>>> vp;
+    vp.push_back(pr);
+    vp.push_back(pr);
+    int vsum = 0;
+    for (auto& [a, b] : vp) {
+        vsum += a;
+        for (int y : b) vsum += y;
+    }
+    if (vsum != 28) return 53;
+
+    // 5. the same range-for BY VALUE (`auto [a, b]`) — the binding
+    //    names a member of the copied element, still a real class.
+    int csum = 0;
+    for (auto [a, b] : vp) {
+        csum += a;
+        for (int y : b) csum += y;
+    }
+    if (csum != 28) return 54;
+
+    // 6. and as a forwarding reference (`auto&&`), which aliases the
+    //    element exactly as `auto&` does.
+    int fsum = 0;
+    for (auto&& [a, b] : vp) {
+        fsum += a;
+        for (int y : b) fsum += y;
+    }
+    if (fsum != 28) return 55;
+
+    // 7. writing THROUGH a binding named range mutates the container.
+    for (auto& [a, b] : vp) b.push_back(1);
+    int wsum = 0;
+    for (auto& [a, b] : vp) {
+        for (int y : b) wsum += y;
+    }
+    if (wsum != 16) return 56;
+
+    return 42;
+}

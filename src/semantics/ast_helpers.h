@@ -89,4 +89,33 @@ inline bool is_synthesised_name(std::string_view name) {
     return name.size() >= 2 && name[0] == '_' && name[1] == '_';
 }
 
+// The declared-type slot of the `index`-th field-like data member of a
+// class definition, in declaration order, or null when `class_decl_ast`
+// is not a `ClassDecl` / has no body / has fewer members. Field-like
+// means `VarDecl` / `BitFieldDecl` / `FieldDecl` — methods, nested
+// classes and AccessSpecs are skipped. #1231 hoisted it out of
+// scope_builder.cpp so the ONE [dcl.struct.bind] member-wise walk can
+// be shared by the scope builder's first attempt and resolve_auto's
+// late retry.
+inline const Node* field_decl_type_at(const Node& class_decl_ast,
+                                      std::size_t index) {
+    if (class_decl_ast.kind != NodeKind::ClassDecl) return nullptr;
+    const Node* body = nullptr;
+    for (const auto& c : class_decl_ast.children) {
+        if (c && c->kind == NodeKind::ClassBody) { body = c.get(); break; }
+    }
+    if (!body) return nullptr;
+    std::size_t cur = 0;
+    for (const auto& c : body->children) {
+        if (!c) continue;
+        if (c->kind != NodeKind::VarDecl
+            && c->kind != NodeKind::BitFieldDecl
+            && c->kind != NodeKind::FieldDecl) continue;
+        if (c->children.empty()) continue;
+        if (cur == index) return c->children[0].get();
+        ++cur;
+    }
+    return nullptr;
+}
+
 }  // namespace ast_helpers

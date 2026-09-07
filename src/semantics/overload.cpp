@@ -5071,6 +5071,62 @@ void resolve_member_call(SymbolTable& st,
         }
         member_fns.push_back(d);
     }
+    // #1231 — an ALREADY-MATERIALISED specialization is NOT an
+    // overload candidate. `class_scope` here is the INSTANCE's class
+    // scope, and `materialise_pick` files every member-template
+    // instance it creates back into it under the member's bare name.
+    // So the candidate set this lookup returns GROWS with each
+    // distinct deduction: `deque<string>::emplace_back` is one
+    // candidate on the first call site, two after
+    // `emplace_back(std::move(s))` filed `emplace_back<string>`, and
+    // three once `emplace_back(some_const_string_ref)` filed
+    // `emplace_back<const string&>` beside it. At three `pick_best`
+    // finds no unique best, `materialise_pick` returns null and the
+    // call site is left with NO pin — and the IR side cannot recover
+    // it, because instances live on the IR Class under their MANGLED
+    // names (`emplace_back<...>`) while the call spells the bare one,
+    // so `find_method` misses and the site becomes
+    // `Placeholder "method not found"`. Every previously-working
+    // `emplace_back(std::move(x))` in the TU broke the moment a
+    // second deduction of the same member template appeared
+    // (8 sites across 6 functions of src/preprocessor/preprocessor.cpp).
+    //
+    // [temp.over]/[temp.expl.spec]: overload resolution considers the
+    // TEMPLATE, and deduction regenerates the specialization; a
+    // specialization already generated is not a separate candidate.
+    // Drop them whenever a primary template survives to regenerate
+    // them — `materialise_pick` deduces from the primary and the
+    // registry hands back the existing instance for a key it already
+    // holds, so this is idempotent, not a re-instantiation. Guarded
+    // twice: only when a primary is present, and never emptying the
+    // set (a scope holding ONLY specializations keeps them, so no
+    // call that resolved before can stop resolving).
+    {
+        bool has_primary = false;
+        for (const Declaration* d : member_fns) {
+            if (d->is_template && !d->is_specialization) {
+                has_primary = true;
+                break;
+            }
+        }
+        if (has_primary) {
+            std::vector<const Declaration*> kept;
+            kept.reserve(member_fns.size());
+            for (const Declaration* d : member_fns) {
+                // No discriminator for a USER-WRITTEN explicit
+                // specialization exists on the Declaration: neither
+                // `specialization_of` nor `specialization_args` is
+                // null on a GENERATED instance (keeping decls with
+                // `specialization_args` set brought the six-function
+                // regression straight back — measured), and cpplet
+                // never selects a user-written explicit member-
+                // template specialization anyway (round-2 review,
+                // spec1-3: identical before and after — #1250).
+                if (!d->is_specialization) kept.push_back(d);
+            }
+            if (!kept.empty()) member_fns = std::move(kept);
+        }
+    }
     // CB-214 step 2: field-as-callable. `parent_->fun_(arg)` where
     // `fun_` is a class-typed Field on the receiver (the lambda
     // stored inside `transform_view`). When the lookup found a
