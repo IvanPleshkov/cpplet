@@ -1,0 +1,18 @@
+// #1278 — the DELETED best match on the return-object route. `return
+// {7};` copy-list-initialises the return object, [over.match.list]
+// phase 2 crowns `U(int)`, and it is deleted, so the program is
+// ill-formed — clang++ says "call to deleted constructor of 'U'" at
+// this same 17:19.
+//
+// `build_class_init_prvalue`'s body gate saw a body-less `CtorDecl`
+// (which is what `= delete` makes), called it "not callable" and
+// declined SILENTLY; before #1271 the caller's aggregate fallback then
+// wrote `{7, 0}` into the fields and RAN. The deleted test now comes
+// first, through the same `report_deleted_ctor_pick` body the NSDMI
+// route uses (#1271) — narrowly, only where #1271's loud refusal was
+// the alternative.
+//
+// Rejected before execution, so this test legitimately never runs.
+struct U { int a, b; U(int) = delete; U(double) : a(1), b(2) {} };
+U make() { return {7}; }
+int main() { U c = make(); return c.a + c.b; }

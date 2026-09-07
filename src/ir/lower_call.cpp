@@ -1446,6 +1446,27 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                     cls_type->class_def, arg_types);
                 needs_conversion = ctor != nullptr;
             }
+            // #1278 — the DELETED best match, ahead of the body gate
+            // below: `= delete` makes a body-less `CtorDecl`, which
+            // that gate swallows as "not callable", so this builder
+            // declined SILENTLY and the caller's aggregate fallback
+            // wrote the elements into the fields and RAN. Exactly the
+            // hole #1271 closed one route over, in
+            // `build_global_ctor_construct`. Overload resolution has
+            // already crowned this constructor ([over.match.list]
+            // phase 2), so the program is ill-formed and the site says
+            // so through the one `report_deleted_ctor_pick` body.
+            // Narrow on purpose: only where the alternative is #1271's
+            // loud refusal anyway (`brace_list_is_ctor_selection`), so
+            // no program that compiles today can start being rejected
+            // — this only replaces an unreadable Placeholder trap with
+            // clang's own wording.
+            if (ctor && ctor->ast_back && ctor->ast_back->is_deleted
+                && brace_list_is_ctor_selection(cls_type->class_def,
+                                                args)) {
+                report_deleted_ctor_pick(n, *ctor);
+                return nullptr;
+            }
             // Only route through the ctor-call path
             // when the picked ctor will have an
             // executable body — a user CtorDef

@@ -279,6 +279,39 @@ bool class_has_declared_ctor(const Class* c) {
                            semantics::AggregateVerdict::DeclaredCtor);
 }
 
+// #1278 — the ONE question every brace-list route has to ask before it
+// decomposes anything: is `{…}` on this class CONSTRUCTOR SELECTION
+// ([over.match.list]: phase 1 an `initializer_list` ctor, then phase 2
+// every ctor by conversion rank) rather than the aggregate member-wise
+// write? [dcl.init.aggr]/1 leg 1 answers it — a class with a
+// user-declared constructor is not an aggregate — and the answer does
+// not depend on WHERE the list sits: a declared object, a prvalue
+// `T{…}`, a call argument, the return object of `return {…}`
+// ([stmt.return]/2 + [dcl.init.list]/3), an assignment RHS, a default
+// member initializer, a namespace-scope global.
+//
+// The two exemptions are #1271's, measured there and unchanged here
+// (the long rationale is at the refusal in `lower_class_construct`,
+// which asks THIS predicate so the condition has one spelling): an
+// EMPTY list is value-initialisation ([dcl.init.list]/3.4), which the
+// decomposition expresses correctly, and a list carrying a NESTED
+// brace element is the #1051 untyped debt — no selector can score an
+// element with no type, so blaming the program there would be wrong.
+// A DESIGNATED element is deliberately NOT exempt: it is ill-formed on
+// a non-aggregate, and every route already skips its ctor probe for
+// that spelling ([dcl.init.aggr]/3), so it reaches the refusal exactly
+// as it did before this predicate existed.
+bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list) {
+    if (!class_has_declared_ctor(cls)) return false;
+    std::size_t live = 0;
+    for (const auto& e : init_list.children) {
+        if (!e) continue;
+        if (e->kind == NodeKind::InitList) return false;
+        ++live;
+    }
+    return live > 0;
+}
+
 // #882 — the ONE ctor a brace list of `argc` elements must run when
 // type-based overload resolution could not pick one, or null when the
 // answer is not forced. Deliberately narrow, because its whole job is
@@ -682,14 +715,12 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     // `pair(const T1&, const T2&)` agree field for field), so a list
     // with any nested-brace element keeps the decomposition. That
     // exemption is the remaining silent bypass of this leg.
-    std::size_t live_elems = 0;
-    bool has_nested_brace = false;
-    for (const auto& e : init_list.children) {
-        if (!e) continue;
-        ++live_elems;
-        if (e->kind == NodeKind::InitList) has_nested_brace = true;
-    }
-    if (live_elems > 0 && !has_nested_brace && class_has_declared_ctor(cls)) {
+    //
+    // #1278 — the condition itself moved to `brace_list_is_ctor_selection`
+    // (above), so the routes that must run the SELECTOR instead of
+    // reaching this refusal ask the very same question. Nothing about
+    // the verdict changed.
+    if (brace_list_is_ctor_selection(cls, init_list)) {
         trace_aggregate_gate("value", cls, init_list.children.size(),
                              "refused-nonaggregate");
         std::string why = "aggregate route on a class with constructors: '";

@@ -1,0 +1,106 @@
+// #1278 — `return {a, b};` is COPY-LIST-INITIALISATION of the return
+// object ([stmt.return]/2 + [dcl.init.list]/3), so on a class that is
+// not an aggregate it is [over.match.list] constructor selection:
+// phase 1 an `initializer_list` constructor, then phase 2 every
+// constructor by conversion rank. `lower_return` handed the list to the
+// AGGREGATE builder instead, which writes the elements into the fields
+// in declaration order — `return {3, 4}` produced `{3, 4}` where the
+// constructor says `{30, 4}`. #1271 made that write loud; this pins the
+// selector on every spelling of the same initialisation.
+#include <initializer_list>
+
+struct U {
+    int tag;
+    int n;
+    U(int a, int b) : tag(a * 10), n(b) {}
+    U(double a, double b)
+        : tag(static_cast<int>(a) + 100), n(static_cast<int>(b)) {}
+};
+
+struct R {
+    int which;
+    int v;
+    R() : which(9), v(9) {}
+    R(int x) : which(1), v(x) {}
+    R(long x) : which(2), v(static_cast<int>(x)) {}
+};
+
+struct L {
+    int which;
+    int sum;
+    L(std::initializer_list<int> l) : which(1), sum(0) {
+        for (int x : l) sum += x;
+    }
+    L(int a, int b) : which(2), sum(a + b) {}
+    L(int a) : which(3), sum(a) {}
+};
+
+// The return object: two arity-2 constructors, so #882's sole-ctor
+// rescue cannot force one and the old route decomposed positionally.
+U ret_two() { return {3, 4}; }
+// Phase 2 by CONVERSION RANK: `int` is an exact match, `long` a
+// conversion, so `R(int)` wins.
+R ret_rank() { return {7}; }
+// Phase 1 outranks per-element matching even when an exact-arity
+// constructor exists ([over.match.list]/1).
+L ret_il_two() { return {5, 6}; }
+L ret_il_one() { return {9}; }
+// The empty list is value-initialisation ([dcl.init.list]/3.4) — the
+// default constructor, #1271's first exemption.
+R ret_empty() { return {}; }
+
+int take(U u) { return u.tag * 100 + u.n; }
+int take_l(L l) { return l.which * 100 + l.sum; }
+
+int main() {
+    // 50-51: the issue's own program.
+    U a = ret_two();
+    if (a.tag != 30) return 50;
+    if (a.n != 4) return 51;
+    // 52-53: conversion rank inside phase 2.
+    R r = ret_rank();
+    if (r.which != 1) return 52;
+    if (r.v != 7) return 53;
+    // 54-57: phase 1 (the initializer_list constructor) comes first.
+    L l2 = ret_il_two();
+    if (l2.which != 1) return 54;
+    if (l2.sum != 11) return 55;
+    L l1 = ret_il_one();
+    if (l1.which != 1) return 56;
+    if (l1.sum != 9) return 57;
+    // 58-59: `return {}` is still value-initialisation.
+    R e = ret_empty();
+    if (e.which != 9) return 58;
+    if (e.v != 9) return 59;
+    // 60: the ARGUMENT spelling, which already ran the selector.
+    if (take({3, 4}) != 3004) return 60;
+    // 61: the one-element initializer_list argument — the shape of
+    // cpplet's own `return {callee.text};` over `vector<string_view>`.
+    if (take_l({9}) != 109) return 61;
+    // 62-63: the ASSIGNMENT RHS ([expr.ass]/9).
+    U asg{1, 1};
+    asg = {3, 4};
+    if (asg.tag != 30) return 62;
+    if (asg.n != 4) return 63;
+    // 64: the assignment RHS reaching the initializer_list constructor.
+    L lasg{1, 2};
+    lasg = {4, 5, 6};
+    if (lasg.which * 1000 + lasg.sum != 1015) return 64;
+    // 65-66: the LOCAL control — the route that always worked.
+    U loc{3, 4};
+    if (loc.tag != 30) return 65;
+    if (loc.n != 4) return 66;
+    // 67-68: the assignment arm through a REFERENCE lvalue — the same
+    // route, with the LHS type peeled.
+    U& ref = asg;
+    ref = {5, 6};
+    if (asg.tag != 50) return 67;
+    if (asg.n != 6) return 68;
+    // 69-70: `= {}` on a class LHS is still #751's value-initialisation
+    // (the EMPTY-list exemption), i.e. the default constructor.
+    R vi(1);
+    vi = {};
+    if (vi.which != 9) return 69;
+    if (vi.v != 9) return 70;
+    return 42;
+}

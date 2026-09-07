@@ -1840,7 +1840,35 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
         if (operand.kind == NodeKind::InitList
             && ret_t && ret_t->kind == TypeKind::Struct
             && ret_t->class_def) {
-            expr = lower_class_construct(operand, ret_t->class_def, ret_t);
+            // #1278 — [stmt.return]/2 + [dcl.init.list]/3: the return
+            // object is COPY-LIST-INITIALISED from the list, so when the
+            // return type is not an aggregate the list is
+            // [over.match.list] constructor selection and nothing else.
+            // This route handed it straight to the AGGREGATE builder,
+            // which wrote the elements into the fields in declaration
+            // order — `U make() { return {3, 4}; }` with `U(int, int)`
+            // and `U(double, double)` produced `{3, 4}` where the ctor
+            // says `{30, 4}` (clang), and cpplet's own `return
+            // {callee.text};` over `vector<string_view>` "built" a
+            // one-element vector by writing the view into its first
+            // pointer field. #1271 made that write LOUD; the fix is to
+            // run the same selector the ARGUMENT spelling `f({3, 4})`
+            // has always run — `build_class_init_prvalue`, phase 1 (an
+            // `initializer_list` ctor: the shape of all four
+            // `vector<string_view>` sites) then phase 2 (every ctor by
+            // conversion rank). It yields a prvalue, exactly what the
+            // shared tail below elides into the return object through
+            // `own_into(.., ReturnValue, ElidedInto, ..)`, and when no
+            // constructor claims the list it falls through to the same
+            // `lower_class_construct` refusal, so an ill-formed program
+            // stays loud.
+            if (brace_list_is_ctor_selection(ret_t->class_def, operand)) {
+                expr = build_class_init_prvalue(operand, operand, ret_t);
+            }
+            if (!expr) {
+                expr = lower_class_construct(operand, ret_t->class_def,
+                                             ret_t);
+            }
             // #959 — the builder DECLINES (null) when an unfilled slot
             // needs a real default-constructor call: `Construct`'s
             // per-field children cannot express "run this member's

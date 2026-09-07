@@ -105,6 +105,17 @@ Function* sole_ctor_for_arity(Class* c, std::size_t argc);
 // instances) answers FALSE — unknown is not a licence to refuse.
 bool class_has_declared_ctor(const Class* c);
 
+// #1278 — the ONE gate for "this brace list is [over.match.list]
+// constructor selection, not an aggregate write". Every route that can
+// hand a brace list to `lower_class_construct` asks this first and runs
+// the shared prvalue selector (`build_class_init_prvalue`, phase 1 then
+// phase 2) when it answers true; `lower_class_construct`'s own #1271
+// refusal is the same predicate, so a route that forgets to ask still
+// gets a LOUD Placeholder rather than a silent positional field write.
+// Carries #1271's two measured exemptions (empty list, nested-brace
+// element) — see the definition in lower_class_init.cpp.
+bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list);
+
 // #680 / #702 — does this default-member-initializer expression read
 // the object under construction (`this`, or a name bound to a
 // non-static data member)? Such an initializer has to be evaluated at

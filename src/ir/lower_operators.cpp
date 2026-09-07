@@ -729,7 +729,38 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // #690 — the LHS type is the [over.over] target for the RHS,
         // so `p = f;` on a fn-pointer lvalue selects one overload.
         IrNodePtr rhs;
-        {
+        // #1278 — `u = {3, 4};` on a class LHS. [expr.ass]/9: the RHS
+        // is a braced-init-list, so the source is a temporary of the
+        // LHS's type LIST-INITIALISED from it, and when that class has
+        // a user-declared constructor the list is [over.match.list]
+        // selection ([dcl.init.list]/3.6), never a member-wise write.
+        // Nobody asked: the RHS went to the generic `lower_expr`
+        // InitList arm, which has no target type at all — it collapses
+        // `{x}` to `x` (the raw element dropped into the class slot,
+        // rescued only when #823's single-argument `convert_arg_via_
+        // ctor` below happened to fit) and answers `Placeholder
+        // "multi-element brace-init not yet supported"` for `{a, b}`.
+        // Build the temporary with the SAME selector the argument and
+        // return spellings run, then let the existing tail copy-assign
+        // it, exactly as the explicit `u = U{3, 4};` already does. A
+        // class with a user-declared `operator=` never reaches here (it
+        // is a call, handled above), and the EMPTY list keeps the #751
+        // value-initialisation arm below — the predicate exempts it.
+        if (n.children[1] && n.children[1]->kind == NodeKind::InitList) {
+            TypePtr lhs_t = out->children[0] ? out->children[0]->type
+                                             : nullptr;
+            while (lhs_t && lhs_t->kind == TypeKind::Reference
+                   && lhs_t->pointee) {
+                lhs_t = lhs_t->pointee;
+            }
+            if (lhs_t && lhs_t->kind == TypeKind::Struct
+                && brace_list_is_ctor_selection(lhs_t->class_def,
+                                                *n.children[1])) {
+                rhs = build_class_init_prvalue(*n.children[1],
+                                               *n.children[1], lhs_t);
+            }
+        }
+        if (!rhs) {
             TargetTypeScope tts(*this, out->children[0]
                                            ? out->children[0]->type
                                            : nullptr);
