@@ -505,6 +505,36 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     && ref->un_op == UnOp::AddrOf) {
                     ref->int_value = 1;
                 }
+                // #1264 — the cast's own RESULT TYPE, which decides its
+                // value category. [expr.static.cast]/1: the result of
+                // `static_cast<T&&>(e)` is an XVALUE and of
+                // `static_cast<T&>(e)` an LVALUE, whatever `e` was; on
+                // the IR side that datum is `Type::ref_is_rvalue`, the
+                // authority `ctor_param_score` reads (callable_select.
+                // cpp — an rvalue-ref param scores 110 against an
+                // rvalue arg and 80 against an lvalue one, so the form
+                // IS the copy-vs-move pick). Every arm of `bind_ref`
+                // stamps `ref_type` on what it builds EXCEPT one: an
+                // operand that is already a reference-valued rvalue —
+                // a call returning `T&` — carries a `Value*` payload,
+                // so it is bound by being passed through UNCHANGED,
+                // keeping the CALLEE's `T&`. `T tmp = static_cast<T&&>
+                // (v[0]);` therefore reached the pick as an lvalue and
+                // selected the COPY constructor (a hard "call to
+                // deleted constructor" for a move-only `T`), while the
+                // same cast over a named object — which binds through
+                // the `AddrOf` arm, stamped — moved. Restamp only when
+                // the referred-to type is IDENTICAL and the two differ
+                // in the `&`/`&&` form alone: a base-cast pass-through
+                // (`static_cast<Base&>(derived_ref())`) keeps whatever
+                // it kept before, so no subobject identity moves here.
+                if (ref && ref->type
+                    && ref->type->kind == TypeKind::Reference
+                    && ref->type->pointee == target_type->pointee
+                    && ref->type->ref_is_rvalue
+                           != target_type->ref_is_rvalue) {
+                    ref->type = target_type;
+                }
                 return ref;
             }
             IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));

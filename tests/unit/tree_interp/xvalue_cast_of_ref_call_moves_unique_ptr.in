@@ -1,0 +1,38 @@
+// #1264, the shape the issue was filed on (from #1246's std/map work):
+// inside a class template, `T tmp = static_cast<T&&>(_d[0]);` with `T` a
+// MOVE-ONLY type. `_d[0]` is a call to `vector<T>::operator[]` returning
+// `T&`, and the cast used to hand the constructor pick that `T&`, so the
+// deleted copy constructor was selected: "call to deleted constructor
+// 'unique_ptr<int, default_delete<int>>'". Also pins the `std::move`
+// spelling of the same move. Success = 42.
+#include <vector>
+#include <memory>
+#include <utility>
+
+template <class T>
+struct Box {
+    std::vector<T> _d;
+    // The `static_cast<T&&>` spelling.
+    T take_cast() { T tmp = static_cast<T&&>(_d[0]); return tmp; }
+    // The `std::move` spelling of the same move.
+    T take_move() { T tmp = std::move(_d[0]); return tmp; }
+};
+
+int main() {
+    Box<std::unique_ptr<int>> b;
+    b._d.push_back(std::unique_ptr<int>(new int(7)));
+    b._d.push_back(std::unique_ptr<int>(new int(8)));
+
+    // 1 — the cast spelling moves out of the element.
+    std::unique_ptr<int> a = b.take_cast();
+    if (!a) return 50;
+    if (*a != 7) return 51;
+
+    // 2 — `std::move` over the same subscript moves too.
+    b._d[0] = static_cast<std::unique_ptr<int>&&>(b._d[1]);
+    std::unique_ptr<int> c = b.take_move();
+    if (!c) return 52;
+    if (*c != 8) return 53;
+
+    return 42;
+}

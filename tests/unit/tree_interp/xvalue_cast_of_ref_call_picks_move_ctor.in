@@ -1,0 +1,110 @@
+// #1264 — `static_cast<T&&>(e)` is an XVALUE by [expr.static.cast]/1
+// whatever `e` was, so it must pick the MOVE constructor. When `e` is a
+// CALL returning `T&` the cast used to hand the pick the callee's `T&`
+// (an lvalue) and the COPY constructor won — a hard "call to deleted
+// constructor" for a move-only `T`. Success = 42; each failing check
+// returns its own code from 50 up.
+int g_copies = 0;
+int g_moves = 0;
+struct M {
+    int v;
+    M() : v(0) {}
+    explicit M(int x) : v(x) {}
+    M(const M& o) : v(o.v) { ++g_copies; }
+    M(M&& o) : v(o.v) { o.v = -1; ++g_moves; }
+    M& operator=(M&& o) { v = o.v; o.v = -1; return *this; }
+};
+
+template <class T>
+struct Box {
+    T _s;
+    T& get() { return _s; }
+    // The dependent leg: the cast's operand is a call returning `T&`.
+    T take() { T tmp = static_cast<T&&>(get()); return tmp; }
+    // A `T&&` parameter forwarded on.
+    static T pass(T&& t) { T tmp = static_cast<T&&>(t); return tmp; }
+    // A forwarding member template: `U` deduces to `M&` for an lvalue
+    // (so `U&&` collapses to `M&` and the cast must COPY) and to `M`
+    // for an rvalue (so `U&&` is `M&&` and the cast must MOVE).
+    template <class U>
+    static T fwd(U&& u) { T tmp = static_cast<U&&>(u); return tmp; }
+};
+
+// The concrete twin of `Box<M>::take` — it failed identically.
+struct CBox {
+    M _s;
+    M& get() { return _s; }
+    M take() { M tmp = static_cast<M&&>(get()); return tmp; }
+};
+
+M gl;
+M& lref() { return gl; }
+M&& rref() { return static_cast<M&&>(gl); }
+
+int main() {
+    // 1 — dependent `T`, operand a call returning `T&`: moves, no copy.
+    Box<M> b;
+    b._s = M(7);
+    g_copies = 0;
+    M r1 = b.take();
+    if (r1.v != 7) return 50;
+    if (g_copies != 0) return 51;
+
+    // 2 — the concrete twin: same answer.
+    CBox c;
+    c._s = M(8);
+    g_copies = 0;
+    M r2 = c.take();
+    if (r2.v != 8) return 52;
+    if (g_copies != 0) return 53;
+
+    // 3 — a `T&&` parameter forwarded on with `static_cast<T&&>`.
+    g_copies = 0;
+    M r3 = Box<M>::pass(M(9));
+    if (r3.v != 9) return 54;
+    if (g_copies != 0) return 55;
+
+    // 4 — the forwarding member template with an RVALUE: must MOVE.
+    g_copies = 0;
+    M r4 = Box<M>::fwd(M(10));
+    if (r4.v != 10) return 56;
+    if (g_copies != 0) return 57;
+
+    // 5 — the same member template with an LVALUE: `U&&` collapses to
+    // `M&`, so the cast is an LVALUE and must COPY, leaving `lv` alive.
+    M lv(11);
+    g_copies = 0;
+    M r5 = Box<M>::fwd(lv);
+    if (r5.v != 11) return 58;
+    if (g_copies != 1) return 59;
+    if (lv.v != 11) return 60;
+
+    // 6 — a plain named operand still moves (this always worked).
+    M nv(12);
+    g_copies = 0;
+    M r6 = static_cast<M&&>(nv);
+    if (r6.v != 12) return 61;
+    if (g_copies != 0) return 62;
+    if (g_moves < 1) return 63;
+
+    // 7 — the REVERSE direction, guarding the fix's own guard: the
+    // restamp fires only when the two differ in the `&`/`&&` form, so a
+    // `static_cast<M&>` over a `M&`-returning call must still read as an
+    // LVALUE and COPY, leaving the source alive.
+    gl.v = 13;
+    g_copies = 0;
+    M r7 = static_cast<M&>(lref());
+    if (r7.v != 13) return 64;
+    if (g_copies != 1) return 65;
+    if (gl.v != 13) return 66;
+
+    // 8 — and `static_cast<const M&>` over an `M&&`-returning call
+    // (an xvalue cast DOWN to a const lvalue reference) copies too.
+    gl.v = 14;
+    g_copies = 0;
+    M r8 = static_cast<const M&>(rref());
+    if (r8.v != 14) return 67;
+    if (g_copies != 1) return 68;
+
+    return 42;
+}
