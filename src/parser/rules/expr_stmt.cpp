@@ -179,6 +179,20 @@ public:
                          || prev->children[0]->kind == NodeKind::ArrayType)) {
                     return {};
                 }
+                // #1282 — the same defer for a cast to a TYPEDEF NAME.
+                // `(u64)(uint)x;` folds its inner cast first (through
+                // `cast-named-primary-ambig`), and without this guard
+                // expr-stmt claimed the result plus the `;`, leaving the
+                // outer `(u64)` in front of an ExprStmt where an operand
+                // should be — paren-expr then lifted it and the cast
+                // reading was gone, taking the whole statement with it.
+                // A name in parens is not self-evidently a cast type
+                // (`while (c) x;` is the same shape), so the position is
+                // checked too; the predicate lives with the rule that
+                // owns the reading.
+                if (cast_named_primary_group_in_cast_position(p, j)) {
+                    return {};
+                }
                 break;
             }
         }

@@ -1,0 +1,27 @@
+(Root
+  (TypedefDecl
+    (BuiltinType unsigned long int)
+    (NameRef u64))
+  (TypedefDecl
+    (BuiltinType unsigned int)
+    (NameRef uint))
+  (FuncDef
+    (NameRef u64)
+    (NameRef a)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (Ambiguous
+          (CastExpr
+            (NameRef u64)
+            (Ambiguous
+              (CastExpr
+                (NameRef uint)
+                (NameRef x))
+              (ParenExpr
+                (NameRef uint))))
+          (ParenExpr
+            (NameRef u64)))))))

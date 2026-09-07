@@ -164,6 +164,17 @@ RulePtr make_co_return_rule();
 // The rationale in full lives at the definition.
 bool cast_named_primary_defers_to_pending_call(const Node& p, std::size_t i);
 
+// Cross-rule query, cast_named_primary_ambig.cpp -> expr_stmt.cpp
+// (#1282). True when `p.children[i]` is a `( Name )` ParenGroup sitting
+// in a C-STYLE CAST position: whatever expression follows it is that
+// cast's OPERAND and must not be claimed as a statement / operand by a
+// lower-priority rule. The typedef-name twin of expr-stmt's own
+// "pending C-style cast" guard, which only knew the keyword-spelled
+// types (`(int)`, `(char*)`). The rationale in full lives at the
+// definition.
+bool cast_named_primary_group_in_cast_position(const Node& p,
+                                               std::size_t i);
+
 // Cross-rule query, func_param_rescue.cpp -> binary_op.cpp (#927).
 // True when the ParenExpr at `p.children[i]` is a mis-folded single
 // parameter paren (`(N& r)` read as `(N & r)`) sitting in a declarator

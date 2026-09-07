@@ -101,12 +101,34 @@ bool is_assign_declarator(const Node* n) {
         && n->children[1];
 }
 
+// A pre-folded `s(a, b)` init-declarator: CallExpr(NameRef, ArgList).
+// Block scope only in practice — `func-call` is registered far earlier
+// than this rule (spike_rules.cpp) and fires inside a Block, so by the
+// time class-decl gets a turn the paren-initialiser of
+// `struct G { … } g(*this);` is already a CallExpr and the plain
+// `starts_declarator` NameRef test misses it; the whole local class
+// definition then falls out of the fixpoint unfolded (#1282). Mirrors
+// the `=`-initialiser handling above.
+//
+// The EMPTY argument list is deliberately excluded: `struct G { … } g();`
+// declares a FUNCTION returning `G` ([dcl.ambig.res]), not a variable, so
+// accepting it here would trade an unfolded declaration for a wrong one.
+bool is_call_declarator(const Node* n) {
+    return n && n->kind == NodeKind::CallExpr
+        && n->children.size() == 2
+        && n->children[0]
+        && n->children[0]->kind == NodeKind::NameRef
+        && n->children[1]
+        && n->children[1]->kind == NodeKind::ArgList
+        && !n->children[1]->children.empty();
+}
+
 bool starts_declarator(const Node* n) {
     if (!n) return false;
     if (n->kind == NodeKind::NameRef || n->kind == NodeKind::TokenId) {
         return true;
     }
-    return is_assign_declarator(n);
+    return is_assign_declarator(n) || is_call_declarator(n);
 }
 
 }  // namespace
@@ -233,6 +255,29 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             p.children.insert(p.children.begin()
                                   + static_cast<std::ptrdiff_t>(s_idx) + 2,
                               std::move(rhs));
+        }
+    }
+
+    if (declarator_form && is_call_declarator(s)) {
+        // Unfold the pre-folded `g(args)` back into raw `g`,
+        // `ParenGroup{ArgList}` — the shape var-decl's direct-init arm
+        // reads (`Type Name ( a, b, … ) ;`). Same mutation contract as
+        // the `=` arm: only slots past the consumed region
+        // ([i, body_idx+1)) are touched.
+        Node* c = p.children[s_idx].get();
+        NodePtr callee = std::move(c->children[0]);
+        NodePtr args = std::move(c->children[1]);
+        auto group = fresh(NodeKind::ParenGroup, *c, *c);
+        group->children.push_back(std::move(args));
+        p.children[s_idx] = std::move(callee);
+        p.children.refresh_kind(s_idx);
+        if (s_idx + 1 < p.children.size() && !p.children[s_idx + 1]) {
+            p.children[s_idx + 1] = std::move(group);
+            p.children.refresh_kind(s_idx + 1);
+        } else {
+            p.children.insert(p.children.begin()
+                                  + static_cast<std::ptrdiff_t>(s_idx) + 1,
+                              std::move(group));
         }
     }
 

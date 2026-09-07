@@ -1,0 +1,38 @@
+// #1282 — a local class DEFINITION with a declarator at block scope.
+// `struct G { … } g(args);` inside a function: `func-call` folds
+// `g(args)` into a CallExpr before `class-decl` runs, so the whole
+// definition used to fall out of the rule fixpoint unfolded.
+int g_log = 0;
+
+struct S { int k; S(int x) : k(x + 1) {} } s_ns(1);   // namespace scope
+struct { int k; } anon_ns{7};                          // anonymous, ns scope
+
+int paren_init_block() {
+    struct G { int k; explicit G(int x) : k(x * 2) {} } g(21);
+    return g.k;
+}
+
+int ctor_dtor_order() {
+    int trace = 0;
+    {
+        struct R {
+            int& t;
+            explicit R(int& x) : t(x) { t = t * 10 + 1; }
+            ~R() { t = t * 10 + 2; }
+        } r(trace);
+        if (trace != 1) return 0;   // ctor ran
+    }
+    return trace;                    // 12 once the dtor ran
+}
+
+int main() {
+    struct L { int k; } anon_l{5};
+    struct { int k; } a2{9};
+    if (s_ns.k != 2) return 50;      // 1: namespace-scope paren declarator
+    if (anon_ns.k != 7) return 51;   // 2: namespace-scope anonymous class
+    if (paren_init_block() != 42) return 52;  // 3: the #1282 shape
+    if (anon_l.k != 5) return 53;    // 4: block-scope named brace declarator
+    if (a2.k != 9) return 54;        // 5: block-scope anonymous class
+    if (ctor_dtor_order() != 12) return 55;  // 6: ctor then dtor, in order
+    return 42;
+}

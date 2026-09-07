@@ -1,0 +1,36 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (ClassDecl struct
+        (NameRef G)
+        (ClassBody struct
+          (VarDecl
+            (BuiltinType int)
+            (NameRef k))
+          (DeclModifierList
+            (TokenKw explicit)
+            (CtorDef
+              (NameRef G)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int)
+                  (NameRef x)))
+              (MemInitList
+                (MemInit
+                  (NameRef k)
+                  (ArgList
+                    (NameRef x))))
+              (Block)))))
+      (VarDecl
+        (NameRef G)
+        (NameRef g)
+        (ParenGroup
+          (ArgList
+            (IntegerLit 1))))
+      (ReturnStmt
+        (MemberAccess .
+          (NameRef g)
+          (NameRef k))))))

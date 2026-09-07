@@ -1,0 +1,10 @@
+// #1282 — a local class definition WITH a declarator. `func-call` folds
+// `g(1)` into a CallExpr before `class-decl` runs at Block scope, so the
+// whole definition used to stay unfolded: `TokenKw struct`, `NameRef G`,
+// `ClassBody`, `CallExpr`, `TokenPunct ;` as loose Block children.
+// The golden must show a ClassDecl followed by a VarDecl and NOTHING
+// left at statement position.
+int f() {
+    struct G { int k; explicit G(int x) : k(x) {} } g(1);
+    return g.k;
+}

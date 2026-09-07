@@ -1,0 +1,9 @@
+// #1282 — a C-style cast to a TYPEDEF NAME whose operand is another
+// still-unfolded cast. The inner cast folds first, `expr-stmt` used to
+// claim it together with the `;`, and the outer `(u64)` was then lifted
+// by `paren-expr`: `TokenKw return` and the rest reached the lowerer as
+// loose tokens. The golden must show one nested Ambiguous/CastExpr
+// chain under a ReturnStmt, with no TokenKw / ParenGroup left over.
+typedef unsigned long u64;
+typedef unsigned uint;
+u64 a(int x) { return (u64)(uint)x; }
