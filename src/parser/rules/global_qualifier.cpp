@@ -15,13 +15,19 @@ namespace {
 // whole declaration falls apart — `const ::S& r = s;` lost its
 // declarator entirely and `r` was reported undeclared (#721).
 //
-// LIMITATION, deliberate: `::X` becomes indistinguishable from `X`,
-// so a local/member `X` shadowing a global `X` wins where the source
-// asked for the global one. Modelling that properly means a
-// global-scope-rooted `LookupRequest` at every site that resolves the
-// name (resolver, overload, lower) — a cross-phase change, not a
-// parser one. Dropping the qualifier is strictly better than dropping
-// the declaration.
+// The TOKEN has no representation downstream, but the QUALIFIER does
+// (#1242): the surviving name is stamped `is_global_qualified`, and
+// the sites that turn a name into a `LookupRequest` re-root it at the
+// global scope through `apply_global_qualifier` (lookup.h) — the
+// resolver's NameRef and QualifiedName arms, `resolve_callee`
+// (overload.cpp, which also withholds ADL: [basic.lookup.argdep]/1
+// excludes qualified names) and lowering's bare-name fallback
+// (bind_callsites.cpp). `bind_capture_types.cpp`'s two closure-body
+// rewriters read the same flag to leave a `::name` alone instead of
+// routing it through the captured `__this` / the enclosing class.
+// Before that, `::X` was indistinguishable from `X` and a member `X`
+// shadowing a global `X` won where the source asked for the global
+// one.
 //
 // The whole job is telling a LEADING `::` apart from a
 // nested-name-specifier SEPARATOR (`A::b`), which `qualified-name`
@@ -95,10 +101,16 @@ public:
         }
         if (is_nested_name_head(peek(p, i, -1))) return {};
 
-        // Replace the 2-slot `[::, name]` window with just the name.
+        // Replace the 2-slot `[::, name]` window with just the name,
+        // STAMPED with the qualifier the window carried (#1242): the
+        // token has no representation downstream, but "this name was
+        // spelled `::name`" has to survive, or a member / local of the
+        // same name wins the lookup the source explicitly sent to the
+        // global namespace.
         const std::size_t sep_idx = index_alive_offset(p, i, 0);
         const std::size_t name_idx = index_alive_offset(p, i, 1);
         auto name_owned = std::move(p.children[name_idx]);
+        name_owned->is_global_qualified = true;
         return {name_idx - sep_idx + 1, std::move(name_owned)};
     }
 };

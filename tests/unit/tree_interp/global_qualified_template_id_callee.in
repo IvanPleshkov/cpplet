@@ -1,0 +1,20 @@
+// #1242 review, finding 2: `::tmpl<int>(1)` — the parser stamps the
+// NameRef the `::` introduced, the skeleton composer then wraps it in a
+// TemplateId, and the callee consumers (resolve_callee, the resolver's
+// pin sites) read the flag on the CALLEE. They now ask
+// `is_global_qualified_name`, which looks through a TemplateId to its
+// head. clang 42; before this fix 50 (the MEMBER template `tmpl` ran).
+template <typename T> T tmpl(T v) { return v + T(1); }
+struct S {
+    template <typename T> T tmpl(T) { return T(99); }
+    int a() { return ::tmpl<int>(1); }
+    int b() { return ::tmpl(1); }                 // deduced spelling — was already right
+    template <typename U> U c(U u) { return ::tmpl<U>(u); }   // inside a member template
+};
+int main() {
+    S s;
+    if (s.a() != 2) return 50;
+    if (s.b() != 2) return 51;
+    if (s.c(5) != 6) return 52;
+    return 42;
+}

@@ -346,6 +346,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // than the starting scope, which is 0 (shared) whenever the
         // name is spelled directly at namespace scope.
         req.tu = node.tu_index;
+        // #1242 — a leading `::` sends this name to the global
+        // namespace and nowhere else, so the enclosing class / block
+        // never gets a say.
+        apply_global_qualifier(st, node, req);
         LookupResult res = lookup(st, req);
         if (res.found_any() && !res.is_ambiguous) {
             // Dependent flag: every candidate must be dependent for
@@ -558,6 +562,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             req.from_scope = here;
             req.kind = LookupKind::Ordinary;
             req.tu = node.tu_index;   // #798, as above
+            apply_global_qualifier(st, node, req);   // #1242
             LookupResult res = lookup(st, req);
             const Declaration* picked = nullptr;
             if (res.found_any() && !res.is_ambiguous) {

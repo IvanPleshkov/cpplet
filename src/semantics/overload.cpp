@@ -4260,6 +4260,11 @@ void resolve_callee(SymbolTable& st,
     req.path = path;
     req.from_scope = scope;
     req.kind = LookupKind::Ordinary;
+    // #1242 — a leading `::` names the global namespace exactly: the
+    // candidate set comes from THERE, never from the enclosing class
+    // (where a member of the same name would hide it) or a block.
+    apply_global_qualifier(st, callee, req);
+    const bool global_qualified = is_global_qualified_name(callee);
     LookupResult res = lookup(st, req);
     // #682: point-of-declaration filtering applies to unqualified
     // ordinary lookup only. A qualified name names a scope, not a point
@@ -4527,7 +4532,10 @@ void resolve_callee(SymbolTable& st,
     // both sources and deduping by ast_node is the safe merge.
     // The associated set includes both namespaces (for non-friend
     // free functions) and classes (for inline-defined hidden friends).
-    if (path.size() == 1 && adl_allowed(res)) {
+    // #1242 — `::f(x)` is a QUALIFIED name even though only one
+    // component survives the parser's strip, and
+    // [basic.lookup.argdep]/1 excludes qualified names from ADL.
+    if (path.size() == 1 && !global_qualified && adl_allowed(res)) {
         auto assoc = associated_entities(args_v, st, scope);
         auto adl = adl_lookup_functions(path[0], assoc.namespaces, assoc.classes);
         if (!adl.empty()) {

@@ -68,3 +68,24 @@ void collect_class_base_members(const Declaration* cls,
                                 std::string_view name,
                                 std::vector<Declaration*>& out,
                                 bool& ambiguous);
+
+// #1242 — [basic.lookup.qual]/1: a name introduced by a LEADING `::`
+// is looked up in the GLOBAL namespace and nowhere else. The parser's
+// `global-qualifier` rule strips the token and stamps
+// `NodePayload::is_global_qualified` on the surviving name instead, so
+// this is the one place that turns that flag into a lookup start
+// point: re-root `req.from_scope` at the global scope, which has no
+// parent, so `walk_chain` can neither reach the enclosing class nor a
+// block scope. Also clears `req.tu`, because a TU-local name of the
+// global namespace is still reachable through `::` from its own TU and
+// the starting scope answers the question correctly on its own.
+// Callers pass the NAME node (the one the rule stamped); a node
+// without the flag is left completely alone, so the call is safe to
+// place unconditionally at every request-building site.
+// #1242 — does this name node ask for the GLOBAL namespace? True for the
+// stamped NameRef / QualifiedName and for a TemplateId whose HEAD is
+// stamped (`::tmpl<int>`): the parser marks the name the `::` introduced,
+// the composer wraps it later. Every consumer asks THIS, never the bit.
+bool is_global_qualified_name(const Node& n);
+void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
+                            LookupRequest& req);

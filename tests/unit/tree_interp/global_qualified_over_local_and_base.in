@@ -1,0 +1,16 @@
+// #1242 — two more scopes the `::` must skip past: a BLOCK-scope
+// variable of the same name (which the pre-fix compiler resolved to,
+// then trapped on a `call target unresolved` Placeholder), and a
+// member INHERITED from a base. clang: 42.
+int f(int x) { return x + 41; }
+namespace N { int f(int) { return 7; } }
+namespace N {
+  int use() { int f = 0; (void)f; return ::f(1); }   // local shadow
+}
+struct B { int f(int){return 3;} };
+struct D : B { int go(){ return ::f(1); } };          // inherited member
+int main() {
+  if (N::use() != 42) return 50;
+  D d; if (d.go() != 42) return 51;
+  return 42;
+}

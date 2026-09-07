@@ -694,6 +694,11 @@ void dump(const Node& n, std::ostream& out, int indent) {
     // Slice-2 dependent-name marker — rendered after the kind-specific
     // payload (e.g. `(NameRef T dependent)`).
     if (n.is_dependent) out << " dependent";
+    // #1242 — the leading `::` the `global-qualifier` rule stripped.
+    // Printed so a dump can tell `::f` from `f`, which is the whole
+    // difference between the global function and a member of the same
+    // name.
+    if (n.is_global_qualified) out << " global-qualified";
     // `is_pack` on Capture nodes is repurposed as a by-ref marker
     // (rendered above as " &"); don't print the generic " pack" chip
     // for that case to avoid the duplicate "& pack" suffix.

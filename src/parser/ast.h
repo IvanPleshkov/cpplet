@@ -840,6 +840,24 @@ struct NodePayload {
     // meaning depends on later substitution. Future substitution pass
     // walks the AST looking for `is_dependent` nodes to rewrite.
     bool is_dependent = false;
+    // #1242 — set on the `NameRef` / `QualifiedName` the `::` introduced
+    // (a `TemplateId` composed around it later is NOT stamped — consumers
+    // ask lookup.h's `is_global_qualified_name`, which looks at the head)
+    // that a LEADING global-scope qualifier introduced (`::f`,
+    // `::ns::h`). The `global-qualifier` rule strips the `::` token
+    // itself (every composer keys on a type-shaped left neighbour and
+    // a stray `::` sibling destroys the declaration — #721), so this
+    // flag is the only surviving record that the source asked for the
+    // GLOBAL namespace. [basic.lookup.qual]/1: the name is looked up
+    // in the global namespace ONLY — no enclosing-class walk, no
+    // block/function scope, no ADL ([basic.lookup.argdep]/1 excludes
+    // qualified names). Every site that turns such a node into a
+    // `LookupRequest` must root `from_scope` at `SymbolTable::root()`
+    // instead of the use-site scope; `lookup.h`'s
+    // `apply_global_qualifier` is the one helper that does it.
+    // It lives in the PAYLOAD because an instantiated template body is
+    // a COPY of the primary's body and must keep asking for `::f`.
+    bool is_global_qualified = false;
     // Variadic-template marker: set on `TemplateTypeParam` /
     // `TemplateNonTypeParam` / `ParamDecl` when the source spelled it
     // as a parameter pack (`typename... Ts` / `Args... args`). The

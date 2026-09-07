@@ -1,0 +1,40 @@
+// #1242 — a LEADING `::` names the global namespace exactly
+// ([basic.lookup.qual]/1). Every shape below spells `::f` / `::g` /
+// `::ns::h` inside a member of a class that ALSO has an `f` / `g`;
+// the global one must win. clang: 42.
+int f(int x) { return x + 41; }
+int g(int x) { return x * 2; }
+namespace ns { int h(int x) { return x + 7; } }
+
+struct S {
+    int f(int) { return 100; }
+    int g(int) { return 200; }
+    int go() { return ::f(1); }                 // 42
+    int lam() { auto L = [this]() { return ::f(1); }; return L(); }
+    static int st() { return ::f(1); }
+    int only_global() { return ::g(3); }        // shadowed by member g -> must be 6
+    int nested() { return ::ns::h(5); }         // 12
+    int fptr() { int (*p)(int) = ::f; return p(1); }
+};
+
+template <typename T>
+struct Tpl {
+    T f(T) { return T(100); }
+    T go() { return ::f(1); }
+};
+
+int plain() { return ::g(21); }                 // only-global spelling still works
+
+int main() {
+    S s;
+    if (s.go() != 42) return 50;
+    if (s.lam() != 42) return 51;
+    if (S::st() != 42) return 52;
+    if (s.only_global() != 6) return 53;
+    if (s.nested() != 12) return 54;
+    if (s.fptr() != 42) return 55;
+    Tpl<int> t1; if (t1.go() != 42) return 56;
+    Tpl<long> t2; if (t2.go() != 42) return 57;
+    if (plain() != 42) return 58;
+    return 42;
+}

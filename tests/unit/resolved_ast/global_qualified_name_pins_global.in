@@ -1,0 +1,11 @@
+// #1242 — `::f(1)` inside a member of a class that has its own `f`.
+// The `global-qualifier` rule strips the `::` token, so the surviving
+// NameRef carries the `global-qualified` chip instead; the pin on both
+// the callee and the CallExpr must name the GLOBAL `f@6:1`, never the
+// member `f@8:5`.
+int f(int x) { return x + 41; }
+struct S {
+    int f(int) { return 100; }
+    int go() { return ::f(1); }
+};
+int main() { S s; return s.go(); }

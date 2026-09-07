@@ -871,6 +871,33 @@ void prefer_body_bearing_types(std::vector<const Declaration*>& cands) {
     cands = std::move(kept);
 }
 
+// #1242 — see lookup.h. One helper, so no site invents its own reading
+// of the flag.
+bool is_global_qualified_name(const Node& n) {
+    if (n.is_global_qualified) return true;
+    // The parser stamps the NAME the `::` introduced; the skeleton
+    // composer may wrap that name in a `TemplateId` afterwards
+    // (`::tmpl<int>(1)`), so a TemplateId callee carries the flag on
+    // its head, not on itself (#1242 review, finding 2).
+    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        return n.children[0]->is_global_qualified;
+    }
+    return false;
+}
+
+void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
+                            LookupRequest& req) {
+    if (!is_global_qualified_name(name_node)) return;
+    req.from_scope = const_cast<Scope*>(&st.root());
+    // Root the WALK at the global namespace, but keep the use site's
+    // TU: `req.tu = 0` switched OFF #798's TU-local filtering, so
+    // under `--program` a `::f` bound to ANOTHER TU's file-static `f`
+    // (clang 42, prefix 42, first patch 233 — the #1242 review's
+    // two-TU program, pinned by tests/unit/program/
+    // global_qualified_static_other_tu).
+    req.tu = name_node.tu_index;
+}
+
 LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     LookupResult result;
     if (req.path.empty() || !req.from_scope) return result;

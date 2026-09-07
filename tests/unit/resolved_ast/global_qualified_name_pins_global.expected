@@ -1,0 +1,49 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef x -> x@6:7)
+          (IntegerLit 41)))))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (FuncDef
+        (BuiltinType int)
+        (NameRef f)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))
+        (Block
+          (ReturnStmt
+            (IntegerLit 100))))
+      (FuncDef
+        (BuiltinType int)
+        (NameRef go)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (CallExpr -> f@6:1
+              (NameRef f global-qualified -> f@6:1)
+              (ArgList
+                (IntegerLit 1))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef S -> S@7:1)
+        (NameRef s))
+      (ReturnStmt
+        (CallExpr -> go@9:5
+          (MemberAccess .
+            (NameRef s -> s@11:14)
+            (NameRef go -> go@9:5))
+          (ArgList))))))

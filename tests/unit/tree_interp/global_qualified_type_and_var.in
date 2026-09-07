@@ -1,0 +1,27 @@
+// #1242 — the same rule for non-call names: a leading `::` on a TYPE
+// (`::S` next to a namespace-scope `ns::S`) and on a VARIABLE
+// (`::gv` next to a member `gv` and a `ns::gv`) names the global one.
+// The `const ::S&` line also pins #721 — the declarator must survive
+// the qualifier strip. clang: 42.
+struct S { int v; };
+int gv = 5;
+namespace ns { struct S { int v; }; int gv = 9; }
+namespace ns {
+  struct T {
+    int gv;
+    ::S mk() { ::S s; s.v = 1; return s; }        // the GLOBAL S
+    int rd() { return ::gv; }                     // the GLOBAL gv -> 5
+    int own() { return gv; }                      // ns::gv? no: member gv
+    T() : gv(77) {}
+  };
+}
+const ::S& idn(const ::S& r) { return r; }        // #721 shape still parses
+int main() {
+    ns::T t;
+    if (t.mk().v != 1) return 50;
+    if (t.rd() != 5) return 51;
+    if (t.own() != 77) return 52;
+    ::S a; a.v = 3;
+    if (idn(a).v != 3) return 53;
+    return 42;
+}

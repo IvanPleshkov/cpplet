@@ -20,7 +20,7 @@
   (UsingDirective namespace
     (NameRef ns))
   (UsingDecl
-    (QualifiedName
+    (QualifiedName global-qualified
       (NameRef ns)
       (NameRef T)))
   (UsingDecl
@@ -28,7 +28,7 @@
       (NameRef ns)
       (NameRef f)))
   (UsingDecl
-    (NameRef Color))
+    (NameRef Color global-qualified))
   (UsingDecl enum
     (NameRef Color))
   (ClassDecl struct

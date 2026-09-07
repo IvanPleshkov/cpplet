@@ -450,7 +450,11 @@ struct BodyRewriter {
         }
         // NameRef matching an outer-class member → `outer-obj.name`
         // or `outer-obj->name` depending on capture kind.
+        // #1242 — `::name` inside the lambda body names the GLOBAL
+        // namespace; the enclosing class's member of the same name is
+        // not a candidate, so the receiver rewrite must not claim it.
         if (node->kind == NodeKind::NameRef
+            && !node->is_global_qualified
             && is_outer_member(node->text)) {
             auto name_copy = std::make_unique<Node>();
             name_copy->kind = NodeKind::NameRef;
@@ -644,7 +648,11 @@ struct StaticMemberQualifier {
             if (node->children.size() >= 2) rewrite(node->children[1]);
             return;
         }
+        // #1242 — as in `BodyRewriter`: a `::name` was sent to the
+        // global namespace, so re-rooting it at the enclosing class
+        // would name a different entity.
         if (node->kind == NodeKind::NameRef
+            && !node->is_global_qualified
             && is_outer_static(node->text)) {
             node = make_qualified(*node);
             return;

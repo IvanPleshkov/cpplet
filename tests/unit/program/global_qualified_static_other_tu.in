@@ -1,0 +1,12 @@
+// #1242 review, finding 1: under `--program` a `::f` must bind to THIS
+// program's global `f`, not to another TU's file-static `f`. The first
+// #1242 patch rooted the lookup at the global namespace with `req.tu = 0`,
+// which switched off #798's TU-local filtering: clang 42, prefix 42,
+// that patch 233 (= 1001, the other TU's static). 42 = passed; 60 = the
+// other TU's own call misbehaved; anything else = `::f` bound wrong.
+int f(int x) { return x + 41; }
+int use_a();
+int main() {
+    if (use_a() != 1001) return 60;
+    return ::f(1);
+}

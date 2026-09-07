@@ -1336,6 +1336,16 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
         req.path = rescue_path;
         req.from_scope = current_scope_;
         req.kind = LookupKind::Ordinary;
+        // #1242 — `::f()` inside a member of a class that has an `f`:
+        // this fallback re-looks-up the path #1238 spelled (the bare
+        // leaf for a plain NameRef callee) from `current_scope_`,
+        // which is the member's own class scope, and would hand back
+        // the member. The leading `::` the parser
+        // stripped is stamped on the node the qualifier introduced —
+        // the callee itself for a `::ns::h()` QualifiedName, the leaf
+        // when the callee IS the name.
+        apply_global_qualifier(st_, callee, req);
+        apply_global_qualifier(st_, *name_node, req);
         LookupResult res = lookup(st_, req);
         int call_arg_count = -1;
         if (n.children.size() >= 2 && n.children[1]
