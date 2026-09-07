@@ -1,0 +1,12 @@
+// #1269 — `s = r` with `r` an `int&&`. The Assign RHS must be the ExprBlock
+// that constructs an `S` temporary through the converting ctor, never the bare
+// reference-typed `LValueToRValue (VarRef r)` the pre-fix lowering stored.
+struct S { int v; S(int x) : v(x) {} };
+
+int main() {
+    S s(1);
+    int m = 5;
+    int&& r = static_cast<int&&>(m);
+    s = r;
+    return s.v;
+}

@@ -1,0 +1,13 @@
+// #1269 — the same route, with an EXPLICIT converting ctor: [over.match.copy]/1
+// excludes it from copy-initialisation, so `s = r` has no viable conversion and
+// the program is ill-formed (clang rejects it too). Before #1269 the reference
+// image was stored raw and the next member read trapped at run time.
+struct S { int v; explicit S(int x) : v(x) {} };
+
+int main() {
+    S s(1);
+    int m = 5;
+    int&& r = static_cast<int&&>(m);
+    s = r;
+    return s.v == 5 ? 42 : 50;
+}

@@ -1,0 +1,99 @@
+// #1269 — an assignment / argument whose target is a class object and whose
+// source is a REFERENCE to a non-class type (`int&&`, a forwarded `M&&`)
+// must run the converting constructor, not store the raw reference image.
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S& operator=(const S&) = default;
+    S& operator+=(const S& o) { v += o.v; return *this; }
+};
+
+struct Sd { int v; Sd(int x) : v(x) {} };   // implicit copy-assignment
+
+struct Conv { int v; operator S() const { return S(v); } };
+
+template <class M> void set(S& s, M&& m) { s = static_cast<M&&>(m); }
+
+int take(S s) { return s.v; }
+
+// A minimal map-like node: the spec form of insert_or_assign forwards M&&
+// into `kv.second = static_cast<M&&>(obj)`.
+struct Pair { int first; S second; Pair(int k, int v) : first(k), second(v) {} };
+struct Map {
+    Pair node;
+    Map() : node(0, 0) {}
+    template <class M> void insert_or_assign(const int& k, M&& obj) {
+        node.first = k;
+        node.second = static_cast<M&&>(obj);
+    }
+};
+
+int main() {
+    // 1. the plain form (already worked; kept as the control)
+    S a(1); a = 5;
+    if (a.v != 5) return 50;
+
+    // 2. an xvalue int through static_cast<int&&>
+    int m = 6;
+    S b(1); b = static_cast<int&&>(m);
+    if (b.v != 6) return 51;
+
+    // 3. a NAMED rvalue reference (an lvalue of type int)
+    int m2 = 7;
+    int&& r = static_cast<int&&>(m2);
+    S c(1); c = r;
+    if (c.v != 7) return 52;
+
+    // 4. an lvalue reference
+    int m3 = 8;
+    int& lr = m3;
+    S d(1); d = lr;
+    if (d.v != 8) return 53;
+
+    // 5. a forwarded M&& in a function template, M = int (the #1269 shape)
+    S e(1); set(e, 9);
+    if (e.v != 9) return 54;
+
+    // 6. the same with an lvalue argument, M = int&
+    int m4 = 10;
+    S f(1); set(f, m4);
+    if (f.v != 10) return 55;
+
+    // 7. char -> int standard conversion + S(int) user conversion = ONE
+    //    user-defined conversion sequence ([over.ics.user])
+    char ch = 11;
+    char&& chr = static_cast<char&&>(ch);
+    S g(1); g = chr;
+    if (g.v != 11) return 56;
+
+    // 8. a class with only the IMPLICIT copy-assignment (#823's arm)
+    int m5 = 12;
+    Sd h(1); h = static_cast<int&&>(m5);
+    if (h.v != 12) return 57;
+
+    // 9. compound assignment `s += <int&&>` — same conversion route
+    int m6 = 3;
+    S i(4); i += static_cast<int&&>(m6);
+    if (i.v != 7) return 58;
+
+    // 10. an ARGUMENT position: a by-value class parameter from an int&&
+    int m7 = 13;
+    int&& r7 = static_cast<int&&>(m7);
+    if (take(r7) != 13) return 59;
+
+    // 11. a conversion FUNCTION on the source class still works
+    Conv cv{14};
+    S j(1); j = cv;
+    if (j.v != 14) return 60;
+
+    // 12. the spec-form insert_or_assign (std/map:196, std/unordered_map)
+    Map mp;
+    mp.insert_or_assign(1, 15);
+    if (mp.node.first != 1) return 61;
+    if (mp.node.second.v != 15) return 62;
+    int m8 = 16;
+    mp.insert_or_assign(2, m8);
+    if (mp.node.second.v != 16) return 63;
+
+    return 42;
+}

@@ -1,0 +1,71 @@
+(Module
+  (Class S
+    (Field v (Int 32 signed))
+    (Methods S ~S))
+  (Function S::S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Param x (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess S.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef x)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local s (Struct S))
+    (Local m (Int 32 signed))
+    (Local r (RvalueReference (Int 32 signed)))
+    (Local __tmp_0 (Struct S))
+    (Body
+      (Block
+        (Block
+          (VarDecl s)
+          (ExprStmt
+            (Call S
+              (UnaryOp AddrOf
+                (VarRef s))
+              (IntConst 1))))
+        (VarDecl m
+          (IntConst 5))
+        (VarDecl r
+          (UnaryOp AddrOf
+            (VarRef m)))
+        (Block
+          (ExprStmt
+            (Assign
+              (VarRef s)
+              (ExprBlock
+                (VarDecl __tmp_0)
+                (ExprStmt
+                  (Call S
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_0))
+                    (LValueToRValue
+                      (VarRef r))))
+                (VarRef __tmp_0))))
+          (Cleanup
+            (ExprStmt
+              (Call ~S
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0))))))
+        (Return
+          (LValueToRValue
+            (FieldAccess S.v
+              (VarRef s))))
+        (Cleanup
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block)))
+  (Entry main))

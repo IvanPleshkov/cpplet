@@ -4041,6 +4041,47 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             break;
         case TypeKind::Struct:
         case TypeKind::Reference: {
+            // #1269 — a reference to a NON-CLASS type first. It is a
+            // glvalue of a scalar (`int&& r`, a forwarded `M&&` with
+            // `M = int`, the `static_cast<M&&>(v)` a forwarding
+            // wrapper spells), and [conv.lval] loads it to a prvalue
+            // of the REFERENT type before any user-defined conversion
+            // is even considered ([over.ics.user]: the standard
+            // conversion sequence runs first, then the converting
+            // ctor). The class gate below asks the referent to be a
+            // class, so `int&` / `int&&` returned false and the raw
+            // ADDRESS was left in the class slot — `S s; int&& r =
+            // …; s = r;` stored the reference image and the next
+            // member read trapped "FieldAccess parent is not a struct
+            // value" (the same defect #823 fixed for a plain scalar
+            // RHS and #776 for a ctor template, one value category
+            // over). Probe with the referent; the argument node needs
+            // no rewrite, because `pass_arg` below hands a
+            // reference-typed operand to a scalar parameter exactly
+            // as the working copy-init route already does.
+            if (probe_t->kind == TypeKind::Reference && probe_t->pointee
+                && probe_t->pointee->kind != TypeKind::Struct) {
+                TypePtr referent = probe_t->pointee;
+                switch (referent->kind) {
+                    case TypeKind::Int:
+                    case TypeKind::Bool:
+                    case TypeKind::Float:
+                    case TypeKind::Pointer:
+                        probe_t = referent;
+                        break;
+                    default:
+                        // A reference to an ARRAY is NOT decayed here
+                        // (#1269 review, REJECT r1): decaying only the
+                        // PROBE type while handing the argument on
+                        // unchanged built `Str(&arr_ref)` with no
+                        // ArrayToPointer — a SILENT null where the prefix
+                        // trapped loudly. Declining keeps the loud trap;
+                        // a real [conv.array] decay of the argument is
+                        // the follow-up.
+                        return false;
+                }
+                break;
+            }
             // #516 — class → class converting ctor. Only for a class
             // UNRELATED to the parameter's: same class is a copy, and
             // a base/derived pair (either direction) belongs to
