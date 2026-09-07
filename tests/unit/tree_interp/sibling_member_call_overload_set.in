@@ -1,0 +1,44 @@
+// #1241 — an UNQUALIFIED sibling-member call inside a member body
+// (`return append(s, T::len(s));`) must go through ordinary member
+// overload resolution, exactly as `this->append(...)` does, so the IR
+// layer's by-name callee rescue never has to pick among the class's
+// same-named members by arity + source order.
+//
+// This is the second shape of the #1238 census (542 firings: `assign`
+// `append` `insert` `find*` `starts_with` `ends_with` in std/string).
+// The arity filter alone does NOT separate these: `pick(int)` and
+// `pick(const char*)` below are both 1-argument members, and the WRONG
+// one is declared first on purpose. A source-order pick returns 2.
+//
+// A regression guard: the guess happens to land right on the plain
+// shapes today, and this pins that the resolver — not luck — is what
+// answers. clang++ -std=c++23 returns 42.
+
+struct Tr {
+    static int len(const char* p) { int n = 0; while (p[n]) ++n; return n; }
+};
+
+template <class C, class T>
+struct Str {
+    int total;
+    Str() : total(0) {}
+    // Declared FIRST and arity-compatible with every 1-arg call below.
+    int add(int k) { total += k * 100; return total; }
+    int add(const C* s) { return add(s, T::len(s)); }
+    int add(const C* s, int n) { (void)s; total += n; return total; }
+    int twice(const C* s) { add(s); return add(s); }
+};
+
+int main() {
+    Str<char, Tr> s;
+    // 1 — `add(s, T::len(s))` inside `add(const C*)` must reach the
+    //     TWO-argument sibling, not the first-declared `add(int)`.
+    if (s.add("abcd") != 4) return 50;
+    // 2 — a sibling call from a THIRD member, twice, with the
+    //     one-argument overload set live.
+    Str<char, Tr> t;
+    if (t.twice("abc") != 6) return 51;
+    // 3 — the int overload is still reachable by its own argument.
+    if (t.add(1) != 106) return 52;
+    return 42;
+}

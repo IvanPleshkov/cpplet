@@ -377,11 +377,32 @@ int param_count_min(const Declaration& decl) {
 
 // Yield the i-th ParamDecl's declared type slot. Returns nullptr on
 // shape mismatch.
+//
+// #1241 — the ParamList index is per NODE KIND, exactly as
+// `param_count` / `param_count_min` / `decl_has_c_ellipsis` above
+// already spell it: a ctor is `(NameRef, ParamList, …)` and keeps its
+// list at children[1]; a FuncDef/FuncDecl is `(ReturnType, Name,
+// ParamList, …)` and keeps it at children[2]. This function used to
+// read children[2] unconditionally, so for EVERY constructor it
+// handed `rank_args_vec` a MemInitList / Block, found no ParamDecl,
+// returned null — and `rank_args_vec` answered `kRankIncompat`. The
+// consequence was that `pick_best` rejected every constructor taking
+// at least one argument, so `resolve_callee` never pinned a
+// constructor-call-by-class-name (`return S(v + n);` inside a member
+// body, the injected-class-name shape) and the IR layer's by-name
+// callee rescue was left to pick among the class's ctors by arity and
+// SOURCE ORDER (bind_callsites.cpp; #1238's census: 6414 of 6498
+// firings). The arity helpers were already ctor-aware, which is why
+// the ctors looked viable to the rescue but ranked as incompatible
+// here.
 const Node* param_type_at(const Declaration& decl, int i) {
     if (!decl.ast_node) return nullptr;
     const Node& d = *decl.ast_node;
-    if (d.children.size() < 3) return nullptr;
-    const Node& pl = *d.children[2];
+    const std::size_t pl_idx =
+        (d.kind == NodeKind::CtorDef || d.kind == NodeKind::CtorDecl) ? 1 : 2;
+    if (d.children.size() <= pl_idx) return nullptr;
+    const Node& pl = *d.children[pl_idx];
+    if (pl.kind != NodeKind::ParamList) return nullptr;
     int idx = 0;
     for (const auto& c : pl.children) {
         if (c->kind != NodeKind::ParamDecl) continue;

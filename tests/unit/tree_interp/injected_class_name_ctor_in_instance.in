@@ -1,0 +1,54 @@
+// #1241 — a constructor call by the INJECTED-CLASS-NAME inside a member
+// body (`return S(v + n);`) must be resolved by the semantic layer, not
+// guessed by the IR layer's by-name callee rescue.
+//
+// `param_type_at` (overload.cpp) used to read the ParamList at
+// children[2] unconditionally — the FuncDef slot. A CtorDef keeps it at
+// children[1], so every constructor parameter came back null and
+// `rank_args_vec` answered kRankIncompat: `pick_best` rejected EVERY
+// constructor taking an argument, `resolve_callee` pinned nothing, and
+// `Lowerer::resolve_call_target_free` picked among the class's ctors by
+// arity + SOURCE ORDER.
+//
+// The observable is the enclosing overload set: `pick(W(7))` can only be
+// ranked if `W(7)` has a type, and `W(7)` only has a type if the ctor is
+// pinned. With the guess, the untyped argument made both `pick`
+// candidates incompatible and the rescue took the FIRST in source order
+// — `pick(int)`, returning 2. `pick(int)` is declared first ON PURPOSE.
+// clang++ -std=c++23 returns 42.
+
+struct W {
+    int v;
+    W(const char* p) : v(-1) { (void)p; }   // arity-matched, wrong by rank
+    W(int x) : v(x) {}
+    static int pick(int k) { (void)k; return 2; }
+    static int pick(W w) { return w.v; }
+    int go() const { return pick(W(7)); }
+    W twice() const { return W(v * 2); }
+};
+
+template <class T>
+struct Box {
+    T v;
+    Box(const char* p) : v(T()) { (void)p; }   // declared FIRST
+    Box(T x) : v(x) {}
+    Box grow(T n) const { return Box(v + n); }
+};
+
+int main() {
+    W w(1);
+    // 1 — the injected-class-name ctor call must reach `W(int)`, and its
+    //     TYPE must make the enclosing `pick` overload set resolvable.
+    if (w.go() != 7) return 50;
+    // 2 — the same shape returning the class by value.
+    if (w.twice().v != 2) return 51;
+    // 3 — inside a class-TEMPLATE instance body, where the whole
+    //     `reverse_iterator` / `duration` / `basic_string` firing mass
+    //     of the #1238 census lives.
+    Box<int> b(4);
+    if (b.grow(5).v != 9) return 52;
+    // 4 — the `const char*` ctor declared first must NOT swallow an int.
+    Box<int> c = b.grow(0);
+    if (c.v != 4) return 53;
+    return 42;
+}

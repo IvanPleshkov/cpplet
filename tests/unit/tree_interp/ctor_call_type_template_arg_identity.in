@@ -1,0 +1,56 @@
+// #1241 r2 — the TYPE that a constructor call answers with must be the
+// class's PROPER SPELLING, so `decltype(C<int>(5))` and `C<int>` name ONE
+// type and key ONE instance.
+//
+// Round 1 taught `infer_type` (deduce.cpp) to answer the owning class for
+// a ctor pin ([expr.type.conv]), but the node it synthesised was a bare
+// `NameRef` whose text was the instance's mangled key. Every speller then
+// read it as a plain class ARGUMENT, and a plain class argument takes the
+// #989 enclosing-NAMESPACE prefix — while a TemplateId head takes none.
+// So inside `namespace ns`, `Box<decltype(C<T>(v))>` spelled
+// `Box<ns::C<int>>` and `Box<C<T>>` spelled `Box<C<int>>`: two keys, one
+// type, and the shared static resolved to nothing. The answer is now the
+// instance's own TemplateId (head as written, args as the registry filed
+// them).
+//
+// clang++ -std=c++23 returns 42.
+
+template <class T> struct Box { static int n; };
+template <class T> int Box<T>::n = 0;
+
+template <class T>
+struct C {
+    T v;
+    C(T x) : v(x) {}
+    // #1203 authority: the ctor-call type used as a template ARGUMENT
+    // from inside a member of the very class it names.
+    int bump() const { Box<decltype(C<T>(v))>::n += 1; return Box<C<T>>::n; }
+    int bump_injected() const { Box<decltype(C(v))>::n += 1; return Box<C<T>>::n; }
+};
+
+namespace ns {
+template <class T>
+struct Q {
+    T v;
+    Q(T x) : v(x) {}
+    int bump() const { Box<decltype(Q<T>(v))>::n += 1; return Box<Q<T>>::n; }
+};
+}
+
+int main() {
+    // 1 — one instance, one static: the decltype spelling and the written
+    //     spelling must reach the SAME `Box`.
+    Box<C<int>>::n = 10;
+    Box<decltype(C<int>(5))>::n += 1;
+    if (Box<C<int>>::n != 11) return 50;
+    // 2 — from inside a member of C, both spellings of the ctor call.
+    C<int> a(5);
+    if (a.bump() != 12) return 51;
+    if (a.bump_injected() != 13) return 52;
+    // 3 — the same, for a class template in a NAMESPACE: the bare-NameRef
+    //     answer picked up an `ns::` prefix the written spelling has not.
+    ns::Q<int> q(7);
+    if (q.bump() != 1) return 53;
+    if (q.bump() != 2) return 54;
+    return 42;
+}

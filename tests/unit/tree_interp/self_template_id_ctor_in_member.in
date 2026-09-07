@@ -1,0 +1,63 @@
+// #1241 r2 — a class template naming ITSELF as a TEMPLATE-ID inside its
+// own member (`return C<T>(v);`) is a CONSTRUCTOR call, exactly like the
+// injected-class-name spelling `C(v)`.
+//
+// Round 1 taught `param_type_at` the ctor ParamList slot, so the resolver
+// now pins the selected CtorDef on the callee — on a TemplateId and its
+// inner NameRef as well as on a plain NameRef. lower_call.cpp's
+// "constructor disguised as a call-by-class-name" leg, which mints a temp
+// and emits `Construct`, sat INSIDE a block gated on
+// `callee.kind == NameRef || QualifiedName`; a TemplateId callee walked
+// past it and lowered as an ordinary `Call` on the ctor Function with NO
+// object, so every mem-initializer wrote through a null `this`
+// ("null pointer deref" at run time, or a Void-typed member access).
+// The leg now runs before that block, for every callee spelling.
+//
+// clang++ -std=c++23 returns 42.
+
+template <class T>
+struct C {
+    int tag;
+    T v;
+    C(T x) : tag(2), v(x) {}
+    C full() const { return C<T>(v); }        // the REJECT shape
+    T through() const { return C<T>(v).v; }   // member access on the prvalue
+    int local() const { C<T> q = C<T>(v); return q.tag; }
+    int deduced() const { auto q = C<T>(v); return q.tag; }
+    int braced() const { return C<T>{v}.tag; }
+};
+
+template <class U>
+struct Outer {
+    template <class V>
+    struct Inner {
+        int mark;
+        V w;
+        Inner(V x) : mark(7), w(x) {}
+        Inner again() const { return Inner<V>(w); }
+    };
+    Inner<U> make(U x) const { return Inner<U>(x); }
+};
+
+int main() {
+    C<int> a(5);
+    // 1 — `return C<T>(v);` must construct, not call the ctor as a
+    //     free function on a null object.
+    C<int> f = a.full();
+    if (f.tag != 2 || f.v != 5) return 50;
+    // 2 — member access straight off the template-id prvalue.
+    if (a.through() != 5) return 51;
+    // 3 — the same prvalue as a VarDecl initialiser.
+    if (a.local() != 2) return 52;
+    // 4 — ... and behind `auto`.
+    if (a.deduced() != 2) return 53;
+    // 5 — the brace form.
+    if (a.braced() != 2) return 54;
+    // 6 — a NESTED class template naming itself.
+    Outer<int> o;
+    Outer<int>::Inner<int> i = o.make(9);
+    if (i.mark != 7 || i.w != 9) return 55;
+    Outer<int>::Inner<int> j = i.again();
+    if (j.mark != 7 || j.w != 9) return 56;
+    return 42;
+}

@@ -2176,6 +2176,81 @@ NodePtr infer_type(const Node& expr,
                     return make_builtin(KeywordId::Bool, expr);
                 }
             }
+            // #1241 — a CONSTRUCTOR pin. Since `param_type_at` learned
+            // the ctor ParamList slot, `resolve_callee` pins a
+            // constructor-call-by-class-name (`S(v + n)` inside a
+            // member body) to the selected `CtorDef`. A ctor has no
+            // return-type slot, so the FuncDef arm below cannot answer
+            // — and answering nothing leaves the ENCLOSING call's
+            // argument untyped, which `rank_args_vec` rejects (CB-30),
+            // so the outer overload set falls through unresolved to
+            // the by-name rescue's arity + source-order pick. The type
+            // of a constructor call is its class ([expr.type.conv]).
+            if (expr.kind == NodeKind::CallExpr
+                && expr.resolved_decl && expr.resolved_decl->ast_node
+                && (expr.resolved_decl->ast_node->kind == NodeKind::CtorDef
+                    || expr.resolved_decl->ast_node->kind
+                           == NodeKind::CtorDecl)
+                && expr.resolved_decl->owning_scope
+                && expr.resolved_decl->owning_scope->owning_decl) {
+                const Declaration* owner =
+                    expr.resolved_decl->owning_scope->owning_decl;
+                // #1241 r2 — the answer must be the class's PROPER
+                // SPELLING, not its bare leaf name. For a class-
+                // template INSTANCE the owner Declaration's `name` is
+                // the mangled key (`C<int>`); handing that back as a
+                // bare NameRef makes every downstream speller treat it
+                // as a plain class ARGUMENT, and a plain class argument
+                // takes the #989 enclosing-NAMESPACE prefix — so
+                // `Box<decltype(C<T>(v))>` inside `namespace ns`
+                // spelled `Box<ns::C<int>>` while every `Box<C<T>>`
+                // written in source spells `Box<C<int>>` (a TemplateId
+                // head sits at `Pos::PathFirst` and takes no namespace).
+                // Two keys, one type: the static `Box<C<int>>::n` then
+                // resolved to nothing. Rebuild the instance's own
+                // TemplateId instead — the head as the source spelled
+                // it, the args as the registry filed them
+                // (`Declaration::specialization_args`, pinned by
+                // `Instance`) — so the node spells exactly like the
+                // same type written by hand.
+                const Node* head = nullptr;
+                if (!expr.children.empty() && expr.children[0]) {
+                    const Node& callee = *expr.children[0];
+                    if (callee.kind == NodeKind::TemplateId
+                        && !callee.children.empty()) {
+                        head = callee.children[0].get();
+                    } else if (callee.kind == NodeKind::QualifiedName
+                               && !callee.children.empty()) {
+                        head = callee.children.back().get();
+                    } else if (callee.kind == NodeKind::NameRef) {
+                        head = &callee;
+                    }
+                }
+                if (owner->specialization_args && head
+                    && !head->text.empty()) {
+                    auto tid = std::make_unique<Node>();
+                    tid->kind = NodeKind::TemplateId;
+                    tid->start_loc = expr.start_loc;
+                    tid->end_loc = expr.end_loc;
+                    auto hd = std::make_unique<Node>();
+                    hd->kind = NodeKind::NameRef;
+                    hd->text = head->text;
+                    hd->resolved_decl = owner;
+                    hd->start_loc = expr.start_loc;
+                    hd->end_loc = expr.end_loc;
+                    tid->children.push_back(std::move(hd));
+                    tid->children.push_back(
+                        deep_copy(*owner->specialization_args));
+                    return tid;
+                }
+                auto cls = std::make_unique<Node>();
+                cls->kind = NodeKind::NameRef;
+                cls->text = owner->name;
+                cls->resolved_decl = owner;
+                cls->start_loc = expr.start_loc;
+                cls->end_loc = expr.end_loc;
+                return cls;
+            }
             // If overload resolution has already picked a target for
             // this expression, use the picked function's declared
             // return type as the expression's value type. Enables

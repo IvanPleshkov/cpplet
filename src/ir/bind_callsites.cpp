@@ -34,6 +34,29 @@ static const bool kDbgCalleeRescue =
 
 namespace detail {
 
+// #1241 census — the by-NAME callee rescue's own accounting.
+// `firings` counts every unqualified fallback pick; `multi_viable`
+// counts the picks that had MORE THAN ONE viable candidate, i.e. the
+// picks decided by arity + SOURCE ORDER alone — which is also, exactly,
+// the set a `viable > 1 => DECLINE` arm would refuse, so there is no
+// separate "declined" number to keep (round 1 printed one and never
+// incremented it). Printed once at teardown under `CPPLET_DBG_CHAIN=1`,
+// the way `[key-stat]` is.
+namespace {
+struct RescueCensus {
+    long firings = 0;
+    long multi_viable = 0;
+    ~RescueCensus() {
+        if (!std::getenv("CPPLET_DBG_CHAIN")) return;
+        if (!firings && !multi_viable) return;
+        std::fprintf(stderr,
+                     "[rescue-stat] rescue firings=%ld viable>1=%ld\n",
+                     firings, multi_viable);
+    }
+};
+RescueCensus g_rescue_census;
+}  // namespace
+
 // Two-pass refactor (slice 1 — overloadable BinaryOp).
 // Walks a function body AST in lexical order; for every
 // `BinaryOp` node, runs `resolve_binary_op_target` and
@@ -1352,6 +1375,20 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                         if (!kDbgCalleeRescue) break;
                     }
                 }
+            }
+            // #1241 — the census. `firings` counts every pick this
+            // rescue makes (the pick above is the FIRST viable
+            // candidate in source order), `multi_viable` the picks
+            // that had MORE THAN ONE viable candidate, i.e. the ones
+            // decided by arity + source order alone — exactly the set
+            // a `viable > 1 => DECLINE` arm would refuse, which is why
+            // there is no separate "declined" number. `viable` is only
+            // counted to completion when the trace is on (the loop
+            // breaks at the first hit otherwise), and that is exactly
+            // when the teardown line prints.
+            if (target) {
+                ++g_rescue_census.firings;
+                if (viable > 1) ++g_rescue_census.multi_viable;
             }
         }
         // The rescue is LOUD: every firing names the callee as WRITTEN,

@@ -2315,6 +2315,119 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 return placeholder(n, "call target unresolved: " + tail);
             }
         }
+        // #1241 — ONE road for "the callee resolved to a
+        // CONSTRUCTOR", whatever the callee was SPELLED as. This leg
+        // used to sit inside the receiver-synthesis block below,
+        // which is gated on `callee.kind == NameRef ||
+        // QualifiedName`; a class template naming ITSELF as a
+        // template-id inside its own member (`return C<T>(v);`, the
+        // `Inner<U>(x)` form too) therefore walked past it and
+        // lowered as an ordinary `Call` on the ctor Function with NO
+        // object — the mem-initializers then wrote through a null
+        // `this`. A constructor is never a receiver-taking member
+        // call, so the leg belongs BEFORE that block and applies to
+        // every spelling. (The pin itself is spelling-independent:
+        // `resolve_callee` pins the CtorDef on a NameRef, a
+        // TemplateId and its inner NameRef alike.)
+        // Constructor disguised as a call-by-class-name —
+        // `return X(size_ / 2);` inside an `X::method()`
+        // body resolves to `X::X(...)`. The implicit-`this`
+        // path below would mis-thread the enclosing method's
+        // `this` as the ctor's receiver, ending up writing
+        // through the caller's object instead of allocating
+        // a new temp. Emit a Construct node here that
+        // allocates a fresh local temp and calls the ctor
+        // on it — same shape the `!target` Construct branch
+        // below uses for the no-resolver-pin case.
+        //
+        // Re-pick the ctor by arg types (don't trust the
+        // resolver-pinned `target`): for a class with
+        // multiple ctors the resolver may have landed on
+        // the default ctor (`X()`) for a 0-arg name
+        // reference, and `target` would carry that even
+        // when the call has 2+ args. `pick_constructor`
+        // narrows by arity AND by parameter-type score.
+        if (target && target->is_constructor && current_fn_
+            && target->owning_class
+            && n.children.size() >= 2 && n.children[1]
+            && (n.children[1]->kind == NodeKind::ArgList
+                 || n.children[1]->kind == NodeKind::InitList)) {
+            Class* tcls = target->owning_class;
+            TypePtr tcls_t = module_->types.struct_of(tcls);
+            const Node& args = *n.children[1];
+            std::vector<IrNodePtr> arg_irs;
+            std::vector<TypePtr> arg_types;
+            // D3 — the argument's own AST is what `pass_arg`
+            // reads the value category from.
+            std::vector<const Node*> arg_asts;
+            arg_irs.reserve(args.children.size());
+            arg_types.reserve(args.children.size());
+            arg_asts.reserve(args.children.size());
+            bool args_ok = true;
+            for (const auto& c : args.children) {
+                if (!c) continue;
+                IrNodePtr ir = lower_expr(*c);
+                if (!ir) { args_ok = false; break; }
+                arg_types.push_back(ir->type);
+                arg_asts.push_back(c.get());
+                arg_irs.push_back(std::move(ir));
+            }
+            Function* picked = nullptr;
+            if (args_ok) {
+                picked = pick_constructor(tcls, arg_types);
+            }
+            // CB-168 — when no concrete ctor matches, fall
+            // through to the member-template-ctor fallback
+            // (mirrors what `build_class_ctor_call_block` does
+            // for the var-decl path). Required for shapes
+            // like `return expected(unexpected<E>{...});` from
+            // inside a templated member fn, where the matching
+            // ctor is `template<class G> expected(const
+            // unexpected<G>&)` and is only materialised on
+            // demand. Without this, the call fell through to
+            // the implicit-`this` branch below and silently
+            // ctor'd the caller's `*this` (producing a void
+            // return value, then a "FieldAccess parent is not
+            // a struct value" at the caller's next member
+            // access).
+            if (!picked && args_ok && tcls->ast_back
+                && n.children[1]->kind == NodeKind::ArgList) {
+                picked = try_instantiate_ctor_template(
+                    tcls, *n.children[1], n);
+            }
+            if (picked) {
+                // #630 — full-expression temp.
+                Variable* tmp = mint_temp(tcls_t, n,
+                                          SlotPolicy::FullExpr);
+                auto cn = make_node(IrKind::Construct, n);
+                cn->class_ref = tcls;
+                cn->callee = picked;
+                cn->var_ref = tmp;
+                cn->type = tcls_t;
+                for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+                    TypePtr pt;
+                    const std::size_t pidx = i + 1;
+                    if (pidx < picked->params.size()) {
+                        const Variable* pv = picked->params[pidx].get();
+                        if (pv) pt = pv->type;
+                    }
+                    // D3 (lower_byval.cpp): the `if (ref_t)
+                    // bind_ref else to_rvalue` tail is `pass_arg`,
+                    // which also builds the D2 caller-owned temp
+                    // for a by-value class parameter.
+                    const Node& asrc =
+                        i < arg_asts.size() && arg_asts[i]
+                            ? *arg_asts[i] : n;
+                    cn->children.push_back(
+                        pass_arg(std::move(arg_irs[i]), pt, asrc));
+                }
+                // #544 — same trailing-default fill as every
+                // other hand-built ctor invocation.
+                append_ctor_default_args(*cn, *picked,
+                                         arg_irs.size());
+                return cn;
+            }
+        }
         // Callable-object dispatch via NameRef-pinned method: the
         // semantic phase resolved a primary class-template's
         // `operator()` for `cmp(args)`. `fn_ast_to_ir_` keyed on
@@ -2497,105 +2610,6 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 out->children.push_back(std::move(this_addr));
                 lower_call_args(n, *out, /*this_arg=*/nullptr);
                 return out;
-            }
-            // Constructor disguised as a call-by-class-name —
-            // `return X(size_ / 2);` inside an `X::method()`
-            // body resolves to `X::X(...)`. The implicit-`this`
-            // path below would mis-thread the enclosing method's
-            // `this` as the ctor's receiver, ending up writing
-            // through the caller's object instead of allocating
-            // a new temp. Emit a Construct node here that
-            // allocates a fresh local temp and calls the ctor
-            // on it — same shape the `!target` Construct branch
-            // below uses for the no-resolver-pin case.
-            //
-            // Re-pick the ctor by arg types (don't trust the
-            // resolver-pinned `target`): for a class with
-            // multiple ctors the resolver may have landed on
-            // the default ctor (`X()`) for a 0-arg name
-            // reference, and `target` would carry that even
-            // when the call has 2+ args. `pick_constructor`
-            // narrows by arity AND by parameter-type score.
-            if (target && target->is_constructor && current_fn_
-                && target->owning_class
-                && n.children.size() >= 2 && n.children[1]
-                && (n.children[1]->kind == NodeKind::ArgList
-                     || n.children[1]->kind == NodeKind::InitList)) {
-                Class* tcls = target->owning_class;
-                TypePtr tcls_t = module_->types.struct_of(tcls);
-                const Node& args = *n.children[1];
-                std::vector<IrNodePtr> arg_irs;
-                std::vector<TypePtr> arg_types;
-                // D3 — the argument's own AST is what `pass_arg`
-                // reads the value category from.
-                std::vector<const Node*> arg_asts;
-                arg_irs.reserve(args.children.size());
-                arg_types.reserve(args.children.size());
-                arg_asts.reserve(args.children.size());
-                bool args_ok = true;
-                for (const auto& c : args.children) {
-                    if (!c) continue;
-                    IrNodePtr ir = lower_expr(*c);
-                    if (!ir) { args_ok = false; break; }
-                    arg_types.push_back(ir->type);
-                    arg_asts.push_back(c.get());
-                    arg_irs.push_back(std::move(ir));
-                }
-                Function* picked = nullptr;
-                if (args_ok) {
-                    picked = pick_constructor(tcls, arg_types);
-                }
-                // CB-168 — when no concrete ctor matches, fall
-                // through to the member-template-ctor fallback
-                // (mirrors what `build_class_ctor_call_block` does
-                // for the var-decl path). Required for shapes
-                // like `return expected(unexpected<E>{...});` from
-                // inside a templated member fn, where the matching
-                // ctor is `template<class G> expected(const
-                // unexpected<G>&)` and is only materialised on
-                // demand. Without this, the call fell through to
-                // the implicit-`this` branch below and silently
-                // ctor'd the caller's `*this` (producing a void
-                // return value, then a "FieldAccess parent is not
-                // a struct value" at the caller's next member
-                // access).
-                if (!picked && args_ok && tcls->ast_back
-                    && n.children[1]->kind == NodeKind::ArgList) {
-                    picked = try_instantiate_ctor_template(
-                        tcls, *n.children[1], n);
-                }
-                if (picked) {
-                    // #630 — full-expression temp.
-                    Variable* tmp = mint_temp(tcls_t, n,
-                                              SlotPolicy::FullExpr);
-                    auto cn = make_node(IrKind::Construct, n);
-                    cn->class_ref = tcls;
-                    cn->callee = picked;
-                    cn->var_ref = tmp;
-                    cn->type = tcls_t;
-                    for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-                        TypePtr pt;
-                        const std::size_t pidx = i + 1;
-                        if (pidx < picked->params.size()) {
-                            const Variable* pv = picked->params[pidx].get();
-                            if (pv) pt = pv->type;
-                        }
-                        // D3 (lower_byval.cpp): the `if (ref_t)
-                        // bind_ref else to_rvalue` tail is `pass_arg`,
-                        // which also builds the D2 caller-owned temp
-                        // for a by-value class parameter.
-                        const Node& asrc =
-                            i < arg_asts.size() && arg_asts[i]
-                                ? *arg_asts[i] : n;
-                        cn->children.push_back(
-                            pass_arg(std::move(arg_irs[i]), pt, asrc));
-                    }
-                    // #544 — same trailing-default fill as every
-                    // other hand-built ctor invocation.
-                    append_ctor_default_args(*cn, *picked,
-                                             arg_irs.size());
-                    return cn;
-                }
             }
             // Callable class FIELD called from a method body:
             // `pred_(x)` where `pred_` is a field of the enclosing
