@@ -438,9 +438,25 @@ public:
     // note below describes), and it regresses
     // tests/std/vector/emplace_back*.  `emplace_back(v[k])` does not
     // lower at all today, so the hole is unreachable in practice.
+    //
+    // #1265 — the arguments are FORWARDED
+    // ([sequence.reqmts]: `emplace_back(args)` is
+    // `T(std::forward<Args>(args)...)`). Passing the bare `args...`
+    // made every one of them an LVALUE at the `construct` call, so
+    // `Args` there deduced to `int&` / `unique_ptr<N>&` (visible in
+    // the trap backtrace as
+    // `construct<pair<…>, int&, unique_ptr<N>&>`) and the element's
+    // constructor could only COPY: `w.emplace_back(5,
+    // std::unique_ptr<N>(new N{7}))` on a
+    // `vector<pair<int, unique_ptr<N>>>` trapped in pair's ctor with
+    // "no callable copy constructor". Same fix, same reason as
+    // #1246's in `unordered_map::emplace`. An LVALUE caller still
+    // copies — the cast collapses to an lvalue — so the CB-LATER
+    // aliasing note above is unaffected.
     template<class... Args> constexpr reference emplace_back(Args&&... args) {
         if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
-        allocator_traits<Allocator>::construct(_alloc, _data + _size, args...);
+        allocator_traits<Allocator>::construct(_alloc, _data + _size,
+                                               static_cast<Args&&>(args)...);
         ++_size;
         return _data[_size - 1];
     }

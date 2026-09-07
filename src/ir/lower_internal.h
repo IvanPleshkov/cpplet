@@ -2026,6 +2026,32 @@ private:
                                   const Node& loc_src,
                                   ConvInit init_ctx,
                                   bool allow_udc_leg = true);
+    // #1128 / #1265 — [over.ics.rank]/3.2.3: an rvalue argument binds
+    // an rvalue reference BETTER than an lvalue reference, so a
+    // forwarding constructor TEMPLATE outranks a concrete
+    // `const X&` one. Neither half of that is in `ctor_param_score`:
+    // it peels one reference off both sides (a `const T2&` and a
+    // `U2&&` parameter are indistinguishable to it), and a ctor
+    // template owns no `Function` on the class until something
+    // instantiates it, so it is not even a candidate.
+    // `crowned` is the concrete winner; the answer is `crowned` unless
+    // the template beats it. Deliberately narrow, because
+    // `try_instantiate_ctor_template` MATERIALISES an instance: it
+    // runs only when `crowned` binds a class-typed RVALUE argument to
+    // a parameter that is NOT an rvalue reference, and its result is
+    // taken only if the template's parameter at every such position IS
+    // one. An lvalue argument, a scalar, or a ctor that already takes
+    // `X&&` there keeps the concrete pick untouched.
+    // `arg_asts` may be null — then the ASTs are the non-null children
+    // of `args_holder`, which is how every positional caller builds
+    // `arg_types`; the placement-new route passes its own list because
+    // its `args_holder` can be a single non-ArgList node.
+    Function* prefer_forwarding_ctor_template(
+        Class* cls, Function* crowned,
+        const std::vector<TypePtr>& arg_types,
+        const std::vector<const Node*>* arg_asts,
+        const Node& args_holder, const Node& loc_src,
+        bool allow_explicit);
     // The [over.match.copy]/1 diagnosis both routes emit, deduplicated
     // per site through `deleted_call_reported_`.
     void report_blocked_explicit_init(const Node& site, Class* cls);

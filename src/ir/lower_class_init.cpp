@@ -2696,6 +2696,75 @@ Function* Lowerer::try_instantiate_ctor_template(
     return instantiate_member(*chosen);
 }
 
+// #1128 / #1265 — [over.ics.rank]/3.2.3, extracted from
+// `select_init_ctor` so the placement-new route asks the same question
+// (contract and the narrowness argument in lower_internal.h). Hands
+// back `crowned` unchanged unless a forwarding ctor TEMPLATE outranks
+// it; never widens the candidate set on its own.
+Function* Lowerer::prefer_forwarding_ctor_template(
+        Class* cls, Function* crowned,
+        const std::vector<TypePtr>& arg_types,
+        const std::vector<const Node*>* arg_asts,
+        const Node& args_holder, const Node& loc_src,
+        bool allow_explicit) {
+    if (!crowned || !cls || !cls->ast_back
+        || !callable_select::class_declares_ctor_template(cls)) {
+        return crowned;
+    }
+    // The var-decl / prvalue callers build `arg_types` from the
+    // non-null children of `args_holder`, in order; mirror that to
+    // index the ASTs. A caller that already has the list (the
+    // placement-new route, whose `args_holder` can be a single
+    // non-ArgList node) hands it in instead.
+    std::vector<const Node*> owned_asts;
+    if (!arg_asts) {
+        for (const auto& c : args_holder.children) {
+            if (c) owned_asts.push_back(c.get());
+        }
+        arg_asts = &owned_asts;
+    }
+    auto param_type = [](const Function* f,
+                         std::size_t i) -> TypePtr {
+        const std::size_t pidx = i + 1;
+        if (!f || pidx >= f->params.size() || !f->params[pidx]) {
+            return TypePtr{};
+        }
+        return f->params[pidx]->type;
+    };
+    auto binds_rvalue_ref = [&](const Function* f, std::size_t i) {
+        TypePtr pt = param_type(f, i);
+        return pt && pt->kind == TypeKind::Reference && pt->ref_is_rvalue;
+    };
+    std::vector<std::size_t> rvalue_positions;
+    for (std::size_t i = 0; i < arg_types.size(); ++i) {
+        if (i >= arg_asts->size() || !(*arg_asts)[i]) continue;
+        if (value_category::is_lvalue_expr_shape(*(*arg_asts)[i])) continue;
+        TypePtr at = arg_types[i];
+        if (at && at->kind == TypeKind::Reference) at = at->pointee;
+        if (!at || at->kind != TypeKind::Struct) continue;
+        TypePtr pt = param_type(crowned, i);
+        if (!pt || pt->kind != TypeKind::Reference) continue;
+        if (pt->ref_is_rvalue) continue;
+        rvalue_positions.push_back(i);
+    }
+    if (rvalue_positions.empty()) return crowned;
+    Function* tf = try_instantiate_ctor_template(
+        cls, args_holder, loc_src,
+        CtorTemplateConstraints::RequireUnconstrained);
+    if (!tf) return crowned;
+    // The template is a candidate only if it survives the same two
+    // filters the concrete pick ran: [over.match.copy]/1's `explicit`
+    // exclusion, and (in `try_instantiate_ctor_template` itself, #1128)
+    // its own requires-clause.
+    if (tf == crowned || (!allow_explicit && tf->is_explicit)) {
+        return crowned;
+    }
+    for (std::size_t i : rvalue_positions) {
+        if (!binds_rvalue_ref(tf, i)) return crowned;
+    }
+    return tf;
+}
+
 // #1092 — the one constructor selector for initialising a class object
 // from a positional argument list (contract in lower_internal.h).
 // Everything here was `build_class_ctor_call_block`'s inline body until
@@ -2792,56 +2861,13 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // template's parameter at every such position IS one. Anything
     // else — an lvalue argument, a scalar, a ctor that already takes
     // `X&&` there — keeps the concrete pick untouched.
-    if (out.ctor && cls->ast_back
-        && callable_select::class_declares_ctor_template(cls)) {
-        // The callers build `arg_types` from the non-null children of
-        // `args_holder`, in order; mirror that to index the ASTs.
-        std::vector<const Node*> arg_asts;
-        for (const auto& c : args_holder.children) {
-            if (c) arg_asts.push_back(c.get());
-        }
-        auto param_type = [](const Function* f,
-                             std::size_t i) -> TypePtr {
-            const std::size_t pidx = i + 1;
-            if (!f || pidx >= f->params.size() || !f->params[pidx]) {
-                return TypePtr{};
-            }
-            return f->params[pidx]->type;
-        };
-        auto binds_rvalue_ref = [&](const Function* f, std::size_t i) {
-            TypePtr pt = param_type(f, i);
-            return pt && pt->kind == TypeKind::Reference && pt->ref_is_rvalue;
-        };
-        std::vector<std::size_t> rvalue_positions;
-        for (std::size_t i = 0; i < arg_types.size(); ++i) {
-            if (i >= arg_asts.size() || !arg_asts[i]) continue;
-            if (value_category::is_lvalue_expr_shape(*arg_asts[i])) continue;
-            TypePtr at = arg_types[i];
-            if (at && at->kind == TypeKind::Reference) at = at->pointee;
-            if (!at || at->kind != TypeKind::Struct) continue;
-            TypePtr pt = param_type(out.ctor, i);
-            if (!pt || pt->kind != TypeKind::Reference) continue;
-            if (pt->ref_is_rvalue) continue;
-            rvalue_positions.push_back(i);
-        }
-        if (!rvalue_positions.empty()) {
-            if (Function* tf = try_instantiate_ctor_template(
-                    cls, args_holder, loc_src,
-                    CtorTemplateConstraints::RequireUnconstrained)) {
-                // The template is a candidate only if it survives the
-                // same two filters the concrete pick above ran:
-                // [over.match.copy]/1's `explicit` exclusion, and (in
-                // `try_instantiate_ctor_template` itself, #1128) its own
-                // requires-clause.
-                bool better = tf != out.ctor
-                    && (allow_explicit || !tf->is_explicit);
-                for (std::size_t i : rvalue_positions) {
-                    if (!binds_rvalue_ref(tf, i)) { better = false; break; }
-                }
-                if (better) out.ctor = tf;
-            }
-        }
-    }
+    //
+    // #1265 — the leg lives in `prefer_forwarding_ctor_template` below
+    // so the placement-new route can ask the SAME question; keeping a
+    // second copy of it there is exactly what #1052 forbids.
+    out.ctor = prefer_forwarding_ctor_template(
+        cls, out.ctor, arg_types, /*arg_asts=*/nullptr, args_holder,
+        loc_src, allow_explicit);
     // Member-template ctor fallback: when no concrete ctor
     // matches, walk the class's AST for `template<…> Cls(…)`
     // ctors, deduce template args from the arg expressions,

@@ -422,6 +422,24 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             Function* ctor = ok
                 ? pick_constructor(cls, arg_types) : nullptr;
+            // #1265 — the placement form is a THIRD copy of the
+            // ctor-pick chain, and it was missing the same leg the
+            // temporary route was: `::new ((void*)p) T(static_cast<
+            // Args&&>(args)...)` in `allocator_traits::construct`
+            // crowned `pair(const T1&, const T2&)` over the forwarding
+            // `pair(U1&&, U2&&)`, so `vector<pair<int,
+            // unique_ptr<N>>>::emplace_back` trapped inside pair's own
+            // ctor with "no callable copy constructor". Only the
+            // [over.ics.rank]/3.2.3 leg is shared here, NOT the whole
+            // of `select_init_ctor`: this route's own fallbacks
+            // (implicit copy, aggregate brace, #493's ctor-template,
+            // #544) run below in an order their comments pin, and
+            // reordering them is a separate change.
+            if (ok && ctor && args_holder) {
+                ctor = prefer_forwarding_ctor_template(
+                    cls, ctor, arg_types, &arg_asts, *args_holder, n,
+                    /*allow_explicit=*/true);
+            }
             // #1106 (route 2) / #1102 — a DECLARED-ONLY ctor (defined in
             // another TU, or never) picked for `::new (p) T(args)`: the
             // mode-4 call would reach `start_new_ctor` with a body-less
@@ -1040,6 +1058,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             Function* ctor = ok
                 ? pick_constructor(cls, arg_types) : nullptr;
+            // #1265 — see the placement twin above; the heap form
+            // (`new T(a, B(7))`) had the same missing leg.
+            if (ok && ctor) {
+                ctor = prefer_forwarding_ctor_template(
+                    cls, ctor, arg_types, &arg_asts, *args_holder, n,
+                    /*allow_explicit=*/true);
+            }
             // #1106 (route 2) / #1102 — see the placement twin above.
             if (ok && callable_select::ctor_is_declared_only(ctor)) {
                 return hard_placeholder(
@@ -1400,52 +1425,41 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             }
         }
         if (args_ok) {
-            Function* ctor = pick_constructor(
-                cls_type->class_def, arg_types);
-            // Member-template ctor fallback —
-            // same shape as
-            // `build_class_ctor_call_block`'s
-            // VarDecl path. CB-72 surfaces here
-            // when the template-ctor call lands
-            // on a temporary
-            // (`return refwrap<T>(t);` inside
-            // `std::ref`), not on a VarDecl.
-            // CB-197 widened from single-arg to
-            // any arity: `try_instantiate_ctor_
-            // template` itself runs partial-
-            // ordering (Pass 2) across viable
-            // template ctors and only commits
-            // to a unique most-specialised match,
-            // so the original `span` / `pair` /
-            // `tuple` first-deduction-wins concern
-            // doesn't apply — Pass 1 stays gated
-            // to safe shapes, Pass 2 picks the
-            // overload set's true winner. Without
-            // the lift, `make_any<T>(args...)`'s
-            // substituted body — which calls
-            // `any(in_place_type_t<T>{}, args...)`
-            // — landed at "call target unresolved"
-            // because no non-template `any` ctor
-            // matched and the 2-arg case never
-            // tried template-ctor instantiation.
-            if (!ctor) {
-                ctor = try_instantiate_ctor_template(
-                    cls_type->class_def, args, n);
-            }
-            // #544 — last resort, mirroring
-            // `build_class_ctor_call_block`: a ctor
-            // whose class-typed parameter the argument
-            // only reaches through that class's own
-            // converting ctor. Runs after both picks
-            // above so a direct or deduced match always
-            // wins; the arg loop below performs the
-            // conversion.
-            bool needs_conversion = false;
-            if (!ctor) {
-                ctor = pick_constructor_via_conversion(
-                    cls_type->class_def, arg_types);
-                needs_conversion = ctor != nullptr;
-            }
+            // #1265 — ONE constructor selector for a class prvalue,
+            // whatever its destination (#1052's dup-predicate rule).
+            // This route used to run its OWN three-leg pick chain —
+            // bare `pick_constructor` (types only), then the CB-72 /
+            // CB-197 member-template fallback `try_instantiate_ctor_
+            // template` when nothing matched, then #544's converting
+            // -ctor last resort — which is `select_init_ctor`'s chain
+            // MINUS the leg it grew in #1128: [over.ics.rank]/3.2.3,
+            // "an rvalue argument binds an rvalue reference better
+            // than an lvalue reference", the rule that lifts a
+            // forwarding constructor TEMPLATE over an already-crowned
+            // concrete `const T&` one. So the pick differed BY
+            // CONTEXT: `P q(1, B(7));` (the VarDecl route,
+            // `build_class_ctor_call_block` -> `select_init_ctor`)
+            // picked `P(U1&&, U2&&)`, while the SAME construction in
+            // an ARGUMENT — `take(P(1, B(7)))`, i.e. this route —
+            // picked `P(const int&, const B&)`, and with a move-only
+            // second half (`take(std::pair<int, std::unique_ptr<int>>
+            // (9, std::unique_ptr<int>(new int(9))))`) that ctor's
+            // `: second(y)` became a Placeholder, "no callable copy
+            // constructor". Asking the one selector also hands this
+            // route the #1157 null-constant bit (it passed none) and
+            // #1071's `explicit` filter; `ConvInit::Direct` is what
+            // the old chain meant, since its `pick_constructor` left
+            // `allow_explicit` at true and `T(args)` IS direct-
+            // initialisation ([expr.type.conv]/2).
+            InitCtorPick pick = select_init_ctor(
+                cls_type->class_def, arg_types, arg_irs, args, n,
+                ConvInit::Direct);
+            Function* ctor = pick.ctor;
+            // #544 — the winner came from the converting-ctor leg:
+            // the argument reaches its class-typed parameter only
+            // through that class's own ctor, and the argument loop
+            // below runs the conversion for real.
+            bool needs_conversion = pick.needs_conversion;
             // #1278 — the DELETED best match, ahead of the body gate
             // below: `= delete` makes a body-less `CtorDecl`, which
             // that gate swallows as "not callable", so this builder
@@ -1461,6 +1475,15 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             // no program that compiles today can start being rejected
             // — this only replaces an unreadable Placeholder trap with
             // clang's own wording.
+            //
+            // Kept after #1265 handed the pick above to
+            // `select_init_ctor`: the SELECTOR does not own this
+            // diagnosis — each route gates the ctor IT crowned
+            // (`build_class_ctor_call_block` and #1271's
+            // `build_global_ctor_construct` both call
+            // `report_deleted_ctor_pick` on `select_init_ctor`'s
+            // result), so dropping the gate here would put this route
+            // back to declining silently.
             if (ctor && ctor->ast_back && ctor->ast_back->is_deleted
                 && brace_list_is_ctor_selection(cls_type->class_def,
                                                 args)) {

@@ -1,0 +1,81 @@
+// #1265 — ONE constructor selector for a class prvalue, whatever its
+// destination. The concrete `P(const int&, const B&)` and the
+// forwarding `P(U1&&, U2&&)` are told apart by `which`; with an
+// RVALUE second argument [over.ics.rank]/3.2.3 makes the forwarding
+// template the winner everywhere. Before the fix only the VarDecl
+// route (`select_init_ctor`) knew that: the argument / return /
+// member-init / new / placement-new routes each ran their own pick
+// chain and crowned the concrete ctor — which for a move-only `B` is
+// a copy, i.e. a Placeholder "no callable copy constructor".
+// Defined here rather than pulled from <new>: this kind runs without
+// `-I std`, and clang accepts the definition as long as no header has
+// already supplied it.
+typedef decltype(sizeof(0)) sz_t;
+void* operator new(sz_t, void* p) noexcept { return p; }
+
+int moves = 0;
+
+struct B {
+    int v;
+    B(int x) : v(x) {}
+    B(const B&) = delete;                       // move-only
+    B(B&& o) : v(o.v) { o.v = 0; ++moves; }
+};
+
+struct D { int v; D(int x) : v(x) {} };         // copyable
+
+struct P {
+    int a; int b; int which;
+    P(const int& x, const B& y) : a(x), b(-1), which(1) {}
+    template <class U1, class U2> P(U1&& x, U2&& y)
+        : a(x), b(y.v), which(2) {}
+};
+
+// One parameter, so a CONST LVALUE gives both candidates the identical
+// conversion sequence and the NON-template wins ([over.match.best]):
+// the leg must not lift a template over an lvalue argument.
+struct Q {
+    int which;
+    Q(const D&) : which(1) {}
+    template <class U> Q(U&&) : which(2) {}
+};
+
+int take(P&& p) { return p.which * 100 + p.b; }
+P give() { return P(1, B(7)); }
+struct Holder { P m; Holder() : m(P(1, B(7))) {} };
+
+// The `emplace_back` shape: two template layers of forwarding.
+template <class... A> int build(A&&... a) {
+    P p(static_cast<A&&>(a)...);
+    return p.which * 100 + p.b;
+}
+template <class... A> int relay(A&&... a) {
+    return build(static_cast<A&&>(a)...);
+}
+
+// The placement-new shape `allocator_traits::construct` uses.
+template <class T, class... A> int emplace(void* p, A&&... a) {
+    T* q = ::new ((void*)p) T(static_cast<A&&>(a)...);
+    return q->which * 100 + q->b;
+}
+
+int main() {
+    P q1(1, B(7));                                  // VarDecl route
+    if (q1.which != 2 || q1.b != 7) return 50;      // 50
+    if (take(P(1, B(7))) != 207) return 51;         // 51: argument
+    P r = give();                                   // return value
+    if (r.which != 2 || r.b != 7) return 52;        // 52
+    Holder h;
+    if (h.m.which != 2 || h.m.b != 7) return 53;    // 53: member init
+    if (relay(1, B(7)) != 207) return 54;           // 54: two layers
+    P* hp = new P(1, B(7));                         // heap new
+    if (hp->which != 2 || hp->b != 7) return 55;    // 55
+    delete hp;
+    alignas(P) char buf[sizeof(P)];
+    if (emplace<P>((void*)buf, 1, B(7)) != 207) return 56;  // 56: placement
+    const D cd(3);
+    Q qc(cd);                                       // const lvalue
+    if (qc.which != 1) return 57;                   // 57: no template lift
+    if (moves != 0) return 58;                      // 58: nothing was moved
+    return 42;
+}

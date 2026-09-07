@@ -1,0 +1,43 @@
+// #1265 — `emplace_back` on a vector of a pair with a MOVE-ONLY mapped
+// half. Two defects met here: `std::vector::emplace_back` passed the
+// bare `args...` on to `allocator_traits::construct` instead of
+// forwarding them (so `Args` deduced there as `int&` /
+// `unique_ptr<N>&` and nothing could be moved), and the placement-new
+// `::new (p) T(static_cast<Args&&>(args)...)` inside `construct`
+// crowned pair's concrete `pair(const T1&, const T2&)` over the
+// forwarding `pair(U1&&, U2&&)` — "no callable copy constructor" at
+// std/utility, inside pair's own ctor.
+#include <memory>
+#include <utility>
+#include <vector>
+
+struct N { int k; };
+
+int main() {
+    std::vector<std::pair<int, std::unique_ptr<N>>> w;
+    w.emplace_back(5, std::unique_ptr<N>(new N{7}));
+    if (w.size() != 1) return 50;                  // 50
+    if (w[0].first != 5) return 51;                // 51
+    if (!w[0].second) return 52;                   // 52: the pointer moved in
+    if (w[0].second->k != 7) return 53;            // 53
+
+    // A second element forces `_grow_storage`, i.e. the move of the
+    // already-stored move-only element into the new buffer.
+    w.emplace_back(6, std::unique_ptr<N>(new N{8}));
+    if (w.size() != 2) return 54;                  // 54
+    if (w[0].first != 5 || !w[0].second || w[0].second->k != 7) return 55;
+    if (w[1].first != 6 || !w[1].second || w[1].second->k != 8) return 56;
+
+    // An LVALUE argument still copies: the cast collapses to an lvalue,
+    // so a copyable element is left intact at the call site.
+    std::vector<std::pair<int, int>> c;
+    std::pair<int, int> src(1, 2);
+    c.emplace_back(src.first, src.second);
+    if (c[0].first != 1 || c[0].second != 2) return 57;   // 57
+    if (src.first != 1 || src.second != 2) return 58;     // 58
+
+    std::unique_ptr<N> taken = std::move(w[1].second);
+    if (!taken || taken->k != 8) return 59;        // 59
+    if (w[1].second) return 60;                    // 60: moved-from is null
+    return 42;
+}
