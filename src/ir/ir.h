@@ -133,6 +133,18 @@ public:
     TypePtr struct_of(Class* cls);
     TypePtr function_of(TypePtr ret, std::vector<TypePtr> params);
 
+    // C2 census (docs/design/consolidation/untyped.md): how many
+    // REQUESTS for a HALF-type — a Pointer / Reference / Array whose
+    // inner type is null — this arena answered (per request, because
+    // interning would otherwise count each distinct half-type once). `lower_type`'s own arms no longer
+    // mint any; every count here is another caller still handing a
+    // null inner in, printed by `CPPLET_DBG_UNTYPED=1` so the residue
+    // is measured, not guessed. Measurement only until the callers
+    // are retired; then these become assertions.
+    std::size_t half_pointer_minted = 0;
+    std::size_t half_reference_minted = 0;
+    std::size_t half_array_minted = 0;
+
 private:
     // Phase 0: linear-search storage. Phase 1 swaps in dedup maps.
     std::vector<std::unique_ptr<Type>> owned_;

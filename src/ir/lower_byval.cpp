@@ -2305,6 +2305,15 @@ void Lowerer::verify_typed_operands() {
         std::fprintf(stderr, "[untyped] require_typed refused %-18s = %zu\n",
                      pos_name(static_cast<TypePos>(i)), rq[i]);
     }
+    // C2: half-types the arena still mints for callers OTHER than
+    // `lower_type`'s Pointer / Reference arms (those return an honest
+    // null now). Non-zero rows name the producers left to retire.
+    std::fprintf(stderr,
+                 "[untyped] arena half-types minted: pointer=%zu "
+                 "reference=%zu array=%zu\n",
+                 module_->types.half_pointer_minted,
+                 module_->types.half_reference_minted,
+                 module_->types.half_array_minted);
     std::fprintf(stderr,
                  "[untyped] %zu untyped operands (%zu null, %zu half), "
                  "%zu exempt, %zu NON-EXEMPT\n",

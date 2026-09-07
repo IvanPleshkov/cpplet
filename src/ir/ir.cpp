@@ -60,6 +60,10 @@ TypePtr TypeArena::float_t(std::uint8_t bits) {
 }
 
 TypePtr TypeArena::pointer_to(TypePtr pointee) {
+    // Counted per REQUEST, not per fresh type: the arena interns, so
+    // one `(Pointer ?)` serves every later caller and a per-mint count
+    // would read 1 for a TU with hundreds of half-typed operands.
+    if (!pointee) ++half_pointer_minted;
     for (const auto& t : owned_) {
         if (t->kind == TypeKind::Pointer && t->pointee == pointee) {
             return t.get();
@@ -84,6 +88,7 @@ TypePtr TypeArena::reference_to(TypePtr pointee, RefKind rk) {
         pointee = pointee->pointee;
     }
     const bool want_rvalue = rk == RefKind::RValue;
+    if (!pointee) ++half_reference_minted;   // per request (see pointer_to)
     for (const auto& t : owned_) {
         if (t->kind == TypeKind::Reference && t->pointee == pointee
             && t->ref_is_rvalue == want_rvalue) {
@@ -97,6 +102,7 @@ TypePtr TypeArena::reference_to(TypePtr pointee, RefKind rk) {
 }
 
 TypePtr TypeArena::array_of(TypePtr elem, std::uint32_t size) {
+    if (!elem) ++half_array_minted;          // per request (see pointer_to)
     for (const auto& t : owned_) {
         if (t->kind == TypeKind::Array
             && t->array.elem == elem
