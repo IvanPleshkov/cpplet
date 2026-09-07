@@ -67,7 +67,9 @@ three separate instruments, NOT by the suites: `tools/self-interp-sweep.sh
 earlier stages only on failure; ≈6 min at `-j4`), `tools/self-interp-ladder.sh`
 (whole-program Tree IR + Placeholder census; ~50 min and ~39 GB resident on the server as of 2026-09-03 — once per
 wave, orchestrator only) and `tools/self-interp-rung.sh <p1..p7|parser|scopes> [outdir]`
-(`--execute` a module under cpplet itself). The INNER loop of a
+(`--execute` a module under cpplet itself; `parser` passes since 2026-08-27,
+`scopes` since 2026-09-07 — mechanisms 6 #1140, 7 #1231, 8 #1243 — so a
+rung that regresses is a landing REJECT, the server gate runs both). The INNER loop of a
 self-interp fix is `tools/self-interp-tu.sh <tu>` — one TU in seconds,
 prints the Placeholder delta against the previous run of the same TU —
 and `tools/placeholder-census.sh <dump>` clusters any dump's sites by
@@ -263,7 +265,7 @@ speller that would have hit, which is the answer #989/#1024/#1027/#1040/
 keys and nodes no contract can spell are filtered, and a miss the retry
 ladder recovers from is dropped — `=all` shows those too. Also prints one
 `[key-stat] N instances, M distinct keys` line at teardown, the wave's
-key-count measure — 288 instances / 288 keys on run/local/consolidation/spellers-probes/keys.in as of 2026-09-06 (#1192 + #1201: an unresolved name in a key is refused and SCOPE 2 of the #854 gate is gone, so the last bare-renaming decoys went with it); it was 372/371 on 09-05, 404 on 09-04 and 449 on 08-28),
+key-count measure — 287 instances / 287 keys on run/local/consolidation/spellers-probes/keys.in as of 2026-09-07 (#1228 refused the one `<expr>` decoy that was still filed there; 288/288 on 09-06 after #1192 + #1201: an unresolved name in a key is refused and SCOPE 2 of the #854 gate is gone, so the last bare-renaming decoys went with it); it was 372/371 on 09-05, 404 on 09-04 and 449 on 08-28),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
 `CPPLET_DBG_PEEL=1` (alias-peel trace: every peel_alias_by_name hop plus
