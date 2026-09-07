@@ -1,0 +1,17 @@
+// #1238 — IR shape of the same program as
+// tests/unit/tree_interp/unpinned_qualified_callee_is_loud_diagnosed:
+// `c::probe(t)` names nothing in namespace `c`, so the by-NAME callee
+// rescue (bind_callsites.cpp `resolve_call_target_free`) must decline
+// instead of re-looking-up the LEAF `probe` from the call's own scope
+// and binding to the global twin. The golden pins the loud
+// `Placeholder "call target unresolved: c::probe (1 args: t)"` where
+// the pre-#1238 tree carried a `(Call probe …)`.
+namespace c { struct T { int v; }; }
+
+int probe(const c::T& t) { return t.v + 100; }
+
+int main() {
+    c::T t{5};
+    int r = c::probe(t);
+    return r;
+}

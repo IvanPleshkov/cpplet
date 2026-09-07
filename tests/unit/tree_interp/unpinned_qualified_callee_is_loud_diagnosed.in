@@ -1,0 +1,23 @@
+// #1238 — the IR-level by-NAME callee rescue must honour the
+// QUALIFICATION of the callee. Namespace `c` declares no `probe`; the
+// only `probe` in the program is the GLOBAL twin below. Before the fix
+// the rescue looked the LEAF name `probe` up from the call's own scope,
+// found that twin and ran it — the program exited 50 with r == 105, a
+// silent WRONG TARGET. (This is exactly how cpplet's own
+// instantiate.cpp ran an anonymous-namespace `spell` for months, #1235.)
+// The call must now stop LOUDLY at
+// `Placeholder "call target unresolved: c::probe (1 args: t)"` — an
+// unpinned callee is a Placeholder, never a guess.
+namespace c { struct T { int v; }; }
+
+// The twin: same leaf name, a compatible signature, a DIFFERENT answer.
+int probe(const c::T& t) { return t.v + 100; }
+
+int main() {
+    c::T t{5};
+    int r = c::probe(t);
+    // 50: the rescue bound the qualified call to the global twin.
+    if (r == 105) return 50;
+    // 51: bound to something else — still a bind that must not happen.
+    return 51;
+}

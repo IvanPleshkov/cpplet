@@ -1,0 +1,44 @@
+(Module
+  (Class c::T
+    (Field v (Int 32 signed))
+    (Methods ~T))
+  (Function probe
+    (Returns (Int 32 signed))
+    (Param t (Reference (Struct c::T)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (FieldAccess c::T.v
+                (VarRef t)))
+            (IntConst 100))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local t (Struct c::T))
+    (Local r (Int 32 signed))
+    (Body
+      (Block
+        (Block
+          (VarDecl t)
+          (ExprStmt
+            (Assign
+              (FieldAccess c::T.v
+                (VarRef t))
+              (IntConst 5))))
+        (VarDecl r
+          (Placeholder "call target unresolved: c::probe (1 args: t)" @15:13))
+        (Return
+          (LValueToRValue
+            (VarRef r)))
+        (Cleanup
+          (ExprStmt
+            (Call ~T
+              (UnaryOp AddrOf
+                (VarRef t))))))))
+  (Function c::T::~T
+    (Returns (Void))
+    (Param this (Pointer (Struct c::T)))
+    (Body
+      (Block)))
+  (Entry main))

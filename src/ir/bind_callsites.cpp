@@ -3,6 +3,9 @@
 #include "semantics/canonical_name.h"
 #include "semantics/value_category.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 // Two-pass refactor — binding pass.
 //
 // This file groups the per-call-site resolution helpers and the
@@ -20,6 +23,15 @@
 // `var_map_`) don't regress correctness.
 
 namespace ir {
+
+// #1238 — the by-NAME callee rescue's trace switch, read once. The
+// rescue is the last thing between an UNPINNED callee and a silent
+// wrong target, so every firing is printed under `CPPLET_DBG_CHAIN=1`;
+// off by default because the golden protocol asserts on combined
+// stdout+stderr.
+static const bool kDbgCalleeRescue =
+    std::getenv("CPPLET_DBG_CHAIN") != nullptr;
+
 namespace detail {
 
 // Two-pass refactor (slice 1 — overloadable BinaryOp).
@@ -1257,12 +1269,48 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     // takes the indirect-call / callable-object path instead.
     const bool callee_is_non_function_entity =
         resolved && resolved->kind == DeclKind::Variable;
-    if (!target && current_scope_ && name_node
-        && name_node->kind == NodeKind::NameRef
+    // #1238 — the rescue must honour the QUALIFICATION of the callee.
+    // Until now the request below was always `{leaf}`, so a callee
+    // written `c::spell(a, b)` whose leaf carries no `resolved_decl`
+    // was looked up as the BARE name `spell` from `current_scope_`:
+    // the call bound to whatever same-named function ORDINARY lookup
+    // happened to reach, in any namespace, with only an arity filter
+    // between it and a silent wrong target. cpplet's own
+    // instantiate.cpp ran an anonymous-namespace `spell` that way for
+    // months (#1235 — the pin it was standing in for is fixed, this is
+    // the rescue itself). A by-leaf-name pick ACROSS SCOPES is never
+    // allowed: for a QualifiedName callee we spell the whole path and
+    // let `lookup` do the qualified walk, and when the qualifier is
+    // not spellable as plain name components — a TemplateId
+    // qualifier, whose route is the #926 branch above, or a leading
+    // `::` with an empty first component — there is NO rescue at all.
+    // An unpinned callee is then the loud
+    // `Placeholder "call target unresolved: …"` that lower_call.cpp
+    // already emits, per docs/design/consolidation/untyped.md: a
+    // guess is worse than a stop.
+    std::vector<std::string_view> rescue_path;
+    bool rescue_path_ok = false;
+    if (name_node && name_node->kind == NodeKind::NameRef) {
+        if (callee.kind == NodeKind::QualifiedName) {
+            rescue_path_ok = !callee.children.empty();
+            for (const auto& c : callee.children) {
+                if (!c || c->kind != NodeKind::NameRef || c->text.empty()) {
+                    rescue_path_ok = false;
+                    rescue_path.clear();
+                    break;
+                }
+                rescue_path.push_back(c->text);
+            }
+        } else {
+            rescue_path.push_back(name_node->text);
+            rescue_path_ok = true;
+        }
+    }
+    if (!target && current_scope_ && rescue_path_ok
         && callee.kind != NodeKind::TemplateId
         && !callee_is_non_function_entity) {
         LookupRequest req;
-        req.path = {name_node->text};
+        req.path = rescue_path;
         req.from_scope = current_scope_;
         req.kind = LookupKind::Ordinary;
         LookupResult res = lookup(st_, req);
@@ -1289,17 +1337,58 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             const auto argc = static_cast<std::size_t>(call_arg_count);
             return argc >= w->required && argc <= w->total;
         };
+        // `viable` counts every candidate the arity filter admits that
+        // also HAS an `ir::Function` — the pick below is the FIRST of
+        // them in source order, so `viable > 1` means the overload was
+        // chosen by arity alone. Only counted when the trace is on.
+        std::size_t viable = 0;
         if (res.found_any() && !res.is_ambiguous) {
             for (const Declaration* d : res.candidates) {
                 if (d && d->ast_node && arity_ok(d)) {
                     auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
                     if (it != fn_ast_to_ir_.end()) {
-                        target = it->second;
-                        break;
+                        ++viable;
+                        if (!target) target = it->second;
+                        if (!kDbgCalleeRescue) break;
                     }
                 }
             }
         }
+        // The rescue is LOUD: every firing names the callee as WRITTEN,
+        // the function the scope walk bound it to and the candidate
+        // count, so a wave can histogram what the semantic resolver
+        // still leaves unpinned. Every firing is a resolver gap; a
+        // firing with `viable > 1` picked by arity alone and is the
+        // remaining shape that can still land on the wrong overload.
+        if (kDbgCalleeRescue) {
+            std::string spelling;
+            for (std::size_t k = 0; k < rescue_path.size(); ++k) {
+                if (k) spelling += "::";
+                spelling.append(rescue_path[k].data(),
+                                rescue_path[k].size());
+            }
+            const std::string picked =
+                target ? std::string(target->name) : std::string("NONE");
+            std::fprintf(stderr,
+                "[callee-rescue] %.*s spelled=%s candidates=%zu viable=%zu "
+                "picked=%s argc=%d at %zu:%zu%s\n",
+                (int)name_node->text.size(), name_node->text.data(),
+                spelling.c_str(), res.candidates.size(), viable,
+                picked.c_str(), call_arg_count,
+                callee.start_loc.line, callee.start_loc.column,
+                callee.kind == NodeKind::QualifiedName ? " QUALIFIED" : "");
+        }
+    } else if (kDbgCalleeRescue && !target && current_scope_ && name_node
+               && name_node->kind == NodeKind::NameRef
+               && callee.kind != NodeKind::TemplateId
+               && !callee_is_non_function_entity
+               && !rescue_path_ok) {
+        // #1238 — a callee whose qualifier this pass cannot spell gets
+        // NO by-name rescue; say so instead of silently guessing.
+        std::fprintf(stderr,
+            "[callee-rescue] %.*s DECLINED unspellable-qualifier at %zu:%zu\n",
+            (int)name_node->text.size(), name_node->text.data(),
+            callee.start_loc.line, callee.start_loc.column);
     }
     // CB-184 — explicit-template-args call `my_cast<int>(p)` /
     // `std::any_cast<T>(p)`. The TemplateId itself doesn't carry
