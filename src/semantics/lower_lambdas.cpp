@@ -124,6 +124,7 @@ NodePtr build_capture_field(const Node& cap, std::string_view /*class_name*/) {
         // inside while keeping the surrounding `&`.
         auto rt = std::make_unique<Node>();
         rt->kind = NodeKind::ReferenceType;
+        rt->punct_id = PunctuatorId::Amp;  // #1227 — `[&x]` is `T&`
         rt->start_loc = cap.start_loc;
         rt->end_loc = cap.end_loc;
         rt->children.push_back(std::move(type_node));

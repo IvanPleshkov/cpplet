@@ -1783,11 +1783,40 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             if (!spell_impl(*n.children[0], out, c, pos)) return false;
             out += '*';
             return true;
-        case NodeKind::ReferenceType:
+        case NodeKind::ReferenceType: {
+            // #1227 — `punct_id` IS the `&` vs `&&` discriminator (there
+            // is no separate `RValueReference` node kind), so the arm
+            // MUST read it: spelling `&` unconditionally filed
+            // `bump<int&>` and `bump<int&&>` under ONE key, ran one body
+            // and shared one static. An UNSTAMPED node is UNDEFINED, not
+            // `&` (the two other consumers default it OPPOSITE ways —
+            // lower_type.cpp reads `&`, substitute.cpp's [dcl.ref]/6
+            // collapser reads `&&`), so the speller REFUSES it and the
+            // caller takes its no-identity path rather than inventing a
+            // spelling. Every builder in src/ stamps; the refusal is the
+            // assertion that keeps it that way.
             if (n.children.empty()) return false;
+            const char* ref_spelling = nullptr;
+            if (n.punct_id == PunctuatorId::Amp) {
+                ref_spelling = "&";
+            } else if (n.punct_id == PunctuatorId::LogicalAnd) {
+                ref_spelling = "&&";
+            }
+            if (!ref_spelling) {
+                if (keydbg::enabled()) {
+                    std::fprintf(stderr,
+                                 "[unstamped-ref] ReferenceType with no "
+                                 "punct_id reached a KEY position at "
+                                 "%u:%u - refused\n",
+                                 static_cast<unsigned>(n.start_loc.line),
+                                 static_cast<unsigned>(n.start_loc.column));
+                }
+                return false;
+            }
             if (!spell_impl(*n.children[0], out, c, pos)) return false;
-            out += '&';
+            out += ref_spelling;
             return true;
+        }
         case NodeKind::MemberPointerType: {
             // `T C::*` — children = (pointee type, class qualifier);
             // see ast.h. Spelled postfix like every other declarator

@@ -1,0 +1,14 @@
+// #1227 — the canonical speller's `ReferenceType` arm reads `punct_id`,
+// so `T&` and `T&&` arguments produce two DISTINCT registry keys.
+// Pre-#1227 both spelled `...&` and only ONE instance was created.
+
+template <class T> struct Box { T v; };
+
+template <class T> int take() { return sizeof(T*); }
+
+int main() {
+    Box<int&>* a = nullptr;
+    Box<int&&>* b = nullptr;
+    (void)a; (void)b;
+    return take<int&>() + take<int&&>() + take<int>();
+}

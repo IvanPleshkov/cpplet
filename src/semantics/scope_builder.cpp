@@ -1071,13 +1071,20 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
 // [BuiltinType auto] shape, so we don't recurse arbitrarily — one
 // reference peel + one const peel is enough.
 void inspect_binding_qualifiers(const Node& type_slot, bool& has_ref,
-                                 bool& has_const) {
+                                 bool& has_const,
+                                 PunctuatorId& ref_punct) {
     has_ref = false;
     has_const = false;
+    ref_punct = PunctuatorId::Invalid;
     const Node* cur = &type_slot;
     if (cur->kind == NodeKind::ReferenceType
         && !cur->children.empty()) {
         has_ref = true;
+        // #1227 — `punct_id` is the `&`/`&&` discriminator and the
+        // per-binding wrapper below must re-stamp it; an unstamped
+        // ReferenceType is UNDEFINED and the canonical speller refuses
+        // it. `auto&& [a, b]` keeps `&&`.
+        ref_punct = cur->punct_id;
         cur = cur->children[0].get();
     }
     if (cur && cur->kind == NodeKind::QualifiedType
@@ -1091,7 +1098,7 @@ void inspect_binding_qualifiers(const Node& type_slot, bool& has_ref,
 // const inside the reference, so `const auto& [a]` materialises as
 // `ReferenceType(QualifiedType<const>(T))` for each binding.
 NodePtr wrap_per_binding_type(const Node& base, bool has_const,
-                               bool has_ref) {
+                               bool has_ref, PunctuatorId ref_punct) {
     NodePtr cur = deep_copy(base);
     if (has_const) {
         auto qt = std::make_unique<Node>();
@@ -1105,19 +1112,26 @@ NodePtr wrap_per_binding_type(const Node& base, bool has_const,
     if (has_ref) {
         auto rt = std::make_unique<Node>();
         rt->kind = NodeKind::ReferenceType;
-        // #1231 — STAMP the `&` vs `&&` discriminator. An unstamped
-        // `ReferenceType` is not "defaulted", it is UNDEFINED: the two
-        // consumers read it OPPOSITE ways (lower_type.cpp tests
-        // `== LogicalAnd` so unstamped reads `&`; substitute.cpp's
-        // [dcl.ref]/6 collapser tests `== Amp` so unstamped reads
-        // `&&`), and `value_category::is_lvalue_ref_type` reads it as
-        // neither. `Amp` is the right stamp for EVERY spelling of the
-        // declaration: a structured-binding name always denotes an
-        // lvalue naming the subobject, so `auto&& [a, b]` and
-        // `auto& [a, b]` alias the same object — the same conclusion
-        // lower_stmt.cpp's `lower_structured_binding_decl` reaches for
-        // the hidden `__sb` and for each binding's IR type.
-        rt->punct_id = PunctuatorId::Amp;
+        // #1231 + #1227 — STAMP the `&` vs `&&` discriminator. An
+        // unstamped `ReferenceType` is not "defaulted", it is
+        // UNDEFINED: the two consumers read it OPPOSITE ways
+        // (lower_type.cpp tests `== LogicalAnd` so unstamped reads
+        // `&`; substitute.cpp's [dcl.ref]/6 collapser tests `== Amp`
+        // so unstamped reads `&&`), and
+        // `value_category::is_lvalue_ref_type` reads it as neither.
+        // The stamp is the one the USER wrote on the binding
+        // declaration (#1227), not a fixed `Amp`: `decltype(a)` over
+        // `auto&& [a, b]` is a DIFFERENT type from the same name under
+        // `auto& [c, d]`, and since #1227 the ONE canonical speller
+        // reads `punct_id`, so the two must not collapse onto one
+        // registry key. A slot the parser somehow left unstamped falls
+        // back to `&` — the value category of a binding NAME is an
+        // lvalue naming the subobject either way, which is the same
+        // conclusion lower_stmt.cpp's `lower_structured_binding_decl`
+        // reaches for the hidden `__sb` and for each binding's IR type.
+        rt->punct_id = (ref_punct == PunctuatorId::LogicalAnd)
+                           ? PunctuatorId::LogicalAnd
+                           : PunctuatorId::Amp;
         rt->start_loc = cur->start_loc;
         rt->end_loc = cur->end_loc;
         rt->children.push_back(std::move(cur));
@@ -1185,7 +1199,8 @@ int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
 
     bool has_ref = false;
     bool has_const = false;
-    inspect_binding_qualifiers(type_slot, has_ref, has_const);
+    PunctuatorId ref_punct = PunctuatorId::Invalid;
+    inspect_binding_qualifiers(type_slot, has_ref, has_const, ref_punct);
 
     // Resolve source type via the initializer.
     NodePtr source_type = infer_type(init, st, scope, registry);
@@ -1246,7 +1261,7 @@ int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
                        : nullptr);
         if (!per_type) continue;
         d->synthesized_type = wrap_per_binding_type(*per_type, has_const,
-                                                     has_ref);
+                                                     has_ref, ref_punct);
         ++typed;
     }
     return typed;
@@ -1260,8 +1275,9 @@ int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
 // resolve fixpoint runs.
 //
 // Reference / const qualifiers on the binding (`auto&`, `const auto&`,
-// `auto&&`) are mirrored into each binding's `synthesized_type`; the
-// reference is always stamped `&` (see `wrap_per_binding_type`).
+// `auto&&`) are mirrored into each binding's `synthesized_type`,
+// including the `&` vs `&&` `punct_id` stamp the user wrote (#1227 —
+// see `wrap_per_binding_type`).
 void register_structured_binding(SymbolTable& st, const Node& sbd,
                                   Scope* parent) {
     if (sbd.children.size() < 3) return;

@@ -998,6 +998,7 @@ void expand_default_captures(Node& le, Node& classbody,
         if (by_ref) {
             auto rt = std::make_unique<Node>();
             rt->kind = NodeKind::ReferenceType;
+            rt->punct_id = PunctuatorId::Amp;  // #1227 — `[&x]` is `T&`
             rt->start_loc = le.start_loc;
             rt->end_loc = le.start_loc;
             rt->children.push_back(std::move(auto_t));

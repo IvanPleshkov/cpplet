@@ -1,0 +1,51 @@
+// #1227 — `punct_id` on a `ReferenceType` IS the `&` vs `&&`
+// discriminator (there is no separate `RValueReference` node kind), and
+// the canonical speller's `ReferenceType` arm used to append `&`
+// unconditionally.  `bump<int&>` and `bump<int&&>` therefore filed under
+// ONE registry key, ran ONE body and shared ONE static.
+
+template <class T> int bump() { static int n = 0; return ++n; }
+
+// A forwarding reference: `f(int&)` from an lvalue and `f(int&&)` from
+// an rvalue must deduce two DIFFERENT instances, hence two statics.
+template <class T> int fwd(T&&) { static int n = 0; return ++n; }
+
+template <class T> struct Box {
+    T v;
+    int get() const { return v; }
+};
+
+int main() {
+    // 1. explicit `T&` vs `T&&` template arguments
+    int a = bump<int&>();
+    int b = bump<int&&>();
+    if (a != 1) return 50;   // the `int&` instance's first call
+    if (b != 1) return 51;   // pre-#1227: 2 — it hit the SAME static
+
+    int c = bump<int&>();
+    if (c != 2) return 52;   // back in the `int&` instance
+    int d = bump<int&&>();
+    if (d != 2) return 53;   // back in the `int&&` instance
+
+    // 2. a forwarding reference deduced both ways
+    int lv = 7;
+    int e = fwd(lv);         // T = int&
+    int f = fwd(9);          // T = int
+    if (e != 1) return 54;
+    if (f != 1) return 55;   // pre-#1227: 2
+
+    // 3. reference types as class-template arguments, members read back
+    Box<int&> br{lv};
+    Box<int&&> brr{static_cast<int&&>(lv)};
+    if (br.get() != 7) return 56;
+    if (brr.get() != 7) return 57;
+    lv = 11;
+    if (br.get() != 11) return 58;    // still bound to `lv`
+    if (brr.get() != 11) return 59;
+
+    // 4. a pointer-to-reference-free control: `int` is unaffected
+    int g = bump<int>();
+    if (g != 1) return 60;
+
+    return 42;
+}

@@ -417,13 +417,21 @@ docs/pipeline-inventory.md.
   `== Amp`, so unstamped reads `&&`; `value_category::
   is_lvalue_ref_type` reads it as neither. So an unstamped node is
   not "defaulted", it is UNDEFINED — every site that builds a
-  ReferenceType must stamp it. The parser rules do now
-  (`structured_binding_decl`, `func_pointer` ×2, `func_param_rescue`,
-  `try_catch` were fixed); **four semantics-side builders still do
-  not** — `scope_builder.cpp` (`wrap_per_binding_type`),
-  `lower_lambdas.cpp`, `bind_capture_types.cpp`, and
-  `instantiate.cpp` (that last one MEANS `T&` per
-  [dcl.type.decltype]/4 and would misread in the collapser).
+  ReferenceType must stamp it. Since #1227 **every builder in src/
+  does** (the parser rules `structured_binding_decl`, `func_pointer`
+  ×2, `func_param_rescue`, `try_catch`; and the last four
+  semantics-side holdouts — `scope_builder.cpp`
+  `wrap_per_binding_type`, which now carries the binding's own
+  `&`/`&&`, `lower_lambdas.cpp` and `bind_capture_types.cpp`, where a
+  by-ref capture is `Amp`, and `instantiate.cpp`'s
+  [dcl.type.decltype]/4 builder, which MEANS `T&`). What KEEPS it that
+  way is the canonical speller: its `ReferenceType` arm spells `&&`
+  for `LogicalAnd`, `&` for `Amp`, and REFUSES an unstamped node
+  (returns false → the caller's no-identity path) instead of
+  defaulting — before #1227 it appended `&` unconditionally and
+  `bump<int&>` / `bump<int&&>` shared ONE registry key, ONE body and
+  ONE static. A new refusal shows up as a `[unstamped-ref]` line under
+  `CPPLET_DBG_KEYS=1`; the count is 0 on unit + std and must stay 0.
 - **By-value class parameters are passed BY ADDRESS** (docs/design/
   by-value-param-ownership.md, D2'): for a class stamped
   `Class::passed_by_address` the caller builds the parameter object as a

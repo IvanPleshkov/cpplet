@@ -1,0 +1,13 @@
+// #1227 — a REFERENCE to a class-template instance as a template
+// argument: `vector<int>&` and `vector<int>&&` must be two keys.
+// Pre-#1227 the speller appended `&` unconditionally and both filed
+// under `Holder<vector<int, allocator<int>>&>` — one static (exit 51).
+#include <vector>
+template <class T> struct Holder { static int hits() { static int n = 0; return ++n; } };
+int main() {
+    if (Holder<std::vector<int>&>::hits() != 1) return 50;
+    if (Holder<std::vector<int>&&>::hits() != 1) return 51;
+    if (Holder<std::vector<int>>::hits() != 1) return 52;
+    if (Holder<std::vector<int>&>::hits() != 2) return 53;
+    return 42;
+}
