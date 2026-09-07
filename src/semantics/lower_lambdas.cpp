@@ -762,7 +762,25 @@ void walk(Node& n, SymbolTable& st, int& next_id, Node* current_ns,
         // the same before-the-lambda rule `upto` enforces. A namespace
         // ALIAS is excluded: it introduces exactly one name, which
         // `find_escaped_alias` can already chase and copy.
-        if (n.children[i]
+        //
+        // #877 — and it counts only in a scope the closure ESCAPES: a
+        // BLOCK or a class body. At namespace / global scope the node is
+        // not left behind at all. The closure class is hoisted to the
+        // front of its innermost enclosing NamespaceDecl, and
+        // `apply_using_directive` files both flavours on the SCOPE, not
+        // at a position in it (a directive lands in
+        // `Scope::using_directives`, a declaration re-registers the
+        // target's Declaration in `Scope::by_name`), so a namespace-scope
+        // one is in force for the whole scope and the hoisted body sees
+        // exactly what it saw in place. Firing here regardless of scope
+        // made ONE `using std::stderr;` in a header turn every later
+        // lambda in the TU opaque, so every block-scope alias with a
+        // qualified target stopped travelling with its closure: in
+        // src/compiler.cpp the `timed` lambda's `using Clock =
+        // std::chrono::steady_clock;` died and `Clock::now()` lowered to
+        // a Placeholder in all 88 instances.
+        if ((is_block || n.kind == NodeKind::ClassBody)
+            && n.children[i]
             && (n.children[i]->kind == NodeKind::UsingDirective
                 || n.children[i]->kind == NodeKind::UsingDecl)
             && alias_decl_name(*n.children[i]).empty()) {

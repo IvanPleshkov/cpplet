@@ -1,0 +1,24 @@
+// #877, <stdio.h> twin — the C-compatibility header must give BOTH
+// spellings too, and they must be the same three objects <cstdio>
+// declares (stdio.h re-exports `std` wholesale per [depr.c.headers],
+// so this pins that the global names <cstdio> now adds do not collide
+// with that re-export and do not create a second object).
+// 42 = ran to the end and passed; failing checks are numbered from 50.
+
+#include <stdio.h>
+
+int main() {
+    // 50-52 — both spellings resolve through <stdio.h>.
+    if (stderr != std::stderr) return 50;
+    if (stdout != std::stdout) return 51;
+    if (stdin != std::stdin) return 52;
+
+    // 53-55 — one object per stream.
+    if (&stderr != &std::stderr) return 53;
+    if (&stdout != &std::stdout) return 54;
+    if (&stdin != &std::stdin) return 55;
+
+    // 56 — the macros of <cstdio> still arrive through <stdio.h>.
+    if (EOF != -1) return 56;
+    return 42;
+}

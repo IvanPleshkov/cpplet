@@ -1,0 +1,68 @@
+// #877 — a using-directive / using-declaration at NAMESPACE or GLOBAL
+// scope must not make a lambda "opaque". `lower_lambdas` replays the
+// block-scope aliases a closure leaves behind at the head of the copied
+// body, and refuses to when an escaped scope could supply the alias
+// target's qualified head. A namespace-scope `using` is NOT escaped —
+// the closure class is hoisted into the same namespace and
+// `apply_using_directive` files it on the SCOPE, not at a position in
+// it — but the guard fired on it anyway, so ONE `using n::g;` in a
+// header disabled the alias replay for every later lambda in the TU:
+// `Clock::now()` inside the closure lowered to
+//   (Placeholder "call target unresolved: Clock::now (0 args)")
+// and the interpreter trapped. In cpplet's own src/compiler.cpp this
+// cost 265 concrete Placeholders once <cstdio> exported the three C
+// stream objects globally.
+//
+// Delete line 2 and this program passes on the unfixed compiler too —
+// that one line is the whole trigger.
+// 42 = ran to the end and passed; failing checks are numbered from 50.
+
+namespace n { extern int* g; }
+using n::g;
+
+namespace m {
+struct C {
+    static int now() { return 7; }
+};
+}  // namespace m
+
+namespace deep {
+namespace inner { struct D { static int two() { return 2; } }; }
+using inner::D;
+
+int through_a_generic_lambda() {
+    using Alias = inner::D;
+    auto f = [&](auto&& x) { (void)x; return Alias::two(); };
+    return f(0);
+}
+}  // namespace deep
+
+// A BLOCK-scope using-directive still makes the block opaque: `C` there
+// could come from the nominated namespace, so the alias must NOT travel.
+// The lambda below therefore keeps working through the qualified name.
+int block_scope_using_still_guarded() {
+    using namespace m;
+    auto f = [&]() { return m::C::now(); };
+    return f();
+}
+
+int main() {
+    using Clock = m::C;
+
+    // 50 — a generic lambda: the alias must travel with the body.
+    auto generic = [&](auto&& x) { (void)x; return Clock::now(); };
+    if (generic(0) != 7) return 50;
+
+    // 51 — and a plain one.
+    auto plain = [&]() { return Clock::now(); };
+    if (plain() != 7) return 51;
+
+    // 52 — same, one namespace deep, through a namespace-scope
+    // using-declaration of a TYPE.
+    if (deep::through_a_generic_lambda() != 2) return 52;
+
+    // 53 — the block-scope guard is untouched.
+    if (block_scope_using_still_guarded() != 7) return 53;
+
+    return 42;
+}

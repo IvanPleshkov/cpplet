@@ -1,0 +1,42 @@
+// #877 — `stdin` / `stdout` / `stderr` are visible at GLOBAL scope as
+// well as in `namespace std`, and the two spellings name the SAME
+// object (a using-declaration, not a second `extern`). Only these three
+// names are exported globally by <cstdio>; the rest of the header's
+// name set stays `std`-qualified until the C surface has a design.
+//
+// The file I/O itself is OS-level and not exercised here (`std::fprintf`
+// is still a stub) — this test is about NAME LOOKUP and OBJECT IDENTITY.
+// 42 = ran to the end and passed; failing checks are numbered from 50.
+
+#include <cstdio>
+
+// 58/59 — a user's own `stderr` in another namespace, and an unrelated
+// global whose name merely starts with `stdin`, must be unaffected.
+namespace mine { int stderr = 1; }
+int stdin_count = 7;
+
+int main() {
+    // 50 — the bare spellings must resolve at all (before the fix each
+    // was a Placeholder that traps the interpreter).
+    std::FILE* e = stderr;
+    std::FILE* o = stdout;
+    std::FILE* i = stdin;
+    if (e != stderr) return 50;
+
+    // 51-53 — same VALUE as the qualified spelling.
+    if (e != std::stderr) return 51;
+    if (o != std::stdout) return 52;
+    if (i != std::stdin) return 53;
+
+    // 54-56 — and the same OBJECT: one stream, not two with one name.
+    if (&stderr != &std::stderr) return 54;
+    if (&stdout != &std::stdout) return 55;
+    if (&stdin != &std::stdin) return 56;
+
+    // 57 — the three are still distinct objects from each other.
+    if (&stdout == &stderr) return 57;
+
+    if (mine::stderr != 1) return 58;
+    if (stdin_count != 7) return 59;
+    return 42;
+}

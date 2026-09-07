@@ -73,6 +73,21 @@ char* tmpnam(char*) { throw 0; }
 
 }  // namespace std
 
+// #877 — the three C stream objects at GLOBAL scope. [cstdio.syn] leaves
+// it unspecified whether <cstdio> also declares the C names globally, but
+// every real implementation does (C code universally relies on unqualified
+// `stderr`), so unqualified `stderr` compiles everywhere else and used to
+// Placeholder here. These are using-DECLARATIONS, never a second `extern`:
+// there must be exactly ONE object per stream, so `&::stderr ==
+// &std::stderr` and a runtime binding by declaration cannot be split in
+// two. Deliberately only these three names — the rest of the <cstdio> name
+// set stays qualified until the C surface has a design (#603 was reverted
+// for doing that piecemeal). `<stdio.h>` gets both spellings through its
+// own `using namespace std;`.
+using std::stdin;
+using std::stdout;
+using std::stderr;
+
 #define EOF (-1)
 #define BUFSIZ 8192
 #define FILENAME_MAX 1024

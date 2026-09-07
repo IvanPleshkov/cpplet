@@ -1,0 +1,18 @@
+// #877 — <cstdio> makes the three C stream objects visible at global
+// scope as well as inside `namespace std` ([headers]/4 leaves it
+// unspecified; every hosted implementation does it, and C code
+// universally relies on unqualified `stderr`). This is the issue's own
+// program: before the fix the argument lowered as
+//   (Placeholder "ambiguous or unresolved name: stderr (no decl)")
+// and that single token in the STEP macro of src/compiler.cpp was the
+// largest Placeholder cluster of the whole-program ladder (180 sites).
+//
+// The golden pins BOTH halves: the argument is a real
+// `(GlobalRef stderr)`, and the module ends with exactly THREE
+// `GlobalVar`s — one object per stream, because the global spelling is
+// a using-declaration of the `std` object and never a second `extern`.
+#include "cstdio"
+
+int f() { std::fprintf(stderr, "x\n"); return 0; }
+
+int main() { return 0; }
