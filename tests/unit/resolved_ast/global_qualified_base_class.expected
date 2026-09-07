@@ -1,0 +1,28 @@
+(Root
+  (ClassDecl struct
+    (NameRef B)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef bv))))
+  (ClassDecl struct
+    (NameRef Outer)
+    (ClassBody struct
+      (ClassDecl struct
+        (NameRef B)
+        (ClassBody struct
+          (VarDecl
+            (BuiltinType int)
+            (NameRef bv))))
+      (ClassDecl struct
+        (NameRef D)
+        (BaseSpec
+          (NameRef B global-qualified -> B@6:1))
+        (ClassBody struct
+          (FuncDef
+            (BuiltinType int)
+            (NameRef go)
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (NameRef bv -> bv@6:12)))))))))

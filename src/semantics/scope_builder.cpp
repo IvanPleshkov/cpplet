@@ -217,13 +217,19 @@ Scope* register_func_scope(SymbolTable& st, const Node& fd, Scope* parent) {
 // Resolve a `ns::…::C` name path to the scope it introduces. Returns
 // null on an empty path or when the lookup doesn't land on exactly one
 // scope-introducing declaration.
+//
+// `name_node` is the name the path was spelled from; it is passed so
+// this request goes through the ONE `::`-qualifier helper (#1253) —
+// `int ::C::get() {…}` must find the GLOBAL `C`, never an enclosing
+// scope's.
 Scope* scope_for_path(SymbolTable& st, std::vector<std::string_view> path,
-                      Scope* parent) {
+                      Scope* parent, const Node& name_node) {
     if (path.empty()) return nullptr;
     LookupRequest req;
     req.path = std::move(path);
     req.from_scope = parent;
     req.kind = LookupKind::Ordinary;
+    apply_global_qualifier(st, name_node, req);
     LookupResult res = lookup(st, req);
     if (!res.found_any() || res.is_ambiguous) return nullptr;
     for (const Declaration* d : res.candidates) {
@@ -255,7 +261,7 @@ Scope* out_of_line_owner_scope(SymbolTable& st, const Node& qn,
         if (!c || c->kind != NodeKind::NameRef) return nullptr;
         path.push_back(c->text);
     }
-    return scope_for_path(st, std::move(path), parent);
+    return scope_for_path(st, std::move(path), parent, qn);
 }
 
 // FuncDef children = (ReturnType, Name, ParamList, [Block]).
@@ -654,6 +660,11 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             req.path = std::move(path);
             req.from_scope = parent;
             req.kind = LookupKind::Ordinary;
+            // #1253: `struct Outer { struct B{}; struct D : ::B {…}; }`
+            // — the base clause is resolved from the ENCLOSING scope,
+            // so without this the class-scope walk hands back
+            // `Outer::B`. `::B` is [basic.lookup.qual]/1 global-only.
+            apply_global_qualifier(st, name, req);
             LookupResult res = lookup(st, req);
             if (!res.found_any() || res.is_ambiguous) {
                 decl->bases.push_back(nullptr);
@@ -932,6 +943,7 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
         req.path = std::move(path);
         req.from_scope = parent;
         req.kind = LookupKind::Ordinary;
+        apply_global_qualifier(st, name_slot, req);   // #1253
         LookupResult res = lookup(st, req);
         if (!res.found_any() || res.is_ambiguous) return;
         Declaration* in_class = nullptr;
@@ -2092,6 +2104,7 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
     req.path = path;
     req.from_scope = current;
     req.kind = LookupKind::Ordinary;
+    apply_global_qualifier(st, tgt, req);   // #1253: `using ::ns::T;`
     LookupResult res = lookup(st, req);
     // Not found = "not walked yet" as far as this pass can tell, so
     // it is the one retryable verdict. An AMBIGUOUS target is a real
@@ -2272,7 +2285,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         path.push_back(c->text);
                     }
                 }
-                owner = scope_for_path(st, std::move(path), current);
+                owner = scope_for_path(st, std::move(path), current, q);
             }
             Scope* func_scope =
                 st.make_scope(ScopeKind::Function, owner ? owner : current, &node);
@@ -2433,6 +2446,8 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     req.from_scope = current->parent;
                     req.kind = LookupKind::TypeOnly;
                     req.tu = inner.tu_index;
+                    // #1253: `friend class ::X;` names the global X.
+                    apply_global_qualifier(st, *inner.children[0], req);
                     for (const Declaration* d : lookup(st, req).candidates) {
                         if (d && d->kind == DeclKind::Type) {
                             found = true;

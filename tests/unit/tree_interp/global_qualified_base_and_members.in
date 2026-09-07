@@ -1,0 +1,82 @@
+// #1253 — [basic.lookup.qual]/1: a leading `::` sends the lookup to the
+// GLOBAL namespace and nowhere else, at EVERY LookupRequest builder.
+// #1242 wired the resolver / callee / closure-rewriter sites; this test
+// pins the ones scope building and the `Ambiguous` resolvers own.
+// Every shape names an entity that a nested/enclosing declaration of the
+// same name shadows, and the global one always carries 40.
+struct B { int bv = 40; typedef int type; };
+struct Ag { int a; int b; };
+struct Z { int zv = 40; };
+
+struct Outer {
+    struct B { int nv = 1; typedef long type; };
+    // base clause resolved mid-build from the ENCLOSING scope
+    struct D : ::B { int go() { return bv; } };
+    ::B m_;                                   // `::B` as a member type
+    int mem() { return m_.bv; }
+    // mem-initializer naming the global base
+    struct E : ::B { E() : ::B() {} int go() { return bv; } };
+    int cast() { D d; ::B* p = static_cast< ::B*>(&d); return p->bv; }
+    struct Ag { long a; long b; long c; };
+    int sb() { auto [x, y] = ::Ag{40, 2}; return x; }   // structured binding
+};
+
+// out-of-line class definition — the base clause again, other path
+struct OutLine { struct B { int nv = 1; }; struct D; };
+struct OutLine::D : ::B { int go() { return bv; } };
+
+// `typename ::B::type` in a class template's body
+template <class T> struct Tpl {
+    struct B { typedef long type; };
+    typename ::B::type v = 40;
+    int go() { return static_cast<int>(v); }
+};
+
+// using-DECLARATION naming the global name from a nested namespace
+namespace nu {
+    struct Z { int zv = 1; };
+    namespace inner { using ::Z; int go() { Z z; return z.zv; } }
+}
+
+// out-of-line member definitions reached through `::`
+struct Q { static int sx; int get(); };
+int ::Q::sx = 40;
+int ::Q::get() { return sx; }
+
+// `friend class ::X;` inside a namespace that has its own X
+struct X { int xv = 40; };
+namespace a { struct X { int xv = 1; };
+              struct L { friend class ::X; int lv = 7; }; }
+
+// the two `Ambiguous` resolvers (regression guard — these already pass)
+int f(int x) { return x; }
+struct T { int tv; };
+struct Amb {
+    struct f { int q; };      // member TYPE f hides the global function
+    int T;                    // member VALUE T hides the global type
+    int gf() { return ::f(1); }
+    int gt() { return ::T(2).tv; }
+};
+
+int main() {
+    Outer o; Outer::D d;
+    if (d.go() != 40) return 50;          // 50: base clause
+    if (o.mem() != 40) return 51;         // 51: `::B` member type
+    Outer::E e;
+    if (e.go() != 40) return 52;          // 52: mem-initializer
+    if (o.cast() != 40) return 53;        // 53: static_cast<::B*>
+    if (o.sb() != 40) return 54;          // 54: structured binding source
+    OutLine::D od;
+    if (od.go() != 40) return 55;         // 55: out-of-line class base clause
+    Tpl<int> t;
+    if (t.go() != 40) return 56;          // 56: typename ::B::type
+    if (nu::inner::go() != 40) return 57; // 57: using-declaration
+    ::Q q;
+    if (q.get() != 40) return 58;         // 58: out-of-line member defs
+    ::X x; a::L l;
+    if (x.xv != 40 || l.lv != 7) return 59;  // 59: friend class ::X;
+    Amb amb;
+    if (amb.gf() != 1) return 60;         // 60: cast-vs-binop resolver
+    if (amb.gt() != 2) return 61;         // 61: template-vs-comparison resolver
+    return 42;
+}

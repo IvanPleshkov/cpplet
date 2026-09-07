@@ -76,9 +76,11 @@ void collect_class_base_members(const Declaration* cls,
 // this is the one place that turns that flag into a lookup start
 // point: re-root `req.from_scope` at the global scope, which has no
 // parent, so `walk_chain` can neither reach the enclosing class nor a
-// block scope. Also clears `req.tu`, because a TU-local name of the
-// global namespace is still reachable through `::` from its own TU and
-// the starting scope answers the question correctly on its own.
+// block scope. It also PINS `req.tu = name_node.tu_index` — the use
+// site's TU, kept, not cleared: `req.tu = 0` switched OFF #798's
+// TU-local filtering, so under `--program` a `::f` could bind to
+// ANOTHER TU's file-static `f` (round 2; pinned by
+// tests/unit/program/global_qualified_static_other_tu).
 // Callers pass the NAME node (the one the rule stamped); a node
 // without the flag is left completely alone, so the call is safe to
 // place unconditionally at every request-building site.

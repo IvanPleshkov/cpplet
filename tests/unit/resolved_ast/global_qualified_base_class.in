@@ -1,0 +1,10 @@
+// #1253 — the base clause is resolved mid-build by scope_builder's own
+// `lookup()`, from the class's ENCLOSING scope, so the class-scope walk
+// reaches `Outer::B` first. A leading `::` must still send it to the
+// global namespace: `D`'s base is the GLOBAL `B`, so the unqualified
+// `bv` in `go()` pins to `bv@6:12` and NOT to `Outer::B::bv`.
+struct B { int bv; };
+struct Outer {
+    struct B { int bv; };
+    struct D : ::B { int go() { return bv; } };
+};

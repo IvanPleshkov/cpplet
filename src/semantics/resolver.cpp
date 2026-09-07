@@ -70,11 +70,17 @@ void collapse_to(Node& amb, NodePtr chosen) {
 //     CastExpr(NAME, UnaryOp(op, ...)),       <- children[0]
 //     BinaryOp(op, ParenExpr(NAME), ...)      <- children[1]
 //   }
-std::vector<std::string_view> cast_ambig_inner_name(const Node& amb) {
+// `name_out` receives the NAME NODE the path was spelled from, so the
+// request can go through `apply_global_qualifier` (#1253) — otherwise
+// `::T(x)` inside a class with a member `T` is disambiguated against
+// the member.
+std::vector<std::string_view> cast_ambig_inner_name(const Node& amb,
+                                                    const Node*& name_out) {
     if (amb.children.size() != 2) return {};
     const Node& cast_alt = *amb.children[0];
     if (cast_alt.kind != NodeKind::CastExpr) return {};
     if (cast_alt.children.empty()) return {};
+    name_out = cast_alt.children[0].get();
     return path_of(*cast_alt.children[0]);
 }
 
@@ -85,7 +91,8 @@ std::vector<std::string_view> cast_ambig_inner_name(const Node& amb) {
 //     CallExpr(TemplateId(NAME, …), ArgList(…)),    <- children[0]
 //     BinaryOp(>, BinaryOp(<, NAME, …), …)           <- children[1]
 //   }
-std::vector<std::string_view> template_ambig_name(const Node& amb) {
+std::vector<std::string_view> template_ambig_name(const Node& amb,
+                                                   const Node*& name_out) {
     if (amb.children.size() != 2) return {};
     const Node& call_alt = *amb.children[0];
     if (call_alt.kind != NodeKind::CallExpr) return {};
@@ -93,12 +100,17 @@ std::vector<std::string_view> template_ambig_name(const Node& amb) {
     const Node& tid = *call_alt.children[0];
     if (tid.kind != NodeKind::TemplateId) return {};
     if (tid.children.empty()) return {};
+    // The `::` stamp sits on the TemplateId's head (the name the rule
+    // rewrote), which `is_global_qualified_name` also reads off the
+    // TemplateId itself — hand it the head, the node the path is from.
+    name_out = tid.children[0].get();
     return path_of(*tid.children[0]);
 }
 
 bool try_resolve_cast_ambig(Node& amb, Scope* current,
                              const SymbolTable& st) {
-    auto path = cast_ambig_inner_name(amb);
+    const Node* name_node = nullptr;
+    auto path = cast_ambig_inner_name(amb, name_node);
     if (path.empty()) return false;
 
     LookupRequest req;
@@ -106,6 +118,7 @@ bool try_resolve_cast_ambig(Node& amb, Scope* current,
     req.from_scope = current;
     req.kind = LookupKind::Ordinary;
     req.tu = amb.tu_index;   // #798: the ambiguity is this TU's text
+    if (name_node) apply_global_qualifier(st, *name_node, req);   // #1253
     LookupResult res = lookup(st, req);
 
     if (!res.found_any() || res.is_ambiguous) return true;  // shape matched
@@ -124,7 +137,8 @@ bool try_resolve_cast_ambig(Node& amb, Scope* current,
 
 bool try_resolve_template_ambig(Node& amb, Scope* current,
                                  const SymbolTable& st) {
-    auto path = template_ambig_name(amb);
+    const Node* name_node = nullptr;
+    auto path = template_ambig_name(amb, name_node);
     if (path.empty()) return false;
 
     LookupRequest req;
@@ -132,6 +146,7 @@ bool try_resolve_template_ambig(Node& amb, Scope* current,
     req.from_scope = current;
     req.kind = LookupKind::Ordinary;
     req.tu = amb.tu_index;   // #798, as above
+    if (name_node) apply_global_qualifier(st, *name_node, req);   // #1253
     LookupResult res = lookup(st, req);
 
     if (!res.found_any() || res.is_ambiguous) return true;
