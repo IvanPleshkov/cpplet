@@ -1,0 +1,67 @@
+// #1228 — `spell_with_st`'s `<expr>` fallback keyed EVERY unspellable
+// template argument in the TU onto ONE instance: one body, one
+// `static`, one set of members. Two halves, both pinned here.
+//
+// (1) TAUGHT. A `char` and a floating NTTP argument were unspellable
+//     (the engine had IntegerLit / BoolLit legs and nothing else), so
+//     `Tag<'A'>` and `Tag<'B'>` were both filed as `Tag<<expr>>` and
+//     the second silently reused the first's `static`. They are now
+//     spelled as their VALUES — the number the IR lowers a CharLit to
+//     (lower_expr.cpp) and `%.17g` for a double — so they are DISTINCT
+//     instances with distinct statics.
+// (2) ALREADY ONE. `Arr<N + 1>` and `Arr<4>` must stay the SAME
+//     instance: the arithmetic fold (`eval_const_nttp`) reduces the
+//     BinaryOp to its literal before the key is spelled, which is the
+//     rule the taught legs above follow — a key holds the VALUE
+//     ([temp.type]/1), never the expression that produced it.
+
+template <char C> struct Tag {
+    static int n;
+    int get() { return C; }
+};
+template <char C> int Tag<C>::n = 0;
+
+template <double D> struct Dbl {
+    static int n;
+};
+template <double D> int Dbl<D>::n = 0;
+
+template <int N> struct Arr {
+    static int n;
+    int size() { return N; }
+};
+template <int N> int Arr<N>::n = 0;
+
+int main() {
+    // 1 — two char NTTPs are two instances, so two statics.
+    Tag<'A'>::n = 11;
+    Tag<'B'>::n = 22;
+    if (Tag<'A'>::n != 11) return 50;
+    if (Tag<'B'>::n != 22) return 51;
+
+    // 2 — and two bodies: `C` is the instance's own argument.
+    Tag<'A'> a;
+    Tag<'B'> b;
+    if (a.get() != 65) return 52;
+    if (b.get() != 66) return 53;
+
+    // 3 — the same for a floating NTTP.
+    Dbl<1.5>::n = 33;
+    Dbl<2.5>::n = 44;
+    if (Dbl<1.5>::n != 33) return 54;
+    if (Dbl<2.5>::n != 44) return 55;
+
+    // 4 — the other direction: an expression that FOLDS is the same
+    // instance as its value, so they share one static.
+    const int N = 3;
+    Arr<N + 1>::n = 7;
+    if (Arr<4>::n != 7) return 56;
+    Arr<4>::n = 9;
+    if (Arr<N + 1>::n != 9) return 57;
+
+    // 5 — and one body.
+    Arr<N + 1> arr;
+    if (arr.size() != 4) return 58;
+
+    return 42;
+}

@@ -65,18 +65,61 @@ canonical::PreSpellHook make_alias_reduce_hook(SymbolTable& st) {
 // natural composition: the canonical key for `ref_view<X>` where
 // `X` is an alias-template should be the canonical key for
 // `ref_view<reduce(X)>`.
-void spell_with_st(const Node& n, std::string& out, SymbolTable& st) {
+//
+// #1228 — what an UNSPELLABLE argument was, for the refusal's
+// diagnostic. `hit` is the refusal itself; `desc` names the offending
+// node (#979 shape: AST kind + location) so the `reject no-identity`
+// line and the Placeholder that follows it are attributable.
+struct NoIdentityArg {
+    bool hit = false;
+    std::string desc;
+};
+
+// #1228 — the fallback that used to fill an unspellable argument
+// position with the BARE string `<expr>` is RETIRED. It was the same
+// string for EVERY unspellable argument in the TU, so `Box<decltype(
+// p.i)>` and `Box<decltype(q.j)>` were both filed as `Box<<expr>>`:
+// one body, one `static`, one set of members, and the second request
+// silently reused the first's instance. That is exactly the key C-4
+// rule (a) of docs/design/consolidation/instance-aliases.md forbids —
+// a key is NEVER filed holding a name with no identity — and no
+// CONSUMER-side speller (lower_type.cpp, overload.cpp's scope walk,
+// deduce.cpp's as-registered) ever produced `<expr>` at all, so such an
+// instance could only ever be found again by this file's own two
+// lookups.
+//
+// The answer is now FALSE and `out` is left exactly as it was, so the
+// caller DECLINES: `materialize_one` turns it into a loud refusal
+// (`materialize_one reject no-identity <key>` under
+// CPPLET_DBG_CHAIN=1, the reason the request-scan path already prints)
+// and the use site becomes a Placeholder with a location, never a
+// shared body; the two LOOKUP callers treat it as a miss, which is what
+// an unfindable key already meant.
+bool spell_with_st(const Node& n, std::string& out, SymbolTable& st,
+                   NoIdentityArg* noid = nullptr) {
     auto hook = make_alias_reduce_hook(st);
     const std::size_t pre = out.size();
     if (NodePtr reduced = hook(n)) {
         if (canonical::spell(*reduced, out, hook) && out.size() > pre) {
-            return;
+            return true;
         }
         out.resize(pre);
     }
-    if (!canonical::spell(n, out, hook)) {
-        out += "<expr>";
+    if (canonical::spell(n, out, hook)) return true;
+    out.resize(pre);
+    std::string desc(node_kind_name(n.kind));
+    desc += " at ";
+    desc += std::to_string(n.start_loc.line);
+    desc += ':';
+    desc += std::to_string(n.start_loc.column);
+    if (std::getenv("CPPLET_DBG_KEYS")) {
+        std::fprintf(stderr, "[key-noid] %s\n", desc.c_str());
     }
+    if (noid && !noid->hit) {
+        noid->hit = true;
+        noid->desc = std::move(desc);
+    }
+    return false;
 }
 
 // True if any node in `subtree` carries the `is_dependent` flag. Used
@@ -1856,11 +1899,18 @@ std::string spell_operator_name(const Node& op) {
 // (chrono / ratio) is the per-call canonical-key computation. Cache
 // hits in the registry don't need the full Node tree, only the
 // canonical text; this skips the allocations on those hits.
+// #1228: `noid`, when supplied, distinguishes the two ways this can
+// return false. A SHAPE bail (missing mapping, unsubstitutable unnamed
+// default) leaves `noid->hit` clear and the caller falls back to
+// `synth_template_id`; an UNSPELLABLE argument sets it, and there is no
+// slow path to fall back to — the key would be the forbidden `<expr>`
+// either way, so the caller must refuse the request instead.
 bool spell_canonical(const Node& template_decl,
                       const SubstitutionMap& mapping,
                       SymbolTable& st,
                       const SubstitutionPackMap& pack_mapping,
-                      std::string& out) {
+                      std::string& out,
+                      NoIdentityArg* noid = nullptr) {
     const Node* wrapped_p = template_wrapped_decl(template_decl);
     if (!wrapped_p) return false;
     const Node& wrapped = *wrapped_p;
@@ -1926,7 +1976,7 @@ bool spell_canonical(const Node& template_decl,
             ++param_index;
             if (it == mapping.end()) return false;
             if (!first) out += ", ";
-            spell_with_st(*it->second, out, st);
+            if (!spell_with_st(*it->second, out, st, noid)) return false;
             first = false;
             continue;
         }
@@ -1936,7 +1986,7 @@ bool spell_canonical(const Node& template_decl,
             if (pit == pack_mapping.end()) continue;
             for (const Node* elem : pit->second) {
                 if (!first) out += ", ";
-                spell_with_st(*elem, out, st);
+                if (!spell_with_st(*elem, out, st, noid)) return false;
                 first = false;
             }
             continue;
@@ -1945,7 +1995,7 @@ bool spell_canonical(const Node& template_decl,
             auto it = mapping.find(name_node->text);
             if (it == mapping.end()) return false;
             if (!first) out += ", ";
-            spell_with_st(*it->second, out, st);
+            if (!spell_with_st(*it->second, out, st, noid)) return false;
             first = false;
         } else {
             // Unnamed-default param: needs substitution. Bail to the
@@ -2765,7 +2815,11 @@ void apply_member_specializations(SymbolTable& st,
     for (const semantics::MemberSpecialization& ms : g_member_specs) {
         if (!ms.qualifier || !ms.def) continue;
         std::string key;
-        spell_with_st(*ms.qualifier, key, st);
+        // #1228: an unspellable qualifier names no instance. It used to
+        // spell as `<expr>`, which could match a filed `<expr>` key and
+        // splice a specialization into an unrelated instance; declining
+        // is the same answer the registry would give.
+        if (!spell_with_st(*ms.qualifier, key, st)) continue;
         if (key != canonical && key != bare) continue;
         semantics::splice_member_specialization(class_tree, *ms.def);
     }
@@ -4075,7 +4129,32 @@ Instance* materialize_one(const Node& template_decl,
     // bails (unnamed-defaulted params that need substitution).
     std::string canonical;
     NodePtr synth;
-    if (!spell_canonical(template_decl, mapping, st, pack_mapping, canonical)) {
+    NoIdentityArg noid;
+    // #1228 — C-4 rule (a), the KEY-SPELLING arm. Until now an argument
+    // the engine could not spell was filled with the bare string
+    // `<expr>` at BOTH the fast and the slow path, so every unspellable
+    // argument in the TU produced the SAME key and collided onto one
+    // instance. `spell_with_st` now declines instead, and a declined
+    // key is a REFUSED request: no body, no `static`, no members
+    // shared with an unrelated instantiation — the use site becomes a
+    // Placeholder carrying this location. `noid.hit` separates it from
+    // `spell_canonical`'s ordinary shape bail, which still falls back
+    // to `synth_template_id`.
+    auto refuse_no_identity = [&](const NoIdentityArg& n) {
+        if (std::getenv("CPPLET_DBG_CHAIN")) {
+            std::fprintf(stderr,
+                          "[DBG-CHAIN] materialize_one reject no-identity"
+                          " <%s> (template at %u:%u)\n",
+                          n.desc.c_str(),
+                          static_cast<unsigned>(template_decl.start_loc.line),
+                          static_cast<unsigned>(
+                              template_decl.start_loc.column));
+        }
+        return nullptr;
+    };
+    if (!spell_canonical(template_decl, mapping, st, pack_mapping, canonical,
+                          &noid)) {
+        if (noid.hit) return refuse_no_identity(noid);
         synth = synth_template_id(template_decl, mapping, st, pack_mapping);
         if (!synth) return nullptr;
         canonical.clear();
@@ -4087,7 +4166,52 @@ Instance* materialize_one(const Node& template_decl,
         // hooked consumer (lookup.cpp / lower_type.cpp) ever
         // produces, so every use-site lookup misses and lowers as a
         // Placeholder.
-        spell_with_st(*synth, canonical, st);
+        //
+        // #1228, THE ONE REMAINING HOLE, deliberately left open and
+        // measured. This spelling is of the WHOLE synthesised
+        // TemplateId, so a failure here is NOT attributable to an
+        // argument — it may be the head — and refusing on a
+        // non-attributable failure is exactly the too-wide gate #1192
+        // was rolled back for. The slow path is reached only for an
+        // UNNAMED defaulted parameter (`template <class T, class =
+        // enable_if_t<P<T>>>`), whose default is substituted DURING
+        // `instantiate_all` and therefore never seen by the
+        // `fold_variable_templates` / `fold_template_arg_constants`
+        // passes that run before it (compiler.cpp run_pipeline, steps
+        // 994 / 1007): `!std::is_integral_v<float>` reaches the
+        // speller as a live UnaryOp over a variable template and
+        // declines. ONE shape in the whole measured corpus —
+        // `g<float, std::enable_if_t<<expr>>` in
+        // tests/unit/tree_interp/sfinae_enable_if_t_default — and
+        // refusing it drops the only instance of `g` the program
+        // needs. Closing it means re-folding a substituted default
+        // argument before the key is spelled, which is a pipeline
+        // change, not an engine one. Until then the old `<expr>`
+        // fallback stands HERE and only here.
+        if (!spell_with_st(*synth, canonical, st)) {
+            // #1228 review (REJECT r1): `spell_with_st` leaves
+            // `canonical` EMPTY on a refusal — its contract, a partial
+            // spelling must never leak into a fast-path key — so
+            // appending the residue to it filed the BARE `<expr>`: ONE
+            // key for every slow-path failure in the TU, and two
+            // unrelated templates `A<void, decltype(f())>` /
+            // `B<void, decltype(f())>` collapsed onto one instance.
+            // The residue stays HEAD-QUALIFIED, as it was before
+            // #1228: spell the synthesised TemplateId through the same
+            // hook and keep whatever partial the engine produced before
+            // it declined (`g<float, std::enable_if_t<<expr>`), so the
+            // hole can only collide INSIDE one template; a failure at
+            // the head itself keys on the template's location instead.
+            canonical.clear();
+            canonical::spell(*synth, canonical, make_alias_reduce_hook(st));
+            if (canonical.empty()) {
+                canonical = "<expr@"
+                    + std::to_string(template_decl.start_loc.line) + ":"
+                    + std::to_string(template_decl.start_loc.column) + ">";
+            } else {
+                canonical += "<expr>";
+            }
+        }
     }
     // Save the unprefixed (bare) function-template name so the new
     // method instance's IR Function gets `fn->name = "eb<int, int>"`

@@ -1915,6 +1915,34 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);
             return true;
+        case NodeKind::CharLit:
+            // #1228 — a `char` NTTP argument (`char_nttp<'A'>`).
+            // Spelled as the VALUE, not as `'A'`, for two reasons:
+            // [temp.type]/1 makes `X<'A'>` and `X<65>` the SAME
+            // entity, and the IR lowers a CharLit to exactly this
+            // number (lower_expr.cpp, `IrKind::IntConst` over the
+            // first decoded byte) — so key and runtime agree, the
+            // rule the `sizeof` leg of `eval_const_nttp` follows.
+            // Before this the speller declined and the caller filled
+            // the position with the bare `<expr>` placeholder shared
+            // by every unspellable argument in the TU.
+            out += std::to_string(n.text.empty()
+                                      ? 0
+                                      : static_cast<int>(
+                                            static_cast<unsigned char>(
+                                                n.text[0])));
+            return true;
+        case NodeKind::FloatLit: {
+            // #1228 — a floating NTTP argument (`double_nttp<2.5>`,
+            // C++20 [temp.param]/6). `%.17g` is the shortest form that
+            // round-trips an IEEE double, so two literals spelling the
+            // same value get the same key and two different values
+            // never share one. Same motivation as CharLit above.
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%.17g", n.float_value);
+            out += buf;
+            return true;
+        }
         case NodeKind::BoolLit:
             // BoolLit uses `keyword_id` (True/False) for the value
             // in instantiate.cpp's spell helper but `int_value` in
@@ -1941,6 +1969,27 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 out += std::to_string(v);
                 return true;
             }
+            // #1228, MEASURED AND NOT TAKEN — see run/local/
+            // 1228-report.md. `std::function<std::string()>`: a NILADIC
+            // function TYPE in a template-argument position parses as a
+            // CallExpr over a type-shape callee (the functional-cast
+            // shape `T()`), not as a `FunctionType`, and this leg
+            // answers only for a BUILTIN callee (`int()` → 0). So the
+            // whole `function<C()>` family shares one `<expr>` key.
+            // Spelling it as the FunctionType leg does (`spell(callee)`
+            // then `"()"`, for an EMPTY arg list only) makes the key
+            // right and every `move<std::function<R()>>` resolve — and
+            // that is exactly what unmasks a SEPARATE hole: with the
+            // value now TYPED, the base-slot gate of
+            // lower_class_init.cpp:963 (#1051 C5) stops refusing it,
+            // because that gate asks `require_typed` — "has a type" —
+            // and not "has the RIGHT type". `D d{ std::move(g), 5 }`
+            // for `struct Base { int a; int b; }` then goes down brace
+            // elision and silently writes a class value into `int a`
+            // (tests/unit/tree_interp/aggregate_base_slot_untyped_
+            // refused_decl returns 50 instead of trapping). Landing the
+            // teach without closing that gate turns a loud refusal into
+            // a silent wrong answer, so it waits for the C5 follow-up.
             return false;
         }
         default:

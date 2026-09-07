@@ -1,2 +1,2 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "base subobject of Base: argument has no type (std::move(...))" (at 7:19)
+cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: std::move (1 args: g)" (at 7:19)
   #0 main called from <entry>
