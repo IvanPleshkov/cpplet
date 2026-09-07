@@ -1,0 +1,124 @@
+#include <unordered_map>
+#include <memory>
+#include <utility>
+
+int copies = 0;
+struct Counted {
+    int v;
+    Counted() : v(0) {}
+    Counted(int x) : v(x) {}
+    Counted(const Counted& o) : v(o.v) { ++copies; }
+    Counted& operator=(const Counted& o) { v = o.v; ++copies; return *this; }
+};
+
+struct S { int v; S() : v(0) {} S(int x) : v(x) {} };
+struct NoMoveAssign {                   // copyable, move-assignment DELETED
+    int v;
+    NoMoveAssign() : v(0) {}
+    NoMoveAssign(int x) : v(x) {}
+    NoMoveAssign(const NoMoveAssign& o) : v(o.v) {}
+    NoMoveAssign& operator=(const NoMoveAssign& o) { v = o.v; return *this; }
+    NoMoveAssign& operator=(NoMoveAssign&&) = delete;
+};
+
+int main() {
+    // 1. emplace of a move-only mapped type
+    std::unordered_map<int, std::unique_ptr<int>> m;
+    m.emplace(1, std::unique_ptr<int>(new int(7)));
+    if (m.size() != 1) return 50;
+    if (*m.at(1) != 7) return 51;
+
+    // 2. try_emplace of a move-only mapped type
+    m.try_emplace(2, new int(5));
+    if (m.size() != 2) return 52;
+    if (*m.at(2) != 5) return 53;
+    // already present: value untouched, no insert
+    m.try_emplace(2, new int(99));
+    if (m.size() != 2) return 54;
+    if (*m.at(2) != 5) return 55;
+
+    // 3. operator[] on a move-only mapped type
+    m[3] = std::unique_ptr<int>(new int(3));
+    if (m.size() != 3) return 56;
+    if (*m.at(3) != 3) return 57;
+
+    // 4. insert_or_assign of a move-only mapped type (insert + assign)
+    m.insert_or_assign(4, std::unique_ptr<int>(new int(4)));
+    if (m.size() != 4) return 58;
+    if (*m.at(4) != 4) return 59;
+    m.insert_or_assign(4, std::unique_ptr<int>(new int(44)));
+    if (m.size() != 4) return 60;
+    if (*m.at(4) != 44) return 61;
+
+    // 5. read every value back through the iterator.
+    //    NOTE the explicit loop: `for (auto& kv : m)` over a map whose
+    //    mapped type is move-only null-derefs on cpplet — an
+    //    independent, PRE-EXISTING bug (reproduces on the unpatched
+    //    header via `m[1] = unique_ptr<int>(new int(7))` too), not
+    //    something #1246 touches.
+    int sum = 0;
+    for (auto it = m.begin(); it != m.end(); ++it) sum += *(it->second);
+    if (sum != 7 + 5 + 3 + 44) return 62;
+
+    // 6. a COPYABLE mapped type still COPIES from an lvalue: the
+    //    source survives, and emplace(k, lvalue) does not steal it.
+    std::unordered_map<int, Counted> c;
+    Counted src(11);
+    c.emplace(1, src);
+    if (src.v != 11) return 63;
+    if (c.at(1).v != 11) return 64;
+    int after_emplace = copies;
+    if (after_emplace == 0) return 65;
+    c.insert_or_assign(2, src);
+    if (src.v != 11) return 66;
+    if (c.at(2).v != 11) return 67;
+    if (copies <= after_emplace) return 68;
+
+    // 7. insert of an rvalue pair MOVES both halves into the node;
+    //    insert of an lvalue pair still copies.
+    //    NOTE the named `p9`: a `pair<int, unique_ptr<int>>` temporary
+    //    built directly in an ARGUMENT position picks the non-template
+    //    `pair(const T1&, const T2&)` ctor on cpplet and lowers to a
+    //    Placeholder — an independent, PRE-EXISTING bug (same failure
+    //    on the unpatched binary with no container in sight), not
+    //    something #1246 touches.
+    std::unordered_map<int, std::unique_ptr<int>> m2;
+    std::pair<int, std::unique_ptr<int>> p9(9, std::unique_ptr<int>(new int(9)));
+    m2.insert(std::move(p9));
+    if (m2.size() != 1) return 69;
+    if (*m2.at(9) != 9) return 70;
+    std::unordered_map<int, Counted> c2;
+    std::pair<int, Counted> pc(8, Counted(8));
+    c2.insert(pc);
+    if (pc.second.v != 8) return 71;
+    if (c2.at(8).v != 8) return 72;
+
+    // 8. #1246 r2 / #1269 — a CONVERTING argument at the mapped
+    //    position: `insert_or_assign(1, 5)` on a map of `S` must
+    //    build an `S` from the int, on both the insert and the
+    //    assign arm, and `emplace` / `try_emplace` / `[]` likewise.
+    std::unordered_map<int, S> s;
+    s.insert_or_assign(1, 5);              // INSERT arm, needs int->S
+    if (s.at(1).v != 5) return 73;
+    s.insert_or_assign(1, 6);              // ASSIGN arm, needs int->S
+    if (s.at(1).v != 6) return 74;
+    s.emplace(2, 7);
+    if (s.at(2).v != 7) return 75;
+    s.try_emplace(3, 8);
+    if (s.at(3).v != 8) return 76;
+    s[4] = 9;
+    if (s.at(4).v != 9) return 77;
+
+    // 9. #1246 r2 — the node's element is CONSTRUCTED, never
+    //    default-constructed and then assigned, so a mapped type
+    //    whose move-assignment is deleted (copy-assignment fine) is
+    //    still emplaceable/insertable.
+    std::unordered_map<int, NoMoveAssign> nma;
+    nma.emplace(1, NoMoveAssign(5));
+    if (nma.at(1).v != 5) return 78;
+    std::pair<int, NoMoveAssign> np(2, NoMoveAssign(6));
+    nma.insert(np);
+    if (nma.at(2).v != 6) return 79;
+
+    return 42;
+}

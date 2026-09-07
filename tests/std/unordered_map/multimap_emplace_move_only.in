@@ -1,0 +1,70 @@
+// #1246 — unordered_multimap's emplace/insert core used to take
+// `(Key k, T v)` / `pair<Key, T> p` BY VALUE, which demands a callable
+// copy constructor, so a move-only mapped type could not be emplaced
+// at all. It is a forwarding core now, and the node's element is
+// CONSTRUCTED (never default-constructed and then assigned).
+#include <unordered_map>
+#include <memory>
+#include <utility>
+
+int copies = 0;
+struct Counted {
+    int v;
+    Counted() : v(0) {}
+    Counted(int x) : v(x) {}
+    Counted(const Counted& o) : v(o.v) { ++copies; }
+    Counted& operator=(const Counted& o) { v = o.v; ++copies; return *this; }
+};
+struct NoMoveAssign {                   // copyable, move-assignment DELETED
+    int v;
+    NoMoveAssign() : v(0) {}
+    NoMoveAssign(int x) : v(x) {}
+    NoMoveAssign(const NoMoveAssign& o) : v(o.v) {}
+    NoMoveAssign& operator=(const NoMoveAssign& o) { v = o.v; return *this; }
+    NoMoveAssign& operator=(NoMoveAssign&&) = delete;
+};
+
+int main() {
+    // 1. emplace of a move-only mapped type, duplicate keys allowed
+    std::unordered_multimap<int, std::unique_ptr<int>> m;
+    m.emplace(1, std::unique_ptr<int>(new int(7)));
+    m.emplace(1, std::unique_ptr<int>(new int(8)));
+    m.emplace(2, std::unique_ptr<int>(new int(9)));
+    if (m.size() != 3) return 50;
+    if (m.count(1) != 2) return 51;
+
+    // 2. every value is readable back through the iterator
+    int sum = 0;
+    for (auto it = m.begin(); it != m.end(); ++it) sum += *(it->second);
+    if (sum != 7 + 8 + 9) return 52;
+
+    // 3. insert of an rvalue pair MOVES into the node
+    std::pair<int, std::unique_ptr<int>> p3(3, std::unique_ptr<int>(new int(3)));
+    m.insert(std::move(p3));
+    if (m.size() != 4) return 53;
+
+    // 4. erase(key) still removes ALL occurrences
+    if (m.erase(1) != 2) return 54;
+    if (m.size() != 2) return 55;
+
+    // 5. a COPYABLE mapped type still COPIES from an lvalue: the
+    //    source survives and the multimap does not steal it.
+    std::unordered_multimap<int, Counted> c;
+    Counted src(11);
+    c.emplace(1, src);
+    if (src.v != 11) return 56;
+    if (copies == 0) return 57;
+    std::pair<int, Counted> pc(2, Counted(2));
+    c.insert(pc);
+    if (pc.second.v != 2) return 58;
+    if (c.size() != 2) return 59;
+
+    // 6. the node's element is CONSTRUCTED, so a mapped type whose
+    //    move-assignment is deleted is still emplaceable.
+    std::unordered_multimap<int, NoMoveAssign> nma;
+    nma.emplace(1, NoMoveAssign(5));
+    if (nma.size() != 1) return 60;
+    if (nma.find(1)->second.v != 5) return 61;
+
+    return 42;
+}

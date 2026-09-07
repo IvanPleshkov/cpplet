@@ -26,6 +26,32 @@ struct __umap_node {
     __umap_node<Key, T>* bnext;
     __umap_node<Key, T>* tprev;
     __umap_node<Key, T>* tnext;
+
+    __umap_node() : kv(), bnext(nullptr), tprev(nullptr), tnext(nullptr) {}
+    // #1246 — the element is CONSTRUCTED, never default-constructed
+    // and then assigned. Assigning rejects a mapped type whose
+    // assignment is deleted (or absent) but whose construction is
+    // fine, which real std never requires.
+    //
+    // #1265: the ctor would take the two halves and mem-initialise
+    // `kv(static_cast<K2&&>(k), static_cast<V2&&>(v))` — one single
+    // construction, exactly what real std does — but in a
+    // mem-initialiser (an ARGUMENT position) cpplet picks pair's
+    // non-template `pair(const T1&, const T2&)` over its forwarding
+    // `pair(U1&&, U2&&)`, so a move-only mapped type lowers to a
+    // Placeholder there (reproduces with no container: a plain struct
+    // with a `pair<int, unique_ptr<int>>` member, both a template and
+    // a non-template ctor). A one-argument mem-init from a pair
+    // rvalue has no such competing overload and DOES pick the move
+    // ctor, so the element is built by the caller (in a declaration,
+    // where cpplet resolves it correctly) and moved in here. Revert
+    // to the two-half ctor when #1265 closes — that also removes the
+    // one extra move this costs per emplace.
+    __umap_node(const pair<Key, T>& p)
+        : kv(p), bnext(nullptr), tprev(nullptr), tnext(nullptr) {}
+    __umap_node(pair<Key, T>&& p)
+        : kv(static_cast<pair<Key, T>&&>(p)),
+          bnext(nullptr), tprev(nullptr), tnext(nullptr) {}
 };
 template<class Key, class T>
 struct __umap_bucket {
@@ -89,13 +115,18 @@ bool operator!=(const __umap_iterator<Key, T>& a, const __umap_iterator<Key, T>&
 //   3. `const_iterator` is the same type as `iterator` (constness of
 //      the mapped value is not enforced through a const container) —
 //      same shortcut `unordered_set` takes.
-//   4. `insert` takes `pair<Key, T>` by value rather than
-//      `const value_type&`; a `value_type` (= `pair<const Key, T>`)
-//      argument converts through pair's converting ctor, so
-//      `insert(*it)` works either way.
+//   4. `insert` takes `const pair<Key, T>&` / `pair<Key, T>&&` rather
+//      than `const value_type&` / `value_type&&`; a `value_type`
+//      (= `pair<const Key, T>`) argument converts through pair's
+//      converting ctor, so `insert(*it)` works either way. (#1246 —
+//      it used to take `pair<Key, T>` BY VALUE, which demanded a
+//      callable copy ctor on the mapped type.)
 //   5. `unordered_map(first, last)` fed with ANOTHER unordered_map's
 //      iterators yields an empty map — #827 (the member
 //      `insert(first, last)` and a pointer-iterator range are fine).
+//   6. `insert_or_assign` takes `(const Key&, const T&)` /
+//      `(const Key&, T&&)` instead of the spec's
+//      `template<class M> (const Key&, M&&)` — see #1269 at the site.
 // The old "iterator yields the bare node (`it->key`/`it->value`)"
 // departure is GONE (#804): iteration is conforming —
 // `it->first` / `it->second`, `++it`, `it != m.end()`, and
@@ -229,7 +260,7 @@ public:
         : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            insert_or_assign(p->kv.first, p->kv.second);
+            _emplace_el(p->kv);
         }
     }
     // Init-list stays zero-filled (CB-116 family); the steal happens
@@ -247,7 +278,7 @@ public:
         if (this == &other) return *this;
         clear();
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            insert_or_assign(p->kv.first, p->kv.second);
+            _emplace_el(p->kv);
         }
         return *this;
     }
@@ -290,9 +321,8 @@ public:
             if (_eq(n->kv.first, k)) return n->kv.second;
             n = n->bnext;
         }
-        Node* nn = new Node;
-        nn->kv.first = k;
-        nn->kv.second = T();
+        pair<Key, T> el(k, T());
+        Node* nn = new Node(static_cast<pair<Key, T>&&>(el));
         nn->bnext = _buckets[bi].head;
         _buckets[bi].head = nn;
         _chain_push_back(nn);
@@ -316,28 +346,35 @@ public:
     // Spec: `template<class... Args> emplace(Args&&...)` — the pack is
     // used to build a `value_type`, which is then inserted. Both the
     // `(K, V)` and the `(pair)` shapes route through the same
-    // `_emplace_kv` core below.
+    // `_emplace_el` core below.
+    //
+    // #1246 — nothing on the path is by value any more. A by-value
+    // `T` parameter demands a callable copy constructor, so a
+    // move-only mapped type (`unique_ptr`) could not be emplaced at
+    // all: the by-value parameter of every emplace/insert call site
+    // lowered to a Placeholder. The pack's own category now reaches
+    // the node's `pair<Key, T>` — an rvalue MOVES in, an lvalue still
+    // copies — and the node CONSTRUCTS its element instead of
+    // default-constructing it and assigning.
     template<class... Args>
     pair<iterator, bool> emplace(Args&&... args) {
-        pair<Key, T> kv(static_cast<Args&&>(args)...);
-        return _emplace_kv(kv.first, kv.second);
+        pair<Key, T> el(static_cast<Args&&>(args)...);
+        return _emplace_el(static_cast<pair<Key, T>&&>(el));
     }
-    pair<iterator, bool> _emplace_kv(Key k, T v) {
+    // The core. `_link` files an already-built node; the two
+    // `_emplace_el` arms build it from the element by copy / by move —
+    // never by assignment (#1246).
+    Node* _probe(const Key& k, size_t& bi) {
         _ensure();
-        size_t bi = _hash(k) % _bcap;
+        bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (_eq(n->kv.first, k)) {
-                pair<iterator, bool> r;
-                r.first = _make_it(n);
-                r.second = false;
-                return r;
-            }
+            if (_eq(n->kv.first, k)) return n;
             n = n->bnext;
         }
-        Node* nn = new Node;
-        nn->kv.first = k;
-        nn->kv.second = v;
+        return nullptr;
+    }
+    pair<iterator, bool> _link(Node* nn, size_t bi) {
         nn->bnext = _buckets[bi].head;
         _buckets[bi].head = nn;
         _chain_push_back(nn);
@@ -350,8 +387,56 @@ public:
         r.second = true;
         return r;
     }
-    pair<iterator, bool> insert(pair<Key, T> p) {
-        return _emplace_kv(p.first, p.second);
+    pair<iterator, bool> _found(Node* n) {
+        pair<iterator, bool> r;
+        r.first = _make_it(n);
+        r.second = false;
+        return r;
+    }
+    pair<iterator, bool> _emplace_el(const pair<Key, T>& el) {
+        size_t bi = 0;
+        Node* n = _probe(el.first, bi);
+        if (n) return _found(n);
+        return _link(new Node(el), bi);
+    }
+    pair<iterator, bool> _emplace_el(pair<Key, T>&& el) {
+        size_t bi = 0;
+        Node* n = _probe(el.first, bi);
+        if (n) return _found(n);
+        return _link(new Node(static_cast<pair<Key, T>&&>(el)), bi);
+    }
+    // The halves entry, for the sites that hold `k` and `v` apart
+    // (try_emplace / insert_or_assign / operator[]): the element is
+    // built HERE, in a declaration, because a mem-initialiser cannot
+    // build it (#1265 — see __umap_node).
+    template<class K2, class V2>
+    pair<iterator, bool> _emplace_kv(K2&& k, V2&& v) {
+        pair<Key, T> el(static_cast<K2&&>(k), static_cast<V2&&>(v));
+        return _emplace_el(static_cast<pair<Key, T>&&>(el));
+    }
+    // https://en.cppreference.com/w/cpp/container/unordered_map/try_emplace
+    // #1246 — unlike `emplace`, the mapped value is constructed ONLY
+    // when the key is absent, and the key is never consumed on the
+    // already-present path.
+    template<class... Args>
+    pair<iterator, bool> try_emplace(const Key& k, Args&&... args) {
+        Node* n = _find_node(k);
+        if (n) {
+            pair<iterator, bool> r;
+            r.first = _make_it(n);
+            r.second = false;
+            return r;
+        }
+        T v(static_cast<Args&&>(args)...);
+        return _emplace_kv(k, static_cast<T&&>(v));
+    }
+    pair<iterator, bool> insert(const pair<Key, T>& p) {
+        return _emplace_el(p);
+    }
+    // #1246 — an rvalue `pair` (the shape `insert({k, move(v)})` and
+    // `insert(make_pair(...))` produce) moves into the node.
+    pair<iterator, bool> insert(pair<Key, T>&& p) {
+        return _emplace_el(static_cast<pair<Key, T>&&>(p));
     }
     template<class InputIt>
         requires (!is_integral_v<InputIt>)
@@ -364,21 +449,40 @@ public:
         for (size_t i = 0; i < n; ++i) insert(src[i]);
     }
 
-    pair<iterator, bool> insert_or_assign(Key k, T v) {
-        _ensure();
-        size_t bi = _hash(k) % _bcap;
-        Node* n = _buckets[bi].head;
-        while (n) {
-            if (_eq(n->kv.first, k)) {
-                n->kv.second = v;
-                pair<iterator, bool> r;
-                r.first = _make_it(n);
-                r.second = false;
-                return r;
-            }
-            n = n->bnext;
+    // #1246 — an overload PAIR on `T` instead of the by-value `T v`
+    // this used to take: the by-value parameter demanded a callable
+    // copy constructor, so a move-only mapped type could not be
+    // assigned at all; the `T&&` arm takes it by move.
+    //
+    // #1269: the spec's `template <class M> (const Key&, M&&)` form
+    // until cpplet applies the converting ctor on assignment from
+    // `M&&`; revert when #1269 closes. With `M&&` the raw argument
+    // reaches `kv.second = static_cast<M&&>(v)` and cpplet stores it
+    // WITHOUT the user-defined conversion (`unordered_map<int, S>` +
+    // `insert_or_assign(1, 5)` with `S(int)` traps with "FieldAccess
+    // parent is not a struct value"). Taking `T` at the parameter
+    // makes the conversion happen there, where cpplet does apply it.
+    pair<iterator, bool> insert_or_assign(const Key& k, const T& v) {
+        Node* n = _find_node(k);
+        if (n) {
+            n->kv.second = v;
+            pair<iterator, bool> r;
+            r.first = _make_it(n);
+            r.second = false;
+            return r;
         }
         return _emplace_kv(k, v);
+    }
+    pair<iterator, bool> insert_or_assign(const Key& k, T&& v) {
+        Node* n = _find_node(k);
+        if (n) {
+            n->kv.second = static_cast<T&&>(v);
+            pair<iterator, bool> r;
+            r.first = _make_it(n);
+            r.second = false;
+            return r;
+        }
+        return _emplace_kv(k, static_cast<T&&>(v));
     }
 
     size_type erase(Key k) {
@@ -565,7 +669,7 @@ public:
         : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            _emplace_kv(p->kv.first, p->kv.second);
+            _emplace_el(p->kv);
         }
     }
     unordered_multimap(unordered_multimap&& other)
@@ -581,7 +685,7 @@ public:
         if (this == &other) return *this;
         clear();
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            _emplace_kv(p->kv.first, p->kv.second);
+            _emplace_el(p->kv);
         }
         return *this;
     }
@@ -614,18 +718,36 @@ public:
 
     // ALWAYS inserts a new entry (duplicates allowed). Same variadic
     // shape as unordered_map::emplace: build a value_type from the
-    // pack, then hand its halves to the `_emplace_kv` core.
+    // pack, then hand it to the `_emplace_el` core.
+    //
+    // #1246 — nothing on the path is by value, exactly like
+    // unordered_map's: the by-value `(Key k, T v)` core and the
+    // by-value `insert(pair<Key, T> p)` this used to have demanded a
+    // callable copy constructor, so a move-only mapped type could not
+    // be emplaced here either, and the node CONSTRUCTS its element
+    // instead of default-constructing it and assigning.
     template<class... Args>
     iterator emplace(Args&&... args) {
-        pair<Key, T> kv(static_cast<Args&&>(args)...);
-        return _emplace_kv(kv.first, kv.second);
+        pair<Key, T> el(static_cast<Args&&>(args)...);
+        return _emplace_el(static_cast<pair<Key, T>&&>(el));
     }
-    iterator _emplace_kv(Key k, T v) {
+    iterator _emplace_el(const pair<Key, T>& el) {
         _ensure();
-        size_t bi = _hash(k) % _bcap;
-        Node* nn = new Node;
-        nn->kv.first = k;
-        nn->kv.second = v;
+        return _link(new Node(el), _hash(el.first) % _bcap);
+    }
+    iterator _emplace_el(pair<Key, T>&& el) {
+        _ensure();
+        size_t bi = _hash(el.first) % _bcap;
+        return _link(new Node(static_cast<pair<Key, T>&&>(el)), bi);
+    }
+    // The halves entry — the element is built HERE, in a declaration,
+    // because a mem-initialiser cannot build it (#1265).
+    template<class K2, class V2>
+    iterator _emplace_kv(K2&& k, V2&& v) {
+        pair<Key, T> el(static_cast<K2&&>(k), static_cast<V2&&>(v));
+        return _emplace_el(static_cast<pair<Key, T>&&>(el));
+    }
+    iterator _link(Node* nn, size_t bi) {
         nn->bnext = _buckets[bi].head;
         _buckets[bi].head = nn;
         _chain_push_back(nn);
@@ -635,8 +757,12 @@ public:
         }
         return _make_it(nn);
     }
-    iterator insert(pair<Key, T> p) {
-        return _emplace_kv(p.first, p.second);
+    iterator insert(const pair<Key, T>& p) {
+        return _emplace_el(p);
+    }
+    // #1246 — an rvalue `pair` moves into the node.
+    iterator insert(pair<Key, T>&& p) {
+        return _emplace_el(static_cast<pair<Key, T>&&>(p));
     }
 
     // erase(key) removes ALL occurrences with that key.
