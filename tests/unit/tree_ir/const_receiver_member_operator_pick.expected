@@ -1,0 +1,84 @@
+(Module
+  (Class Box
+    (Field v (Int 32 signed))
+    (Field nc (Int 32 signed))
+    (Methods operator* operator* ~Box))
+  (Class Wrap
+    (Field b (Struct Box))
+    (Methods q ~Wrap))
+  (Function Box::operator*
+    (Returns (Reference (Int 32 signed)))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (FieldAccess Box.nc
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function Box::operator*
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Box.v
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function Wrap::q
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Wrap)))
+    (Body
+      (Block
+        (Return
+          (Call operator*
+            (UnaryOp AddrOf
+              (FieldAccess Wrap.b
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local w (Struct Wrap))
+    (Body
+      (Block
+        (Block
+          (VarDecl w)
+          (ExprStmt
+            (Assign
+              (FieldAccess Box.v
+                (FieldAccess Wrap.b
+                  (VarRef w)))
+              (IntConst 7)))
+          (ExprStmt
+            (Assign
+              (FieldAccess Box.nc
+                (FieldAccess Wrap.b
+                  (VarRef w)))
+              (IntConst 99))))
+        (Return
+          (Call q
+            (UnaryOp AddrOf
+              (VarRef w))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Wrap
+              (UnaryOp AddrOf
+                (VarRef w))))))))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block)))
+  (Function Wrap::~Wrap
+    (Returns (Void))
+    (Param this (Pointer (Struct Wrap)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Box
+            (UnaryOp AddrOf
+              (FieldAccess Wrap.b
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

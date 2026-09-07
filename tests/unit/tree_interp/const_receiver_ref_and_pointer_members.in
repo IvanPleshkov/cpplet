@@ -1,0 +1,64 @@
+// #1239 round 2 (review r1 REJECT, probes A / A2 / B): inside a const
+// member function `this` is `const T*`, so an OBJECT member is a const
+// receiver — but a REFERENCE member is still a reference to a non-const
+// referent, and a POINTER member is `P* const`, its pointee non-const
+// ([dcl.ref], [dcl.ptr]). The r1 `ast_receiver_is_const` leg called every
+// data member const there and picked the const overload for `*r`,
+// `r.plus()` and `*(p->in)`: prefix 42 / r1 50 / clang 42.
+// 42 = passed; 50.. = the numbered check.
+struct Box {
+    int v;
+    int nc;
+    int& operator*() { return nc; }
+    const int& operator*() const { return v; }
+    int plus() { return 99; }
+    int plus() const { return 7; }
+};
+struct RefHolder {
+    Box& r;
+    Box obj;
+    int deref() const { return *r; }        // reference member: NON-const → 99
+    int call() const { return r.plus(); }   // member call through it: 99
+    int own() const { return *obj; }        // object member: const → 7
+    int own_call() const { return obj.plus(); }   // 7
+};
+using BR = Box&;                       // round 3 (review r2): the SAME shapes one ALIAS hop away
+using BP = Box*;
+struct AliasHolder {
+    BR r;
+    BP p;
+    int deref() const { return *r; }        // alias to a reference: NON-const → 99
+    int call() const { return r.plus(); }   // 99
+    int through_ptr() const { return **p; } // alias to a pointer: pointee non-const → 99
+};
+struct Mid { Box in; };
+struct PtrHolder {
+    Mid* p;
+    Box* q;
+    Box* const cq;
+    const Box* pc;
+    int through_arrow() const { return *(p->in); }   // pointee non-const → 99
+    int through_star() const { return **q; }         // 99
+    int const_ptr() const { return **cq; }           // `Box* const`: pointee still non-const → 99
+    int ptr_to_const() const { return **pc; }        // `const Box*`: pointee const → 7
+};
+int main() {
+    Box b{7, 99};
+    RefHolder h{b, Box{7, 99}};
+    if (h.deref() != 99) return 50;
+    if (h.call() != 99) return 51;
+    if (h.own() != 7) return 52;
+    if (h.own_call() != 7) return 53;
+    Mid m{{7, 99}};
+    Box i{7, 99};
+    PtrHolder ph{&m, &i, &i, &i};
+    if (ph.through_arrow() != 99) return 54;
+    if (ph.through_star() != 99) return 55;
+    if (ph.const_ptr() != 99) return 56;
+    if (ph.ptr_to_const() != 7) return 57;
+    AliasHolder ah{b, &i};
+    if (ah.deref() != 99) return 58;
+    if (ah.call() != 99) return 59;
+    if (ah.through_ptr() != 99) return 60;
+    return 42;
+}

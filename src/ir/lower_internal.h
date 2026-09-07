@@ -2306,6 +2306,9 @@ private:
     // pointee, but the receiver bound through such a reference is
     // const-qualified for overload-resolution purposes.
     static bool decl_ast_type_is_const(const Node& decl_ast);
+    // #1239 — the member's LOWERED type is a reference or a pointer
+    // (alias-free by construction; needs `lower_type`, so not static).
+    bool member_decl_is_ref_or_pointer(const Declaration& d);
 
     // Is `d` a Variable whose value `eval_int_constexpr` may chase
     // through to its initializer — i.e. one that C++ lets appear in a
@@ -2341,6 +2344,24 @@ private:
     // Same probe for a member-operator node whose receiver is its
     // first child (`a[i]`, `a + b`, `*a`, `a++`). Null-safe. #443.
     bool operand_receiver_is_const(const Node& n);
+
+    // #1239 — [over.match.funcs]/4: the implicit object argument of a
+    // MEMBER operator carries the receiver's cv-qualification, so a
+    // const receiver selects the `const` half of a
+    // `T f() / T f() const` pair. The semantic picker
+    // (`try_member_operator`, overload.cpp) reads that bit off
+    // `infer_type`'s TOP-LEVEL cv only, which is blind to a receiver
+    // whose const comes from the expression SHAPE — a member of a
+    // const object, an implicit/explicit `this->m` inside a const
+    // member function, a `const T*` pointee. Member CALLS never had
+    // the bug because `lower_call_expr` re-picks through
+    // `find_method`; this applies the SAME re-pick to a pinned
+    // operator target, and only ever when the receiver is const and
+    // the pinned target is a non-const member — a settled correct
+    // pick never moves.
+    Function* narrow_op_target_to_const_receiver(Function* target,
+                                                 const Node& n,
+                                                 int call_arg_count);
     // Value category of a method-call receiver: true for an rvalue
     // (prvalue / xvalue), false for an lvalue. Drives ref-qualified
     // (`&` / `&&`) overload selection. CB-162.

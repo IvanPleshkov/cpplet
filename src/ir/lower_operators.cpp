@@ -1765,6 +1765,24 @@ bool Lowerer::is_vbase_slot(Class* cls, std::size_t slot_idx) {
 // ReferenceType layer because `const T&` stores const on the
 // pointee, but the receiver bound through such a reference is
 // const-qualified for overload-resolution purposes.
+// #1239 review (REJECT r1 / r2) — a REFERENCE or POINTER data member does
+// not become a const receiver inside a const member function: `this` is
+// `const T*`, so the MEMBER is const, but a reference is still a reference
+// to a non-const referent and a const pointer (`Mid* const`) still points
+// at a non-const pointee ([dcl.ref], [dcl.ptr]); only an OBJECT (or array)
+// member is itself const there. Decided on the member's LOWERED IR type,
+// which is alias-free by construction — the r1 gate read the SYNTACTIC
+// declared type and let `using BR = Box&; BR r;` through (r2 REJECT); a
+// substituted template parameter (`T r`, `T = Box&`) and cv wrappers
+// (`Box* const p`) fall out the same way.
+bool Lowerer::member_decl_is_ref_or_pointer(const Declaration& d) {
+    if (!d.ast_node || d.ast_node->children.empty() || !d.ast_node->children[0]) {
+        return false;
+    }
+    TypePtr t = lower_type(*d.ast_node->children[0]);
+    return t && (t->kind == TypeKind::Reference || t->kind == TypeKind::Pointer);
+}
+
 bool Lowerer::decl_ast_type_is_const(const Node& decl_ast) {
     if (decl_ast.children.empty() || !decl_ast.children[0]) return false;
     const Node* ty = decl_ast.children[0].get();
@@ -1826,6 +1844,27 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
         case NodeKind::ThisExpr:
             return current_fn_ && current_fn_->is_const_method;
         case NodeKind::NameRef:
+            // #1239 — an UNQUALIFIED name that resolves to a non-static
+            // data member is `(*this).m`: inside a const member function
+            // the implicit object is `const T`, so the member is const
+            // too ([expr.ref]/6 over [class.this]). Without this leg the
+            // shape the explicit `this->m` spelling gets right (the
+            // ThisExpr arm above) silently picked the NON-const half of
+            // a `T f() / T f() const` pair. `mutable` members are
+            // exempt ([dcl.stc]/9), and so is a REFERENCE or POINTER
+            // member: the const reaches the member, not its referent /
+            // pointee (`Box& r; *r` and `Mid* p; p->in` in a const
+            // method are NON-const receivers — the r1 review's A / B).
+            if (expr.resolved_decl
+                && expr.resolved_decl->owning_scope
+                && expr.resolved_decl->owning_scope->kind == ScopeKind::Class
+                && expr.resolved_decl->kind == DeclKind::Variable
+                && !expr.resolved_decl->is_static_member
+                && !expr.resolved_decl->is_mutable_member
+                && current_fn_ && current_fn_->is_const_method
+                && !member_decl_is_ref_or_pointer(*expr.resolved_decl)) {
+                return true;
+            }
             if (expr.resolved_decl && expr.resolved_decl->ast_node) {
                 return decl_ast_type_is_const(
                     *expr.resolved_decl->ast_node);
@@ -1834,26 +1873,14 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
         case NodeKind::UnaryOp:
             // `*p` — pointee const-ness comes from the pointer's
             // own declared type (`const T*` → const pointee).
+            // #1239: delegate to `ast_pointer_deref_is_const`, the one
+            // pointee-const probe — it already covers the `const T*`
+            // NameRef this arm hand-rolled AND the `(*this)` spelling
+            // (const inside a const member function) it missed.
             if (expr.punct_id == PunctuatorId::Star
                 && expr.children.size() == 1
                 && expr.children[0]) {
-                const Node& sub = *expr.children[0];
-                if (sub.kind == NodeKind::NameRef
-                    && sub.resolved_decl
-                    && sub.resolved_decl->ast_node) {
-                    const Node& d = *sub.resolved_decl->ast_node;
-                    if (!d.children.empty() && d.children[0]) {
-                        const Node* ty = d.children[0].get();
-                        if (ty && ty->kind == NodeKind::PointerType
-                            && !ty->children.empty()
-                            && ty->children[0]) {
-                            const Node* in = ty->children[0].get();
-                            return in
-                                && in->kind == NodeKind::QualifiedType
-                                && in->keyword_id == KeywordId::Const;
-                        }
-                    }
-                }
+                return ast_pointer_deref_is_const(*expr.children[0]);
             }
             return false;
         case NodeKind::MemberAccess:
@@ -1864,6 +1891,13 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
             if (expr.children.size() >= 2
                 && expr.children[0] && expr.children[1]) {
                 if (ast_receiver_is_const(*expr.children[0])) return true;
+                // #1239 — `p->m` reads the POINTEE's const, not the
+                // pointer's: `const Box* p; p->m` is a const receiver
+                // even though `p` itself is a non-const pointer.
+                if (expr.punct_id == PunctuatorId::Arrow
+                    && ast_pointer_deref_is_const(*expr.children[0])) {
+                    return true;
+                }
                 const Node& f = *expr.children[1];
                 if (f.kind == NodeKind::NameRef
                     && f.resolved_decl && f.resolved_decl->ast_node) {
@@ -1917,6 +1951,26 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
 bool Lowerer::operand_receiver_is_const(const Node& n) {
     if (n.children.empty() || !n.children[0]) return false;
     return ast_receiver_is_const(*n.children[0]);
+}
+
+// #1239 — see the contract note on the declaration in
+// lower_internal.h. One re-pick, shared by every operator binder
+// that can inherit a pinned target from the semantic resolver.
+Function* Lowerer::narrow_op_target_to_const_receiver(Function* target,
+                                                      const Node& n,
+                                                      int call_arg_count) {
+    if (!target || target->is_const_method || !target->owning_class) {
+        return target;
+    }
+    if (!operand_receiver_is_const(n)) return target;
+    bool ambig = false;
+    Function* c = find_method(target->owning_class, target->name, ambig,
+                              /*receiver_is_const=*/true, call_arg_count);
+    // Only a genuinely const-qualified sibling replaces the pin; when
+    // the class declares no const overload the call is ill-formed in
+    // C++ and cpplet has no validate pass for it yet, so the target
+    // is left exactly as it was (silence, not a wrong-overload move).
+    return (c && c->is_const_method) ? c : target;
 }
 
 bool Lowerer::ast_receiver_is_rvalue(const Node& expr) {

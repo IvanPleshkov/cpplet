@@ -1,0 +1,110 @@
+// #1239 — [over.match.funcs]/4: the implicit object argument of a
+// MEMBER OPERATOR carries the receiver's cv-qualification, so a const
+// receiver selects the `const` half of a `T f() / T f() const` pair.
+// Every overload pair below returns `v` from the const member and `nc`
+// from the non-const one, so the VALUE names which one ran.
+struct Box {
+    int v;
+    int nc;
+    int& operator*() { return nc; }
+    const int& operator*() const { return v; }
+    int& operator[](int) { return nc; }
+    const int& operator[](int) const { return v; }
+    int& operator()() { return nc; }
+    const int& operator()() const { return v; }
+    int operator+(int) { return 99; }
+    int operator+(int) const { return 7; }
+    Box* operator->() { return this; }
+    const Box* operator->() const { return this; }
+    int plus() { return 99; }
+    int plus() const { return 7; }
+};
+
+template <class T> struct TBox {
+    T v;
+    T nc;
+    T& operator*() { return nc; }
+    const T& operator*() const { return v; }
+};
+
+using CBox = const Box;
+
+struct Holder {
+    Box b;
+    TBox<int> t;
+    // The receiver's const comes from the ENCLOSING const member
+    // function, in each of the three spellings of the implicit object.
+    int implicit_deref() const { return *b; }
+    int arrow_deref() const { return *this->b; }
+    int paren_deref() const { return *(*this).b; }
+    int implicit_call() const { return b.plus(); }
+    int paren_call() const { return (*this).b.plus(); }
+    int implicit_sub() const { return b[0]; }
+    int implicit_paren_op() const { return b(); }
+    int implicit_plus() const { return b + 0; }
+    int template_deref() const { return *t; }
+};
+
+struct Self {
+    int v;
+    int nc;
+    int& operator*() { return nc; }
+    const int& operator*() const { return v; }
+    int star_this() const { return *(*this); }
+    int deref_this() const { return **this; }
+};
+
+int main() {
+    // --- a const OBJECT receiver (the issue's own shape) ---
+    const Box b{7, 99};
+    if (*b != 7) return 50;                  // 50: `*b` on a const object
+    CBox ab{7, 99};
+    if (*ab != 7) return 51;                 // 51: through a const alias
+    const Box& rb = b;
+    if (*rb != 7) return 52;                 // 52: through `const Box&`
+    const Box* pb = &b;
+    if (**pb != 7) return 53;                // 53: through `const Box*`
+    if (pb->plus() != 7) return 54;          // 54: `p->m()` reads the POINTEE
+    if (b[0] != 7) return 55;                // 55: operator[]
+    if (b() != 7) return 56;                 // 56: operator()
+    if (b + 0 != 7) return 57;               // 57: binary operator+
+    if (b->v != 7) return 58;                // 58: operator->
+
+    // --- a member of a const object ---
+    const Holder ch{{7, 99}, {7, 99}};
+    if (*ch.b != 7) return 59;               // 59: `*cw.b`
+    if (ch.b[0] != 7) return 60;             // 60
+    if (ch.b() != 7) return 61;              // 61
+    if (ch.b + 0 != 7) return 62;            // 62
+    if (ch.b.plus() != 7) return 63;         // 63
+    if (*ch.t != 7) return 64;               // 64: a class-template instance
+
+    // --- the const comes from the enclosing const member function ---
+    Holder h{{7, 99}, {7, 99}};
+    if (h.implicit_deref() != 7) return 65;  // 65: implicit `this->b`
+    if (h.arrow_deref() != 7) return 66;     // 66: `*this->b`
+    if (h.paren_deref() != 7) return 67;     // 67: `*(*this).b`
+    if (h.implicit_call() != 7) return 68;   // 68: implicit member CALL
+    if (h.paren_call() != 7) return 69;      // 69: `(*this).b.plus()`
+    if (h.implicit_sub() != 7) return 70;    // 70
+    if (h.implicit_paren_op() != 7) return 71;  // 71
+    if (h.implicit_plus() != 7) return 72;   // 72
+    if (h.template_deref() != 7) return 73;  // 73
+    Self s{7, 99};
+    if (s.star_this() != 7) return 74;       // 74: `*(*this)` on itself
+    if (s.deref_this() != 7) return 75;      // 75: `**this`
+
+    // --- a NON-const receiver must still pick the non-const half ---
+    Box m{7, 99};
+    if (*m != 99) return 76;                 // 76
+    if (m[0] != 99) return 77;               // 77
+    if (m() != 99) return 78;                // 78
+    if (m + 0 != 99) return 79;              // 79
+    if (m.plus() != 99) return 80;           // 80
+    Holder nh{{7, 99}, {7, 99}};
+    if (*nh.b != 99) return 81;              // 81: member of a NON-const object
+    TBox<int> tm{7, 99};
+    if (*tm != 99) return 82;                // 82
+
+    return 42;
+}

@@ -1013,7 +1013,10 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 }
         }
     }
-    return target;
+    // #1239 — a member binary operator takes the LHS as its implicit
+    // object argument (arity 1: the RHS is the only explicit param).
+    return narrow_op_target_to_const_receiver(target, n,
+                                              /*call_arg_count=*/1);
 }
 
 // #647 — [class.copy.assign]/1 + [over.match.oper]/3: a class's OWN
@@ -1825,7 +1828,15 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
             }
         }
     }
-    return target;
+    // #1239 — the implicit object argument's cv-qualification is part
+    // of the pick. Arity is 0 for the prefix/plain unary operators and
+    // 1 for the postfix `a++` / `a--` form (its synthetic `int`).
+    const bool postfix_form =
+        n.kind == NodeKind::PostfixUnaryOp
+        && (n.punct_id == PunctuatorId::PlusPlus
+             || n.punct_id == PunctuatorId::MinusMinus);
+    return narrow_op_target_to_const_receiver(target, n,
+                                              postfix_form ? 1 : 0);
 }
 
 // Two-pass refactor (slice 5 — member-call pinned target).
@@ -1866,7 +1877,12 @@ Function* Lowerer::resolve_subscript_target(const Node& n) {
         return nullptr;
     }
     auto it = fn_ast_to_ir_.find(NodeKey{&fn_ast});
-    return (it != fn_ast_to_ir_.end()) ? it->second : nullptr;
+    if (it == fn_ast_to_ir_.end()) return nullptr;
+    // #1239 — `a[i]` takes `a` as the implicit object argument; the
+    // explicit arity is the index count (one per child after the base,
+    // C++23 multi-index included).
+    return narrow_op_target_to_const_receiver(
+        it->second, n, static_cast<int>(n.children.size()) - 1);
 }
 
 }  // namespace detail

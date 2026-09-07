@@ -1,0 +1,17 @@
+// #1239 — the receiver of `*b` inside a const member function is the
+// const `*this`, so the CONST `operator*` is the target. The two
+// overloads differ in return CATEGORY (`int&` vs `int`), which is what
+// makes the pick visible in the IR: picking the const, by-value one
+// means the `Call` result is already a prvalue and carries no
+// `LValueToRValue`. Before the fix this dump wrapped the call in one.
+struct Box {
+    int v;
+    int nc;
+    int& operator*() { return nc; }
+    int operator*() const { return v; }
+};
+struct Wrap {
+    Box b;
+    int q() const { return *b; }
+};
+int main() { Wrap w{{7, 99}}; return w.q(); }
