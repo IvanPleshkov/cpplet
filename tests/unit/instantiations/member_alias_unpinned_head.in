@@ -1,0 +1,41 @@
+// #1213 — the re-entry key of a `Head::member` expansion must never
+// come down to the head's BARE TEXT. `a::Tr` and `b::Tr`, each used
+// unqualified inside its own namespace, spell one string; sharing one
+// expansion key would cut a legitimate chain (and, since #1212, report
+// a cycle that is not there).
+//
+// The head is PINNED here — the resolver pins `Tr` to its own
+// namespace's primary — so the guard keys on the Declaration and the
+// two chains stay apart: the golden must show TWO different Box
+// instances, `Box<char*>` (through `a::Tr`) and `Box<char**>`
+// (through `b::Tr`), and one `Tr<char>` instance per namespace. When
+// a head carries NO pin and no written qualifier there is nothing
+// left to tell the two apart, and `MemberExpansionGuard` refuses the
+// expansion instead of keying on the text (loud under
+// CPPLET_DBG_KEYS=1); the key then keeps the alias spelling, which is
+// a lost reduction, never a wrong type.
+//
+// NOT part of this fix, and visible in the golden: only ONE
+// `Tr<char>` instance is filed for the two namespaces' primaries —
+// the CLASS instance key drops the enclosing namespace of the primary
+// itself (#989 qualified template ARGUMENTS, not heads). Do not bless
+// that away as intended; it is a separate pre-existing bug.
+template <class T> struct Box { T v; };
+
+namespace a {
+template <class T> struct Tr { using p = T*; };
+Box<typename Tr<char>::p> mk() { return Box<typename Tr<char>::p>(); }
+}  // namespace a
+
+namespace b {
+template <class T> struct Tr { using p = T**; };
+Box<typename Tr<char>::p> mk() { return Box<typename Tr<char>::p>(); }
+}  // namespace b
+
+int main() {
+    auto x = a::mk();
+    auto y = b::mk();
+    (void)x;
+    (void)y;
+    return 0;
+}

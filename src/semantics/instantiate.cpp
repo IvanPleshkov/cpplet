@@ -2471,6 +2471,18 @@ NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st) {
     // …>` next to `basic_string<char, …>`). The `decay<int>::type`
     // arm above stays strict — nothing re-reduces a class-member
     // qualified name.
+    //
+    // #1204 — the same valve seen from the member-alias-chain side. The strict mode's reason ("nothing downstream re-reduces
+    // it") stopped being true with #1241 part 1: BOTH peel arms of the
+    // canonical engine now hand the peeled target to
+    // `spell_arg_via_hook`, so an alias-TEMPLATE result (`using at =
+    // Wrap<typename A<T>::z>` reducing to `Wrap<int*>`) is reduced to
+    // `int**` before it can reach a key. Refusing it kept the whole
+    // reduction instead, and the instance was filed under the alias
+    // vocabulary `Box<AT<int>::at>` beside the real `Box<int**>` —
+    // two keys for one type. Everything else stays refused: the valve
+    // accepts only what `try_reduce_alias_template_id` itself can
+    // reduce, `decay<int>::type` included in the refusal.
     if (!rep || !tree_is_fully_reduced(*rep, &st)) return nullptr;
     return rep;
 }

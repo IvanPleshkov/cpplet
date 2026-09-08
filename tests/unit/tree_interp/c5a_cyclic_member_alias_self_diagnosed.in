@@ -1,0 +1,24 @@
+// #1212 — the shortest cycle: an instance member alias whose target
+// is ITSELF, `W<T>::q = typename W<T>::q`. Sibling of
+// c5a_cyclic_member_alias_mutual_diagnosed.in (two classes) and
+// c5a_cyclic_member_alias_three_diagnosed.in (three).
+//
+// ILL-FORMED — clang: "no type named 'q' in 'W<T>'". Until #1212
+// cpplet ACCEPTED it and ran the program (exit 42): C-5a's
+// `canonical::MemberExpansionGuard` cut the endless expansion but said
+// nothing, so the key merely kept the alias spelling. The cut now
+// records the cycle and `Compiler::run_pipeline` drains the store into
+// the Diagnostics sink one segment before GATE 2, so the TU is
+// rejected and nothing lowers or runs.
+//
+// This test still pins TERMINATION as its predecessor did: without the
+// guard the reduction substitutes `W<int>::q` into `W<int>::q` without
+// end (round 3 of #1193 ran >8 minutes with RSS climbing), and a
+// TIMEOUT (exit 124) is the regression to watch for.
+template <class T> struct W { using q = typename W<T>::q; };
+template <class T> struct Box { int v; };
+int main() {
+    Box<typename W<int>::q> b;
+    b.v = 42;
+    return b.v;
+}

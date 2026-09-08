@@ -1,0 +1,23 @@
+// #1204 — the KEY the crossing-back member-alias chain is filed
+// under. `A<int>::x` -> `B<int>::y` -> `A<int>::z` = `int*`, so the
+// instance must be `Box<int*>` and there must be exactly ONE Box
+// instance: the golden is the pin the behavioural twin
+// (tree_interp/member_alias_chain_crosses_back) cannot state.
+// Before the fix this read `Box<A<int>::x>` — the instance's alias
+// vocabulary — and a second use site spelling `Box<int*>` got a
+// SECOND instance of one type (the #1040 shape).
+template <class T> struct B;
+template <class T> struct A {
+    using z = T*;
+    using x = typename B<T>::y;
+};
+template <class T> struct B { using y = typename A<T>::z; };
+template <class T> struct Box { T v; };
+int main() {
+    Box<typename A<int>::x> b;
+    Box<int*> c;
+    int i = 7;
+    b.v = &i;
+    c.v = &i;
+    return 0;
+}

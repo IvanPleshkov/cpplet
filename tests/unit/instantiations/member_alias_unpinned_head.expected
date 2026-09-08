@@ -1,0 +1,173 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef v dependent)))))
+  (NamespaceDecl
+    (NameRef a)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (ClassDecl struct
+          (NameRef Tr)
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef p dependent)
+              (PointerType
+                (NameRef T dependent))))))
+      (FuncDef
+        (TemplateId
+          (NameRef Box -> Box@23:20)
+          (TemplateArgList
+            (QualifiedName
+              (TemplateId
+                (NameRef Tr -> Tr@26:20)
+                (TemplateArgList
+                  (BuiltinType char)))
+              (NameRef p))))
+        (NameRef mk)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (CallExpr
+              (TemplateId
+                (NameRef Box -> Box@23:20)
+                (TemplateArgList
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef Tr -> Tr@26:20)
+                      (TemplateArgList
+                        (BuiltinType char)))
+                    (NameRef p))))
+              (ArgList)))))))
+  (NamespaceDecl
+    (NameRef b)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (ClassDecl struct
+          (NameRef Tr)
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef p dependent)
+              (PointerType
+                (PointerType
+                  (NameRef T dependent)))))))
+      (FuncDef
+        (TemplateId
+          (NameRef Box -> Box@23:20)
+          (TemplateArgList
+            (QualifiedName
+              (TemplateId
+                (NameRef Tr -> Tr@31:20)
+                (TemplateArgList
+                  (BuiltinType char)))
+              (NameRef p))))
+        (NameRef mk)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (CallExpr
+              (TemplateId
+                (NameRef Box -> Box@23:20)
+                (TemplateArgList
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef Tr -> Tr@31:20)
+                      (TemplateArgList
+                        (BuiltinType char)))
+                    (NameRef p))))
+              (ArgList)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@23:20)
+          (TemplateArgList
+            (QualifiedName
+              (TemplateId
+                (NameRef Tr -> Tr@26:20)
+                (TemplateArgList
+                  (BuiltinType char)))
+              (NameRef p))))
+        (NameRef x)
+        (CallExpr -> mk@27:1
+          (QualifiedName -> mk@27:1
+            (NameRef a -> a@25:1)
+            (NameRef mk -> mk@27:1))
+          (ArgList)))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@23:20)
+          (TemplateArgList
+            (QualifiedName
+              (TemplateId
+                (NameRef Tr -> Tr@31:20)
+                (TemplateArgList
+                  (BuiltinType char)))
+              (NameRef p))))
+        (NameRef y)
+        (CallExpr -> mk@32:1
+          (QualifiedName -> mk@32:1
+            (NameRef b -> b@30:1)
+            (NameRef mk -> mk@32:1))
+          (ArgList)))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef x -> x@36:5)))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (NameRef y -> y@37:5)))
+      (ReturnStmt
+        (IntegerLit 0)))))
+
+== Instance: Box<char*> ==
+(ClassDecl struct
+  (NameRef Box<char*>)
+  (ClassBody struct
+    (VarDecl
+      (QualifiedName
+        (TemplateId
+          (NameRef Tr -> Tr@26:20)
+          (TemplateArgList
+            (BuiltinType char)))
+        (NameRef p))
+      (NameRef v))))
+
+== Instance: Tr<char> ==
+(ClassDecl struct
+  (NameRef Tr<char>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef p -> p@26:32)
+      (PointerType
+        (BuiltinType char)))))
+
+== Instance: Box<char**> ==
+(ClassDecl struct
+  (NameRef Box<char**>)
+  (ClassBody struct
+    (VarDecl
+      (QualifiedName
+        (TemplateId
+          (NameRef Tr -> Tr@31:20)
+          (TemplateArgList
+            (BuiltinType char)))
+        (NameRef p))
+      (NameRef v))))
+

@@ -656,6 +656,10 @@ int Compiler::run_pipeline(Stage stop) {
     // would otherwise leak the previous compilation's counters and
     // AST pointers into this one.
     reset_instantiation_process_state();
+    // #1212 — same reason, for the cyclic-member-alias store the
+    // canonical engine fills: a `--program` run drives one pipeline per
+    // TU and must not inherit the previous TU's reports.
+    canonical::clear_member_alias_cycles();
 
     // Per-phase timing, opt-in via `CPPLET_PHASE_TIMING=1`. Now uniform
     // across every mode (previously only dump_tree_ir/execute); when the
@@ -1178,6 +1182,24 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("resolve_coroutine_promise_types", resolve_coroutine_promise_types(st, *root, diagnostics_));
     STEP("lower_coroutines", lower_coroutines(st, *root, diagnostics_));
     STEP("resolve_auto_types#coro", resolve_auto_types_with_instances(st, *root, registry));
+
+    // #1212 — the cyclic member aliases the canonical engine met while
+    // spelling keys. `A<T>::x = typename B<T>::y` with `B<T>::y =
+    // typename A<T>::x` is ill-formed ([temp.alias]; clang: "no type
+    // named 'x' in 'A<int>'"), and before this drain cpplet cut the
+    // expansion silently and RAN the program. The engine records
+    // instead of reporting — it is a speller, it has no sink and must
+    // not acquire one — so the pipeline turns each report into an
+    // error here, one segment before GATE 2, which is what stops
+    // lowering and execution (#299). Every dump stage below sees it
+    // too, so `--dump-instantiations` on a cyclic TU exits 1.
+    for (const canonical::MemberAliasCycleReport& cyc :
+             canonical::member_alias_cycles()) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(cyc.line);
+        loc.column = static_cast<std::uint32_t>(cyc.column);
+        diagnostics_.error(loc, cyc.message);
+    }
 
     // Modes that stop after CORO with their own AST / symbol output.
     if (stop == Stage::ResolvedAst) {

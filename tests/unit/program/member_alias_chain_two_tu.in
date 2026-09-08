@@ -1,0 +1,19 @@
+// #1204 — two TUs and one chained member alias: TU 1 writes the
+// per-specialization static through `ChainBox<MA<int>::x>`, this TU
+// reads it through `ChainBox<int*>`. The chain crosses back into the
+// first instance (`MA<int>::x` -> `MB<int>::y` -> `MA<int>::z` =
+// `int*`), so both spellings must key ONE instance with ONE static;
+// two keys give this TU a fresh 0.
+#include "aux_member_alias_chain_shared.h"
+
+int tu1_set();
+
+int main() {
+    if (tu1_set() != 7) return 50;              // 50: TU 1 wrote its own static
+    if (ChainBox<int*>::n != 7) return 51;      // 51: one instance across TUs
+    int i = 3;
+    ChainBox<typename MA<int>::x> b;
+    b.v = &i;
+    if (*b.v != 3) return 52;                   // 52: the peeled type still works
+    return 42;                                  // 42: ran to the end
+}

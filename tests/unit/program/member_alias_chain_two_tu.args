@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_member_alias_chain.cpp
+-I
+tests/unit/program

@@ -1,0 +1,2 @@
+<unknown>:17:18: error: cyclic member alias `A<int>::x`: its target chain returns to itself (A<int>::x -> B<int>::y -> A<int>::x)
+<unknown>:13:50: error: cyclic member alias `B<int>::y`: its target chain returns to itself (B<int>::y -> A<int>::x -> B<int>::y)

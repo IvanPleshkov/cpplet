@@ -504,6 +504,14 @@ private:
 //     qualified text (every component the source wrote), never to the
 //     bare head name; a fallback collision costs a lost reduction,
 //     never a wrong type.
+//   * #1213 — and when there is nothing BUT the bare head name (no
+//     pin, no qualifier written), the guard REFUSES the expansion
+//     rather than key on that text: `a::Tr` and `b::Tr` written
+//     unqualified in their own namespaces are one string, and since
+//     #1212 a collision is not a lost reduction any more, it is a
+//     WRONG compile error. `cycle()` is true for a refusal too, so
+//     the caller answers nullptr and the key keeps the alias
+//     spelling; the refusal is loud under CPPLET_DBG_KEYS=1.
 //
 // NO depth backstop, deliberately — the same rule as the guard above.
 // A numeric bound silently spells a bare alias name into a key (a
@@ -524,6 +532,28 @@ private:
     bool cycle_ = false;
     bool entered_ = false;
 };
+
+// #1212 — one ill-formed cyclic member alias, as the guard above saw
+// it. The guard cannot report it itself: it runs inside a SPELLING,
+// which has no Diagnostics sink and may not have one (a speller that
+// diagnoses is a speller that changes the program it describes). So it
+// records, deduplicated by the re-entry identity, and the pipeline
+// drains the store into the sink at the segment gate — an error there
+// rejects the TU exactly like a `validate_*` pass, before anything
+// lowers or runs (#299).
+struct MemberAliasCycleReport {
+    std::string message;
+    std::size_t line = 0;
+    std::size_t column = 0;
+};
+
+// The cycles seen since the last clear, in order of first sighting.
+const std::vector<MemberAliasCycleReport>& member_alias_cycles();
+
+// Dropped by `Compiler::run_pipeline` at the start of every run, so a
+// nested pipeline (`--program`'s per-TU runs) never inherits another
+// TU's reports.
+void clear_member_alias_cycles();
 
 // C-5a (#1193) — the ONE piece of environment the engine needs, and
 // there is exactly ONE: `Head::member` -> the member's TYPE.

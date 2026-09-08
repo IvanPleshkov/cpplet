@@ -1,0 +1,20 @@
+// #1212 — a CYCLIC pair of instance member aliases: `A<T>::x` is
+// `B<T>::y` is `A<T>::x`. ILL-FORMED (clang: "no type named 'x' in
+// 'A<int>'"), and until #1212 cpplet accepted it and ran the program.
+//
+// Both members of the cycle are reported, each once: every alias on
+// the ring is itself ill-formed, and naming only the one the spelling
+// happened to enter first would point at whichever use site came
+// first in the file. The message names the alias and the ring.
+//
+// TERMINATION is still pinned here (the `MemberExpansionGuard` cut,
+// see the self twin): a TIMEOUT — exit 124 — is the other regression.
+template <class T> struct B;
+template <class T> struct A { using x = typename B<T>::y; };
+template <class T> struct B { using y = typename A<T>::x; };
+template <class T> struct Box { int v; };
+int main() {
+    Box<typename A<int>::x> b;
+    b.v = 42;
+    return b.v;
+}

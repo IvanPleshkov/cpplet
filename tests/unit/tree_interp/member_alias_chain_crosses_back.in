@@ -1,0 +1,99 @@
+// #1204 — a member-alias chain that crosses BACK into the first
+// instance (`A<int>::x` -> `B<int>::y` -> `A<int>::z` = `int*`) must
+// peel all the way to `int*`, so the instance is filed under
+// `Box<int*>` and the two spellings name ONE type.
+//
+// The pin is the per-specialization STATIC: written through one
+// spelling, read through the other. Two keys for one type (the #1040
+// shape) mean two instances, two statics and a 0 where a 7 was
+// written. The key itself is pinned by the instantiations golden
+// member_alias_chain_key.
+//
+// Before the fix `canonical::peel_alias_target` returned at its
+// `if (!hd || !hd->ast_node)` line — a class-scope member alias
+// carries no namespace-scope pin — so the C-5a instance-member leg
+// BELOW that line was unreachable for the `Inst::member` entry shape
+// and every chain here kept the alias vocabulary
+// (`Box<A<int>::x>`). clang: 42.
+template <class T> struct B;
+template <class T> struct A {
+    using z = T*;
+    using x = typename B<T>::y;      // A -> B -> A, three hops
+};
+template <class T> struct B { using y = typename A<T>::z; };
+
+// Three instances, five hops: C -> D -> E -> D -> C.
+template <class T> struct D;
+template <class T> struct E;
+template <class T> struct C {
+    using w = T&;
+    using v = typename D<T>::d;
+};
+template <class T> struct D {
+    // `dd` FIRST: `E<T>::e` names it while `D<T>` is still being
+    // instantiated, so it has to be declared by then (clang: "no type
+    // named 'dd' in 'D<char>'" otherwise).
+    using dd = typename C<T>::w;
+    using d = typename E<T>::e;
+};
+template <class T> struct E { using e = typename D<T>::dd; };
+
+// A member alias reached through a BASE class.
+template <class T> struct BaseM { using bt = T*; };
+template <class T> struct Derived : BaseM<T> {};
+
+// A hop through an alias TEMPLATE.
+template <class U> using Wrap = U*;
+template <class T> struct AT { using at = Wrap<typename A<T>::z>; };
+
+// A hop through a PARTIAL specialization.
+template <class T> struct P;
+template <class T> struct P<T*> { using u = T; };
+template <class T> struct PC { using pc = typename P<typename A<T>::z>::u; };
+
+// A chain whose LAST hop is a NON-TYPE member: the widened peel must
+// leave it alone (`NT<int>::k` is a value, not a type).
+template <class T> struct NT { static constexpr int k = 3; };
+template <int N> struct Arr { static int n; };
+template <int N> int Arr<N>::n = 0;
+
+template <class T> struct Box {
+    T v;
+    static int n;
+};
+template <class T> int Box<T>::n = 0;
+
+int main() {
+    // 1 — the #1204 chain: A<int>::x is int*.
+    Box<int*>::n = 7;
+    if (Box<typename A<int>::x>::n != 7) return 50;
+
+    // 2 — five hops across three instances: C<char>::v is char&.
+    Box<char&>::n = 8;
+    if (Box<typename C<char>::v>::n != 8) return 51;
+
+    // 3 — a member alias inherited from a base.
+    Box<long*>::n = 9;
+    if (Box<typename Derived<long>::bt>::n != 9) return 52;
+
+    // 4 — a hop through an alias template: AT<int>::at is int**.
+    Box<int**>::n = 10;
+    if (Box<typename AT<int>::at>::n != 10) return 53;
+
+    // 5 — a hop through a partial specialization: PC<int>::pc is int.
+    Box<int>::n = 11;
+    if (Box<typename PC<int>::pc>::n != 11) return 54;
+
+    // 6 — the value still round-trips through the peeled type.
+    int i = 5;
+    Box<typename A<int>::x> b;
+    b.v = &i;
+    if (*b.v != 5) return 55;
+
+    // 7 — a non-type member is still a VALUE: Arr<NT<int>::k> is
+    // Arr<3>, never a type spelling.
+    Arr<3>::n = 12;
+    if (Arr<NT<int>::k>::n != 12) return 56;
+
+    return 42;
+}

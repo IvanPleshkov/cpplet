@@ -439,10 +439,84 @@ void append_member_shape(const Node& n, std::string& out) {
     out += ')';
 }
 
+// #1212 — a READABLE spelling of a type node, for the cycle message
+// only. Deliberately NOT the canonical speller: it must never re-enter
+// the peel it is reporting on, and a diagnostic is allowed to be
+// approximate where a key may not be.
+bool spell_builtin_type(const Node& n, std::string& out);
+
+void append_member_display(const Node& n, std::string& out) {
+    switch (n.kind) {
+        case NodeKind::BuiltinType:
+            // A builtin's name lives in `keyword_id`, not in `text`
+            // (`int` spelled from an empty `text` printed `W<>`).
+            if (!spell_builtin_type(n, out)) out += '?';
+            return;
+        case NodeKind::TemplateId: {
+            if (!n.children.empty() && n.children[0]) {
+                append_member_display(*n.children[0], out);
+            }
+            out += '<';
+            if (n.children.size() >= 2 && n.children[1]) {
+                bool first = true;
+                for (const auto& a : n.children[1]->children) {
+                    if (!first) out += ", ";
+                    first = false;
+                    if (a) append_member_display(*a, out);
+                }
+            }
+            out += '>';
+            return;
+        }
+        case NodeKind::QualifiedName: {
+            bool first = true;
+            for (const auto& c : n.children) {
+                if (!first) out += "::";
+                first = false;
+                if (c) append_member_display(*c, out);
+            }
+            return;
+        }
+        case NodeKind::PointerType:
+            if (!n.children.empty() && n.children[0]) {
+                append_member_display(*n.children[0], out);
+            }
+            out += '*';
+            return;
+        default:
+            if (!n.text.empty()) {
+                out.append(n.text.data(), n.text.size());
+            } else if (!n.children.empty() && n.children[0]) {
+                append_member_display(*n.children[0], out);
+            }
+            return;
+    }
+}
+
+// One expansion in progress: its re-entry IDENTITY (the key) and the
+// readable spelling #1212's message names it by.
+struct ActiveMemberExpansion {
+    std::string ident;
+    std::string display;
+};
+
 // The expansions in progress, by that identity. See the header.
-std::vector<std::string>& member_expansion_active() {
-    static std::vector<std::string> active;
+std::vector<ActiveMemberExpansion>& member_expansion_active() {
+    static std::vector<ActiveMemberExpansion> active;
     return active;
+}
+
+// #1212 — the cycles seen so far, in source order of first sighting,
+// deduplicated by the re-entry identity (one ill-formed alias reported
+// once however many spellings walk into it).
+std::vector<MemberAliasCycleReport>& member_alias_cycle_store() {
+    static std::vector<MemberAliasCycleReport> reports;
+    return reports;
+}
+
+std::vector<std::string>& member_alias_cycle_seen() {
+    static std::vector<std::string> seen;
+    return seen;
 }
 
 // C-5a (#1193) round 5 — the Declaration a `Head::member`'s HEAD
@@ -484,8 +558,16 @@ const ::Declaration* member_head_decl(const Node* head) {
 // key can still collide with another unqualified same-named head; the
 // cost of that is a lost reduction (the guard answers nullptr and the
 // key keeps its alias-vocabulary spelling), never a wrong type.
-void append_member_expansion_key(const Node& qname, std::string& out) {
+// #1213 — `out` gets the key; the return value says whether the key
+// IDENTIFIES the head. `false` means the fallback below would have had
+// to key on the head's BARE text (no pin, no qualifier), which is the
+// one spelling two different templates can share (`a::Tr` and `b::Tr`
+// both written unqualified): the guard refuses such an expansion
+// instead, because a colliding key is a FALSE cycle — and since #1212
+// a false cycle is a compile error, not a lost reduction.
+bool append_member_expansion_key(const Node& qname, std::string& out) {
     const std::size_t n = qname.children.size();
+    bool keyed = true;
     out += "M(";
     const Node* head = (n >= 2) ? qname.children[n - 2].get() : nullptr;
     if (const ::Declaration* hd = member_head_decl(head)) {
@@ -512,6 +594,13 @@ void append_member_expansion_key(const Node& qname, std::string& out) {
         // reach this arm: all 1469 other inputs, both cycle probes,
         // the 12-deep chain and the two-namespace pin take it zero
         // times.
+        //
+        // #1213 — and that shape is exactly what the fallback is
+        // allowed to key: a qualifier the source WROTE separates two
+        // heads. A BARE head (nothing before it in the path) does not,
+        // so the key is reported as NOT identifying and the guard
+        // refuses to use it.
+        keyed = (n >= 3);
         out += 'T';
         for (std::size_t i = 0; i + 1 < n; ++i) {
             if (qname.children[i]) append_member_shape(*qname.children[i], out);
@@ -520,6 +609,7 @@ void append_member_expansion_key(const Node& qname, std::string& out) {
     out += "::";
     if (n != 0 && qname.children.back()) out += qname.children.back()->text;
     out += ')';
+    return keyed;
 }
 
 // C-5a (#1193) — THE LEG. `qn` is a `Head::member` QualifiedName that
@@ -586,15 +676,29 @@ const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
         // the QualifiedName node, not on its leaf; `head_decl` reads
         // whichever of the two the resolver filled in.
         const ::Declaration* hd = head_decl(*cur);
-        if (!hd || !hd->ast_node) return nullptr;
-        const Node& ad = *hd->ast_node;
+        // #1204 — the pin is OPTIONAL for a QualifiedName. `Inst::
+        // member` (`A<int>::x`, `allocator_traits<allocator<char>>::
+        // pointer` written out) carries no pin at all: the member
+        // alias lives at CLASS scope and the #1029 widening is
+        // namespace-scope only, so `head_decl` answers null. Returning
+        // here — which is what the code did before #1204, ahead of the
+        // leg the comment below describes — left the ENTRY shape of
+        // the C-5a leg unreachable and the key on the instance's alias
+        // vocabulary (`Box<A<int>::x>` instead of `Box<int*>`). A
+        // NameRef with no pin still stops: the leg reduces `Head::
+        // member` shapes only.
         const Node* tgt = nullptr;
-        if (ad.kind == NodeKind::UsingAliasDecl
-            && ad.children.size() >= 2) {
-            tgt = ad.children[1].get();
-        } else if (ad.kind == NodeKind::TypedefDecl
-                   && ad.children.size() >= 2) {
-            tgt = ad.children[0].get();
+        if (hd && hd->ast_node) {
+            const Node& ad = *hd->ast_node;
+            if (ad.kind == NodeKind::UsingAliasDecl
+                && ad.children.size() >= 2) {
+                tgt = ad.children[1].get();
+            } else if (ad.kind == NodeKind::TypedefDecl
+                       && ad.children.size() >= 2) {
+                tgt = ad.children[0].get();
+            }
+        } else if (cur->kind != NodeKind::QualifiedName) {
+            return nullptr;
         }
         // C-5a (#1193) — the ENTRY shape of the same leg: a
         // QualifiedName that names no alias at all may still be
@@ -711,37 +815,83 @@ AliasExpansionGuard::~AliasExpansionGuard() {
 // of its arguments and the member name.
 MemberExpansionGuard::MemberExpansionGuard(const Node& qname) {
     std::string ident;
-    append_member_expansion_key(qname, ident);
-    std::vector<std::string>& active = member_expansion_active();
-    if (std::find(active.begin(), active.end(), ident) != active.end()) {
+    const bool keyed = append_member_expansion_key(qname, ident);
+    std::string display;
+    append_member_display(qname, display);
+    std::vector<ActiveMemberExpansion>& active = member_expansion_active();
+    // #1213 — an UNKEYABLE head (no pin and no qualifier the source
+    // wrote) would be keyed on its bare text, which two same-named
+    // templates in two namespaces share. Refuse the expansion instead
+    // of keying on that: the cost is one lost reduction (the key keeps
+    // the alias spelling, exactly as it did before C-5a), where the
+    // cost of the collision would be a WRONG cycle — and, since #1212,
+    // a wrong compile error. Loud under CPPLET_DBG_KEYS=1.
+    if (!keyed) {
         cycle_ = true;
         if (keydbg::enabled()) {
-            std::string where;
-            if (qname.children.size() >= 2) {
-                const Node* h =
-                    qname.children[qname.children.size() - 2].get();
-                const Node* l = qname.children.back().get();
-                if (h && !h->children.empty() && h->children[0]) {
-                    where += h->children[0]->text;
-                } else if (h) {
-                    where += h->text;
-                }
-                where += "::";
-                if (l) where += l->text;
-            } else {
-                where = "?";
-            }
             std::fprintf(stderr,
-                         "[instance-member] cycle cut on `%s` at %zu:%zu — "
-                         "that shape is already expanding; key keeps the "
-                         "alias spelling\n",
-                         where.c_str(), qname.start_loc.line,
+                         "[instance-member] refused `%s` at %zu:%zu — the "
+                         "head carries no declaration pin and no written "
+                         "qualifier, so its re-entry key would be bare "
+                         "text (#1213); no reduction, key keeps the alias "
+                         "spelling\n",
+                         display.c_str(), qname.start_loc.line,
                          qname.start_loc.column);
         }
         return;
     }
-    active.push_back(std::move(ident));
+    auto at = std::find_if(active.begin(), active.end(),
+                           [&ident](const ActiveMemberExpansion& a) {
+                               return a.ident == ident;
+                           });
+    if (at != active.end()) {
+        cycle_ = true;
+        // #1212 — a re-entry on the SAME `Head::member` identity means
+        // the alias's target chain leads back to the alias: the
+        // program is ill-formed ([temp.alias]; clang says "no type
+        // named 'x' in 'A<int>'"). Before #1212 the cut was silent and
+        // the program RAN. Report it once per identity; the pipeline
+        // drains the store into the Diagnostics sink, so the TU is
+        // rejected at the next segment gate and nothing lowers or runs
+        // on it.
+        std::vector<std::string>& seen = member_alias_cycle_seen();
+        if (std::find(seen.begin(), seen.end(), ident) == seen.end()) {
+            seen.push_back(ident);
+            std::string chain;
+            for (auto it = at; it != active.end(); ++it) {
+                chain += it->display;
+                chain += " -> ";
+            }
+            chain += display;
+            MemberAliasCycleReport rep;
+            rep.message = "cyclic member alias `" + display
+                          + "`: its target chain returns to itself ("
+                          + chain + ")";
+            rep.line = qname.start_loc.line;
+            rep.column = qname.start_loc.column;
+            member_alias_cycle_store().push_back(std::move(rep));
+        }
+        if (keydbg::enabled()) {
+            std::fprintf(stderr,
+                         "[instance-member] cycle cut on `%s` at %zu:%zu — "
+                         "that shape is already expanding; key keeps the "
+                         "alias spelling\n",
+                         display.c_str(), qname.start_loc.line,
+                         qname.start_loc.column);
+        }
+        return;
+    }
+    active.push_back({std::move(ident), std::move(display)});
     entered_ = true;
+}
+
+const std::vector<MemberAliasCycleReport>& member_alias_cycles() {
+    return member_alias_cycle_store();
+}
+
+void clear_member_alias_cycles() {
+    member_alias_cycle_store().clear();
+    member_alias_cycle_seen().clear();
 }
 
 MemberExpansionGuard::~MemberExpansionGuard() {

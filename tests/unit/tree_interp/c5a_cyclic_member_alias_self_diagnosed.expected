@@ -1,0 +1,1 @@
+<unknown>:21:18: error: cyclic member alias `W<int>::q`: its target chain returns to itself (W<int>::q -> W<int>::q)

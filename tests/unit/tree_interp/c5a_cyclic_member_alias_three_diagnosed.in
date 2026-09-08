@@ -1,0 +1,19 @@
+// #1212 — a cycle THREE aliases long: `A<T>::x` -> `B<T>::y` ->
+// `C<T>::z` -> `A<T>::x`. ILL-FORMED (clang: "no type named 'x' in
+// 'A<int>'"). The point next to the self and mutual twins is that the
+// guard keys on the `Head::member` IDENTITY, not on chain LENGTH: a
+// legitimate three-hop chain across three instances peels to its type
+// (tree_interp/member_alias_chain_crosses_back, five hops across
+// three instances), while this one re-enters an identity and is
+// rejected.
+template <class T> struct B;
+template <class T> struct C;
+template <class T> struct A { using x = typename B<T>::y; };
+template <class T> struct B { using y = typename C<T>::z; };
+template <class T> struct C { using z = typename A<T>::x; };
+template <class T> struct Box { int v; };
+int main() {
+    Box<typename A<int>::x> b;
+    b.v = 42;
+    return b.v;
+}
