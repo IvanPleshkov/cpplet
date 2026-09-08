@@ -4,4 +4,4 @@
 std::function<std::string()> g;
 struct Base { int a; int b; };
 struct D : Base { int c; };
-int main() { D d{ std::move(g), 5 }; return d.c == 5 ? 42 : 50; }
+int main() { D d{ g(), 5 }; return d.c == 5 ? 42 : 50; }

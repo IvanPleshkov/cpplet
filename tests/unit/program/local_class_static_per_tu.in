@@ -1,0 +1,29 @@
+// #1311 pin — a LOCAL class's method reading a namespace-scope `static`
+// under `--program`, where BOTH TUs spell the same name. #798 tags such
+// a Declaration TU-local and lookup drops it for any other TU; #1292
+// made local-class methods lower for the first time, so this is the
+// first time that filter is exercised from inside one. Each TU's
+// destructor must reach ITS OWN `g_count` — which is exactly why
+// WIDENING the TU filter is never the fix for a "1 candidate" refusal.
+//
+// aux_local_class_static_per_tu.cpp is TU 1 (`g_count` = 100), this
+// file is TU 2 (`g_count` = 200).
+
+static int g_count = 200;
+
+int tu1_bump();
+int tu1_peek();
+
+int tu2_bump() {
+    struct G { ~G() { g_count += 1; } };
+    { G g; }
+    return g_count;
+}
+
+int main() {
+    if (tu1_bump() != 101) return 50;    // 1. TU 1's own static
+    if (tu2_bump() != 201) return 51;    // 2. TU 2's own static
+    if (g_count != 201) return 52;       // 3. TU 2 untouched by TU 1
+    if (tu1_peek() != 101) return 53;    // 4. TU 1 untouched by TU 2
+    return 42;
+}

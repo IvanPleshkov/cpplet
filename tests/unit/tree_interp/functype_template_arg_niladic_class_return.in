@@ -1,0 +1,74 @@
+// #1311 — [temp.arg]/3: "an ambiguity between a type-id and an
+// expression is resolved to a type-id, regardless of the form of the
+// corresponding template-parameter". `Tmpl<S()>` — a NILADIC function
+// type whose return type is a CLASS name — is the one such shape the
+// PARSER cannot decide: `func-type-template-arg`'s strict composer leg
+// declines an empty paren on purpose (guard (d): no type evidence), so
+// the slot falls through to the main fixpoint where `func-call` sits
+// ahead of it and claims `S()` as a CALL. `Tmpl<S(int)>` and
+// `Tmpl<int()>` carry their own evidence and fold as types in the
+// parser, which is why only this one spelling broke.
+//
+// The consequence was silent: the argument stayed an expression in a
+// TYPE slot, no partial specialization matched, `lower_type` answered
+// null for the whole TemplateId, and a GLOBAL of that type was DROPPED
+// by `collect_globals_inner`'s `if (!type) return;` — every use of it
+// then lowered `Placeholder "ambiguous or unresolved name: g (1
+// candidate)"`. That is the shape #1311 was filed on:
+// `std::function<std::string()> g_frame_dump` in
+// src/backends/cps_interp/cps_interp.cpp, whose reader
+// `DumpGuard::~DumpGuard` would have TRAPPED under self-interpretation.
+
+struct S { int v; };
+
+template <class Sig> struct Fn;
+template <class R> struct Fn<R()> { int tag; };
+template <class R, class A> struct Fn<R(A)> { int tag; };
+
+// The #1311 spelling: niladic, CLASS return type.
+Fn<S()> g_niladic_class;
+// The three spellings that already worked — they must keep working.
+Fn<int()> g_niladic_builtin;
+Fn<S(int)> g_args_class;
+Fn<void(S)> g_args_builtin;
+
+// The NTTP negative pin: `compute` names a FUNCTION, not a type, so
+// `Buf<compute()>` must stay a constant-expression CALL.
+constexpr int compute() { return 7; }
+template <int N> struct Buf { int n = N; };
+
+// A type ALIAS head must read as a type-id too.
+using SAlias = S;
+Fn<SAlias()> g_alias;
+
+int main() {
+    // 1. the global of the #1311 type exists and is readable/writable
+    g_niladic_class.tag = 11;
+    if (g_niladic_class.tag != 11) return 50;
+
+    // 2. a LOCAL of the same type
+    Fn<S()> loc;
+    loc.tag = 12;
+    if (loc.tag != 12) return 51;
+
+    // 3. the niladic and the one-parameter spellings pick DIFFERENT
+    //    partial specializations, so they are distinct types
+    g_args_class.tag = 13;
+    if (g_niladic_class.tag != 11) return 52;
+    if (g_args_class.tag != 13) return 53;
+
+    // 4. the builtin-return spellings still lower
+    g_niladic_builtin.tag = 14;
+    g_args_builtin.tag = 15;
+    if (g_niladic_builtin.tag + g_args_builtin.tag != 29) return 54;
+
+    // 5. the NTTP call reading is untouched
+    Buf<compute()> b;
+    if (b.n != 7) return 55;
+
+    // 6. an alias head resolves to a type just the same
+    g_alias.tag = 16;
+    if (g_alias.tag != 16) return 56;
+
+    return 42;
+}

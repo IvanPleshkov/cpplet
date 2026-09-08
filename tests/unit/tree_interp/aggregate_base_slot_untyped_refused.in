@@ -2,9 +2,14 @@
 // no type is refused AT THE BASE SLOT (`lower_class_init.cpp`), not
 // leaked into the brace-elision arm below it.
 //
-// `std::move(g)` here has no type (`g` is a namespace-scope
-// `std::function` cpplet does not resolve — the #997 / #1032 producer
-// family), so the ownership funnel refuses it. Before this commit the
+// `g()` here has no type (calling through a `std::function` does not
+// resolve — the #997 / #1032 producer family), so the ownership funnel
+// refuses it. The producer used to be `std::move(g)` on the same `g`,
+// which was untyped because a `std::function<std::string()>` GLOBAL was
+// dropped whole; #1311 fixed that, so the call — still unresolved — is
+// the producer now. The IR is otherwise byte-identical: the base slot
+// refuses, the Placeholder is discarded as an ExprStmt, and `tag` still
+// lands at its own slot instead of being shifted. Before this commit the
 // two base-slot consumers DROPPED that refusal on the floor: the
 // same-class test they gate on reads `probe->type`, a Placeholder has
 // none, so the value fell through to brace elision
@@ -29,7 +34,7 @@ struct Base { std::function<std::string()> prev; };
 struct Guard : Base { int tag; };
 
 int main() {
-    Guard gd{std::move(g), 7};
+    Guard gd{g(), 7};
     if (gd.tag != 7) return 50;
     return 42;
 }

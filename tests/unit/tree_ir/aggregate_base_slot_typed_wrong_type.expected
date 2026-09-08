@@ -1,0 +1,73 @@
+(Module
+  (Class Other
+    (Field q (Int 32 signed))
+    (Field r (Int 32 signed))
+    (Methods ~Other))
+  (Class Base
+    (Field a (Int 32 signed))
+    (Field b (Int 32 signed))
+    (Methods ~Base))
+  (Class D
+    (Field Base (Struct Base))
+    (Field c (Int 32 signed))
+    (Methods ~Base ~D))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local d (Struct D))
+    (Body
+      (Block
+        (Block
+          (VarDecl d)
+          (ExprStmt
+            (Assign
+              (FieldAccess Base.a
+                (FieldAccess D.Base
+                  (VarRef d)))
+              (LValueToRValue
+                (GlobalRef g))))
+          (ExprStmt
+            (Assign
+              (FieldAccess Base.b
+                (FieldAccess D.Base
+                  (VarRef d)))
+              (IntConst 5))))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (FieldAccess D.c
+                  (VarRef d)))
+              (IntConst 5))
+            (IntConst 42)
+            (IntConst 50)))
+        (Cleanup
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef d))))))))
+  (Function Other::~Other
+    (Returns (Void))
+    (Param this (Pointer (Struct Other)))
+    (Body
+      (Block)))
+  (Function Base::~Base
+    (Returns (Void))
+    (Param this (Pointer (Struct Base)))
+    (Body
+      (Block)))
+  (Function D::~D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Base
+            (UnaryOp AddrOf
+              (FieldAccess D.Base
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (GlobalVar g (Struct Other)
+    (Construct Other
+      (IntConst 9)
+      (IntConst 8)))
+  (Entry main))

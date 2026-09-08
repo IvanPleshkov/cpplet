@@ -1,0 +1,2 @@
+--program
+tests/unit/program/aux_local_class_static_per_tu.cpp

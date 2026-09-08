@@ -1,0 +1,105 @@
+// #1311 pins — a LOCAL class's member function body reaching names at
+// FILE scope. #1292 collects local-class methods for the first time, so
+// these bodies now LOWER and RUN; before it they were never emitted and
+// nothing here was exercised. The scope chain already reached file
+// scope (the #1311 Placeholder had a different root — the template
+// argument `std::function<std::string()>`, see
+// functype_template_arg_niladic_class_return), so this file is a
+// regression pin, not a fix pin.
+
+static int g_static = 0;                 // plain file-scope `static`
+
+namespace { int g_anon = 0; }            // anonymous-namespace global
+
+namespace ns { int g_ns = 0; }           // namespace-scope global
+
+int bump(int n) { return n + 1; }        // file-scope FUNCTION
+
+struct Outer {
+    static int s_count;                  // static data member — #1292's shape
+    int in_member() {
+        struct G { ~G() { s_count += 5; } };
+        { G g; }
+        return s_count;
+    }
+};
+int Outer::s_count = 0;
+
+// 1. the issue's own program: a free function's local class dtor
+//    touching a file-scope `static`.
+int run_static() {
+    struct G { ~G() { ++g_static; } };
+    { G g; }
+    return g_static;
+}
+
+// 2. an anonymous-namespace global, read unqualified.
+int run_anon() {
+    struct G { ~G() { g_anon += 2; } };
+    { G g; }
+    return g_anon;
+}
+
+// 3. a namespace-scope global — unqualified from INSIDE the namespace…
+namespace ns {
+int run_inside() {
+    struct G { ~G() { g_ns += 3; } };
+    { G g; }
+    return g_ns;
+}
+}
+// …and qualified from OUTSIDE it.
+int run_outside() {
+    struct G { ~G() { ns::g_ns += 4; } };
+    { G g; }
+    return ns::g_ns;
+}
+
+// 4. a file-scope FUNCTION called from the method.
+int run_calls_fn() {
+    struct G { ~G() { g_static = bump(g_static); } };
+    { G g; }
+    return g_static;
+}
+
+// 5. a `static` LOCAL of the enclosing function is legal ([basic.def]
+//    — it has static storage duration, so the local class may name it),
+//    but cpplet lowers `Placeholder "compound-assign: child didn't
+//    lower"` for it today. Filed separately; NOT pinned here.
+//        int f() { static int s = 0;
+//                  struct G { ~G() { s += 6; } }; { G g; } return s; }
+
+// 6. a local class inside a LAMBDA inside a function, reading the
+//    global.
+int run_in_lambda() {
+    auto f = [] {
+        struct G { ~G() { g_static += 7; } };
+        { G g; }
+        return g_static;
+    };
+    return f();
+}
+
+// 7. a method DECLARED in the class and DEFINED inline after the first
+//    use of the class object is not expressible for a local class — the
+//    body must be inline, which is what every case above spells. This
+//    one pins the non-destructor form: an ordinary member function.
+int run_plain_method() {
+    struct G { int get() { return g_anon; } };
+    G g;
+    return g.get();
+}
+
+int main() {
+    if (run_static() != 1) return 50;            // 1
+    if (run_anon() != 2) return 51;              // 2
+    if (ns::run_inside() != 3) return 52;        // 3a
+    if (run_outside() != 7) return 53;           // 3b
+    if (run_calls_fn() != 2) return 54;          // 4  (g_static 1 -> 2)
+    if (run_in_lambda() != 9) return 56;         // 6  (g_static 2 -> 9)
+    if (run_plain_method() != 2) return 57;      // 7
+    Outer o;
+    if (o.in_member() != 5) return 58;           // static data member
+    if (Outer::s_count != 5) return 59;
+    return 42;
+}

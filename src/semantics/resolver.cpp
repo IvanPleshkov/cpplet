@@ -172,6 +172,71 @@ void resolve_one(Node& amb, Scope* current, const SymbolTable& st) {
     // Unknown Ambiguous shape — leave alone.
 }
 
+// #1311 — [temp.arg]/3: "In a template-argument, an ambiguity between
+// a type-id and an expression is resolved to a type-id, regardless of
+// the form of the corresponding template-parameter."
+//
+// `Tmpl<Name()>` — a NILADIC parameter list — is the one such shape the
+// PARSER cannot decide. `func-type-template-arg`'s strict composer leg
+// declines an empty paren on purpose (guard (d), func_pointer.cpp: an
+// empty paren carries no type evidence), so the slot falls through to
+// the main fixpoint, where `func-call` sits AHEAD of the non-strict
+// instance and claims `Name()` as a call. A NON-empty list already
+// carries its own evidence and folds in the parser, which is why
+// `std::function<std::string(int)>` is a FunctionType while
+// `std::function<std::string()>` arrived as
+// `CallExpr(QualifiedName(std,string), ArgList())` — an expression in a
+// TYPE slot. `lower_type` then answered null for the whole TemplateId,
+// no `function<string()>` instance was ever filed, and
+// `collect_globals_inner`'s `if (!type) return;` dropped the variable
+// SILENTLY: every use of a `std::function<std::string()>` global lowered
+// `Placeholder "ambiguous or unresolved name: <g> (1 candidate)"` — one
+// candidate found, in neither `var_map_` nor `global_var_map_`.
+//
+// Here the scopes exist, so the question the parser could not answer —
+// does the head name a TYPE? — has an answer, and it is the only datum
+// the rule needs. Head names a type (`std::string`, an alias, a
+// template parameter) → the type-id reading wins, whatever the
+// parameter's own form is. Head names a function (`Buf<compute()>`, the
+// NTTP shape guard (d) exists to protect) → `is_type_only()` is false
+// and the call reading stands untouched.
+bool try_functype_template_arg(Node& call, Scope* current,
+                               const SymbolTable& st) {
+    if (call.kind != NodeKind::CallExpr) return false;
+    if (call.children.size() != 2) return false;
+    Node* head = call.children[0].get();
+    Node* args = call.children[1].get();
+    if (!head || !args) return false;
+    if (args->kind != NodeKind::ArgList) return false;
+    // Only the niladic form is ambiguous at all — anything with an
+    // argument already reads as a parameter list to the parser.
+    for (const auto& c : args->children) if (c) return false;
+    if (head->kind != NodeKind::NameRef
+        && head->kind != NodeKind::QualifiedName
+        && head->kind != NodeKind::TemplateId) return false;
+
+    auto path = path_of(*head);
+    if (path.empty()) return false;
+
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = call.tu_index;   // #798: the argument is this TU's text
+    apply_global_qualifier(st, *head, req);   // #1253
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous || !res.is_type_only()) {
+        return false;
+    }
+
+    // `CallExpr(Type, ArgList())` -> `FunctionType(Type, ParamList())`.
+    // Both slots keep their node identity; only the two kinds change,
+    // so nothing that already points into the subtree is invalidated.
+    call.kind = NodeKind::FunctionType;
+    args->kind = NodeKind::ParamList;
+    return true;
+}
+
 void walk(SymbolTable& st, Node& node, Scope* current) {
     // Update the scope cursor when entering a scope-introducing node.
     Scope* here = current;
@@ -185,6 +250,16 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
         if (node.kind != NodeKind::Ambiguous) {
             walk(st, node, here);
             return;
+        }
+    }
+
+    // #1311 — the [temp.arg]/3 type-id-wins rule, applied to the one
+    // slot where the parser had to guess. Scoped to a TemplateArgList's
+    // own children: that IS the "template-argument" position the rule
+    // names, and nothing outside it may be re-read as a type.
+    if (node.kind == NodeKind::TemplateArgList) {
+        for (auto& c : node.children) {
+            if (c) try_functype_template_arg(*c, here, st);
         }
     }
 

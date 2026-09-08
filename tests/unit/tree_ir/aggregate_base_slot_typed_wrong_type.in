@@ -1,0 +1,18 @@
+// #1245 — MEASUREMENT pin of the #1051 C5 base-slot hole: the gate at
+// lower_class_init.cpp's two base-slot consumers asks `require_typed`
+// ("has a type"), not "has the RIGHT type for this base". `g` is a TYPED
+// value of a class that is neither `Base` nor derived from it; this
+// program is ILL-FORMED (clang: no viable conversion from Other to Base /
+// int), and cpplet lets the value fall into brace elision and writes it
+// into `int a` — silently, exit 50 (`d.c` is right by luck of the slot
+// order). Pre-existing on bb35592c with any typed unrelated class; #1311
+// only made one more producer typed (`std::function<std::string()>`,
+// the shape #1228 held back on — see canonical_name.cpp's note). The
+// golden shows the elision so that #1245's fix — a class value whose
+// class is neither the base nor derived from it is a compile-time
+// diagnostic, never a bitwise write — changes this dump visibly.
+struct Other { int q; int r; };
+Other g{9, 8};
+struct Base { int a; int b; };
+struct D : Base { int c; };
+int main() { D d{ g, 5 }; return d.c == 5 ? 42 : 50; }

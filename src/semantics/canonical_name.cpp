@@ -2043,27 +2043,33 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 out += std::to_string(v);
                 return true;
             }
-            // #1228, MEASURED AND NOT TAKEN — see run/local/
+            // #1228, MEASURED AND NOT TAKEN HERE — see run/local/
             // 1228-report.md. `std::function<std::string()>`: a NILADIC
-            // function TYPE in a template-argument position parses as a
+            // function TYPE in a template-argument position parsed as a
             // CallExpr over a type-shape callee (the functional-cast
             // shape `T()`), not as a `FunctionType`, and this leg
-            // answers only for a BUILTIN callee (`int()` → 0). So the
-            // whole `function<C()>` family shares one `<expr>` key.
-            // Spelling it as the FunctionType leg does (`spell(callee)`
-            // then `"()"`, for an EMPTY arg list only) makes the key
-            // right and every `move<std::function<R()>>` resolve — and
-            // that is exactly what unmasks a SEPARATE hole: with the
-            // value now TYPED, the base-slot gate of
-            // lower_class_init.cpp:963 (#1051 C5) stops refusing it,
-            // because that gate asks `require_typed` — "has a type" —
-            // and not "has the RIGHT type". `D d{ std::move(g), 5 }`
-            // for `struct Base { int a; int b; }` then goes down brace
-            // elision and silently writes a class value into `int a`
-            // (tests/unit/tree_interp/aggregate_base_slot_untyped_
-            // refused_decl returns 50 instead of trapping). Landing the
-            // teach without closing that gate turns a loud refusal into
-            // a silent wrong answer, so it waits for the C5 follow-up.
+            // answers only for a BUILTIN callee (`int()` → 0). Teaching
+            // THIS leg to spell it was declined: the speller would have
+            // hidden a parse that was wrong for every consumer.
+            // #1311 fixed it one layer up instead — the resolver
+            // re-kinds `CallExpr(Type, ArgList())` in a template-
+            // argument slot to `FunctionType` ([temp.arg]/3), so the
+            // node that reaches here IS a FunctionType and the
+            // FunctionType leg spells it. That also lands the effect
+            // #1228 measured and held back: with the value now TYPED,
+            // the base-slot gate of lower_class_init.cpp (#1051 C5),
+            // which asks `require_typed` — "has a type" — and not "has
+            // the RIGHT type", stops refusing `D d{ std::move(g), 5 }`
+            // for `struct Base { int a; int b; }` (an INVALID program
+            // clang rejects) and brace elision writes the class value
+            // into `int a` silently instead of trapping. That hole is
+            // #1245 — and it was reachable already with ANY typed
+            // unrelated class value (`Other g; D d{ g, 5 }` exits 50 on
+            // bb35592c), so #1311 opened no new path, it typed one more
+            // producer; pinned by tests/unit/tree_ir/aggregate_base_
+            // slot_typed_wrong_type (the golden shows the elision;
+            // #1245's fix flips it to a refusal). Valid programs are
+            // unaffected.
             return false;
         }
         default:
