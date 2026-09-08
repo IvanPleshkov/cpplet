@@ -1529,6 +1529,175 @@ const Node* pinned_class_template(const Node& tid, std::string_view nm) {
     return d->template_decl_node;
 }
 
+// #992 — a FUNCTION template's explicit template-argument list is a
+// PREFIX, not the whole list: [temp.arg.explicit]/3 leaves every
+// parameter the list does not reach to deduction from the call's
+// arguments, and a trailing parameter PACK the list does not fill is
+// EXTENDED by that deduction. `scan_for_requests` pre-materialises an
+// explicit TemplateId by handing it straight to `build_mapping`, which
+// treats the list as complete: a pack with no explicit argument binds
+// to the EMPTY pack (see the "Pack absorbs the middle" loop), so
+// `ha<double>(v)` against
+//
+//   template<class T, class... Ts> bool ha(const V<Ts...>& v);
+//
+// files a SECOND instance keyed `ha<double>` beside the live
+// `ha<double, int, double>` the call's own deduction later files. The
+// key LOOKS concrete — no dependent name in it — so the #854
+// partially-concrete-key gate cannot see it, while the body it lowers
+// substituted `Ts...` with nothing: every use of the pack (`V<Ts...>`,
+// `tget<T, Types...>::cat`) collapses to an unexpanded/empty shape and
+// lowers to a Placeholder. The instance is dead — the call sites lower
+// to the live name — so it is pure over-instantiation, but the ladder
+// counts its Placeholders as real debt (33 sites on cps_interp.cpp,
+// #992's cluster).
+//
+// The non-pack shape needs no rule: `build_mapping` already REFUSES a
+// short argument list whose missing trailing params carry no default
+// (`return false` on `!defv`), so `g<int>(2.5)` against
+// `template<class T, class U> T g(U)` never files `g<int>` — only the
+// deduced `g<int, double>`.
+//
+// So the rule is exactly: a function template whose parameter pack is
+// DEDUCIBLE — i.e. it appears in the function's own parameter types,
+// which is what makes the call able to extend it — must not be
+// pre-materialised from an explicit argument list. Deduction at the
+// call site files the complete key. A pack that is NOT deducible
+// (named only in the return type or the body, or in no signature
+// position at all) cannot be extended by any call, so the explicit
+// list IS complete there and the request stays: that is what keeps
+// `template<class T, class... Ts> int n() { return sizeof...(Ts); }`
+// called `n<int>()` working.
+// [temp.deduct.type]/5 — the pack is DEDUCIBLE from a parameter type
+// only where it sits in a deduced context. Round 2 of #992 (review
+// run/local/992-review.md): a textual "the name occurs somewhere under
+// the ParamList" also matched the nested-name-specifier of a qualified
+// type (`typename W<Ts...>::type` — non-deduced, /5.1), a `decltype`
+// operand (/5.2) and a pack named only in a DEFAULT ARGUMENT (not a
+// parameter type at all), and the refusal then left a valid program
+// with no complete instance — `sizeof...(Ts)` survived unsubstituted.
+// So: walk the parameter's TYPE only; a QualifiedName contributes
+// nothing (its prefix is non-deduced and its last component is a
+// member name, never a pack); a `decltype` contributes nothing; an
+// EXPRESSION contributes nothing unless it is the bare name of the
+// pack (a non-type pack as a template argument or an array bound);
+// everything else — pointer / reference / cv wrappers, template
+// arguments, pack expansions, function types, member pointers —
+// recurses.
+bool pack_in_deduced_context(const Node& n, std::string_view name) {
+    switch (n.kind) {
+        case NodeKind::NameRef:
+            return n.text == name;
+        case NodeKind::QualifiedName:
+        case NodeKind::DecltypeExpr:
+            return false;
+        case NodeKind::PackExpansion:
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType:
+        case NodeKind::ArrayType:
+        case NodeKind::MemberPointerType:
+        case NodeKind::FunctionType:
+        case NodeKind::ParamList:
+        case NodeKind::ParamDecl:
+        case NodeKind::TemplateId:
+        case NodeKind::TemplateArgList:
+            for (const auto& c : n.children) {
+                if (c && pack_in_deduced_context(*c, name)) return true;
+            }
+            return false;
+        default:
+            // An expression (`sizeof...(Ts)`, `Ns + 1`, a call, a cast)
+            // is a non-deduced context (/5.3).
+            return false;
+    }
+}
+
+// True when `template_id`'s explicit argument list leaves
+// `template_decl`'s FUNCTION-template parameter pack for the call to
+// deduce: the pack is named in the function's own ParamList (so a call
+// argument can bind it) AND the explicit list stops before it, giving
+// it ZERO arguments. `build_mapping` would silently bind it to the
+// EMPTY pack; deduction at the call site binds it for real.
+//
+// An explicit list that DOES reach the pack (`invoke_v<int, int, int>`
+// against `template<class R, class... Args> R invoke_v(VBase<R,
+// Args...>*, Args...)`) is left alone: the programmer spelled the pack,
+// the key `build_mapping` builds is the one deduction would build, and
+// the scan is the only thing that files it — refusing there loses the
+// instance outright (tests/unit/tree_interp/cb142_variadic_call_via_param).
+// [temp.arg.explicit]/3 does let deduction EXTEND a partially-given
+// pack; that shape still files a partial key beside the deduced one and
+// is named as residue in the #992 report.
+bool fn_template_pack_left_to_deduction(const Node& template_decl,
+                                         const Node& template_id) {
+    if (template_decl.kind != NodeKind::TemplateDecl
+        || template_decl.children.size() < 2) {
+        return false;
+    }
+    if (template_id.children.size() < 2 || !template_id.children[1]) {
+        return false;
+    }
+    const Node* wrapped = template_wrapped_decl(template_decl);
+    if (!wrapped) return false;
+    if (wrapped->kind != NodeKind::FuncDef
+        && wrapped->kind != NodeKind::FuncDecl) {
+        return false;
+    }
+    const Node& params = *template_decl.children[0];
+    const Node& args = *template_id.children[1];
+    if (params.kind != NodeKind::TemplateParamList) return false;
+    if (args.kind != NodeKind::TemplateArgList) return false;
+    // The (at most one) pack template-parameter, its index and name.
+    std::size_t pack_idx = SIZE_MAX;
+    for (std::size_t i = 0; i < params.children.size(); ++i) {
+        if (params.children[i] && params.children[i]->is_pack) {
+            if (pack_idx != SIZE_MAX) return false;  // ill-formed
+            pack_idx = i;
+        }
+    }
+    if (pack_idx == SIZE_MAX) return false;
+    const Node& pack = *params.children[pack_idx];
+    std::string_view pack_name;
+    if (pack.kind == NodeKind::TemplateTypeParam) {
+        if (!pack.children.empty() && pack.children[0]
+            && pack.children[0]->kind == NodeKind::NameRef) {
+            pack_name = pack.children[0]->text;
+        }
+    } else if ((pack.kind == NodeKind::TemplateNonTypeParam
+                || pack.kind == NodeKind::TemplateTemplateParam)
+               && pack.children.size() >= 2 && pack.children[1]) {
+        pack_name = pack.children[1]->text;
+    }
+    if (pack_name.empty()) return false;
+    // Same arithmetic as `build_mapping`: the pack absorbs
+    // args[head_count .. size - tail_count). Empty means the explicit
+    // list never reached it.
+    const std::size_t head_count = pack_idx;
+    const std::size_t tail_count = params.children.size() - pack_idx - 1;
+    if (args.children.size() < head_count + tail_count) return false;
+    if (args.children.size() - tail_count > head_count) {
+        return false;   // the explicit list DOES give the pack arguments
+    }
+    // Deducible iff the pack sits in a DEDUCED context of one of the
+    // function's own parameter TYPES — the only place a call argument
+    // can bind it. A ParamDecl is (type, [name], [default]): the
+    // default argument is not a deduction source.
+    for (const auto& c : wrapped->children) {
+        if (!c || c->kind != NodeKind::ParamList) continue;
+        for (const auto& pd : c->children) {
+            if (!pd || pd->kind != NodeKind::ParamDecl
+                || pd->children.empty() || !pd->children[0]) {
+                continue;
+            }
+            if (pack_in_deduced_context(*pd->children[0], pack_name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
@@ -1725,8 +1894,24 @@ void scan_for_requests(const Node& n,
                         }
                     }
                 }
-                queue.push_back(Request{chosen, &n,
-                                         nullptr, depth, outer_use_site});
+                // #992 — REFUSE a partial key. A function template
+                // whose pack the call deduces is never completely
+                // keyed by the explicit list; queueing it here files a
+                // dead instance whose body substituted the pack with
+                // nothing. The call site's own deduction (the C3
+                // picker through `instantiate_on_demand`) files the
+                // complete key.
+                if (fn_template_pack_left_to_deduction(*chosen, n)) {
+                    if (std::getenv("CPPLET_DBG_CHAIN")) {
+                        std::fprintf(stderr,
+                                      "[DBG-CHAIN] scan_for_requests reject"
+                                      " incomplete-explicit-args %.*s\n",
+                                      static_cast<int>(nm.size()), nm.data());
+                    }
+                } else {
+                    queue.push_back(Request{chosen, &n,
+                                             nullptr, depth, outer_use_site});
+                }
             }
         } else if (alias_templates) {
             // Alias-template expansion. `bool_constant<false>` is

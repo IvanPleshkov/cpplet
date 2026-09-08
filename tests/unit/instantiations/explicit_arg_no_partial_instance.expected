@@ -1,0 +1,192 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class pack
+        (NameRef Ts dependent)))
+    (ClassDecl struct
+      (NameRef V)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef tag)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class pack
+        (NameRef Ts dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef ha)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (QualifiedType const
+              (TemplateId
+                (NameRef V -> V@18:24)
+                (TemplateArgList
+                  (PackExpansion
+                    (NameRef Ts dependent))))))
+          (NameRef v)))
+      (Block
+        (ReturnStmt
+          (MemberAccess .
+            (NameRef v -> v@21:40)
+            (NameRef tag))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class pack
+        (NameRef Ts dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef cnt)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (CastExpr
+            (BuiltinType int)
+            (SizeofPack
+              (NameRef Ts dependent)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class pack
+        (NameRef Ts dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef sel)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (QualifiedType const
+              (TemplateId
+                (NameRef V -> V@18:24)
+                (TemplateArgList
+                  (PackExpansion
+                    (NameRef Ts dependent))))))
+          (NameRef v)))
+      (Block
+        (ReturnStmt
+          (MemberAccess .
+            (NameRef v -> v@28:41)
+            (NameRef tag))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef sel)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (CastExpr
+            (BuiltinType int)
+            (NameRef x -> x@29:28))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef V -> V@18:24)
+          (TemplateArgList
+            (BuiltinType int)
+            (BuiltinType double)))
+        (NameRef v))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef v -> v@32:5)
+            (NameRef tag))
+          (IntegerLit 7)))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (CallExpr -> ha@21:33
+              (TemplateId -> ha@21:33
+                (NameRef ha -> ha@21:33)
+                (TemplateArgList
+                  (BuiltinType double)))
+              (ArgList
+                (NameRef v -> v@32:5)))
+            (CallExpr -> cnt@24:33
+              (TemplateId -> cnt@24:33
+                (NameRef cnt -> cnt@24:33)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (ArgList)))
+          (CallExpr -> sel@28:33
+            (TemplateId -> sel@28:33
+              (NameRef sel -> sel@28:33)
+              (TemplateArgList
+                (BuiltinType char)))
+            (ArgList
+              (NameRef v -> v@32:5))))))))
+
+== Instance: V<int, double> ==
+(ClassDecl struct
+  (NameRef V<int, double>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef tag))))
+
+== Instance: cnt<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef cnt<int>)
+  (ParamList)
+  (Block
+    (ReturnStmt
+      (CastExpr
+        (BuiltinType int)
+        (IntegerLit 0)))))
+
+== Instance: ha<double, int, double> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef ha<double, int, double>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (QualifiedType const
+          (TemplateId
+            (NameRef V -> V@18:24)
+            (TemplateArgList
+              (BuiltinType int)
+              (BuiltinType double)))))
+      (NameRef v)))
+  (Block
+    (ReturnStmt
+      (MemberAccess .
+        (NameRef v -> v@21:40)
+        (NameRef tag)))))
+
+== Instance: sel<char, int, double> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef sel<char, int, double>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (QualifiedType const
+          (TemplateId
+            (NameRef V -> V@18:24)
+            (TemplateArgList
+              (BuiltinType int)
+              (BuiltinType double)))))
+      (NameRef v)))
+  (Block
+    (ReturnStmt
+      (MemberAccess .
+        (NameRef v -> v@28:41)
+        (NameRef tag)))))
+

@@ -1,0 +1,58 @@
+// #992 — a function template called with an EXPLICIT template argument
+// must be instantiated ONCE, under its complete argument list (explicit
+// + deduced, packs expanded).  The explicit list is only a PREFIX
+// ([temp.arg.explicit]/3); a trailing pack it does not reach is filled
+// by deduction from the call's arguments.  Pre-materialising from the
+// explicit list alone bound the pack to EMPTY and filed a dead second
+// instance whose body had the pack substituted with nothing.
+//
+// The dead instance never changed the ANSWER (call sites lower to the
+// live name), so this test guards the shapes around the new refusal:
+// the refusal must not silence an instance the call's deduction does
+// not re-create.
+template <class... Ts> struct V { int tag; };
+
+// 1. deducible pack behind one explicit argument
+template <class T, class... Ts> int f(const V<Ts...>& v) { return v.tag; }
+
+// 2. explicit arg + a DEDUCED non-pack parameter
+template <class T, class U> T g(U u) { return (T)u; }
+
+// 3. NON-deducible pack: nothing in the ParamList names Ts, so the
+//    explicit list IS complete and the instance must still be filed
+template <class T, class... Ts> int cnt() { return (int)sizeof...(Ts); }
+
+// 4. overload set: the explicit argument selects one arm
+template <class T, class... Ts> int sel(const V<Ts...>& v) { return v.tag + 1; }
+template <class T> int sel(T x) { return 0; }
+
+// 5. a call inside a class-template member
+template <class W> struct Box {
+    int run(const V<int, double>& v) const { return f<W>(v); }
+};
+
+// 6. (#992 round 2) the pack in a NON-DEDUCED context of a parameter
+//    type ([temp.deduct.type]/5.1 — the nested-name-specifier) and one
+//    named only in a DEFAULT argument: neither is deducible, so the
+//    explicit list IS complete and the request must be kept.
+template <class... Ts> struct Wt { typedef int type; };
+template <class T, class... Ts> int q(typename Wt<Ts...>::type x) { return (int)sizeof...(Ts) + x; }
+template <class T, class... Ts> int dflt(int x = 40 + (int)sizeof...(Ts)) { return x + 2; }
+
+int main() {
+    V<int, double> v;
+    v.tag = 5;
+
+    if (f<double>(v) != 5) return 50;        // 1. deducible pack
+    if (f<char>(v) != 5) return 51;          // 1b. a second explicit arg
+    if (g<int>(2.5) != 2) return 52;         // 2. deduced non-pack param
+    if (cnt<int>() != 0) return 53;          // 3. non-deducible pack
+    if (cnt<int, char, long>() != 2) return 54;  // 3b. pack given explicitly
+    if (sel<char>(v) != 6) return 55;        // 4. overload arm selected
+    if (sel<int>(3) != 0) return 56;         // 4b. the other arm
+    Box<int> b;
+    if (b.run(v) != 5) return 57;            // 5. inside a class-template member
+    if (q<int>(7) != 7) return 58;           // 6. pack in a non-deduced context
+    if (dflt<int>() != 42) return 59;        // 6b. pack only in a default argument
+    return 42;
+}

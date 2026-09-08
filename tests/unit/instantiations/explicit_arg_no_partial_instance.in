@@ -1,0 +1,35 @@
+// #992 — a FUNCTION template's explicit template-argument list is a
+// PREFIX ([temp.arg.explicit]/3): the trailing parameter PACK is filled
+// by deduction from the call's arguments.  `scan_for_requests` used to
+// hand the explicit TemplateId straight to `build_mapping`, which binds
+// an unreached pack to the EMPTY pack — so `ha<double>(v)` filed a
+// SECOND, dead instance keyed `ha<double>` beside the live
+// `ha<double, int, double>` the call's own deduction files, and that
+// dead body substituted `V<Ts...>` with nothing (dragging a dead `V<>`
+// in with it).  The key LOOKS concrete, so the #854 partially-concrete
+// gate could not see it.
+//
+// DISCRIMINATING: this golden lists the instances, and on the prefix
+// binary it carried `ha<double>` + `V<>` (and `sel<int>` for the
+// overload arm) beside the live ones.  A pack that is NOT deducible —
+// `cnt`'s `Ts` is named nowhere in its ParamList — cannot be extended
+// by any call, so its explicit list IS complete and `cnt<int>` must
+// STILL be here.
+template <class... Ts> struct V { int tag; };
+
+// deducible pack: only the deduced key may be filed
+template <class T, class... Ts> int ha(const V<Ts...>& v) { return v.tag; }
+
+// NON-deducible pack: the explicit list is complete, keep the instance
+template <class T, class... Ts> int cnt() { return (int)sizeof...(Ts); }
+
+// overload set: the explicit arg selects one arm, and only the
+// fully-deduced key may be filed for it
+template <class T, class... Ts> int sel(const V<Ts...>& v) { return v.tag; }
+template <class T> int sel(T x) { return (int)x; }
+
+int main() {
+    V<int, double> v;
+    v.tag = 7;
+    return ha<double>(v) + cnt<int>() + sel<char>(v);
+}
