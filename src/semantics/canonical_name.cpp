@@ -1013,9 +1013,31 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 // retired 2026-09-05 (the `as_registered()` preset was its only user
 // — the reason it existed is written there), so every contract peels
 // at least the namespace-scope aliases.
-const Node* peel_under(const Node& head, const Contract& c,
+//
+// #1306 / #1307 — the cb105 rule is a PATH rule and is gated on the
+// POSITION the alias occupies. A class-scope alias in a scope-walk
+// path component (`container<int>::const_iterator`, `Pos::Head` /
+// `PathFirst` / `PathRest`) names a MEMBER of the instance the walk
+// is about to enter, and `walk_chain` reaches that member by its
+// name — peeling it there is the a09d620 regression. In an ARGUMENT
+// position the same alias is a TYPE, and the registry filed the
+// instance under the peeled type — `Holder<int>`, never
+// `Holder<value_type>` (#1307: `typedef T value_type; Holder<value_
+// type> held;` in a class template); `Box<__lambda_4>`, never
+// `Box<L>` for a block-scope `using L = decltype([](int x) {…});`
+// (#1306) — so a contract that kept the alias literal there asked for
+// a key nobody filed and lived on the retry ladder, which does NOT
+// recover every shape: `h.template as<value_type>()` and `BL::sget()`
+// through `using BL = Box<L>;` were `method not found` / `call target
+// unresolved` traps (the two pins the review added). Every contract
+// peels in `Pos::Arg`; the owning-scope gate stays for the path
+// positions. (The `--program` twin of the closure shape, two TUs each
+// with a `Box<L>` over a closure in an anonymous namespace, is a
+// DIFFERENT bug — #1312, the by-name `operator()` binding.)
+const Node* peel_under(const Node& head, const Contract& c, Pos pos,
                        bool* depth_exceeded = nullptr) {
-    if (c.alias == Contract::Alias::PeelNamespaceScope) {
+    if (c.alias == Contract::Alias::PeelNamespaceScope
+        && pos != Pos::Arg) {
         const ::Declaration* d = head_decl(head);
         if (!d || !d->ast_node || !d->owning_scope) return nullptr;
         if (d->owning_scope->kind != ScopeKind::Namespace
@@ -1417,7 +1439,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 AliasExpansionGuard peel_guard(head_decl(n));
                 if (peel_guard.entered()) {
                     bool cut = false;
-                    if (const Node* tgt = peel_under(n, c, &cut)) {
+                    if (const Node* tgt = peel_under(n, c, pos, &cut)) {
                         std::string scratch;
                         // #1241 part 1 — the peeled TARGET goes through
                         // the CB-212 reduce hook, exactly as a written
@@ -1496,7 +1518,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 AliasExpansionGuard peel_guard(head_decl(n));
                 if (peel_guard.entered()) {
                     bool cut = false;
-                    if (const Node* tgt = peel_under(n, c, &cut)) {
+                    if (const Node* tgt = peel_under(n, c, pos, &cut)) {
                         std::string scratch;
                         // #1241 part 1 — the peeled TARGET goes through
                         // the CB-212 reduce hook, exactly as a written
@@ -1570,7 +1592,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                         && c.qualify_owner_class
                         && pos_takes_owner_prefix(pos)
                         && decl_takes_owner_prefix(*n.resolved_decl, c)
-                        && !peel_under(leaf, c)) {
+                        && !peel_under(leaf, c, pos)) {
                         spell_owner_class_prefix(
                             *n.resolved_decl, out,
                             /*with_namespace=*/c.qualify_namespace
@@ -1929,6 +1951,30 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     && dn.children[0]) {
                     return spell_impl(*dn.children[0], out, c, pos);
                 }
+            }
+            // #1306 — `decltype(<lambda-expression>)` denotes the
+            // closure type, and `lower_lambdas` — which runs before
+            // any key is spelled — named that class on the
+            // LambdaExpr's `text`: the datum `infer_decltype_type`
+            // reads when the CB-212 hook reduces the argument for the
+            // registration path. Spelled HERE, in the engine, so the
+            // hook-less contracts (the scope walk, the as-registered
+            // key) agree with the registry: `using L = decltype([](int
+            // x) {…}); Box<L>` was filed as `Box<__lambda_4>` through
+            // the hook while every other contract spelled `Box<L>`
+            // (a `>>> DRIFT` under `CPPLET_DBG_KEYS=1`). The hook's
+            // spelling is the bare closure name in every case it
+            // succeeds — the closure is hoisted to namespace scope,
+            // numbered once across the whole program by
+            // `lower_lambdas`, and a `--program` run keys
+            // `Box<__lambda_0>` / `Box<__lambda_1>` without a TU
+            // marker (measured) — so this leg is byte-identical to it.
+            // A closure still carrying an unbound template parameter
+            // is declined as the hook declines it (`has_dependent`).
+            if (inner.kind == NodeKind::LambdaExpr && !inner.text.empty()
+                && !subtree_has_unbound_template_param(n)) {
+                out.append(inner.text.data(), inner.text.size());
+                return true;
             }
             return false;
         }

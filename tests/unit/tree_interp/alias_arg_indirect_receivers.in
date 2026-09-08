@@ -1,0 +1,31 @@
+// #1306 / #1307 — BEHAVIOURAL pin (found by the review): receivers whose
+// class key carries an ALIAS argument, reached indirectly — through a
+// function-template reference parameter, `auto&`, a pointer, `this->`,
+// and a qualified static through an alias of the instance
+// (`using BL = Box<L>; BL::sget()`). The last one TRAPPED on the prefix
+// (`Placeholder "call target unresolved: BL::sget"`): the scope walk
+// asked for `Box<L>` and no retry covers a qualified static. Returns
+// 42; failing checks from 50.
+template <class F> struct Box {
+    F f;
+    int run(int x) { return f(x); }
+    static int sget() { return 7; }
+};
+template <class T> struct Holder { T u; int get() const { return (int)u; } };
+template <class T> struct Outer {
+    typedef T value_type;
+    Holder<value_type> held;
+    int viaThis() { return this->held.get(); }
+};
+template <class B> int callRef(B& b) { return b.run(1); }
+int main() {
+    using L = decltype([](int x) { return x + 41; });
+    Box<L> b{};
+    if (callRef(b) != 42) return 50;
+    auto& r = b; if (r.run(1) != 42) return 51;
+    Box<L>* p = &b; if (p->run(1) != 42) return 52;
+    using BL = Box<L>; if (BL::sget() != 7) return 53;
+    Outer<int> oi; oi.held.u = 42; if (oi.viaThis() != 42) return 54;
+    Outer<char> oc; oc.held.u = 'a'; if (oc.viaThis() != 97) return 55;
+    return 42;
+}

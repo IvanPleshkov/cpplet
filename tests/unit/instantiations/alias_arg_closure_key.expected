@@ -1,0 +1,248 @@
+(Root
+  (ClassDecl struct
+    (NameRef __lambda_0)
+    (ClassBody struct
+      (FuncDef
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef x)))
+        (Block
+          (ReturnStmt
+            (BinaryOp +
+              (NameRef x -> x@22:27)
+              (IntegerLit 1)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef F dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef F dependent)
+          (NameRef f dependent))
+        (FuncDef
+          (BuiltinType int)
+          (NameRef run)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (CallExpr
+                (NameRef f dependent)
+                (ArgList
+                  (NameRef x -> x@14:46)))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Holder)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef u dependent))
+        (FuncDef const
+          (BuiltinType int)
+          (NameRef get)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (CastExpr
+                (BuiltinType int)
+                (NameRef u dependent))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Outer)
+      (ClassBody struct
+        (TypedefDecl
+          (NameRef T dependent)
+          (NameRef value_type dependent))
+        (VarDecl
+          (TemplateId
+            (NameRef Holder -> Holder@15:20)
+            (TemplateArgList
+              (NameRef value_type dependent)))
+          (NameRef held dependent))
+        (FuncDef
+          (BuiltinType int)
+          (NameRef probe)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (CallExpr -> get@15:41
+                (MemberAccess .
+                  (NameRef held dependent)
+                  (NameRef get -> get@15:41))
+                (ArgList))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (UsingAliasDecl
+        (NameRef L -> L@22:5)
+        (DecltypeExpr
+          (LambdaExpr
+            (CaptureList)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)
+                (NameRef x)))
+            (Block
+              (ReturnStmt
+                (BinaryOp +
+                  (NameRef x)
+                  (IntegerLit 1)))))))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@14:20)
+          (TemplateArgList
+            (NameRef L -> L@22:5)))
+        (NameRef b)
+        (InitList))
+      (VarDecl
+        (TemplateId
+          (NameRef Outer -> Outer@16:20)
+          (TemplateArgList
+            (BuiltinType char)))
+        (NameRef oc))
+      (VarDecl
+        (TemplateId
+          (NameRef Outer -> Outer@16:20)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef oi))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (CallExpr -> run@14:38
+              (MemberAccess .
+                (NameRef b -> b@23:5)
+                (NameRef run -> run@14:38))
+              (ArgList
+                (IntegerLit 41)))
+            (CallExpr -> probe@19:5
+              (MemberAccess .
+                (NameRef oc -> oc@24:5)
+                (NameRef probe -> probe@19:5))
+              (ArgList)))
+          (CallExpr -> probe@19:5
+            (MemberAccess .
+              (NameRef oi -> oi@24:21)
+              (NameRef probe -> probe@19:5))
+            (ArgList)))))))
+
+== Instance: Box<__lambda_0> ==
+(ClassDecl struct
+  (NameRef Box<__lambda_0>)
+  (ClassBody struct
+    (VarDecl
+      (NameRef L -> L@22:5)
+      (NameRef f))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef run)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (CallExpr -> f@14:33
+            (NameRef f -> f@14:33)
+            (ArgList
+              (NameRef x -> x@14:46))))))))
+
+== Instance: Outer<char> ==
+(ClassDecl struct
+  (NameRef Outer<char>)
+  (ClassBody struct
+    (TypedefDecl
+      (BuiltinType char)
+      (NameRef value_type -> value_type@17:5))
+    (VarDecl
+      (TemplateId
+        (NameRef Holder -> Holder@15:20)
+        (TemplateArgList
+          (NameRef value_type -> value_type@17:5)))
+      (NameRef held))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef probe)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (CallExpr -> get@15:41
+            (MemberAccess .
+              (NameRef held -> held@18:5)
+              (NameRef get -> get@15:41))
+            (ArgList)))))))
+
+== Instance: Outer<int> ==
+(ClassDecl struct
+  (NameRef Outer<int>)
+  (ClassBody struct
+    (TypedefDecl
+      (BuiltinType int)
+      (NameRef value_type -> value_type@17:5))
+    (VarDecl
+      (TemplateId
+        (NameRef Holder -> Holder@15:20)
+        (TemplateArgList
+          (NameRef value_type -> value_type@17:5)))
+      (NameRef held))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef probe)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (CallExpr -> get@15:41
+            (MemberAccess .
+              (NameRef held -> held@18:5)
+              (NameRef get -> get@15:41))
+            (ArgList)))))))
+
+== Instance: Holder<char> ==
+(ClassDecl struct
+  (NameRef Holder<char>)
+  (ClassBody struct
+    (VarDecl
+      (NameRef value_type -> value_type@17:5)
+      (NameRef u))
+    (FuncDef const
+      (BuiltinType int)
+      (NameRef get)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (CastExpr
+            (BuiltinType int)
+            (NameRef u -> u@15:36)))))))
+
+== Instance: Holder<int> ==
+(ClassDecl struct
+  (NameRef Holder<int>)
+  (ClassBody struct
+    (VarDecl
+      (NameRef value_type -> value_type@17:5)
+      (NameRef u))
+    (FuncDef const
+      (BuiltinType int)
+      (NameRef get)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (CastExpr
+            (BuiltinType int)
+            (NameRef u -> u@15:36)))))))
+

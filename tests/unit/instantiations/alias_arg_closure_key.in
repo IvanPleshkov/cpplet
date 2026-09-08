@@ -1,0 +1,26 @@
+// #1306 / #1307 — the instance keys behind an alias ARGUMENT: a
+// block-scope alias to a closure (`Box<L>`) is filed as `Box<__lambda_N>`
+// and a class-scope typedef argument (`Holder<value_type>`) as
+// `Holder<int>` / `Holder<char>`; these are the ONLY spellings — no
+// `Box<L>` / `Holder<value_type>` decoy beside them (the engine's
+// `decltype(<lambda>)` leg and the position-gated peel make every
+// contract spell what the registry filed). DISCRIMINATING: on the
+// prefix the member calls through those receivers — `b.run(41)` in
+// main, `held.get()` in both `Outer` instances — stay UNPINNED at
+// resolve time (`(CallExpr (MemberAccess …))` with no `-> run@` /
+// `-> get@`), because the scope walk asked the registry for the
+// literal `Box<L>` / `Holder<value_type>` and missed; the IR lowerer's
+// retry recovered them later, which is why no --execute pin exists.
+template <class F> struct Box { F f; int run(int x) { return f(x); } };
+template <class T> struct Holder { T u; int get() const { return (int)u; } };
+template <class T> struct Outer {
+    typedef T value_type;
+    Holder<value_type> held;
+    int probe() { return held.get(); }
+};
+int main() {
+    using L = decltype([](int x) { return x + 1; });
+    Box<L> b{};
+    Outer<char> oc; Outer<int> oi;
+    return b.run(41) + oc.probe() + oi.probe();
+}

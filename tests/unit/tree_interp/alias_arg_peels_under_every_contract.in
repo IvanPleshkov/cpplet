@@ -1,0 +1,43 @@
+// #1306 / #1307 — CONTRACT pin (identical on both binaries by design;
+// the discriminator is `CPPLET_DBG_KEYS=1`, which printed 2 `>>> DRIFT`
+// lines on this program before the fix and 0 after): an alias in a
+// template-ARGUMENT position is peeled by EVERY speller contract, the
+// scope walk (`Alias::PeelNamespaceScope`) included — cb105's literal
+// rule is a PATH rule. Before, the scope walk asked the registry for
+// `Box<L>` (a block-scope alias to a closure) and `Holder<value_type>`
+// (a class-scope typedef inside a class template) while the registry
+// had filed `Box<__lambda_N>` and `Holder<int>`, and lived on the
+// retry ladder. The closure spelling comes from the engine's new
+// `decltype(<lambda>)` leg, hook-free, so the hook-less contracts agree
+// with the CB-212 registration path. Returns 42; failing checks from 50.
+template <class F> struct Box {
+    F f;
+    static int sget() { return 7; }
+    static const int value = 9;
+    using inner = int;
+    int run(int x) { return f(x); }
+};
+template <class T> struct Holder {
+    T u;
+    static int tag() { return sizeof(T); }
+    int get() const { return (int)u; }
+};
+template <class T> struct Outer {
+    typedef T value_type;
+    Holder<value_type> held;
+    int probe() { return Holder<value_type>::tag() + held.get(); }
+};
+int useA() { using L = decltype([](int x) { return x + 1; }); Box<L> b{}; return b.run(41); }
+int useB() { using L = decltype([](int x) { return x + 2; }); Box<L> b{}; return b.run(40); }
+int main() {
+    using L = decltype([](int x) { return x + 1; });
+    if (Box<L>::sget() != 7) return 50;                    // a static member through a path whose ARG is the alias
+    if (Box<L>::value != 9) return 51;                     // a static data member
+    typename Box<L>::inner i = 3; if (i != 3) return 52;   // a nested type
+    Box<L> b{}; if (b.run(41) != 42) return 53;            // the member-call receiver (the DRIFT site)
+    if (useA() != 42) return 54;                           // two block-scope `L`s naming two closures
+    if (useB() != 42) return 55;
+    Outer<char> oc; oc.held.u = 'a'; if (oc.probe() != 1 + 97) return 56;   // `Holder<value_type>` through two instances
+    Outer<int> oi; oi.held.u = 5; if (oi.probe() != 4 + 5) return 57;
+    return 42;
+}

@@ -1,0 +1,24 @@
+// #1306 / #1307 — BEHAVIOURAL pin (found by the review): a member-TEMPLATE
+// call whose receiver's template ARGUMENT is a class-scope typedef —
+// `Holder<value_type> h; h.template as<value_type>()` inside a class
+// template. The scope walk spelled the receiver `Holder<value_type>`
+// (cb105's literal rule applied to an ARG position), the registry had
+// `Holder<char>`, and the member-template route has no retry: prefix
+// `Placeholder "method not found"`, now 42. Every contract peels an
+// alias in `Pos::Arg`; the literal rule is a PATH rule.
+template <class T> struct Holder {
+    T u;
+    template <class U> int as() const { return (int)sizeof(U); }
+};
+template <class T> struct Outer3 {
+    typedef T value_type;
+    Holder<value_type> h;
+    int use() { return h.template as<value_type>(); }
+};
+int main() {
+    Outer3<char> oc; oc.h.u = 'a';
+    if (oc.use() != 1) return 50;
+    Outer3<int> oi; oi.h.u = 5;
+    if (oi.use() != 4) return 51;
+    return 42;
+}

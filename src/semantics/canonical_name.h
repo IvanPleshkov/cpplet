@@ -85,11 +85,16 @@ struct Contract {
     //   PeelAny             every non-dependent alias (the registry-key
     //                       contract — see the NameRef peel rule
     //                       documented on `spell` below).
-    //   PeelNamespaceScope  only namespace/global-scope aliases; a
-    //                       CLASS-scope alias keeps its literal name,
-    //                       because a substituted instance's member
-    //                       keys use the alias spelling (cb105 — the
-    //                       a09d620 landmine; the scope-walk contract).
+    //   PeelNamespaceScope  only namespace/global-scope aliases IN A
+    //                       PATH POSITION (`Pos::Head` / `PathFirst` /
+    //                       `PathRest`); a CLASS-scope alias keeps its
+    //                       literal name there, because a substituted
+    //                       instance's member keys use the alias
+    //                       spelling (cb105 — the a09d620 landmine; the
+    //                       scope-walk contract). In `Pos::Arg` EVERY
+    //                       contract peels (#1306 / #1307): an argument
+    //                       is a type, and the registry filed the
+    //                       instance under the peeled type.
     // A third answer, `PeelNone` (#405: peel nothing, the key must
     // match the string the registry filed alias names and all), was
     // RETIRED 2026-09-05 — `as_registered()` was its only user and
