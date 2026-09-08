@@ -3340,7 +3340,14 @@ void Lowerer::report_deleted_call_pick(const Node& site,
     DiagnosticLocation loc;
     loc.line = site.start_loc.line;
     loc.column = site.start_loc.column;
-    std::string msg = "call to deleted member function '";
+    // A non-member `operator@` reaches this through
+    // `lower_overloaded_bin_op` too (#1368), and calling it a "member
+    // function" would be a lie; the member wording is kept for
+    // everything else so the existing goldens (and the member-call
+    // arm's own copy in `lower_call`) stay word-for-word.
+    std::string msg = fn.owning_class
+                          ? "call to deleted member function '"
+                          : "call to deleted function '";
     msg.append(fn.name.data(), fn.name.size());
     msg += "'";
     if (!fn.ast_back->deleted_reason.empty()) {

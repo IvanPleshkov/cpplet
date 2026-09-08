@@ -1,0 +1,16 @@
+// #1147 — [expr.prim.lambda.closure]/13: the closure type of a lambda WITH
+// a lambda-capture has a DELETED copy assignment operator. Before the fix
+// `synthesize_implicit_constructors` gave every closure the memberwise
+// copy/move `operator=` pair and cpplet accepted `c1 = c2` silently;
+// clang rejects it ("object of type '(lambda …)' cannot be assigned
+// because its copy assignment operator is implicitly deleted").
+int main() {
+    int a = 1;
+    auto c1 = [a]() { return a; };
+    auto c2 = c1;
+    c1 = c2;
+    // Unreachable once the assignment is refused; on the pre-#1147 binary
+    // the program RAN and returned 42, which is the A/B for this test.
+    if (c1() != 1) return 50;
+    return 42;
+}

@@ -705,16 +705,36 @@ private:
     // growth and reserve()'s exact-fit both route through this.
     constexpr void _grow_storage(size_type new_cap) {
         T* new_data = allocator_traits<Allocator>::allocate(_alloc, new_cap);
-        // Direct assigns rather than via construct(temp) — the
-        // `*p = T(args...)` shape loses class-template state on
-        // copy-init through temp (CB-116 family). Direct assign
-        // exercises operator= whose body is preserved.
-        // Relocation, so the source cell is dead afterwards: assign
-        // from an xvalue. [vector.capacity] only requires T to be
-        // MoveInsertable/MoveAssignable here, and copying would bind
-        // the deleted copy-assignment of a move-only T (#524).
+        // Reallocation RELOCATES by CONSTRUCTION, never by assignment
+        // (#1368). [vector.capacity]/[container.reqmts] require only
+        // `MoveInsertable` of T here — an element type whose
+        // copy-assignment is `= delete`d and whose move-assignment is
+        // therefore never implicitly declared ([class.copy.assign]/4)
+        // is a perfectly valid `vector` element, and the old
+        // `new_data[i] = static_cast<T&&>(_data[i])` loop bound its
+        // deleted `operator=`. It was wrong a second way: the target
+        // cell is fresh storage the element's lifetime has not started
+        // in, and an OWNING `operator=` (`delete p_;` before the
+        // steal) reads that cell as if it held a live object — the
+        // #1339 shape. `shrink_to_fit` above already relocates this
+        // way; the two now agree.
+        //
+        // `allocator_traits::construct` is the same spelling
+        // `push_back` / `emplace_back` use: it ends the fresh cell's
+        // `allocate`-owned lifetime and placement-news the element in
+        // its place (see `_reset_cell` for the `allocate == new T[n]`
+        // bookkeeping). The moved-from source cell stays live and is
+        // destroyed by `deallocate` (= `delete[]`) below, which is the
+        // "destroy the old element" half of the relocation.
+        //
+        // The cast is a plain `static_cast<T&&>` rather than
+        // `move_if_noexcept`: cpplet's interpreter has no unwinding to
+        // roll a half-migrated buffer back with, so the strong
+        // exception guarantee the `move_if_noexcept` dance buys is not
+        // observable, and a move-only T must move here in any case.
         for (size_type i = 0; i < _size; ++i) {
-            new_data[i] = static_cast<T&&>(_data[i]);
+            allocator_traits<Allocator>::construct(_alloc, new_data + i,
+                                                   static_cast<T&&>(_data[i]));
         }
         // deallocate (= `delete[]`) already runs element dtors, so
         // we skip the explicit destroy loop — calling both would
@@ -897,6 +917,41 @@ public:
     }
     constexpr void pop_back() { --_size; }
     constexpr void clear() noexcept { _size = 0; }
+
+    // [vector.bool] — the `assign` family, which this specialization
+    // did not have at all. Every call that reached it lowered to a
+    // `Placeholder "method not found"` and the interpreter turned
+    // that into "expression kind not yet supported" at run time;
+    // cpplet's own `Preprocessor::process_define`
+    // (`param_uses_paste_or_stringify.assign(n, false)`,
+    // src/preprocessor/preprocessor.cpp:799) is one such caller, and
+    // it only ever resolved because the picker happened to reach the
+    // PRIMARY `vector<T>` there — a coin-toss the #1368 header change
+    // flipped. `bool` has no lifetime to manage, so these are plain
+    // stores into the grown buffer, exactly like the ctors above.
+    constexpr void assign(size_type n, const bool& value) {
+        if (n > _cap) _grow(n);
+        for (size_type i = 0; i < n; ++i) _data[i] = value;
+        _size = n;
+    }
+    constexpr void assign(initializer_list<bool> il) {
+        const size_type n = il.size();
+        if (n > _cap) _grow(n);
+        const bool* src = il.begin();
+        for (size_type i = 0; i < n; ++i) _data[i] = src[i];
+        _size = n;
+    }
+    // Same `!is_integral_v` guard the primary template's iterator-pair
+    // `assign` carries, so `assign(3, false)` is never a candidate here.
+    template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+    constexpr void assign(InputIt first, InputIt last) {
+        _size = 0;
+        while (first != last) {
+            push_back(*first);
+            ++first;
+        }
+    }
 
     constexpr iterator begin() noexcept { return _data; }
     constexpr const_iterator begin() const noexcept { return _data; }

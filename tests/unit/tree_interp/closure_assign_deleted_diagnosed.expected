@@ -1,0 +1,1 @@
+<unknown>:11:5: error: call to deleted member function 'operator=': a closure type with captures has a deleted copy assignment operator

@@ -260,6 +260,24 @@ void Lowerer::mark_virtual_operator_call(IrNode& call, Class* static_recv) {
 
 IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
     if (!target) return nullptr;
+    // C8 / P2573 — picking a DELETED `operator@` is ill-formed, the
+    // same rule the member-call arm of `lower_call` applies to
+    // `x.f()`. Every overloaded-operator route (member and non-member
+    // alike) funnels through here, so this one call covers `a = b`,
+    // `a + b`, `a == b` … Without it the interpreter reached the
+    // body-less callee and threw the bare runtime "function
+    // 'operator=' has no body" — #1368 shape 1 (a USER `= delete`d
+    // assignment) and #1147's closure case
+    // ([expr.prim.lambda.closure]/13 deletes the copy assignment of a
+    // closure type WITH captures) both landed there.
+    //
+    // The report was parked in #1147's review because std/vector's
+    // `_grow_storage` relocated elements by ASSIGNMENT and so bound
+    // the deleted `operator=` of a legitimate element type; that
+    // header now relocates by CONSTRUCTION (#1368), which is what
+    // [vector.capacity] requires, so the diagnostic no longer refuses
+    // programs main accepts.
+    report_deleted_call_pick(n, *target);
     // C++20 [over.match.oper]/3.4 — a synthesised REVERSED `==`
     // candidate consumes the operands in the other order: the RIGHT
     // AST operand is the function's left / receiver argument. Resolve

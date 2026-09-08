@@ -1,0 +1,130 @@
+// #1368 — `vector` reallocation RELOCATES its elements by CONSTRUCTION,
+// never by assignment.
+//
+// [vector.capacity] / [container.reqmts]: growing the buffer requires
+// only `MoveInsertable` of T, so an element type whose copy assignment
+// is `= delete`d — and which therefore never gets an implicit move
+// assignment either ([class.copy.assign]/4) — is a perfectly valid
+// element type. `_grow_storage` used to do `new_data[i] =
+// static_cast<T&&>(_data[i])`, which bound that deleted `operator=`
+// and, for every other T, ran an assignment onto a cell whose element
+// lifetime had not started (the #1339 shape: an OWNING `operator=`
+// reads the destination as if it held a live object).
+//
+// Success = 42; each failing check has its own code from 50 up.
+#include "vector"
+#include "memory"
+
+int g_moves = 0;
+int g_copies = 0;
+int g_assigns = 0;
+
+struct Counted {
+    int v;
+    Counted() : v(0) {}
+    Counted(int x) : v(x) {}
+    Counted(const Counted& o) : v(o.v) { ++g_copies; }
+    Counted(Counted&& o) noexcept : v(o.v) { ++g_moves; }
+    Counted& operator=(const Counted& o) { v = o.v; ++g_assigns; return *this; }
+    Counted& operator=(Counted&& o) noexcept { v = o.v; ++g_assigns; return *this; }
+};
+
+// Copy-assignment deleted, no implicit move assignment: MoveInsertable
+// only, which is all reallocation may require.
+struct NoAssign {
+    int v;
+    NoAssign() : v(0) {}
+    NoAssign(int x) : v(x) {}
+    NoAssign(const NoAssign& o) : v(o.v) {}
+    NoAssign(NoAssign&& o) noexcept : v(o.v) {}
+    NoAssign& operator=(const NoAssign&) = delete;
+};
+
+// No move constructor at all — growth COPY-constructs, as clang does.
+struct CopyOnly {
+    int v;
+    CopyOnly() : v(0) {}
+    CopyOnly(int x) : v(x) {}
+    CopyOnly(const CopyOnly& o) : v(o.v) { ++g_copies; }
+    CopyOnly& operator=(const CopyOnly& o) { v = o.v; ++g_assigns; return *this; }
+};
+
+int main() {
+    // 1 — one reallocation of two live cells: 2 move-ctors, 0 copies,
+    //     0 assignments.
+    {
+        std::vector<Counted> v;
+        v.reserve(2);
+        v.push_back(Counted(1));
+        v.push_back(Counted(2));
+        g_moves = 0; g_copies = 0; g_assigns = 0;
+        v.reserve(8);
+        if (g_assigns != 0) return 50;
+        if (g_moves != 2) return 51;
+        if (g_copies != 0) return 52;
+        if (v[0].v != 1 || v[1].v != 2) return 53;
+    }
+    // 2 — the same over push_back's geometric growth.
+    {
+        std::vector<Counted> v;
+        g_assigns = 0;
+        for (int i = 0; i < 9; ++i) v.push_back(Counted(i));
+        if (g_assigns != 0) return 54;
+        if (v.size() != 9) return 55;
+        for (int i = 0; i < 9; ++i) if (v[i].v != i) return 56;
+    }
+    // 3 — an element with a DELETED copy assignment grows fine.
+    {
+        std::vector<NoAssign> v;
+        for (int i = 0; i < 5; ++i) v.push_back(NoAssign(i));
+        if (v.size() != 5) return 57;
+        if (v[0].v != 0 || v[4].v != 4) return 58;
+    }
+    // 4 — a move-only element survives several reallocations.
+    {
+        std::vector<std::unique_ptr<int>> v;
+        for (int i = 0; i < 6; ++i) {
+            v.push_back(std::unique_ptr<int>(new int(i)));
+        }
+        if (v.size() != 6) return 59;
+        for (int i = 0; i < 6; ++i) if (*v[i] != i) return 60;
+    }
+    // 5 — no move ctor: growth copy-CONSTRUCTS, still never assigns.
+    {
+        std::vector<CopyOnly> v;
+        v.reserve(1);
+        v.push_back(CopyOnly(7));
+        g_copies = 0; g_assigns = 0;
+        v.reserve(4);
+        if (g_assigns != 0) return 61;
+        if (g_copies != 1) return 62;
+        if (v[0].v != 7) return 63;
+    }
+    // 6 — vector<vector<T>> reallocation.
+    {
+        std::vector<std::vector<int>> vv;
+        for (int i = 0; i < 5; ++i) {
+            std::vector<int> row;
+            row.push_back(i);
+            row.push_back(i + 1);
+            vv.push_back(row);
+        }
+        if (vv.size() != 5) return 64;
+        if (vv[4][0] != 4 || vv[4][1] != 5) return 65;
+    }
+    // 7 — insert / erase in the MIDDLE legitimately ASSIGN
+    //     ([vector.modifiers] requires MoveAssignable there); only the
+    //     order is pinned here, not the counts.
+    {
+        std::vector<Counted> v;
+        for (int i = 0; i < 4; ++i) v.push_back(Counted(i));
+        v.insert(v.begin() + 1, Counted(9));
+        if (v.size() != 5) return 66;
+        if (v[0].v != 0 || v[1].v != 9 || v[2].v != 1) return 67;
+        if (v[4].v != 3) return 68;
+        v.erase(v.begin() + 1);
+        if (v.size() != 4) return 69;
+        if (v[0].v != 0 || v[1].v != 1 || v[3].v != 3) return 70;
+    }
+    return 42;
+}
