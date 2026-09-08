@@ -1,0 +1,135 @@
+// #1316 — a C-style cast used as a DISCARDED-VALUE STATEMENT, and the
+// shape that actually broke it: a cast whose OPERAND is a braced
+// functional cast `T{...}`. `cast-builtin` folded `(void) L` before
+// `brace-construct-expr` could fold `L {}`, stranding the brace group
+// as a raw Block: the statement Placeholdered ("unsupported statement
+// kind: CastExpr") and a declaration spelt `int y = (int)L{}.v;` was
+// dropped entirely. Success = 42; each failing check has its own code
+// from 50 up.
+
+int g_ctor = 0;
+int g_dtor = 0;
+
+struct L {
+    int v = 1;
+};
+
+struct Counted {
+    int n;
+    Counted(int x) : n(x) { g_ctor = g_ctor + 1; }
+    ~Counted() { g_dtor = g_dtor + 1; }
+};
+
+int g_calls = 0;
+int f() { g_calls = g_calls + 1; return 7; }
+
+struct S {
+    int m = 3;
+    int meth() { return 5; }
+    // 10: `(void)T{...}` inside a member function body.
+    int in_member() { (void)L{}; return 10; }
+};
+
+typedef int I;
+
+int main() {
+    // 50: plain `(void)f();` — the idiom the issue names; the call
+    // must actually happen.
+    (void)f();
+    if (g_calls != 1) return 50;
+
+    // 51: `(void)x;` on a variable.
+    int x = 4;
+    (void)x;
+
+    // 52: `(void)(a + b);`
+    int a = 1;
+    int b = 2;
+    (void)(a + b);
+
+    // 53: `static_cast<void>(f());`
+    static_cast<void>(f());
+    if (g_calls != 2) return 53;
+
+    // 54: `(void)obj.method();`
+    S s;
+    (void)s.meth();
+
+    // 55: `(void)p->m;`
+    S* p = &s;
+    (void)p->m;
+
+    // 56: `(void)!x;`
+    (void)!x;
+
+    // 57: a non-void discarded cast — legal, clang only warns.
+    (int)f();
+    if (g_calls != 3) return 57;
+
+    // 58: THE #1316 shape — a cast over a brace-init prvalue at
+    // statement position.
+    (void)L{};
+
+    // 59: with an argument in the braces.
+    (void)L{9};
+
+    // 60: the typedef-name spelling (#1298's shape).
+    (void)I{5};
+    (int)I{6};
+
+    // 61: the same shape in a DECLARATION initialiser — this one used
+    // to drop the whole declaration ("use of undeclared identifier").
+    int y = (int)I{5};
+    if (y != 5) return 61;
+
+    // 62: cast of a brace-init prvalue of a class, member read.
+    int z = (int)L{}.v;
+    if (z != 1) return 62;
+
+    // 63: same-type C-cast of a brace-init prvalue.
+    L same = (L)L{};
+    if (same.v != 1) return 63;
+
+    // 64: a brace-init prvalue with a user-declared ctor, read
+    // through a member access. The `(void)` DISCARD of such a prvalue
+    // is NOT pinned here: `static_cast<void>(Counted{7})` and
+    // `(void)(Counted{7})` — neither of which goes through this fix —
+    // trap identically on the pre-fix binary, so the discarded-class-
+    // prvalue IR path is a separate pre-existing gap (see the #1316
+    // report). The same holds for the temporary's DESTRUCTOR, which
+    // the `(void)` forms skip while the bare `L{};` statement below
+    // runs it.
+    g_ctor = 0;
+    if (Counted{7}.n != 7) return 64;
+    // 65
+    if (g_ctor != 1) return 65;
+
+    // 66: inside a lambda body.
+    auto lam = []() { (void)L{}; (void)f(); return 6; };
+    if (lam() != 6) return 66;
+    if (g_calls != 4) return 70;
+
+    // 67: inside a member function body.
+    if (s.in_member() != 10) return 67;
+
+    // 68: inside a `for` body and a `while` body.
+    for (int i = 0; i < 2; i = i + 1) (void)L{};
+    while (0) (void)L{};
+
+    // 69: inside a `switch` case.
+    switch (x) {
+        case 4:
+            (void)L{};
+            break;
+        default:
+            return 69;
+    }
+
+    // 70: a brace-init prvalue after a NON-cast ParenGroup still folds
+    // (guard check: the new expression-introducer must not need the
+    // ParenGroup to be a cast).
+    int c = 1;
+    if (c) (void)L{};
+
+    return 42;
+}

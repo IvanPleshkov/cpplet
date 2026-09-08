@@ -76,49 +76,6 @@ bool is_decorated_named_type_spec(const Node& n, bool at_root) {
     return true;
 }
 
-// Allowlist the token immediately before the ParenGroup, for the
-// named-leaf form only. A pure-builtin `(int*)` can never be an
-// argument list, but `(N*)` sits one lookup away from shapes like
-// `sizeof(N*)` / `__is_pointer(N*)`, so only fire where a C-cast can
-// actually start: at the head of an expression, or after an operator /
-// separator / expression-introducing keyword. Mirrors
-// cast-named-primary-ambig's guard of the same name.
-bool before_allows_cast(const Node* before) {
-    if (!before) return true;
-    if (before->kind == NodeKind::TokenPunct) {
-        switch (before->punct_id) {
-            case PunctuatorId::RightParen:
-            case PunctuatorId::RightBracket:
-            case PunctuatorId::RightBrace:
-            case PunctuatorId::Greater:
-                return false;
-            default:
-                return true;
-        }
-    }
-    if (before->kind == NodeKind::TokenKw) {
-        switch (before->keyword_id) {
-            case KeywordId::Return:
-            case KeywordId::Throw:
-            case KeywordId::Delete:
-            case KeywordId::CoReturn:
-            case KeywordId::CoYield:
-            case KeywordId::CoAwait:
-                return true;
-            default:
-                return false;
-        }
-    }
-    // A still-UNFOLDED ParenGroup is never a callee, so it cannot be
-    // taking this ParenGroup as its argument list; the shape it really
-    // marks is an enclosing C-style cast — `(void*)(N*)q`. Same
-    // reasoning (and the same defect) as the mirror guard in
-    // cast-named-primary-ambig. #832 / #669 follow-on.
-    if (before->kind == NodeKind::ParenGroup) return true;
-    // A preceding folded node (NameRef, BuiltinType, …) → the
-    // ParenGroup is its argument list / not a cast position.
-    return false;
-}
 
 // `[ParenGroup{single BuiltinType-only type spec}, Expr]`
 //   → `CastExpr(Type, Expr)`.
@@ -145,7 +102,7 @@ public:
         // The named-leaf form needs the extra left-context gate; the
         // pure-builtin form is safe anywhere and keeps its historical
         // (unguarded) reach.
-        if (!pure_builtin && i > 0 && !before_allows_cast(peek(p, i, -1))) return {};
+        if (!pure_builtin && i > 0 && !paren_group_may_start_cast(peek(p, i, -1))) return {};
         // `auto` is never a valid cast destination — leaves room for
         // `decltype(auto)` to form via decltype-expr instead of being
         // mis-claimed as a `(auto) operand` cast.

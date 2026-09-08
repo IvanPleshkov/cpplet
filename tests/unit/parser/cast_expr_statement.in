@@ -1,0 +1,15 @@
+// #1316 — a C-style cast whose operand is a braced functional cast.
+// `brace-construct-expr` must fold `L {…}` into `CallExpr(L, InitList)`
+// BEFORE `cast-builtin` / `cast-named-primary-ambig` claim the pending
+// `(void)` / `(int)` ParenGroup, otherwise the brace group is stranded
+// as a raw `Block` next to a finished `CastExpr`.
+struct L { int v; };
+typedef int I;
+int f();
+void g() {
+    (void)f();            // the plain form — always worked
+    (void)L{1};           // the shape that broke
+    (int)I{5};
+    int y = (int)I{5};    // used to drop the whole declaration
+    int z = (int)L{2}.v;
+}

@@ -14,60 +14,6 @@ bool is_named_type_spelling(NodeKind k) {
         || k == NodeKind::TemplateId;
 }
 
-// Allowlist the token immediately before the ParenGroup. A
-// C-cast `(T)primary` legitimately follows: nothing (start of
-// an expression / arg-list / statement), an operator or
-// separator punctuator, or a unary-expression-prefix keyword.
-// Everything else defers: a preceding folded expression means
-// the ParenGroup is that callee's argument list, a closing
-// bracket may be a template / named-cast `>`, and a leading
-// statement/type keyword (if/while/for/switch/new/decltype/
-// sizeof/...) owns its parens as a condition/operand — none of
-// which must be swallowed as a cast.
-bool before_allows_cast(const Node* before) {
-    if (!before) return true;
-    if (before->kind == NodeKind::TokenPunct) {
-        switch (before->punct_id) {
-            case PunctuatorId::RightParen:
-            case PunctuatorId::RightBracket:
-            case PunctuatorId::RightBrace:
-            case PunctuatorId::Greater:
-                return false;
-            default:
-                return true;
-        }
-    }
-    if (before->kind == NodeKind::TokenKw) {
-        switch (before->keyword_id) {
-            case KeywordId::Return:
-            case KeywordId::Throw:
-            case KeywordId::Delete:
-            case KeywordId::CoReturn:
-            case KeywordId::CoYield:
-            case KeywordId::CoAwait:
-                return true;
-            default:
-                return false;
-        }
-    }
-    // A still-UNFOLDED ParenGroup is not a folded expression, so it
-    // is never a callee whose argument list this could be: the one
-    // shape that puts a bare ParenGroup immediately before
-    // `(Name) operand` is an enclosing C-style cast — `(int)(T)x`,
-    // `(int)(MyAlias)x` — plus the statement forms whose parens the
-    // owning keyword already claimed (`if (c) (T)x;`). Deferring
-    // here let paren-expr lift `(T)` into a ParenExpr, after which
-    // cast-builtin swallowed it as the OUTER cast's operand and the
-    // real operand was stranded as a separate statement
-    // (`(int)(T)x` → `CastExpr(int, ParenExpr(T))` + `ExprStmt(x)`,
-    // reaching the lowerer as a Placeholder). The cast operand in
-    // [expr.cast] is itself a cast-expression, so the inner cast has
-    // to fold first. #832 / #669 follow-on.
-    if (before->kind == NodeKind::ParenGroup) return true;
-    // A preceding folded node (NameRef, BuiltinType, …) → the
-    // ParenGroup is its argument list / not a cast position.
-    return false;
-}
 
 // Every guard the rule below applies, as ONE predicate: "is this
 // position a `(Name) operand` the rule will fold?". Extracted so
@@ -132,8 +78,8 @@ bool rule_would_match(const Node& p, std::size_t i) {
         return false;
     }
 
-    // See `before_allows_cast` above.
-    if (i > 0 && !before_allows_cast(peek(p, i, -1))) return false;
+    // See `paren_group_may_start_cast` above.
+    if (i > 0 && !paren_group_may_start_cast(peek(p, i, -1))) return false;
     return true;
 }
 
@@ -264,7 +210,7 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
     // 46 of the 51 such Placeholders of the whole-program ladder, all in
     // std/chrono's `hash<chrono::…>::operator()` bodies).
     //
-    // `before_allows_cast` already states the mirror image of this for
+    // `paren_group_may_start_cast` already states the mirror image of this for
     // the LEFT neighbour ("a still-UNFOLDED ParenGroup … is an enclosing
     // C-style cast"); this is the right-hand half of the same rule.
     //
@@ -274,13 +220,13 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
     // ordinary path here applies. Requiring the operand to be present as
     // an expression keeps declarator shapes out — `typedef int (F)(int);`
     // has `;` there (and a folded BuiltinType on the left, which
-    // `before_allows_cast` already refuses).
+    // `paren_group_may_start_cast` already refuses).
     if (rhs->kind == NodeKind::ParenGroup
         && rhs->children.size() == 1 && rhs->children[0]
         && (rhs->children[0]->kind == NodeKind::BuiltinType
             || is_named_type_spelling(rhs->children[0]->kind))
         && after_rhs && is_expr_kind(after_rhs->kind)) {
-        return i == 0 || before_allows_cast(peek(p, i, -1));
+        return i == 0 || paren_group_may_start_cast(peek(p, i, -1));
     }
 
     if (!is_expr_kind(rhs->kind)) return false;
@@ -300,7 +246,7 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
             && after_rhs->kind != NodeKind::ParenExpr)) {
         return false;
     }
-    return i == 0 || before_allows_cast(peek(p, i, -1));
+    return i == 0 || paren_group_may_start_cast(peek(p, i, -1));
 }
 
 // #1282 — the typedef-name half of expr-stmt's "pending C-style cast"
@@ -323,7 +269,7 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
 //
 // A NAME in parens is not self-evidently a cast type the way `(int)` is
 // — `while (c) x;` puts exactly this shape in front of a statement — so
-// the answer is gated on the POSITION: the same `before_allows_cast`
+// the answer is gated on the POSITION: the same `paren_group_may_start_cast`
 // table the rule itself uses, which admits only a statement/expression
 // start, an operator or separator punctuator, and the handful of
 // keywords a cast may follow (`return`, `throw`, …). A control-flow
@@ -335,5 +281,5 @@ bool cast_named_primary_group_in_cast_position(const Node& p,
     if (!g || g->kind != NodeKind::ParenGroup) return false;
     if (g->children.size() != 1 || !g->children[0]) return false;
     if (!is_named_type_spelling(g->children[0]->kind)) return false;
-    return i == 0 || before_allows_cast(peek(p, i, -1));
+    return i == 0 || paren_group_may_start_cast(peek(p, i, -1));
 }

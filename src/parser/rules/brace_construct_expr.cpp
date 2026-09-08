@@ -233,6 +233,45 @@ public:
                     }
                 }
             }
+            // A still-UNFOLDED `ParenGroup` holding a lone type spec
+            // is a PENDING C-STYLE CAST prefix — `(void) L{}`,
+            // `(int) I{5}`, `(B) D{}` — and puts what follows it in
+            // expression position exactly as the `(` punctuator does.
+            // Without this, `cast-builtin` / `cast-named-primary-ambig`
+            // (both LOWER priority than this rule, but the only rules
+            // that can consume the ParenGroup) fold `(void) L` into a
+            // `CastExpr` with `L` as its operand, and the trailing
+            // brace group is stranded as a raw `Block`: the statement
+            // `(void)L{};` reached the lowerer as
+            // `CastExpr(void, NameRef L)` + a loose `Block` + `;` and
+            // Placeholdered ("unsupported statement kind: CastExpr"),
+            // while `int y = (int)L{}.v;` lost the whole declaration.
+            // The `(T)(x)` and `(T)f()` spellings never had the bug
+            // because cast-builtin DEFERS on a following ParenGroup /
+            // BracketGroup; a `Block` has no such reading to defer to
+            // until this rule has turned it into the cast's operand.
+            // Asks the SAME question the two cast rules ask through
+            // the shared `paren_group_may_start_cast` (#832 / #669) —
+            // a drift between the three strands one spelling of the
+            // cast operand. Both halves are load-bearing: the lone
+            // type-shape child rules out a call's argument list, and
+            // the shared predicate rules out the keyword forms whose
+            // parens their own keyword owns — `new (buf) int{}` is a
+            // PLACEMENT NEW, not a cast of `int{}`, and folding it
+            // here breaks `new_brace_init` / `placement_new`. #1316.
+            if (!ok_prev && prev->kind == NodeKind::ParenGroup) {
+                const Node* only = nullptr;
+                std::size_t alive = 0;
+                for (const auto& c : prev->children) {
+                    if (!c) continue;
+                    ++alive;
+                    only = c.get();
+                }
+                if (alive == 1 && only && is_type_kind(only->kind)
+                    && paren_group_may_start_cast(peek(p, i, -2))) {
+                    ok_prev = true;
+                }
+            }
             if (!ok_prev) return {};
         }
 

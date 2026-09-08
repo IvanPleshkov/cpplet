@@ -1,0 +1,59 @@
+(Root
+  (ClassDecl struct
+    (NameRef L)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))))
+  (TypedefDecl
+    (BuiltinType int)
+    (NameRef I))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef g)
+    (ParamList)
+    (Block
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (CallExpr
+            (NameRef f)
+            (ArgList))))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType void)
+          (CallExpr
+            (NameRef L)
+            (InitList
+              (IntegerLit 1)))))
+      (ExprStmt
+        (CastExpr
+          (BuiltinType int)
+          (CallExpr
+            (NameRef I)
+            (InitList
+              (IntegerLit 5)))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (CastExpr
+          (BuiltinType int)
+          (CallExpr
+            (NameRef I)
+            (InitList
+              (IntegerLit 5)))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef z)
+        (CastExpr
+          (BuiltinType int)
+          (MemberAccess .
+            (CallExpr
+              (NameRef L)
+              (InitList
+                (IntegerLit 2)))
+            (NameRef v)))))))

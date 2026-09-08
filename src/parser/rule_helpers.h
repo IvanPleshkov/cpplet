@@ -240,6 +240,66 @@ inline bool is_primary_type_kw(KeywordId k) {
     }
 }
 
+// Is a `ParenGroup` sitting immediately AFTER `before` allowed to be
+// the prefix of a C-style cast? Only when a cast can actually start
+// there: at the head of an expression, or after an operator /
+// separator punctuator, or a unary-expression-prefix keyword.
+// Everything else defers: a preceding folded expression means the
+// ParenGroup is that callee's argument list, a closing bracket may be
+// a template / named-cast `>`, and a leading statement/type keyword
+// (`if` / `while` / `for` / `switch` / `new` / `decltype` / `sizeof` /
+// …) owns its parens as a condition / operand — none of which may be
+// swallowed as a cast.
+//
+// A still-UNFOLDED ParenGroup before it is not a folded expression, so
+// it is never a callee whose argument list this could be: the one
+// shape that puts a bare ParenGroup immediately before `(Name) operand`
+// is an enclosing C-style cast — `(int)(T)x`, `(int)(MyAlias)x` — plus
+// the statement forms whose parens the owning keyword already claimed
+// (`if (c) (T)x;`). Deferring there let paren-expr lift `(T)` into a
+// ParenExpr, after which cast-builtin swallowed it as the OUTER cast's
+// operand and the real operand was stranded as a separate statement
+// (`(int)(T)x` → `CastExpr(int, ParenExpr(T))` + `ExprStmt(x)`,
+// reaching the lowerer as a Placeholder). The cast operand in
+// [expr.cast] is itself a cast-expression, so the inner cast has to
+// fold first. #832 / #669 follow-on.
+//
+// ONE copy, shared by `cast-builtin`, `cast-named-primary-ambig` and
+// `brace-construct-expr` (#1316): all three decide the same question —
+// "is the ParenGroup to my left a PENDING C-STYLE CAST?" — and a drift
+// between them strands one spelling of the cast operand.
+inline bool paren_group_may_start_cast(const Node* before) {
+    if (!before) return true;
+    if (before->kind == NodeKind::TokenPunct) {
+        switch (before->punct_id) {
+            case PunctuatorId::RightParen:
+            case PunctuatorId::RightBracket:
+            case PunctuatorId::RightBrace:
+            case PunctuatorId::Greater:
+                return false;
+            default:
+                return true;
+        }
+    }
+    if (before->kind == NodeKind::TokenKw) {
+        switch (before->keyword_id) {
+            case KeywordId::Return:
+            case KeywordId::Throw:
+            case KeywordId::Delete:
+            case KeywordId::CoReturn:
+            case KeywordId::CoYield:
+            case KeywordId::CoAwait:
+                return true;
+            default:
+                return false;
+        }
+    }
+    if (before->kind == NodeKind::ParenGroup) return true;
+    // A preceding folded node (NameRef, BuiltinType, …) → the
+    // ParenGroup is its argument list / not a cast position.
+    return false;
+}
+
 // Raw-index slot lookup. Returns the child at raw vector index `i`,
 // or nullptr if out-of-bounds OR if the slot is a tombstone (the
 // child was consumed by a prior firing in the current step).
