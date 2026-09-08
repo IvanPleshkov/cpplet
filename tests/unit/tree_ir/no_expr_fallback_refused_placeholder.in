@@ -1,0 +1,28 @@
+// #1228 — the REFUSAL pin. `decltype(f(T{}))` over an overload SET is
+// the one unnamed-default shape the ONE engine still declines by design
+// (#1203's `unique_callee_return_type` refuses to pick a return type
+// when the callee names more than one function), and no fold reaches
+// it: it is a TYPE, not a value.
+//
+// C-4 rule (a) of docs/design/consolidation/instance-aliases.md says a
+// key is NEVER filed holding a name with no identity. Before #1228's
+// slow-path arm this request was filed as `h<int, <expr>` — the same
+// `<expr>` every other slow-path failure in the TU got, so two
+// unrelated defaults shared one instance, one body and one `static`.
+// Now `materialize_one` REFUSES it (`materialize_one reject
+// no-identity <DecltypeExpr at 4:28>` under `CPPLET_DBG_CHAIN=1`) and
+// the USE site lowers to a Placeholder naming the call — loud, located
+// and attributable, which is the whole point: a program that needs this
+// instance is told so instead of silently running someone else's body.
+//
+// The golden IS the observable. If a later change teaches the engine
+// this shape, the right move is to re-bless it with a real `h<int, …>`
+// function here, never to restore a fallback string.
+
+int f(int);
+double f(double);
+
+template <class T, class = decltype(f(T{}))>
+int h(T a) { return 1; }
+
+int main() { return h(1); }

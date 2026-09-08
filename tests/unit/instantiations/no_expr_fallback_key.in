@@ -1,0 +1,50 @@
+// #1228 — the KEY pin. An UNNAMED defaulted template parameter's
+// default is substituted during `instantiate_all`, after the pipeline's
+// fold STEPs have already run, so it used to reach the key speller as a
+// live expression (`enable_if_t<!is_int_v<float>>`) that the ONE engine
+// declines. `materialize_one`'s slow path filled that position with the
+// bare string `<expr>` — the same string for every slow-path failure in
+// the TU — which C-4 rule (a) of docs/design/consolidation/
+// instance-aliases.md forbids: a key never holds a name with no
+// identity, and no consumer-side speller (lower_type.cpp,
+// overload.cpp's scope walk, deduce.cpp's as-registered) ever produces
+// `<expr>`, so the instance could only be found again by
+// instantiate.cpp's own two lookups.
+//
+// The golden below is the whole point: the two instances are keyed
+// `g<float, void>` and `g<double, void>` — the VALUE the default
+// denotes. Before the fix they read `g<float, enable_if_t<<expr>` and
+// `g<double, enable_if_t<<expr>`.
+
+template <bool B, class T = void>
+struct enable_if {};
+
+template <class T>
+struct enable_if<true, T> {
+    using type = T;
+};
+
+template <bool B, class T = void>
+using enable_if_t = typename enable_if<B, T>::type;
+
+template <class T>
+struct is_int {
+    static constexpr bool value = false;
+};
+
+template <>
+struct is_int<int> {
+    static constexpr bool value = true;
+};
+
+template <class T>
+inline constexpr bool is_int_v = is_int<T>::value;
+
+template <class T, class = enable_if_t<!is_int_v<T>>>
+int g(T a) {
+    return 1;
+}
+
+int main() {
+    return g(1.5f) + g(2.5);
+}

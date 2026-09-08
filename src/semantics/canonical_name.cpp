@@ -1388,8 +1388,10 @@ namespace {
 // than a truncation, so it gets its own flag.
 //
 // Returns false for any target that is not an integral / bool builtin:
-// a floating or class target is not a value this speller reduces, and
-// falling back to the "<expr>" placeholder is the safe answer there.
+// a floating or class target is not a value this speller reduces, so
+// DECLINING is the safe answer there (#1228 retired the `<expr>`
+// placeholder that used to fill such a position: the caller now refuses
+// the request instead of filing a key with no identity).
 // Widths come from the SAME table `sizeof` uses so key and runtime
 // value agree, exactly as the sizeof leg below does.
 struct NttpCastTarget {
@@ -1463,11 +1465,11 @@ std::int64_t nttp_narrow(std::int64_t v, const NttpCastTarget& t) {
 // leaves combined by the usual arithmetic / bitwise / logical / relational
 // operators) to its value. After substitution a dependent arithmetic NTTP
 // arg like `I - 1` becomes `4 - 1`; without folding it here the canonical
-// name spells the operator tree as a failure ("<expr>") and every
-// recursive instance (`Sum<I-1>` → `Sum<3>`, `Sum<2>`, …) collapses to one
-// key. Returns false for anything not a pure integer constant (e.g. an
-// unsubstituted NameRef) — the caller then falls back to its prior
-// behaviour.
+// name cannot spell the operator tree at all and every recursive
+// instance (`Sum<I-1>` → `Sum<3>`, `Sum<2>`, …) is REFUSED (before
+// #1228 they collapsed onto one `<expr>` key instead). Returns false
+// for anything not a pure integer constant (e.g. an unsubstituted
+// NameRef) — the caller then falls back to its prior behaviour.
 bool eval_const_nttp(const Node& n, std::int64_t& out) {
     switch (n.kind) {
         case NodeKind::IntegerLit:

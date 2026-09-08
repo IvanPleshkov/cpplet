@@ -1,0 +1,14 @@
+(Module
+  (Function f
+    (Returns (Int 32 signed))
+    (Param  (Int 32 signed)))
+  (Function f
+    (Returns (Float 64))
+    (Param  (Float 64)))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (Placeholder "call target unresolved: h (1 args: <IntegerLit>)" @28:21)))))
+  (Entry main))

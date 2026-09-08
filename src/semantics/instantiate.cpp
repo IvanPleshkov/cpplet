@@ -11,6 +11,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/intrinsics.h"
 #include "semantics/lookup.h"
 #include "semantics/merge_out_of_line_template_members.h"
@@ -2194,10 +2195,96 @@ bool spell_canonical(const Node& template_decl,
     return true;
 }
 
+// #1228 (slow path) — an UNNAMED defaulted template parameter's default
+// is substituted HERE, during `instantiate_all`, so it is the ONE
+// template argument in the program that the pipeline's
+// `fold_variable_templates` and `fold_template_arg_constants` STEPs
+// (compiler.cpp `run_pipeline`, both of which run BEFORE
+// `instantiate_all`) never see. It therefore reached the key speller as
+// a LIVE expression — `std::enable_if_t<!std::is_integral_v<float>>` —
+// which the ONE engine has to decline, and the declined position used
+// to be filled with the bare `<expr>` string: ONE key for every
+// slow-path failure in the whole TU, so two unrelated templates shared
+// one instance, one body and one `static`.
+//
+// Re-running exactly those passes, in the pipeline's own order —
+// `fold_intrinsics`, `fold_variable_templates`,
+// `fold_template_arg_constants` — over just this argument turns it
+// into the VALUE it denotes (`enable_if_t<true>`, which the speller's
+// CB-212 hook then reduces to `void`). This is not a second speller and
+// not a second folder: it is the same three folds every other template
+// argument already went through, applied to the one argument the pass
+// order skipped. `fold_intrinsics` is in the list because the earlier
+// STEPs already rewrote the PATTERN's `is_integral_v<T>` into the
+// intrinsic call `__is_integral(T)`, so what substitution hands over is
+// `!__is_integral(float)` — a shape only the intrinsic fold answers.
+//
+// The var-template maps must come from the WHOLE TU:
+// `fold_variable_templates_in` over the live root reproduces the
+// STEP's own collection (`fold_variable_templates` collects from the
+// tree it rewrites, which there IS the root), and a source set holding
+// only the templates the argument NAMES stops one hop short —
+// `is_integral_v<float>` rewrites to `is_integral<float>::value` and
+// needs `is_integral` in the same maps to reach `false`.
+//
+// Guarded by the CHEAP question first: an argument the engine already
+// spells is returned untouched, so the synthesised TemplateId — which
+// `substitute` also uses as the injected-class-name self-reference and
+// which is stashed as `Instance::synth_args_tree` — stays bit-for-bit
+// what it was for every request except the one that used to produce
+// `<expr>`.
+NodePtr fold_substituted_default(NodePtr arg, SymbolTable& st,
+                                  const Node* tu_root) {
+    if (!arg || !tu_root) return arg;
+    std::string probe;
+    if (spell_with_st(*arg, probe, st)) return arg;
+    const std::vector<const Node*> sources{tu_root};
+    // INSIDE the argument first. All three folds rewrite the CHILDREN
+    // of their input, so calling them on the argument NODE leaves the
+    // argument's own top-level shape alone and reaches everything under
+    // it: `enable_if_t<!is_integral_v<float>>` keeps its alias head —
+    // which the key speller's own CB-212 hook reduces (`enable_if_t<
+    // true>` → `void`) — while `!is_integral_v<float>` inside it
+    // becomes `true`. Handing the whole argument to the fold instead
+    // would INLINE the alias into `enable_if<…>::type`, a
+    // QualifiedName the engine cannot spell at all: the fold's job here
+    // is the VALUE under the argument, not the argument's spelling.
+    semantics::fold_intrinsics(*arg, st);
+    semantics::fold_variable_templates_in(*arg, sources, &st);
+    semantics::fold_template_arg_constants(*arg);
+    if (spell_with_st(*arg, probe, st)) return arg;
+    // Still nothing — the argument's own TOP-LEVEL node is what needs
+    // replacing (a bare var-template reference standing as the whole
+    // argument). Give it a parent slot; `TemplateArgList` is that
+    // parent's real kind here, and it is the kind
+    // `fold_template_arg_constants` folds a non-literal entry under.
+    // Its result is kept only if it actually earned an identity: this
+    // stage can also INLINE an alias-template head into
+    // `enable_if<…>::type`, a QualifiedName that spells no better than
+    // what it replaced.
+    Node wrapper;
+    wrapper.kind = NodeKind::TemplateArgList;
+    wrapper.start_loc = arg->start_loc;
+    wrapper.end_loc = arg->end_loc;
+    wrapper.children.push_back(deep_copy(*arg));
+    semantics::fold_intrinsics(wrapper, st);
+    semantics::fold_variable_templates_in(wrapper, sources, &st);
+    semantics::fold_template_arg_constants(wrapper);
+    if (!wrapper.children.empty()
+        && spell_with_st(*wrapper.children[0], probe, st)) {
+        return std::move(wrapper.children[0]);
+    }
+    return arg;
+}
+
+// `tu_root` — the live TU root, for #1228's `fold_substituted_default`
+// (the only unnamed-default argument it touches is one the engine
+// cannot spell). Null keeps the pre-#1228 behaviour: no fold.
 NodePtr synth_template_id(const Node& template_decl,
                            const SubstitutionMap& mapping,
                            SymbolTable& st,
-                           const SubstitutionPackMap& pack_mapping = {}) {
+                           const SubstitutionPackMap& pack_mapping = {},
+                           const Node* tu_root = nullptr) {
     const Node* wrapped_p = template_wrapped_decl(template_decl);
     if (!wrapped_p) return nullptr;
     const Node& wrapped = *wrapped_p;
@@ -2326,7 +2413,14 @@ NodePtr synth_template_id(const Node& template_decl,
             SubstitutionResult sub =
                 substitute(*unnamed_default, mapping, empty_packs);
             if (!sub.ok || !sub.tree) return nullptr;
-            args->children.push_back(std::move(sub.tree));
+            // #1228 — the two folds `run_pipeline` ran before
+            // `instantiate_all`, applied to the one argument that pass
+            // order skipped. Without this the key speller sees a live
+            // `!std::is_integral_v<float>` and has to decline.
+            NodePtr folded = fold_substituted_default(std::move(sub.tree),
+                                                       st, tu_root);
+            if (!folded) return nullptr;
+            args->children.push_back(std::move(folded));
         }
     }
     tid->children.push_back(std::move(args));
@@ -4383,7 +4477,7 @@ Instance* materialize_one(const Node& template_decl,
                 if (!per_instance) continue;
                 bad_param.assign(p->children[1]->text);
                 std::string spelled;
-                if (!canonical::spell(v, spelled)) spelled = "<expr>";
+                if (!canonical::spell(v, spelled)) spelled = "<unspellable>";
                 bad_arg = std::move(spelled);
                 break;
             }
@@ -4491,7 +4585,8 @@ Instance* materialize_one(const Node& template_decl,
     if (!spell_canonical(template_decl, mapping, st, pack_mapping, canonical,
                           &noid)) {
         if (noid.hit) return refuse_no_identity(noid);
-        synth = synth_template_id(template_decl, mapping, st, pack_mapping);
+        synth = synth_template_id(template_decl, mapping, st, pack_mapping,
+                                   registry.root_ast());
         if (!synth) return nullptr;
         canonical.clear();
         // #359: spell through the alias-reduce hook, exactly like
@@ -4503,50 +4598,43 @@ Instance* materialize_one(const Node& template_decl,
         // produces, so every use-site lookup misses and lowers as a
         // Placeholder.
         //
-        // #1228, THE ONE REMAINING HOLE, deliberately left open and
-        // measured. This spelling is of the WHOLE synthesised
-        // TemplateId, so a failure here is NOT attributable to an
-        // argument — it may be the head — and refusing on a
-        // non-attributable failure is exactly the too-wide gate #1192
-        // was rolled back for. The slow path is reached only for an
-        // UNNAMED defaulted parameter (`template <class T, class =
-        // enable_if_t<P<T>>>`), whose default is substituted DURING
-        // `instantiate_all` and therefore never seen by the
+        // #1228, THE LAST HOLE, now CLOSED. The slow path is reached
+        // only for an UNNAMED defaulted parameter (`template <class T,
+        // class = enable_if_t<P<T>>>`), whose default is substituted
+        // DURING `instantiate_all` and therefore never seen by the
         // `fold_variable_templates` / `fold_template_arg_constants`
-        // passes that run before it (compiler.cpp run_pipeline, steps
-        // 994 / 1007): `!std::is_integral_v<float>` reaches the
-        // speller as a live UnaryOp over a variable template and
-        // declines. ONE shape in the whole measured corpus —
-        // `g<float, std::enable_if_t<<expr>>` in
-        // tests/unit/tree_interp/sfinae_enable_if_t_default — and
-        // refusing it drops the only instance of `g` the program
-        // needs. Closing it means re-folding a substituted default
-        // argument before the key is spelled, which is a pipeline
-        // change, not an engine one. Until then the old `<expr>`
-        // fallback stands HERE and only here.
-        if (!spell_with_st(*synth, canonical, st)) {
-            // #1228 review (REJECT r1): `spell_with_st` leaves
-            // `canonical` EMPTY on a refusal — its contract, a partial
-            // spelling must never leak into a fast-path key — so
-            // appending the residue to it filed the BARE `<expr>`: ONE
-            // key for every slow-path failure in the TU, and two
-            // unrelated templates `A<void, decltype(f())>` /
-            // `B<void, decltype(f())>` collapsed onto one instance.
-            // The residue stays HEAD-QUALIFIED, as it was before
-            // #1228: spell the synthesised TemplateId through the same
-            // hook and keep whatever partial the engine produced before
-            // it declined (`g<float, std::enable_if_t<<expr>`), so the
-            // hole can only collide INSIDE one template; a failure at
-            // the head itself keys on the template's location instead.
-            canonical.clear();
-            canonical::spell(*synth, canonical, make_alias_reduce_hook(st));
-            if (canonical.empty()) {
-                canonical = "<expr@"
-                    + std::to_string(template_decl.start_loc.line) + ":"
-                    + std::to_string(template_decl.start_loc.column) + ">";
-            } else {
-                canonical += "<expr>";
+        // STEPs that run before it (compiler.cpp run_pipeline):
+        // `!std::is_integral_v<float>` used to reach the speller as a
+        // live UnaryOp over a variable template, decline, and get
+        // filled with the bare `<expr>` — ONE key for every slow-path
+        // failure in the TU, so `A<void, decltype(f())>` and `B<void,
+        // decltype(f())>` collapsed onto one instance, one body, one
+        // `static`. `synth_template_id` now runs those same two folds
+        // over that one argument (`fold_substituted_default`), so the
+        // engine spells `g<float, std::enable_if_t<true>>` and the
+        // fallback is unreachable rather than guarded — it is gone.
+        //
+        // What is left is a genuine no-identity key, and it is refused
+        // exactly like the fast path's. The refusal is ATTRIBUTED
+        // first: `spell_with_st` on the whole TemplateId can only name
+        // the TemplateId, which says nothing in the Placeholder that
+        // follows, so each ARGUMENT is re-asked through the SAME engine
+        // (the fast path asks argument by argument for this very
+        // reason) and the first one that declines names the refusal.
+        if (!spell_with_st(*synth, canonical, st, &noid)) {
+            if (synth->children.size() >= 2 && synth->children[1]) {
+                for (const auto& a : synth->children[1]->children) {
+                    if (!a) continue;
+                    std::string probe;
+                    NoIdentityArg arg_noid;
+                    if (!spell_with_st(*a, probe, st, &arg_noid)
+                        && arg_noid.hit) {
+                        noid = std::move(arg_noid);
+                        break;
+                    }
+                }
             }
+            return refuse_no_identity(noid);
         }
     }
     // Save the unprefixed (bare) function-template name so the new
@@ -4685,7 +4773,8 @@ Instance* materialize_one(const Node& template_decl,
     // Instance as `synth_args_tree`). Build it now if the
     // fast-path `spell_canonical` skipped it.
     if (!synth) {
-        synth = synth_template_id(template_decl, mapping, st, pack_mapping);
+        synth = synth_template_id(template_decl, mapping, st, pack_mapping,
+                                   registry.root_ast());
         if (!synth) return nullptr;
     }
 

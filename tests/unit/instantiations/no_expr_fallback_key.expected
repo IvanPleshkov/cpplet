@@ -1,0 +1,165 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType bool)
+        (NameRef B dependent))
+      (TemplateTypeParam class
+        (NameRef T dependent)
+        (BuiltinType void)))
+    (ClassDecl struct
+      (NameRef enable_if)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef enable_if -> enable_if@20:1)
+        (TemplateArgList
+          (BoolLit true)
+          (NameRef T dependent)))
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type dependent)
+          (NameRef T dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType bool)
+        (NameRef B dependent))
+      (TemplateTypeParam class
+        (NameRef T dependent)
+        (BuiltinType void)))
+    (UsingAliasDecl
+      (NameRef enable_if_t -> enable_if_t@28:1)
+      (QualifiedName
+        (TemplateId
+          (NameRef enable_if -> enable_if@20:1)
+          (TemplateArgList
+            (NameRef B dependent)
+            (NameRef T dependent)))
+        (NameRef type))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef is_int)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (NameRef value)
+            (BoolLit false))))))
+  (TemplateDecl
+    (TemplateParamList)
+    (ClassDecl struct
+      (TemplateId
+        (NameRef is_int -> is_int@31:1)
+        (TemplateArgList
+          (BuiltinType int)))
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (NameRef value)
+            (BoolLit true))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (DeclModifierList
+      (TokenKw inline)
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef is_int_v)
+        (QualifiedName
+          (TemplateId
+            (NameRef is_int -> is_int@31:1)
+            (TemplateArgList
+              (NameRef T dependent)))
+          (NameRef value)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class
+        (TemplateId
+          (NameRef enable_if_t -> enable_if_t@28:1)
+          (TemplateArgList
+            (UnaryOp !
+              (QualifiedName
+                (TemplateId
+                  (NameRef is_int -> is_int@31:1)
+                  (TemplateArgList
+                    (NameRef T dependent)))
+                (NameRef value)))))))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef a)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (CallExpr -> g@44:1
+            (NameRef g -> g@44:1)
+            (ArgList
+              (FloatLit 1.5)))
+          (CallExpr -> g@44:1
+            (NameRef g -> g@44:1)
+            (ArgList
+              (FloatLit 2.5))))))))
+
+== Instance: is_int<int> ==
+(ClassDecl struct
+  (NameRef is_int<int>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef value)
+        (BoolLit true)))))
+
+== Instance: g<float, void> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef g<float, void>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType float)
+      (NameRef a)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 1))))
+
+== Instance: g<double, void> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef g<double, void>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType double)
+      (NameRef a)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 1))))
+

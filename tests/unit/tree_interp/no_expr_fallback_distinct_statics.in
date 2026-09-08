@@ -1,0 +1,87 @@
+// #1228 — an UNNAMED defaulted template parameter's default is
+// substituted during `instantiate_all`, after the pipeline's fold
+// STEPs have run, so it used to reach the key speller as a live
+// expression the ONE engine declines. The declined position was filled
+// with the bare string `<expr>`, which C-4 rule (a) forbids: a key must
+// never hold a name with no identity.
+//
+// This is a REGRESSION pin, not an A/B discriminator: it passes on the
+// pre-#1228 binary too, because the head-qualified residue that #1228
+// round 1 left already kept two instantiations of ONE template apart.
+// What it guards is the OTHER direction — that retiring the fallback
+// did not turn a needed instance into a refusal. (1) `g` stays callable
+// for every non-int T, because the fix FOLDS the argument
+// (`enable_if_t<!is_int_v<T>>` -> `enable_if_t<true>` -> `void`)
+// instead of declining it. (2) Each instantiation keeps its OWN body
+// and its OWN `static`: `Tag<T>::seen` counts calls per T, so a future
+// change that merged the two keys would read 4 here instead of 3.
+// The KEY itself is pinned by tests/unit/instantiations/
+// no_expr_fallback_key, and the refusal arm by tests/unit/tree_ir/
+// no_expr_fallback_refused_placeholder.
+//
+// No std/ include: `enable_if`, its partial specialisation, the alias
+// template and the variable template are all written out, so the shape
+// is the pipeline's, not <type_traits>'s.
+
+template <bool B, class T = void>
+struct enable_if {};
+
+template <class T>
+struct enable_if<true, T> {
+    using type = T;
+};
+
+template <bool B, class T = void>
+using enable_if_t = typename enable_if<B, T>::type;
+
+template <class T>
+struct is_int {
+    static constexpr bool value = false;
+};
+
+template <>
+struct is_int<int> {
+    static constexpr bool value = true;
+};
+
+template <class T>
+inline constexpr bool is_int_v = is_int<T>::value;
+
+template <class T>
+struct Tag {
+    static int seen;
+};
+
+template <class T>
+int Tag<T>::seen = 0;
+
+// The constrained template: viable only for a NON-int T.
+template <class T, class = enable_if_t<!is_int_v<T>>>
+int g(T a) {
+    Tag<T>::seen = Tag<T>::seen + 1;
+    return 1;
+}
+
+// The unconstrained overload the integral path must pick.
+int g(int n) { return 2; }
+
+int main() {
+    // 1. the integral path takes the plain overload
+    if (g(3) != 2) return 50;
+    // 2. the template is viable for float
+    if (g(1.5f) != 1) return 51;
+    // 3. and for double
+    if (g(2.5) != 1) return 52;
+    // 4. two more float calls: the float instance's own counter
+    if (g(3.5f) != 1) return 53;
+    if (g(4.5f) != 1) return 54;
+    // 5. `g<float, void>` and `g<double, void>` must be TWO instances
+    //    with TWO statics — a shared `<expr>` key gave one body and one
+    //    counter, so this would read 4 instead of 3.
+    if (Tag<float>::seen != 3) return 55;
+    // 6. and the double instance's counter is its own
+    if (Tag<double>::seen != 1) return 56;
+    // 7. the int instance was never created
+    if (Tag<int>::seen != 0) return 57;
+    return 42;
+}
