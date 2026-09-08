@@ -1,0 +1,22 @@
+#include <memory>
+int main() {
+    std::unique_ptr<int> p(new int(1));
+    bool a = (p == nullptr);
+    bool b = !p;
+    bool c = (p.get() == nullptr);
+    bool d = (p != nullptr);
+    bool e = (nullptr == p);
+    bool f = (nullptr != p);
+    if (a) return 50;
+    if (b) return 51;
+    if (c) return 52;
+    if (!d) return 53;
+    if (e) return 54;
+    if (!f) return 55;
+    std::unique_ptr<int> n;
+    if (!(n == nullptr)) return 56;
+    if (n != nullptr) return 57;
+    if (!(nullptr == n)) return 58;
+    if (nullptr != n) return 59;
+    return 42;
+}

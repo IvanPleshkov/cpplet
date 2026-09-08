@@ -1,0 +1,19 @@
+#include <memory>
+#include <vector>
+int main() {
+    std::shared_ptr<int> s(new int(7));
+    if (s == nullptr) return 50;
+    if (!(s != nullptr)) return 51;
+    if (nullptr == s) return 52;
+    if (!(nullptr != s)) return 53;
+    std::shared_ptr<int> z;
+    if (!(z == nullptr)) return 54;
+    if (z != nullptr) return 55;
+
+    std::vector<std::unique_ptr<int>> v;
+    v.push_back(std::unique_ptr<int>(new int(3)));
+    if (v[0] == nullptr) return 56;
+    if (!(v[0] != nullptr)) return 57;
+    if (*v[0] != 3) return 58;
+    return 42;
+}

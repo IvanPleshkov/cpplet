@@ -1062,6 +1062,21 @@ const Node* size_t_builtin_node() {
     return &node;
 }
 
+// Synthesise the `BuiltinType(Nullptr)` sentinel `infer_type` gives a
+// `nullptr` argument (deduce.cpp's NullPtrLit case), so the peel chain
+// can terminate at `decltype(nullptr)` — the canonical
+// `std::nullptr_t` alias ([lex.nullptr]). Same static-lifetime
+// rationale as `size_t_builtin_node`.
+const Node* nullptr_t_builtin_node() {
+    static Node node = []() {
+        Node n;
+        n.kind = NodeKind::BuiltinType;
+        n.keyword_id = KeywordId::Nullptr;
+        return n;
+    }();
+    return &node;
+}
+
 const Node* alias_target_type(const Node& n,
                                 SymbolTable& st,
                                 const Scope* scope) {
@@ -1076,6 +1091,21 @@ const Node* alias_target_type(const Node& n,
         && n.children[0]
         && n.children[0]->kind == NodeKind::SizeofExpr) {
         return size_t_builtin_node();
+    }
+    // #1303 — the same terminator for `using nullptr_t =
+    // decltype(nullptr)` (std/cstddef:17, and every hand-rolled
+    // twin). Without it the peel ends at the unspecifiable
+    // `DecltypeExpr` and a `nullptr` argument — which `infer_type`
+    // types as the `BuiltinType(Nullptr)` sentinel — ranks
+    // kRankIncompat against a `nullptr_t` PARAMETER, so
+    // `operator==(const unique_ptr<T,D>&, nullptr_t)` (std/memory:686)
+    // was never a viable candidate: `p == nullptr` silently degraded
+    // to a built-in compare over the contextually-converted class.
+    if (n.kind == NodeKind::DecltypeExpr
+        && !n.children.empty()
+        && n.children[0]
+        && n.children[0]->kind == NodeKind::NullPtrLit) {
+        return nullptr_t_builtin_node();
     }
     // QualifiedName(..., NameRef member) — resolve the chain
     // through canonical-name lookup to land on the underlying

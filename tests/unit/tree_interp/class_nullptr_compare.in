@@ -1,0 +1,46 @@
+// #1303 — a `nullptr_t` PARAMETER (`using nullptr_t =
+// decltype(nullptr)`) must be a viable target for a `nullptr`
+// argument: before the fix `conversion_rank`'s alias peel ended at
+// the unspecifiable `DecltypeExpr` and ranked the pair incompatible,
+// so `w == nullptr` never selected the user `operator==` and
+// silently degraded to a built-in compare over the contextually
+// converted class.
+using nullptr_t = decltype(nullptr);
+
+struct W {
+    int* q;
+    explicit operator bool() const { return q != nullptr; }
+};
+
+// Returns a CONSTANT: a wrong answer here proves the operator was
+// never CALLED, not that its body mis-evaluated (#1164's shape).
+bool operator==(const W& w, nullptr_t) { return false; }
+bool operator!=(const W& w, nullptr_t) { return true; }
+
+struct E { int v; };
+bool operator==(const E&, nullptr_t) { return true; }
+
+// `!x` on a `const T&` parameter of a class with `explicit operator
+// bool` — no nullptr involved.
+bool negate(const W& w) { return !w; }
+
+int check_if(const W& w) { if (w == nullptr) return 1; return 0; }
+bool check_ret(const W& w) { return w == nullptr; }
+
+int x = 5;
+
+int main() {
+    W w{&x};
+    if (w == nullptr) return 50;          // 50: user operator== not called
+    if (!(w != nullptr)) return 51;       // 51: user operator!= not called
+    if (negate(w)) return 52;             // 52: !x on a const T& parameter
+    if (!w) return 53;                    // 53: !x on a local
+    if (check_if(w) != 0) return 54;      // 54: as an `if` condition
+    if (check_ret(w)) return 55;          // 55: as a `return` expression
+    E e{7};
+    if (!(e == nullptr)) return 56;       // 56: constant-returning operator
+    W n{nullptr};
+    if (n == nullptr) return 57;          // 57: still the user operator, not `!n`
+    if (!n != true) return 58;            // 58: contextual conversion of a null W
+    return 42;
+}
