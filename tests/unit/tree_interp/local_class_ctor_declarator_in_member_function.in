@@ -1,0 +1,31 @@
+// #1292 + #1282 — the RAII shape from the #1282 review: the declarator sits
+// on the local class DEFINITION itself (`struct R { … } g(*this);`) inside a
+// MEMBER function. #1282 makes it parse; #1292 makes its constructor run
+// (before #1292 the local class of a member function reached the lowerer with
+// no methods at all, so the guard's ctor and dtor were both silently skipped).
+// NOTE: this test needs BOTH fixes — it is split out of
+// local_class_ctor_in_member_function.in for exactly that reason.
+// Success = 42; failing checks numbered from 50.
+
+int raii_log = 0;
+
+struct Host {
+    int n;
+    int run() {
+        struct R {
+            Host& o;
+            explicit R(Host& p) : o(p) { raii_log = raii_log * 10 + 1; }
+            ~R() { raii_log = raii_log * 10 + 2; }
+        } g(*this);
+        raii_log = raii_log * 10 + 3;
+        return g.o.n;
+    }
+};
+
+int main() {
+    Host h;
+    h.n = 42;
+    if (h.run() != 42) return 50;      // 1: the guard bound `*this`
+    if (raii_log != 132) return 51;    // 2: ctor, body, dtor — in that order
+    return 42;
+}

@@ -133,18 +133,38 @@ void Lowerer::collect_classes(const Node& n) {
             }
             return;
         }
-        case NodeKind::CtorDef: {
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef: {
             // CB-189(c) — templated-ctor instances also get
             // per-instance closure ClassDecls dropped into their
             // children by `synthesize_pack_capture_closures`. Walk
             // all children so any trailing synth ClassDecl is
             // collected. Body (Block) child is also walked; its
             // nested ClassDecls (rare) come along the same path.
+            // #1292 — a DtorDef body can hold a local class too, and
+            // it reaches this walk the same way.
             for (const auto& c : n.children) {
                 if (c) collect_classes(*c);
             }
             return;
         }
+        // #1292 — a local class defined inside a nested STATEMENT
+        // (`if (…) { struct G { … }; … }`, a loop body, a try block)
+        // is as much a local class as one in the function's top
+        // Block. Walking every child of these statement nodes is
+        // safe: the switch's `default` drops everything that is not
+        // a Block / ClassDecl / definition node, so only the nested
+        // bodies actually recurse.
+        case NodeKind::IfStmt:
+        case NodeKind::WhileStmt:
+        case NodeKind::ForStmt:
+        case NodeKind::RangeForStmt:
+        case NodeKind::TemplateForStmt:
+        case NodeKind::DoStmt:
+        case NodeKind::SwitchStmt:
+        case NodeKind::LabelStmt:
+        case NodeKind::TryStmt:
+        case NodeKind::CatchClause:
         case NodeKind::Block: {
             for (const auto& c : n.children) {
                 if (c) collect_classes(*c);
@@ -982,23 +1002,29 @@ void Lowerer::collect_functions(const Node& n) {
                             // the class's method list.
                             collect_one_function(*w,
                                 mods.is_friend ? nullptr : cls, mods);
+                            collect_local_defs_in_body(*w);
                         } else if (w->kind == NodeKind::DtorDef
                                    || w->kind == NodeKind::DtorDecl) {
                             collect_one_destructor(*w, cls, mods);
+                            collect_local_defs_in_body(*w);
                         } else if (w->kind == NodeKind::CtorDef
                                    || w->kind == NodeKind::CtorDecl) {
                             collect_one_constructor(*w, cls, mods);
+                            collect_local_defs_in_body(*w);
                         }
                     }
                 } else if (c->kind == NodeKind::FuncDef
                            || c->kind == NodeKind::FuncDecl) {
                     collect_one_function(*c, cls, {});
+                    collect_local_defs_in_body(*c);
                 } else if (c->kind == NodeKind::DtorDef
                            || c->kind == NodeKind::DtorDecl) {
                     collect_one_destructor(*c, cls, {});
+                    collect_local_defs_in_body(*c);
                 } else if (c->kind == NodeKind::CtorDef
                            || c->kind == NodeKind::CtorDecl) {
                     collect_one_constructor(*c, cls, {});
+                    collect_local_defs_in_body(*c);
                 } else if (c->kind == NodeKind::ClassDecl) {
                     // Nested class — recurse so its methods are
                     // collected against the nested ir::Class.
@@ -1052,6 +1078,21 @@ void Lowerer::collect_functions(const Node& n) {
         case NodeKind::OutOfLineDtorDef:
             collect_out_of_line_destructor(n);
             return;
+        // #1292 — mirror of the same list in `collect_classes`: a
+        // local class nested in an `if` / loop / `switch` / `try`
+        // body is reached only if the walk descends through the
+        // statement node. `default` below drops everything that is
+        // not a body, so walking all children is safe.
+        case NodeKind::IfStmt:
+        case NodeKind::WhileStmt:
+        case NodeKind::ForStmt:
+        case NodeKind::RangeForStmt:
+        case NodeKind::TemplateForStmt:
+        case NodeKind::DoStmt:
+        case NodeKind::SwitchStmt:
+        case NodeKind::LabelStmt:
+        case NodeKind::TryStmt:
+        case NodeKind::CatchClause:
         case NodeKind::Block:
             for (const auto& c : n.children) {
                 if (c) collect_functions(*c);
@@ -1059,6 +1100,28 @@ void Lowerer::collect_functions(const Node& n) {
             return;
         default:
             return;
+    }
+}
+
+// #1292 — a member function / ctor / dtor DEFINED INSIDE the class
+// body is collected by the `ClassDecl` arm of `collect_functions`,
+// which (unlike the top-level `FuncDef` / `CtorDef` arms) never
+// walked its BODY. So a local class declared inside a member
+// function got its ir::Class from `collect_classes` — which does
+// descend into member bodies — but none of its METHODS: the class
+// reached the lowerer with an empty `ctors`, `class_has_declared_ctor`
+// answered false, #1271's refusal did not fire, and `G g(21)` was
+// aggregate-decomposed member-wise instead of calling the ctor.
+// Only Block / ClassDecl children recurse (a trailing synthesized
+// closure ClassDecl is parked as a direct child, see #870); the
+// definition node itself is NOT re-collected.
+void Lowerer::collect_local_defs_in_body(const Node& def) {
+    for (const auto& c : def.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::Block || c->kind == NodeKind::ClassDecl
+            || c->kind == NodeKind::TryStmt) {
+            collect_functions(*c);
+        }
     }
 }
 

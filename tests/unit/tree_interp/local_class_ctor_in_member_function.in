@@ -1,0 +1,158 @@
+// #1292 — a LOCAL class with a user-declared constructor defined inside a
+// MEMBER function must run that constructor. Before the fix the member
+// function's BODY was never walked by `collect_functions`, so the local
+// class reached the lowerer with no ctors at all and `G g(21)` was
+// decomposed member-wise (returning 21 instead of 42).
+// Success = 42; each failing check has its own code from 50 up.
+
+static int dtor_calls = 0;
+static int trace = 0;
+
+struct Outer {
+    // 1 — the issue's own program: paren init in a member function.
+    int paren() {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g(21);
+        return g.k;
+    }
+
+    // 2 — brace init must pick the same constructor, never a member-wise write.
+    int brace() {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g{21};
+        return g.k;
+    }
+
+    // 3 — a local class with a member function called on the object.
+    int with_method() {
+        struct G {
+            int k;
+            explicit G(int x) : k(x) {}
+            int twice() { return k * 2; }
+        };
+        G g(21);
+        return g.twice();
+    }
+
+    // 4 — a second local class ALSO named `G`, in a different member
+    // function of the same class: the two must not collide (#657).
+    int same_name() {
+        struct G { int k; explicit G(int x) : k(x + 1) {} };
+        G g(41);
+        return g.k;
+    }
+
+    // 5 — ctor + dtor side effects: constructed and destroyed exactly once.
+    int with_dtor() {
+        struct G {
+            int k;
+            explicit G(int x) : k(x * 2) { trace = trace + 1; }
+            ~G() { dtor_calls = dtor_calls + 1; }
+        };
+        G g(21);
+        return g.k;
+    }
+
+    // 6 — inside an `if` body (the review's shape): the walk has to descend
+    // through the statement node, not only through the top Block.
+    int in_if(int n) {
+        if (n > 0) {
+            struct G { int k; explicit G(int x) : k(x * 2) {} };
+            G g(21);
+            G h{20};
+            return g.k + h.k - 40;
+        }
+        return 0;
+    }
+
+    // 7 — inside a `for` body.
+    int in_for() {
+        int sum = 0;
+        for (int i = 0; i < 2; i = i + 1) {
+            struct G { int k; explicit G(int x) : k(x * 2) {} };
+            G g(i + 10);
+            sum = sum + g.k;
+        }
+        return sum;   // 2*10 + 2*11 = 42
+    }
+
+    // 8 — inside a `while` body.
+    int in_while() {
+        int n = 0;
+        while (n == 0) {
+            struct G { int k; explicit G(int x) : k(x * 2) {} };
+            G g(21);
+            n = g.k;
+        }
+        return n;
+    }
+
+    // 9 — a lambda inside a member function, with the local class inside it.
+    int in_lambda() {
+        auto f = []() {
+            struct G { int k; explicit G(int x) : k(x * 2) {} };
+            G g(21);
+            return g.k;
+        };
+        return f();
+    }
+
+    // 10 — a STATIC member function.
+    static int in_static() {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g(21);
+        return g.k;
+    }
+
+    // 11 — inside a CONSTRUCTOR body.
+    int ctor_seen;
+    Outer() {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g(21);
+        ctor_seen = g.k;
+    }
+};
+
+// 12 — a member function of a class TEMPLATE, instantiated twice.
+template <class T>
+struct Tpl {
+    T run(T seed) {
+        struct G { T k; explicit G(T x) : k(x * 2) {} };
+        G g(seed);
+        return g.k;
+    }
+};
+
+// 13 — the free-function control (worked before the fix; must keep working).
+int free_control() {
+    struct G { int k; explicit G(int x) : k(x * 2) {} };
+    G g(21);
+    return g.k;
+}
+
+int main() {
+    Outer o;
+    if (o.paren() != 42) return 50;         // 1
+    if (o.brace() != 42) return 51;         // 2
+    if (o.with_method() != 42) return 52;   // 3
+    if (o.same_name() != 42) return 53;     // 4
+
+    if (o.with_dtor() != 42) return 54;     // 5
+    if (trace != 1) return 55;              // ctor ran exactly once
+    if (dtor_calls != 1) return 56;         // dtor ran exactly once
+
+    if (o.in_if(1) != 42) return 57;        // 6
+    if (o.in_for() != 42) return 58;        // 7
+    if (o.in_while() != 42) return 59;      // 8
+    if (o.in_lambda() != 42) return 60;     // 9
+    if (Outer::in_static() != 42) return 61; // 10
+    if (o.ctor_seen != 42) return 62;       // 11
+
+    Tpl<int> ti;
+    if (ti.run(21) != 42) return 63;        // 12
+    Tpl<long> tl;
+    if (tl.run(20) != 40) return 64;        // 12, second instance
+
+    if (free_control() != 42) return 65;    // 13
+    return 42;
+}

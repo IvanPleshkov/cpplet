@@ -1,0 +1,12 @@
+// #1292 — the local class of a MEMBER function must carry its
+// constructor: `(Class G (Field k) (Methods G ~G))` and the VarDecl's
+// initialiser must be a `(Call G &g 21)`, not a member-wise
+// `(Assign (FieldAccess G.k …) …)`.
+struct Outer {
+    int run() {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g(21);
+        return g.k;
+    }
+};
+int main() { Outer o; return o.run(); }

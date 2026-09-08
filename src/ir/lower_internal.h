@@ -781,6 +781,14 @@ private:
 
     void collect_functions(const Node& n);
 
+    // #1292 — walk the BODY of an in-class member definition (FuncDef /
+    // CtorDef / DtorDef) so the methods of any LOCAL class declared
+    // inside it get collected. The top-level `FuncDef` / `CtorDef` arms
+    // of `collect_functions` already do this for free functions; the
+    // `ClassDecl` arm did not, which is why a local class of a member
+    // function reached the lowerer with no constructors at all.
+    void collect_local_defs_in_body(const Node& def);
+
     // Modifiers a function's DeclModifierList wrapper can carry. Only
     // the ones IR currently models are tracked; others are absorbed
     // silently so adding new modifiers doesn't break the lower.

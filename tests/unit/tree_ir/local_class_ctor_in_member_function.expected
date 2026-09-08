@@ -1,0 +1,71 @@
+(Module
+  (Class Outer
+    (Methods run ~Outer))
+  (Class G
+    (Field k (Int 32 signed))
+    (Methods G ~G))
+  (Function Outer::run
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Outer)))
+    (Local g (Struct G))
+    (Body
+      (Block
+        (Block)
+        (Block
+          (VarDecl g)
+          (ExprStmt
+            (Call G
+              (UnaryOp AddrOf
+                (VarRef g))
+              (IntConst 21))))
+        (Return
+          (LValueToRValue
+            (FieldAccess G.k
+              (VarRef g))))
+        (Cleanup
+          (ExprStmt
+            (Call ~G
+              (UnaryOp AddrOf
+                (VarRef g))))))))
+  (Function G::G
+    (Returns (Void))
+    (Param this (Pointer (Struct G)))
+    (Param x (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess G.k
+              (UnaryOp Deref
+                (VarRef this)))
+            (BinaryOp Mul
+              (LValueToRValue
+                (VarRef x))
+              (IntConst 2)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local o (Struct Outer))
+    (Body
+      (Block
+        (VarDecl o)
+        (Return
+          (Call run
+            (UnaryOp AddrOf
+              (VarRef o))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Outer
+              (UnaryOp AddrOf
+                (VarRef o))))))))
+  (Function Outer::~Outer
+    (Returns (Void))
+    (Param this (Pointer (Struct Outer)))
+    (Body
+      (Block)))
+  (Function G::~G
+    (Returns (Void))
+    (Param this (Pointer (Struct G)))
+    (Body
+      (Block)))
+  (Entry main))
