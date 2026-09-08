@@ -1,0 +1,65 @@
+// #1246 / #1269 — `insert_or_assign` is back to the spec's
+// `template<class M> insert_or_assign(const key_type&, M&&)`.
+//
+// Between 88f77f8f and e35747ad it was a `(const T&)` / `(T&&)`
+// overload PAIR: with `M&&`, `kv.second = static_cast<M&&>(v)` assigned
+// from a REFERENCE to a non-class type and cpplet skipped the mapped
+// type's converting constructor, so `insert_or_assign(1, 5)` on an
+// `unordered_map<int, S>` with `S(int)` stored the raw int and the next
+// field read trapped. #1269 fixed that; this pins BOTH halves the
+// deviation existed for — a converting argument and a move-only value.
+#include <unordered_map>
+#include <memory>
+#include <utility>
+
+struct S {
+    int v;
+    S() : v(-1) {}
+    S(int x) : v(x) {}
+};
+
+int main() {
+    // 1. absent key + an argument that is NOT the mapped type: the
+    //    converting constructor has to run on the way in.
+    std::unordered_map<int, S> m;
+    std::pair<std::unordered_map<int, S>::iterator, bool> r1 = m.insert_or_assign(1, 5);
+    if (!r1.second) return 50;                   // 50: absent key not inserted
+    if (m.size() != 1) return 51;                // 51: size after insert
+    if (m.at(1).v != 5) return 52;               // 52: converting ctor skipped on insert
+
+    // 2. present key, same conversion — this is the ASSIGN arm.
+    std::pair<std::unordered_map<int, S>::iterator, bool> r2 = m.insert_or_assign(1, 7);
+    if (r2.second) return 53;                    // 53: present key reported inserted
+    if (m.size() != 1) return 54;                // 54: present key grew the map
+    if (m.at(1).v != 7) return 55;               // 55: converting ctor skipped on assign
+    if (r2.first->second.v != 7) return 56;      // 56: returned iterator is wrong
+
+    // 3. an argument that IS the mapped type still works, both arms.
+    S s(11);
+    m.insert_or_assign(2, s);                    // lvalue: copies, leaves s intact
+    if (m.at(2).v != 11) return 57;              // 57: lvalue arm lost the value
+    if (s.v != 11) return 58;                    // 58: lvalue arm consumed the source
+    m.insert_or_assign(2, S(12));                // rvalue on a present key
+    if (m.at(2).v != 12) return 59;              // 59: rvalue assign arm lost the value
+
+    // 4. a MOVE-ONLY mapped type, the shape that made `T v` by value
+    //    impossible in the first place (#1246).
+    std::unordered_map<int, std::unique_ptr<int>> u;
+    std::pair<std::unordered_map<int, std::unique_ptr<int>>::iterator, bool> r3 =
+        u.insert_or_assign(3, std::unique_ptr<int>(new int(30)));
+    if (!r3.second) return 60;                   // 60: move-only absent key refused
+    if (*u.at(3) != 30) return 61;               // 61: move-only value lost
+    std::pair<std::unordered_map<int, std::unique_ptr<int>>::iterator, bool> r4 =
+        u.insert_or_assign(3, std::unique_ptr<int>(new int(31)));
+    if (r4.second) return 62;                    // 62: move-only present key reinserted
+    if (u.size() != 1) return 63;                // 63: move-only present key grew the map
+    if (*u.at(3) != 31) return 64;               // 64: move-only assign arm lost the value
+
+    // 5. an explicitly moved NAMED value (M deduces to `unique_ptr&&`).
+    std::unique_ptr<int> p(new int(40));
+    u.insert_or_assign(4, std::move(p));
+    if (*u.at(4) != 40) return 65;               // 65: moved-in value lost
+    if (p.get() != nullptr) return 66;           // 66: the source was not moved from
+
+    return 42;
+}

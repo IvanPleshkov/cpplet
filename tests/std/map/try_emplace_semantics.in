@@ -1,0 +1,83 @@
+// #1246 — std/map's `try_emplace` (new here) constructs the mapped
+// value ONLY when the key is absent; `emplace`, by contrast, builds a
+// `value_type` from the pack unconditionally and discards it when the
+// key is already there.  Counted by a class that tallies each of its
+// constructors.
+//
+// The counts asserted are the ones no reallocation can perturb:
+// `Counted(int)` fires once per value BUILT FROM ARGUMENTS, while the
+// vector's growth only ever copies/moves existing elements.
+#include <map>
+#include <utility>
+
+int g_from_int = 0;
+int g_copy = 0;
+int g_move = 0;
+
+struct Counted {
+    int v;
+    Counted(int x) : v(x) { ++g_from_int; }
+    Counted(const Counted& o) : v(o.v) { ++g_copy; }
+    Counted(Counted&& o) : v(o.v) { ++g_move; }
+    Counted& operator=(const Counted& o) { v = o.v; ++g_copy; return *this; }
+    Counted& operator=(Counted&& o) { v = o.v; ++g_move; return *this; }
+};
+
+int main() {
+    std::map<int, Counted> m;
+
+    // 1. try_emplace on an ABSENT key: exactly one construction.
+    int c0 = g_from_int;
+    std::pair<std::map<int, Counted>::iterator, bool> r1 = m.try_emplace(1, 10);
+    if (!r1.second) return 50;                     // 50: fresh key not inserted
+    if (g_from_int - c0 != 1) return 51;           // 51: not exactly one construction
+    if (m.size() != 1) return 52;                  // 52: size after try_emplace
+    if (m.at(1).v != 10) return 53;                // 53: try_emplace value lost
+
+    // 2. try_emplace on a PRESENT key constructs NOTHING at all.
+    int c1 = g_from_int, cp1 = g_copy, mv1 = g_move;
+    std::pair<std::map<int, Counted>::iterator, bool> r2 = m.try_emplace(1, 99);
+    if (r2.second) return 54;                      // 54: present key reported inserted
+    if (g_from_int != c1) return 55;               // 55: present key still constructed
+    if (g_copy != cp1) return 56;                  // 56: present key copied
+    if (g_move != mv1) return 57;                  // 57: present key moved
+    if (m.size() != 1) return 58;                  // 58: present key grew the map
+    if (m.at(1).v != 10) return 59;                // 59: present key overwritten
+
+    // 3. the returned iterator names the existing element.
+    if (r2.first->second.v != 10) return 60;       // 60: returned iterator is wrong
+
+    // 4. emplace on a PRESENT key inserts nothing and does not
+    //    overwrite. (Unlike try_emplace it MAY still construct a
+    //    value_type from the pack and throw it away — whether it does
+    //    is unspecified, so the count is not asserted here.)
+    std::pair<std::map<int, Counted>::iterator, bool> r3 = m.emplace(1, 77);
+    if (r3.second) return 61;                      // 61: duplicate emplace inserted
+    if (m.size() != 1) return 62;                  // 62: duplicate emplace grew the map
+    if (m.at(1).v != 10) return 63;                // 63: duplicate emplace overwrote
+
+    // 5. emplace on a fresh key, placed BEFORE the existing one so the
+    //    rotate has to carry a Counted down the vector.
+    int c3 = g_from_int;
+    std::pair<std::map<int, Counted>::iterator, bool> r4 = m.emplace(0, 5);
+    if (!r4.second) return 64;                     // 64: fresh emplace refused
+    if (g_from_int - c3 != 1) return 65;           // 65: not exactly one construction
+    if (m.size() != 2) return 66;                  // 66: size after fresh emplace
+    if (m.at(0).v != 5) return 67;                 // 67: fresh emplace value lost
+    if (m.at(1).v != 10) return 68;                // 68: rotate lost the shifted element
+
+    // 6. no copy of a mapped value was ever made along the way: every
+    //    path to a slot moves (the vector's own growth may move too).
+    if (g_copy != 0) return 69;                    // 69: a mapped value was COPIED
+
+    // 7. try_emplace on a fresh key that sorts first, again.
+    std::pair<std::map<int, Counted>::iterator, bool> r5 = m.try_emplace(-1, 1);
+    if (!r5.second) return 70;                     // 70: fresh try_emplace refused
+    if (m.size() != 3) return 71;                  // 71: size after try_emplace
+    if (m.at(-1).v != 1) return 72;                // 72: value lost
+    if (m.at(0).v != 5) return 73;                 // 73: rotate lost an element
+    if (m.at(1).v != 10) return 74;                // 74: rotate lost an element
+    if (g_copy != 0) return 75;                    // 75: a mapped value was COPIED
+
+    return 42;
+}

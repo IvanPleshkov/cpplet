@@ -1,0 +1,55 @@
+// #1246 — std/map's `multimap` gets the same treatment as `map`: the
+// insertion core CONSUMES its element, so a move-only mapped type can
+// be emplaced / inserted, and duplicates still keep insertion order.
+//
+// Values are read through an index over `begin()` rather than
+// `*it->second`: dereferencing a smart pointer reached through the
+// iterator's `->` is rejected by cpplet on the pre-#1246 header too
+// (see the report's "Other bugs seen").
+#include <map>
+#include <memory>
+#include <utility>
+
+int main() {
+    std::multimap<int, std::unique_ptr<int>> m;
+
+    // 1. emplace ALWAYS inserts, duplicates included.
+    m.emplace(2, std::unique_ptr<int>(new int(20)));
+    m.emplace(1, std::unique_ptr<int>(new int(10)));
+    m.emplace(2, std::unique_ptr<int>(new int(21)));
+    if (m.size() != 3) return 50;                    // 50: an emplace was dropped
+    if (m.count(2) != 2) return 51;                  // 51: duplicate key not kept
+
+    // 2. insert(value_type&&) moves an element in, ahead of the 2s.
+    std::pair<int, std::unique_ptr<int>> el(0, std::unique_ptr<int>(new int(5)));
+    m.insert(std::move(el));
+    if (m.size() != 4) return 52;                    // 52: insert(pair&&) dropped
+
+    // 3. sorted, with the two 2s in INSERTION order, nothing moved out.
+    std::multimap<int, std::unique_ptr<int>>::iterator it = m.begin();
+    int expect_k[4] = {0, 1, 2, 2};
+    int expect_v[4] = {5, 10, 20, 21};
+    for (int i = 0; i < 4; ++i) {
+        if (it == m.end()) return 53;                // 53: iteration stopped early
+        if (it->first != expect_k[i]) return 54;     // 54: keys out of order
+        std::unique_ptr<int>* pv = &it->second;
+        if (pv->get() == nullptr) return 55;         // 55: a value was moved out
+        if (*(pv->get()) != expect_v[i]) return 56;  // 56: wrong value at a key
+        ++it;
+    }
+    if (it != m.end()) return 57;                    // 57: too many elements
+
+    // 4. erase(key) removes BOTH 2s and closes the gap by moving.
+    if (m.erase(2) != 2) return 58;                  // 58: erase(key) count wrong
+    if (m.size() != 2) return 59;                    // 59: size after erase
+    std::multimap<int, std::unique_ptr<int>>::iterator jt = m.begin();
+    if (jt->first != 0) return 60;                   // 60: erase disturbed the order
+    std::unique_ptr<int>* p0 = &jt->second;
+    if (*(p0->get()) != 5) return 61;                // 61: erase lost a value
+    ++jt;
+    if (jt->first != 1) return 62;                   // 62: erase disturbed the order
+    std::unique_ptr<int>* p1 = &jt->second;
+    if (*(p1->get()) != 10) return 63;               // 63: erase lost a value
+
+    return 42;
+}

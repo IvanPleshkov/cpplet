@@ -150,12 +150,12 @@ public:
         if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
             return _data[idx].second;
         }
-        pair<Key, T> entry;
-        entry.first = k;
-        entry.second = T();
-        _data.push_back(entry);
-        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
-        _data[idx] = entry;
+        // #1246 — built once, MOVED in. It used to be a
+        // default-constructed `entry` assigned field by field and then
+        // COPIED twice into the vector, which a move-only mapped type
+        // cannot do at all.
+        pair<Key, T> el(k, T());
+        _insert_at(idx, static_cast<pair<Key, T>&&>(el));
         return _data[idx].second;
     }
     T& operator[](Key k) { return at_or_default(k); }
@@ -174,15 +174,58 @@ public:
         throw out_of_range("map::at");
     }
 
+    // The ONE insertion core (#1246). `el` is CONSUMED, so every path
+    // that reaches the storage is a move: nothing on the way to a slot
+    // demands a callable copy constructor any more, and a move-only
+    // mapped type (`unique_ptr`) can be inserted / emplaced / assigned.
+    //
+    // The rotate carries the new element down from the back to `idx`
+    // through a three-move swap chain rather than the old "shift right,
+    // then re-assign the source at idx": the source has already been
+    // consumed by `push_back`, so there is nothing left to re-assign.
+    // Moving an element out of the vector needs #1264 (a
+    // `static_cast<X&&>` over a call returning `X&` is an XVALUE; before
+    // it landed this picked pair's COPY constructor inside the class
+    // template and #1246's std/map half was blocked on it).
+    iterator _insert_at(size_t idx, pair<Key, T>&& el) {
+        _data.push_back(static_cast<pair<Key, T>&&>(el));
+        for (size_t i = _data.size() - 1; i > idx; --i) {
+            pair<Key, T> tmp = static_cast<pair<Key, T>&&>(_data[i]);
+            _data[i] = static_cast<pair<Key, T>&&>(_data[i - 1]);
+            _data[i - 1] = static_cast<pair<Key, T>&&>(tmp);
+        }
+        return reinterpret_cast<iterator>(&_data[0] + idx);
+    }
+    // Insert-if-absent on a whole element. `false` in the result means
+    // the key was already there and `el` was NOT consumed.
+    pair<iterator, bool> _emplace_el(pair<Key, T>&& el) {
+        size_t idx = _bsearch(el.first);
+        if (idx < _data.size() && _key_eq(_data[idx].first, el.first)) {
+            return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), false);
+        }
+        return pair<iterator, bool>(_insert_at(idx, static_cast<pair<Key, T>&&>(el)), true);
+    }
+
     pair<iterator, bool> insert(const pair<Key, T>& kv) {
         size_t idx = _bsearch(kv.first);
         if (idx < _data.size() && _key_eq(_data[idx].first, kv.first)) {
             return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), false);
         }
-        _data.push_back(kv);
-        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
-        _data[idx] = kv;
-        return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), true);
+        // The one copy this overload owes; it is also what makes
+        // `insert(*it)` with `it` pointing INTO this map safe, since
+        // push_back may reallocate.
+        pair<Key, T> el(kv);
+        return pair<iterator, bool>(_insert_at(idx, static_cast<pair<Key, T>&&>(el)), true);
+    }
+    // #1246 — an rvalue element (the shape `insert(make_pair(...))`
+    // and an explicitly moved named pair produce) MOVES into the
+    // storage. The BRACED spelling `insert({k, move(v)})` does not
+    // reach it: cpplet cannot rank a brace-list argument across
+    // insert's overload set (before this it landed on the `node_type&&`
+    // stub and refused through #1271's aggregate route; now it reports
+    // an ambiguity). Pre-existing either way, and not this fix's.
+    pair<iterator, bool> insert(pair<Key, T>&& kv) {
+        return _emplace_el(static_cast<pair<Key, T>&&>(kv));
     }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
@@ -193,25 +236,77 @@ public:
         for (size_t i = 0; i < n; ++i) insert(src[i]);
     }
 
+    // https://en.cppreference.com/w/cpp/container/map/emplace
+    // #1246 — the pack builds a `value_type` which is then inserted;
+    // the pack's own value category reaches the element, so an rvalue
+    // argument moves and an lvalue argument still copies.
+    template<class... Args>
+    pair<iterator, bool> emplace(Args&&... args) {
+        pair<Key, T> el(static_cast<Args&&>(args)...);
+        return _emplace_el(static_cast<pair<Key, T>&&>(el));
+    }
+    // The hinted form ignores the hint: placement is decided by the
+    // sorted order, so a hint can only make it faster, never different.
+    template<class... Args>
+    iterator emplace_hint(const_iterator, Args&&... args) {
+        pair<Key, T> el(static_cast<Args&&>(args)...);
+        return _emplace_el(static_cast<pair<Key, T>&&>(el)).first;
+    }
+    // https://en.cppreference.com/w/cpp/container/map/try_emplace
+    // #1246 — unlike `emplace`, the mapped value is constructed ONLY
+    // when the key is absent, and neither the key nor the pack is
+    // consumed on the already-present path.
+    template<class... Args>
+    pair<iterator, bool> try_emplace(const Key& k, Args&&... args) {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
+            return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), false);
+        }
+        // `T(pack...)` and not `T v(pack...)`: with an EMPTY pack the
+        // latter is a function declaration ([dcl.ambig.res]) and cpplet
+        // lowers it to an `empty paren-expr` Placeholder.
+        pair<Key, T> el(k, T(static_cast<Args&&>(args)...));
+        return pair<iterator, bool>(_insert_at(idx, static_cast<pair<Key, T>&&>(el)), true);
+    }
+    template<class... Args>
+    pair<iterator, bool> try_emplace(Key&& k, Args&&... args) {
+        size_t idx = _bsearch(k);
+        if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
+            return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), false);
+        }
+        pair<Key, T> el(static_cast<Key&&>(k), T(static_cast<Args&&>(args)...));
+        return pair<iterator, bool>(_insert_at(idx, static_cast<pair<Key, T>&&>(el)), true);
+    }
+    template<class... Args>
+    iterator try_emplace(const_iterator, const Key& k, Args&&... args) {
+        return try_emplace(k, static_cast<Args&&>(args)...).first;
+    }
+
+    // #1246 — the absent-key arm builds the element ONCE and moves it
+    // in; it used to default-construct an `entry`, assign into it and
+    // then COPY it twice, so a move-only mapped type could not be
+    // assigned at all. The present-key arm's `= static_cast<M&&>(v)`
+    // needs #1269 to apply a converting constructor when `M` is not
+    // `T` (`map<int, S>` + `insert_or_assign(1, 5)` with `S(int)`) —
+    // it has been the spec's form here all along and silently stored
+    // the raw value before #1269 landed.
     template<class M> pair<iterator, bool> insert_or_assign(const Key& k, M&& v) {
         size_t idx = _bsearch(k);
         if (idx < _data.size() && _key_eq(_data[idx].first, k)) {
             _data[idx].second = static_cast<M&&>(v);
             return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), false);
         }
-        pair<Key, T> entry;
-        entry.first = k;
-        entry.second = static_cast<M&&>(v);
-        _data.push_back(entry);
-        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
-        _data[idx] = entry;
-        return pair<iterator, bool>(reinterpret_cast<iterator>(&_data[0] + idx), true);
+        pair<Key, T> el(k, static_cast<M&&>(v));
+        return pair<iterator, bool>(_insert_at(idx, static_cast<pair<Key, T>&&>(el)), true);
     }
 
     size_type erase(const Key& k) {
         size_t idx = _bsearch(k);
         if (idx >= _data.size() || !_key_eq(_data[idx].first, k)) return 0;
-        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        // #1246 — the close-up shift MOVES: a copy-assignment here
+        // rejects a move-only mapped type outright.
+        for (size_t i = idx; i + 1 < _data.size(); ++i)
+            _data[i] = static_cast<pair<Key, T>&&>(_data[i + 1]);
         _data.pop_back();
         return 1;
     }
@@ -221,7 +316,10 @@ public:
     // `erase_if` never terminate (#336).
     iterator erase(const_iterator pos) {
         size_t idx = reinterpret_cast<const pair<Key, T>*>(pos) - &_data[0];
-        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        // #1246 — the close-up shift MOVES: a copy-assignment here
+        // rejects a move-only mapped type outright.
+        for (size_t i = idx; i + 1 < _data.size(); ++i)
+            _data[i] = static_cast<pair<Key, T>&&>(_data[i + 1]);
         _data.pop_back();
         if (idx >= _data.size()) return end();
         return reinterpret_cast<iterator>(&_data[0] + idx);
@@ -394,15 +492,44 @@ public:
         return lo;
     }
 
-    iterator _insert_at(size_t idx, const value_type& kv) {
-        _data.push_back(kv);
-        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
-        _data[idx] = kv;
+    // The ONE insertion core (#1246) — identical to map's: `el` is
+    // CONSUMED, so a move-only mapped type can be inserted, and the
+    // rotate carries it down by moves (which needs #1264).
+    iterator _insert_at(size_t idx, value_type&& el) {
+        _data.push_back(static_cast<value_type&&>(el));
+        for (size_t i = _data.size() - 1; i > idx; --i) {
+            value_type tmp = static_cast<value_type&&>(_data[i]);
+            _data[i] = static_cast<value_type&&>(_data[i - 1]);
+            _data[i - 1] = static_cast<value_type&&>(tmp);
+        }
         return reinterpret_cast<iterator>(&_data[0] + idx);
     }
     // Insert at upper_bound so equal keys retain insertion order.
     iterator insert(const value_type& kv) {
-        return _insert_at(_upper_bound_idx(kv.first), kv);
+        // The one copy this overload owes; taking it FIRST also makes
+        // `insert(*it)` with `it` pointing into this multimap safe,
+        // since push_back may reallocate.
+        value_type el(kv);
+        return _insert_at(_upper_bound_idx(el.first), static_cast<value_type&&>(el));
+    }
+    // #1246 — an rvalue element MOVES into the storage.
+    iterator insert(value_type&& kv) {
+        size_t idx = _upper_bound_idx(kv.first);
+        return _insert_at(idx, static_cast<value_type&&>(kv));
+    }
+    // https://en.cppreference.com/w/cpp/container/multimap/emplace
+    // ALWAYS inserts (duplicates allowed): the pack builds a
+    // `value_type`, which is then moved into place.
+    template<class... Args>
+    iterator emplace(Args&&... args) {
+        value_type el(static_cast<Args&&>(args)...);
+        size_t idx = _upper_bound_idx(el.first);
+        return _insert_at(idx, static_cast<value_type&&>(el));
+    }
+    template<class... Args>
+    iterator emplace_hint(const_iterator hint, Args&&... args) {
+        value_type el(static_cast<Args&&>(args)...);
+        return insert(hint, static_cast<value_type&&>(el));
     }
     // Hinted form: `kv` goes to the position just prior to `hint` when
     // that keeps the sequence ordered ([associative.reqmts] — "as
@@ -411,12 +538,16 @@ public:
     // Honouring it is what makes `m.insert(m.begin(), {k, v})` put the
     // new element BEFORE an existing equal key.
     iterator insert(const_iterator hint, const value_type& kv) {
-        if (hint == nullptr) return insert(kv);
+        value_type el(kv);
+        return insert(hint, static_cast<value_type&&>(el));
+    }
+    iterator insert(const_iterator hint, value_type&& kv) {
+        if (hint == nullptr) return insert(static_cast<value_type&&>(kv));
         size_t idx = hint - reinterpret_cast<const_iterator>(&_data[0]);
-        if (idx > _data.size()) return insert(kv);
-        if (idx > 0 && _comp(kv.first, _data[idx - 1].first)) return insert(kv);
-        if (idx < _data.size() && _comp(_data[idx].first, kv.first)) return insert(kv);
-        return _insert_at(idx, kv);
+        if (idx > _data.size()) return insert(static_cast<value_type&&>(kv));
+        if (idx > 0 && _comp(kv.first, _data[idx - 1].first)) return insert(static_cast<value_type&&>(kv));
+        if (idx < _data.size() && _comp(_data[idx].first, kv.first)) return insert(static_cast<value_type&&>(kv));
+        return _insert_at(idx, static_cast<value_type&&>(kv));
     }
 
     // erase(key) removes ALL occurrences and returns the count.
@@ -425,15 +556,19 @@ public:
         size_t hi = _upper_bound_idx(k);
         if (lo >= hi) return 0;
         size_type removed = hi - lo;
+        // #1246 — the close-up shift MOVES.
         for (size_t i = lo; i + removed < _data.size(); ++i) {
-            _data[i] = _data[i + removed];
+            _data[i] = static_cast<value_type&&>(_data[i + removed]);
         }
         for (size_t r = 0; r < removed; ++r) _data.pop_back();
         return removed;
     }
     iterator erase(const_iterator pos) {
         size_t idx = reinterpret_cast<const pair<Key, T>*>(pos) - &_data[0];
-        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        // #1246 — the close-up shift MOVES: a copy-assignment here
+        // rejects a move-only mapped type outright.
+        for (size_t i = idx; i + 1 < _data.size(); ++i)
+            _data[i] = static_cast<pair<Key, T>&&>(_data[i + 1]);
         _data.pop_back();
         // Past-the-last must agree with `end()` (= _data + size), not
         // nullptr — nullptr is only `end()` for an empty multimap, so

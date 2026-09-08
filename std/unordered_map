@@ -124,9 +124,6 @@ bool operator!=(const __umap_iterator<Key, T>& a, const __umap_iterator<Key, T>&
 //   5. `unordered_map(first, last)` fed with ANOTHER unordered_map's
 //      iterators yields an empty map — #827 (the member
 //      `insert(first, last)` and a pointer-iterator range are fine).
-//   6. `insert_or_assign` takes `(const Key&, const T&)` /
-//      `(const Key&, T&&)` instead of the spec's
-//      `template<class M> (const Key&, M&&)` — see #1269 at the site.
 // The old "iterator yields the bare node (`it->key`/`it->value`)"
 // departure is GONE (#804): iteration is conforming —
 // `it->first` / `it->second`, `++it`, `it != m.end()`, and
@@ -427,14 +424,16 @@ public:
             r.second = false;
             return r;
         }
-        T v(static_cast<Args&&>(args)...);
-        return _emplace_kv(k, static_cast<T&&>(v));
+        // `T(pack...)` and not `T v(pack...)`: with an EMPTY pack the
+        // latter is a function declaration ([dcl.ambig.res]) and cpplet
+        // lowers it to an `empty paren-expr` Placeholder.
+        return _emplace_kv(k, T(static_cast<Args&&>(args)...));
     }
     pair<iterator, bool> insert(const pair<Key, T>& p) {
         return _emplace_el(p);
     }
-    // #1246 — an rvalue `pair` (the shape `insert({k, move(v)})` and
-    // `insert(make_pair(...))` produce) moves into the node.
+    // #1246 — an rvalue `pair` (the shape `insert(make_pair(...))`
+    // and an explicitly moved named pair produce) moves into the node.
     pair<iterator, bool> insert(pair<Key, T>&& p) {
         return _emplace_el(static_cast<pair<Key, T>&&>(p));
     }
@@ -449,40 +448,29 @@ public:
         for (size_t i = 0; i < n; ++i) insert(src[i]);
     }
 
-    // #1246 — an overload PAIR on `T` instead of the by-value `T v`
-    // this used to take: the by-value parameter demanded a callable
-    // copy constructor, so a move-only mapped type could not be
-    // assigned at all; the `T&&` arm takes it by move.
+    // #1246 — the mapped value is never taken BY VALUE (that demanded
+    // a callable copy constructor, so a move-only mapped type could
+    // not be assigned at all).
     //
-    // #1269: the spec's `template <class M> (const Key&, M&&)` form
-    // until cpplet applies the converting ctor on assignment from
-    // `M&&`; revert when #1269 closes. With `M&&` the raw argument
-    // reaches `kv.second = static_cast<M&&>(v)` and cpplet stores it
-    // WITHOUT the user-defined conversion (`unordered_map<int, S>` +
-    // `insert_or_assign(1, 5)` with `S(int)` traps with "FieldAccess
-    // parent is not a struct value"). Taking `T` at the parameter
-    // makes the conversion happen there, where cpplet does apply it.
-    pair<iterator, bool> insert_or_assign(const Key& k, const T& v) {
+    // The spec's `template<class M> (const Key&, M&&)` form. It was a
+    // `(const T&)` / `(T&&)` overload PAIR between 88f77f8f and
+    // e35747ad because cpplet applied no user-defined conversion when
+    // `kv.second = static_cast<M&&>(v)` assigned from a REFERENCE to a
+    // non-class type (#1269: `unordered_map<int, S>` +
+    // `insert_or_assign(1, 5)` with `S(int)` trapped "FieldAccess
+    // parent is not a struct value"). #1269 closed, so the departure
+    // note is gone with it.
+    template<class M>
+    pair<iterator, bool> insert_or_assign(const Key& k, M&& v) {
         Node* n = _find_node(k);
         if (n) {
-            n->kv.second = v;
+            n->kv.second = static_cast<M&&>(v);
             pair<iterator, bool> r;
             r.first = _make_it(n);
             r.second = false;
             return r;
         }
-        return _emplace_kv(k, v);
-    }
-    pair<iterator, bool> insert_or_assign(const Key& k, T&& v) {
-        Node* n = _find_node(k);
-        if (n) {
-            n->kv.second = static_cast<T&&>(v);
-            pair<iterator, bool> r;
-            r.first = _make_it(n);
-            r.second = false;
-            return r;
-        }
-        return _emplace_kv(k, static_cast<T&&>(v));
+        return _emplace_kv(k, static_cast<M&&>(v));
     }
 
     size_type erase(Key k) {

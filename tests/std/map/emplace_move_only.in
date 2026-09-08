@@ -1,0 +1,96 @@
+// #1246 — nothing on std/map's way to a storage slot is by value any
+// more, so a MOVE-ONLY mapped type can be emplaced / inserted /
+// assigned / default-created through `operator[]`.
+//
+// Values are read back through an explicit iterator loop rather than
+// `for (auto& kv : m)` because of #1266 (a range-for over a map with a
+// move-only mapped type null-derefs).
+#include <map>
+#include <memory>
+#include <utility>
+
+int main() {
+    std::map<int, std::unique_ptr<int>> m;
+
+    // 1. emplace(k, rvalue) — the pack's halves reach the element.
+    std::pair<std::map<int, std::unique_ptr<int>>::iterator, bool> r1 =
+        m.emplace(3, std::unique_ptr<int>(new int(30)));
+    if (!r1.second) return 50;                       // 50: fresh key not inserted
+    if (m.size() != 1) return 51;                    // 51: size after emplace
+    if (*m.at(3) != 30) return 52;                   // 52: emplaced value lost
+
+    // 2. emplace on a PRESENT key inserts nothing and keeps the old value.
+    std::pair<std::map<int, std::unique_ptr<int>>::iterator, bool> r2 =
+        m.emplace(3, std::unique_ptr<int>(new int(99)));
+    if (r2.second) return 53;                        // 53: duplicate reported as inserted
+    if (m.size() != 1) return 54;                    // 54: duplicate grew the map
+    if (*m.at(3) != 30) return 55;                   // 55: duplicate overwrote the value
+
+    // 3. insert(pair&&) — the rvalue element moves in, out of order so
+    //    the rotate has to carry a move-only element down the vector.
+    std::pair<int, std::unique_ptr<int>> el(1, std::unique_ptr<int>(new int(10)));
+    std::pair<std::map<int, std::unique_ptr<int>>::iterator, bool> r3 =
+        m.insert(std::move(el));
+    if (!r3.second) return 56;                       // 56: insert(pair&&) refused
+    if (m.size() != 2) return 57;                    // 57: size after insert
+    if (*m.at(1) != 10) return 58;                   // 58: inserted value lost
+    if (*m.at(3) != 30) return 59;                   // 59: rotate lost the shifted element
+
+    // 4. try_emplace on an ABSENT key builds the value.
+    std::pair<std::map<int, std::unique_ptr<int>>::iterator, bool> r4 =
+        m.try_emplace(2, new int(20));
+    if (!r4.second) return 60;                       // 60: try_emplace refused a fresh key
+    if (*m.at(2) != 20) return 61;                   // 61: try_emplace value lost
+
+    // 5. try_emplace on a PRESENT key constructs nothing.
+    std::unique_ptr<int> keep(new int(77));
+    std::pair<std::map<int, std::unique_ptr<int>>::iterator, bool> r5 =
+        m.try_emplace(2, std::move(keep));
+    if (r5.second) return 62;                        // 62: present key reported inserted
+    if (*m.at(2) != 20) return 63;                   // 63: present key overwritten
+    if (keep.get() == nullptr) return 64;            // 64: present key consumed the argument
+
+    // 6. insert_or_assign — absent then present, both with an rvalue.
+    std::pair<std::map<int, std::unique_ptr<int>>::iterator, bool> r6 =
+        m.insert_or_assign(4, std::unique_ptr<int>(new int(40)));
+    if (!r6.second) return 65;                       // 65: absent key not inserted
+    if (*m.at(4) != 40) return 66;                   // 66: insert_or_assign value lost
+    std::pair<std::map<int, std::unique_ptr<int>>::iterator, bool> r7 =
+        m.insert_or_assign(4, std::unique_ptr<int>(new int(41)));
+    if (r7.second) return 67;                        // 67: present key reported inserted
+    if (*m.at(4) != 41) return 68;                   // 68: assignment did not happen
+
+    // 7. operator[] default-creates, then a move-assignment fills it.
+    if (m[5].get() != nullptr) return 69;            // 69: [] did not default-construct
+    m[5] = std::unique_ptr<int>(new int(50));
+    if (*m.at(5) != 50) return 70;                   // 70: move-assign through [] lost
+
+    // 8. the whole map is still sorted and intact after all the rotates.
+    if (m.size() != 5) return 71;                    // 71: final size
+    int expect_k[5] = {1, 2, 3, 4, 5};
+    int expect_v[5] = {10, 20, 30, 41, 50};
+    int i = 0;
+    for (std::map<int, std::unique_ptr<int>>::iterator it = m.begin();
+         it != m.end(); ++it) {
+        if (i >= 5) return 72;                       // 72: too many elements
+        if (it->first != expect_k[i]) return 73;     // 73: keys out of order
+        // The value is read through `at()` and not `*it->second`:
+        // dereferencing a smart pointer reached through a map
+        // iterator's `->` is rejected outright ("no implicit
+        // conversion from unique_ptr<…> to a built-in operand type"),
+        // on the pre-#1246 header too — see the report's "Other bugs".
+        if (m.at(it->first).get() == nullptr) return 74;   // 74: a value was moved out
+        if (*m.at(it->first) != expect_v[i]) return 75;    // 75: wrong value at a key
+        ++i;
+    }
+    if (i != 5) return 76;                           // 76: iteration stopped early
+
+    // 9. erase + re-insert on a move-only map.
+    if (m.erase(3) != 1) return 77;                  // 77: erase did not remove
+    if (m.size() != 4) return 78;                    // 78: size after erase
+    m.emplace(3, std::unique_ptr<int>(new int(31)));
+    if (*m.at(3) != 31) return 79;                   // 79: re-emplace after erase
+    if (*m.at(4) != 41) return 80;                   // 80: erase/re-insert disturbed a neighbour
+
+    return 42;
+}
