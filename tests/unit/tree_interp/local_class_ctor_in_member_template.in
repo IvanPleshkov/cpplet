@@ -1,0 +1,188 @@
+// #1302 — a LOCAL class with a user-declared constructor declared inside
+// a MEMBER FUNCTION TEMPLATE lost its constructor: the member-template
+// INSTANCE body is collected by the instance loop in `Lowerer::lower()`,
+// which (unlike the generic `collect_functions` FuncDef arm) never walked
+// the body, so `G g(21)` was aggregate-decomposed and `k` got 21 instead
+// of 42. Success = 42; each failing check has its own code from 50.
+
+// 1 — the issue's own program: a member function template.
+struct C {
+    template <class T> int memtpl() {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g(21);
+        return g.k;
+    }
+};
+
+// 2 — two instances of the same member template: each local `G` is its
+//     own class, both ctors must run.
+struct C2 {
+    template <class T> int twice(int v) {
+        struct G { int k; explicit G(int x) : k(x * 2 + 1) {} };
+        G g(v);
+        return g.k;
+    }
+};
+
+// 3 — a FREE function template with a local class (the control: this arm
+//     goes through the generic `collect_functions` FuncDef case).
+template <class T> int freetpl() {
+    struct G { int k; explicit G(int x) : k(x * 2) {} };
+    G g(21);
+    return g.k;
+}
+
+// 4 — a CLASS template's member template.
+template <class A> struct CT {
+    template <class B> int both() {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g(21);
+        return g.k;
+    }
+};
+
+// 5 — a local class inside a LAMBDA inside a member template.
+struct C5 {
+    template <class T> int lam() {
+        auto f = []() {
+            struct G { int k; explicit G(int x) : k(x * 2) {} };
+            G g(21);
+            return g.k;
+        };
+        return f();
+    }
+};
+
+// 6 — ctor + dtor side effects: each runs exactly once.
+int g_ctor = 0;
+int g_dtor = 0;
+struct C6 {
+    template <class T> int raii() {
+        struct G {
+            int k;
+            explicit G(int x) : k(x * 2) { g_ctor = g_ctor + 1; }
+            ~G() { g_dtor = g_dtor + 1; }
+        };
+        G g(21);
+        return g.k;
+    }
+};
+
+// 7 — the local class's ctor takes the TEMPLATE parameter type.
+struct C7 {
+    template <class T> int usesT(T v) {
+        struct G { int k; explicit G(T x) : k(x * 2) {} };
+        G g(v);
+        return g.k;
+    }
+};
+
+// 8 — a STATIC member template: a CONTROL, not a fix pin — a static member template instance is a bare FuncDef with no owning class and goes through collect_functions' generic FuncDef arm, which already walked its body (42 on the prefix too); the DeclModifierList instance arm stays unreached by any known shape (#1302 review).
+struct C8 {
+    template <class T> static int smem() {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g(21);
+        return g.k;
+    }
+};
+
+// 9 — the local class one statement deeper, inside an `if` body of a
+//     member template.
+struct C9 {
+    template <class T> int nested(bool b) {
+        if (b) {
+            struct G { int k; explicit G(int x) : k(x * 2) {} };
+            G g(21);
+            return g.k;
+        }
+        return 0;
+    }
+};
+
+// 10 — a member call on the local class object (not just a field read).
+struct C10 {
+    template <class T> int meth() {
+        struct G {
+            int k;
+            explicit G(int x) : k(x * 2) {}
+            int get() { return k; }
+        };
+        G g(21);
+        return g.get();
+    }
+};
+
+// 11 — the same asymmetry on the DeclModifierList arm of
+//      `collect_functions`: a `static` / `inline` FREE function with a
+//      local class also never had its body walked.
+static int sfree() {
+    struct G { int k; explicit G(int x) : k(x * 2) {} };
+    G g(21);
+    return g.k;
+}
+inline int ifree() {
+    struct G { int k; explicit G(int x) : k(x * 2) {} };
+    G g(21);
+    return g.k;
+}
+
+// 12 — a class template's VARIADIC static member template, and a local
+//      class in a `for` body of a class template's member template.
+template <class A> struct CT12 {
+    template <class... B> static int vari(int v) {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g(v);
+        return g.k;
+    }
+    template <class B> int loop() {
+        int r = 0;
+        for (int i = 0; i < 1; ++i) {
+            struct G { int k; explicit G(int x) : k(x * 2) {} };
+            G g(21);
+            r = g.k;
+        }
+        return r;
+    }
+};
+
+int main() {
+    C c;
+    if (c.memtpl<int>() != 42) return 50;          // 1
+
+    C2 c2;
+    if (c2.twice<int>(10) != 21) return 51;        // 2a
+    if (c2.twice<char>(20) != 41) return 52;       // 2b
+
+    if (freetpl<int>() != 42) return 53;           // 3
+
+    CT<int> ct;
+    if (ct.both<char>() != 42) return 54;          // 4
+
+    C5 c5;
+    if (c5.lam<int>() != 42) return 55;            // 5
+
+    C6 c6;
+    if (c6.raii<int>() != 42) return 56;           // 6a
+    if (g_ctor != 1) return 57;                    // 6b
+    if (g_dtor != 1) return 58;                    // 6c
+
+    C7 c7;
+    if (c7.usesT<int>(21) != 42) return 59;        // 7
+
+    if (C8::smem<int>() != 42) return 60;          // 8
+
+    C9 c9;
+    if (c9.nested<int>(true) != 42) return 61;     // 9
+
+    C10 c10;
+    if (c10.meth<int>() != 42) return 62;          // 10
+
+    if (sfree() != 42) return 63;                  // 11a
+    if (ifree() != 42) return 64;                  // 11b
+
+    if (CT12<int>::vari<char>(21) != 42) return 65;  // 12a
+    CT12<int> ct12;
+    if (ct12.loop<char>() != 42) return 66;        // 12b
+
+    return 42;
+}

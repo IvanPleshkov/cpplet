@@ -1,0 +1,12 @@
+// #1302 — the local class `G` of a MEMBER FUNCTION TEMPLATE instance must
+// carry its declared constructor: `(Methods G ~G)`, and `G g(21)` must
+// lower to `(Call G (AddrOf g) 21)`, never to an aggregate
+// `(Assign (FieldAccess G.k …) (IntConst 21))`.
+struct C {
+    template <class T> int memtpl() {
+        struct G { int k; explicit G(int x) : k(x * 2) {} };
+        G g(21);
+        return g.k;
+    }
+};
+int main() { C c; return c.memtpl<int>() == 42 ? 42 : 50; }

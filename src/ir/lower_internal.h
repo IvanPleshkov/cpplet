@@ -543,11 +543,18 @@ public:
                 // the struct and its implicit dtor existed while
                 // `operator()` did not, and the call lowered to
                 // `Placeholder "call target unresolved"`.
-                for (const auto& c : inst->tree->children) {
-                    if (c && c->kind == NodeKind::ClassDecl) {
-                        collect_functions(*c);
-                    }
-                }
+                // #1302 — the same asymmetry one step further in: a
+                // LOCAL class declared in the member-template
+                // INSTANCE's BODY got its ir::Class from
+                // `collect_classes` (which walks every instance tree
+                // through its own FuncDef arm) but none of its
+                // methods, so `G g(21)` with `explicit G(int)` was
+                // aggregate-decomposed. `collect_local_defs_in_body`
+                // is #1292's ONE helper: it walks the Block / TryStmt
+                // body AND the trailing ClassDecl children, so it
+                // subsumes the #870 loop above rather than doubling
+                // it.
+                collect_local_defs_in_body(*inst->tree);
             } else if (inst_owning
                 && inst->tree->kind == NodeKind::DeclModifierList) {
                 if (const Node* w = wrapped_decl(*inst->tree)) {
@@ -555,6 +562,9 @@ public:
                         || w->kind == NodeKind::FuncDecl) {
                         DeclMods mods = collect_mods(*inst->tree);
                         collect_one_function(*w, inst_owning, mods);
+                        // #1302 — same gap on the `static` /
+                        // `constexpr` member-template instance arm.
+                        collect_local_defs_in_body(*w);
                         continue;
                     }
                 }

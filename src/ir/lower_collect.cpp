@@ -975,6 +975,15 @@ void Lowerer::collect_functions(const Node& n) {
                 if (w->kind == NodeKind::FuncDef
                     || w->kind == NodeKind::FuncDecl) {
                     collect_one_function(*w, nullptr, mods);
+                    // #1302 — the same asymmetry #1292 fixed on the
+                    // ClassDecl arm: this arm collected the
+                    // definition but never walked its BODY, so a
+                    // local class inside a `static` / `inline` /
+                    // `constexpr` FREE function reached the lowerer
+                    // with an empty `ctors` and `G g(21)` was
+                    // aggregate-decomposed. The bare `FuncDef` arm
+                    // below already walks its body.
+                    collect_local_defs_in_body(*w);
                 } else {
                     collect_functions(*w);
                 }
