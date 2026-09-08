@@ -325,16 +325,22 @@ private:
 // Non-owning atomic view of an existing T. Stores a `T*`; all
 // operations route through `*p_`. Same cooperative-scheduler
 // rationale as the rest of `<atomic>`.
+// The primary's whole body lives in `__atomic_ref_base<T>` so that the
+// arithmetic explicit specialisations below can REUSE it without
+// deriving from `atomic_ref<T>` itself. Before #1284 they did:
+// `atomic_ref<float> : __atomic_ref_arith<float>` and
+// `__atomic_ref_arith<T> : atomic_ref<T>`, i.e. the specialisation was
+// its own transitive base — clang rejects the header ("base class has
+// incomplete type") and cpplet silently instantiated the PRIMARY as
+// the base, so `p_` was unresolved in every arithmetic member body.
 template<class T>
-struct atomic_ref {
+struct __atomic_ref_base {
     using value_type = T;
     static constexpr size_t required_alignment = alignof(T);
     static constexpr bool is_always_lock_free = false;
-    explicit atomic_ref(T& r) noexcept : p_(&r) {}
-    atomic_ref(const atomic_ref&) noexcept = default;
-    atomic_ref& operator=(const atomic_ref&) = delete;
-    T operator=(T desired) const noexcept { store(desired); return desired; }
-    operator T() const noexcept { return load(); }
+    explicit __atomic_ref_base(T& r) noexcept : p_(&r) {}
+    __atomic_ref_base(const __atomic_ref_base&) noexcept = default;
+    __atomic_ref_base& operator=(const __atomic_ref_base&) = delete;
     bool is_lock_free() const noexcept { return true; }
     void store(T desired, memory_order = memory_order_seq_cst) const noexcept { *p_ = desired; }
     T load(memory_order = memory_order_seq_cst) const noexcept { return *p_; }
@@ -361,48 +367,66 @@ protected:
     T* p_ = nullptr;
 };
 
-// Arithmetic-T `atomic_ref` adds `fetch_add` / `fetch_sub` and
-// the matching compound-assign operators. Spelled as a base class
-// for the explicit `float`/`double`/`long double` specs below to
-// reuse without re-declaring the lot. The integer-T case is
-// handled via partial-spec further down (`atomic_ref<int>` etc.)
-// when needed; for now the primary covers store/load/exchange/CAS.
-
-// https://en.cppreference.com/w/cpp/atomic/atomic_flag
-// https://en.cppreference.com/w/cpp/atomic/atomic_ref for arithmetic types
+// `operator=(T)` and `operator T()` are re-declared in every MOST-DERIVED
+// `atomic_ref` (here and in each specialisation) instead of being
+// inherited: cpplet does not find an INHERITED conversion function for an
+// implicit conversion (`int v = ref;` picks nothing) — see the #1284
+// report's "Other bugs seen". They are members of `atomic_ref` in the
+// standard anyway ([atomics.ref.generic]), so this is not a workaround
+// shape, only a reason not to hoist them into the base.
 template<class T>
-struct __atomic_ref_arith : atomic_ref<T> {
-    using atomic_ref<T>::atomic_ref;
-    using atomic_ref<T>::operator=;
-    using atomic_ref<T>::p_;
-    T fetch_add(T arg, memory_order = memory_order_seq_cst) const noexcept {
-        T old = *p_; *p_ = *p_ + arg; return old;
-    }
-    T fetch_sub(T arg, memory_order = memory_order_seq_cst) const noexcept {
-        T old = *p_; *p_ = *p_ - arg; return old;
-    }
-    T operator+=(T arg) const noexcept { return fetch_add(arg) + arg; }
-    T operator-=(T arg) const noexcept { return fetch_sub(arg) - arg; }
+struct atomic_ref : __atomic_ref_base<T> {
+    using value_type = T;
+    static constexpr size_t required_alignment = alignof(T);
+    static constexpr bool is_always_lock_free = false;
+    using __atomic_ref_base<T>::__atomic_ref_base;
+    atomic_ref(const atomic_ref&) noexcept = default;
+    atomic_ref& operator=(const atomic_ref&) = delete;
+    T operator=(T desired) const noexcept { this->store(desired); return desired; }
+    operator T() const noexcept { return this->load(); }
 };
 
-template<> struct atomic_ref<float> : __atomic_ref_arith<float> {
-    using __atomic_ref_arith<float>::__atomic_ref_arith;
-    using __atomic_ref_arith<float>::operator=;
-    static constexpr bool is_always_lock_free = false;
-    static constexpr size_t required_alignment = alignof(float);
-};
-template<> struct atomic_ref<double> : __atomic_ref_arith<double> {
-    using __atomic_ref_arith<double>::__atomic_ref_arith;
-    using __atomic_ref_arith<double>::operator=;
-    static constexpr bool is_always_lock_free = false;
-    static constexpr size_t required_alignment = alignof(double);
-};
-template<> struct atomic_ref<long double> : __atomic_ref_arith<long double> {
-    using __atomic_ref_arith<long double>::__atomic_ref_arith;
-    using __atomic_ref_arith<long double>::operator=;
-    static constexpr bool is_always_lock_free = false;
-    static constexpr size_t required_alignment = alignof(long double);
-};
+// https://en.cppreference.com/w/cpp/atomic/atomic_ref for arithmetic types
+// Arithmetic-T `atomic_ref` adds `fetch_add` / `fetch_sub` and the matching
+// compound-assign operators. The integer-T case is still covered by the
+// primary (store/load/exchange/CAS) until a partial specialisation for it
+// is added.
+//
+// These three derive DIRECTLY from `__atomic_ref_base<FP>`. The shared
+// helper the shape asks for --
+//     template<class T> struct __atomic_ref_arith : __atomic_ref_base<T> {
+//         fetch_add / fetch_sub / operator+= / operator-=
+//     };
+//     template<> struct atomic_ref<float> : __atomic_ref_arith<float> { ... };
+// -- is BLOCKED on a cpplet lookup gap: a member inherited from a
+// GRANDparent class template is not found ("method not found" Placeholder;
+// three-line repro in the #1284 report). Restore the helper and drop the
+// four duplicated arithmetic bodies below when that is fixed.
+#define _STD_ATOMIC_REF_FP_SPEC(FP) \
+template<> struct atomic_ref<FP> : __atomic_ref_base<FP> { \
+    using value_type = FP; \
+    using difference_type = value_type; /* [atomics.ref.float]; #1284 review */ \
+    static constexpr size_t required_alignment = alignof(FP); \
+    static constexpr bool is_always_lock_free = false; \
+    using __atomic_ref_base<FP>::__atomic_ref_base; \
+    using __atomic_ref_base<FP>::p_; \
+    atomic_ref(const atomic_ref&) noexcept = default; \
+    atomic_ref& operator=(const atomic_ref&) = delete; \
+    FP operator=(FP desired) const noexcept { store(desired); return desired; } \
+    operator FP() const noexcept { return load(); } \
+    FP fetch_add(FP arg, memory_order = memory_order_seq_cst) const noexcept { \
+        FP old = *p_; *p_ = *p_ + arg; return old; \
+    } \
+    FP fetch_sub(FP arg, memory_order = memory_order_seq_cst) const noexcept { \
+        FP old = *p_; *p_ = *p_ - arg; return old; \
+    } \
+    FP operator+=(FP arg) const noexcept { return fetch_add(arg) + arg; } \
+    FP operator-=(FP arg) const noexcept { return fetch_sub(arg) - arg; } \
+}
+_STD_ATOMIC_REF_FP_SPEC(float);
+_STD_ATOMIC_REF_FP_SPEC(double);
+_STD_ATOMIC_REF_FP_SPEC(long double);
+#undef _STD_ATOMIC_REF_FP_SPEC
 
 // https://en.cppreference.com/w/cpp/atomic/atomic_ref for pointers
 template<class T>

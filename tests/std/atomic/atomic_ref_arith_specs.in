@@ -1,0 +1,62 @@
+#include <atomic>
+
+int main() {
+    // float
+    float f = 1.0f;
+    std::atomic_ref<float> rf(f);
+    if (rf.load() != 1.0f) return 50;                 // 50: inherited load
+    rf.store(2.0f); if (f != 2.0f) return 51;         // 51: inherited store
+    if (rf.exchange(3.0f) != 2.0f) return 52;         // 52: inherited exchange
+    if (f != 3.0f) return 53;                         // 53: exchange wrote through
+    if (rf.fetch_add(1.0f) != 3.0f) return 54;        // 54: fetch_add returns old
+    if (f != 4.0f) return 55;                         // 55: fetch_add wrote through
+    if (rf.fetch_sub(1.0f) != 4.0f) return 56;        // 56: fetch_sub returns old
+    if (f != 3.0f) return 57;                         // 57: fetch_sub wrote through
+    if ((rf += 2.0f) != 5.0f) return 58;              // 58: operator+= returns new
+    if (f != 5.0f) return 59;                         // 59: += wrote through
+    if ((rf -= 1.0f) != 4.0f) return 60;              // 60: operator-= returns new
+    if (f != 4.0f) return 61;                         // 61: -= wrote through
+    float ef = 4.0f;
+    if (!rf.compare_exchange_weak(ef, 6.0f)) return 62;   // 62: CAS weak succeeds
+    if (f != 6.0f) return 63;                         // 63: CAS weak wrote through
+    ef = 1.0f;
+    if (rf.compare_exchange_strong(ef, 9.0f)) return 64;  // 64: CAS strong must fail
+    if (ef != 6.0f) return 65;                        // 65: expected refreshed
+    if (f != 6.0f) return 66;                         // 66: failed CAS wrote nothing
+    rf = 8.0f; if (f != 8.0f) return 67;              // 67: operator=(T)
+    float back = rf; if (back != 8.0f) return 68;     // 68: operator T()
+    if (!rf.is_lock_free()) return 69;                // 69: inherited is_lock_free
+    if (std::atomic_ref<float>::is_always_lock_free) return 70;   // 70: static
+    if (std::atomic_ref<float>::required_alignment != alignof(float)) return 71;  // 71
+
+    // double
+    double d = 1.5;
+    std::atomic_ref<double> rd(d);
+    if (rd.fetch_add(0.5) != 1.5) return 72;          // 72
+    if (d != 2.0) return 73;                          // 73
+    if ((rd -= 1.0) != 1.0) return 74;                // 74
+    rd = 4.0; double db = rd;
+    if (db != 4.0 || d != 4.0) return 75;             // 75
+    double ed = 4.0;
+    if (!rd.compare_exchange_strong(ed, 5.0)) return 76;  // 76
+    if (d != 5.0) return 77;                          // 77
+
+    // long double
+    long double l = 2.0L;
+    std::atomic_ref<long double> rl(l);
+    if (rl.fetch_sub(1.0L) != 2.0L) return 78;        // 78
+    if (l != 1.0L) return 79;                         // 79
+    if ((rl += 3.0L) != 4.0L) return 80;              // 80
+    rl = 7.0L; long double lb = rl;
+    if (lb != 7.0L || l != 7.0L) return 81;           // 81
+    if (rl.exchange(1.0L) != 7.0L) return 82;         // 82
+
+    // the primary path is untouched by the split
+    int x = 3;
+    std::atomic_ref<int> ri(x);
+    if (ri.load() != 3) return 83;                    // 83
+    ri = 4; int ib = ri;
+    if (ib != 4 || x != 4) return 84;                 // 84
+
+    return 42;
+}
