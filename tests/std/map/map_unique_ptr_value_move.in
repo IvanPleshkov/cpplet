@@ -1,0 +1,27 @@
+// #1337 / #1338 — a `map` whose mapped type is MOVE-ONLY. The node's
+// `pair<const Key, T>` copy members are now `= default`, so
+// [class.copy.ctor]/10 deletes exactly the two a `unique_ptr` mapped
+// type makes impossible and every move route must keep working:
+// `emplace`, `operator[]` assignment, and moving the whole map.
+#include <map>
+#include <memory>
+#include <utility>
+
+int main() {
+    std::map<int, std::unique_ptr<int>> m;
+    m.emplace(1, std::unique_ptr<int>(new int(11)));
+    m[2] = std::unique_ptr<int>(new int(22));
+    if (m.size() != 2) return 50;                  // 50: wrong size after inserts
+    if (!m[1] || *m[1] != 11) return 51;           // 51: emplace lost the cell
+    if (!m[2] || *m[2] != 22) return 52;           // 52: operator[] assign lost it
+
+    std::map<int, std::unique_ptr<int>> n(std::move(m));    // move the map
+    if (n.size() != 2) return 53;                  // 53: move ctor lost nodes
+    if (!n[1] || *n[1] != 11) return 54;           // 54: moved map lost cell 1
+    if (!n[2] || *n[2] != 22) return 55;           // 55: moved map lost cell 2
+
+    std::map<int, std::unique_ptr<int>> o;
+    o = std::move(n);                                        // move-assign it
+    if (o.size() != 2 || !o[2] || *o[2] != 22) return 56;    // 56
+    return 42;
+}

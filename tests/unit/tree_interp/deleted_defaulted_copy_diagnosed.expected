@@ -1,0 +1,1 @@
+<unknown>:24:5: error: use of deleted assignment operator of 'P' (implicitly deleted: member 'm' of type 'Move' has a deleted copy assignment operator)

@@ -1,0 +1,26 @@
+// #1337 — [dcl.fct.def.default]/5: an explicitly `= default`ed special
+// member that WOULD be implicitly deleted IS deleted. `P` spells both
+// copy members `= default`, and its `Move` member's copies are deleted,
+// so `b = a;` is ill-formed exactly as the implicitly-declared spelling
+// is. Before this the `= default` route filled a memberwise body whose
+// member slot got a bitwise `Assign` — the run/local/B-probe-P.cpp shape.
+struct Move {
+    int v;
+    Move() : v(0) {}
+    Move(const Move&) = delete;
+    Move& operator=(const Move&) = delete;
+    Move(Move&&) = default;
+    Move& operator=(Move&&) = default;
+    ~Move() {}          // the `unique_ptr` shape: a resource to own
+};
+struct P {
+    Move m;
+    P() = default;
+    P(const P&) = default;
+    P& operator=(const P&) = default;
+};
+int main() {
+    P a, b;
+    b = a;
+    return 42;
+}

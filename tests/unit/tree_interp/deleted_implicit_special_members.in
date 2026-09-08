@@ -1,0 +1,43 @@
+// #1337 — [class.copy.ctor]/10 / [class.copy.assign]/7: an implicitly
+// declared special member is DEFINED AS DELETED, not absent, when a
+// subobject's corresponding member is deleted. This is the VALID half of
+// the rule: a move-only member must leave the enclosing class's MOVE
+// constructor and MOVE assignment fully intact — including on a class
+// TEMPLATE instance and on the explicitly `= default`ed spelling.
+// The three `*_diagnosed` siblings pin the refusals.
+struct Move {
+    int v;
+    bool live;
+    Move() : v(0), live(false) {}
+    explicit Move(int x) : v(x), live(true) {}
+    Move(const Move&) = delete;
+    Move& operator=(const Move&) = delete;
+    Move(Move&& o) : v(o.v), live(o.live) { o.live = false; o.v = 0; }
+    Move& operator=(Move&& o) {
+        v = o.v; live = o.live; o.live = false; o.v = 0; return *this;
+    }
+};
+struct Q { Move m; };
+template <class T> struct W { T t; };
+struct P {
+    Move m;
+    P() = default;
+    P(P&&) = default;
+    P& operator=(P&&) = default;
+};
+int main() {
+    Q a; a.m = Move(7);
+    Q b(static_cast<Q&&>(a));                  // implicit move ctor
+    if (b.m.v != 7 || !b.m.live) return 50;    // 50: move ctor lost the payload
+    if (a.m.live) return 51;                   // 51: source was not emptied
+    Q c; c = static_cast<Q&&>(b);              // implicit move assignment
+    if (c.m.v != 7 || !c.m.live) return 52;    // 52: move assignment lost it
+    if (b.m.live) return 53;                   // 53: assignment source kept it
+    W<Move> w; w.t = Move(9);
+    W<Move> w2(static_cast<W<Move>&&>(w));     // class-TEMPLATE instance
+    if (w2.t.v != 9 || w.t.live) return 54;    // 54: instance move ctor wrong
+    P p; p.m = Move(3);
+    P p2(static_cast<P&&>(p));                 // `= default` spelling
+    if (p2.m.v != 3 || p.m.live) return 55;    // 55: defaulted move wrong
+    return 42;
+}

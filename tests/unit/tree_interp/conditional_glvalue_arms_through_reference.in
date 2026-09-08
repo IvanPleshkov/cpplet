@@ -1,0 +1,38 @@
+// [expr.cond]/4 — two glvalue arms of ONE class type are an LVALUE
+// conditional and BIND (no copy), whether an arm is spelled through a
+// reference parameter, a dereferenced pointer, a plain local or a
+// subscript. #1337 landing: `same_type` compared the arms' TypePtrs by
+// identity, so `(Reference (Struct N))` beside `(Struct N)` fell to the
+// prvalue path and both arms were COPIED — silently for a class whose
+// copy is a bitwise image, loudly once the deleted implicit copy is
+// modelled. Returns 42 on success, 50+ on the first failing check.
+int g_copy = 0, g_dtor = 0;
+struct N {
+    int* p;
+    int v;
+    N(int x) : p(new int(x)), v(x) {}
+    N(const N& o) : p(new int(*o.p)), v(o.v) { ++g_copy; }
+    ~N() { ++g_dtor; delete p; }
+};
+int take(const N& n) { return *n.p; }
+int pick_ptr_vs_ref(N* q, const N& site) { return take(q ? *q : site); }
+int pick_ref_vs_ref(bool c, const N& a, const N& b) { return take(c ? a : b); }
+int pick_local_vs_ref(bool c, const N& a) { N l(7); return take(c ? a : l); }
+int main() {
+    N a(5), b(6);
+    N arr[2] = {N(8), N(9)};
+    if (pick_ptr_vs_ref(&a, b) != 5) return 50;
+    if (pick_ptr_vs_ref(nullptr, b) != 6) return 51;
+    if (g_copy != 0) return 52;                       // no copy through the conditional
+    if (pick_ref_vs_ref(true, a, b) != 5) return 53;
+    if (pick_ref_vs_ref(false, a, b) != 6) return 54;
+    if (g_copy != 0) return 55;
+    if (pick_local_vs_ref(true, a) != 5) return 56;
+    if (pick_local_vs_ref(false, a) != 7) return 57;
+    if (g_copy != 0) return 58;
+    N* q = &arr[1];
+    (q ? *q : arr[0]).v = 11;                          // an lvalue: assignable
+    if (arr[1].v != 11 || arr[0].v != 8) return 59;
+    if (g_copy != 0) return 60;
+    return 42;
+}

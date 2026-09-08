@@ -1,0 +1,38 @@
+// #1338 — [pairs.pair]: `pair`'s four same-type special members are
+// `= default`, not hand-written bodies. With hand-written ones the
+// copy constructor and copy assignment of `pair<int, unique_ptr<int>>`
+// were UNCONDITIONALLY defined and copied a move-only member (twelve
+// `no callable copy constructor` Placeholders on the whole-program
+// ladder); defaulted, #1337's [class.copy.ctor]/10 rule deletes exactly
+// those two and leaves the move pair intact.
+#include <utility>
+#include <memory>
+
+int main() {
+    std::pair<int, std::unique_ptr<int>> a(1, std::unique_ptr<int>(new int(7)));
+    std::pair<int, std::unique_ptr<int>> b(std::move(a));   // move ctor
+    if (b.first != 1) return 50;                 // 50: move ctor lost `first`
+    if (!b.second || *b.second != 7) return 51;  // 51: move ctor lost `second`
+    if (a.second) return 52;                     // 52: source not emptied
+
+    std::pair<int, std::unique_ptr<int>> c;
+    c = std::move(b);                                       // move assignment
+    if (c.first != 1) return 53;                 // 53: move assign lost `first`
+    if (!c.second || *c.second != 7) return 54;  // 54: move assign lost the cell
+    if (b.second) return 55;                     // 55: assign source not emptied
+
+    // The copyable instantiation keeps both copy members.
+    std::pair<int, int> d(1, 2);
+    std::pair<int, int> e(d);                               // copy ctor
+    std::pair<int, int> f;
+    f = d;                                                  // copy assignment
+    if (e.first != 1 || e.second != 2) return 56;   // 56: copy ctor wrong
+    if (f.first != 1 || f.second != 2) return 57;   // 57: copy assign wrong
+
+    // A pair inside a container of pairs still moves.
+    std::pair<int, std::unique_ptr<int>> g(2, std::unique_ptr<int>(new int(9)));
+    std::pair<int, std::unique_ptr<int>> h;
+    h = std::pair<int, std::unique_ptr<int>>(std::move(g));
+    if (h.first != 2 || !h.second || *h.second != 9) return 58;  // 58
+    return 42;
+}

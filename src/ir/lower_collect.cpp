@@ -2806,7 +2806,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     // body gate below: a `= delete`d ctor is a body-less `CtorDecl`, so
     // that gate used to swallow it as "not callable" and the site went
     // silent.
-    if (ctor->ast_back && ctor->ast_back->is_deleted) {
+    if (callable_select::is_deleted_function(ctor)) {   // #1337
         report_deleted_ctor_pick(site, *ctor);
         return nullptr;
     }
@@ -3359,6 +3359,118 @@ void Lowerer::synthesize_implicit_constructors() {
             }
         }
 
+        // ---- [class.copy.ctor]/10, [class.copy.assign]/7 (#1337) ---
+        // An implicitly-declared — or explicitly `= default`ed
+        // ([dcl.fct.def.default]/5) — special member is DEFINED AS
+        // DELETED when the corresponding special member of a base or
+        // non-static data member subobject is deleted. Until now the
+        // synthesis only ever asked "does this subobject need a real
+        // call?", and a DELETED member answered exactly like a trivial
+        // one (no call needed): the whole function was then discarded
+        // and the class fell back to the built-in bitwise semantics.
+        // `struct Q { std::unique_ptr<int> u; }; Q a, b; b = a;` ran
+        // silently with two owners on one cell where clang rejects the
+        // program. Deleted is not absent.
+        //
+        // ONE walk, four questions, and the verdict is recorded ON the
+        // Function (`implicitly_deleted`, see ir.h) — the same datum a
+        // user `= delete` puts on its AST node — so every consumer of
+        // `callable_select::is_deleted_function` refuses a USE of it
+        // exactly as it refuses the user-written spelling.
+        //
+        // One-sided by construction: only a subobject whose BEST MATCH
+        // exists AND is deleted counts. A subobject with no matching
+        // special member at all is the ordinary trivial case (cpplet
+        // synthesizes nothing for it), never a deletion. Transitive for
+        // free — a member class whose own implicit copy this pass just
+        // marked deleted is picked here as a deleted candidate, because
+        // `ensure` visits members before their owner.
+        enum : int { kCopyCtor = 1, kMoveCtor = 2,
+                     kCopyAssign = 3, kMoveAssign = 4 };
+        // The candidate `find_own_assign` (below) would find, WITHOUT
+        // its callable filter — the deleted operator is exactly what
+        // that filter drops and exactly what this question is about.
+        auto best_assign_of = [&](Class* f, bool want_move) -> Function* {
+            Function* copy_op = nullptr;
+            Function* move_op = nullptr;
+            for (Function* m : f->methods) {
+                if (!m || m->owning_class != f) continue;
+                if (m->is_constructor || m->is_destructor) continue;
+                if (m->name != "operator=") continue;
+                if (m->params.size() != 2 || !m->params[1]) continue;
+                if (!ctor_param_is_selfref(*m->params[1], f)) continue;
+                if (callable_select::param_is_rvalue_ref(*m->params[1])) {
+                    if (!move_op) move_op = m;
+                } else {
+                    if (!copy_op) copy_op = m;
+                }
+            }
+            if (want_move && move_op) return move_op;
+            return copy_op;
+        };
+        auto deleting_subobject = [&](int kind) -> std::string {
+            for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                TypePtr ft = c->fields[i].type;
+                while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+                if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) {
+                    continue;
+                }
+                Class* sub = ft->class_def;
+                Function* pick = nullptr;
+                if (kind == kCopyCtor || kind == kMoveCtor) {
+                    TypePtr st = module_->types.struct_of(sub);
+                    // Same probe convention `build_body`'s `probe_for`
+                    // uses: a bare `Struct` asks for the COPY ctor, a
+                    // `Struct&&` for the MOVE ctor with the standard's
+                    // own fallback to copy when there is no move ctor.
+                    pick = pick_constructor(
+                        sub, std::vector<TypePtr>{
+                                 kind == kCopyCtor
+                                     ? st
+                                     : module_->types.reference_to(
+                                           st, RefKind::RValue)});
+                } else {
+                    pick = best_assign_of(sub, kind == kMoveAssign);
+                }
+                if (!pick || !callable_select::is_deleted_function(pick)) {
+                    continue;
+                }
+                const bool is_base = i < c->field_origin.size()
+                                     && c->field_origin[i] == sub;
+                std::string why;
+                if (is_base) {
+                    why += "base class '";
+                    why.append(sub->name.data(), sub->name.size());
+                } else {
+                    why += "member '";
+                    why.append(c->fields[i].name.data(),
+                               c->fields[i].name.size());
+                    why += "' of type '";
+                    why.append(sub->name.data(), sub->name.size());
+                }
+                why += "' has a deleted ";
+                why += kind == kCopyCtor     ? "copy constructor"
+                       : kind == kMoveCtor   ? "move constructor"
+                       : kind == kCopyAssign ? "copy assignment operator"
+                                             : "move assignment operator";
+                return why;
+            }
+            return std::string();
+        };
+        // A `= default`ed declaration that this rule deletes gets the
+        // deletion INSTEAD of a memberwise body ([dcl.fct.def.default]
+        // /5); an implicitly-declared one is kept as a deleted Function
+        // instead of being discarded.
+        auto mark_deleted = [&](Function* fn, const std::string& why) {
+            fn->implicitly_deleted = true;
+            fn->implicit_deleted_reason = why;
+            fn->body = nullptr;
+        };
+        const std::string del_copy_ctor = deleting_subobject(kCopyCtor);
+        const std::string del_move_ctor = deleting_subobject(kMoveCtor);
+        const std::string del_copy_assign = deleting_subobject(kCopyAssign);
+        const std::string del_move_assign = deleting_subobject(kMoveAssign);
+
         // ---- body builder ------------------------------------------
         // kind: 0 = default, 1 = copy, 2 = move. Copy/move bodies
         // start with one whole-object bitwise Assign (covers
@@ -3871,16 +3983,22 @@ void Lowerer::synthesize_implicit_constructors() {
         // A user move ctor deletes the implicit copy per
         // [class.copy.ctor]/6 — don't synthesize one then.
         if (fill_copy) {
-            if (fillable(fill_copy)) {
+            if (!del_copy_ctor.empty()) {
+                mark_deleted(fill_copy, del_copy_ctor);   // #1337
+            } else if (fillable(fill_copy)) {
                 fill_copy->body = build_body(
                     fill_copy, 1, fill_copy->params[0].get(),
                     fill_copy->params[1].get(), nullptr);
             }
         } else if (!has_copy && !has_move) {
             Function* fn = new_ctor_fn(true, false);
-            fn->body = build_body(fn, 1, fn->params[0].get(),
-                                  fn->params[1].get(), nullptr);
-            if (!fn->body) discard_last_fn();
+            if (!del_copy_ctor.empty()) {
+                mark_deleted(fn, del_copy_ctor);          // #1337
+            } else {
+                fn->body = build_body(fn, 1, fn->params[0].get(),
+                                      fn->params[1].get(), nullptr);
+                if (!fn->body) discard_last_fn();
+            }
         }
 
         // ---- move ctor ---------------------------------------------
@@ -3888,16 +4006,22 @@ void Lowerer::synthesize_implicit_constructors() {
         // dtor ([class.copy.ctor]/8; assignment operators are not
         // consulted — v1 simplification).
         if (fill_move) {
-            if (fillable(fill_move)) {
+            if (!del_move_ctor.empty()) {
+                mark_deleted(fill_move, del_move_ctor);   // #1337
+            } else if (fillable(fill_move)) {
                 fill_move->body = build_body(
                     fill_move, 2, fill_move->params[0].get(),
                     fill_move->params[1].get(), nullptr);
             }
         } else if (!has_move && !has_copy && !has_own_dtor) {
             Function* fn = new_ctor_fn(true, true);
-            fn->body = build_body(fn, 2, fn->params[0].get(),
-                                  fn->params[1].get(), nullptr);
-            if (!fn->body) discard_last_fn();
+            if (!del_move_ctor.empty()) {
+                mark_deleted(fn, del_move_ctor);          // #1337
+            } else {
+                fn->body = build_body(fn, 2, fn->params[0].get(),
+                                      fn->params[1].get(), nullptr);
+                if (!fn->body) discard_last_fn();
+            }
         }
 
         // ---- copy / move assignment (#470) -------------------------
@@ -4035,7 +4159,9 @@ void Lowerer::synthesize_implicit_constructors() {
         // assign additionally by user copy ctor / copy assign /
         // dtor ([class.copy.assign]/8).
         if (fill_copy_assign) {
-            if (fillable(fill_copy_assign)) {
+            if (!del_copy_assign.empty()) {
+                mark_deleted(fill_copy_assign, del_copy_assign);  // #1337
+            } else if (fillable(fill_copy_assign)) {
                 fill_copy_assign->body = build_assign_body(
                     false, fill_copy_assign->params[0].get(),
                     fill_copy_assign->params[1].get(),
@@ -4043,12 +4169,18 @@ void Lowerer::synthesize_implicit_constructors() {
             }
         } else if (!has_copy_assign && !has_move_assign && !has_move) {
             Function* fn = new_assign_fn(false);
-            fn->body = build_assign_body(false, fn->params[0].get(),
-                                         fn->params[1].get());
-            if (!fn->body) discard_last_fn();
+            if (!del_copy_assign.empty()) {
+                mark_deleted(fn, del_copy_assign);                // #1337
+            } else {
+                fn->body = build_assign_body(false, fn->params[0].get(),
+                                             fn->params[1].get());
+                if (!fn->body) discard_last_fn();
+            }
         }
         if (fill_move_assign) {
-            if (fillable(fill_move_assign)) {
+            if (!del_move_assign.empty()) {
+                mark_deleted(fill_move_assign, del_move_assign);  // #1337
+            } else if (fillable(fill_move_assign)) {
                 fill_move_assign->body = build_assign_body(
                     true, fill_move_assign->params[0].get(),
                     fill_move_assign->params[1].get(),
@@ -4057,9 +4189,13 @@ void Lowerer::synthesize_implicit_constructors() {
         } else if (!has_move_assign && !has_copy_assign
                    && !has_copy && !has_move && !has_own_dtor) {
             Function* fn = new_assign_fn(true);
-            fn->body = build_assign_body(true, fn->params[0].get(),
-                                         fn->params[1].get());
-            if (!fn->body) discard_last_fn();
+            if (!del_move_assign.empty()) {
+                mark_deleted(fn, del_move_assign);                // #1337
+            } else {
+                fn->body = build_assign_body(true, fn->params[0].get(),
+                                             fn->params[1].get());
+                if (!fn->body) discard_last_fn();
+            }
         }
 
         // ---- inherited constructors (`using Base::Base;`) ----------

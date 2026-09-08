@@ -788,6 +788,31 @@ OwnTraits traits_for(ConsumerKind kind) {
     }
 }
 
+// #1337 — does `c` carry a DELETED copy or move constructor, in either
+// spelling (a user `= delete`, or the one
+// `synthesize_implicit_constructors` defined as deleted because a
+// subobject's is)? Asked only where the funnel is about to DECLINE a
+// class as "trivially copyable for the purposes of calls": a class whose
+// copy/move constructor is deleted is not — the initialisation is
+// ill-formed, and declining hands the consumer a bitwise store that
+// silently duplicates ownership. One scan of the class's OWN ctor set,
+// no recursion: a deleted subobject member has already been folded into
+// this class's own deleted member by the synthesis.
+static bool class_has_deleted_copy_or_move_ctor(const Class* c) {
+    if (!c) return false;
+    for (const Function* m : c->methods) {
+        if (!m || m->owning_class != c || !m->is_constructor) continue;
+        if (m->params.size() != 2 || !m->params[1]
+            || !m->params[1]->type) continue;
+        const Type* pt = m->params[1]->type;
+        if (pt->kind != TypeKind::Reference || !pt->pointee) continue;
+        if (pt->pointee->kind != TypeKind::Struct
+            || pt->pointee->class_def != c) continue;
+        if (callable_select::is_deleted_function(m)) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------
@@ -1077,7 +1102,14 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // registration revoked — or one declaration would make two `D`
     // objects and run `~D` twice (`conditional_prvalue_lvalue_arm_
     // ownership`, check 70).
-    if (!tr.materialize_bitwise && !class_has_nontrivial_copy_or_move(cls)) {
+    // #1337 — but a class whose copy/move constructor is DELETED is not
+    // "trivial for the purposes of calls" in the only sense that matters
+    // here: there is no implicit copy to fall back on, so the decline
+    // would turn an ill-formed initialisation into a silent bitwise
+    // duplicate of an owned resource. Let the copy/move stage pick and
+    // report instead.
+    if (!tr.materialize_bitwise && !class_has_nontrivial_copy_or_move(cls)
+        && !class_has_deleted_copy_or_move_ctor(cls)) {
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }
@@ -1256,8 +1288,11 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
     // still compiles. Since the B8 remainder the value no longer
     // declines behind it: the loud Placeholder below is the answer, in
     // a body that may never run (#1019).
-    if (report_deleted_pick && ctor && ctor->ast_back
-        && ctor->ast_back->is_deleted) {
+    // #1337 — either spelling of deleted (`is_deleted_function`), so a
+    // class whose implicit copy ctor the synthesis DEFINED as deleted
+    // (a `unique_ptr` member) reports here exactly as a user
+    // `= delete`d one does.
+    if (report_deleted_pick && callable_select::is_deleted_function(ctor)) {
         // At the DECLARATION (the variable's own AST), where the
         // ctor-call route reported it, not at the initializer.
         report_deleted_ctor_pick(into && into->ast_back ? *into->ast_back
@@ -1265,7 +1300,12 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                  *ctor);
     }
     if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) {
-        if (!class_has_nontrivial_copy_or_move(cls)) {
+        // #1337 — a DELETED best match is never a bitwise image: the
+        // program is ill-formed, so the loud Placeholder below is the
+        // only honest answer even for a class whose subobject graph
+        // holds nothing else non-trivial.
+        if (!callable_select::is_deleted_function(ctor)
+            && !class_has_nontrivial_copy_or_move(cls)) {
             // The class is passed by address for its DESTRUCTOR only
             // (`struct D { int v; ~D(); }`): no copy/move ctor is
             // user-provided anywhere in its subobject graph, so the

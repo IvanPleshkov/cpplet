@@ -1,0 +1,21 @@
+// #1337 — [class.copy.ctor]/10, the constructor twin of
+// `deleted_implicit_copy_assign_diagnosed`: `Q`'s implicit copy
+// constructor is DELETED because its `Move` member's is, so `Q c = a;`
+// is ill-formed. Before this `Q` had no copy constructor at all and the
+// ownership funnel's `pick_constructor` fell back to the MOVE one — the
+// named lvalue `a` was silently emptied, exit 42.
+struct Move {
+    int v;
+    Move() : v(0) {}
+    Move(const Move&) = delete;
+    Move& operator=(const Move&) = delete;
+    Move(Move&&) = default;
+    Move& operator=(Move&&) = default;
+    ~Move() {}          // the `unique_ptr` shape: a resource to own
+};
+struct Q { Move m; };
+int main() {
+    Q a;
+    Q c = a;
+    return c.m.v == 0 ? 42 : 50;
+}

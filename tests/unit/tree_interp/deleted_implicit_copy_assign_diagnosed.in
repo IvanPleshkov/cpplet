@@ -1,0 +1,21 @@
+// #1337 — [class.copy.assign]/7: `Q`'s implicitly-declared copy
+// assignment is DEFINED AS DELETED because its `Move` member's is, so
+// `b = a;` is ill-formed. Before this the synthesis found no callable
+// member `operator=`, emitted no call, discarded the whole function as
+// "trivial", and the plain `Assign` arm copied the payload BITWISE —
+// two owners of one resource, silently, exit 42.
+struct Move {
+    int v;
+    Move() : v(0) {}
+    Move(const Move&) = delete;
+    Move& operator=(const Move&) = delete;
+    Move(Move&&) = default;
+    Move& operator=(Move&&) = default;
+    ~Move() {}          // the `unique_ptr` shape: a resource to own
+};
+struct Q { Move m; };
+int main() {
+    Q a, b;
+    b = a;
+    return 42;
+}

@@ -2128,6 +2128,12 @@ private:
     // (`deleted_call_reported_`). One body for the ctor-call route and
     // the funnel (#1050 B5).
     void report_deleted_ctor_pick(const Node& site, const Function& ctor);
+    // #1337 — the assignment twin of `report_deleted_ctor_pick`: report
+    // the use of a deleted `operator=` (user `= delete` or the
+    // [class.copy.assign]/7 deletion the synthesis recorded) and answer
+    // with the Placeholder that replaces the bitwise image.
+    IrNodePtr refuse_deleted_assign(const Node& site, const Function& op,
+                                    bool always_placeholder = true);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
 
@@ -4104,14 +4110,21 @@ private:
     // name). Template instances (`<` in the name) are never judged
     // here — the resolver can hand back a mis-resolved primary.
     bool class_is_incomplete(const Class* cls) const;
+    // Instance classes are named by the canonical speller, so a '<' in
+    // the owning class's name is the template-instance tell (same test
+    // as `lower_collect` / `lower_expr` use). #1337 reads it too: a
+    // refusal whose report is DEFERRED must not also replace the IR
+    // with a Placeholder — the member may be one a conforming compiler
+    // never instantiates, and if it IS called the deferred error
+    // rejects the program before anything runs.
+    bool lowering_error_defers() const {
+        return current_fn_ && current_fn_->owning_class
+            && current_fn_->owning_class->name.find('<')
+                   != std::string_view::npos;
+    }
     void report_lowering_error(const DiagnosticLocation& loc,
                                std::string msg) {
-        // Instance classes are named by the canonical speller, so a
-        // '<' in the owning class's name is the template-instance tell
-        // (same test as `lower_collect` / `lower_expr` use).
-        if (current_fn_ && current_fn_->owning_class
-            && current_fn_->owning_class->name.find('<')
-                   != std::string_view::npos) {
+        if (lowering_error_defers()) {
             deferred_deleted_diags_[current_fn_].push_back(
                 DeferredDiag{loc, std::move(msg)});
             return;

@@ -731,6 +731,12 @@ Function* pick_constructor_by_types(Class* cls,
 bool ctor_has_runtime_body(const Function* f) {
     if (!f) return false;
     if (f->ast_back && f->ast_back->is_deleted) return false;
+    // #1337 — a special member the synthesis DEFINED as deleted has no
+    // body and never gets one. Ahead of the `f->body` test because an
+    // explicitly `= default`ed one is a real `CtorDef`/`FuncDef` node,
+    // which the shape test at the bottom would otherwise read as
+    // "callable at runtime" with a null body.
+    if (f->implicitly_deleted) return false;
     if (f->body) return true;
     // #928 — an OUT-OF-LINE definition leaves `ast_back` pointing at
     // the in-class `CtorDecl`, so the shape test alone reads it as
@@ -783,8 +789,14 @@ static bool ctor_decl_is_templated(const Function* f) {
     return saw_body;
 }
 
+bool is_deleted_function(const Function* f) {
+    if (!f) return false;
+    if (f->implicitly_deleted) return true;
+    return f->ast_back && f->ast_back->is_deleted;
+}
+
 bool ctor_is_deleted(const Function* f) {
-    return f && f->ast_back && f->ast_back->is_deleted;
+    return is_deleted_function(f);
 }
 
 std::string deleted_ctor_reason(const Class* cls, const Function* ctor) {

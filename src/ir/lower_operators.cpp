@@ -658,6 +658,91 @@ IrNodePtr Lowerer::lower_member_ptr_access(const Node& n) {
     return out;
 }
 
+// #1337 — the class's OWN copy / move assignment operator, the one the
+// RHS's value category selects. Both are in `Class::methods` since the
+// synthesis records a DELETED implicit operator instead of discarding
+// it, so this is a lookup, not a second walk over the members: the
+// deletion verdict itself was decided once, in
+// `synthesize_implicit_constructors`.
+static Function* own_assign_for_category(Class* cls, bool rhs_is_rvalue) {
+    if (!cls) return nullptr;
+    Function* copy_op = nullptr;
+    Function* move_op = nullptr;
+    for (Function* m : cls->methods) {
+        if (!m || m->owning_class != cls) continue;
+        if (m->is_constructor || m->is_destructor) continue;
+        if (m->name != "operator=") continue;
+        if (m->params.size() != 2 || !m->params[1]
+            || !m->params[1]->type) continue;
+        TypePtr pt = m->params[1]->type;
+        if (pt->kind != TypeKind::Reference || !pt->pointee) continue;
+        if (pt->pointee->kind != TypeKind::Struct
+            || pt->pointee->class_def != cls) continue;
+        if (pt->ref_is_rvalue) { if (!move_op) move_op = m; }
+        else                   { if (!copy_op) copy_op = m; }
+    }
+    // An rvalue prefers the move operator and falls back to copy; an
+    // lvalue can only bind the copy one ([over.match.oper] over the two
+    // implicit candidates).
+    if (rhs_is_rvalue && move_op) return move_op;
+    return copy_op;
+}
+
+// #1337 — a USE of a DELETED assignment operator, in either spelling:
+// the user's `= delete`, or the deletion [class.copy.assign]/7 forces
+// on the implicit / `= default`ed one when a subobject's own copy or
+// move assignment is deleted. BOTH routes to an assignment ask: the
+// operator-call route (a resolved `operator=` target, which would
+// otherwise emit a `Call` to a body-less function) and the plain
+// `Assign` arm, which is what a class with no callable `operator=`
+// falls to and which would otherwise write a bitwise IMAGE of one
+// object over another — two owners of one cell for a `unique_ptr`
+// member, the silent `b = a` of the issue. Loud once per site, and the
+// expression becomes a Placeholder so nothing runs.
+IrNodePtr Lowerer::refuse_deleted_assign(const Node& site,
+                                         const Function& op,
+                                         bool always_placeholder) {
+    std::string msg = "use of deleted assignment operator";
+    if (op.owning_class) {
+        msg += " of '";
+        msg.append(op.owning_class->name.data(),
+                   op.owning_class->name.size());
+        msg += "'";
+    }
+    if (op.ast_back && op.ast_back->is_deleted
+        && !op.ast_back->deleted_reason.empty()) {
+        msg += ": ";
+        msg.append(op.ast_back->deleted_reason.data(),
+                   op.ast_back->deleted_reason.size());
+    } else if (!op.implicit_deleted_reason.empty()) {
+        msg += " (implicitly deleted: ";
+        msg += op.implicit_deleted_reason;
+        msg += ")";
+    }
+    const bool deferred = lowering_error_defers();
+    if (!deleted_call_reported_.count(NodeKey{&site})) {
+        deleted_call_reported_.insert(NodeKey{&site});
+        DiagnosticLocation loc;
+        loc.line = site.start_loc.line;
+        loc.column = site.start_loc.column;
+        report_lowering_error(loc, msg);
+    }
+    // #493's rule, applied to this refusal: cpplet materialises EVERY
+    // member body of a class-template instance, so a body a conforming
+    // compiler never instantiates still reaches the lowerer —
+    // `vector<T>::insert(const_iterator, const T&)`'s `_data[idx] =
+    // tmp;` for a move-only `T` is the shape. There the report is
+    // DEFERRED and re-checked once the module exists, and replacing the
+    // statement with a Placeholder as well would only bloat a body that
+    // is never entered; if the member IS called, the flushed error
+    // rejects the program before it runs. Null = "keep today's
+    // lowering"; the caller falls through. A resolved-callee site asks
+    // for the Placeholder unconditionally — there the alternative is a
+    // `Call` to a body-less function.
+    if (deferred && !always_placeholder) return nullptr;
+    return hard_placeholder(site, msg);
+}
+
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "binary-op missing parts");
     // Overload-resolved class operator (e.g. defaulted `<=>` derives
@@ -683,6 +768,28 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // declared inside the body block isn't visible yet and every
     // lookup comes back empty.
     target = redirect_to_own_assign(n, target);
+    // #1337 — the picked operator is DELETED (user `= delete`, or the
+    // implicit / `= default`ed one [class.copy.assign]/7 deletes because
+    // a subobject's is). Ahead of every emitter: `lower_overloaded_bin_op`
+    // would emit a `Call` to a body-less Function.
+    // Only the IMPLICIT deletion (#1337's rule): a user `= delete`d
+    // `operator=` keeps the lowering it has always had — widening THAT
+    // into a rejection is a separate step with its own std gate (it
+    // rejects `std/vector::_grow_storage`'s move-relocation loop for an
+    // element type that declares no move assignment, which every
+    // `vector<move-only>` reaching `reserve` runs today).
+    if (target && target->implicitly_deleted
+        && target->name == "operator=") {
+        if (IrNodePtr ref = refuse_deleted_assign(
+                n, *target, /*always_placeholder=*/false)) {
+            return ref;
+        }
+        // Deferred (an eagerly materialised instance member): keep the
+        // pre-#1337 lowering — the `Call` to the deleted operator the
+        // emitter below already built — so a member a conforming
+        // compiler never instantiates keeps the IR it always had. The
+        // flushed diagnostic rejects the program if it IS called.
+    }
     // `obj .* mp` / `ptr ->* mp` on a pointer to DATA member (#611).
     // `.*` is not overloadable at all and `->*` only is for class
     // operands, so this sits behind the target lookup: a pinned
@@ -758,6 +865,33 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // assignment: construct the temporary, assign it, destroy it.
         auto out = make_node(IrKind::Assign, n);
         out->children.push_back(lower_expr(*n.children[0]));
+        // #1337 — a class LHS asks the ONE predicate before it images.
+        // This arm is where a class with no CALLABLE `operator=` lands,
+        // and a DELETED copy/move assignment looks exactly like an
+        // absent one from here: `struct Q { unique_ptr<int> u; }; b = a;`
+        // wrote the payload bitwise and left two owners on one cell.
+        // The class's own operator set now CARRIES the deletion
+        // (`synthesize_implicit_constructors` records it instead of
+        // discarding the function), so one lookup answers it.
+        if (out->children[0] && out->children[0]->type) {
+            TypePtr lt = out->children[0]->type;
+            while (lt && lt->kind == TypeKind::Reference && lt->pointee) {
+                lt = lt->pointee;
+            }
+            if (lt && lt->kind == TypeKind::Struct && lt->class_def
+                && n.children[1]) {
+                const bool rhs_rvalue = !value_category::is_lvalue_expr_shape(
+                    *n.children[1]);
+                Function* op = own_assign_for_category(lt->class_def,
+                                                       rhs_rvalue);
+                if (op && op->implicitly_deleted) {   // see lower_binary_op
+                    if (IrNodePtr ref = refuse_deleted_assign(
+                            n, *op, /*always_placeholder=*/false)) {
+                        return ref;
+                    }
+                }
+            }
+        }
         // #690 — the LHS type is the [over.over] target for the RHS,
         // so `p = f;` on a fn-pointer lvalue selects one overload.
         IrNodePtr rhs;

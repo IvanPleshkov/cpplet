@@ -405,6 +405,17 @@ std::string declared_only_ctor_reason(const Class* cls, const Function* ctor);
 std::string deleted_ctor_reason(const Class* cls, const Function* ctor);
 bool ctor_is_deleted(const Function* f);
 
+// #1337 — "this function is deleted", in EITHER spelling: a user
+// `= delete` (on the AST node) or a special member the synthesis
+// DEFINED as deleted because a subobject's corresponding member is
+// ([class.copy.ctor]/10, [class.copy.assign]/7 — `Function::
+// implicitly_deleted`). Every site that used to read
+// `f->ast_back->is_deleted` directly must ask this instead, or an
+// implicitly deleted member reads as merely "absent" and the caller
+// falls back to a bitwise image. `ctor_is_deleted` is the same
+// question spelled for constructors and delegates here.
+bool is_deleted_function(const Function* f);
+
 // #1053 — "the user wrote `= default` for this special member", in
 // EITHER spelling. The in-class form (`A() = default;`) puts the flag
 // on `ast_back`, the declaration node the Function was built from; the

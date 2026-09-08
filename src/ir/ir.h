@@ -1096,6 +1096,26 @@ struct Function {
     // destruction is patched into every dtor body afterwards (#1053
     // review finding 1).
     bool defaulted_out_of_line = false;
+    // #1337 — [class.copy.ctor]/10, [class.copy.assign]/7: this
+    // special member is DEFINED AS DELETED because a base or
+    // non-static data member's corresponding special member is
+    // deleted (or has no callable definition). A user `= delete`
+    // carries that fact on its own AST node (`Node::is_deleted`); an
+    // IMPLICITLY declared member has no AST node of its own — its
+    // `ast_back` is the CLASS anchor, shared with every sibling — and
+    // an explicitly `= default`ed one has a node that says
+    // `is_defaulted`, not `is_deleted`. So the deletion lives here,
+    // and every consumer asks `callable_select::is_deleted_function`,
+    // which reads BOTH spellings. Before this the synthesis simply
+    // DISCARDED the function ("no subobject needs a call, so the
+    // class copies bitwise") and the class ended up with no copy
+    // member at all: `struct Q { unique_ptr<int> u; }; Q b = a;`
+    // silently moved and `b = a;` silently bit-copied, giving two
+    // owners of one cell where clang rejects the program.
+    bool implicitly_deleted = false;
+    // Why (`member 'u' of 'unique_ptr<int>' …`) — the subobject that
+    // deleted it, for the diagnostic at the USE site.
+    std::string implicit_deleted_reason;
     // Set on Functions synthesised from `CtorDef` / `CtorDecl`. The
     // ctor has a hidden `this` first param and returns void.
     // `lower_var_decl` reads this when picking which Function to

@@ -12103,60 +12103,26 @@
                   (Block))))
             (DeclModifierList
               (TokenKw constexpr)
-              (CtorDef
+              (CtorDecl
                 (NameRef pair)
                 (ParamList
                   (ParamDecl
                     (ReferenceType
                       (QualifiedType const
                         (NameRef pair)))
-                    (NameRef p)))
-                (MemInitList
-                  (MemInit
-                    (NameRef first)
-                    (ArgList
-                      (MemberAccess .
-                        (NameRef p)
-                        (NameRef first))))
-                  (MemInit
-                    (NameRef second)
-                    (ArgList
-                      (MemberAccess .
-                        (NameRef p)
-                        (NameRef second)))))
-                (Block)))
+                    (NameRef p)))))
             (DeclModifierList
               (TokenKw constexpr)
-              (CtorDef
+              (CtorDecl
                 (NameRef pair)
                 (ParamList
                   (ParamDecl
                     (ReferenceType
                       (NameRef pair))
-                    (NameRef p)))
-                (MemInitList
-                  (MemInit
-                    (NameRef first)
-                    (ArgList
-                      (NamedCast static_cast
-                        (ReferenceType
-                          (NameRef T1))
-                        (MemberAccess .
-                          (NameRef p)
-                          (NameRef first)))))
-                  (MemInit
-                    (NameRef second)
-                    (ArgList
-                      (NamedCast static_cast
-                        (ReferenceType
-                          (NameRef T2))
-                        (MemberAccess .
-                          (NameRef p)
-                          (NameRef second))))))
-                (Block)))
+                    (NameRef p)))))
             (DeclModifierList
               (TokenKw constexpr)
-              (FuncDef
+              (FuncDecl
                 (ReferenceType
                   (NameRef pair))
                 (OperatorName operator=)
@@ -12165,26 +12131,10 @@
                     (ReferenceType
                       (QualifiedType const
                         (NameRef pair)))
-                    (NameRef p)))
-                (Block
-                  (ExprStmt
-                    (BinaryOp =
-                      (NameRef first)
-                      (MemberAccess .
-                        (NameRef p)
-                        (NameRef first))))
-                  (ExprStmt
-                    (BinaryOp =
-                      (NameRef second)
-                      (MemberAccess .
-                        (NameRef p)
-                        (NameRef second))))
-                  (ReturnStmt
-                    (UnaryOp *
-                      (ThisExpr))))))
+                    (NameRef p)))))
             (DeclModifierList
               (TokenKw constexpr)
-              (FuncDef
+              (FuncDecl
                 (ReferenceType
                   (NameRef pair))
                 (OperatorName operator=)
@@ -12192,29 +12142,7 @@
                   (ParamDecl
                     (ReferenceType
                       (NameRef pair))
-                    (NameRef p)))
-                (Block
-                  (ExprStmt
-                    (BinaryOp =
-                      (NameRef first)
-                      (NamedCast static_cast
-                        (ReferenceType
-                          (NameRef T1))
-                        (MemberAccess .
-                          (NameRef p)
-                          (NameRef first)))))
-                  (ExprStmt
-                    (BinaryOp =
-                      (NameRef second)
-                      (NamedCast static_cast
-                        (ReferenceType
-                          (NameRef T2))
-                        (MemberAccess .
-                          (NameRef p)
-                          (NameRef second)))))
-                  (ReturnStmt
-                    (UnaryOp *
-                      (ThisExpr))))))
+                    (NameRef p)))))
             (TemplateDecl
               (TemplateParamList
                 (TemplateTypeParam class

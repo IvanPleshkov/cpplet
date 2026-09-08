@@ -1484,7 +1484,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             // `report_deleted_ctor_pick` on `select_init_ctor`'s
             // result), so dropping the gate here would put this route
             // back to declining silently.
-            if (ctor && ctor->ast_back && ctor->ast_back->is_deleted
+            if (callable_select::is_deleted_function(ctor)   // #1337
                 && brace_list_is_ctor_selection(cls_type->class_def,
                                                 args)) {
                 report_deleted_ctor_pick(n, *ctor);

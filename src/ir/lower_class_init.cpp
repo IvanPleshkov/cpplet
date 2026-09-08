@@ -3294,7 +3294,13 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
 // (`copy_or_move_into_slot`), so a declared object picks up the same
 // diagnostic whichever route lowers it.
 void Lowerer::report_deleted_ctor_pick(const Node& site, const Function& ctor) {
-    if (!ctor.ast_back || !ctor.ast_back->is_deleted
+    // #1337 — either spelling of "deleted": the user's `= delete` on the
+    // ctor's own AST node, or the IMPLICIT deletion the synthesis
+    // recorded on the Function ([class.copy.ctor]/10). The second has no
+    // node of its own to carry the flag (its `ast_back` is the class
+    // anchor), so this used to return early and the ill-formed use went
+    // silent.
+    if (!callable_select::is_deleted_function(&ctor)
         || deleted_call_reported_.count(NodeKey{&site})) {
         return;
     }
@@ -3305,10 +3311,15 @@ void Lowerer::report_deleted_ctor_pick(const Node& site, const Function& ctor) {
     std::string msg = "call to deleted constructor '";
     msg.append(ctor.name.data(), ctor.name.size());
     msg += "'";
-    if (!ctor.ast_back->deleted_reason.empty()) {
+    if (ctor.ast_back && ctor.ast_back->is_deleted
+        && !ctor.ast_back->deleted_reason.empty()) {
         msg += ": ";
         msg.append(ctor.ast_back->deleted_reason.data(),
                     ctor.ast_back->deleted_reason.size());
+    } else if (!ctor.implicit_deleted_reason.empty()) {
+        msg += " (implicitly deleted: ";
+        msg += ctor.implicit_deleted_reason;
+        msg += ")";
     }
     report_lowering_error(loc, std::move(msg));
 }

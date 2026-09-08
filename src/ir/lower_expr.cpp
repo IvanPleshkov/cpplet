@@ -1331,12 +1331,37 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 !then_throws && arm_is_glvalue(then_lv.get());
             const bool else_is_lv =
                 !else_throws && arm_is_glvalue(else_lv.get());
+            // #1337 landing (the review's bug 1): the two glvalue arms
+            // name ONE object type whether an arm is spelled through a
+            // reference or not — `v[0] ? *v[0] : site` with `site` a
+            // `const N&` parameter is `(Struct N)` on the Deref side
+            // and `(Reference (Struct N))` on the VarRef side, and
+            // comparing the TypePtrs by IDENTITY called them different,
+            // so [expr.cond]/4's lvalue conditional fell to the prvalue
+            // path below and BOTH arms were copy-initialised — a bitwise
+            // image of a `unique_ptr`-owning class before the deleted
+            // implicit copy was modelled, a loud refusal after (six
+            // sites of cpplet's own src/ir). Peel the reference wrapper
+            // before comparing: the arena interns types, so two spellings
+            // of one class meet at the same `Struct` TypePtr. The
+            // conditional's own type is the OBJECT type (an lvalue of
+            // `N`), which is what every consumer of an lvalue Ternary
+            // already reads; a reference-typed VarRef arm evaluates to
+            // the referent's lvalue in the interpreter exactly as it
+            // does outside a conditional.
+            auto peel_ref = [](TypePtr t) -> TypePtr {
+                return t && t->kind == TypeKind::Reference && t->pointee
+                           ? t->pointee
+                           : t;
+            };
             const bool same_type = then_lv && else_lv
                 && then_lv->type && else_lv->type
-                && then_lv->type == else_lv->type;
+                && peel_ref(then_lv->type) == peel_ref(else_lv->type);
             if (then_is_lv && else_is_lv && same_type) {
                 auto out = make_node(IrKind::Ternary, n);
-                out->type = then_lv->type;
+                out->type = then_lv->type == else_lv->type
+                                ? then_lv->type
+                                : peel_ref(then_lv->type);
                 out->children.push_back(std::move(cond));
                 out->children.push_back(std::move(then_lv));
                 out->children.push_back(std::move(else_lv));

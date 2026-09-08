@@ -171,12 +171,22 @@ struct pair {
     constexpr pair(const pair<U1, U2>& p) : first(p.first), second(p.second) {}
     template<class U1, class U2>
     constexpr pair(pair<U1, U2>&& p) : first(static_cast<U1&&>(p.first)), second(static_cast<U2&&>(p.second)) {}
-    constexpr pair(const pair& p) : first(p.first), second(p.second) {}
-    constexpr pair(pair&& p) : first(static_cast<T1&&>(p.first)), second(static_cast<T2&&>(p.second)) {}
+    // [pairs.pair] spells the four same-type special members `=
+    // default`, not by hand. #1338: the hand-written bodies were
+    // UNCONDITIONAL, so `pair<int, unique_ptr<int>>` got a copy
+    // constructor and a copy assignment whose bodies copy a move-only
+    // member — twelve `assignment RHS of unique_ptr<…>: no callable
+    // copy constructor` Placeholders on the whole-program ladder, and
+    // the copy of such a pair was accepted where clang deletes it.
+    // Defaulted, [class.copy.ctor]/10 + [class.copy.assign]/7 (#1337)
+    // delete them exactly when a member's own is deleted, and the
+    // memberwise body is synthesized otherwise.
+    constexpr pair(const pair& p) = default;
+    constexpr pair(pair&& p) = default;
 
     // https://en.cppreference.com/w/cpp/utility/pair/operator%3D
-    constexpr pair& operator=(const pair& p) { first = p.first; second = p.second; return *this; }
-    constexpr pair& operator=(pair&& p) noexcept { first = static_cast<T1&&>(p.first); second = static_cast<T2&&>(p.second); return *this; }
+    constexpr pair& operator=(const pair& p) = default;
+    constexpr pair& operator=(pair&& p) = default;
     template<class U1, class U2>
     constexpr pair& operator=(const pair<U1, U2>& p) { first = p.first; second = p.second; return *this; }
     template<class U1, class U2>
