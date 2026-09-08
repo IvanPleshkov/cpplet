@@ -1,0 +1,71 @@
+// #1279 — the SOURCE class of a structured binding spelled with the
+// global qualifier (`::Q`) must be looked up in the GLOBAL namespace,
+// even when the enclosing class has a nested `Q` of its own.
+//
+// The scope builder's first typing attempt (`type_structured_binding_
+// names_impl`) runs before the resolver has pinned anything, so
+// `class_decl_for_type` fell back to a by-name lookup FROM THE USE SITE
+// and found `Outer::Q`. The twin below has the SAME member count on
+// purpose: with a different count the arity guard in
+// [dcl.struct.bind]/4 refuses and the later retry (with the pin in
+// place) silently repairs it, so only a same-arity twin shows the bug.
+// It shows up in the binding's TYPE — `decltype(q)` became `char`.
+
+struct Q { int x; long y; };
+
+::Q make_q() { ::Q r; r.x = 7; r.y = 9; return r; }
+
+struct Outer {
+    struct Q { char a; char b; };   // must LOSE for every `::Q` below
+
+    static int run() {
+        ::Q src;
+        src.x = 1;
+        src.y = 300;
+
+        // 1. copy source, the shape #1279 names
+        auto [p, q] = src;
+        if (p != 1) return 50;              // 1
+        if (q != 300) return 51;            // 2
+        decltype(q) w = 300;
+        if (w != 300) return 52;            // 3
+        if (sizeof(decltype(q)) != sizeof(long)) return 53;   // 4
+        if (sizeof(decltype(p)) != sizeof(int)) return 54;    // 5
+
+        // 2. prvalue source
+        auto [p2, q2] = ::Q{2, 400};
+        if (p2 != 2) return 55;             // 6
+        if (q2 != 400) return 56;           // 7
+        if (sizeof(decltype(q2)) != sizeof(long)) return 57;  // 8
+
+        // 3. const reference binding over a prvalue
+        const auto& [p3, q3] = ::Q{3, 500};
+        if (p3 != 3) return 58;             // 9
+        if (q3 != 500) return 59;           // 10
+
+        // 4. forwarding binding over a call returning `::Q`
+        auto&& [p4, q4] = make_q();
+        if (p4 != 7) return 60;             // 11
+        if (q4 != 9) return 61;             // 12
+
+        // 5. lvalue reference binding through a `::Q&`
+        ::Q& r = src;
+        auto& [p5, q5] = r;
+        if (p5 != 1) return 62;             // 13
+        if (q5 != 300) return 63;           // 14
+        if (sizeof(decltype(q5)) != sizeof(long)) return 64;  // 15
+
+        // The nested twin still resolves to ITSELF when unqualified.
+        Q nested;
+        nested.a = 1;
+        nested.b = 2;
+        auto [n1, n2] = nested;
+        if (n1 != 1) return 65;             // 16
+        if (n2 != 2) return 66;             // 17
+        if (sizeof(decltype(n1)) != 1) return 67;   // 18
+
+        return 42;
+    }
+};
+
+int main() { return Outer::run(); }

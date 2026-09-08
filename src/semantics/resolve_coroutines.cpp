@@ -45,6 +45,11 @@ const Declaration* class_decl_for_type(const Node* t, SymbolTable& st,
         req.path = {t->text};
         req.from_scope = const_cast<Scope*>(scope);
         req.kind = LookupKind::Ordinary;
+        // #1279 — a coroutine return type written `::Task` is looked
+        // up in the GLOBAL namespace, the same rule as every other
+        // request built from a name node (#1242's helper pair). The
+        // helper leaves an unstamped node alone.
+        apply_global_qualifier(st, *t, req);
         LookupResult res = lookup(st, req);
         if (res.found_any() && !res.is_ambiguous
             && res.candidates.size() == 1

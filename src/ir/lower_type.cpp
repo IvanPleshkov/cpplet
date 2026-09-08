@@ -1349,6 +1349,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     req.from_scope = current_scope_
                         ? current_scope_ : &st_.root();
                     req.kind = LookupKind::Ordinary;
+                    // #1270 — `using X = ::ns::A;` / a `::ns::A`
+                    // written where an alias may stand: a request
+                    // built from a name node asks the helper.
+                    apply_global_qualifier(st_, *cur, req);
                     LookupResult res = lookup(st_, req);
                     const Declaration* alias = nullptr;
                     if (res.found_any() && !res.is_ambiguous) {
@@ -2631,6 +2635,16 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
     req.path = std::move(path);
     req.from_scope = current_scope_ ? current_scope_ : &st_.root();
     req.kind = LookupKind::Ordinary;
+    // #1270 — a MULTI-component `::ns::B` must start at the global
+    // namespace, exactly like every other request built from a name
+    // node (#1242's helper pair, #1253's eight builders). Without
+    // this the walk starts at `current_scope_` and a nested
+    // `O::ns::B` twin answers a base clause / member type that
+    // `--dump-resolved-ast` already pins right. The helper leaves an
+    // unstamped node completely alone and keeps `req.tu` at the name
+    // node's own TU (#798), which is what `asking_tu` sets below —
+    // hence the call comes FIRST and the `req.tu` line still wins.
+    apply_global_qualifier(st_, name, req);
     // #1026 round 2 — tell lookup which TU is asking, the same datum
     // the NameRef walk above filters with. A qualified TU-local class
     // (`inner::Tok` inside `namespace { namespace inner { … } }`) lives

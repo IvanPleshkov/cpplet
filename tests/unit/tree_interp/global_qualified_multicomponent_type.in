@@ -1,0 +1,57 @@
+// #1270 — a MULTI-component global-qualified TYPE name (`::ns::B`) in a
+// base clause, a member type, a return type or a parameter type must be
+// resolved from the GLOBAL namespace. `--dump-resolved-ast` already
+// pinned these right; lowering's own QualifiedName arm
+// (`Lowerer::resolve_class_decl`, src/ir/lower_type.cpp) built its
+// `LookupRequest` straight from the path with `from_scope =
+// current_scope_` and never asked #1242's `apply_global_qualifier`, so
+// the nested `O::ns::B` twin answered instead.
+
+namespace ns {
+struct B { int v = 40; };
+template <class T> struct TB { T v = T(40); };
+}   // namespace ns
+
+struct O {
+    // The twin that must LOSE at every `::ns::…` below.
+    struct ns {
+        struct B { int v = 1; };
+        template <class T> struct TB { T v = T(1); };
+    };
+
+    struct D : ::ns::B { int go() { return v; } };
+    struct DT : ::ns::TB<int> { int go() { return v; } };
+
+    ::ns::B m_;
+    int mem() { return m_.v; }
+
+    ::ns::B make() { ::ns::B r; r.v = 7; return r; }
+    static int take(::ns::B* p) { return p->v; }
+    static int take_ref(const ::ns::B& p) { return p.v; }
+
+    // The unqualified nested twin still resolves to ITSELF.
+    ns::B nested_;
+    int nested() { return nested_.v; }
+};
+
+int main() {
+    O o;
+    O::D d;
+    O::DT dt;
+
+    if (d.go() != 40) return 50;             // 1 base clause
+    if (dt.go() != 40) return 51;            // 2 TemplateId base
+    if (o.mem() != 40) return 52;            // 3 member type
+    if (o.make().v != 7) return 53;          // 4 return type
+
+    ::ns::B g;
+    if (O::take(&g) != 40) return 54;        // 5 pointer parameter
+    if (O::take_ref(g) != 40) return 55;     // 6 reference parameter
+
+    if (o.nested() != 1) return 56;          // 7 unqualified twin unchanged
+
+    ::ns::TB<int> t;
+    if (t.v != 40) return 57;                // 8 qualified class template
+
+    return 42;
+}

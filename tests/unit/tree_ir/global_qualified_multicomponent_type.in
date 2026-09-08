@@ -1,0 +1,17 @@
+// #1270 — the IR side of the same shape: `O::D`'s base and `O::m_`'s
+// field type must be the GLOBAL `ns::B`, not the nested `O::ns::B`
+// twin. Before the fix `Lowerer::resolve_class_decl`'s QualifiedName
+// arm looked the path up from `current_scope_`, so both landed on
+// `O::ns::B`.
+namespace ns {
+struct B { int v; };
+}
+
+struct O {
+    struct ns { struct B { long w; }; };
+    struct D : ::ns::B { };
+    ::ns::B m_;
+    ns::B nested_;
+};
+
+int main() { O o; O::D d; return o.m_.v + d.v + static_cast<int>(o.nested_.w); }

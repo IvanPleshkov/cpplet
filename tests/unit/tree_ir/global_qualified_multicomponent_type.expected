@@ -1,0 +1,93 @@
+(Module
+  (Class ns::B
+    (Field v (Int 32 signed))
+    (Methods ~B))
+  (Class O
+    (Field m_ (Struct ns::B))
+    (Field nested_ (Struct O::ns::B))
+    (Methods ~O))
+  (Class O::ns
+    (Methods ~ns))
+  (Class O::ns::B
+    (Field w (Int 64 signed))
+    (Methods ~B))
+  (Class O::D
+    (Field ns::B (Struct ns::B))
+    (Methods ~B ~D))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local o (Struct O))
+    (Local d (Struct O::D))
+    (Body
+      (Block
+        (VarDecl o)
+        (VarDecl d)
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (LValueToRValue
+                (FieldAccess ns::B.v
+                  (FieldAccess O.m_
+                    (VarRef o))))
+              (LValueToRValue
+                (FieldAccess ns::B.v
+                  (FieldAccess O::D.ns::B
+                    (VarRef d)))))
+            (Convert
+              (LValueToRValue
+                (FieldAccess O::ns::B.w
+                  (FieldAccess O.nested_
+                    (VarRef o)))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef d))))
+          (ExprStmt
+            (Call ~O
+              (UnaryOp AddrOf
+                (VarRef o))))))))
+  (Function ns::B::~B
+    (Returns (Void))
+    (Param this (Pointer (Struct ns::B)))
+    (Body
+      (Block)))
+  (Function O::~O
+    (Returns (Void))
+    (Param this (Pointer (Struct O)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~B
+            (UnaryOp AddrOf
+              (FieldAccess O.nested_
+                (UnaryOp Deref
+                  (VarRef this))))))
+        (ExprStmt
+          (Call ~B
+            (UnaryOp AddrOf
+              (FieldAccess O.m_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function O::ns::~ns
+    (Returns (Void))
+    (Param this (Pointer (Struct O::ns)))
+    (Body
+      (Block)))
+  (Function O::ns::B::~B
+    (Returns (Void))
+    (Param this (Pointer (Struct O::ns::B)))
+    (Body
+      (Block)))
+  (Function O::D::~D
+    (Returns (Void))
+    (Param this (Pointer (Struct O::D)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~B
+            (UnaryOp AddrOf
+              (FieldAccess O::D.ns::B
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

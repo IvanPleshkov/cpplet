@@ -481,13 +481,20 @@ bool is_bare_auto_slot(const Node& n) {
 // Single-name Ordinary lookup used to re-resolve NameRefs inside
 // resolved_decl-less copies (deep_copy drops `resolved_decl` by the
 // #472 payload contract).
+// `name_node`, when given, is the very node the name was read off, and
+// the request asks #1242's helper about it: a `::A` must be looked up
+// in the GLOBAL namespace, not from `scope` (#1279). Every caller here
+// has that node in hand, so the parameter is passed, not defaulted, at
+// the sites that resolve a written type name.
 const Declaration* lookup_single_decl(std::string_view name,
                                       SymbolTable& st,
-                                      const Scope* scope) {
+                                      const Scope* scope,
+                                      const Node* name_node = nullptr) {
     LookupRequest r;
     r.path = {name};
     r.from_scope = const_cast<Scope*>(scope);
     r.kind = LookupKind::Ordinary;
+    if (name_node) apply_global_qualifier(st, *name_node, r);   // #1279
     LookupResult res = lookup(st, r);
     if (!res.found_any() || res.is_ambiguous) return nullptr;
     for (const Declaration* d : res.candidates) {
@@ -529,7 +536,7 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
             continue;
         }
         if (t->kind == NodeKind::NameRef) {
-            const Declaration* d = lookup_single_decl(t->text, st, scope);
+            const Declaration* d = lookup_single_decl(t->text, st, scope, t);
             if (!d || !d->ast_node) return t;
             const Node& decl = *d->ast_node;
             const Node* target = nullptr;
@@ -800,7 +807,7 @@ const Declaration* resolve_class_decl_for_type(
             return t->resolved_decl;
         }
         if (t->kind == NodeKind::NameRef) {
-            const Declaration* d = lookup_single_decl(t->text, st, scope);
+            const Declaration* d = lookup_single_decl(t->text, st, scope, t);
             if (d && d->kind == DeclKind::Type && d->introduced_scope) {
                 return d;
             }
@@ -823,6 +830,10 @@ const Declaration* resolve_class_decl_for_type(
         req.path = {st.intern(key)};
         req.from_scope = const_cast<Scope*>(scope);
         req.kind = LookupKind::Ordinary;
+        // #1279 — `::ns::Tmpl<int>` as the resolved type: the instance
+        // is filed in the GLOBAL namespace's tree, so the walk starts
+        // there. `is_global_qualified_name` reads a TemplateId's HEAD.
+        apply_global_qualifier(st, *t, req);
         return pick_concrete(lookup(st, req));
     };
     static const bool dbg = std::getenv("CPPLET_DBG_PEEL") != nullptr;
