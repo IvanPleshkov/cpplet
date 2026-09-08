@@ -1,0 +1,142 @@
+(Root
+  (ClassDecl struct
+    (NameRef P)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef b))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef folds)
+    (ParamList
+      (ParamDecl
+        (NameRef P)
+        (NameRef p))
+      (ParamDecl
+        (NameRef P)
+        (NameRef q))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef n)))
+    (Block
+      (ExprStmt
+        (BinaryOp =
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp +=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp -=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp *=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp /=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp %=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp &=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp |=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp ^=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp <<=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp >>=
+          (NameRef p)
+          (InitList
+            (IntegerLit 1)
+            (IntegerLit 2))))
+      (ExprStmt
+        (BinaryOp +=
+          (NameRef q)
+          (BinaryOp +=
+            (NameRef p)
+            (InitList
+              (IntegerLit 3)
+              (IntegerLit 4)))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef controls)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef y)))
+    (Block
+      (IfStmt
+        (NameRef x)
+        (Block
+          (ExprStmt
+            (BinaryOp =
+              (NameRef x)
+              (IntegerLit 1)))))
+      (WhileStmt
+        (BinaryOp +=
+          (NameRef x)
+          (NameRef y))
+        (Block
+          (ExprStmt
+            (BinaryOp =
+              (NameRef x)
+              (IntegerLit 0)))))
+      (ForStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef i)
+          (IntegerLit 0))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef i)
+            (IntegerLit 3)))
+        (BinaryOp +=
+          (NameRef i)
+          (IntegerLit 1))
+        (Block
+          (ExprStmt
+            (BinaryOp =
+              (NameRef x)
+              (NameRef i))))))))

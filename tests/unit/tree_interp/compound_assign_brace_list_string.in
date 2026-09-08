@@ -1,0 +1,26 @@
+// #1321 — the `initializer_list` half of "a braced-init-list is the RHS
+// of every assignment operator" ([expr.ass]/1-2): `std::string` declares
+// `operator+=(initializer_list<char>)`, so `s += {'a', 'b'}` is a call
+// with an `initializer_list<char>` argument. Before the fix the parser's
+// `init-list` rule accepted only plain `=`, the `{…}` stayed a `Block`
+// and the statement never folded.
+// 42 = every check passed; 50.. = the numbered check that failed.
+#include <string>
+
+int main() {
+    // 1 — the il `operator+=`.
+    std::string s = "x";
+    s += {'a', 'b'};
+    if (s != "xab") return 50;
+
+    // 2 — a single-element list.
+    s += {'c'};
+    if (s != "xabc") return 51;
+
+    // 3 — the plain `=` form still selects the il assignment (control).
+    std::string t = "zz";
+    t = {'p', 'q'};
+    if (t != "pq") return 52;
+
+    return 42;
+}

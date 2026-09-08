@@ -1,0 +1,30 @@
+// #1321 — [expr.ass]/1-2: a braced-init-list is the RHS of EVERY
+// assignment operator, not only plain `=`. Before the fix the `{…}`
+// after a COMPOUND assignment stayed a `Block` and the statement never
+// folded: `(NameRef p) (TokenPunct +=) (Block …) (TokenPunct ;)`.
+// This golden pins the folded shape for the whole operator list plus
+// the two NEGATIVE controls a brace after a CONDITION must keep.
+struct P { int a, b; };
+
+void folds(P p, P q, int n) {
+    p = {1, 2};       // the plain form, unchanged
+    p += {1, 2};
+    p -= {1, 2};
+    p *= {1, 2};
+    p /= {1, 2};
+    p %= {1, 2};
+    p &= {1, 2};
+    p |= {1, 2};
+    p ^= {1, 2};
+    p <<= {1, 2};
+    p >>= {1, 2};
+    q += p += {3, 4};  // right-associative assignment tier
+}
+
+// NEGATIVE controls — a `{` after a CONDITION opens a compound
+// statement and must NOT be re-classified as an init-list.
+void controls(int x, int y) {
+    if (x) { x = 1; }
+    while (x += y) { x = 0; }
+    for (int i = 0; i < 3; i += 1) { x = i; }
+}

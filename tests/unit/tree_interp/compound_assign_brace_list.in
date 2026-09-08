@@ -1,0 +1,100 @@
+// #1321 — [expr.ass]/1-2: a braced-init-list may be the RHS of EVERY
+// assignment operator, not only plain `=`. `p += {10, 20}` is
+// `p.operator+=(P{10, 20})`. Before the fix the parser's `init-list`
+// rule accepted only `PunctuatorId::Assign`, so the `{…}` stayed a
+// `Block` and the whole statement never folded — the interpreter died
+// on `Placeholder "unsupported statement kind: NameRef"`.
+// 42 = every check passed; 50.. = the numbered check that failed.
+
+struct P {
+    int a, b;
+    P(int x, int y) : a(x), b(y) {}
+    P& operator+=(const P& o) { a += o.a; b += o.b; return *this; }
+    P& operator-=(const P& o) { a -= o.a; b -= o.b; return *this; }
+    P& operator*=(const P& o) { a *= o.a; b *= o.b; return *this; }
+    P& operator|=(const P& o) { a |= o.a; b |= o.b; return *this; }
+};
+
+struct Holder { P p; Holder() : p(1, 2) {} };
+
+// A NON-member compound assignment — the free-operator arm.
+struct Q {
+    int v;
+    Q(int x) : v(x) {}
+};
+Q& operator^=(Q& l, const Q& r) { l.v ^= r.v; return l; }
+
+int main() {
+    // 1 — the issue's own program.
+    P p(1, 2);
+    p += {10, 20};
+    if (!(p.a == 11 && p.b == 22)) return 50;
+
+    // 2 — `-=`.
+    p -= {1, 2};
+    if (!(p.a == 10 && p.b == 20)) return 51;
+
+    // 3 — `*=`.
+    p *= {3, 4};
+    if (!(p.a == 30 && p.b == 80)) return 52;
+
+    // 4 — `|=`.
+    P b(8, 1);
+    b |= {1, 2};
+    if (!(b.a == 9 && b.b == 3)) return 53;
+
+    // 5 — the plain `=` form still works (the control).
+    P c(0, 0);
+    c = {7, 8};
+    if (!(c.a == 7 && c.b == 8)) return 54;
+
+    // 6 — on a MEMBER.
+    Holder h;
+    h.p += {4, 5};
+    if (!(h.p.a == 5 && h.p.b == 7)) return 55;
+
+    // 7 — through a REFERENCE.
+    P& r = c;
+    r += {1, 1};
+    if (!(c.a == 8 && c.b == 9)) return 56;
+
+    // 8 — through a POINTER to a member.
+    Holder* hp = &h;
+    hp->p += {1, 1};
+    if (!(h.p.a == 6 && h.p.b == 8)) return 57;
+
+    // 9 — inside a lambda.
+    auto f = [](P& t) { t += {2, 3}; };
+    f(c);
+    if (!(c.a == 10 && c.b == 12)) return 58;
+
+    // 10 — right-associative chaining: `q += (p += {1, 1})`.
+    P q(0, 0);
+    P s(1, 1);
+    q += s += {1, 1};
+    if (!(s.a == 2 && s.b == 2)) return 59;
+    if (!(q.a == 2 && q.b == 2)) return 60;
+
+    // 11 — a compound assignment with a braced RHS in a `for` header.
+    P acc(0, 0);
+    for (int i = 0; i < 3; acc += {1, 2}) { ++i; }
+    if (!(acc.a == 3 && acc.b == 6)) return 61;
+
+    // 12 — the NON-member `operator^=`.
+    Q qa(6);
+    qa ^= {3};
+    if (qa.v != 5) return 62;
+
+    // 13 — a BUILTIN compound assignment with a single-element brace.
+    int n = 1;
+    n += {2};
+    if (n != 3) return 63;
+
+    // 14 — NEGATIVE control: a `{` after a CONDITION is a compound
+    // statement, never an init-list.
+    int k = 0;
+    while (k += 1) { if (k == 2) break; }
+    if (k != 2) return 64;
+
+    return 42;
+}

@@ -73,7 +73,13 @@ public:
             }
         } else {
             const Node* prev = peek(p, i, -1);
-            if (is_punct(prev, PunctuatorId::Assign)) ok = true;
+            // [expr.ass]/1-2 — the braced-init-list is the RHS of EVERY
+            // assignment operator, not only plain `=` (#1321):
+            // `p += {10, 20}` is `p.operator+=({10, 20})`, and the same
+            // for `-= *= /= %= &= |= ^= <<= >>=`. ONE list, shared with
+            // binary-op's right-associativity tier (`is_assign_punct`).
+            if (prev && prev->kind == NodeKind::TokenPunct
+                && is_assign_punct(prev->punct_id)) ok = true;
             else if (is_punct(prev, PunctuatorId::Comma)) ok = true;
             else if (is_kw(prev, KeywordId::Return)) ok = true;
             // Range-for header: `for (T v : {1, 2, 3})`. The header
