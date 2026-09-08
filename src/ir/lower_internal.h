@@ -1264,7 +1264,8 @@ private:
     // (`equal_to<>` -> `equal_to<void>`) so the spelling matches the
     // instance the batch instantiator stored under the
     // defaults-filled name. The old `template_decl_of_head` helper
-    // that found the primary is `Contract::FillHead::LeafTypeDecl`.
+    // that found the primary was `Contract::FillHead::LeafTypeDecl`,
+    // retired by A9e onto the engine's one primary lookup.
     bool canonicalize_template_id_with_defaults(const Node& tid, std::string& out);
 
     bool canonicalize_template_id(const Node& tid, std::string& out);

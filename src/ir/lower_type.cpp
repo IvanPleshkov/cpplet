@@ -2307,10 +2307,12 @@ bool Lowerer::canonicalize_template_id_with_defaults(const Node& tid,
     // arg or its default at every position, fail on more args than
     // parameters), `head_verbatim` +
     // `Path::LeafHead` (the head is the leaf's raw text, matching
-    // `canonicalize_template_id`'s bare-leaf branch), `Fallback::Fail`
-    // (this copy never fell back) and `FillHead::LeafTypeDecl` (the
-    // old `template_decl_of_head`: leaf NameRef whose Declaration is a
-    // `DeclKind::Type`).
+    // `canonicalize_template_id`'s bare-leaf branch). This copy never
+    // fell back (`Fallback::Fail`) and found its primary through the
+    // old `template_decl_of_head` (`FillHead::LeafTypeDecl`: leaf
+    // NameRef whose Declaration is a `DeclKind::Type`); A9e retired
+    // BOTH data on a byte-identical capture A/B, so the engine's own
+    // answers apply.
     // The copy also filled the TOP level only, handing its args to
     // the plain hooked `spell_arg`; that was `DefaultsAt::TopOnly`,
     // retired in A9b on a byte-identical capture A/B.
@@ -2432,9 +2434,11 @@ bool Lowerer::spell_arg(const Node& a, std::string& out) {
 // halves' head rule: the top head is the bare leaf the registry
 // buckets under, a nested head keeps its whole `a::b::leaf` chain so
 // namespaced inner args (`std::allocator<int>`) key the way they were
-// registered. `Fallback::FailAtHead` is the last asymmetry: a head
-// this cannot spell verbatim failed the top-level call outright and
-// fell back to the plain `canonical::spell` below it.
+// registered. The pair's last asymmetry — an unspellable verbatim
+// head failed the top-level call outright and fell back to the plain
+// `canonical::spell` below it (`Fallback::FailAtHead`) — was A9e's
+// third retirement: it rejoined two C++ functions that are ONE
+// contract, which is a call shape, not a spelling.
 bool Lowerer::spell_arg_strip_filled(const Node& a, std::string& out) {
     // ENTRY `Pos::Arg`: the copy's non-TemplateId leg was
     // `canonical::spell(a, out)`, i.e. `Pos::Arg`, and this half only

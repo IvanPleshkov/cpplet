@@ -12,13 +12,6 @@
 #include <string>
 #include <vector>
 
-// #1049 A4 — the WIDE `Defaults::Strip` predicate. Declared here
-// rather than by including `semantics/instantiate.h`, which pulls the
-// whole instantiator (and its own use of this header) in behind it.
-// The definition is `instantiate.cpp:2376`; the narrow predicate is
-// the `Node::is_default_filled_arg` flag alone.
-bool template_arg_is_default_filled(const Node& arg);
-
 namespace {
 
 // #1025 (A8 of #1049) — the ONE `::std` namespace scope, by IDENTITY.
@@ -1083,13 +1076,10 @@ Contract as_registered(Contract::Path path, bool strip_defaults) {
 // `_arg_strip_filled`: the scope-walk contract plus the CB-135
 // receiver-key retry policy. `Path::LeafHead` is the "receiver's own
 // head is keyed bare, nested heads keep their path" rule those copies
-// hand-rolled; `strip_filled_set` is their wide strip predicate.
 Contract scope_walk_fill() {
     Contract c = scope_walk_path();
     c.defaults = Contract::Defaults::Fill;
     c.fill_gap = Contract::FillGap::StopAtFirstGap;
-    c.fill_head = Contract::FillHead::LeafNameRef;
-    c.strip_filled_set = true;
     c.path = Contract::Path::LeafHead;
     c.truncated_leaf = Contract::TruncatedLeaf::Respell;
     return c;
@@ -1098,7 +1088,6 @@ Contract scope_walk_fill() {
 Contract scope_walk_strip() {
     Contract c = scope_walk_path();
     c.defaults = Contract::Defaults::Strip;
-    c.strip_filled_set = true;
     return c;
 }
 
@@ -1110,8 +1099,6 @@ Contract lookup_fill() {
     Contract c = registry_key();
     c.defaults = Contract::Defaults::Fill;
     c.fill_gap = Contract::FillGap::Exact;
-    c.fill_head = Contract::FillHead::QualifierFirst;
-    c.fallback = Contract::Fallback::AsWritten;
     c.head_verbatim = true;
     c.path = Contract::Path::LeafHeads;
     return c;
@@ -1127,8 +1114,6 @@ Contract ir_fill(const PreSpellHook* reduce) {
     Contract c = registry_key(reduce);
     c.defaults = Contract::Defaults::Fill;
     c.fill_gap = Contract::FillGap::Exact;
-    c.fill_head = Contract::FillHead::LeafTypeDecl;
-    c.fallback = Contract::Fallback::Fail;
     c.head_verbatim = true;
     c.path = Contract::Path::LeafHead;
     return c;
@@ -1145,8 +1130,6 @@ Contract ir_fill(const PreSpellHook* reduce) {
 Contract ir_strip() {
     Contract c = registry_key();
     c.defaults = Contract::Defaults::Strip;
-    c.fallback = Contract::Fallback::FailAtHead;
-    c.strip_filled_set = true;
     c.head_verbatim = true;
     c.path = Contract::Path::LeafHead;
     return c;
@@ -1267,23 +1250,25 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
 // came from is on the `Contract` field that selects it.
 
 // The contract with every A4 datum cleared: what a copy fell back to
-// when its own leg could not run (`Fallback::AsWritten`). Alias
+// when its own leg could not run. Alias
 // policy, qualification and the CB-212 hook are NOT part of the
 // default-arg question and carry through unchanged.
 Contract base_of(const Contract& c) {
     Contract b = c;
     b.defaults = Contract::Defaults::AsWritten;
-    b.fallback = Contract::Fallback::AsWritten;
     b.head_verbatim = false;
     b.path = Contract::Path::Full;
     b.truncated_leaf = Contract::TruncatedLeaf::Verbatim;
     return b;
 }
 
-// `Defaults::Strip`'s predicate, per contract. See
-// `Contract::strip_filled_set`.
+// `Defaults::Strip`'s predicate. A9 retired
+// `Contract::strip_filled_set`: the arg the registry keyed WITHOUT is
+// the one `build_mapping` flagged, so the flag is the predicate, and
+// the instantiator's live pointer-set of appended TemplateIds
+// (CB-201(a)) added nothing the corpus can see.
 bool arg_is_default_filled(const Node& a, const Contract& c) {
-    if (c.strip_filled_set) return ::template_arg_is_default_filled(a);
+    (void)c;
     return a.is_default_filled_arg;
 }
 
@@ -1317,28 +1302,23 @@ bool spell_head_verbatim_leg(const Node& head, std::string& out,
     return true;
 }
 
-// The primary template's `TemplateParamList` behind a TemplateId head,
-// found the way this contract's copy found it (`Contract::FillHead`).
+// The primary template's `TemplateParamList` behind a TemplateId
+// head. A9 retired `Contract::FillHead` onto lookup.cpp's answer: a
+// QualifiedName's OWN `resolved_decl` is consulted first and its leaf
+// second, because a class-NESTED head pins the PATH node and leaves
+// the leaf NameRef unpinned (#1172). That subsumes overload.cpp's
+// leaf-only rule, and lower_type.cpp's extra `DeclKind::Type` filter
+// asked a question about the DECLARATION, not about what the primary
+// of a head is.
 const Node* fill_param_list(const Node& head, const Contract& c) {
+    (void)c;
     const ::Declaration* d = nullptr;
-    if (c.fill_head == Contract::FillHead::QualifierFirst) {
-        if (head.kind == NodeKind::NameRef) {
-            d = head.resolved_decl;
-        } else if (head.kind == NodeKind::QualifiedName
-                   && !head.children.empty() && head.children.back()) {
-            d = head.resolved_decl;
-            if (!d) d = head.children.back()->resolved_decl;
-        }
-    } else {
-        const Node* leaf = &head;
-        if (head.kind == NodeKind::QualifiedName && !head.children.empty()) {
-            leaf = head.children.back().get();
-        }
-        if (leaf && leaf->kind == NodeKind::NameRef) d = leaf->resolved_decl;
-        if (d && c.fill_head == Contract::FillHead::LeafTypeDecl
-            && d->kind != DeclKind::Type) {
-            d = nullptr;
-        }
+    if (head.kind == NodeKind::NameRef) {
+        d = head.resolved_decl;
+    } else if (head.kind == NodeKind::QualifiedName
+               && !head.children.empty() && head.children.back()) {
+        d = head.resolved_decl;
+        if (!d) d = head.children.back()->resolved_decl;
     }
     if (!d || !d->template_decl_node) return nullptr;
     const Node& td = *d->template_decl_node;
@@ -1362,19 +1342,13 @@ const Node* param_default_of(const Node* p) {
     return nullptr;
 }
 
-// The answer when a fill/strip leg cannot run. See
-// `Contract::Fallback`.
+// The answer when a fill/strip leg cannot run: spell the node under
+// the same contract with every default-arg datum cleared. A9 retired
+// `Contract::Fallback` — the three copies' `Fail` / `FailAtHead` were
+// each a local convention, not a spelling, and the engine's own
+// answer is the only one that keeps a key a key.
 bool apply_fallback(const Node& n, std::string& out, const Contract& c,
                     Pos pos) {
-    switch (c.fallback) {
-        case Contract::Fallback::Fail:
-            return false;
-        case Contract::Fallback::FailAtHead:
-            if (pos == Pos::Head) return false;
-            break;
-        case Contract::Fallback::AsWritten:
-            break;
-    }
     return spell_impl(n, out, base_of(c), pos);
 }
 }  // namespace
@@ -1910,16 +1884,11 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 head_ok = spell_impl(*n.children[0], out, hc, head_pos);
             }
             if (!head_ok) {
-                // An unspellable head is a plain `false` everywhere
-                // except the CB-167 IR pair, where the NESTED half
-                // (`spell_arg_strip_filled`) spelled the arg plainly
-                // instead — `Fallback::FailAtHead`.
+                // An unspellable head is a plain `false` — the
+                // engine's own answer, and A9's retirement value for
+                // `Contract::Fallback`.
                 if (!act && !c.head_verbatim) return false;
                 out.resize(rollback);
-                if (c.fallback == Contract::Fallback::FailAtHead
-                    && pos != Pos::Head) {
-                    return spell_impl(n, out, base_of(c), pos);
-                }
                 return false;
             }
             // A3 — `Defaults::Strip`: the args `build_mapping`

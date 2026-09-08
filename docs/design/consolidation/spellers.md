@@ -195,11 +195,11 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    | datum | the disagreement it names |
    |---|---|
    | `DefaultsAt {All, TopOnly, NestedOnly}` **(RETIRED — A9b)** | WHERE the policy acts. `lower_type`'s fill filled the TOP only (its args went to the plain hooked `spell_arg`); `_strip_filled` stripped only BELOW the top (`spell_canonical` walks the primary's full parameter list, so every top-level default IS in the registered name); everyone else acted at every depth |
-   | `FillGap {StopAtFirstGap, Exact}` **(KEPT — measured A9b, retirement ATTEMPTED and STOPPED A9c)** | `overload` stopped at the first parameter with no default and spelled an over-long arg list as written; `lookup`/`lower_type` FAILED on either. `StopAtFirstGap` also carries `overload`'s empty-spelling rule (`Tmpl<>`'s placeholder arg counts as physically absent) and — the load-bearing half — spells a head with NO primary anyway instead of taking the contract's `Fallback` |
-   | `Fallback {AsWritten, Fail, FailAtHead}` | a head with no resolved primary: `lookup` spelled the node plainly, `lower_type` failed. `FailAtHead` is the CB-167 pair's split — an unspellable verbatim head failed the top-level call and spelled plainly below it |
-   | `FillHead {LeafNameRef, QualifierFirst, LeafTypeDecl}` | three different ways to find the primary behind a head: leaf-must-be-a-NameRef (`overload`), the QualifiedName's OWN `resolved_decl` first (`lookup`), leaf NameRef whose `Declaration` is a `DeclKind::Type` (`lower_type`'s `template_decl_of_head`) |
+   | `FillGap {StopAtFirstGap, Exact}` **(KEPT — CLOSED 2026-09-04, A9b/A9c/A9d)** — it names WHAT a `Fill` does with a parameter list it cannot complete, and the load-bearing half is that `StopAtFirstGap` spells a head with NO primary at all instead of falling back. Retiring it onto `Exact` sends every `::std` head (which has no primary parameter list in reach) through `apply_fallback` → `base_of`, which resets `path` to `Full` and `truncated_leaf` to `Verbatim` and so never reaches the #1172 truncation prefix: `tests/std/algorithm`'s `search_searcher` / `searcher_classes` regress, and 23 of 1492 unit captures move with two real key moves inside them. Re-attempted A9d ON TOP of the landed #1172 root fix — still regresses. Not a candidate again without its own laddered step | `overload` stopped at the first parameter with no default and spelled an over-long arg list as written; `lookup`/`lower_type` FAILED on either. `StopAtFirstGap` also carries `overload`'s empty-spelling rule (`Tmpl<>`'s placeholder arg counts as physically absent) and — the load-bearing half — spells a head with NO primary anyway instead of taking the contract's `Fallback` |
+   | `Fallback {AsWritten, Fail, FailAtHead}` **(RETIRED — A9e, 2026-09-08)** | a head with no resolved primary: `lookup` spelled the node plainly, `lower_type` failed. `FailAtHead` is the CB-167 pair's split — an unspellable verbatim head failed the top-level call and spelled plainly below it |
+   | `FillHead {LeafNameRef, QualifierFirst, LeafTypeDecl}` **(RETIRED — A9e, 2026-09-08, onto `QualifierFirst`)** | three different ways to find the primary behind a head: leaf-must-be-a-NameRef (`overload`), the QualifiedName's OWN `resolved_decl` first (`lookup`), leaf NameRef whose `Declaration` is a `DeclKind::Type` (`lower_type`'s `template_decl_of_head`) |
    | `head_verbatim` + `Path::LeafHeads` | the five IR heads and `lookup`'s fill emit the head's RAW TEXT — no alias peel, no #657 prefix — unlike the engine's own head. `LeafHeads` truncates EVERY TemplateId head to its leaf (`lookup`), `LeafHead` only the key's own (`lower_type`, `overload`) |
-   | `strip_filled_set` | `Strip`'s predicate: the `is_default_filled_arg` flag alone (deduce/A3) vs `template_arg_is_default_filled` — that flag OR the instantiator's LIVE pointer-set (`overload`, `lower_type`) |
+   | `strip_filled_set` **(RETIRED — A9e, 2026-09-08, onto the flag)** | `Strip`'s predicate: the `is_default_filled_arg` flag alone (deduce/A3) vs `template_arg_is_default_filled` — that flag OR the instantiator's LIVE pointer-set (`overload`, `lower_type`) |
    | `fill_strips_nested` + `qualified_name_per_component` **(RETIRED — A9)** | `overload`'s fill also STRIPPED, but only below the top and only until the recursion descended into a filled arg (the `resolved` latch); and it walked a QualifiedName component by component, each at `Pos::Arg` and each peeled on its own, so `std::chrono::seconds` keys as `std::chrono::duration<…>` under it and as a bare `duration<…>` under the engine |
 
    **Round 2** (review `run/local/1049-review.md`, REJECT) added two more
@@ -381,9 +381,67 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    contracts genuinely differ; finishing #1175 = a key-head owner position
    that threads `outer_class_inst`, NOT relaxing the guard.
 
-   **Five data remain** on `Contract` and are NOT candidates:
-   `FillGap` (measured, KEPT — above), `Fallback`, `FillHead`,
-   `TruncatedLeaf`, `strip_filled_set`
+   **A9e — the remainder: three RETIRED, one STOPPED** (2026-09-08, base
+   `34ceca71`). Same recipe, one datum at a time, cumulative, each with its
+   own build and its own `diff -rq` against ONE `cpplet.prefix` capture of
+   **1711 files** (`tests/unit/{instantiations,instance_symbols,symbols,
+   tree_ir,tree_interp}` minus `.skip`, the two spellers probes, the 27
+   `run/local/1049rv-*` probes and `1024-key3.cpp`) under
+   `CPPLET_DBG_CHAIN=1 CPPLET_DBG_KEYS=all --dump-tree-ir`, stdout+stderr
+   +exit.
+
+   - `Fallback` **RETIRED** onto the ENGINE's own answer — **0 diffs**. It
+     had two consumer sites and the presets disagreed at both: a
+     fill/strip leg that cannot run re-spells under `base_of`, and an
+     unspellable HEAD is `false`. `Fail` (`ir_fill`) and `FailAtHead`
+     (`ir_strip`) were each a hand-rolled copy's local convention — CB-167
+     is ONE contract split over two C++ functions, and `FailAtHead` existed
+     only to rejoin the halves; that is a call-shape fact, not a spelling.
+     `apply_fallback` is now three lines and the `!head_ok` branch one.
+   - `FillHead` **RETIRED** onto `QualifierFirst` (lookup.cpp's answer) —
+     **0 diffs**. The recipe's nominal value, the engine field default
+     `LeafNameRef`, was measured FIRST and **REGRESSED**
+     `tree_interp/global_qualified_multicomponent_type`
+     (`O::DT.TB<int>` → `Placeholder "ambiguous or unresolved name: v"`),
+     which is the #1172 asymmetry again: a class-nested head pins the
+     QualifiedName NODE and leaves its leaf NameRef unpinned, so a
+     leaf-only search finds no primary and the fill silently does not
+     happen. `QualifierFirst` SUBSUMES `LeafNameRef` (it reads the same
+     leaf when the path has no pin), and `lower_type`'s extra
+     `DeclKind::Type` filter asked a question about the DECLARATION, not
+     about what the primary of a head is. So the bug the disagreement hid
+     was `overload`'s and `lower_type`'s: both could miss a primary that
+     is there.
+   - `strip_filled_set` **RETIRED** onto the `is_default_filled_arg` flag —
+     **0 diffs**. The registry keys the shape `build_mapping` flagged, so
+     the flag IS the predicate; the widening to
+     `template_arg_is_default_filled` (that flag OR the instantiator's LIVE
+     pointer-set of appended TemplateIds, CB-201(a)) made the key depend on
+     WHEN it was spelled, which is the same defect C-5a's round-1 callback
+     was rejected for. `canonical_name.cpp`'s forward declaration of the
+     wide predicate goes with it, so the file no longer reaches into the
+     instantiator at all.
+   - `TruncatedLeaf` **KEPT — retirement ATTEMPTED and STOPPED.** Onto the
+     engine's `Verbatim`: **8 of 1711 files move, all REGRESSIONS**, and
+     they are exactly #1172 undone —
+     `Outer::Box<int*, eq<void>>::operator()<int*>` keys as
+     `Outer::Box::operator()<int*>`, the member template is instantiated
+     with no owning class instance and every member lowers to
+     `Placeholder "ambiguous or unresolved name: cur_ (1 candidate)"`
+     (`instantiations/{c3_second_owner_key,
+     nested_class_template_call_operator_key,
+     nested_class_template_three_deep_key}`, the three matching
+     `tree_interp` receivers, `1049rv-{d,l}`). The other direction —
+     `Respell` everywhere — is not a retirement but a deliberate move of
+     the #405 as-registered key contract, whose whole point is that the
+     dropped components WERE the qualification. The datum names a REAL
+     split and stays.
+
+   `[key-stat]` on `run/local/consolidation/spellers-probes/keys.in`
+   unmoved at 280/280.
+
+   **Two data remain** on `Contract` and are NOT candidates:
+   `FillGap` (measured, KEPT — above) and `TruncatedLeaf` (A9e, above)
    (plus the older `head_verbatim` / `Path` / `Alias` axes, which are A1–A3
    contract identity rather than A4 reconciliation debt).
 

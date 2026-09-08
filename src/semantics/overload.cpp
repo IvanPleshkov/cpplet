@@ -77,8 +77,10 @@ bool spell_tid_canonical(const Node& n, std::string& out,
 //   registry keyed them BEFORE the instantiator mutated the same AST
 //   node in place.
 //
-// Both set `strip_filled_set` (the wide `template_arg_is_default_
-// filled` predicate: the flag OR the instantiator's live pointer-set).
+// Both used to set `strip_filled_set` (the wide
+// `template_arg_is_default_filled` predicate: the flag OR the
+// instantiator's live pointer-set); A9e retired that datum onto the
+// `is_default_filled_arg` flag on a byte-identical capture A/B.
 bool spell_tid_canonical_fill_defaults(const Node& n, std::string& out) {
     // ENTRY `Pos::Head`: the copy's non-TemplateId leg was
     // `spell_tid_canonical(n, out, owner=true, ns=!top)` and `top` is

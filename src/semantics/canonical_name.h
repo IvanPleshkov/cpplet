@@ -138,22 +138,19 @@ struct Contract {
     //                   default, FAILS the spelling.
     enum class FillGap : std::uint8_t { StopAtFirstGap, Exact };
 
-    // #1049 A4 — the answer when a `Fill`/`Strip` leg cannot run
-    // (no resolved primary template, or a head this contract spells
-    // verbatim that is not a NameRef chain).
-    //   AsWritten   spell the node under `Defaults::AsWritten` with
-    //               the ORDINARY (non-verbatim) head — what
-    //               `lookup.cpp`'s fill and `lower_type.cpp`'s
-    //               `spell_arg_strip_filled` fell back to.
-    //   Fail        return false — `lower_type.cpp`'s fill.
-    //   FailAtHead  fail at `Pos::Head`, fall back below it — the
-    //               `canonicalize_template_id_strip_filled` /
-    //               `spell_arg_strip_filled` pair, which are one
-    //               contract split over two functions.
-    enum class Fallback : std::uint8_t { AsWritten, Fail, FailAtHead };
+    // `Fallback` (WHAT a contract does when its `Fill`/`Strip` leg
+    // cannot run: AsWritten / Fail / FailAtHead) was retired by A9
+    // (2026-09-08) — every preset now takes the engine's own answer:
+    // re-spell under `base_of` when the leg cannot run, `false` when
+    // the HEAD itself is unspellable. Evidence in
+    // docs/design/consolidation/spellers.md.
 
     // #1049 A4 ROUND 2 — how a `Path`-TRUNCATED QualifiedName leaf is
-    // emitted.
+    // emitted. A9 (2026-09-08) ATTEMPTED the retirement onto the
+    // engine's own `Verbatim` and STOPPED: it undoes #1172 (eight
+    // capture files, `Outer::Box<int*, eq<void>>::operator()<int*>`
+    // keys as `Outer::Box::operator()<int*>` and every member lowers
+    // to a Placeholder). The datum stays.
     //   Verbatim  #405 / A3: the components being dropped WERE the
     //             qualification, so re-deriving one from
     //             `resolved_decl` would put back a different spelling
@@ -192,21 +189,14 @@ struct Contract {
     // qualification.
     enum class Path : std::uint8_t { Full, LeafHead, LeafHeads, Leaf };
 
-    // #1049 A4 — how a `Fill` finds the head's primary template. The
-    // three copies disagreed, and the disagreement decides whether a
-    // default is filled at all, so it is data.
-    //   LeafNameRef   overload.cpp: the leaf (a QualifiedName's last
-    //                 component) must be a NameRef; any `Declaration`
-    //                 kind will do.
-    //   QualifierFirst lookup.cpp: a QualifiedName's OWN
-    //                 `resolved_decl` wins, falling back to its
-    //                 leaf's, and the leaf's kind is not checked.
-    //   LeafTypeDecl  lower_type.cpp's `template_decl_of_head`: leaf
-    //                 NameRef whose `Declaration` is a
-    //                 `DeclKind::Type`.
-    enum class FillHead : std::uint8_t {
-        LeafNameRef, QualifierFirst, LeafTypeDecl
-    };
+    // `FillHead` (HOW a `Fill` finds the head's primary template:
+    // LeafNameRef / QualifierFirst / LeafTypeDecl) was retired by A9
+    // (2026-09-08) onto lookup.cpp's `QualifierFirst` answer: the
+    // primary behind a head is a property of the HEAD, and a
+    // class-nested head pins the PATH node, not its leaf (#1172).
+    // Retiring onto the leaf-only rule instead REGRESSED
+    // tree_interp/global_qualified_multicomponent_type. Evidence in
+    // docs/design/consolidation/spellers.md.
 
     Alias    alias    = Alias::PeelAny;
     Defaults defaults = Defaults::AsWritten;
@@ -228,20 +218,15 @@ struct Contract {
 
     // ---- #1049 A4: the axes the fill/strip copies disagreed on ----
     FillGap    fill_gap    = FillGap::Exact;
-    Fallback   fallback    = Fallback::AsWritten;
-    FillHead   fill_head   = FillHead::LeafNameRef;
     TruncatedLeaf truncated_leaf = TruncatedLeaf::Verbatim;
 
-    // Which predicate `Defaults::Strip` uses. `false` is the Node flag
-    // `is_default_filled_arg` alone — deduce.cpp's copy, and what A3
-    // put in the engine. `true` widens it to
-    // `template_arg_is_default_filled` (that flag OR the
-    // instantiator's LIVE pointer-set of appended TIDs, CB-201(a)),
-    // which is what overload.cpp's and lower_type.cpp's copies asked.
-    // The two answers differ for an arg the instantiator appended in
-    // THIS run but whose flag never propagated, so the widening is a
-    // key move and stays per-contract.
-    bool strip_filled_set = false;
+    // `strip_filled_set` (WHICH predicate `Defaults::Strip` uses: the
+    // `is_default_filled_arg` Node flag alone, or that flag widened
+    // by the instantiator's LIVE pointer-set of appended TemplateIds,
+    // CB-201(a)) was retired by A9 (2026-09-08) — every preset now
+    // uses the flag, which is what A3 put in the engine and what the
+    // registry's own key carries. Evidence in
+    // docs/design/consolidation/spellers.md.
 
     // The TemplateId head is emitted VERBATIM — the leaf's own text
     // (`Contract::Path::LeafHead` / `Leaf`) or the whole `a::b::leaf`
@@ -575,9 +560,9 @@ void clear_member_alias_cycles();
 // PRIMARY's body with the head's arguments, which is instantiation
 // work (instantiate.cpp `try_reduce_qname_member`), and
 // canonical_name.cpp must not include instantiate.h. So it arrives
-// as one plain callback — the same shape, and the same reason, as
-// `template_arg_is_default_filled` being declared rather than
-// included.
+// as one plain callback — the same shape, and the same reason, the
+// A4 `Defaults::Strip` predicate was declared rather than included
+// (that declaration went with the datum in A9).
 //
 // NO INSTANCE IS ASKED FOR, and that is the point. The member alias
 // lives in the primary's body and the head carries the arguments, so

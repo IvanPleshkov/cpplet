@@ -105,11 +105,12 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 // arg list longer than the parameter list fails), `head_verbatim` +
 // `Path::LeafHeads` (every TemplateId head is the leaf's raw text —
 // no alias peel and no #657 prefix, unlike the engine's own head; the
-// registry buckets instances under that bare leaf), and
-// `Fallback::AsWritten` (a head with no resolved primary spells
-// plainly — we cannot tell what to fill). `FillHead::QualifierFirst`
-// is this copy's primary lookup: a QualifiedName's OWN `resolved_decl`
-// wins over its leaf's.
+// registry buckets instances under that bare leaf). This copy's
+// fallback (a head with no resolved primary spells plainly — we
+// cannot tell what to fill) and its primary lookup (a QualifiedName's
+// OWN `resolved_decl` wins over its leaf's) are no longer data:
+// A9e retired `Fallback` and `FillHead`, and the engine now gives
+// EVERY preset this copy's two answers.
 bool spell_type_canonical_with_defaults(const Node& n, std::string& out) {
     // ENTRY `Pos::Arg`: the copy's non-TemplateId leg was
     // `spell_type_canonical(n, out)` = `canonical::spell(n, out)`,
