@@ -254,6 +254,42 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 case KeywordId::Float64:  return a.float_t(64);
                 case KeywordId::Float128: return a.float_t(128);
                 case KeywordId::BFloat16: return a.float_t(16);
+                // #1314 — `std::nullptr_t`, i.e. `decltype(nullptr)`.
+                // The semantic side denotes it with the
+                // `BuiltinType(Nullptr)` sentinel (deduce.cpp's
+                // `infer_type` for `NullPtrLit`, overload.cpp's
+                // `nullptr_t_builtin_node`), and every source spelling
+                // funnels into that node: the `<cstddef>` alias
+                // `using nullptr_t = decltype(nullptr);` and an inline
+                // `decltype(nullptr)` both reach the `DecltypeExpr`
+                // arm below, which asks `infer_decltype_type` and gets
+                // the sentinel back. Without a leg here the switch fell
+                // through to `default: return nullptr`, so EVERY
+                // position that spells the type — parameter, local,
+                // member, return type, template argument, `sizeof` —
+                // got no IR type at all: `(Param n ?)` in
+                // `--dump-tree-ir`, +8 `skipped untyped params` on
+                // tests/unit/tree_interp/unique_ptr_nullptr_compare
+                // once #1303 made std/memory's `nullptr_t` overloads
+                // reachable, and `sizeof(std::nullptr_t)` a
+                // `Placeholder "sizeof: type unresolved"`.
+                //
+                // The carrier is `Pointer(Void)` — the SAME type the
+                // `nullptr` literal itself already carries
+                // (lower_expr.cpp's `NullPtrLit` arm mints
+                // `NullPtrConst` typed `Pointer(Void)`), so a value of
+                // this type and the literal that initialises it agree,
+                // `sizeof` answers the pointer size as [support.types]
+                // requires, and the conversions to `T*` and to `bool`
+                // are the pointer ones the backend already performs.
+                // Overload/ctor selection is NOT affected: the
+                // `nullptr_t` parameter arm of `ctor_param_score`
+                // (callable_select.cpp) matches on the AST SHAPE of the
+                // parameter and gates on `arg_is_null_constant`, not on
+                // this type, so a real `void*` value still cannot bind
+                // to a `nullptr_t` parameter.
+                case KeywordId::Nullptr:
+                    return a.pointer_to(a.void_t());
                 default:                 return nullptr;
             }
         }

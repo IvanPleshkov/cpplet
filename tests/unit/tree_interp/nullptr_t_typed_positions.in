@@ -1,0 +1,52 @@
+// #1314 — `std::nullptr_t` (= `decltype(nullptr)`) in every position it
+// can appear in, RUN. Before the fix `lower_type` gave the type no IR
+// type at all (`(Param n ?)`); `sizeof(nullptr_t)` was a
+// `Placeholder "sizeof: type unresolved"` and trapped at run time.
+using nullptr_t = decltype(nullptr);
+
+template <class T>
+struct Box {
+    T v;
+    T get() { return v; }
+};
+
+struct S {
+    nullptr_t m;
+};
+
+nullptr_t g() { return nullptr; }
+bool byref(const nullptr_t& n) { return n == nullptr; }
+bool byparam(nullptr_t n) { return n == nullptr; }
+
+int main() {
+    // 50: a LOCAL of the alias type compares equal to `nullptr`.
+    nullptr_t np = nullptr;
+    if (!(np == nullptr)) return 50;
+    // 51: a MEMBER of the type, aggregate-initialised from `nullptr`.
+    S s{nullptr};
+    if (!(s.m == nullptr)) return 51;
+    // 52: a RETURN type.
+    if (!(g() == nullptr)) return 52;
+    // 53: a TEMPLATE ARGUMENT (`Box<nullptr_t>`), through a member fn.
+    Box<nullptr_t> b{nullptr};
+    if (!(b.get() == nullptr)) return 53;
+    // 54: `sizeof(std::nullptr_t) == sizeof(void*)` ([support.types]).
+    if (sizeof(nullptr_t) != sizeof(void*)) return 54;
+    // 55: conversion to a real pointer type.
+    int* p = np;
+    if (p != 0) return 55;
+    // 56: contextual conversion to bool — a null value is false.
+    if (np) return 56;
+    // 57: bound to a `const nullptr_t&` parameter.
+    if (!byref(np)) return 57;
+    // 58: passed to a by-value `nullptr_t` PARAMETER — the issue's own
+    // shape (`(Param n ?)` before the fix).
+    if (!byparam(nullptr)) return 58;
+    // 59: the INLINE `decltype(nullptr)` spelling, no alias hop.
+    decltype(nullptr) d = nullptr;
+    if (!(d == nullptr)) return 59;
+    // 60: assignment through the alias type.
+    np = nullptr;
+    if (!(np == nullptr)) return 60;
+    return 42;
+}

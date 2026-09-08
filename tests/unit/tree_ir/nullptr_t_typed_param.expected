@@ -1,0 +1,71 @@
+(Module
+  (Class Holder
+    (Field m (Pointer (Void)))
+    (Methods ~Holder))
+  (Function takes
+    (Returns (Bool))
+    (Param n (Pointer (Void)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Eq
+            (LValueToRValue
+              (VarRef n))
+            (NullPtrConst null))))))
+  (Function makes
+    (Returns (Pointer (Void)))
+    (Body
+      (Block
+        (Return
+          (NullPtrConst null)))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local np (Pointer (Void)))
+    (Local inl (Pointer (Void)))
+    (Local h (Struct Holder))
+    (Body
+      (Block
+        (VarDecl np
+          (NullPtrConst null))
+        (VarDecl inl
+          (NullPtrConst null))
+        (Block
+          (VarDecl h)
+          (ExprStmt
+            (Assign
+              (FieldAccess Holder.m
+                (VarRef h))
+              (NullPtrConst null))))
+        (Return
+          (Ternary
+            (BinaryOp LogicalAnd
+              (BinaryOp LogicalAnd
+                (BinaryOp LogicalAnd
+                  (Call takes
+                    (LValueToRValue
+                      (VarRef np)))
+                  (BinaryOp Eq
+                    (Call makes)
+                    (NullPtrConst null)))
+                (BinaryOp Eq
+                  (LValueToRValue
+                    (VarRef inl))
+                  (NullPtrConst null)))
+              (BinaryOp Eq
+                (LValueToRValue
+                  (FieldAccess Holder.m
+                    (VarRef h)))
+                (NullPtrConst null)))
+            (IntConst 42)
+            (IntConst 50)))
+        (Cleanup
+          (ExprStmt
+            (Call ~Holder
+              (UnaryOp AddrOf
+                (VarRef h))))))))
+  (Function Holder::~Holder
+    (Returns (Void))
+    (Param this (Pointer (Struct Holder)))
+    (Body
+      (Block)))
+  (Entry main))

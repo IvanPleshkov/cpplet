@@ -311,6 +311,74 @@ static bool has_converting_ctor(Class* cls, const TypePtr& at) {
     return true;
 }
 
+// The parameter's declared type AST, with `const` / `&` / `&&`
+// peeled — the spelling, as opposed to the lowered `Variable::type`.
+// #1314 hoisted it out of `ctor_param_score`'s `!pt` fallback block:
+// the `nullptr_t` arm below needs it whether or not the type lowered.
+static const Node* param_type_ast_peeled(const Variable& pv) {
+    if (!pv.ast_back || pv.ast_back->children.empty()
+        || !pv.ast_back->children[0]) {
+        return nullptr;
+    }
+    const Node* pty = pv.ast_back->children[0].get();
+    // Peel QualifiedType (const / volatile) + ReferenceType.
+    while (pty && (pty->kind == NodeKind::QualifiedType
+                   || pty->kind == NodeKind::ReferenceType)) {
+        if (pty->children.empty()) break;
+        pty = pty->children[0].get();
+    }
+    return pty;
+}
+
+// Does `pty` spell `std::nullptr_t`? CB-130 residual / #1314.
+//
+// `nullptr_t` is a DISTINCT type ([basic.fundamental]/16), but cpplet's
+// IR has no kind for it: since #1314 it lowers to the `Pointer(Void)`
+// carrier the `nullptr` literal itself already used, so the structural
+// `pt->kind == at->kind` comparison further down cannot tell a
+// `nullptr_t` parameter from a `void*` one — and [conv.ptr] converts a
+// null pointer CONSTANT to `nullptr_t`, never an arbitrary `T*`. The
+// type identity therefore has to be read off the SPELLING, which is
+// what this does; before #1314 the same test lived inside the `!pt`
+// AST-fallback block and was reachable only because `nullptr_t` had no
+// IR type at all. Leaving it there once the type lowered let
+// `basic_string(nullptr_t) = delete` (std/string:367) score the same 60
+// as `basic_string(const char*)` for a `const char*` argument, and
+// `string r(p)` inside `to_string` was rejected as a call to a deleted
+// constructor.
+//
+// Three spellings reach here: the `<cstddef>` alias (a NameRef, or the
+// last component of a `std::nullptr_t` QualifiedName, resolving to a
+// `using nullptr_t = decltype(nullptr);`), the inline `decltype(nullptr)`,
+// and the `BuiltinType(Nullptr)` sentinel the semantic side substitutes
+// (deduce.cpp `infer_type`, overload.cpp `nullptr_t_builtin_node`).
+static bool is_nullptr_t_type_ast(const Node* pty) {
+    if (!pty) return false;
+    if (pty->kind == NodeKind::BuiltinType) {
+        return pty->keyword_id == KeywordId::Nullptr;
+    }
+    auto is_decltype_nullptr = [](const Node* t) {
+        return t && t->kind == NodeKind::DecltypeExpr
+            && !t->children.empty() && t->children[0]
+            && t->children[0]->kind == NodeKind::NullPtrLit;
+    };
+    if (is_decltype_nullptr(pty)) return true;
+    const Node* nr = pty;
+    if (nr->kind == NodeKind::QualifiedName && !nr->children.empty()
+        && nr->children.back()) {
+        nr = nr->children.back().get();
+    }
+    if (!nr || nr->kind != NodeKind::NameRef) return false;
+    const Declaration* d = nr->resolved_decl;
+    if (!d || !d->ast_node) return false;
+    if (d->ast_node->kind != NodeKind::UsingAliasDecl) return false;
+    if (d->ast_node->children.size() < 2) return false;
+    // Strip aliases / qualifiers conservatively — at most one level
+    // here. The pattern we care about is exactly `decltype(nullptr)`
+    // as the alias target.
+    return is_decltype_nullptr(d->ast_node->children[1].get());
+}
+
 // Per-arg compatibility score against a ctor's user param at
 // index `param_idx` (skipping the synth `this`). Higher = better.
 // Returns -1 to reject (param's type is known and incompatible).
@@ -331,6 +399,42 @@ int ctor_param_score(const Function& ctor,
     if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
     TypePtr at = arg_type;
     if (at && at->kind == TypeKind::Reference) at = at->pointee;
+    // #1314 — a `nullptr_t` parameter is decided by the SPELLING, ahead
+    // of every IR-type comparison, because the carrier it lowers to
+    // (`Pointer(Void)`) is also a real `void*`'s type. See
+    // `is_nullptr_t_type_ast`. Only the `nullptr` literal binds.
+    if (is_nullptr_t_type_ast(param_type_ast_peeled(pv))) {
+        // The gate is `arg_is_null_constant`, NOT the type: the caller
+        // saw an `IrKind::NullPtrConst` node. `Pointer(Void)` alone
+        // would be wrong in the other direction — a real `void*` VALUE
+        // carries exactly that type and does NOT bind to a `nullptr_t`
+        // parameter, so `C c(vp)` with both `C(nullptr_t)` and
+        // `C(void*)` must still take `C(void*)`.
+        //
+        // Scored at 70, i.e. ABOVE the pointer/pointer band (60),
+        // because that is what [over.ics.rank] says: `nullptr` ->
+        // `nullptr_t` is the identity conversion and `nullptr` -> `T*`
+        // a pointer conversion, so a class with BOTH `C(nullptr_t)`
+        // and `C(T*)` must take the former (scoring 60 instead ties
+        // the two, `pick_constructor_by_types` bails as ambiguous, and
+        // the argument reaches the callee raw). An arbitrary `T*`
+        // argument still scores -1, so `unique_ptr(nullptr_t)` still
+        // cannot swallow `new int[3]` — the CB-130 residual this arm
+        // exists for — and `basic_string(nullptr_t) = delete` is not a
+        // candidate for a `const char*` argument (#1314).
+        //
+        // #1157's second shape kept: the zero-bit `Int` a
+        // `BuiltinType(Nullptr)` used to lower to is gone since #1314
+        // (the sentinel now lowers to the same `Pointer(Void)`), so the
+        // one accepting form is the null constant.
+        if (arg_is_null_constant
+            && at && at->kind == TypeKind::Pointer && at->pointee
+            && at->pointee->kind == TypeKind::Void) {
+            return 70;
+        }
+        // Any other arg type fails to bind to nullptr_t.
+        return -1;
+    }
     // The param type didn't lower (carries the class instance's
     // own self-reference, e.g. `const vector&` inside `vector`,
     // where lower_type returns `Reference(nullptr)`). Fall back
@@ -340,90 +444,8 @@ int ctor_param_score(const Function& ctor,
     if (!pt && pv.ast_back
         && !pv.ast_back->children.empty()
         && pv.ast_back->children[0]) {
-        const Node* pty = pv.ast_back->children[0].get();
-        // Peel QualifiedType (const / volatile) + ReferenceType.
-        while (pty && (pty->kind == NodeKind::QualifiedType
-                       || pty->kind == NodeKind::ReferenceType)) {
-            if (pty->children.empty()) break;
-            pty = pty->children[0].get();
-        }
+        const Node* pty = param_type_ast_peeled(pv);
         if (!pty) return 1;
-        // nullptr_t (the `using nullptr_t = decltype(nullptr);`
-        // alias from <cstddef>) is structurally a NameRef whose
-        // resolved decl is a UsingAliasDecl wrapping a DecltypeExpr
-        // over a NullPtrLit. Without recognising this shape,
-        // ctor_param_score's fallback would return its "conservative
-        // accept" score 1 for any pointer/builtin arg — letting an
-        // `unique_ptr(nullptr_t)` ctor falsely match `new int[3]`
-        // (Pointer arg) and shadowing the template-ctor fallback that
-        // would otherwise materialise `template<class U> unique_ptr(U
-        // p)`. Detect the shape explicitly and only accept arg types
-        // that nullptr can convert to: BuiltinType(Nullptr) (literal
-        // nullptr), or — degenerately — a Pointer whose pointee is
-        // void (matches the "compatible with nullptr literal" rule
-        // without claiming arbitrary pointers as good matches).
-        // CB-130 residual.
-        auto is_nullptr_t_alias = [](const Node* nr) -> bool {
-            if (!nr || nr->kind != NodeKind::NameRef) return false;
-            const Declaration* d = nr->resolved_decl;
-            if (!d || !d->ast_node) return false;
-            if (d->ast_node->kind != NodeKind::UsingAliasDecl) return false;
-            if (d->ast_node->children.size() < 2) return false;
-            const Node* target = d->ast_node->children[1].get();
-            if (!target) return false;
-            // Strip aliases / qualifiers conservatively — at most one
-            // level here. The pattern we care about is exactly
-            // `decltype(nullptr)` as the alias target.
-            if (target->kind != NodeKind::DecltypeExpr) return false;
-            if (target->children.empty() || !target->children[0]) {
-                return false;
-            }
-            return target->children[0]->kind == NodeKind::NullPtrLit;
-        };
-        if (is_nullptr_t_alias(pty)) {
-            if (at && at->kind == TypeKind::Int && at->int_.bits == 0) {
-                // BuiltinType(Nullptr) lowers to a zero-bit Int sentinel
-                // in cpplet's IR. Exact-match for the nullptr literal.
-                return 70;
-            }
-            // #1157 — the degenerate arm this function's comment always
-            // promised but never implemented. The `nullptr` LITERAL does
-            // not reach the lowerer as the zero-bit sentinel: it lowers
-            // to `NullPtrConst` typed `Pointer(Void)` (lower_expr.cpp,
-            // NullPtrLit), so before this every `C(nullptr_t)` ctor
-            // scored -1 against a real `nullptr` argument and was not
-            // even a candidate. With no other viable ctor the funnel
-            // (`convert_arg_via_ctor`, lower_call.cpp) gave up and the
-            // argument reached a `const C&` parameter as the raw null
-            // pointer — `p = nullptr;` on `std::exception_ptr` then read
-            // a field off a scalar ("FieldAccess parent is not a struct
-            // value").
-            //
-            // The gate is `arg_is_null_constant`, NOT the type: the
-            // caller saw an `IrKind::NullPtrConst` node. `Pointer(Void)`
-            // alone would be wrong in the other direction — a real
-            // `void*` VALUE carries exactly that type and does NOT bind
-            // to a `nullptr_t` parameter, so `C c(vp)` with both
-            // `C(nullptr_t)` and `C(void*)` must still take `C(void*)`.
-            // Scored at the same 70 as the sentinel, i.e. ABOVE the
-            // pointer/pointer band (60), because that is what
-            // [over.ics.rank] says: `nullptr` -> `nullptr_t` is the
-            // identity conversion and `nullptr` -> `T*` a pointer
-            // conversion, so a class with BOTH `C(nullptr_t)` and
-            // `C(T*)` must take the former (scoring 60 instead ties the
-            // two, `pick_constructor_by_types` bails as ambiguous, and
-            // the argument reaches the callee raw). An arbitrary `T*`
-            // argument still scores -1, so `unique_ptr(nullptr_t)`
-            // still cannot swallow `new int[3]` — the CB-130 residual
-            // this whole arm exists for.
-            if (arg_is_null_constant
-                && at && at->kind == TypeKind::Pointer && at->pointee
-                && at->pointee->kind == TypeKind::Void) {
-                return 70;
-            }
-            // Any other arg type fails to bind to nullptr_t.
-            return -1;
-        }
         if (pty->kind == NodeKind::NameRef && at
             && at->kind == TypeKind::Struct
             && at->class_def) {

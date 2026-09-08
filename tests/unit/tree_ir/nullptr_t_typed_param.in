@@ -1,0 +1,29 @@
+// #1314 — `std::nullptr_t` (= `decltype(nullptr)`) must lower to a REAL
+// IR type in every position. Before the fix `lower_type`'s BuiltinType
+// switch had no `KeywordId::Nullptr` leg, so the sentinel the semantic
+// side produces for `decltype(nullptr)` answered null and every slot
+// spelled with the type printed `?`:
+//   (Param n ?)   (VarDecl np ?)   (Field m ?)   return type `?`
+// The carrier is `Pointer(Void)` — the same type the `nullptr` literal
+// itself carries (`NullPtrConst`).
+using nullptr_t = decltype(nullptr);
+
+// A PARAMETER — the position the issue is filed on.
+bool takes(nullptr_t n) { return n == nullptr; }
+
+// A RETURN type.
+nullptr_t makes() { return nullptr; }
+
+// A MEMBER.
+struct Holder { nullptr_t m; };
+
+// A LOCAL, and the INLINE `decltype(nullptr)` spelling (no alias hop).
+int main() {
+    nullptr_t np = nullptr;
+    decltype(nullptr) inl = nullptr;
+    Holder h{nullptr};
+    return takes(np) && makes() == nullptr && inl == nullptr
+                   && h.m == nullptr
+               ? 42
+               : 50;
+}
