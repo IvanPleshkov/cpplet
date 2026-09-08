@@ -1,0 +1,21 @@
+// #1341 — key pin. `first_t<char>` (alias template with the DEPENDENT
+// default `class U = T`) and `first_t<char, char>` are the SAME type, so
+// they must produce exactly ONE `Counter<char>` instance. Before the fix
+// the default was bound as written and the alias inlined to
+// `pick_first<char, T>::type`, leaving the request dependent — no
+// `Counter<char>` was filed for the defaulted use at all.
+template <class T, class U> struct pick_first { using type = T; };
+template <class T, class U = T>
+using first_t = typename pick_first<T, U>::type;
+
+template <class X> struct Counter {
+    static int n;
+    static int bump() { return ++n; }
+};
+template <class X> int Counter<X>::n = 0;
+
+int main() {
+    Counter<first_t<char>>::bump();
+    Counter<first_t<char, char>>::bump();
+    return Counter<char>::n;
+}

@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1341_alias_dependent_default.cpp
+-I
+tests/unit/program

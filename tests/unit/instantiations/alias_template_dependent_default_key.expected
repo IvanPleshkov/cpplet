@@ -1,0 +1,115 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class
+        (NameRef U dependent)))
+    (ClassDecl struct
+      (NameRef pick_first)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type dependent)
+          (NameRef T dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class
+        (NameRef U dependent)
+        (NameRef T dependent)))
+    (UsingAliasDecl
+      (NameRef first_t -> first_t@9:1)
+      (QualifiedName
+        (TemplateId
+          (NameRef pick_first -> pick_first@7:29)
+          (TemplateArgList
+            (NameRef T dependent)
+            (NameRef U dependent)))
+        (NameRef type))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef X dependent)))
+    (ClassDecl struct
+      (NameRef Counter)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (VarDecl
+            (BuiltinType int)
+            (NameRef n)))
+        (DeclModifierList
+          (TokenKw static)
+          (FuncDef
+            (BuiltinType int)
+            (NameRef bump)
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (UnaryOp ++
+                  (NameRef n -> n@12:12)))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef X dependent)))
+    (VarDecl
+      (BuiltinType int)
+      (QualifiedName
+        (TemplateId
+          (NameRef Counter -> Counter@11:20)
+          (TemplateArgList
+            (NameRef X dependent)))
+        (NameRef n))
+      (IntegerLit 0)))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ExprStmt
+        (CallExpr -> bump@13:12
+          (QualifiedName -> bump@13:12
+            (TemplateId
+              (NameRef Counter -> Counter@11:20)
+              (TemplateArgList
+                (BuiltinType char)))
+            (NameRef bump -> bump@13:12))
+          (ArgList)))
+      (ExprStmt
+        (CallExpr -> bump@13:12
+          (QualifiedName -> bump@13:12
+            (TemplateId
+              (NameRef Counter -> Counter@11:20)
+              (TemplateArgList
+                (BuiltinType char)))
+            (NameRef bump -> bump@13:12))
+          (ArgList)))
+      (ReturnStmt
+        (QualifiedName
+          (TemplateId
+            (NameRef Counter -> Counter@11:20)
+            (TemplateArgList
+              (BuiltinType char)))
+          (NameRef n))))))
+
+== Instance: Counter<char> ==
+(ClassDecl struct
+  (NameRef Counter<char>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n)))
+    (DeclModifierList
+      (TokenKw static)
+      (FuncDef
+        (BuiltinType int)
+        (NameRef bump)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (UnaryOp ++
+              (NameRef n -> n@12:12))))))))
+

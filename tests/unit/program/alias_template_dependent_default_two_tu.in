@@ -1,0 +1,15 @@
+// #1341 — two TUs reach ONE `Counter<char>` through the same alias
+// template with a DEPENDENT default (`class U = T`): this TU writes the
+// defaulted form `first_t<char>`, TU 1 writes it out in full. Before the
+// fix the defaulted form inlined to `pick_first<char, T>::type` with `T`
+// unbound, so this TU's call lowered to a Placeholder.
+#include "aux_1341_alias_dependent_default.h"
+
+int tu1_bump();
+
+int main() {
+    if (Counter<first_t<char>>::bump() != 1) return 50;  // 50: this TU
+    if (tu1_bump() != 2) return 51;      // 51: TU 1 shares the instance
+    if (Counter<char>::n != 2) return 52;  // 52: one static, not two
+    return 42;                             // 42: ran to the end
+}

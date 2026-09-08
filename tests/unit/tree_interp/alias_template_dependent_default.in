@@ -1,0 +1,77 @@
+// #1341 — an alias template whose parameter carries a DEPENDENT default
+// (`template <class T, class U = T>`) must reduce when used with the
+// default. The fold-time filler bound the default AS WRITTEN, so the
+// alias body kept the alias's OWN parameter name (`pick_first<char, T>
+// ::type`), the enclosing `Counter<first_t<char>>` stayed dependent and
+// was never requested, and the call lowered to
+// `Placeholder "call target unresolved"`.
+// Success = 42; each failing check has its own code from 50 up.
+
+template <class T, class U> struct pick_first { using type = T; };
+template <class T, class U> struct pick_second { using type = U; };
+template <class T> struct ident { using type = T; };
+template <int N> struct holder { static int get() { return N; } };
+template <class T, int N> struct size_tag { using type = holder<N>; };
+
+// (1) the issue's own shape: a default naming the EARLIER parameter.
+template <class T, class U = T>
+using first_t = typename pick_first<T, U>::type;
+
+// (2) a default naming TWO earlier parameters, through an alias template.
+template <class X, class Y> using pf_t = typename pick_first<X, Y>::type;
+template <class A, class B, class C = pf_t<A, B>>
+using tri_t = typename pick_second<B, C>::type;
+
+// (3) a default that is itself an ALIAS TEMPLATE of an earlier parameter.
+template <class T> using id_t = typename ident<T>::type;
+template <class T, class U = id_t<T>>
+using second_t = typename pick_second<T, U>::type;
+
+// (5) a NON-TYPE parameter whose default depends on an earlier one.
+template <class T, int N = sizeof(T)>
+using sized_t = typename size_tag<T, N>::type;
+
+template <class X> struct Counter {
+    static int n;
+    static int bump() { return ++n; }
+};
+template <class X> int Counter<X>::n = 0;
+
+template <class X> struct Box { static int tag() { return 7; } };
+
+int main() {
+    // (1) the reported program.
+    Counter<first_t<char>>::bump();
+    if (Counter<char>::n != 1) return 50;
+
+    // (6) the SAME alias written with the default and written out in
+    // full must name ONE type — so both bumps land on one counter.
+    Counter<first_t<char, char>>::bump();
+    if (Counter<char>::n != 2) return 51;
+
+    // (1b) the alias as a plain declared type still works.
+    first_t<int> a = 5;
+    if (a != 5) return 52;
+
+    // (2) two earlier parameters feeding the default.
+    tri_t<long, short> b = 9;
+    if (b != 9) return 53;
+    Counter<tri_t<long, short>>::bump();
+    if (Counter<long>::n != 1) return 54;
+
+    // (3) the default is an alias template of an earlier parameter.
+    second_t<unsigned> c = 3;
+    if (c != 3) return 55;
+    Counter<second_t<unsigned>>::bump();
+    if (Counter<unsigned>::n != 1) return 56;
+
+    // (4) the alias in a NESTED template-argument position.
+    if (Box<first_t<int>>::tag() != 7) return 57;
+    Counter<Box<first_t<int>>>::bump();
+    if (Counter<Box<int>>::n != 1) return 58;
+
+    // (5) a non-type default computed from an earlier parameter.
+    if (sized_t<char>::get() != 1) return 59;
+
+    return 42;
+}

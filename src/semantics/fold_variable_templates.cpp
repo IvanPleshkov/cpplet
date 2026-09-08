@@ -626,12 +626,31 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
     return fallback;
 }
 
+bool any_dependent_name_ref(const Node& n);  // defined below
+
 // Build a `name -> arg-node` mapping by zipping the TemplateDecl's
 // TemplateParamList with the TemplateId's TemplateArgList. Mirrors
 // `build_mapping` in instantiate.cpp but specialised for the inline-
 // substitution case: no pack support, type-params only.
+//
+// #1341 — a DEPENDENT default (`template<class T, class U = T>`) must be
+// substituted with the bindings built for the EARLIER parameters before it
+// is bound ([temp.param]/15), exactly as instantiate.cpp's `build_mapping`
+// does on the request path. Binding the default AS WRITTEN put the alias's
+// own parameter name into the substituted body — `first_t<char>` inlined to
+// `pick_first<char, T>::type` with `T` unbound, so the enclosing
+// `Counter<first_t<char>>` stayed dependent, was never requested, and the
+// call lowered to `Placeholder "call target unresolved"`. A non-dependent
+// default (`= int`) is its own substitution, which is why only the
+// dependent form was ever wrong.
+//
+// The substituted tree is NEW and the map holds non-owning `const Node*`,
+// so the caller supplies the home: `out_owned` must outlive the
+// `substitute(body, out)` call it feeds. A caller that passes none keeps
+// the as-written binding (correct whenever no default is dependent).
 bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
-                    SubstitutionPackMap* out_packs = nullptr) {
+                    SubstitutionPackMap* out_packs = nullptr,
+                    std::vector<NodePtr>* out_owned = nullptr) {
     if (tdecl.children.size() < 2) return false;
     if (tid.children.size() < 2) return false;
     const Node& params = *tdecl.children[0];
@@ -688,7 +707,23 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
             out[name_node->text] = args.children[i].get();
         } else {
             if (!default_node) return false;
-            out[name_node->text] = default_node;
+            // #1341 — the default may name an EARLIER parameter of the
+            // same list; `out` already holds those bindings (the loop
+            // runs in declaration order), so one `substitute` turns
+            // `U = T` into `U = char`. Only a dependent default needs
+            // it, and a substitution that fails leaves the as-written
+            // node — the behaviour every caller had before.
+            const Node* bound = default_node;
+            if (out_owned && any_dependent_name_ref(*default_node)) {
+                SubstitutionResult sub = substitute(*default_node, out);
+                if (sub.ok && sub.tree) {
+                    sub.tree->start_loc = default_node->start_loc;
+                    sub.tree->end_loc = default_node->end_loc;
+                    out_owned->push_back(std::move(sub.tree));
+                    bound = out_owned->back().get();
+                }
+            }
+            out[name_node->text] = bound;
         }
     }
     // Pack mapping: collect any tail args (positions [fixed_params,
@@ -902,6 +937,9 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     if (!expr) return nullptr;
     SubstitutionMap mapping;
     SubstitutionPackMap pack_map;
+    // #1341 — home for a substituted DEPENDENT default arg; the
+    // mapping below borrows from it, so it must outlive `substitute`.
+    std::vector<NodePtr> owned_defaults;
     if (used_spec) {
         // Spec already deduced its own parameter bindings — use those
         // directly. Pack mapping populated from the request's tail
@@ -918,9 +956,11 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
         // from the primary template using the request head to pick
         // up tail-arg → pack bindings.
         SubstitutionMap throwaway;
-        build_mapping(*primary_tdecl, head, throwaway, &pack_map);
+        build_mapping(*primary_tdecl, head, throwaway, &pack_map,
+                      &owned_defaults);
     } else {
-        if (!build_mapping(*primary_tdecl, head, mapping, &pack_map)) {
+        if (!build_mapping(*primary_tdecl, head, mapping, &pack_map,
+                           &owned_defaults)) {
             return nullptr;
         }
     }
@@ -1057,6 +1097,9 @@ NodePtr try_inline_class_member(
     // partial-spec mapping when one was chosen.
     SubstitutionMap mapping;
     SubstitutionPackMap pack_map;
+    // #1341 — home for a substituted DEPENDENT default arg; the
+    // mapping below borrows from it, so it must outlive `substitute`.
+    std::vector<NodePtr> owned_defaults;
     if (body_tdecl != primary_tdecl
         && (!spec_match.spec_mapping.empty()
             || !spec_match.spec_pack_mapping.empty())) {
@@ -1071,7 +1114,8 @@ NodePtr try_inline_class_member(
         // spec body's pack.)
         mapping = std::move(spec_match.spec_mapping);
         pack_map = std::move(spec_match.spec_pack_mapping);
-    } else if (!build_mapping(*primary_tdecl, head, mapping, &pack_map)) {
+    } else if (!build_mapping(*primary_tdecl, head, mapping, &pack_map,
+                              &owned_defaults)) {
         return nullptr;
     }
     // #745 — a MEMBER class template of a class template:
@@ -1095,7 +1139,8 @@ NodePtr try_inline_class_member(
                  && any_dependent_name_ref(*outer_tid.children[1]))) {
             SubstitutionMap outer_map;
             SubstitutionPackMap outer_pack;
-            if (build_mapping(*oit->second, outer_tid, outer_map, &outer_pack)) {
+            if (build_mapping(*oit->second, outer_tid, outer_map,
+                              &outer_pack, &owned_defaults)) {
                 for (const auto& kv : outer_map) mapping.insert(kv);
                 for (const auto& kv : outer_pack) pack_map.insert(kv);
             }
@@ -1312,11 +1357,17 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     // expansion dependent, and the reduced argument lowered to
     // "qualified-name: unresolved". Carry the pack mapping too.
     SubstitutionPackMap pack_mapping;
+    // #1341 — home for a substituted DEPENDENT default arg; the
+    // mapping below borrows from it, so it must outlive `substitute`.
+    std::vector<NodePtr> owned_defaults;
     if (used_spec) {
         mapping = std::move(spec_match.spec_mapping);
         pack_mapping = std::move(spec_match.spec_pack_mapping);
     } else {
-        if (!build_mapping(*primary_tdecl, head, mapping)) return nullptr;
+        if (!build_mapping(*primary_tdecl, head, mapping, nullptr,
+                           &owned_defaults)) {
+            return nullptr;
+        }
     }
     SubstitutionResult sub = substitute(*target, mapping, pack_mapping);
     if (!sub.ok || !sub.tree) return nullptr;
@@ -1485,7 +1536,11 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
         }
     }
     SubstitutionPackMap pack_map_target;
-    if (!build_mapping(*tdecl, tid, mapping, &pack_map_target)) {
+    // #1341 — home for a substituted DEPENDENT default arg; the
+    // mapping below borrows from it, so it must outlive `substitute`.
+    std::vector<NodePtr> owned_defaults;
+    if (!build_mapping(*tdecl, tid, mapping, &pack_map_target,
+                       &owned_defaults)) {
         return nullptr;
     }
     SubstitutionResult sub = substitute(*target, mapping, pack_map_target);
@@ -1645,13 +1700,17 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     if (!init) return nullptr;
     SubstitutionMap mapping;
     SubstitutionPackMap pack_map;
+    // #1341 — home for a substituted DEPENDENT default arg; the
+    // mapping below borrows from it, so it must outlive `substitute`.
+    std::vector<NodePtr> owned_defaults;
     if (used_spec) {
         // The matcher already deduced the spec's own parameter
         // bindings from its pattern — use those. (Explicit specs
         // yield an empty mapping; their body is concrete.)
         mapping = std::move(spec_match.spec_mapping);
         pack_map = std::move(spec_match.spec_pack_mapping);
-    } else if (!build_mapping(*primary_tdecl, *use_tid, mapping, &pack_map)) {
+    } else if (!build_mapping(*primary_tdecl, *use_tid, mapping, &pack_map,
+                              &owned_defaults)) {
         return nullptr;
     }
     SubstitutionResult sub = substitute(*init, mapping, pack_map);
