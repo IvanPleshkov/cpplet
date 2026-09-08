@@ -1,0 +1,39 @@
+// #1350 — a member alias whose TARGET is a reference, used UNDER an outer
+// reference, must key by the [dcl.ref]/6 collapsed type: `Tr<int>::lref&`
+// IS `int&` and `Tr<int>::rref&&` IS `int&&`, so each shares its instance
+// (and its static) with the directly written spelling and NOT with the
+// other one. Before the fix the canonical speller appended the outer `&`
+// to a child spelling that already ended in one, so `Tr<int>::lref&`
+// keyed `int&&` (an LVALUE filed as an rvalue reference, the #1227
+// collision shape) and `Tr<int>::rref&&` keyed `int&&&&`.
+template <class T> struct Tr {
+    using lref = T&;
+    using rref = T&&;
+};
+
+template <class T> struct Counter {
+    static int n;
+};
+template <class T> int Counter<T>::n = 0;
+
+template <class T> int bump() {
+    Counter<T>::n = Counter<T>::n + 1;
+    return Counter<T>::n;
+}
+
+int main() {
+    int a = bump<Tr<int>::lref&>();     // int&  & -> int&   : 1
+    int b = bump<int&>();               // int&              : 2 (same static)
+    int c = bump<int&&>();              // int&&             : 1 (distinct)
+    int d = bump<Tr<int>::rref&&>();    // int&& && -> int&& : 2 (c's static)
+    int e = bump<Tr<int>::rref&>();     // int&& &  -> int&  : 3 (a's static)
+    int f = bump<Tr<int>::lref&&>();    // int&  && -> int&  : 4 (a's static)
+
+    if (a != 1) return 50;              // 50: lvalue-ref instance not fresh
+    if (b != 2) return 51;              // 51: `Tr<int>::lref&` != `int&`
+    if (c != 1) return 52;              // 52: `int&&` collided with `int&`
+    if (d != 2) return 53;              // 53: `Tr<int>::rref&&` != `int&&`
+    if (e != 3) return 54;              // 54: `Tr<int>::rref&` != `int&`
+    if (f != 4) return 55;              // 55: `Tr<int>::lref&&` != `int&`
+    return 42;
+}

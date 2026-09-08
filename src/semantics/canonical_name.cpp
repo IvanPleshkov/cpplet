@@ -2019,8 +2019,44 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 }
                 return false;
             }
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
-            out += ref_spelling;
+            // #1350 — [dcl.ref]/6, TEXTUALLY. The child is not always a
+            // type that spells without a reference of its own: an alias
+            // whose TARGET is a reference (`using reference = T&;`) is
+            // PEELED by the NameRef / QualifiedName arms below, so
+            // `Tr<int>::lref&` spelled `int&` for the child and then
+            // appended `&` — `int&&`, an LVALUE keyed as an rvalue
+            // reference, and `Box<Tr<int>::lref&>` MERGED with
+            // `Box<int&&>` (the #1227 collision shape, reached again the
+            // day #1204 made the class-scope member-alias peel fire).
+            // `rref&&` grew a fourth `&` the same way. A reference to a
+            // reference does not exist, so the collapse belongs to every
+            // contract, in the one engine: `&` unless BOTH sides are
+            // `&&`. Reading it off the spelled child is exact, not a
+            // heuristic — this arm is the ONLY `&` emitter in the
+            // speller (every other arm ends on an identifier, `*`,
+            // `::*`, `>`, `)` or `]`), so a trailing `&` in `inner` can
+            // only be a reference this arm produced.
+            std::string inner;
+            if (!spell_impl(*n.children[0], inner, c, pos)) return false;
+            bool inner_lv = false;
+            bool inner_is_ref = false;
+            if (inner.size() >= 2 && inner.compare(inner.size() - 2, 2,
+                                                   "&&") == 0) {
+                inner.erase(inner.size() - 2);
+                inner_is_ref = true;
+            } else if (!inner.empty() && inner.back() == '&') {
+                inner.pop_back();
+                inner_is_ref = true;
+                inner_lv = true;
+            }
+            out += inner;
+            if (inner_is_ref) {
+                out += (n.punct_id == PunctuatorId::Amp || inner_lv)
+                           ? "&"
+                           : "&&";
+            } else {
+                out += ref_spelling;
+            }
             return true;
         }
         case NodeKind::MemberPointerType: {

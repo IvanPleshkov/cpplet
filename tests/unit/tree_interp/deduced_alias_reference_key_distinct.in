@@ -1,0 +1,44 @@
+// #1350, the deduce.cpp shape the #1204 review found. A forwarding
+// reference deduced from an LVALUE whose type is spelled through a
+// member alias (`It<int>::reference`, an alias CHAIN in the `Chain` case)
+// binds `T = int&`; the canonical key must spell that `int&`. Before the
+// fix the speller appended the outer `&` to the peeled `int&` and filed
+// the instance as `construct<int&&>` — the same key the EXPLICIT
+// `construct<int&&>` request below uses. CONTROL, not a discriminator:
+// this file already returns 42 on the pre-fix binary, because the
+// collision there is key-level only (the IR lowerer re-resolves each
+// call site, so the wrong-keyed body is never the one that RAN). It is
+// here so a future key change cannot break the behaviour while the
+// discriminating key pin lives in
+// tests/unit/instantiations/peeled_member_alias_reference_key.
+template <class T> struct It { using reference = T&; };
+template <class T> struct Chain {
+    using r0 = typename It<T>::reference;
+    using r1 = r0;
+};
+
+template <class T> struct Rev { static int n; };
+template <class T> int Rev<T>::n = 0;
+
+template <class T> int construct(T&& x) {
+    Rev<T&&>::n = Rev<T&&>::n + 1;
+    return Rev<T&&>::n + (int)x;
+}
+
+int g = 0;
+It<int>::reference lr = g;      // int&
+Chain<int>::r1 cr = g;          // int&, through a two-hop alias chain
+
+int main() {
+    int a = construct(lr);                    // T = int&  : Rev<int&>  = 1
+    int b = construct(cr);                    // T = int&  : Rev<int&>  = 2
+    int c = construct<int&&>(static_cast<int&&>(g));
+                                              // T = int&& : Rev<int&&> = 1
+    int d = construct(g);                     // T = int&  : Rev<int&>  = 3
+
+    if (a != 1) return 50;   // 50: the lvalue instance was not fresh
+    if (b != 2) return 51;   // 51: the alias CHAIN keyed a different instance
+    if (c != 1) return 52;   // 52: `construct<int&&>` collided with `T = int&`
+    if (d != 3) return 53;   // 53: the written `int&` keyed apart from the alias
+    return 42;
+}

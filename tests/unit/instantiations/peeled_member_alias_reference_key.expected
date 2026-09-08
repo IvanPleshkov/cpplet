@@ -1,0 +1,118 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Tr)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef lref dependent)
+          (ReferenceType
+            (NameRef T dependent)))
+        (UsingAliasDecl
+          (NameRef rref dependent)
+          (ReferenceType
+            (NameRef T dependent))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef v)))))
+  (VarDecl
+    (TemplateId
+      (NameRef Box -> Box@14:20)
+      (TemplateArgList
+        (ReferenceType
+          (BuiltinType int))))
+    (NameRef direct_l))
+  (VarDecl
+    (TemplateId
+      (NameRef Box -> Box@14:20)
+      (TemplateArgList
+        (ReferenceType
+          (BuiltinType int))))
+    (NameRef direct_r))
+  (VarDecl
+    (TemplateId
+      (NameRef Box -> Box@14:20)
+      (TemplateArgList
+        (ReferenceType
+          (QualifiedName
+            (TemplateId
+              (NameRef Tr -> Tr@9:20)
+              (TemplateArgList
+                (BuiltinType int)))
+            (NameRef lref)))))
+    (NameRef l_amp))
+  (VarDecl
+    (TemplateId
+      (NameRef Box -> Box@14:20)
+      (TemplateArgList
+        (ReferenceType
+          (QualifiedName
+            (TemplateId
+              (NameRef Tr -> Tr@9:20)
+              (TemplateArgList
+                (BuiltinType int)))
+            (NameRef lref)))))
+    (NameRef l_amp2))
+  (VarDecl
+    (TemplateId
+      (NameRef Box -> Box@14:20)
+      (TemplateArgList
+        (ReferenceType
+          (QualifiedName
+            (TemplateId
+              (NameRef Tr -> Tr@9:20)
+              (TemplateArgList
+                (BuiltinType int)))
+            (NameRef rref)))))
+    (NameRef r_amp))
+  (VarDecl
+    (TemplateId
+      (NameRef Box -> Box@14:20)
+      (TemplateArgList
+        (ReferenceType
+          (QualifiedName
+            (TemplateId
+              (NameRef Tr -> Tr@9:20)
+              (TemplateArgList
+                (BuiltinType int)))
+            (NameRef rref)))))
+    (NameRef r_amp2)))
+
+== Instance: Box<int&> ==
+(ClassDecl struct
+  (NameRef Box<int&>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef v))))
+
+== Instance: Box<int&&> ==
+(ClassDecl struct
+  (NameRef Box<int&&>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef v))))
+
+== Instance: Tr<int> ==
+(ClassDecl struct
+  (NameRef Tr<int>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef lref -> lref@10:5)
+      (ReferenceType
+        (BuiltinType int)))
+    (UsingAliasDecl
+      (NameRef rref -> rref@11:5)
+      (ReferenceType
+        (BuiltinType int)))))
+

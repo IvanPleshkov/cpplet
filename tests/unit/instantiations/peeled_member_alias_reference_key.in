@@ -1,0 +1,22 @@
+// #1350 — the KEY pin for [dcl.ref]/6 across an alias peel. `Tr<int>::lref`
+// is `int&` and `Tr<int>::rref` is `int&&`; under an outer reference the
+// four combinations collapse to `int&`, `int&`, `int&`, `int&&`, so the
+// whole file requests exactly TWO `Box` instances — `Box<int&>` and
+// `Box<int&&>` — and they stay DISTINCT. The speller used to append the
+// outer `&`/`&&` to a child spelling that already ended in one, minting
+// `Box<int&&>` for the lvalue `Tr<int>::lref&` (a collision with the real
+// `Box<int&&>`) plus the nonexistent `Box<int&&&>` / `Box<int&&&&>`.
+template <class T> struct Tr {
+    using lref = T&;
+    using rref = T&&;
+};
+
+template <class T> struct Box { int v; };
+
+Box<int&> direct_l;
+Box<int&&> direct_r;
+
+Box<Tr<int>::lref&> l_amp;      // int&  &  -> int&
+Box<Tr<int>::lref&&> l_amp2;    // int&  && -> int&
+Box<Tr<int>::rref&> r_amp;      // int&& &  -> int&
+Box<Tr<int>::rref&&> r_amp2;    // int&& && -> int&&
