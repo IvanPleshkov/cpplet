@@ -101,12 +101,12 @@ bool spell_with_st(const Node& n, std::string& out, SymbolTable& st,
     auto hook = make_alias_reduce_hook(st);
     const std::size_t pre = out.size();
     if (NodePtr reduced = hook(n)) {
-        if (canonical::spell(*reduced, out, hook) && out.size() > pre) {
+        if (canonical::spell(*reduced, out) && out.size() > pre) {
             return true;
         }
         out.resize(pre);
     }
-    if (canonical::spell(n, out, hook)) return true;
+    if (canonical::spell(n, out)) return true;
     out.resize(pre);
     std::string desc(node_kind_name(n.kind));
     desc += " at ";
@@ -3031,11 +3031,8 @@ bool template_arg_is_default_filled(const Node& arg) {
 
 InstanceRegistry::~InstanceRegistry() {
     if (!keydbg::enabled()) return;
-    std::fprintf(stderr,
-                 "[key-stat] %zu instances, %zu distinct keys"
-                 " cb212-after-env=%zu\n",
-                 entries_.size(), keys_.size(),
-                 canonical::cb212_after_env_count());
+    std::fprintf(stderr, "[key-stat] %zu instances, %zu distinct keys\n",
+                 entries_.size(), keys_.size());
 }
 
 const Instance* InstanceRegistry::find(std::string_view canonical_name) const {

@@ -214,7 +214,6 @@ struct Contract {
     // = S;`, whose chase bottoms out in a bare name) has always taken
     // the prefix, and A1 pinned that spelling byte-for-byte.
     bool prefix_real_class_only = false;
-    const PreSpellHook* reduce = nullptr;   // CB-212, arg positions only
 
     // ---- #1049 A4: the axes the fill/strip copies disagreed on ----
     FillGap    fill_gap    = FillGap::Exact;
@@ -252,7 +251,7 @@ struct Contract {
 // (`Contract::Path`) and whether the default-filled args
 // `build_mapping` appended are stripped back off. `Defaults::Fill`
 // is still unimplemented and still refused (A4).
-Contract registry_key(const PreSpellHook* reduce = nullptr);
+Contract registry_key();
 Contract scope_walk_path();
 Contract as_registered(Contract::Path path = Contract::Path::Leaf,
                        bool strip_defaults = false);
@@ -283,7 +282,7 @@ Contract lookup_fill();
 // TOP level only and routes its args through the CB-212 hook, while
 // `ir_strip` strips everything BELOW the top and keeps every
 // top-level arg.
-Contract ir_fill(const PreSpellHook* reduce = nullptr);
+Contract ir_fill();
 Contract ir_strip();
 
 // #1049 A — the ONE spelling entry point. `pos` is the position the
@@ -335,7 +334,6 @@ bool spell(const Node& n, std::string& out);
 // forfeiting the per-shape logic (BuiltinType modifiers,
 // FunctionType param spelling, etc.). When `pre_arg` is empty or
 // returns null for a given node, the arg is spelled verbatim.
-bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg);
 
 // The peel CHASE behind the NameRef rule above (the contract's
 // `peel_under` gates it by owning scope). Exposed because lookup.cpp
@@ -613,12 +611,16 @@ using MemberAliasReduceFn = const Node* (*)(void* ctx, const Node& qname);
 // above, and consulted at the SAME positions the CB-212 hook acts on
 // (`spell_arg_via_hook` — argument positions and the peeled target
 // #1241 part 1 routes through it), so no contract can spell an alias
-// template two ways again. `Contract::reduce` stays as the fallback
-// for a speller running with no scope installed (unit callers,
-// `canonical::spell(n, out, hook)`); with the scope alive it has
-// nothing left to do on this shape, and `CPPLET_DBG_KEYS=1` prints
-// the count of times it still answered after the environment declined
-// (`[key-stat] … cb212-after-env=N`).
+// template two ways again. #1193 C-5b (b) RETIRED the per-contract
+// fallback it replaced: `Contract::reduce` (the CB-212 `PreSpellHook`
+// field, the `registry_key(hook)` / `ir_fill(hook)` /
+// `spell(n, out, hook)` overloads and the `spell_arg_via_hook` leg
+// that consulted it) is gone, measured on the A9 capture with
+// `cb212-after-env=0` on every input — this environment callback is
+// now the ONLY place an alias template in an argument reduces, for
+// every contract. A speller running with no `InstanceLookupScope`
+// installed does not reduce, which is what it already meant for the
+// scope walk and the as-registered key.
 //
 // The reduction itself may not live here for the same reason as the
 // member one: it substitutes an alias template's body, which is
@@ -626,12 +628,6 @@ using MemberAliasReduceFn = const Node* (*)(void* ctx, const Node& qname);
 // The returned node is owned by the environment and must outlive the
 // spelling.
 using ArgAliasReduceFn = const Node* (*)(void* ctx, const Node& arg);
-
-// #1313 — how many times the per-contract CB-212 hook still answered
-// where the installed environment (`ArgAliasReduceFn`) declined. 0 over
-// a corpus means the hook has nothing left to do on the alias-template
-// shape; printed next to `[key-stat]` under `CPPLET_DBG_KEYS=1`.
-std::size_t cb212_after_env_count();
 
 class InstanceLookupScope {
 public:

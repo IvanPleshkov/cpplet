@@ -147,12 +147,6 @@ void emit(const InstanceRegistry& reg, const Frame& frame,
         // registration path itself uses.
         t.clear();
         add_alt(alts, reg, "engine spell", canonical::spell(*frame.node, t), t);
-        if (frame.st) {
-            t.clear();
-            canonical::PreSpellHook hook = alias_reduce_hook(*frame.st);
-            add_alt(alts, reg, "engine spell +CB-212 hook",
-                    canonical::spell(*frame.node, t, hook), t);
-        }
         // The SCOPE-WALK contract at both `allow_ns_prefix` values —
         // the axis #989, #1040 and #1043 each drifted on — plus its
         // defaults-completing retry (#731).

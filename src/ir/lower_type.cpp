@@ -2321,8 +2321,7 @@ bool Lowerer::canonicalize_template_id_with_defaults(const Node& tid,
     // had no non-TemplateId leg (it
     // returned false), and both call sites pass a TemplateId (A4
     // round 2 entry-position audit).
-    auto hook = alias_reduce_hook(st_);
-    return canonical::spell(tid, canonical::ir_fill(&hook), out,
+    return canonical::spell(tid, canonical::ir_fill(), out,
                             canonical::Pos::Head);
 }
 
@@ -2414,12 +2413,12 @@ bool Lowerer::spell_arg(const Node& a, std::string& out) {
     auto hook = alias_reduce_hook(st_);
     const std::size_t pre = out.size();
     if (NodePtr reduced = hook(a)) {
-        if (canonical::spell(*reduced, out, hook) && out.size() > pre) {
+        if (canonical::spell(*reduced, out) && out.size() > pre) {
             return true;
         }
         out.resize(pre);
     }
-    return canonical::spell(a, out, hook);
+    return canonical::spell(a, out);
 }
 
 // #1049 A4 — CB-167's strip-defaults canonical is the shared engine

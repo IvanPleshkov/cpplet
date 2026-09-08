@@ -15,7 +15,7 @@ Class: (a) registry key · (b) lookup key · (c) scope-walk path component ·
 | site | cls | contract today | deviation |
 |---|---|---|---|
 | `semantics/canonical_name.cpp:564` `spell_impl` (+`:12` `spell_owner_class_prefix`, `:167` `peel_alias_target`, `:193` `spell_builtin_type`) | a | **THE ENGINE**: peel any non-dependent alias; owner(#657)+ns(#989) prefix in ARG positions; since A1 the two bools are one `Pos` threaded by the recursion, and wrappers / the alias peel spell their child at their OWN `Pos`; `std`/unnamed/inline excluded from the ns walk | reference; the three helpers are shared by all three spellers and agree |
-| `instantiate.cpp:79` `spell_with_st` · `:2367` `alias_reduce_hook` + `:2100 :2132 :2206 :2287` `try_reduce_*` | a | engine + CB-212 hook; the hook is the engine's ONLY default-arg completion (#1027) | agrees |
+| `instantiate.cpp:79` `spell_with_st` · `:2367` `alias_reduce_hook` + `:2100 :2132 :2206 :2287` `try_reduce_*` | a | engine + CB-212 hook; the hook is the engine's ONLY default-arg completion (#1027) | agrees **#1193 C-5b (b): the per-contract CB-212 hook is RETIRED** — `Contract::reduce`, the `registry_key(hook)` / `ir_fill(hook)` / `spell(n, out, hook)` overloads and the `spell_arg_via_hook` leg that read it are deleted; the reduction reaches EVERY contract through #1313's `ArgAliasReduceFn` environment callback, answered by this same `alias_reduce_hook(st)`. `spell_with_st` and `lower_type.cpp` `spell_arg` still call the hook on their own ENTRY node (an argument-position callback never sees the top node). Byte-identical on the 1734-file A9 capture; `cb212-after-env` read 0 everywhere and the counter is deleted too. |
 | `instantiate.cpp:1682` `spell_canonical` | a | fast-path key: `<`/`, `/`>` frame hand-rolled, head = template's bare `text`, args via `spell_with_st` | head never qualified (deliberate); frame = 1 of 6 copies. The sibling hookless wrapper `instantiate.cpp:49` `spell` has **no callers** (dead) |
 | `instantiate.cpp:3488` (owner) · `:3525` (#357 ns, only on clash) | a | **post-hoc string surgery on the finished key** | no consumer speller can reproduce either — this is why every lookup carries a synthetic-bare retry |
 | `overload.cpp:235` `spell_tid_canonical` | c | hand-rolled mirror of the engine; peels only NAMESPACE/global aliases (cb105); `allow_ns_prefix` defaults **false**, enabled per leg | the #989/#1040/#1043 drift lived in exactly this asymmetry. Its companions `_fill_defaults` / `_arg_strip_filled` are **DONE A4** — two three-line wrappers on `canonical::scope_walk_fill()` / `scope_walk_strip()` |
@@ -92,7 +92,8 @@ struct Contract {
     enum class Defaults { AsWritten, Fill, Strip }                defaults;
     bool qualify_owner_class;   // #657
     bool qualify_namespace;     // #989 — applied only where Pos allows
-    const PreSpellHook* reduce; // CB-212 alias_reduce_hook, or null
+    // `const PreSpellHook* reduce;` — CB-212, RETIRED by #1193 C-5b (b);
+    // the reduction is `canonical::ArgAliasReduceFn` environment (#1313)
 };  // presets: registry_key() · scope_walk_path() · as_registered() ·
     //          registry_key_filled() · registry_key_strip()
 bool spell(const Node&, const Contract&, std::string& out, Pos = Pos::Arg);
@@ -104,7 +105,7 @@ Preserved as parameters, not copies: class-scope aliases bare in the walk;
 deduce's keys alias-verbatim; the head unqualified (`Pos::Head` ignores
 `qualify_namespace`); later QualifiedName components bare; `std`/unnamed/inline
 excluded inside the one prefix helper; the CB-212 hook as the registry key's
-reduction step. Folded in separately: the `instantiate.cpp:3488`/`:3525` post-hoc
+reduction step (RETIRED as a per-contract datum by #1193 C-5b (b): it is now the `ArgAliasReduceFn` environment shared by all three contracts). Folded in separately: the `instantiate.cpp:3488`/`:3525` post-hoc
 decorations, which force the three synthetic-bare retries and should become
 `Pos`-aware prefixes a use site can reproduce.
 
@@ -134,13 +135,15 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    sketch's "forwards": a leg cannot name a position that drops the
    qualification, which is the #1040 / #1043 shape. `Contract` carries
    `Alias`, `Defaults`, `qualify_owner_class`, `qualify_namespace` and
-   the CB-212 `reduce` hook; the position gates the two qualify flags
+   the CB-212 `reduce` hook until #1193 C-5b (b) retired it into the
+   shared environment; the position gates the two qualify flags
    (`pos_takes_owner_prefix` = "not `PathRest`",
    `pos_takes_ns_prefix` = "is `Arg`"), so the table above is now read
    off two one-line predicates. All three presets are implemented —
-   `registry_key()` is the only one WIRED (the old `spell(n, out)` /
-   `spell(n, out, hook)` overloads expand to it, unchanged for all 37
-   producers), `scope_walk_path()` waits for A2 and `as_registered()`
+   `registry_key()` is the only one WIRED (the old `spell(n, out)`
+   overload expands to it, unchanged for all 37 producers; the
+   `spell(n, out, hook)` twin was RETIRED by #1193 C-5b (b) with the
+   per-contract hook), `scope_walk_path()` waits for A2 and `as_registered()`
    for A3; `Defaults::{Fill,Strip}` are still caller-side, and asking
    for one makes `spell` return false rather than silently spelling
    as-written (which is why `as_registered()` is unusable until A4).

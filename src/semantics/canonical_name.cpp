@@ -395,11 +395,6 @@ InstanceLookupState& instance_lookup() {
     return s;
 }
 
-// #1313 — the residue measure: times the per-contract CB-212 hook
-// answered where the installed environment did not. See
-// `cb212_after_env_count` in the header.
-std::size_t g_cb212_after_env = 0;
-
 // Does this QualifiedName itself NAME an alias (so the ordinary hop
 // loop already knows how to continue through it)? One predicate, two
 // readers — the terminal test and the C-5a leg, which must not fire
@@ -906,7 +901,6 @@ InstanceLookupScope::InstanceLookupScope(MemberAliasReduceFn reduce,
     s.ctx = ctx;
 }
 
-std::size_t cb212_after_env_count() { return g_cb212_after_env; }
 
 InstanceLookupScope::~InstanceLookupScope() {
     InstanceLookupState& s = instance_lookup();
@@ -996,13 +990,12 @@ bool decl_takes_owner_prefix(const ::Declaration& d, const Contract& c) {
 }
 }  // namespace
 
-Contract registry_key(const PreSpellHook* reduce) {
+Contract registry_key() {
     Contract c;
     c.alias = Contract::Alias::PeelAny;
     c.defaults = Contract::Defaults::AsWritten;
     c.qualify_owner_class = true;
     c.qualify_namespace = true;
-    c.reduce = reduce;
     return c;
 }
 
@@ -1110,8 +1103,8 @@ Contract lookup_fill() {
 // `spell_arg` (`DefaultsAt::TopOnly`); A9b retired that datum on a
 // byte-identical 1492-unit + 230-std capture A/B, so the fill now
 // acts at every depth here too.
-Contract ir_fill(const PreSpellHook* reduce) {
-    Contract c = registry_key(reduce);
+Contract ir_fill() {
+    Contract c = registry_key();
     c.defaults = Contract::Defaults::Fill;
     c.fill_gap = Contract::FillGap::Exact;
     c.head_verbatim = true;
@@ -1141,11 +1134,6 @@ bool spell(const Node& n, const Contract& c, std::string& out, Pos pos) {
 
 bool spell(const Node& n, std::string& out) {
     return spell_impl(n, out, registry_key(), Pos::Arg);
-}
-
-bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg) {
-    return spell_impl(n, out, registry_key(pre_arg ? &pre_arg : nullptr),
-                      Pos::Arg);
 }
 
 namespace {
@@ -1221,24 +1209,6 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
                 return true;
             }
             out.resize(pre);
-        }
-    }
-    if (c.reduce && *c.reduce) {
-        if (NodePtr reduced = (*c.reduce)(a)) {
-            // #1313 — the environment declined and the per-contract
-            // hook still answered: the residue this step measures.
-            ++g_cb212_after_env;
-            // The hook returned a replacement. Spell the
-            // replacement THROUGH the same hook so nested arg
-            // positions keep reducing.
-            const std::size_t pre = out.size();
-            if (spell_impl(*reduced, out, c, pos)
-                && out.size() > pre) {
-                return true;
-            }
-            out.resize(pre);
-            // Reduction unspellable — fall through to verbatim
-            // spelling so the caller still gets a stable key.
         }
     }
     return spell_impl(a, out, c, pos);
