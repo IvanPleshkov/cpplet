@@ -148,9 +148,20 @@ bool decl_is_class_member(const Declaration& d) {
     return scope_pred::is_class(d.owning_scope);
 }
 
-void pin_local_type_names(Node& n, Scope* from, SymbolTable& st) {
+// `shadowed` (#1296) names the spellings the CLOSURE itself declares —
+// its `[]<class T>` template parameters. They mean the closure's own
+// parameter, never whatever the enclosing block happens to call `T`,
+// and pinning the block's meaning would be silent and catastrophic:
+// `using T = ns::SC; auto f = []<class T>(T*) { return T::now(); };`
+// answered `ns::SC::now()` instead of the deduced `Q::now()`, and an
+// alias pin is the one `resolve_class_decl` trusts ahead of its own
+// scope walk (lower_type.cpp, CB-205). Null = nothing to shadow.
+void pin_local_type_names(Node& n, Scope* from, SymbolTable& st,
+                          const std::unordered_set<std::string_view>*
+                              shadowed = nullptr) {
     if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.text.empty()
-        && !n.is_dependent) {
+        && !n.is_dependent
+        && !(shadowed && shadowed->count(n.text))) {
         LookupRequest req;
         req.path = {n.text};
         req.from_scope = from;
@@ -170,7 +181,7 @@ void pin_local_type_names(Node& n, Scope* from, SymbolTable& st) {
     // of a qualified-id anyway.
     if (n.kind == NodeKind::QualifiedName) return;
     for (auto& c : n.children) {
-        if (c) pin_local_type_names(*c, from, st);
+        if (c) pin_local_type_names(*c, from, st, shadowed);
     }
 }
 
@@ -227,6 +238,50 @@ Node* find_operator_def(Node& classbody) {
         }
     }
     return nullptr;
+}
+
+// #1296 — the names a GENERIC closure declares itself: the
+// `[]<class T>` TemplateParamList `build_closure_class` wraps the synth
+// `operator()` in. They shadow every enclosing spelling inside the
+// closure's own signature, so `pin_local_type_names` must leave them
+// alone. Mirrors `lower_lambdas.cpp`'s `declared_name` for the three
+// template-parameter kinds: the name is children[0] for a type
+// parameter, children[1] for a non-type / template-template one, and
+// `Node::text` when the parser left it there (ast.h:249).
+void collect_closure_tparam_names(Node& classbody,
+                                  std::unordered_set<std::string_view>& out) {
+    for (auto& c : classbody.children) {
+        if (!c) continue;
+        Node* candidate = c.get();
+        if (candidate->kind == NodeKind::DeclModifierList
+            && !candidate->children.empty()) {
+            candidate = candidate->children.back().get();
+        }
+        if (!candidate || candidate->kind != NodeKind::TemplateDecl) continue;
+        if (candidate->children.empty() || !candidate->children[0]) continue;
+        const Node& tpl = *candidate->children[0];
+        if (tpl.kind != NodeKind::TemplateParamList) continue;
+        for (const auto& p : tpl.children) {
+            if (!p) continue;
+            std::string_view nm;
+            if (p->kind == NodeKind::TemplateTypeParam) {
+                if (!p->children.empty() && p->children[0]
+                    && p->children[0]->kind == NodeKind::NameRef) {
+                    nm = p->children[0]->text;
+                }
+            } else if (p->kind == NodeKind::TemplateNonTypeParam
+                       || p->kind == NodeKind::TemplateTemplateParam) {
+                if (p->children.size() >= 2 && p->children[1]
+                    && p->children[1]->kind == NodeKind::NameRef) {
+                    nm = p->children[1]->text;
+                }
+            } else {
+                continue;
+            }
+            if (nm.empty()) nm = p->text;
+            if (!nm.empty()) out.insert(nm);
+        }
+    }
 }
 
 // Every Declaration `name` has as a member (data member or member
@@ -1248,6 +1303,44 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         // class named in the captured variable's type is visible.
         if (field.children[0]) {
             pin_local_type_names(*field.children[0], enclosing, st);
+        }
+    }
+
+    // #1296 — the SAME hoist, the other half of the closure's
+    // signature. `build_closure_class` deep-copies the lambda's
+    // ParamList and its trailing return type into the synth
+    // `operator()`, and that copy is parked at namespace scope with
+    // the class. A parameter (or return) type naming a FUNCTION-LOCAL
+    // class (`[](Local& l)`, overload.cpp's `[](Candidate& c)`) or a
+    // NESTED type of the enclosing class spelled unqualified
+    // (`[](Ctx& c)`) is unreachable from there, so it stayed
+    // unresolved for every later pass and lowered to `(Param l
+    // (Reference ?))` — every `l.member` inside the body then a
+    // Placeholder "member-access on non-class type".
+    //
+    // Same fix, same instant, same helper as the capture fields
+    // above: `enclosing` is the lambda's own scope, the last point
+    // where those names mean what the user wrote. Only the TYPE slot
+    // of each ParamDecl is pinned — a parameter NAME that happens to
+    // spell a local class must stay a parameter, and a default
+    // argument is an expression the ordinary passes own.
+    if (Node* op_def = find_operator_def(classbody)) {
+        if (op_def->children.size() >= 3) {
+            std::unordered_set<std::string_view> own_tparams;
+            collect_closure_tparam_names(classbody, own_tparams);
+            if (op_def->children[0]) {
+                pin_local_type_names(*op_def->children[0], enclosing, st,
+                                     &own_tparams);
+            }
+            if (op_def->children[2]
+                && op_def->children[2]->kind == NodeKind::ParamList) {
+                for (auto& pd : op_def->children[2]->children) {
+                    if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                    if (pd->children.empty() || !pd->children[0]) continue;
+                    pin_local_type_names(*pd->children[0], enclosing, st,
+                                         &own_tparams);
+                }
+            }
         }
     }
 

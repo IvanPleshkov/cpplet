@@ -1,0 +1,14 @@
+// #1296 shape 1 — the smallest `[](Local& c)` shape. What this golden
+// pins is ONE line: `(Param l (Reference (Struct L)))` on
+// `__lambda_0::operator()`. It read `(Param l (Reference ?))` before
+// the fix, because `build_closure_class` parks its deep copy of the
+// lambda's ParamList at namespace scope, where the function-local
+// class `L` is not visible. The body's `l.k` is a real `(FieldAccess
+// L.k …)` instead of a Placeholder as a consequence.
+int f() {
+    struct L { int k; };
+    auto g = [](L& l) { return l.k; };
+    L x{7};
+    return g(x);
+}
+int main() { return f(); }

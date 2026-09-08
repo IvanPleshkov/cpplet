@@ -1,0 +1,34 @@
+// #1296 shape 1, through std/: the same hoisted-closure parameter type,
+// reached once through `std::function<int(L&)>` (the closure must have
+// a TYPED `operator()` for the wrapper's call to lower) and once as a
+// `std::sort` comparator over a function-local class — the #1309
+// comparator shape (`lower_class_init.cpp`'s `__lambda_206`).
+//
+// 42 = every check passed. 50.. numbers the check that failed.
+#include <algorithm>
+#include <functional>
+#include <vector>
+
+int through_function() {
+    struct L { int k; };
+    std::function<int(L&)> fn = [](L& l) { return l.k; };
+    L x{7};
+    return fn(x);
+}
+
+int through_sort() {
+    struct Cand { int score; };
+    std::vector<Cand> v;
+    Cand a; a.score = 3; v.push_back(a);
+    Cand b; b.score = 1; v.push_back(b);
+    Cand c; c.score = 2; v.push_back(c);
+    std::sort(v.begin(), v.end(),
+              [](const Cand& x, const Cand& y) { return x.score < y.score; });
+    return v[0].score * 100 + v[1].score * 10 + v[2].score;
+}
+
+int main() {
+    if (through_function() != 7) return 50;   // 1
+    if (through_sort() != 123) return 51;     // 2
+    return 42;
+}

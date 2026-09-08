@@ -1,0 +1,129 @@
+// #1296 shape 1 — the hoisted closure's `operator()` PARAMETER and
+// RETURN types. `build_closure_class` deep-copies the lambda's
+// ParamList and trailing return type into a class parked at namespace
+// scope, so a type naming a FUNCTION-LOCAL class lost its meaning and
+// lowered to `(Param l (Reference ?))`; every `l.member` in the body
+// was then a Placeholder "member-access on non-class type".
+//
+// 42 = every check passed. 50.. numbers the check that failed.
+struct Cnt { static int copies; };
+int Cnt::copies = 0;
+
+// 1 — by `&`
+int by_ref() {
+    struct L { int k; };
+    auto g = [](L& l) { return l.k; };
+    L x{7};
+    return g(x);
+}
+
+// 2 — by `const&`
+int by_cref() {
+    struct L { int k; };
+    auto g = [](const L& l) { return l.k; };
+    L x{7};
+    return g(x);
+}
+
+// 3 — by value: the parameter object is a real COPY, so the local
+// class's copy constructor must run exactly once.
+int by_value() {
+    struct L {
+        int k;
+        L(int v) : k(v) {}
+        L(const L& o) : k(o.k) { Cnt::copies = Cnt::copies + 1; }
+    };
+    auto g = [](L l) { return l.k; };
+    L x(7);
+    return g(x);
+}
+
+// 4 — by `&&`
+int by_rvref() {
+    struct L { int k; };
+    auto g = [](L&& l) { return l.k; };
+    L t{7};
+    return g(static_cast<L&&>(t));
+}
+
+// 5 — a trailing RETURN type naming the local class
+int ret_local() {
+    struct L { int k; };
+    auto bump = [](L b) -> L { b.k = b.k + 1; return b; };
+    L x{6};
+    return bump(x).k;
+}
+
+// 6 — two parameters of the same local class (the #1309 comparator
+// shape, without std/): both slots must be typed.
+int two_params() {
+    struct Cand { int score; };
+    auto less = [](const Cand& a, const Cand& b) { return a.score < b.score; };
+    Cand p{1};
+    Cand q{3};
+    return (less(p, q) && !less(q, p)) ? 7 : 0;
+}
+
+// 7 — a local class of an ENCLOSING lambda's body is not affected;
+// the closure of a lambda nested in a member function still sees the
+// class it was written next to.
+struct Holder {
+    int m;
+    int run() {
+        struct L { int k; };
+        auto g = [this](L& l) { return l.k + this->m; };
+        L x{3};
+        return g(x);
+    }
+};
+
+// 8 — a lambda NESTED in another lambda: the inner closure is hoisted
+// out of the outer closure's `operator()`, and its parameter type must
+// still name the local class of the function both were written in.
+int nested() {
+    struct L { int k; };
+    L x{7};
+    auto outer = [&x]() {
+        auto inner = [](L& l) { return l.k; };
+        return inner(x);
+    };
+    return outer();
+}
+
+// 9 — the closure's OWN `[]<class T>` parameter shadows a same-named
+// local class; pinning the local one here would silently call the
+// wrong `now()` (the shape tests/unit/tree_interp/lambda_local_type_
+// alias.in case 19 pins for a block-scope ALIAS).
+int tparam_not_shadowed() {
+    struct T { static int now() { return 3; } };
+    struct Other { static int now() { return 7; } };
+    auto f = []<class T>(T*) { return T::now(); };
+    Other* p = nullptr;
+    (void)sizeof(T);
+    return f(p);
+}
+
+// 10 — a parameter whose NAME spells the local class stays a parameter.
+int param_named_like_class() {
+    struct L { int k; };
+    auto g = [](L& L2) { return L2.k; };
+    L x{7};
+    return g(x);
+}
+
+int main() {
+    if (by_ref() != 7) return 50;      // 1
+    if (by_cref() != 7) return 51;     // 2
+    if (by_value() != 7) return 52;    // 3
+    if (Cnt::copies != 1) return 53;   // 3, the copy really ran
+    if (by_rvref() != 7) return 54;    // 4
+    if (ret_local() != 7) return 55;   // 5
+    if (two_params() != 7) return 56;  // 6
+    Holder h;
+    h.m = 4;
+    if (h.run() != 7) return 57;       // 7
+    if (nested() != 7) return 58;      // 8
+    if (tparam_not_shadowed() != 7) return 59;  // 9
+    if (param_named_like_class() != 7) return 60;  // 10
+    return 42;
+}

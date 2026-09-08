@@ -1,0 +1,64 @@
+(Module
+  (Class __lambda_0
+    (Methods operator() ~__lambda_0))
+  (Class L
+    (Field k (Int 32 signed))
+    (Methods ~L))
+  (Function __lambda_0::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param l (Reference (Struct L)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess L.k
+              (VarRef l)))))))
+  (Function f
+    (Returns (Int 32 signed))
+    (Local g (Struct __lambda_0))
+    (Local x (Struct L))
+    (Body
+      (Block
+        (Block)
+        (VarDecl g
+          (Construct __lambda_0))
+        (Block
+          (VarDecl x)
+          (ExprStmt
+            (Assign
+              (FieldAccess L.k
+                (VarRef x))
+              (IntConst 7))))
+        (Return
+          (Call operator()
+            (UnaryOp AddrOf
+              (VarRef g))
+            (UnaryOp AddrOf
+              (VarRef x))))
+        (Cleanup
+          (ExprStmt
+            (Call ~L
+              (UnaryOp AddrOf
+                (VarRef x))))
+          (ExprStmt
+            (Call ~__lambda_0
+              (UnaryOp AddrOf
+                (VarRef g))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (Call f)))))
+  (Function __lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block)))
+  (Function L::~L
+    (Returns (Void))
+    (Param this (Pointer (Struct L)))
+    (Body
+      (Block)))
+  (Entry main))
