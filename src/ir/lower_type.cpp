@@ -1365,6 +1365,29 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         const NodeKind ak = dd->ast_node->kind;
                         if (ak != NodeKind::UsingAliasDecl
                             && ak != NodeKind::TypedefDecl) return false;
+                        // #991 — an alias TEMPLATE is not a type name.
+                        // `cur` here is a bare NameRef / QualifiedName,
+                        // i.e. a name written with NO template-argument
+                        // list, and [temp.names]/2 says such a name can
+                        // never denote `template<class I> using X = …`.
+                        // Without this the ordinary lookup below, which
+                        // walks OUT of the class body being lowered and
+                        // up into namespace `std`, matched the C++23
+                        // alias template `std::const_iterator<I>`
+                        // (std/iterator:517) for the bare
+                        // `const_iterator` that names
+                        // `array<T,N>::const_iterator`, and beat the
+                        // resolver's correct class-scope pin: the chase
+                        // then peeled to `conditional_t<…, I,
+                        // basic_const_iterator<I>>` with `I` unbound, so
+                        // `reverse_iterator<const T*>::current` came out
+                        // UNTYPED and `current -= n` became a
+                        // "compound-assign: child didn't lower"
+                        // Placeholder. The class-scope `iterator` twin
+                        // had no namespace-scope namesake and was fine,
+                        // which is why the two halves of the same class
+                        // behaved differently.
+                        if (dd->is_template) return false;
                         return alias_scope_eligible(dd);
                     };
                     std::vector<std::string_view> path;

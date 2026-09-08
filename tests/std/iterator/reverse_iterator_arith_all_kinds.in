@@ -1,0 +1,77 @@
+// #991 — `reverse_iterator<It>` random-access arithmetic over every
+// iterator kind cpplet's std/ produces. The `const T*` instances used to
+// come out with an UNTYPED `current` field (a namespace-scope alias
+// template shadowed the class-scope `const_iterator` the resolver had
+// pinned), so `operator+=` / `operator-=` were `compound-assign: child
+// didn't lower` Placeholders and any use of them trapped.
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <iterator>
+#include <string>
+#include <vector>
+
+int main() {
+    // --- raw pointers, mutable and const ---
+    int a[5] = {1, 2, 3, 4, 5};
+    std::reverse_iterator<int*> rb(a + 5);
+    rb += 2;                                     // -> 3
+    if (*rb != 3) return 50;                     // 50
+    rb -= 1;                                     // -> 4
+    if (*rb != 4) return 51;                     // 51
+    if (*(rb + 1) != 3) return 52;               // 52
+    if (rb[1] != 3) return 53;                   // 53
+
+    const char* s = "abcd";
+    std::reverse_iterator<const char*> cb(s + 4);
+    cb += 1;
+    if (*cb != 'c') return 54;                   // 54
+    cb -= 1;
+    if (*cb != 'd') return 55;                   // 55
+
+    // --- array<uint64_t, N>: the issue's own shape (const_iterator) ---
+    std::array<std::uint64_t, 4> m{1, 2, 4, 8};
+    auto ar = m.rbegin();
+    ar += 2;
+    if (*ar != 2) return 56;                     // 56
+    ar -= 1;
+    if (*ar != 4) return 57;                     // 57
+    const std::array<std::uint64_t, 4>& cm = m;
+    auto car = cm.rbegin();                      // reverse_iterator<const uint64_t*>
+    car += 3;
+    if (*car != 1) return 58;                    // 58
+    car -= 2;
+    if (*car != 4) return 59;                    // 59
+    if (car[1] != 2) return 60;                  // 60
+
+    // --- vector<int>::iterator ---
+    std::vector<int> v{10, 20, 30, 40};
+    auto vr = v.rbegin();
+    vr += 1;
+    if (*vr != 30) return 61;                    // 61
+    vr -= 1;
+    if (*vr != 40) return 62;                    // 62
+    // `v.rend() - v.rbegin()` is a PRE-EXISTING gap (yields 0 on the
+    // base binary too, #991 report) — deliberately not asserted here.
+
+    // --- string iterators ---
+    std::string str = "wxyz";
+    auto sr = str.rbegin();
+    sr += 2;
+    if (*sr != 'x') return 64;                   // 64
+    sr -= 1;
+    if (*sr != 'y') return 65;                   // 65
+
+    // --- deque iterators ---
+    std::deque<int> d;
+    d.push_back(7);
+    d.push_back(8);
+    d.push_back(9);
+    auto dr = d.rbegin();
+    dr += 2;
+    if (*dr != 7) return 66;                     // 66
+    dr -= 1;
+    if (*dr != 8) return 67;                     // 67
+
+    return 42;
+}

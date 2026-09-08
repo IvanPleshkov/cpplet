@@ -1,0 +1,46 @@
+// #991 — a bare type name must never bind to a namespace-scope alias
+// TEMPLATE of the same name. `arr<T>::ci` (class scope) and `ns::ci<I>`
+// (an alias template) share a spelling; lowering `rev<ci>`'s body walked
+// out of the class and up into `ns`, matched the alias template, peeled
+// it to a body whose `I` is unbound, and left `rev::current` UNTYPED —
+// so `current -= n` became a `compound-assign: child didn't lower`
+// Placeholder and the call trapped at run time. This is the std/iterator
+// `reverse_iterator<const T*>::operator+=` shape with `std::const_iterator`
+// (C++23, std/iterator:517) as the shadowing alias template.
+namespace ns {
+template <class I> struct holder { I v; };
+template <class I> using ci = holder<I>;      // alias TEMPLATE, namespace scope
+
+template <class It> struct rev {
+    It current;
+    constexpr explicit rev(It c) : current(c) {}
+    constexpr rev& operator+=(long n) { current -= n; return *this; }
+    constexpr rev& operator-=(long n) { current += n; return *this; }
+    constexpr unsigned long long deref() const { return *(current - 1); }
+};
+
+template <class T> struct arr {
+    using it = T*;
+    using ci = const T*;                      // class-scope alias, SAME NAME
+    T e[3];
+    constexpr ci begin() const { return e; }
+    constexpr rev<ci> rbegin() const { return rev<ci>(e + 3); }
+    constexpr rev<it> mrbegin() { return rev<it>(e + 3); }
+};
+}
+
+int main() {
+    ns::arr<unsigned long long> a{{10, 20, 30}};
+
+    auto r = a.rbegin();        // rev<const unsigned long long*>
+    r += 1;
+    if (r.deref() != 20) return 50;   // 50: `current -= n` in the const twin
+    r -= 1;
+    if (r.deref() != 30) return 51;   // 51: `current += n` in the const twin
+
+    auto m = a.mrbegin();       // rev<unsigned long long*> — the twin that
+    m += 2;                     //     always worked, kept as a control
+    if (m.deref() != 10) return 52;   // 52
+
+    return 42;
+}

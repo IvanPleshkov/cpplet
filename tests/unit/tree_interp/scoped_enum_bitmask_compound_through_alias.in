@@ -1,0 +1,59 @@
+// #991 coverage — a scoped-enum BITMASK type whose `operator|=` / `&=` /
+// `^=` are free functions found through a NAMESPACE ALIAS and through a
+// `using` directive (the `copts |= fs::copy_options::skip_existing;`
+// shape of src/runtime/default_runtime_host.cpp:169-171). Std-free so it
+// runs in the unit suite.
+namespace deep {
+namespace filesystem {
+
+enum class copy_options : unsigned {
+    none = 0,
+    skip_existing = 1,
+    overwrite_existing = 2,
+    update_existing = 4,
+    recursive = 8,
+};
+
+constexpr copy_options operator|(copy_options a, copy_options b) {
+    return static_cast<copy_options>(static_cast<unsigned>(a) | static_cast<unsigned>(b));
+}
+constexpr copy_options operator&(copy_options a, copy_options b) {
+    return static_cast<copy_options>(static_cast<unsigned>(a) & static_cast<unsigned>(b));
+}
+constexpr copy_options operator^(copy_options a, copy_options b) {
+    return static_cast<copy_options>(static_cast<unsigned>(a) ^ static_cast<unsigned>(b));
+}
+constexpr copy_options& operator|=(copy_options& a, copy_options b) { a = a | b; return a; }
+constexpr copy_options& operator&=(copy_options& a, copy_options b) { a = a & b; return a; }
+constexpr copy_options& operator^=(copy_options& a, copy_options b) { a = a ^ b; return a; }
+
+}  // namespace filesystem
+}  // namespace deep
+
+namespace fs = deep::filesystem;   // namespace ALIAS
+
+static unsigned build(int opts) {
+    fs::copy_options c = fs::copy_options::none;
+    if (opts & 1) c |= fs::copy_options::skip_existing;
+    if (opts & 2) c |= fs::copy_options::overwrite_existing;
+    if (opts & 4) c |= fs::copy_options::update_existing;
+    return static_cast<unsigned>(c);
+}
+
+static unsigned via_using_directive() {
+    using namespace deep::filesystem;
+    copy_options c = copy_options::recursive;
+    c |= copy_options::skip_existing;   // 9
+    c &= copy_options::skip_existing;   // 1
+    c ^= copy_options::overwrite_existing;  // 3
+    return static_cast<unsigned>(c);
+}
+
+int main() {
+    if (build(0) != 0) return 50;   // 50
+    if (build(1) != 1) return 51;   // 51
+    if (build(3) != 3) return 52;   // 52
+    if (build(7) != 7) return 53;   // 53
+    if (via_using_directive() != 3) return 54;   // 54
+    return 42;
+}
