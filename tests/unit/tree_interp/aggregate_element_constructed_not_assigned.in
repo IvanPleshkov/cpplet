@@ -1,0 +1,101 @@
+// #1339 — an aggregate ELEMENT is INITIALISED, never assigned
+// ([dcl.init.aggr]/4). A class-typed element whose class declares
+// `operator=(C&&)` used to be stored THROUGH that operator (`Call
+// operator=(&agg.f, &tmp)`, the #960 route): an assignment operator
+// ran where the program has none, and it ran on a slot no constructor
+// had ever initialised, so an owning `operator=` read an
+// unconstructed `this`. Every element now goes through the ownership
+// funnel: a prvalue is elided into its slot, an xvalue
+// move-constructed, an lvalue copy-constructed.
+
+int g_ct = 0, g_cp = 0, g_mv = 0, g_asg_cp = 0, g_asg_mv = 0, g_dt = 0;
+
+struct T {
+    int v;
+    T(int x) : v(x) { ++g_ct; }
+    T(const T& o) : v(o.v) { ++g_cp; }
+    T(T&& o) : v(o.v) { o.v = -1; ++g_mv; }
+    T& operator=(const T& o) { v = o.v; ++g_asg_cp; return *this; }
+    T& operator=(T&& o) { v = o.v; o.v = -1; ++g_asg_mv; return *this; }
+    ~T() { ++g_dt; }
+};
+
+struct Box { T t; int k; };
+struct Outer { Box b; int z; };
+struct Arr { T a[2]; };
+
+// An OWNING `operator=` that reads its OLD state: run on an
+// unconstructed slot it deletes whatever the storage happens to hold.
+int g_del = 0, g_uasg = 0;
+struct U {
+    int* p;
+    U(int v) : p(new int(v)) {}
+    U(U&& o) : p(o.p) { o.p = nullptr; }
+    U& operator=(U&& o) {
+        ++g_uasg;
+        if (p) { ++g_del; delete p; }
+        p = o.p; o.p = nullptr; return *this;
+    }
+    ~U() { if (p) delete p; }
+};
+struct Own { U u; int k; };
+
+static void reset() { g_ct = g_cp = g_mv = g_asg_cp = g_asg_mv = g_dt = 0; }
+
+int main() {
+    // 1) a PRVALUE element: elided into the slot — one T built, no
+    //    copy, no move, and NO assignment operator.
+    reset();
+    { Box x{T(3), 1};
+      if (x.t.v != 3) return 50;                       // 50
+      if (g_asg_mv != 0 || g_asg_cp != 0) return 51;   // 51
+      if (g_ct != 1) return 52;                        // 52
+      if (g_cp != 0 || g_mv != 0) return 53; }         // 53
+
+    // 2) an LVALUE element: copy-constructed, source untouched.
+    reset();
+    { T t(1); Box b{t, 2};
+      if (b.t.v != 1) return 54;                       // 54
+      if (t.v != 1) return 55;                         // 55
+      if (g_cp != 1 || g_mv != 0) return 56;           // 56
+      if (g_asg_cp != 0 || g_asg_mv != 0) return 57; } // 57
+
+    // 3) an XVALUE element: move-constructed.
+    reset();
+    { T t(1); Box b{static_cast<T&&>(t), 2};
+      if (b.t.v != 1) return 58;                       // 58
+      if (t.v != -1) return 59;                        // 59
+      if (g_mv != 1 || g_cp != 0) return 60;           // 60
+      if (g_asg_cp != 0 || g_asg_mv != 0) return 61; } // 61
+
+    // 4) a NESTED aggregate: the inner element takes the same route.
+    reset();
+    { Outer o{{T(1), 2}, 3};
+      if (o.b.t.v != 1 || o.b.k != 2 || o.z != 3) return 62;   // 62
+      if (g_ct != 1) return 63;                        // 63
+      if (g_asg_cp != 0 || g_asg_mv != 0) return 64; } // 64
+
+    // 5) an ARRAY member of such elements.
+    reset();
+    { Arr r{T(1), T(2)};
+      if (r.a[0].v != 1 || r.a[1].v != 2) return 65;   // 65
+      if (g_ct != 2) return 66;                        // 66
+      if (g_asg_cp != 0 || g_asg_mv != 0) return 67; } // 67
+
+    // 6) the `new` aggregate arm.
+    reset();
+    { Box* p = new Box{T(3), 1};
+      if (p->t.v != 3) return 68;                      // 68
+      if (g_asg_cp != 0 || g_asg_mv != 0) return 69;   // 69
+      if (g_ct != 1) return 70;                        // 70
+      delete p; }
+
+    // 7) an OWNING element: no `operator=` at all, so no unconstructed
+    //    `this` is read and the pointer is owned exactly once.
+    { Own a{U(3), 1};
+      if (*a.u.p != 3) return 71; }                    // 71
+    if (g_uasg != 0) return 72;                        // 72
+    if (g_del != 0) return 73;                         // 73
+
+    return 42;
+}

@@ -1,0 +1,17 @@
+// #1339 pin: a THROWING element ctor after one constructed element.
+int g_ct = 0, g_dt = 0, g_asg = 0;
+struct T {
+    int v;
+    T(int x) : v(x) { if (x == 99) throw 1; ++g_ct; }
+    T(T&& o) : v(o.v) { ++g_ct; }
+    T& operator=(T&& o) { v = o.v; ++g_asg; return *this; }
+    ~T() { ++g_dt; }
+};
+struct Two { T a; T b; };
+int main() {
+    try { Two t{T(1), T(99)}; return 50; }   // 50: no throw happened
+    catch (int) {}
+    if (g_asg != 0) return 51;               // 51: an operator= ran
+    if (g_ct != 1) return 52;                // 52: wrong ctor count
+    return 42;
+}

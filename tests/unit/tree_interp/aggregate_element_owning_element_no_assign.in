@@ -1,0 +1,39 @@
+// #1339, std half — an owning element and an `initializer_list`
+// backing array of prvalues: no assignment operator runs, and the
+// owning element's pointer is owned exactly once.
+#include <memory>
+#include <initializer_list>
+
+int g_ct = 0, g_asg = 0, g_dt = 0;
+struct T {
+    int v;
+    T(int x) : v(x) { ++g_ct; }
+    T(const T& o) : v(o.v) { ++g_ct; }
+    T(T&& o) : v(o.v) { ++g_ct; }
+    T& operator=(T&& o) { v = o.v; ++g_asg; return *this; }
+    T& operator=(const T& o) { v = o.v; ++g_asg; return *this; }
+    ~T() { ++g_dt; }
+};
+
+struct A { std::unique_ptr<int> p; int k; };
+
+int main() {
+    // 1) a move-only owning element: exactly one owner, no `operator=`.
+    {
+        A a{std::make_unique<int>(1), 2};
+        if (!a.p) return 50;                        // 50
+        if (*a.p != 1) return 51;                   // 51
+        if (a.k != 2) return 52;                    // 52
+    }
+
+    // 2) the `initializer_list` backing array, built from prvalues.
+    {
+        std::initializer_list<T> il = {T(1), T(2)};
+        int sum = 0;
+        for (const T& t : il) sum += t.v;
+        if (sum != 3) return 53;                    // 53
+        if (g_asg != 0) return 54;                  // 54
+    }
+    if (g_asg != 0) return 55;                      // 55
+    return 42;
+}

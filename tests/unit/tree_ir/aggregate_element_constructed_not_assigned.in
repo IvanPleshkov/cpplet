@@ -1,0 +1,21 @@
+// #1339 — the IR shape of an aggregate element whose class declares
+// `operator=(C&&)`. There must be NO `Call operator=` here: the
+// element goes through the ownership funnel like every other one, so
+// `Box x{T(3), 1}` builds ONE `T` (the prvalue elided into the slot
+// the funnel owns) and the `Assign` hands that object to the field.
+// The #960 route used to emit `Call operator=(&x.t, &Materialize(
+// Construct T))` — a move-assignment on a slot no constructor had
+// ever run on.
+struct T {
+    int v;
+    T(int x) : v(x) {}
+    T(T&& o) : v(o.v) {}
+    T& operator=(T&& o) { v = o.v; return *this; }
+    ~T() {}
+};
+struct Box { T t; int k; };
+
+int main() {
+    Box x{T(3), 1};
+    return x.t.v;
+}
