@@ -1,0 +1,203 @@
+(Module
+  (Class V<double>
+    (Field v (Float 64))
+    (Methods V<double> operator+= operator<int> ~V<double>))
+  (Class V<int>
+    (Field v (Int 32 signed))
+    (Methods V<int> operator+= ~V<int>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct V<double>))
+    (Local b (Struct V<int>))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Call V<double>
+              (UnaryOp AddrOf
+                (VarRef a))
+              (FloatConst 3))))
+        (Block
+          (VarDecl b)
+          (ExprStmt
+            (Call V<int>
+              (UnaryOp AddrOf
+                (VarRef b))
+              (IntConst 5))))
+        (ExprStmt
+          (Call operator<int>
+            (UnaryOp AddrOf
+              (VarRef a))
+            (UnaryOp AddrOf
+              (VarRef b))))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (FieldAccess V<double>.v
+                  (VarRef a)))
+              (FloatConst 8))
+            (IntConst 42)
+            (IntConst 50)))
+        (Cleanup
+          (ExprStmt
+            (Call ~V<int>
+              (UnaryOp AddrOf
+                (VarRef b))))
+          (ExprStmt
+            (Call ~V<double>
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function V<double>::V<double>
+    (Returns (Void))
+    (Param this (Pointer (Struct V<double>)))
+    (Param x (Float 64))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess V<double>.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef x)))))))
+  (Function V<double>::operator+=
+    (Returns (Reference (Struct V<double>)))
+    (Param this (Pointer (Struct V<double>)))
+    (Param x (Float 64))
+    (Local __ca_0 (Pointer (Float 64)))
+    (Local __cr_1 (Float 64))
+    (Body
+      (Block
+        (ExprStmt
+          (ExprBlock
+            (VarDecl __ca_0)
+            (VarDecl __cr_1)
+            (ExprStmt
+              (Assign
+                (VarRef __cr_1)
+                (LValueToRValue
+                  (VarRef x))))
+            (ExprStmt
+              (Assign
+                (VarRef __ca_0)
+                (UnaryOp AddrOf
+                  (FieldAccess V<double>.v
+                    (UnaryOp Deref
+                      (VarRef this))))))
+            (Assign
+              (UnaryOp Deref
+                (VarRef __ca_0))
+              (BinaryOp Add
+                (LValueToRValue
+                  (UnaryOp Deref
+                    (VarRef __ca_0)))
+                (VarRef __cr_1)))))
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef this))))))))
+  (Function V<int>::V<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct V<int>)))
+    (Param x (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess V<int>.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef x)))))))
+  (Function V<int>::operator+=
+    (Returns (Reference (Struct V<int>)))
+    (Param this (Pointer (Struct V<int>)))
+    (Param x (Int 32 signed))
+    (Local __ca_0 (Pointer (Int 32 signed)))
+    (Local __cr_1 (Int 32 signed))
+    (Body
+      (Block
+        (ExprStmt
+          (ExprBlock
+            (VarDecl __ca_0)
+            (VarDecl __cr_1)
+            (ExprStmt
+              (Assign
+                (VarRef __cr_1)
+                (LValueToRValue
+                  (VarRef x))))
+            (ExprStmt
+              (Assign
+                (VarRef __ca_0)
+                (UnaryOp AddrOf
+                  (FieldAccess V<int>.v
+                    (UnaryOp Deref
+                      (VarRef this))))))
+            (Assign
+              (UnaryOp Deref
+                (VarRef __ca_0))
+              (BinaryOp Add
+                (LValueToRValue
+                  (UnaryOp Deref
+                    (VarRef __ca_0)))
+                (VarRef __cr_1)))))
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef this))))))))
+  (Function V<double>::operator<int>
+    (Returns (Reference (Struct V<double>)))
+    (Param this (Pointer (Struct V<double>)))
+    (Param o (Reference (Struct V<int>)))
+    (Local __ca_0 (Pointer (Float 64)))
+    (Local __cr_1 (Int 32 signed))
+    (Body
+      (Block
+        (ExprStmt
+          (ExprBlock
+            (VarDecl __ca_0)
+            (VarDecl __cr_1)
+            (ExprStmt
+              (Assign
+                (VarRef __cr_1)
+                (LValueToRValue
+                  (FieldAccess V<int>.v
+                    (VarRef o)))))
+            (ExprStmt
+              (Assign
+                (VarRef __ca_0)
+                (UnaryOp AddrOf
+                  (FieldAccess V<double>.v
+                    (UnaryOp Deref
+                      (VarRef this))))))
+            (Assign
+              (UnaryOp Deref
+                (VarRef __ca_0))
+              (BinaryOp Add
+                (LValueToRValue
+                  (UnaryOp Deref
+                    (VarRef __ca_0)))
+                (Convert
+                  (VarRef __cr_1))))))
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef this))))))))
+  (Function V<double>::~V<double>
+    (Returns (Void))
+    (Param this (Pointer (Struct V<double>)))
+    (Body
+      (Block)))
+  (Function V<int>::~V<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct V<int>)))
+    (Body
+      (Block)))
+  (Entry main))

@@ -1,0 +1,62 @@
+// #1259 — [class.pre]/2: inside a class TEMPLATE INSTANCE the bare
+// injected-class-name `C` denotes `C<int>` in every TYPE position, not
+// just the ones `substitute()` happens to rewrite. Before the fix the
+// IR type lowerer answered the bare name from the scope walk, which
+// left the instance's class scope (nothing is registered there under
+// `C` but the ctor) and hit the PRIMARY template's ClassDecl — a
+// Declaration with no ir::Class — so the type lowered to null.
+//
+// `new C(v)` was the loud case (`Placeholder "new: type didn't lower"`,
+// the issue's repro); the others are pinned here so a future change to
+// the substitution-side type-slot lists cannot silently unfix them.
+
+template <class T>
+struct C {
+    struct inner { int q; };
+    T v;
+    C* next = nullptr;                      // C* member field
+    C(T x) : v(x) {}
+    C* heap() const { return new C(v); }    // new with the injected name
+    C& self() { return *this; }             // C& return type
+    template <class U>
+    C& add(U u) { v = v + (T)u; return *this; }   // C& from a member TEMPLATE
+    bool same(const C& o) const { return o.v == v; }   // const C& parameter
+    T loc() const { C tmp(v); return tmp.v; }          // local C tmp
+    int sz() const { return (int)sizeof(C) > 0 ? 1 : 0; }   // sizeof(C)
+    C* cast(void* p) const { return static_cast<C*>(p); }   // static_cast<C*>
+    typename C::inner mk() const {                          // typename C::inner
+        typename C::inner i;
+        i.q = 7;
+        return i;
+    }
+    struct It { C* owner; };                // nested class naming the outer
+};
+
+template <class T>
+struct D : C<T> {                           // derived template's own injected name
+    D(T x) : C<T>(x) {}
+    D* me() { return this; }
+};
+
+int main() {
+    C<int> a(5);
+    C<int>* h = a.heap();
+    if (h->v != 5) return 50;               // 50: new C(v)
+    delete h;
+    if (a.self().v != 5) return 51;         // 51: C& return type
+    if (a.add(1).v != 6) return 52;         // 52: C& from a member template
+    if (!a.same(a)) return 53;              // 53: const C& parameter
+    if (a.loc() != 6) return 54;            // 54: local C tmp
+    if (a.sz() != 1) return 55;             // 55: sizeof(C)
+    C<int> b(1);
+    void* p = (void*)&b;
+    if (a.cast(p)->v != 1) return 56;       // 56: static_cast<C*>
+    if (a.mk().q != 7) return 57;           // 57: typename C::inner
+    C<int>::It it;
+    it.owner = &a;
+    if (it.owner->v != 6) return 58;        // 58: C* in a nested class
+    if (a.next != nullptr) return 59;       // 59: C* member field
+    D<int> d(3);
+    if (d.me()->v != 3) return 60;          // 60: the derived template's own name
+    return 42;
+}

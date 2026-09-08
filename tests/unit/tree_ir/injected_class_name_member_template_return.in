@@ -1,0 +1,37 @@
+// #1259 (second shape, #1283's regression 1) — the injected-class-name
+// in the RETURN TYPE of a MEMBER-TEMPLATE instance of a class template.
+//
+// `V<double>::operator+=<int>` is substituted with the member's OWN
+// mapping (`X = int`); the enclosing class's injected-class-name map is
+// not part of that substitution, so the return type stays
+// `ReferenceType(NameRef V -> V@primary)`. The IR type lowerer used to
+// answer that bare `V` from the scope walk, which skipped past the
+// instance's class scope (nothing is registered there under `V` but the
+// ctor) and hit the PRIMARY template's ClassDecl — a Declaration with
+// no ir::Class — so the return type minted a HALF type:
+// `(Returns (Reference ?))`.
+//
+// The pin is the golden's `(Returns (Reference (Struct V<double>)))`,
+// because the program still RAN before the fix: a half-typed reference
+// keeps the reference bit, which is exactly what #1283 removes. This is
+// a type-lowering test, not a behaviour test.
+//
+// The concrete `operator+=(T)` next to the member template is
+// load-bearing: without it the member-template instance takes the
+// ordinary route, where the class's injected map is applied.
+
+template <class T>
+struct V {
+    T v;
+    V(T x) : v(x) {}
+    V& operator+=(T x) { v += x; return *this; }
+    template <class X>
+    V& operator+=(const V<X>& o) { v += o.v; return *this; }
+};
+
+int main() {
+    V<double> a(3.0);
+    V<int> b(5);
+    a += b;
+    return a.v == 8.0 ? 42 : 50;
+}

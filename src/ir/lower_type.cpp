@@ -2434,11 +2434,55 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
         }
         return fallback;
     };
+    // #1259 — [class.pre]/2, the INJECTED-CLASS-NAME of a class template
+    // INSTANCE. Inside `C<int>`'s own members the bare template name `C`
+    // denotes `C<int>`, but nothing in the instance's class scope is
+    // registered under `C`: the instance Declaration is filed at
+    // NAMESPACE scope under its full spelling (`Decl Type C<int>
+    // specialization`), and the only `C` the class scope carries is the
+    // constructor, which `pick_best_class` skips as a Function. The scope
+    // walk below therefore left the class scope, reached namespace scope
+    // and hit the PRIMARY template's ClassDecl — a Declaration with no
+    // `ir::Class`, so `lower_type` returned null. `substitute()` masks
+    // this for most type positions by rewriting the bare name to the
+    // `C<int>` TemplateId, but only where its `parent_is_type_shape` /
+    // decl-type-slot detectors fire, so the positions it misses fell
+    // through: `new C(v)` (the NewExpr type slot is not in the list, and
+    // the resolver then pins the name to the CTOR) and the return type
+    // `C&` of a MEMBER-TEMPLATE instance (whose own substitution carries
+    // only the member's parameters, not the enclosing class's injected
+    // map, leaving the name pinned to the primary). Answering the
+    // injected-class-name from the class scope itself fixes every type
+    // position at once and needs no second copy of "which slots are type
+    // slots".
+    auto injected_class_name_of = [](std::string_view full,
+                                     std::string_view nm) {
+        // `C<int>` / `C<int, A<int>>` — the instance spelling is the
+        // template name followed by the argument list. `full == nm`
+        // (a plain class, or an explicit specialization filed under
+        // the bare name) is already answered by `find_direct`.
+        return full.size() > nm.size()
+               && full.compare(0, nm.size(), nm) == 0
+               && full[nm.size()] == '<';
+    };
     if (name.kind == NodeKind::NameRef) {
         const std::string_view nm = name.text;
         const Declaration* walk_hit = nullptr;
         for (const Scope* s = current_scope_ ? current_scope_ : &st_.root();
              s; s = s->parent) {
+            // The injected-class-name is a member of the class
+            // ([class.pre]/2) and is checked BEFORE the by-name bucket:
+            // a class may not declare a member with its own name, so
+            // there is nothing at this scope for it to shadow.
+            if (s->kind == ScopeKind::Class
+                && s->owning_decl
+                && s->owning_decl->kind == DeclKind::Type
+                && s->owning_decl->ast_node
+                && s->owning_decl->ast_node->kind == NodeKind::ClassDecl
+                && injected_class_name_of(s->owning_decl->name, nm)) {
+                walk_hit = s->owning_decl;
+                break;
+            }
             const auto* hit = s->find_direct(nm);
             if (!hit) continue;
             if (const Declaration* d = pick_best_class(*hit, asking_tu)) {
