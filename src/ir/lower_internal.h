@@ -1713,26 +1713,34 @@ private:
     // `T{}` value-initialises through the default ctor); `cls` has
     // exactly one initializer_list ctor (`pick_il_constructor`); and
     // every element can become E (`il_elems_convertible`, the
-    // [over.match.list]/1 phase-1 element check). `current_fn_` is
-    // required because every builder downstream parks its backing
-    // array and IL object in the enclosing function's locals.
+    // [over.match.list]/1 phase-1 element check).
     //
     // `arg_types` is the caller's already-lowered per-element IR type
     // vector (parallel to the non-null `args.children`) when it has
     // one; pass null and the predicate probes the elements itself.
     //
-    // `at_global_scope` lifts the `current_fn_` requirement for the
-    // NAMESPACE-scope builders (#932): they park the backing array
-    // and the IL object as hidden GLOBALS, so they need no enclosing
-    // function. Before that flag existed `lower_global_initializers`
-    // could not ask this predicate at all and open-coded
-    // `pick_il_constructor` + an element probe + `il_elems_convertible`
-    // itself — a second copy of the rules, which is exactly what this
-    // predicate exists to prevent.
+    // #1251 — WHERE the list sits is NOT part of this question. The
+    // predicate used to also demand an enclosing `current_fn_` unless
+    // the caller passed `at_global_scope` (#932's flag for the two
+    // namespace-scope builders, which park the backing array and the
+    // IL object as hidden GLOBALS). That made phase 1 depend on the
+    // STORAGE the builder happens to use, and the moment a third
+    // function-less context appeared — a DEFAULT MEMBER INITIALIZER,
+    // lowered with `current_fn_ == nullptr` — the same predicate
+    // answered "no il ctor" for it: `std::vector<std::vector<int>>
+    // v_{{1, 2}, {3}}` had its inner `{1, 2}` refused phase 1 by the
+    // element route (`emit_il_backing_elem` -> `list_init_needs_call`
+    // / `emit_member_ctor_call`) and fell to the arity-ranked
+    // `pick_constructor`, i.e. `vector<int>(1, 2)` — verbatim the
+    // pre-#932 bug. The rule is now the one rule: phase 1 runs
+    // wherever a brace list initialises a class, and the BUILDER
+    // chooses its storage (a function's locals, a module-parked slot
+    // `commit_temp` files in `Module::init_temps`, or a hidden
+    // global). A builder that genuinely cannot run without a function
+    // says so at ITS OWN entry, never here.
     Function* select_il_ctor(Class* cls, const Node& args,
                              const std::vector<TypePtr>* arg_types,
-                             Class*& out_il_cls,
-                             bool at_global_scope = false);
+                             Class*& out_il_cls);
 
     // #932 — the same question one level down, for a brace list that
     // initialises a class-typed SLOT rather than a variable: an
@@ -1888,6 +1896,37 @@ private:
         TypePtr target_type, const Node& init_list, Function* il_ctor,
         Class* il_cls,
         std::vector<std::unique_ptr<GlobalVar>>& pending_globals);
+
+    // #1251 — the same `Construct` as `build_global_il_ctor_construct`,
+    // but the `initializer_list` argument is built by the BLOCK-scope
+    // route (`build_il_call_arg_block`): the backing array and the IL
+    // object are ordinary slots declared inside the returned
+    // `ExprBlock`, not hidden module-static globals.
+    //
+    // That distinction is the whole issue. A DEFAULT MEMBER
+    // INITIALIZER is not a namespace-scope object: its IR
+    // (`Class::field_init_ir[i]`) is re-evaluated for EVERY object,
+    // in a fresh `Machine` env with the object bound to
+    // `Class::field_init_this` ([class.mem]/… — an NSDMI runs in each
+    // constructor that does not override it). Borrowing the
+    // namespace-scope builder made the elements a module-static
+    // `__il_garr_N` evaluated ONCE at global-init time and
+    // receiver-blind, so `std::vector<int> v_{a_, 2}` (an element
+    // naming a sibling member) trapped "use of unbound variable" on
+    // the `__minit_this_` receiver, and `std::vector<int> v_{f()}`
+    // called `f` once for ALL objects. Declaring the array inside the
+    // expression makes both fall out: the env is per evaluation, so
+    // the elements are re-evaluated per object and the receiver is in
+    // scope.
+    //
+    // [dcl.init.list]/6 — the backing array is a temporary of the
+    // mem-initializer's full-expression. Nothing destroys it here
+    // (`current_fn_` is null, so the slots park with
+    // `Module::init_temps`); that is the same leak the namespace-scope
+    // route has and is tracked by #1002, not made worse here.
+    IrNodePtr build_il_ctor_construct_expr(
+        TypePtr target_type, const Node& init_list, Function* il_ctor,
+        Class* il_cls);
 
     // #932 — ONE element of a namespace-scope `initializer_list`
     // backing array whose value is itself a brace list against a

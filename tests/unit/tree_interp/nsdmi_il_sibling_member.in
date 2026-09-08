@@ -1,0 +1,41 @@
+// #1251 — a DEFAULT MEMBER INITIALIZER spelled as a brace list against a
+// class with an `initializer_list` constructor is evaluated in the
+// OBJECT's context ([class.mem]): an element may name an earlier sibling
+// member, spelled bare or through `this->`, and each object sees ITS OWN
+// value. Before the fix the leg borrowed the namespace-scope builder, so
+// the elements lived in a module-static `__il_garr_N` evaluated once at
+// global-init time with no receiver bound: `v_{a_, 2}` trapped
+// "use of unbound variable" on the synthesized `__minit_this_`.
+#include <vector>
+
+struct C {
+    int a_ = 5;
+    std::vector<int> v_{a_, 2};
+};
+
+struct T {
+    int a_ = 9;
+    std::vector<int> v_{this->a_, 4};        // the explicit `this->` spelling
+};
+
+struct P {
+    int a_;
+    std::vector<int> v_{a_, 2};
+    P(int a) : a_(a) {}                      // the NSDMI runs AFTER `a_`
+};
+
+int main() {
+    C c;
+    if (c.v_.size() != 2) return 50;         // 50: sibling-member list size
+    if (c.v_[0] != 5) return 51;             // 51: the sibling's value
+    if (c.v_[1] != 2) return 52;             // 52: the constant element
+
+    T t;
+    if (t.v_.size() != 2 || t.v_[0] != 9 || t.v_[1] != 4) return 53;  // 53: `this->a_`
+
+    P p1(11);
+    P p2(22);
+    if (p1.v_[0] != 11) return 54;           // 54: object 1 sees its own `a_`
+    if (p2.v_[0] != 22) return 55;           // 55: object 2 sees its own `a_`
+    return 42;
+}

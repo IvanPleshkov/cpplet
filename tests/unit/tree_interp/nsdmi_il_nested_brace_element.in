@@ -1,0 +1,69 @@
+// #1251 — a NESTED brace element inside a brace-list NSDMI reaches
+// [over.match.list]/1 phase 1 like every other spelling of the same
+// initialisation. `select_il_ctor` used to refuse whenever there was no
+// enclosing `current_fn_` (unless the caller passed `at_global_scope`),
+// so the element route of an NSDMI's backing array —
+// `emit_il_backing_elem` -> `list_init_needs_call` /
+// `emit_member_ctor_call` — was denied phase 1 and fell to the
+// arity-ranked `pick_constructor`: the inner `{1, 2}` became
+// `std::vector<int>(1, 2)`, a ONE-element vector holding 2. That is
+// verbatim the pre-#932 bug, re-created for default member
+// initializers. The block-scope and namespace-scope twins below are the
+// controls: they were always right and must stay right.
+#include <vector>
+#include <utility>
+
+struct W { int x; W(int v) : x(v) {} };
+
+struct Nested  { std::vector<std::vector<int>> v_{{1, 2}, {3}}; };
+struct NestedEq{ std::vector<std::vector<int>> v_ = {{1, 2}, {3}}; };   // the `= {…}` spelling
+struct Pairs   { std::vector<std::pair<int, int>> v_{{1, 2}, {3, 4}}; };
+struct Conv    { std::vector<W> v_{{1}, {2}}; };  // no il ctor on W -> phase 2 -> W(1)
+struct Deep    { std::vector<std::vector<std::vector<int>>> v_{{{1, 2}, {3}}, {{4}}}; };
+// The nested element AND the receiver in one shape: an inner element
+// naming a sibling member. Wrong on the prefix too (the module-static
+// `__il_garr_` was receiver-blind), so this line is the one that fails
+// on BOTH the pre-#1251 binary and on an incomplete fix.
+struct Sib     { int a_ = 7; std::vector<std::vector<int>> v_{{a_, 2}, {3}}; };
+
+std::vector<std::vector<int>> g_nested{{1, 2}, {3}};                   // namespace-scope control
+
+int main() {
+    Nested n;
+    if (n.v_.size() != 2) return 50;              // 50: outer size
+    if (n.v_[0].size() != 2) return 51;           // 51: inner {1,2} is phase 1, not vector(1,2)
+    if (n.v_[0][0] != 1 || n.v_[0][1] != 2) return 52;   // 52: inner values
+    if (n.v_[1].size() != 1 || n.v_[1][0] != 3) return 53;  // 53: second inner list
+
+    NestedEq e;
+    if (e.v_.size() != 2 || e.v_[0].size() != 2) return 54;   // 54: `= {…}` form
+    if (e.v_[0][1] != 2 || e.v_[1][0] != 3) return 55;        // 55: `= {…}` values
+
+    Pairs p;
+    if (p.v_.size() != 2) return 56;              // 56: pair list size
+    if (p.v_[0].first != 1 || p.v_[0].second != 2) return 57;   // 57: pair has NO il ctor -> phase 2
+    if (p.v_[1].first != 3 || p.v_[1].second != 4) return 58;   // 58: second pair
+
+    Conv c;
+    if (c.v_.size() != 2) return 59;              // 59: {1},{2} are two elements, not one
+    if (c.v_[0].x != 1 || c.v_[1].x != 2) return 60;            // 60: each ran W(int)
+
+    Deep d;
+    if (d.v_.size() != 2) return 61;              // 61: three-level nest, outer
+    if (d.v_[0].size() != 2 || d.v_[0][0].size() != 2) return 62;   // 62: middle + innermost
+    if (d.v_[0][0][1] != 2 || d.v_[0][1][0] != 3) return 63;        // 63: innermost values
+    if (d.v_[1].size() != 1 || d.v_[1][0][0] != 4) return 64;       // 64: second branch
+
+    // Block-scope twin — the route that was always right.
+    std::vector<std::vector<int>> l{{1, 2}, {3}};
+    if (l.size() != 2 || l[0].size() != 2 || l[0][1] != 2) return 65;   // 65: block-scope control
+
+    if (g_nested.size() != 2 || g_nested[0].size() != 2) return 66;     // 66: namespace-scope control
+    if (g_nested[0][1] != 2 || g_nested[1][0] != 3) return 67;          // 67: namespace-scope values
+
+    Sib sb;
+    if (sb.v_.size() != 2) return 68;             // 68: sibling-reading nested list, outer
+    if (sb.v_[0].size() != 2) return 69;          // 69: inner {a_, 2} is phase 1
+    if (sb.v_[0][0] != 7 || sb.v_[0][1] != 2) return 70;   // 70: the sibling member's value
+    return 42;
+}

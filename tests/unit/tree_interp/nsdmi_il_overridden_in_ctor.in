@@ -1,0 +1,28 @@
+// #1251 — a brace-list NSDMI is evaluated only in the constructors that
+// do NOT override it with a mem-initializer ([class.base.init]/9). The
+// per-object lowering must keep that split: `C()` runs the list (and its
+// sibling-member element), `C(int)` runs `v_(n)` instead and the list's
+// elements are never evaluated for that object.
+#include <vector>
+
+static int calls = 0;
+int f() { return ++calls; }
+
+struct C {
+    int a_ = 5;
+    std::vector<int> v_{a_, f()};
+    C() = default;                    // keeps the NSDMI
+    C(int n) : a_(0), v_(n) {}        // overrides it
+};
+
+int main() {
+    C d;
+    if (d.v_.size() != 2) return 50;       // 50: the default ctor ran the list
+    if (d.v_[0] != 5) return 51;           // 51: through the sibling member
+    if (calls != 1) return 52;             // 52: one element evaluation
+
+    C o(3);
+    if (o.v_.size() != 3) return 53;       // 53: `v_(3)` won
+    if (calls != 1) return 54;             // 54: the list was NOT evaluated
+    return 42;
+}

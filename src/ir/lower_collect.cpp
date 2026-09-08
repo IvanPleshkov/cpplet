@@ -2754,9 +2754,15 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     // every in-body and argument route picked the template.
     //
     // `allow_udc_leg=false`: the #544 leg's conversion is run for real
-    // by `maybe_convert_arg_via_ctor`, which gates on `current_fn_` —
-    // there is none at namespace scope, so crowning a ctor that needs a
-    // user-defined conversion would pass the argument unconverted.
+    // by `maybe_convert_arg_via_ctor`, and this route used to be unable
+    // to run it at all, because that funnel refused outright when
+    // `current_fn_` is null — so crowning a ctor that needs a
+    // user-defined conversion would have passed the argument
+    // unconverted. #1251 removed that refusal (the builder emits one
+    // self-contained `ExprBlock` and `commit_temp` already parks a
+    // function-less temp with the module), so the leg is no longer
+    // BLOCKED here; it stays off because opening it is a widening of
+    // the declared-object selector that nothing has measured yet.
     Node synth_holder;
     synth_holder.kind = NodeKind::ArgList;
     synth_holder.start_loc = site.start_loc;
@@ -2914,15 +2920,16 @@ void Lowerer::lower_global_initializers() {
             // #932 — through the SHARED predicate. This site used to
             // pair `pick_il_constructor` with its own copy of the
             // element probe and `il_elems_convertible`, i.e. a second
-            // spelling of the rules `select_il_ctor` exists to hold;
-            // it can ask the real one now that the predicate knows a
-            // namespace-scope caller needs no `current_fn_`.
+            // spelling of the rules `select_il_ctor` exists to hold.
+            // #1251 retired the `at_global_scope` flag it was given
+            // then: phase 1 never depended on where the list sits,
+            // only on the list and the class — the STORAGE question
+            // belongs to the builder chosen below.
             Class* il_cls = nullptr;
             Function* il_ctor =
                 designated ? nullptr
                            : select_il_ctor(gv->type->class_def, il,
-                                            /*arg_types=*/nullptr, il_cls,
-                                            /*at_global_scope=*/true);
+                                            /*arg_types=*/nullptr, il_cls);
             if (il_ctor && il_cls && il_ctor->body) {
                 if (auto out = build_global_il_ctor_construct(
                         gv->type, il, il_ctor, il_cls, pending_il_globals)) {
@@ -4497,16 +4504,9 @@ void Lowerer::lower_member_initializers() {
             Class* field_cls = (field_t && field_t->kind == TypeKind::Struct)
                                   ? field_t->class_def : nullptr;
             // #1243 — [over.match.list]/1 phase 1 for a DEFAULT MEMBER
-            // INITIALIZER spelled with a brace list. KNOWN LIMIT (#1251):
-            // the builder borrowed below is the NAMESPACE-SCOPE one, so
-            // the backing array is a module-static `__il_garr_N`,
-            // evaluated ONCE and receiver-blind — complete for a
-            // CONSTANT element list (the rung's `{nullptr}`, `{7}`);
-            // an element naming a sibling member traps loudly, a
-            // side-effecting element runs once for every object, a
-            // converting element still fails. Per-constructor lowering
-            // with the block-scope builder is #1251. (`std::vector<int>
-            // v_{7};`, `std::vector<const D*> reg_ = {nullptr};`). The
+            // INITIALIZER spelled with a brace list.
+            // (`std::vector<int> v_{7};`,
+            // `std::vector<const D*> reg_ = {nullptr};`). The
             // local-variable route (lower_call.cpp's four #853 sites)
             // and the namespace-scope route (#929, `lower_global_
             // initializers`) both give an `initializer_list` ctor first
@@ -4520,10 +4520,32 @@ void Lowerer::lower_member_initializers() {
             // table.h:188). Same selector, same builders as the two
             // routes that were right: `select_il_ctor` (#860/#932 owns
             // the spelling gate, the ctor shape and the element
-            // viability) then `build_global_il_ctor_construct` (#929),
-            // which parks the backing array as a hidden global —
-            // required here because an NSDMI is lowered with no
-            // `current_fn_`, exactly like a namespace-scope global.
+            // viability) then a builder.
+            //
+            // #1251 — the BUILDER is the block-scope one
+            // (`build_il_ctor_construct_expr` -> the #853 sites'
+            // `build_il_call_arg_block`), NOT `build_global_il_ctor_
+            // construct`. An NSDMI is not a namespace-scope object:
+            // this IR is re-evaluated for EVERY object, in a fresh env
+            // with the receiver bound (`Class::field_init_this`), so
+            // the backing array belongs INSIDE the expression. As a
+            // hidden module-static global it was evaluated once at
+            // global-init time and receiver-blind: `v_{a_, 2}` (an
+            // element naming a sibling member) trapped "use of unbound
+            // variable" on `__minit_this_`, and `v_{f()}` called `f`
+            // ONCE for every object of the class. The global builder
+            // stays for namespace-scope objects only.
+            //
+            // Moving the BUILDER is only half of it: the SELECTOR used
+            // to refuse phase 1 outright when there is no enclosing
+            // `current_fn_` unless the caller passed `at_global_scope`,
+            // so borrowing the block-scope builder here handed the
+            // nested-element route (`emit_il_backing_elem` ->
+            // `list_init_needs_call` / `emit_member_ctor_call`) a "no
+            // il ctor" answer and `v_{{1, 2}, {3}}`'s inner list became
+            // `vector<int>(1, 2)`. That flag is retired: phase 1 is a
+            // question about the LIST and the CLASS, never about where
+            // the lowering stands (`select_il_ctor`, lower_internal.h).
             if (!ir && field_cls && ast->kind == NodeKind::InitList
                 && !ast->children.empty()) {
                 bool designated = false;
@@ -4538,13 +4560,25 @@ void Lowerer::lower_member_initializers() {
                     designated ? nullptr
                                : select_il_ctor(field_cls, *ast,
                                                 /*arg_types=*/nullptr,
-                                                il_cls,
-                                                /*at_global_scope=*/true);
+                                                il_cls);
                 if (il_ctor && il_cls && il_ctor->body) {
-                    ir = build_global_il_ctor_construct(
-                        field_t, *ast, il_ctor, il_cls,
-                        pending_il_globals);
+                    ir = build_il_ctor_construct_expr(field_t, *ast,
+                                                      il_ctor, il_cls);
                 }
+                // #1251 — NOT extended to a member whose OWN type is
+                // `std::initializer_list<E>` (`struct M {
+                // std::initializer_list<int> il_{1, 2, 3}; };`). The
+                // block-scope builder can build it, but the program is
+                // ILL-FORMED: [dcl.init.list]/6 gives the backing array
+                // the lifetime of the mem-initializer's full-expression,
+                // so the member dangles from the moment the constructor
+                // finishes, and clang and gcc both reject it ("backing
+                // array … is a temporary object whose lifetime would be
+                // shorter than the lifetime of the constructed object").
+                // Building it would trade today's loud refusal (the
+                // aggregate leg's Placeholder, since `initializer_list`
+                // has user-declared constructors) for a silent dangling
+                // member. The refusal stays.
             }
             // #1271 — half (a): [dcl.init.list]/3 for a DEFAULT MEMBER
             // INITIALIZER spelled `U m_{3, 4}`. This leg is the

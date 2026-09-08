@@ -397,10 +397,4 @@
     (Param this (Pointer (Struct initializer_list<int>)))
     (Body
       (Block)))
-  (GlobalVar __il_garr_1 (Array (Int 32 signed) 1)
-    (Construct ?
-      (IntConst 7)))
-  (GlobalVar __il_garr_4 (Array (Int 32 signed) 1)
-    (Construct ?
-      (IntConst 7)))
   (Entry main))

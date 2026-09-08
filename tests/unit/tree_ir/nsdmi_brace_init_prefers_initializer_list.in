@@ -1,22 +1,25 @@
 // #1243 — the IR shape behind the behavioural pin of the same name. A
 // DEFAULT MEMBER INITIALIZER spelled with a BRACE list runs
 // [over.match.list]/1 phase 1: the class's `initializer_list` ctor gets
-// first refusal, and the member's init is built the way a namespace-scope
-// `U g{7};` is (#929) — a `Construct` over an `initializer_list<int>`
-// whose elements live in a hidden `__il_garr_N` backing GLOBAL. Hidden
-// globals are the reason: an NSDMI is lowered with no enclosing function,
-// so the block-scope builders (which park the array in the function's
-// locals) cannot be used. Before the fix this route had NO phase 1 and
-// handed `{7}` on as a POSITIONAL argument list, so the arity-matched
-// `U(int)` won.
+// first refusal. Before #1243 this route had NO phase 1 and handed `{7}`
+// on as a POSITIONAL argument list, so the arity-matched `U(int)` won.
 //
-// `Class::field_init_ir` is not part of the dump, so what the golden PINS
-// is the phase-1 signature that is: exactly TWO `__il_garr_*` array
-// globals — one for `HasBrace`'s `{7}` and one for `HasEqList`'s `= {7}`,
-// and NONE for the three rows that must keep running `U(int)` (a
-// mem-initializer's parentheses, a copy-init from an `int`, the local
-// `U p(7)`). On the pre-fix binary there are none at all. Zero
-// Placeholders anywhere.
+// #1251 — the builder is now the BLOCK-scope one, so the whole
+// initializer lives inside `Class::field_init_ir`, which the dump does
+// not print (#1268). The golden used to pin phase 1 through the two
+// hidden `__il_garr_*` backing GLOBALS the namespace-scope builder minted
+// for it; those are gone, and with them the last visible trace of this
+// route. The positive pin therefore lives in the behavioural twin of the
+// same name and in `tests/unit/tree_interp/nsdmi_il_*`.
+//
+// What this golden still pins is the NEGATIVE half, which is exactly what
+// #1251 was: NO `__il_garr_*` global anywhere — an NSDMI must never
+// borrow the namespace-scope builder again (as a module-static array it
+// was evaluated once for the whole program and could not see the object
+// under construction) — the three rows that must keep running `U(int)`
+// lowering as real `Call U` sites (a mem-initializer's parentheses, a
+// copy-init from an `int`, the local `U p(7)`), and zero Placeholders
+// anywhere.
 #include <initializer_list>
 
 struct U {

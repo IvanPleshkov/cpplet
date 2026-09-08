@@ -1,0 +1,41 @@
+// #1251 — the other two spellings of list-initialisation that appear
+// inside a DEFAULT MEMBER INITIALIZER, i.e. with no enclosing
+// `current_fn_`. Once `select_il_ctor` stopped asking where the list
+// sits, the two remaining "needs an enclosing function" gates were the
+// BUILDERS' own, and both were stale for the same reason: everything
+// they mint has its `VarDecl` INSIDE the block they return, and
+// `commit_temp` parks a function-less slot with the module
+// (`Module::init_temps`), re-bound on every evaluation of the NSDMI.
+//
+//   * `new std::vector<int>{1, 2, 3}` — `build_il_new_block` refused,
+//     so the heap object came from the arity-ranked `pick_constructor`:
+//     `vector<int>(1, 2)`, size 1.
+//   * `take({1, 2, 3})` at a by-value `std::vector<int>` parameter —
+//     `lower_call_args`' il arm was gated too, and the prvalue fallback
+//     right below it is guarded on `!il_ctor`, so the argument fell all
+//     the way to `lower_expr(InitList)`.
+//
+// The block-scope twins are the controls.
+#include <vector>
+
+static int take(std::vector<int> v) { return (int)v.size() * 10 + v[2]; }
+
+struct Nw  { std::vector<int>* p_ = new std::vector<int>{1, 2, 3}; };
+struct Arg { int n_ = take({1, 2, 3}); };
+
+int main() {
+    Nw w;
+    if (w.p_->size() != 3) return 50 + (int)w.p_->size();   // 50+: `new T{…}` in an NSDMI
+    if ((*w.p_)[0] != 1 || (*w.p_)[2] != 3) return 54;      // 54: its element values
+    delete w.p_;
+
+    Arg a;
+    if (a.n_ != 33) return 55;                              // 55: `f({…})` in an NSDMI
+
+    // Controls — the same two spellings with an enclosing function.
+    std::vector<int>* lp = new std::vector<int>{1, 2, 3};
+    if (lp->size() != 3 || (*lp)[2] != 3) return 56;        // 56: block-scope `new T{…}`
+    delete lp;
+    if (take({1, 2, 3}) != 33) return 57;                   // 57: block-scope `f({…})`
+    return 42;
+}

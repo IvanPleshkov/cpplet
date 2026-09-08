@@ -1439,8 +1439,7 @@ bool Lowerer::il_elems_convertible(const Node& args,
 // list-initialisation spellings ask.
 Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
                                   const std::vector<TypePtr>* arg_types,
-                                  Class*& out_il_cls,
-                                  bool at_global_scope) {
+                                  Class*& out_il_cls) {
     out_il_cls = nullptr;
     if (!cls) return nullptr;
     // [dcl.init]/16 — only the BRACE spelling is list-initialisation,
@@ -1450,10 +1449,6 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
     if (args.kind != NodeKind::InitList || args.children.empty()) {
         return nullptr;
     }
-    // Every BLOCK-scope builder parks its backing array and IL object
-    // in the enclosing function's locals; the namespace-scope ones
-    // park hidden globals instead and say so (#932).
-    if (!at_global_scope && !current_fn_) return nullptr;
     Class* il_cls = nullptr;
     Function* il_ctor = pick_il_constructor(cls, il_cls);
     if (!il_ctor || !il_cls) return nullptr;
@@ -1898,6 +1893,45 @@ IrNodePtr Lowerer::build_global_il_ctor_construct(
 }
 
 // See declaration in lower_internal.h.
+IrNodePtr Lowerer::build_il_ctor_construct_expr(TypePtr target_type,
+                                                const Node& init_list,
+                                                Function* il_ctor,
+                                                Class* il_cls) {
+    if (!il_ctor || !il_cls || !target_type || !target_type->class_def) {
+        return nullptr;
+    }
+    TypePtr il_type = module_->types.struct_of(il_cls);
+    if (!il_type) return nullptr;
+    // `ExprBlock(VarDecl __il_arg_arr, <element assigns>,
+    //            VarDecl __il_tmp, <field fills>, VarRef __il_tmp)` —
+    // the SAME builder the four #853 call-argument sites use, so the
+    // element lowering (the ownership funnel, the nested-brace leg)
+    // has exactly one spelling.
+    IrNodePtr il_obj = build_il_call_arg_block(init_list, il_type);
+    if (!il_obj) return nullptr;
+
+    // The object the ctor constructs into, exactly as
+    // `build_global_il_ctor_construct` shapes it (class_ref + callee +
+    // var_ref + args) — the interpreter's `Construct` arm binds the
+    // slot in the evaluating env, so it is per-object here too.
+    Variable* tmp = mint_temp(
+        target_type, init_list, SlotPolicy::ConsumerOwns,
+        TempSpec{"__il_minit_", /*numbered=*/true, /*is_temp=*/false});
+
+    auto cn = make_node(IrKind::Construct, init_list);
+    cn->class_ref = target_type->class_def;
+    cn->callee = il_ctor;
+    cn->var_ref = tmp;
+    cn->type = target_type;
+    // `pick_il_constructor` only ever accepts a BY-VALUE
+    // `initializer_list<E>` param — same binding as the two builders
+    // above.
+    cn->children.push_back(to_rvalue(std::move(il_obj)));
+    append_ctor_default_args(*cn, *il_ctor, 1);
+    return cn;
+}
+
+// See declaration in lower_internal.h.
 IrNodePtr Lowerer::build_global_list_init_element(
         TypePtr elem, const Node& elem_ast,
         std::vector<std::unique_ptr<GlobalVar>>& pending_globals) {
@@ -1917,8 +1951,7 @@ IrNodePtr Lowerer::build_global_list_init_element(
     if (!designated) {
         Class* sub_il = nullptr;
         Function* sub_ctor = select_il_ctor(ec, elem_ast,
-                                            /*arg_types=*/nullptr, sub_il,
-                                            /*at_global_scope=*/true);
+                                            /*arg_types=*/nullptr, sub_il);
         if (sub_ctor && sub_il && sub_ctor->body) {
             if (auto out = build_global_il_ctor_construct(
                     elem, elem_ast, sub_ctor, sub_il, pending_globals)) {
@@ -2178,7 +2211,14 @@ IrNodePtr Lowerer::build_il_new_block(const Node& n, IrNodePtr& new_node,
                                       Function* il_ctor, Class* il_cls,
                                       std::int64_t mode) {
     if (!new_node || new_node->kind != IrKind::New) return nullptr;
-    if (!il_ctor || !il_cls || !current_fn_) return nullptr;
+    // #1251 — no `current_fn_` requirement: the only storage this
+    // builder mints is `build_il_call_arg_block`'s backing array and IL
+    // object, whose `VarDecl`s live INSIDE the returned ExprBlock;
+    // `commit_temp` parks the slots with the module when there is no
+    // function. Without this, `struct S { std::vector<int>* p_ = new
+    // std::vector<int>{1, 2, 3}; };` fell to the arity-ranked
+    // `pick_constructor` and allocated `vector<int>(1, 2)`.
+    if (!il_ctor || !il_cls) return nullptr;
     TypePtr ptr_t = new_node->type;
     if (!ptr_t) return nullptr;
     TypePtr il_type = module_->types.struct_of(il_cls);
@@ -3619,6 +3659,16 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     // lvalue as the ctor's `this`. Falling THROUGH on a failed build
     // is deliberate: it leaves the shape on the pre-#932 path rather
     // than failing the whole aggregate.
+    //
+    // #1251 — this is also the site the same bug came back at when the
+    // NSDMI route started building its backing array here: the
+    // predicate below used to refuse whenever there was no enclosing
+    // `current_fn_`, which is exactly how a default member initializer
+    // is lowered, so `struct N { std::vector<std::vector<int>>
+    // v_{{1, 2}, {3}}; };` lost phase 1 on its INNER element. Nothing
+    // in this builder needs a function — `build_il_call_arg_block`
+    // parks its slots with the module when there is none — so the
+    // predicate stopped asking.
     {
         Class* il_cls = nullptr;
         Function* il_ctor = select_il_ctor(member_cls, init_list,

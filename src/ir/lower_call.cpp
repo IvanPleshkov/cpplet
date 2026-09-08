@@ -4079,6 +4079,27 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
 //
 // The temp joins the enclosing block's locals, so it lives until block
 // exit — long enough for a `const S&` parameter to keep pointing at it.
+//
+// #1251 — this used to refuse outright when `current_fn_` is null, on
+// the reading that "there is no block to park the temp in". That is not
+// what the builder needs: everything it emits is ONE self-contained
+// `ExprBlock(VarDecl tmp, ExprStmt(Call ctor, &tmp, arg), VarRef tmp)`,
+// and `commit_temp` already routes a slot minted with no enclosing
+// function to `Module::init_temps` — the interpreter binds it in
+// whichever env evaluates the block, which for a default member
+// initializer is the fresh per-object env `eval_standalone` pushes. The
+// refusal was therefore a silent WRONG ANSWER, not a safety net: at the
+// one lowering pass that really has no function (`lower_member_
+// initializers`, which nulls `current_fn_` on purpose) a converting
+// element reached its class slot RAW — `std::vector<W> v_{1, 2}` with
+// `W(int)` put the bare ints in the backing array and the first member
+// read trapped "FieldAccess parent is not a struct value", while the
+// namespace-scope twin `std::vector<W> g{1, 2};` converted correctly
+// only because `lower_global_initializers` runs with `lower_bodies`'
+// LAST `current_fn_` still set (see "Other bugs" of #1251). The gate is
+// gone; the other null-`current_fn_` site (`emit_aggregate_nsdmi_
+// assigns`) reaches this only with SCALAR targets, which the caller's
+// Struct check declines before the call.
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
                                    ConvInit init_ctx, const Node* arg_ast) {
@@ -4089,7 +4110,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // value-category read are written against it) and hands the
     // returned expression here instead.
     const Node& deduce_src = arg_ast ? *arg_ast : src;
-    if (!arg || !arg->type || !class_t || !current_fn_) return false;
+    if (!arg || !arg->type || !class_t) return false;
     if (class_t->kind != TypeKind::Struct || !class_t->class_def) return false;
     TypePtr probe_t = arg->type;
     switch (probe_t->kind) {
@@ -4625,10 +4646,21 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                         ? nullptr
                         : select_il_ctor(param_t->class_def, *a,
                                          /*arg_types=*/nullptr, il_cls);
-                if (il_ctor && current_fn_) {
+                if (il_ctor) {
                     // #630 — full-expression temp; registered only
                     // once the builder commits (below), so the mint is
-                    // `ConsumerOwns` (#1050 B8).
+                    // `ConsumerOwns` (#1050 B8). #1251 — no
+                    // `current_fn_` requirement: `commit_temp` parks a
+                    // function-less temp with the module and the
+                    // builder's `VarDecl`s are INSIDE the block, so a
+                    // brace argument in a default member initializer
+                    // (`struct A { int n_ = take({1, 2, 3}); };`)
+                    // builds the same way. It used to fall past both
+                    // this arm and the `!il_ctor` prvalue arm below
+                    // into `lower_expr(InitList)`, i.e. a Placeholder
+                    // (or, before phase 1 reached this context at all,
+                    // an aggregate write of the elements into the
+                    // container's own private fields).
                     Variable* tmp = mint_temp(param_t, *a,
                                               SlotPolicy::ConsumerOwns);
                     if (auto blk = build_il_ctor_call_block(

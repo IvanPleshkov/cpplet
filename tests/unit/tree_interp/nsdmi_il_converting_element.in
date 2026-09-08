@@ -1,0 +1,36 @@
+// #1251 — an element of a brace-list NSDMI that needs a CONVERTING
+// constructor to become the `initializer_list`'s element type is
+// converted, exactly as the namespace-scope twin `std::vector<W> g{1, 2};`
+// already was. `convert_arg_via_ctor` refused outright when there is no
+// enclosing function, which is precisely the case a default member
+// initializer is lowered in, so the raw `int` landed in the `W` slot of
+// the backing array and the first member read trapped "FieldAccess parent
+// is not a struct value".
+#include <vector>
+#include <string>
+
+struct W { int x; W(int v) : x(v) {} };
+
+struct H { std::vector<W> v_{1, 2}; };
+struct S { std::vector<std::string> v_{"a", "bc"}; };
+
+// The namespace-scope twins, unchanged by the fix — the global builder
+// stays for namespace-scope objects.
+std::vector<W> gw{1, 2};
+std::vector<std::string> gs{"a", "bc"};
+
+int main() {
+    H h;
+    if (h.v_.size() != 2) return 50;         // 50: converted list size
+    if (h.v_[0].x != 1) return 51;           // 51: first element ran W(int)
+    if (h.v_[1].x != 2) return 52;           // 52: second element ran W(int)
+
+    S s;
+    if (s.v_.size() != 2) return 53;         // 53: string list size
+    if (s.v_[0].size() != 1) return 54;      // 54: "a" became a std::string
+    if (s.v_[1].size() != 2) return 55;      // 55: "bc" became a std::string
+
+    if (gw.size() != 2 || gw[1].x != 2) return 56;      // 56: global twin
+    if (gs.size() != 2 || gs[1].size() != 2) return 57; // 57: global twin
+    return 42;
+}

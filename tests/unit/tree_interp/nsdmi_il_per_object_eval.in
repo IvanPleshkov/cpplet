@@ -1,0 +1,30 @@
+// #1251 — a brace-list NSDMI whose element has SIDE EFFECTS is evaluated
+// once per OBJECT, not once per program ([class.mem]: the initializer runs
+// in every constructor that does not override it). The pre-fix leg parked
+// the elements in a module-static `__il_garr_N` global, so `f()` ran once
+// at global-init time and every object shared the same backing array.
+// Also pins the two other object shapes the global builder could not
+// distinguish: a TEMPORARY and an ARRAY of the class.
+#include <vector>
+
+static int calls = 0;
+int f() { return ++calls; }
+
+struct L { std::vector<int> v_{f()}; };
+
+int main() {
+    { L x; L y; }
+    if (calls != 2) return 50;               // 50: one evaluation per object
+
+    calls = 0;
+    if (L{}.v_.size() != 1) return 51;       // 51: a temporary is an object too
+    if (calls != 1) return 55;               // 55: the temporary evaluated it
+
+    calls = 0;
+    { L arr[2]; if (arr[0].v_.size() != 1) return 52; }  // 52: element built
+    if (calls != 2) return 53;               // 53: once per array element
+
+    calls = 0;
+    { L a; if (a.v_[0] != 1) return 54; }    // 54: the element's own value
+    return 42;
+}
