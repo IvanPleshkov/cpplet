@@ -392,36 +392,41 @@ struct atomic_ref : __atomic_ref_base<T> {
 // primary (store/load/exchange/CAS) until a partial specialisation for it
 // is added.
 //
-// These three derive DIRECTLY from `__atomic_ref_base<FP>`. The shared
-// helper the shape asks for --
-//     template<class T> struct __atomic_ref_arith : __atomic_ref_base<T> {
-//         fetch_add / fetch_sub / operator+= / operator-=
-//     };
-//     template<> struct atomic_ref<float> : __atomic_ref_arith<float> { ... };
-// -- is BLOCKED on a cpplet lookup gap: a member inherited from a
-// GRANDparent class template is not found ("method not found" Placeholder;
-// three-line repro in the #1284 report). Restore the helper and drop the
-// four duplicated arithmetic bodies below when that is fixed.
+// The three specialisations share `__atomic_ref_arith<FP>`, which sits
+// on `__atomic_ref_base<FP>` — a three-level chain
+// (`atomic_ref<float> : __atomic_ref_arith<float> : __atomic_ref_base<float>`)
+// that was BLOCKED until #1300 (a member inherited from a GRANDPARENT
+// class template was not found): #1284 had each specialisation derive
+// directly from the base with the four arithmetic bodies duplicated;
+// restored with #1300's landing, pinned by tests/std/atomic/
+// atomic_ref_arith_specs.
+template<class T>
+struct __atomic_ref_arith : __atomic_ref_base<T> {
+    using __atomic_ref_base<T>::__atomic_ref_base;
+    using __atomic_ref_base<T>::p_;
+    using difference_type = T;
+    T fetch_add(T arg, memory_order = memory_order_seq_cst) const noexcept {
+        T old = *p_; *p_ = *p_ + arg; return old;
+    }
+    T fetch_sub(T arg, memory_order = memory_order_seq_cst) const noexcept {
+        T old = *p_; *p_ = *p_ - arg; return old;
+    }
+    T operator+=(T arg) const noexcept { return fetch_add(arg) + arg; }
+    T operator-=(T arg) const noexcept { return fetch_sub(arg) - arg; }
+};
+
 #define _STD_ATOMIC_REF_FP_SPEC(FP) \
-template<> struct atomic_ref<FP> : __atomic_ref_base<FP> { \
+template<> struct atomic_ref<FP> : __atomic_ref_arith<FP> { \
     using value_type = FP; \
-    using difference_type = value_type; /* [atomics.ref.float]; #1284 review */ \
+    using difference_type = value_type; \
     static constexpr size_t required_alignment = alignof(FP); \
     static constexpr bool is_always_lock_free = false; \
-    using __atomic_ref_base<FP>::__atomic_ref_base; \
-    using __atomic_ref_base<FP>::p_; \
+    using __atomic_ref_arith<FP>::__atomic_ref_arith; \
+    using __atomic_ref_arith<FP>::p_; \
     atomic_ref(const atomic_ref&) noexcept = default; \
     atomic_ref& operator=(const atomic_ref&) = delete; \
     FP operator=(FP desired) const noexcept { store(desired); return desired; } \
     operator FP() const noexcept { return load(); } \
-    FP fetch_add(FP arg, memory_order = memory_order_seq_cst) const noexcept { \
-        FP old = *p_; *p_ = *p_ + arg; return old; \
-    } \
-    FP fetch_sub(FP arg, memory_order = memory_order_seq_cst) const noexcept { \
-        FP old = *p_; *p_ = *p_ - arg; return old; \
-    } \
-    FP operator+=(FP arg) const noexcept { return fetch_add(arg) + arg; } \
-    FP operator-=(FP arg) const noexcept { return fetch_sub(arg) - arg; } \
 }
 _STD_ATOMIC_REF_FP_SPEC(float);
 _STD_ATOMIC_REF_FP_SPEC(double);
