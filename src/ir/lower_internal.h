@@ -1067,6 +1067,17 @@ private:
                                         TypePtr cls_type,
                                         bool allow_il_ctor = true);
 
+    // #1290 / #1285 — the ONE brace-list-at-a-PARAMETER route:
+    // `f({1, 2, 3})` and `x.operator=({1, 2, 3})` are the same
+    // question, so `lower_call_args` and `lower_overloaded_bin_op`
+    // both ask it here. `param_full` is the parameter's declared type
+    // (references peeled inside); the answer is an `initializer_list`
+    // block, an `[over.match.list]` prvalue, a value-initialised zero,
+    // or nullptr = "not mine, take your generic path". Definition and
+    // the route table: lower_call.cpp.
+    IrNodePtr build_brace_list_for_param(const Node& list,
+                                         TypePtr param_full);
+
     // Walk every dtor body and append `Call(member_dtor, &this->field)`
     // for each class-typed field, in reverse declaration order. Runs
     // after `lower_bodies` so user-written code (including any

@@ -306,7 +306,32 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // The synth `operator<` style takes one explicit parameter
         // (the RHS). The implicit `this` already sits at param 0,
         // so the explicit RHS binds to param index 1.
-        IrNodePtr rhs_ir = lower_expr(rhs_n);
+        //
+        // #1290 — a BRACED RHS (`v = {1, 2, 3};`, `w += {1, 2};`).
+        // [expr.ass]/9 makes `x = {…}` on a class type `x = T{…}`, and
+        // when the class declares `operator=` the assignment is a CALL,
+        // so this braced-init-list is an ordinary ARGUMENT at the
+        // picked operator's parameter — the very shape
+        // `lower_call_args` has routed since #112. It never asked:
+        // `lower_expr` alone has no target type, so `{a, b}` came back
+        // as `Placeholder "multi-element brace-init not yet supported"`
+        // (the trap `std::vector<int> v; v = {1, 2, 3};` died on) and
+        // `{x}` collapsed to the bare element. Ask the shared route,
+        // which reads the target off the PARAMETER: an
+        // `initializer_list<T>` parameter takes the list as an il
+        // ([sequence.reqmts] — `v = il` is vector's il assignment, size
+        // 3, not construct-then-move), a class parameter gets `T{…}`
+        // through the one [over.match.list] selector, and an aggregate
+        // parameter its positional decomposition. Declining leaves the
+        // generic `lower_expr` below untouched, so the #751 empty-list
+        // rescue further down still owns every shape it owned before.
+        IrNodePtr rhs_ir;
+        if (rhs_n.kind == NodeKind::InitList
+            && target->params.size() >= 2 && target->params[1]) {
+            rhs_ir = build_brace_list_for_param(rhs_n,
+                                                target->params[1]->type);
+        }
+        if (!rhs_ir) rhs_ir = lower_expr(rhs_n);
         // #751 — an EMPTY braced RHS (`v = {};`, `s = {};`) has no
         // type of its own, so `lower_expr` answers null and every
         // binder below would hand that null to `bind_ref`; the callee
@@ -496,9 +521,16 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
     call->type = target->return_type;
     for (std::size_t i = 0; i < 2; ++i) {
         const Node& arg_n = (i == 0) ? lhs_n : rhs_n;
-        IrNodePtr arg = lower_expr(arg_n);
         TypePtr pt = i < target->params.size() ? target->params[i]->type
                                                : TypePtr{};
+        // #1290 — the same braced-argument route as the member arm
+        // above; a FREE `operator+=(W&, const W&)` takes `w += {1, 2}`
+        // at its second parameter exactly as an ordinary call would.
+        IrNodePtr arg;
+        if (arg_n.kind == NodeKind::InitList && pt) {
+            arg = build_brace_list_for_param(arg_n, pt);
+        }
+        if (!arg) arg = lower_expr(arg_n);
         const bool by_ref = pt && pt->kind == TypeKind::Reference;
         if (!by_ref && pt) {
             // Same conversion for a free operator's by-value
@@ -745,8 +777,25 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // it, exactly as the explicit `u = U{3, 4};` already does. A
         // class with a user-declared `operator=` never reaches here (it
         // is a call, handled above), and the EMPTY list keeps the #751
-        // value-initialisation arm below — the predicate exempts it.
-        if (n.children[1] && n.children[1]->kind == NodeKind::InitList) {
+        // value-initialisation arm below.
+        //
+        // #1285 — the AGGREGATE LHS is the same statement:
+        // `struct Agg { int a, b; }; Agg g{1, 2}; g = {7, 8};` is
+        // `g = Agg{7, 8}` by the identical [expr.ass]/9 sentence, and
+        // an aggregate has no user-declared constructor, so the #1278
+        // gate `brace_list_is_ctor_selection` answered false and the
+        // list fell to the same generic `lower_expr` arm and the same
+        // `Placeholder "multi-element brace-init"`. The target type is
+        // all this route ever needed: `build_class_init_prvalue` runs
+        // [over.match.list] when the class HAS constructors and falls
+        // to the aggregate `lower_class_construct` (nested lists,
+        // base-class elements, a member that needs a real ctor call)
+        // when it has none — the very fallback the argument route
+        // `f({7, 8})` and the named `Agg{7, 8}` have always taken. So
+        // the gate is now simply "the LHS is a class", one selection
+        // for every LHS shape (#1052).
+        if (n.children[1] && n.children[1]->kind == NodeKind::InitList
+            && !n.children[1]->children.empty()) {
             TypePtr lhs_t = out->children[0] ? out->children[0]->type
                                              : nullptr;
             while (lhs_t && lhs_t->kind == TypeKind::Reference
@@ -754,8 +803,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 lhs_t = lhs_t->pointee;
             }
             if (lhs_t && lhs_t->kind == TypeKind::Struct
-                && brace_list_is_ctor_selection(lhs_t->class_def,
-                                                *n.children[1])) {
+                && lhs_t->class_def) {
                 rhs = build_class_init_prvalue(*n.children[1],
                                                *n.children[1], lhs_t);
             }

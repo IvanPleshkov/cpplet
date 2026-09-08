@@ -4482,6 +4482,192 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     return true;
 }
 
+// #1290 / #1285 — the ONE brace-list-at-a-PARAMETER route, lifted out
+// of `lower_call_args` so the OVERLOADED-OPERATOR call route can ask
+// the same question. `x = {…}` on a class with a user-declared
+// `operator=` is `x.operator=({…})` ([expr.ass]/9), an ordinary call
+// whose argument is a braced-init-list — but `lower_overloaded_bin_op`
+// built its argument with a bare `lower_expr`, which has no target
+// type: `{a, b}` came back as `Placeholder "multi-element brace-init
+// not yet supported"` and `{x}` collapsed to the bare element. So
+// `std::vector<int> v; v = {1, 2, 3};` trapped, while the identical
+// `f({1, 2, 3})` at the same parameter had worked since #112.
+//
+// `param_full` is the parameter's declared type (a reference is peeled
+// here, exactly as the argument site did). The target type decides the
+// route, in [over.match.list] order:
+//   * an `initializer_list<E>` parameter takes the list AS an il
+//     (#853's block-scope builder) — this is what makes
+//     `v = {1, 2, 3}` pick vector's `operator=(initializer_list<T>)`
+//     and end with size 3 ([sequence.reqmts]);
+//   * a class parameter takes it as `T{…}` through `select_il_ctor`
+//     then the shared prvalue selector `build_class_init_prvalue`,
+//     which itself falls to the aggregate `lower_class_construct` when
+//     the class has no constructor that claims the list;
+//   * an empty list at a scalar parameter is a zero.
+// Returns nullptr when none of those apply, leaving the caller on its
+// own generic path. #1052: ONE selection, no second copy.
+IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
+                                              TypePtr param_full) {
+    TypePtr param_t = param_full;
+    if (param_t && param_t->kind == TypeKind::Reference
+        && param_t->pointee) {
+        param_t = param_t->pointee;
+    }
+    const bool is_il_param =
+        param_t && param_t->kind == TypeKind::Struct
+        && param_t->class_def
+        && param_t->class_def->name.size() >= 17
+        && param_t->class_def->name.substr(0, 17)
+               == "initializer_list<";
+    if (is_il_param) {
+        if (auto eb = build_il_call_arg_block(
+                list, param_t)) {
+            return eb;
+        }
+    }
+    // #112 — the same brace-init arg against a plain
+    // class-typed parameter: `f({2, 3})` where `f` takes
+    // `P` / `const P&`. `lower_expr(InitList)` has no
+    // target type to build against, so it bails at
+    // "multi-element brace-init not yet supported" (and
+    // the single-element shape `f({5})` silently yields
+    // the element's own value, which then trips
+    // "FieldAccess parent is not a struct value" in the
+    // callee). Route through the same builder the
+    // functional-cast spelling `f(P{2, 3})` uses, so a
+    // user ctor runs when one matches and aggregate init
+    // fills the fields otherwise.
+    // #751 — the EMPTY list `f({})` belongs here too. It is
+    // value-initialisation of the parameter
+    // ([dcl.init.list]/3.4), which for a class means its
+    // default constructor runs. This arm used to require a
+    // non-empty list, so `{}` fell through to the generic
+    // path where `lower_expr(InitList)` answers a bare
+    // nullptr — the Call kept a NULL argument child and the
+    // callee's parameter slot was never constructed (no ctor
+    // call at all for a by-value param; "use of uninitialised
+    // reference" for a `const T&` / `T&&` one).
+    // `build_class_init_prvalue` already handles an empty
+    // argument list: `select_il_ctor` declines it by spelling
+    // ([dcl.init.list]/3.4 again — `T{}` is not
+    // list-initialisation from an initializer_list),
+    // `pick_constructor` picks the default ctor, and a class
+    // with no reachable ctor falls back to the aggregate
+    // value-init `Construct`. That is the same route the
+    // named spelling `f(T{})` has always taken.
+    if (!is_il_param && param_t
+        && param_t->kind == TypeKind::Struct
+        && param_t->class_def) {
+        // [dcl.init.list]/3.2 — a single element that is
+        // already a `P` copy-initialises the parameter;
+        // it is NOT field 0's value. Leave that shape to
+        // the generic path below, which lowers the lone
+        // element and copies it.
+        bool copy_init_single = false;
+        if (list.children.size() == 1 && list.children[0]) {
+            IrNodePtr probe = lower_expr(*list.children[0]);
+            if (probe && probe->type
+                && probe->type->kind == TypeKind::Struct
+                && probe->type->class_def
+                       == param_t->class_def) {
+                copy_init_single = true;
+            }
+        }
+        // [over.match.list]/1 — a ctor taking a single
+        // `initializer_list<E>` outranks per-element
+        // matching, so probe for it before the generic
+        // ctor / aggregate builder. Skipping this would
+        // let a `vector<int>` parameter aggregate-init
+        // its private members from `{1, 2, 3}` — a silent
+        // miscompile, not a placeholder. #860: through the
+        // shared predicate, so `f({"abc"})` against a
+        // `std::string` parameter reaches
+        // `basic_string(const CharT*)` like every other
+        // spelling of the same initialisation instead of
+        // building an `initializer_list<char>` over a
+        // pointer. `select_il_ctor` probes the elements
+        // itself here — this site has no lowered arg list.
+        Class* il_cls = nullptr;
+        Function* il_ctor =
+            copy_init_single
+                ? nullptr
+                : select_il_ctor(param_t->class_def, list,
+                                 /*arg_types=*/nullptr, il_cls);
+        if (il_ctor) {
+            // #630 — full-expression temp; registered only
+            // once the builder commits (below), so the mint is
+            // `ConsumerOwns` (#1050 B8). #1251 — no `current_fn_`
+            // requirement: `commit_temp` parks a function-less
+            // temp with the module and the builder's `VarDecl`s
+            // are INSIDE the block, so a brace argument in a
+            // default member initializer (`struct A { int n_ =
+            // take({1, 2, 3}); };`) builds the same way. It used
+            // to fall past both this arm and the `!il_ctor`
+            // prvalue arm below into `lower_expr(InitList)`, i.e.
+            // a Placeholder (or, before phase 1 reached this
+            // context at all, an aggregate write of the elements
+            // into the container's own private fields).
+            Variable* tmp = mint_temp(param_t, list,
+                                      SlotPolicy::ConsumerOwns);
+            if (auto blk = build_il_ctor_call_block(
+                    list, tmp, list, il_ctor, il_cls)) {
+                // Only now is the temp really constructed
+                // — register it for scope-exit destruction
+                // after the builder commits, so a failed
+                // build doesn't leave a never-initialised
+                // local for the dtor pass to walk.
+                register_with_frame(tmp);
+                // The var-decl-shaped Block becomes an
+                // ExprBlock whose trailing expression is
+                // the constructed temp's lvalue.
+                auto eb = make_node(IrKind::ExprBlock, list);
+                eb->type = param_t;
+                for (auto& ch : blk->children) {
+                    eb->children.push_back(std::move(ch));
+                }
+                auto vr = make_node(IrKind::VarRef, list);
+                vr->var_ref = tmp;
+                vr->type = param_t;
+                eb->children.push_back(std::move(vr));
+                return eb;
+            }
+        }
+        if (!copy_init_single && !il_ctor) {
+            if (auto built = build_class_init_prvalue(
+                    list, list, param_t)) {
+                return built;
+            }
+        }
+    }
+    // #751 — `f({})` at a SCALAR parameter. Value-initialising
+    // one is a zero ([dcl.init]/8.4), and a BY-VALUE slot
+    // survives the null child by accident (the interpreter
+    // reads an absent argument as zero), but a `const int&` /
+    // `int&&` slot hands the null to `bind_ref` and the
+    // callee dies on "use of uninitialised reference" —
+    // `v.push_back({})` on a `vector<int>` is the everyday
+    // spelling of it. Materialise the zero so the reference
+    // has something to bind.
+    if (!is_il_param && list.children.empty() && param_t
+        && (param_t->kind == TypeKind::Int
+            || param_t->kind == TypeKind::Float
+            || param_t->kind == TypeKind::Bool
+            || param_t->kind == TypeKind::Pointer)) {
+        auto z = make_node(
+            param_t->kind == TypeKind::Float ? IrKind::FloatConst
+            : param_t->kind == TypeKind::Bool ? IrKind::BoolConst
+                                              : IrKind::IntConst,
+            list);
+        z->int_value = 0;
+        z->float_value = 0.0;
+        z->bool_value = false;
+        z->type = param_t;
+        return z;
+    }
+    return nullptr;
+}
+
 void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                       IrNodePtr /*this_arg*/) {
     if (call_ast.children.size() < 2) return;
@@ -4555,174 +4741,16 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // the path because [over.match.list] still prefers the
         // IL ctor and the IL backing array must hold the lone
         // element.
+        // #1290 — the brace-list-at-a-parameter route now lives in
+        // `build_brace_list_for_param`, which the overloaded-operator
+        // call route asks too.
         if (a->kind == NodeKind::InitList
             && callee && pidx < callee->params.size()) {
             const Variable* p = callee->params[pidx].get();
-            TypePtr param_t = p ? p->type : nullptr;
-            if (param_t && param_t->kind == TypeKind::Reference
-                && param_t->pointee) {
-                param_t = param_t->pointee;
-            }
-            const bool is_il_param =
-                param_t && param_t->kind == TypeKind::Struct
-                && param_t->class_def
-                && param_t->class_def->name.size() >= 17
-                && param_t->class_def->name.substr(0, 17)
-                       == "initializer_list<";
-            if (is_il_param) {
-                if (auto eb = build_il_call_arg_block(
-                        *a, param_t)) {
-                    call_out.children.push_back(
-                        pass_arg(std::move(eb), pt, *a));
-                    ++i;
-                    continue;
-                }
-            }
-            // #112 — the same brace-init arg against a plain
-            // class-typed parameter: `f({2, 3})` where `f` takes
-            // `P` / `const P&`. `lower_expr(InitList)` has no
-            // target type to build against, so it bails at
-            // "multi-element brace-init not yet supported" (and
-            // the single-element shape `f({5})` silently yields
-            // the element's own value, which then trips
-            // "FieldAccess parent is not a struct value" in the
-            // callee). Route through the same builder the
-            // functional-cast spelling `f(P{2, 3})` uses, so a
-            // user ctor runs when one matches and aggregate init
-            // fills the fields otherwise.
-            // #751 — the EMPTY list `f({})` belongs here too. It is
-            // value-initialisation of the parameter
-            // ([dcl.init.list]/3.4), which for a class means its
-            // default constructor runs. This arm used to require a
-            // non-empty list, so `{}` fell through to the generic
-            // path where `lower_expr(InitList)` answers a bare
-            // nullptr — the Call kept a NULL argument child and the
-            // callee's parameter slot was never constructed (no ctor
-            // call at all for a by-value param; "use of uninitialised
-            // reference" for a `const T&` / `T&&` one).
-            // `build_class_init_prvalue` already handles an empty
-            // argument list: `select_il_ctor` declines it by spelling
-            // ([dcl.init.list]/3.4 again — `T{}` is not
-            // list-initialisation from an initializer_list),
-            // `pick_constructor` picks the default ctor, and a class
-            // with no reachable ctor falls back to the aggregate
-            // value-init `Construct`. That is the same route the
-            // named spelling `f(T{})` has always taken.
-            if (!is_il_param && param_t
-                && param_t->kind == TypeKind::Struct
-                && param_t->class_def) {
-                // [dcl.init.list]/3.2 — a single element that is
-                // already a `P` copy-initialises the parameter;
-                // it is NOT field 0's value. Leave that shape to
-                // the generic path below, which lowers the lone
-                // element and copies it.
-                bool copy_init_single = false;
-                if (a->children.size() == 1 && a->children[0]) {
-                    IrNodePtr probe = lower_expr(*a->children[0]);
-                    if (probe && probe->type
-                        && probe->type->kind == TypeKind::Struct
-                        && probe->type->class_def
-                               == param_t->class_def) {
-                        copy_init_single = true;
-                    }
-                }
-                // [over.match.list]/1 — a ctor taking a single
-                // `initializer_list<E>` outranks per-element
-                // matching, so probe for it before the generic
-                // ctor / aggregate builder. Skipping this would
-                // let a `vector<int>` parameter aggregate-init
-                // its private members from `{1, 2, 3}` — a silent
-                // miscompile, not a placeholder. #860: through the
-                // shared predicate, so `f({"abc"})` against a
-                // `std::string` parameter reaches
-                // `basic_string(const CharT*)` like every other
-                // spelling of the same initialisation instead of
-                // building an `initializer_list<char>` over a
-                // pointer. `select_il_ctor` probes the elements
-                // itself here — this site has no lowered arg list.
-                Class* il_cls = nullptr;
-                Function* il_ctor =
-                    copy_init_single
-                        ? nullptr
-                        : select_il_ctor(param_t->class_def, *a,
-                                         /*arg_types=*/nullptr, il_cls);
-                if (il_ctor) {
-                    // #630 — full-expression temp; registered only
-                    // once the builder commits (below), so the mint is
-                    // `ConsumerOwns` (#1050 B8). #1251 — no
-                    // `current_fn_` requirement: `commit_temp` parks a
-                    // function-less temp with the module and the
-                    // builder's `VarDecl`s are INSIDE the block, so a
-                    // brace argument in a default member initializer
-                    // (`struct A { int n_ = take({1, 2, 3}); };`)
-                    // builds the same way. It used to fall past both
-                    // this arm and the `!il_ctor` prvalue arm below
-                    // into `lower_expr(InitList)`, i.e. a Placeholder
-                    // (or, before phase 1 reached this context at all,
-                    // an aggregate write of the elements into the
-                    // container's own private fields).
-                    Variable* tmp = mint_temp(param_t, *a,
-                                              SlotPolicy::ConsumerOwns);
-                    if (auto blk = build_il_ctor_call_block(
-                            *a, tmp, *a, il_ctor, il_cls)) {
-                        // Only now is the temp really constructed
-                        // — register it for scope-exit destruction
-                        // after the builder commits, so a failed
-                        // build doesn't leave a never-initialised
-                        // local for the dtor pass to walk.
-                        register_with_frame(tmp);
-                        // The var-decl-shaped Block becomes an
-                        // ExprBlock whose trailing expression is
-                        // the constructed temp's lvalue.
-                        auto eb = make_node(IrKind::ExprBlock, *a);
-                        eb->type = param_t;
-                        for (auto& ch : blk->children) {
-                            eb->children.push_back(std::move(ch));
-                        }
-                        auto vr = make_node(IrKind::VarRef, *a);
-                        vr->var_ref = tmp;
-                        vr->type = param_t;
-                        eb->children.push_back(std::move(vr));
-                        call_out.children.push_back(
-                            pass_arg(std::move(eb), pt, *a));
-                        ++i;
-                        continue;
-                    }
-                }
-                if (!copy_init_single && !il_ctor) {
-                    if (auto built = build_class_init_prvalue(
-                            *a, *a, param_t)) {
-                        call_out.children.push_back(
-                            pass_arg(std::move(built), pt, *a));
-                        ++i;
-                        continue;
-                    }
-                }
-            }
-            // #751 — `f({})` at a SCALAR parameter. Value-initialising
-            // one is a zero ([dcl.init]/8.4), and a BY-VALUE slot
-            // survives the null child by accident (the interpreter
-            // reads an absent argument as zero), but a `const int&` /
-            // `int&&` slot hands the null to `bind_ref` and the
-            // callee dies on "use of uninitialised reference" —
-            // `v.push_back({})` on a `vector<int>` is the everyday
-            // spelling of it. Materialise the zero so the reference
-            // has something to bind.
-            if (!is_il_param && a->children.empty() && param_t
-                && (param_t->kind == TypeKind::Int
-                    || param_t->kind == TypeKind::Float
-                    || param_t->kind == TypeKind::Bool
-                    || param_t->kind == TypeKind::Pointer)) {
-                auto z = make_node(
-                    param_t->kind == TypeKind::Float ? IrKind::FloatConst
-                    : param_t->kind == TypeKind::Bool ? IrKind::BoolConst
-                                                      : IrKind::IntConst,
-                    *a);
-                z->int_value = 0;
-                z->float_value = 0.0;
-                z->bool_value = false;
-                z->type = param_t;
-                call_out.children.push_back(pass_arg(std::move(z), pt, *a));
+            if (auto built = build_brace_list_for_param(
+                    *a, p ? p->type : TypePtr{})) {
+                call_out.children.push_back(
+                    pass_arg(std::move(built), pt, *a));
                 ++i;
                 continue;
             }

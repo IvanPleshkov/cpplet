@@ -1,0 +1,45 @@
+// #1285 — `g = {7, 8}` where the LHS is an AGGREGATE. The built-in
+// `Assign` arm's #1278 leg asked `brace_list_is_ctor_selection`, which
+// requires a user-declared constructor, so an aggregate LHS fell to the
+// generic `lower_expr` InitList arm (no target type) and answered
+// `Placeholder "multi-element brace-init not yet supported"`.
+// [expr.ass]/9 is the same sentence for every class LHS: `g = Agg{7, 8}`.
+// Pins the shapes the aggregate leg owns — nested lists, a member that
+// needs a real constructor call, a base-class element, `std::array`,
+// and the empty list (value-initialisation, zeros).
+// 42 = ran to the end; each failing check has its own code from 50.
+#include <array>
+
+struct Agg { int a; int b; };
+struct Inner { int x; int y; };
+struct Nest { Inner in; int c; };
+struct Box { int v; Box(int n) : v(n) {} };
+struct WithBox { Box b; int c; };
+struct Base { int p; };
+struct Derived : Base { int q; };
+
+int main() {
+    Agg g{1, 2};
+    g = {7, 8};
+    if (g.a != 7 || g.b != 8) return 50;
+    g = {};
+    if (g.a != 0 || g.b != 0) return 51;
+
+    Nest n{{1, 2}, 3};
+    n = {{4, 5}, 6};
+    if (n.in.x != 4 || n.in.y != 5 || n.c != 6) return 52;
+
+    WithBox wb{Box(1), 2};
+    wb = {Box(9), 3};
+    if (wb.b.v != 9 || wb.c != 3) return 53;
+
+    std::array<int, 2> arr;
+    arr = {1, 2};
+    if (arr[0] != 1 || arr[1] != 2) return 54;
+
+    Derived d{{1}, 2};
+    d = {{5}, 6};
+    if (d.p != 5 || d.q != 6) return 55;
+
+    return 42;
+}

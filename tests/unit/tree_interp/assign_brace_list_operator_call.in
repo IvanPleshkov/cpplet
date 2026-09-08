@@ -1,0 +1,127 @@
+// #1290 — `x = {…}` where the class has a USER-DECLARED `operator=`,
+// so the assignment is a CALL (`x.operator=({…})`) and its argument is
+// a braced-init-list at the picked operator's parameter. [expr.ass]/9
+// makes it `x = T{…}`; the argument route decides the target off the
+// PARAMETER, so an `initializer_list<T>` parameter takes the list AS an
+// il ([sequence.reqmts]: `v = il` is vector's il assignment, size 3 —
+// not construct-then-move) and a class parameter gets `T{…}` through
+// the one [over.match.list] selector. Before the fix every one of these
+// was `Placeholder "multi-element brace-init not yet supported"`.
+// 42 = ran to the end; each failing check has its own code from 50.
+#include <vector>
+#include <string>
+#include <map>
+#include <utility>
+int ctor_calls = 0;
+int copy_assigns = 0;
+int il_assigns = 0;
+int move_assigns = 0;
+
+struct W {
+    int a, b;
+    W(int x, int y) : a(x), b(y) { ++ctor_calls; }
+    W() : a(0), b(0) {}
+    W& operator=(const W& o) { a = o.a; b = o.b; ++copy_assigns; return *this; }
+};
+
+struct IL {
+    int a, b;
+    IL() : a(0), b(0) {}
+    IL(int x, int y) : a(x), b(y) { ++ctor_calls; }
+    IL& operator=(std::initializer_list<int> l) {
+        int i = 0;
+        for (int e : l) { if (i == 0) a = e; else if (i == 1) b = e; ++i; }
+        ++il_assigns;
+        return *this;
+    }
+};
+
+struct M {
+    int a, b;
+    M() : a(0), b(0) {}
+    M(int x, int y) : a(x), b(y) {}
+    M& operator=(M&& o) { a = o.a; b = o.b; ++move_assigns; return *this; }
+};
+
+struct S {
+    int a, b;
+    S() : a(0), b(0) {}
+    S(int x) : a(x), b(0) {}
+    S& operator=(const S& o) { a = o.a; b = o.b; return *this; }
+};
+
+int main() {
+    std::vector<int> v;
+    v = {1, 2, 3};
+    if (v.size() != 3) return 50;
+    if (v[0] != 1 || v[1] != 2 || v[2] != 3) return 51;
+    v = {};
+    if (v.size() != 0) return 52;
+    std::string s;
+    s = {'a', 'b'};
+    if (s.size() != 2) return 53;
+    if (s[0] != 'a' || s[1] != 'b') return 54;
+    W w;
+    ctor_calls = 0; copy_assigns = 0;
+    w = {3, 4};
+    if (w.a != 3 || w.b != 4) return 55;
+    if (ctor_calls != 1) return 56;
+    if (copy_assigns != 1) return 57;
+    IL il;
+    ctor_calls = 0;
+    il = {5, 6};
+    if (il.a != 5 || il.b != 6) return 58;
+    if (il_assigns != 1) return 59;
+    if (ctor_calls != 0) return 60;
+    M m;
+    m = {7, 8};
+    if (m.a != 7 || m.b != 8) return 61;
+    if (move_assigns != 1) return 62;
+    // 63/64 — the nested-brace shape: `map`'s
+    // `operator=(initializer_list<value_type>)` takes `{{1, 2}, {3, 4}}`
+    // as an il of pairs (#1222's shape).
+    std::map<int, int> mp;
+    mp = {{1, 2}, {3, 4}};
+    if (mp.size() != 2) return 63;
+    if (mp[1] != 2 || mp[3] != 4) return 64;
+
+    // 70.. — the SINGLE-element list at the same route. [dcl.init.list]
+    // /3.2: one element that is already a `T` copy-initialises the
+    // temporary; anything else is still constructor selection. On the
+    // prefix `v = {7}` was rejected outright ("the only constructor of
+    // vector<int> that matches is explicit"), because the generic arm
+    // collapsed `{7}` to the bare `7` and the assignment then looked
+    // for an int -> vector conversion.
+    S s1;
+    s1 = {5};
+    if (s1.a != 5 || s1.b != 0) return 70;
+    S s2(9);
+    s1 = {s2};
+    if (s1.a != 9) return 71;
+    std::string str;
+    str = {"abc"};
+    if (str.size() != 3) return 72;
+    if (str[0] != 'a' || str[2] != 'c') return 73;
+    std::vector<int> v1;
+    v1 = {7};
+    if (v1.size() != 1 || v1[0] != 7) return 74;
+    std::vector<int> v2;
+    v2 = {1, 2};
+    v1 = {v2};
+    if (v1.size() != 2 || v1[0] != 1 || v1[1] != 2) return 75;
+    std::string other = "hi";
+    str = {other};
+    if (str.size() != 2 || str[0] != 'h') return 76;
+    // 80.. — a NESTED brace list at the same route: `pair`'s two-int
+    // constructor, and `vector<vector<int>>`'s il constructor whose
+    // elements are themselves brace lists.
+    std::pair<int, int> pr;
+    pr = {1, 2};
+    if (pr.first != 1 || pr.second != 2) return 80;
+    std::vector<std::vector<int> > vv;
+    vv = {{1, 2}, {3}};
+    if (vv.size() != 2) return 81;
+    if (vv[0].size() != 2 || vv[0][0] != 1 || vv[0][1] != 2) return 82;
+    if (vv[1].size() != 1 || vv[1][0] != 3) return 83;
+    return 42;
+}
