@@ -265,7 +265,7 @@ speller that would have hit, which is the answer #989/#1024/#1027/#1040/
 keys and nodes no contract can spell are filtered, and a miss the retry
 ladder recovers from is dropped — `=all` shows those too. Also prints one
 `[key-stat] N instances, M distinct keys` line at teardown, the wave's
-key-count measure — 287 instances / 287 keys on run/local/consolidation/spellers-probes/keys.in as of 2026-09-07 (#1228 refused the one `<expr>` decoy that was still filed there; 288/288 on 09-06 after #1192 + #1201: an unresolved name in a key is refused and SCOPE 2 of the #854 gate is gone, so the last bare-renaming decoys went with it); it was 372/371 on 09-05, 404 on 09-04 and 449 on 08-28),
+key-count measure — 280 instances / 280 keys on run/local/consolidation/spellers-probes/keys.in as of 2026-09-08 (#1241 part 1 merged the `time_point` decoy and the `size_t` spelling; 287/287 on 09-07 after #1228 refused the one `<expr>` decoy that was still filed there; 288/288 on 09-06 after #1192 + #1201: an unresolved name in a key is refused and SCOPE 2 of the #854 gate is gone, so the last bare-renaming decoys went with it); it was 372/371 on 09-05, 404 on 09-04 and 449 on 08-28),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
 `CPPLET_DBG_PEEL=1` (alias-peel trace: every peel_alias_by_name hop plus

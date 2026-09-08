@@ -155,7 +155,7 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
    ([expr.cond]/4) when this one has no type, which is the reachability
    half of the fix. Tests: `tree_ir/conditional_arm_untyped_value`,
    `tree_interp/conditional_arm_untyped_diagnosed`.
-2. **Stop minting half-types** — lower_type.cpp:261 and :321 return nullptr
+2. **Stop minting half-types** — MEASURED 2026-09-08 and REPLANNED in #1283: returning null from the two arms turns a declared REFERENCE whose pointee did not lower into a by-value COPY (`AddrOf` → `LValueToRValue`), silently — three tree_interp tests regress; the step is now: fix the three type gaps, make the four declaration routes refuse a null-typed reference LOUDLY, then null the arms, then assert in the arena. C2a (84739f3c) landed the per-request census `[untyped] arena half-types minted: pointer=N reference=N array=N`. Original text: lower_type.cpp:261 and :321 return nullptr
    on a null inner, like :331 already does; assert in `TypeArena`. Turns
    ~1500 half-types per TU into honest nulls the 6 loud consumers report.
    Pins: full std + ladder + both rungs. Goldens: `tree_ir` (reason tails
