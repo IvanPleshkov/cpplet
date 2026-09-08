@@ -579,15 +579,56 @@ private:
 // spelling; a null answer leaves the peel exactly where it was.
 using MemberAliasReduceFn = const Node* (*)(void* ctx, const Node& qname);
 
+// #1313 — the SECOND piece of environment, installed by the same
+// scope and for the same reason: an alias TEMPLATE in an ARGUMENT
+// (`remove_cv_t<const char>`) -> the reduced type (`char`).
+//
+// Before this, that reduction existed ONLY as the CB-212
+// `PreSpellHook` carried on `Contract::reduce`, which the registry
+// path passes and the other two contracts do not. So
+// `initializer_list<remove_cv_t<const char>>` was FILED as
+// `initializer_list<char>` and the scope walk / the as-registered key
+// asked for the verbatim spelling and missed it — a `>>> DRIFT` on
+// every alias-template argument (the three on
+// tests/unit/tree_interp/lower_type_alias_occurs_check). A per-contract
+// hook is exactly the #1040 hazard the C-5a leg was built to remove:
+// two spellings of one type, one of them reachable and one not.
+//
+// Installed once for the whole pipeline like the member-alias leg
+// above, and consulted at the SAME positions the CB-212 hook acts on
+// (`spell_arg_via_hook` — argument positions and the peeled target
+// #1241 part 1 routes through it), so no contract can spell an alias
+// template two ways again. `Contract::reduce` stays as the fallback
+// for a speller running with no scope installed (unit callers,
+// `canonical::spell(n, out, hook)`); with the scope alive it has
+// nothing left to do on this shape, and `CPPLET_DBG_KEYS=1` prints
+// the count of times it still answered after the environment declined
+// (`[key-stat] … cb212-after-env=N`).
+//
+// The reduction itself may not live here for the same reason as the
+// member one: it substitutes an alias template's body, which is
+// instantiation work (`try_reduce_alias_template_id`, instantiate.cpp).
+// The returned node is owned by the environment and must outlive the
+// spelling.
+using ArgAliasReduceFn = const Node* (*)(void* ctx, const Node& arg);
+
+// #1313 — how many times the per-contract CB-212 hook still answered
+// where the installed environment (`ArgAliasReduceFn`) declined. 0 over
+// a corpus means the hook has nothing left to do on the alias-template
+// shape; printed next to `[key-stat]` under `CPPLET_DBG_KEYS=1`.
+std::size_t cb212_after_env_count();
+
 class InstanceLookupScope {
 public:
-    InstanceLookupScope(MemberAliasReduceFn reduce, void* ctx);
+    InstanceLookupScope(MemberAliasReduceFn reduce,
+                        ArgAliasReduceFn reduce_arg, void* ctx);
     ~InstanceLookupScope();
     InstanceLookupScope(const InstanceLookupScope&) = delete;
     InstanceLookupScope& operator=(const InstanceLookupScope&) = delete;
 
 private:
     MemberAliasReduceFn prev_reduce_ = nullptr;
+    ArgAliasReduceFn prev_reduce_arg_ = nullptr;
     void* prev_ctx_ = nullptr;
 };
 

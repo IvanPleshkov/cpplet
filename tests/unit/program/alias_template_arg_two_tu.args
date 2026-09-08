@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1313_alias_template_arg.cpp
+-I
+tests/unit/program

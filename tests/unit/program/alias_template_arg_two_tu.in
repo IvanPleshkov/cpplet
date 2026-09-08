@@ -1,0 +1,25 @@
+// #1313 — an alias TEMPLATE in a template ARGUMENT across TWO TUs.
+// TU 1 (aux_1313_alias_template_arg.cpp) reaches `Counter<char>` only
+// through `rm_cv_t<const char>` and through `holder<const char*>::
+// counted`; this TU reaches it by the bare name. One type, one key,
+// one static — so the three bumps are 1, 2, 3.
+//
+// Before the fix the reduction `rm_cv_t<const char>` -> `char` was
+// carried per-CONTRACT by the CB-212 hook (only the registration path
+// passes it), so the scope walk asked for the verbatim spelling; the
+// member-alias route additionally kept the whole
+// `traits<const char*, void>::value_type` decoy family.
+#include "aux_1313_alias_template_arg.h"
+
+int tu1_bump_alias();
+int tu1_bump_member();
+
+int main() {
+    // 50: this TU's bare-name instance is the first bump.
+    if (Counter<char>::bump() != 1) return 50;
+    // 51: TU 1's alias-template spelling is the SAME instance.
+    if (tu1_bump_alias() != 2) return 51;
+    // 52: TU 1's member-alias-of-an-instance spelling too.
+    if (tu1_bump_member() != 3) return 52;
+    return 42;
+}

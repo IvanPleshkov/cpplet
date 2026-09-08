@@ -2457,7 +2457,21 @@ NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (!args_are_concrete(qname)) return nullptr;
     NodePtr rep = try_reduce_qname_member(qname, st);
-    if (!rep || !tree_is_fully_reduced(*rep)) return nullptr;
+    // #1313 — the RELAXED check (`reducible_st`), and the reason the
+    // #1029 escape valve now applies here too: with the alias-template
+    // reduction installed as ENVIRONMENT (canonical_name.h
+    // `ArgAliasReduceFn`), the engine re-reduces an alias-template TID
+    // in EVERY contract — including the peeled target this node
+    // becomes, which #1241 part 1 routes through `spell_arg_via_hook`.
+    // The strict check refused `iterator_traits<const char*, void>::
+    // value_type -> remove_cv_t<const char>` for carrying an alias
+    // template, so the member spelling stood and a whole family of
+    // decoys was filed beside the reduced keys
+    // (`basic_string<iterator_traits<const char*, void>::value_type,
+    // …>` next to `basic_string<char, …>`). The `decay<int>::type`
+    // arm above stays strict — nothing re-reduces a class-member
+    // qualified name.
+    if (!rep || !tree_is_fully_reduced(*rep, &st)) return nullptr;
     return rep;
 }
 
@@ -2726,8 +2740,11 @@ bool template_arg_is_default_filled(const Node& arg) {
 
 InstanceRegistry::~InstanceRegistry() {
     if (!keydbg::enabled()) return;
-    std::fprintf(stderr, "[key-stat] %zu instances, %zu distinct keys\n",
-                 entries_.size(), keys_.size());
+    std::fprintf(stderr,
+                 "[key-stat] %zu instances, %zu distinct keys"
+                 " cb212-after-env=%zu\n",
+                 entries_.size(), keys_.size(),
+                 canonical::cb212_after_env_count());
 }
 
 const Instance* InstanceRegistry::find(std::string_view canonical_name) const {

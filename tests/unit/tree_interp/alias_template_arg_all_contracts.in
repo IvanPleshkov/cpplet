@@ -1,0 +1,89 @@
+// #1313 — an alias TEMPLATE in a template ARGUMENT must spell ONE key
+// in every canonical contract.
+//
+// Before the fix the reduction `remove_cv_t<const char>` -> `char`
+// existed only as the CB-212 `PreSpellHook` on `Contract::reduce`,
+// which the REGISTRATION path passes and the two hook-less contracts
+// (the scope walk, the as-registered key) do not. So the instance was
+// FILED as `Counter<char>` while every qualified walk asked for
+// `Counter<remove_cv_t<const char>>` and missed it — three
+// `>>> DRIFT` lines on tests/unit/tree_interp/
+// lower_type_alias_occurs_check under `CPPLET_DBG_KEYS=1`.
+//
+// The observable is "one type, one static": each `Counter<T>` has its
+// own `count`, so a second key for the same type splits the counter
+// (and, when the walk finds nothing at all, leaves a Placeholder —
+// `call target unresolved: counted::bump`, which is how this test
+// fails on the prefix binary).
+//
+// Covered here: `remove_cv_t`, `remove_reference_t`, `conditional_t`,
+// a USER alias template, an alias template OF an alias template, a
+// member alias of an instance whose second argument is DEFAULT-FILLED
+// (`iterator_traits<const char*>::value_type` is filed as
+// `iterator_traits<const char*, void>`), and the same alias template
+// in a NESTED position inside another template instance
+// (`vector<remove_cv_t<const T>>`).
+//
+// NOT covered, deliberately: a user alias template that has a DEFAULT
+// template parameter of its own (`template <class T, class U = T>
+// using first_t = typename pick_first<T, U>::type;`). That shape
+// never reaches a spelling contract at all — the instance is not
+// created, so `Counter<first_t<char>>::bump` is a Placeholder on the
+// prefix binary AND on the fixed one. Reported as a separate,
+// pre-existing bug; the defaultless twin below is the covered one.
+#include <type_traits>
+#include <iterator>
+#include <vector>
+
+template <class T>
+struct Counter {
+    static int count;
+    static int bump() { return ++count; }
+};
+template <class T> int Counter<T>::count = 0;
+
+// A user alias template.
+template <class T, class U> struct pick_first { using type = T; };
+template <class T, class U>
+using first_t2 = typename pick_first<T, U>::type;
+
+// An alias template OF an alias template.
+template <class T>
+using first_of_cv_t = first_t2<std::remove_cv_t<T>, int>;
+
+template <class It>
+struct holder {
+    // A member alias of an instance with a default-filled argument.
+    using value_type = typename std::iterator_traits<It>::value_type;
+    using counted = Counter<value_type>;
+    // The same alias template in a NESTED position.
+    using vec = std::vector<std::remove_cv_t<const value_type>>;
+    static int run() { return counted::bump(); }
+    static int run_vec() { return Counter<vec>::bump(); }
+};
+
+int main() {
+    // 50: the plain instance — the key everything else must land on.
+    if (Counter<char>::bump() != 1) return 50;
+    // 51: the member alias of an instance with a default-filled
+    // second argument (this is the one that FAILS on the prefix with
+    // `call target unresolved: counted::bump`).
+    if (holder<const char*>::run() != 2) return 51;
+    // 52: `remove_cv_t` written straight into the argument.
+    if (Counter<std::remove_cv_t<const char>>::bump() != 3) return 52;
+    // 53: `remove_reference_t`.
+    if (Counter<std::remove_reference_t<char&>>::bump() != 4) return 53;
+    // 54: `conditional_t<B, T, U>`.
+    if (Counter<std::conditional_t<true, char, int>>::bump() != 5) return 54;
+    // 55: a user alias template.
+    if (Counter<first_t2<char, int>>::bump() != 6) return 55;
+    // 56: an alias template of an alias template.
+    if (Counter<first_of_cv_t<const char>>::bump() != 7) return 56;
+
+    // 57/58: the NESTED position — `vector<remove_cv_t<const char>>`
+    // spelled inside a template instance is `vector<char>`.
+    if (Counter<std::vector<char>>::bump() != 1) return 57;
+    if (holder<const char*>::run_vec() != 2) return 58;
+
+    return 42;
+}

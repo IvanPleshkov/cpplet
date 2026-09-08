@@ -390,6 +390,10 @@ namespace {
 // every contract spells what it spelled before C-5a.
 struct InstanceLookupState {
     MemberAliasReduceFn reduce = nullptr;
+    // #1313 — the alias-TEMPLATE reduction, consulted by
+    // `spell_arg_via_hook` for EVERY contract (the CB-212 hook is
+    // carried by the registry contract alone).
+    ArgAliasReduceFn reduce_arg = nullptr;
     void* ctx = nullptr;
 };
 InstanceLookupState& instance_lookup() {
@@ -397,6 +401,11 @@ InstanceLookupState& instance_lookup() {
     static InstanceLookupState s;
     return s;
 }
+
+// #1313 — the residue measure: times the per-contract CB-212 hook
+// answered where the installed environment did not. See
+// `cb212_after_env_count` in the header.
+std::size_t g_cb212_after_env = 0;
 
 // Does this QualifiedName itself NAME an alias (so the ordinary hop
 // loop already knows how to continue through it)? One predicate, two
@@ -743,17 +752,23 @@ MemberExpansionGuard::~MemberExpansionGuard() {
 // nested pipeline (`--program`'s per-TU runs) cannot leave a dead
 // SymbolTable installed.
 InstanceLookupScope::InstanceLookupScope(MemberAliasReduceFn reduce,
+                                         ArgAliasReduceFn reduce_arg,
                                          void* ctx) {
     InstanceLookupState& s = instance_lookup();
     prev_reduce_ = s.reduce;
+    prev_reduce_arg_ = s.reduce_arg;
     prev_ctx_ = s.ctx;
     s.reduce = reduce;
+    s.reduce_arg = reduce_arg;
     s.ctx = ctx;
 }
+
+std::size_t cb212_after_env_count() { return g_cb212_after_env; }
 
 InstanceLookupScope::~InstanceLookupScope() {
     InstanceLookupState& s = instance_lookup();
     s.reduce = prev_reduce_;
+    s.reduce_arg = prev_reduce_arg_;
     s.ctx = prev_ctx_;
 }
 
@@ -1058,8 +1073,28 @@ const Node* peel_under(const Node& head, const Contract& c, Pos pos,
 // reducing.
 bool spell_arg_via_hook(const Node& a, std::string& out,
                         const Contract& c, Pos pos = Pos::Arg) {
+    // #1313 — the ENVIRONMENT's alias-template reduction, ahead of the
+    // contract's own hook and available to EVERY contract. Before it,
+    // `remove_cv_t<const char>` reduced to `char` only where a CB-212
+    // hook was carried (the registry path), so the scope walk and the
+    // as-registered key asked for the verbatim alias spelling and
+    // missed the filed `initializer_list<char>`. Same recursion rule
+    // as the hook leg below: the replacement is spelled THROUGH this
+    // function so a nested alias-template arg keeps reducing.
+    if (const InstanceLookupState& env = instance_lookup(); env.reduce_arg) {
+        if (const Node* reduced = env.reduce_arg(env.ctx, a)) {
+            const std::size_t pre = out.size();
+            if (spell_impl(*reduced, out, c, pos) && out.size() > pre) {
+                return true;
+            }
+            out.resize(pre);
+        }
+    }
     if (c.reduce && *c.reduce) {
         if (NodePtr reduced = (*c.reduce)(a)) {
+            // #1313 — the environment declined and the per-contract
+            // hook still answered: the residue this step measures.
+            ++g_cb212_after_env;
             // The hook returned a replacement. Spell the
             // replacement THROUGH the same hook so nested arg
             // positions keep reducing.

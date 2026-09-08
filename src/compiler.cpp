@@ -703,10 +703,21 @@ int Compiler::run_pipeline(Stage stop) {
     // sits at 39 GB; ~240 small type nodes per TU is not much, but it is
     // not the compiler's to keep either). Declared BEFORE the scope
     // below, so it is destroyed after it.
+    //
+    // #1313 — the SECOND callback installed here, the alias-TEMPLATE
+    // reduction, and it is installed for exactly the same reason: it
+    // used to be carried per-contract by the CB-212 `PreSpellHook`,
+    // which only the registry path passes, so
+    // `initializer_list<remove_cv_t<const char>>` was FILED reduced
+    // (`initializer_list<char>`) and every hook-less contract asked
+    // for the verbatim spelling and missed it. `hook` is built once
+    // and lives in the ctx, so the `std::function`'s captured
+    // SymbolTable reference outlives every spelling.
     struct InstanceLookupCtx {
         SymbolTable* st;
         std::deque<NodePtr> owned;
-    } instance_lookup_ctx{&st, {}};
+        canonical::PreSpellHook hook;
+    } instance_lookup_ctx{&st, {}, alias_reduce_hook(st)};
     canonical::InstanceLookupScope instance_alias_lookup(
         [](void* ctx, const Node& qname) -> const Node* {
             auto* c = static_cast<InstanceLookupCtx*>(ctx);
@@ -715,6 +726,13 @@ int Compiler::run_pipeline(Stage stop) {
             // registry argument: it substitutes the primary's body and
             // materialises nothing.
             NodePtr rep = reduce_member_alias_for_key(qname, *c->st);
+            if (!rep) return nullptr;
+            c->owned.push_back(std::move(rep));
+            return c->owned.back().get();
+        },
+        [](void* ctx, const Node& arg) -> const Node* {
+            auto* c = static_cast<InstanceLookupCtx*>(ctx);
+            NodePtr rep = c->hook(arg);
             if (!rep) return nullptr;
             c->owned.push_back(std::move(rep));
             return c->owned.back().get();
