@@ -962,7 +962,13 @@ bool pos_takes_owner_prefix(Pos pos) { return pos != Pos::PathRest; }
 // registry buckets instances under the bare leaf name (and
 // `Lowerer::canonicalize_template_id` rebuilds that head by hand), so
 // qualifying there would split every key in two.
-bool pos_takes_ns_prefix(Pos pos) { return pos == Pos::Arg; }
+// #1346 — and the HEAD of a TemplateId that is itself an argument.
+// That head names the argument's own type, so its identity is the
+// declaration's, not the caller's spelling; every other head is a
+// component of the enclosing key and stays bare.
+bool pos_takes_ns_prefix(Pos pos) {
+    return pos == Pos::Arg || pos == Pos::ArgHead;
+}
 
 // #405 / A3 — does a QualifiedName at this position spell its full
 // `a::b::c` path, or only its leaf? See `Contract::Path`.
@@ -971,7 +977,10 @@ bool path_spells_full(const Contract& c, Pos pos) {
         case Contract::Path::Full:     return true;
         case Contract::Path::LeafHead: return pos != Pos::Head;
         case Contract::Path::LeafHeads:
-            return pos != Pos::Head && pos != Pos::PathFirst;
+            // #1346 — `ArgHead` IS a head, so `LeafHeads` truncates it
+            // exactly as it truncates `PathFirst`.
+            return pos != Pos::Head && pos != Pos::PathFirst
+                   && pos != Pos::ArgHead;
         case Contract::Path::Leaf:     return false;
     }
     return true;
@@ -1246,8 +1255,62 @@ bool arg_is_default_filled(const Node& a, const Contract& c) {
 // raw text, no alias peel and no #657/#989 prefix. `Contract::Path`
 // decides leaf-vs-whole-chain exactly as it does for a spelled head.
 // Writes nothing unless it succeeds.
+// #1346 — spell the head of an ARGUMENT TemplateId from its
+// DECLARATION: `<enclosing namespaces>::<enclosing classes>::<name>`,
+// replacing whatever path the argument was written with. Only the
+// ARG-head position asks (`Pos::ArgHead`); everywhere else a head is a
+// component of the enclosing key and keeps its historical bare/verbatim
+// spelling.
+//
+// It REPLACES rather than prepends because the written path is not a
+// reliable prefix of the canonical one: `namespace A { template <class
+// T> using AliasB = B::Thing<T>; }` substitutes the body as written
+// INSIDE `A`, so the head arrives as the QualifiedName `B::Thing` —
+// prepending `A::B::` would spell `A::B::B::Thing`.
+//
+// Declining (returning false) leaves the caller's existing leg
+// untouched, and it declines on purpose in three cases:
+//   * the head does not resolve to a real class / enum declaration —
+//     an alias template the CB-212 hook could not reduce keeps the
+//     name the registry filed (#946);
+//   * `spell_owner_class_prefix` refuses the owner chain (a template
+//     primary or an instance as the owner — its own #657 narrowing);
+//   * the derived prefix is EMPTY. Global scope needs none, and the
+//     real `::std` is excluded from the namespace walk by scope
+//     identity (#1025), so a `std::vector<int>` argument keeps the
+//     written `std::vector` head it has always had. That leaves the
+//     bare-vs-qualified std asymmetry open — the SAME scope limit
+//     `spell_owner_class_prefix` documents, not a new one.
+bool spell_arg_head_from_decl(const Node& head, std::string& out,
+                              const Contract& c) {
+    if (!c.qualify_namespace || !c.qualify_owner_class) return false;
+    const ::Declaration* d = head_decl(head);
+    if (!d || !d->ast_node || d->name.empty()) return false;
+    if (d->ast_node->kind != NodeKind::ClassDecl
+        && d->ast_node->kind != NodeKind::EnumDecl) {
+        return false;
+    }
+    std::string prefix;
+    if (!spell_owner_class_prefix(*d, prefix, /*with_namespace=*/true)) {
+        return false;
+    }
+    if (prefix.empty()) return false;
+    out += prefix;
+    out.append(d->name.data(), d->name.size());
+    return true;
+}
+
 bool spell_head_verbatim_leg(const Node& head, std::string& out,
                              const Contract& c, Pos head_pos) {
+    // #1346 — the ARG-head rule is a HEAD rule and applies to the
+    // verbatim-head contracts too: they must spell the same string the
+    // registry filed, or every lookup through them misses.
+    // A contract that truncates a head to its LEAF (`Path::LeafHeads`)
+    // is asking for no qualification at all and keeps its answer.
+    if (head_pos == Pos::ArgHead && path_spells_full(c, head_pos)
+        && spell_arg_head_from_decl(head, out, c)) {
+        return true;
+    }
     if (head.kind == NodeKind::NameRef) {
         out.append(head.text.data(), head.text.size());
         return true;
@@ -1734,6 +1797,17 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 out.append(leaf.text.data(), leaf.text.size());
                 return true;
             }
+            // #1346 — an ARG TemplateId's head is spelled from its
+            // DECLARATION, so `A::B::Thing<int>` and the substituted
+            // body of `namespace A { using AliasB = B::Thing<T>; }`
+            // — written `B::Thing` — agree. Placed after the
+            // truncating branch above: a contract that wants the leaf
+            // alone keeps it.
+            if (pos == Pos::ArgHead) {
+                const std::size_t qn_rollback = out.size();
+                if (spell_arg_head_from_decl(n, out, c)) return true;
+                out.resize(qn_rollback);
+            }
             // #1026 round 2 — a QualifiedName ARG carries the TU
             // marker at the FRONT, once. `Vec<inner::Tok>` and
             // `Vec<Outer::Tok>` spell their components at
@@ -1835,7 +1909,12 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 }
             }
 
-            const Pos head_pos = top ? Pos::Head : Pos::PathFirst;
+            // #1346 — a TemplateId that IS an argument spells its head
+            // at `Pos::ArgHead`: `PathFirst` on every axis but the #989
+            // namespace prefix, which it takes from the declaration.
+            const Pos head_pos =
+                top ? Pos::Head
+                    : (pos == Pos::Arg ? Pos::ArgHead : Pos::PathFirst);
             bool head_ok;
             if (c.head_verbatim) {
                 // NOT gated on `act`: `head_verbatim` is a HEAD

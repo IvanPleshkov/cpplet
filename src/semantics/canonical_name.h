@@ -54,6 +54,23 @@ using PreSpellHook = std::function<NodePtr(const Node& n)>;
 //                   A3) needs: `Holder<std::vector<int>>` truncates
 //                   its OWN head to `Holder` and keeps `std::vector`
 //                   whole, which is the shape the registry filed.
+//   Pos::ArgHead    the head of a TemplateId that IS an argument
+//                   (#1346). Behaves like `Pos::PathFirst` on every
+//                   axis but one: it takes the #989 enclosing-
+//                   NAMESPACE prefix, and it takes it from the head's
+//                   DECLARATION rather than from the path the argument
+//                   happened to be written with. Without it the
+//                   qualification of a class-template ARGUMENT is a
+//                   property of the SPELLING: `Counter<A::Thing<int>>`
+//                   kept `A::` while `Counter<Thing<int>>` (a `using
+//                   namespace A;`, or the substituted body of a
+//                   namespace-scoped alias template) spelled it bare,
+//                   so ONE type filed TWO keys and two sets of
+//                   statics. A non-template class argument never had
+//                   the bug — `spell_owner_class_prefix` already
+//                   derives its prefix from the declaration at
+//                   `Pos::Arg` — so this is that same rule reaching
+//                   the one position it could not name.
 //   Pos::PathFirst  the FIRST component of a QualifiedName — owner
 //                   class yes, namespace no.
 //   Pos::PathRest   every later component — neither: the qualification
@@ -72,7 +89,7 @@ using PreSpellHook = std::function<NodePtr(const Node& n)>;
 // they pass their own `Pos` down unchanged, and so does the alias
 // peel, so a peeled alias spells at the position its alias name
 // occupied.
-enum class Pos : std::uint8_t { Head, Arg, PathFirst, PathRest };
+enum class Pos : std::uint8_t { Head, Arg, ArgHead, PathFirst, PathRest };
 
 // #1049 A — the axes on which the spelling contracts legitimately
 // differ, as DATA instead of as three hand-rolled copies of one

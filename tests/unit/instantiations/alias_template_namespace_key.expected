@@ -1,0 +1,103 @@
+(Root
+  (NamespaceDecl
+    (NameRef A)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (ClassDecl struct
+          (NameRef Thing)
+          (ClassBody struct
+            (VarDecl
+              (BuiltinType int)
+              (NameRef v)
+              (IntegerLit 0)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (UsingAliasDecl
+          (NameRef Alias -> Alias@7:24)
+          (TemplateId
+            (NameRef Thing -> Thing@6:24)
+            (TemplateArgList
+              (NameRef T dependent)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef X dependent)))
+    (ClassDecl struct
+      (NameRef Counter)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (VarDecl
+            (BuiltinType int)
+            (NameRef n))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef X dependent)))
+    (VarDecl
+      (BuiltinType int)
+      (QualifiedName
+        (TemplateId
+          (NameRef Counter -> Counter@9:20)
+          (TemplateArgList
+            (NameRef X dependent)))
+        (NameRef n))
+      (IntegerLit 0)))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Counter -> Counter@9:20)
+          (TemplateArgList
+            (TemplateId
+              (QualifiedName -> Thing@6:24
+                (NameRef A -> A@5:1)
+                (NameRef Thing))
+              (TemplateArgList
+                (BuiltinType int)))))
+        (NameRef a))
+      (VarDecl
+        (TemplateId
+          (NameRef Counter -> Counter@9:20)
+          (TemplateArgList
+            (TemplateId
+              (NameRef Thing -> Thing@6:24)
+              (TemplateArgList
+                (BuiltinType int)))))
+        (NameRef b))
+      (ReturnStmt
+        (BinaryOp +
+          (MemberAccess .
+            (NameRef a -> a@12:5)
+            (NameRef n))
+          (MemberAccess .
+            (NameRef b -> b@13:5)
+            (NameRef n)))))))
+
+== Instance: Counter<A::Thing<int>> ==
+(ClassDecl struct
+  (NameRef Counter<A::Thing<int>>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n)))))
+
+== Instance: Thing<int> ==
+(ClassDecl struct
+  (NameRef Thing<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef v)
+      (IntegerLit 0))))
+

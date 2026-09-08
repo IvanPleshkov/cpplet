@@ -1,0 +1,15 @@
+// #1346 — the KEY pin: a namespace-scoped alias template's substituted
+// body is spelled from the alias's declaring scope, so `Counter` gets
+// exactly ONE instance, keyed `Counter<A::Thing<int>>`. Before the fix
+// the registry held `Counter<Thing<int>>` beside it.
+namespace A {
+    template <class T> struct Thing { int v = 0; };
+    template <class T> using Alias = Thing<T>;
+}
+template <class X> struct Counter { static int n; };
+template <class X> int Counter<X>::n = 0;
+int main() {
+    Counter<A::Thing<int>> a;
+    Counter<A::Alias<int>> b;
+    return a.n + b.n;
+}

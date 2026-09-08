@@ -247,9 +247,9 @@
             (NameRef b -> b@29:5)
             (NameRef n)))))))
 
-== Instance: Vec<lib::Box<proj::std::N1, Del<proj::std::N1>>, Del<lib::Box<proj::std::N1, Del<proj::std::N1>>>> ==
+== Instance: Vec<lib::Box<proj::std::N1, lib::Del<proj::std::N1>>, lib::Del<lib::Box<proj::std::N1, lib::Del<proj::std::N1>>>> ==
 (ClassDecl struct
-  (NameRef Vec<lib::Box<proj::std::N1, Del<proj::std::N1>>, Del<lib::Box<proj::std::N1, Del<proj::std::N1>>>>)
+  (NameRef Vec<lib::Box<proj::std::N1, lib::Del<proj::std::N1>>, lib::Del<lib::Box<proj::std::N1, lib::Del<proj::std::N1>>>>)
   (ClassBody struct
     (VarDecl
       (QualifiedName -> NP@19:3
@@ -261,9 +261,9 @@
       (BuiltinType int)
       (NameRef n))))
 
-== Instance: Box<proj::std::N1, Del<proj::std::N1>> ==
+== Instance: Box<proj::std::N1, lib::Del<proj::std::N1>> ==
 (ClassDecl struct
-  (NameRef Box<proj::std::N1, Del<proj::std::N1>>)
+  (NameRef Box<proj::std::N1, lib::Del<proj::std::N1>>)
   (ClassBody struct
     (VarDecl
       (PointerType

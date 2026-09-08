@@ -1,0 +1,42 @@
+// #1346 — a namespace-scoped alias template names its target WITH the
+// namespace: `Counter<A::Alias<int>>` and `Counter<A::Thing<int>>` are
+// ONE type and must share ONE instance (and one `static int n`).
+// Covered here: the alias, the same shape reached through
+// `using namespace A;`, a nested namespace, and an alias whose body
+// names a class from ANOTHER namespace.
+namespace A {
+    template <class T> struct Thing { int v = 0; };
+    template <class T> using Alias = Thing<T>;
+    namespace B {
+        template <class T> struct Deep { int v = 0; };
+    }
+    template <class T> using DeepAlias = B::Deep<T>;
+}
+namespace C {
+    template <class T> using Foreign = A::Thing<T>;
+}
+
+template <class X> struct Counter {
+    static int n;
+    static int bump() { return ++n; }
+};
+template <class X> int Counter<X>::n = 0;
+
+using namespace A;
+
+int main() {
+    // 1. the alias and the written target share one static.
+    Counter<A::Thing<int>>::bump();
+    if (Counter<A::Alias<int>>::bump() != 2) return 50;
+    // 2. the unqualified spelling reached through `using namespace A;`.
+    if (Counter<Thing<int>>::bump() != 3) return 51;
+    // 3. an alias whose body names a class in a NESTED namespace: the
+    //    substituted body is written `B::Deep<T>` inside `A`.
+    Counter<A::B::Deep<int>>::bump();
+    if (Counter<A::DeepAlias<int>>::bump() != 2) return 52;
+    // 4. an alias in ANOTHER namespace naming `A::Thing`.
+    if (Counter<C::Foreign<int>>::bump() != 4) return 53;
+
+
+    return 42;
+}

@@ -232,9 +232,9 @@
             (NameRef b -> b@22:5)
             (NameRef n)))))))
 
-== Instance: Vec<lib::Box<app::N1, Del<app::N1>>, Del<lib::Box<app::N1, Del<app::N1>>>> ==
+== Instance: Vec<lib::Box<app::N1, lib::Del<app::N1>>, lib::Del<lib::Box<app::N1, lib::Del<app::N1>>>> ==
 (ClassDecl struct
-  (NameRef Vec<lib::Box<app::N1, Del<app::N1>>, Del<lib::Box<app::N1, Del<app::N1>>>>)
+  (NameRef Vec<lib::Box<app::N1, lib::Del<app::N1>>, lib::Del<lib::Box<app::N1, lib::Del<app::N1>>>>)
   (ClassBody struct
     (VarDecl
       (QualifiedName -> NP@13:3
@@ -245,9 +245,9 @@
       (BuiltinType int)
       (NameRef n))))
 
-== Instance: Box<app::N1, Del<app::N1>> ==
+== Instance: Box<app::N1, lib::Del<app::N1>> ==
 (ClassDecl struct
-  (NameRef Box<app::N1, Del<app::N1>>)
+  (NameRef Box<app::N1, lib::Del<app::N1>>)
   (ClassBody struct
     (VarDecl
       (PointerType

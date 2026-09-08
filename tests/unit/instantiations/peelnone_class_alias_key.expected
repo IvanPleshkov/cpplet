@@ -90,9 +90,9 @@
         (NameRef num)
         (IntegerLit 3)))))
 
-== Instance: dur<long long int, ratio<3, 1>> ==
+== Instance: dur<long long int, nn::ratio<3, 1>> ==
 (ClassDecl struct
-  (NameRef dur<long long int, ratio<3, 1>>)
+  (NameRef dur<long long int, nn::ratio<3, 1>>)
   (ClassBody struct
     (VarDecl
       (NameRef rep -> rep@22:5)
