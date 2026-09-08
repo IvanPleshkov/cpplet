@@ -1,0 +1,291 @@
+(Module
+  (Class __lambda_0
+    (Field u ?)
+    (Methods operator() ~__lambda_0))
+  (Class __lambda_1
+    (Field u (Reference ?))
+    (Methods operator() ~__lambda_1))
+  (Class __lambda_2
+    (Field c ?)
+    (Methods operator() ~__lambda_2))
+  (Class __lambda_3
+    (Field c (Reference ?))
+    (Methods operator() ~__lambda_3))
+  (Class T
+    (Field p (Int 32 signed))
+    (Methods ~T))
+  (Class W<int>
+    (Methods run ~W<int>))
+  (Class Ctx
+    (Field k (Int 32 signed))
+    (Methods ~Ctx))
+  (Class __lambda_2_0
+    (Field c (Struct Ctx))
+    (Methods operator() ~__lambda_2_0))
+  (Class __lambda_3_1
+    (Field c (Reference (Struct Ctx)))
+    (Methods operator() ~__lambda_3_1))
+  (Class __lambda_0_2
+    (Field u (Struct T))
+    (Methods operator() ~__lambda_0_2))
+  (Class __lambda_1_3
+    (Field u (Reference (Struct T)))
+    (Methods operator() ~__lambda_1_3))
+  (Function __lambda_0::operator()
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block
+        (Return
+          (Placeholder "member-access on non-class type: <untyped>.p" @12:29)))))
+  (Function __lambda_1::operator()
+    (Param this (Pointer (Struct __lambda_1)))
+    (Body
+      (Block
+        (Return
+          (Placeholder "member-access on non-class type: (Reference ?).p" @16:30)))))
+  (Function __lambda_2::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_2)))
+    (Body
+      (Block
+        (Return
+          (Placeholder "member-access on non-class type: <untyped>.k" @24:33)))))
+  (Function __lambda_3::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_3)))
+    (Body
+      (Block
+        (Return
+          (Placeholder "member-access on non-class type: (Reference ?).k" @25:34)))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct T))
+    (Local w (Struct W<int>))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (FieldAccess T.p
+                (VarRef a))
+              (IntConst 6))))
+        (VarDecl w)
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (Call by_val<T>
+                (UnaryOp AddrOf
+                  (VarRef a)))
+              (Call by_ref<T>
+                (UnaryOp AddrOf
+                  (VarRef a))))
+            (Call run
+              (UnaryOp AddrOf
+                (VarRef w))
+              (IntConst 1))))
+        (Cleanup
+          (ExprStmt
+            (Call ~W<int>
+              (UnaryOp AddrOf
+                (VarRef w))))
+          (ExprStmt
+            (Call ~T
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function W<int>::run
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct W<int>)))
+    (Param seed (Int 32 signed))
+    (Local c (Struct Ctx))
+    (Local f (Struct __lambda_2_0))
+    (Local g (Struct __lambda_3_1))
+    (Body
+      (Block
+        (Block
+          (VarDecl c)
+          (ExprStmt
+            (Assign
+              (FieldAccess Ctx.k
+                (VarRef c))
+              (LValueToRValue
+                (VarRef seed)))))
+        (VarDecl f
+          (Construct __lambda_2_0
+            (LValueToRValue
+              (VarRef c))))
+        (VarDecl g
+          (Construct __lambda_3_1
+            (UnaryOp AddrOf
+              (VarRef c))))
+        (Return
+          (BinaryOp Add
+            (Call operator()
+              (UnaryOp AddrOf
+                (VarRef f)))
+            (Call operator()
+              (UnaryOp AddrOf
+                (VarRef g)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~__lambda_3_1
+              (UnaryOp AddrOf
+                (VarRef g))))
+          (ExprStmt
+            (Call ~__lambda_2_0
+              (UnaryOp AddrOf
+                (VarRef f))))
+          (ExprStmt
+            (Call ~Ctx
+              (UnaryOp AddrOf
+                (VarRef c))))))))
+  (Function __lambda_2_0::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_2_0)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Ctx.k
+              (FieldAccess __lambda_2_0.c
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function __lambda_3_1::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_3_1)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Ctx.k
+              (FieldAccess __lambda_3_1.c
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function by_val<T>
+    (Returns (Int 32 signed))
+    (Param u (Reference (Struct T)))
+    (Local f (Struct __lambda_0_2))
+    (Body
+      (Block
+        (VarDecl f
+          (Construct __lambda_0_2
+            (LValueToRValue
+              (VarRef u))))
+        (Return
+          (Call operator()
+            (UnaryOp AddrOf
+              (VarRef f))))
+        (Cleanup
+          (ExprStmt
+            (Call ~__lambda_0_2
+              (UnaryOp AddrOf
+                (VarRef f))))))))
+  (Function __lambda_0_2::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_0_2)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess T.p
+              (FieldAccess __lambda_0_2.u
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function by_ref<T>
+    (Returns (Int 32 signed))
+    (Param u (Reference (Struct T)))
+    (Local f (Struct __lambda_1_3))
+    (Body
+      (Block
+        (VarDecl f
+          (Construct __lambda_1_3
+            (UnaryOp AddrOf
+              (VarRef u))))
+        (Return
+          (Call operator()
+            (UnaryOp AddrOf
+              (VarRef f))))
+        (Cleanup
+          (ExprStmt
+            (Call ~__lambda_1_3
+              (UnaryOp AddrOf
+                (VarRef f))))))))
+  (Function __lambda_1_3::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_1_3)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess T.p
+              (FieldAccess __lambda_1_3.u
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function __lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block)))
+  (Function __lambda_1::~__lambda_1
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Body
+      (Block)))
+  (Function __lambda_2::~__lambda_2
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_2)))
+    (Body
+      (Block)))
+  (Function __lambda_3::~__lambda_3
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_3)))
+    (Body
+      (Block)))
+  (Function T::~T
+    (Returns (Void))
+    (Param this (Pointer (Struct T)))
+    (Body
+      (Block)))
+  (Function W<int>::~W<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct W<int>)))
+    (Body
+      (Block)))
+  (Function Ctx::~Ctx
+    (Returns (Void))
+    (Param this (Pointer (Struct Ctx)))
+    (Body
+      (Block)))
+  (Function __lambda_2_0::~__lambda_2_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_2_0)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Ctx
+            (UnaryOp AddrOf
+              (FieldAccess __lambda_2_0.c
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function __lambda_3_1::~__lambda_3_1
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_3_1)))
+    (Body
+      (Block)))
+  (Function __lambda_0_2::~__lambda_0_2
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0_2)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~T
+            (UnaryOp AddrOf
+              (FieldAccess __lambda_0_2.u
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function __lambda_1_3::~__lambda_1_3
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1_3)))
+    (Body
+      (Block)))
+  (Entry main))

@@ -1,0 +1,33 @@
+// #1058 / #1315 — the per-instance closure classes must carry TYPED
+// capture fields: `(Field u (Struct T))` for the by-copy capture of a
+// `const U&` parameter (NOT `(Reference (Struct T))` — that aliased
+// the caller's object and copied nothing), `(Field u (Reference
+// (Struct T)))` for the by-ref one, and `(Field c (Struct Ctx))` /
+// `(Field c (Reference (Struct Ctx)))` for a nested type of a class
+// template captured as a LOCAL (which used to fall back to the
+// PRIMARY closure's field type and lower to `?`).
+struct T { int p; };
+
+template <class U> int by_val(const U& u) {
+    auto f = [u]() { return u.p; };
+    return f();
+}
+template <class U> int by_ref(const U& u) {
+    auto f = [&u]() { return u.p; };
+    return f();
+}
+template <class X>
+struct W {
+    struct Ctx { int k; };
+    int run(int seed) {
+        Ctx c{seed};
+        auto f = [c]() { return c.k; };
+        auto g = [&c]() { return c.k; };
+        return f() + g();
+    }
+};
+int main() {
+    T a{6};
+    W<int> w;
+    return by_val(a) + by_ref(a) + w.run(1);
+}

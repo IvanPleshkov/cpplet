@@ -3141,6 +3141,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     struct CapEntry {
         std::string_view name;
         Declaration* src_decl;
+        // `Capture::is_pack` is the BY-REF marker on a capture
+        // (lambda_expr.cpp:342; pack-ness is `punct_id == Ellipsis`).
+        // It decides the field's SHAPE — see `capture_field_type`.
+        bool by_ref;
     };
     std::vector<CapEntry> entries;
     // Pack-init capture (`[args = vs...]`) shape detector — first
@@ -3182,16 +3186,18 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 if (!nm || nm->kind != NodeKind::NameRef) continue;
                 if (!nm->resolved_decl) return false;
                 entries.push_back({nm->text,
-                            const_cast<Declaration*>(nm->resolved_decl)});
+                            const_cast<Declaration*>(nm->resolved_decl),
+                            cap->is_pack});
             }
             continue;
         }
         // Single non-pack capture: first non-null NameRef child
         // pins the captured entity. By-ref `[&x]` and by-value
-        // `[x]` share the same shape; the field's type is the
-        // source-param's declared type (resolved by the lookup
-        // below), so the by-ref vs by-value distinction is
-        // orthogonal to field synthesis here.
+        // `[x]` share the same AST shape here, but NOT the same
+        // field type — `cap->is_pack` (the by-ref marker) is carried
+        // on the entry and applied by `capture_field_type` below.
+        // Reading the source param's declared type verbatim was
+        // #1058.
         const Node* nm = nullptr;
         for (const auto& c : cap->children) {
             if (c && c->kind == NodeKind::NameRef) {
@@ -3204,11 +3210,12 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             // bare NameRef. Look up the name in the surrounding
             // function's ParamList below; we still add the entry
             // with a null src_decl placeholder.
-            entries.push_back({nm->text, nullptr});
+            entries.push_back({nm->text, nullptr, cap->is_pack});
             continue;
         }
         entries.push_back({nm->text,
-                            const_cast<Declaration*>(nm->resolved_decl)});
+                            const_cast<Declaration*>(nm->resolved_decl),
+                            cap->is_pack});
     }
     if (entries.empty()) return false;
 
@@ -3311,6 +3318,81 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         };
         return walk_param(root);
     };
+    // A captured entity that is a LOCAL of the enclosing function
+    // rather than a parameter. Its VarDecl in the INSTANCE tree is the
+    // same source of truth the parameter walk uses: instantiation has
+    // already re-pinned the type's names onto the INSTANCE's
+    // declarations. The primary-closure fallback below has not — the
+    // primary's field type still names the PRIMARY template's members,
+    // and a nested class of a class template has no ir::Class under
+    // that key, so `[c]` over a `W<X>::Ctx` local lowered to
+    // `(Field c ?)` and every `c.k` to
+    // `Placeholder "member-access on non-class type"` (#1315, the
+    // #1058 family).
+    //
+    // The ancestor chain root → … → LambdaExpr, computed once: only
+    // the Blocks ON it scope over the capture, and inside each of them
+    // only the declarations that PRECEDE the child the lambda sits in.
+    std::vector<const Node*> le_path;
+    {
+        std::function<bool(const Node&)> build_path =
+            [&](const Node& node) -> bool {
+            le_path.push_back(&node);
+            if (&node == &le) return true;
+            for (const auto& c : node.children) {
+                if (c && build_path(*c)) return true;
+            }
+            le_path.pop_back();
+            return false;
+        };
+        build_path(root);
+    }
+    auto find_local_in_root = [&](std::string_view nm,
+                                    const Node*& out_type,
+                                    Declaration*& out_decl) -> bool {
+        // Innermost block FIRST: an inner declaration shadows an outer
+        // one of the same name, and the capture names the shadowing
+        // entity.
+        for (std::size_t i = le_path.size(); i-- > 0;) {
+            const Node& node = *le_path[i];
+            if (node.kind != NodeKind::Block) continue;
+            std::size_t upto = node.children.size();
+            if (i + 1 < le_path.size()) {
+                for (std::size_t j = 0; j < node.children.size(); ++j) {
+                    if (node.children[j].get() == le_path[i + 1]) {
+                        upto = j + 1;
+                        break;
+                    }
+                }
+            }
+            for (std::size_t j = 0; j < upto; ++j) {
+                const auto& vd = node.children[j];
+                if (!vd || vd->kind != NodeKind::VarDecl) continue;
+                if (vd->children.size() < 2 || !vd->children[0]
+                    || !vd->children[1]) continue;
+                if (vd->children[1]->kind != NodeKind::NameRef) continue;
+                if (vd->children[1]->text != nm) continue;
+                // An `auto` slot is not a type yet (a local closure, a
+                // deduced init). This declaration is still the one the
+                // capture names, so stop rather than reach past it —
+                // the primary-closure fallback takes over.
+                if (is_auto_type_node(*vd->children[0])) return false;
+                out_type = vd->children[0].get();
+                if (Scope* bs = st.scope_for(&node)) {
+                    if (const auto* found = bs->find_direct(nm)) {
+                        for (Declaration* d : *found) {
+                            if (d->ast_node == vd.get()) {
+                                out_decl = d;
+                                break;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    };
     // Type slot of the primary closure class's field for `nm`, or
     // nullptr. `lower_lambdas` emits one field per named capture and
     // `bind_capture_types` splices the captured entity's real type in,
@@ -3342,12 +3424,49 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         }
         return nullptr;
     };
+    // [expr.prim.lambda.capture]/10 — a capture names the ENTITY, not
+    // the reference that denotes it: the closure member's type is the
+    // REFERENCED type for a by-copy capture and a reference to the same
+    // object for a by-reference one (a reference to a reference does
+    // not exist). `bind_capture_types` applies exactly this to the
+    // PRIMARY closure's field (#395), but the per-instance synthesis
+    // below used to deep-copy the enclosing parameter's declared type
+    // VERBATIM — so `[u]` inside
+    // `template <class U> int wrap(const U& u)` produced a `T&` field
+    // and the by-value "copy" silently aliased the caller's object:
+    // clang runs one copy constructor, cpplet ran none (#1058). The
+    // shape is decided here, from the entry's by-ref bit, exactly as
+    // `build_closure_class` decides it for the primary.
+    auto capture_field_type = [&](const Node& entity_type,
+                                    bool by_ref) -> NodePtr {
+        const Node* peeled = &entity_type;
+        if (peeled->kind == NodeKind::ReferenceType
+            && !peeled->children.empty() && peeled->children[0]) {
+            peeled = peeled->children[0].get();
+        }
+        NodePtr t = deep_copy(*peeled);
+        if (!by_ref || !t) return t;
+        auto rt = std::make_unique<Node>();
+        rt->kind = NodeKind::ReferenceType;
+        rt->punct_id = PunctuatorId::Amp;    // #1227 — `[&x]` is `T&`
+        rt->start_loc = t->start_loc;
+        rt->end_loc = t->end_loc;
+        rt->children.push_back(std::move(t));
+        return rt;
+    };
     std::unordered_set<const Declaration*> source_params;
     for (const CapEntry& e : entries) {
         const Node* src_type = nullptr;
         Declaration* src_decl_real = nullptr;
-        if (!find_param_in_root(e.name, src_type, src_decl_real)
-            || !src_type) {
+        // True while `src_type` is the captured ENTITY's declared type
+        // and still needs the /10 transform; the primary-closure
+        // fallback below is already a finished FIELD type.
+        bool src_is_entity_type = true;
+        if ((!find_param_in_root(e.name, src_type, src_decl_real)
+             || !src_type)
+            && (src_type = nullptr,
+                !find_local_in_root(e.name, src_type, src_decl_real)
+                || !src_type)) {
             // Not a parameter of the enclosing function. A capture
             // list may legitimately mix a pack with a capture of an
             // enclosing LOCAL (`[xs..., y]` where `y` is a block-scope
@@ -3358,6 +3477,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             // name — reuse that type slot.
             src_type = primary_field_type(e.name);
             if (!src_type) return false;
+            src_is_entity_type = false;
         }
         if (src_decl_real) source_params.insert(src_decl_real);
         // Also include the entry's stale resolved_decl in case the
@@ -3382,7 +3502,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         vd->kind = NodeKind::VarDecl;
         vd->start_loc = le.start_loc;
         vd->end_loc = le.end_loc;
-        vd->children.push_back(deep_copy(*src_type));
+        vd->children.push_back(
+            src_is_entity_type ? capture_field_type(*src_type, e.by_ref)
+                               : deep_copy(*src_type));
         auto fn = std::make_unique<Node>();
         fn->kind = NodeKind::NameRef;
         fn->text = field_name;

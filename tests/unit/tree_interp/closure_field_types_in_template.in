@@ -1,0 +1,104 @@
+// #1058 / #1315 — the per-instance closure class synthesized for a
+// lambda inside a template must give each capture field the type
+// [expr.prim.lambda.capture]/10 prescribes, read from the captured
+// entity AS IT EXISTS IN THE INSTANCE:
+//   * by-copy capture  -> the REFERENCED type (one copy constructor
+//     runs; the field is not an alias of the caller's object),
+//   * by-ref capture    -> a reference to the same object.
+// Before the fix the field was a verbatim copy of the enclosing
+// parameter's declared type, so `[u]` over a `const U& u` parameter
+// became a `T&` field and copied NOTHING (clang 1 copy, cpplet 0);
+// and a capture of a LOCAL fell back to the PRIMARY closure's field
+// type, whose names are pinned in the PRIMARY template — a nested
+// class of a class template then had no ir::Class and every `c.k`
+// lowered to a Placeholder.
+int g_copy = 0, g_move = 0, g_dtor = 0, g_ctor = 0;
+struct T {
+    int* p;
+    T(int v) { p = new int(v); ++g_ctor; }
+    T(const T& o) { p = new int(*o.p); ++g_copy; }
+    T(T&& o) { p = o.p; o.p = 0; ++g_move; }
+    ~T() { ++g_dtor; if (p) delete p; }
+};
+
+template <class U> int by_val(const U& u) {
+    auto f = [u]() { return *u.p; };
+    return f();
+}
+template <class U> int by_ref(const U& u) {
+    auto f = [&u]() { return *u.p; };
+    return f();
+}
+
+template <class X>
+struct W {
+    struct Ctx { int k; };
+    // Ctx as a LOCAL — the primary-closure fallback path.
+    int run(int seed) {
+        Ctx c{seed};
+        auto f = [c]() { return c.k + 1; };
+        auto g = [&c]() { return c.k + 2; };
+        return f() + g();
+    }
+    // Ctx as a PARAMETER — the enclosing-parameter path.
+    int take(Ctx c) {
+        auto f = [c]() { return c.k * 10; };
+        return f();
+    }
+};
+
+// Two same-named locals of DIFFERENT nested types: the capture names
+// the INNERMOST one, so the field type must be read from the block
+// nearest the lambda.
+template <class X>
+struct W2 {
+    struct A { int k; };
+    struct B { int k; };
+    int shadow() {
+        A c{1};
+        int r = 0;
+        {
+            B c{2};
+            auto f = [c]() { return c.k * 100; };
+            r += f();
+        }
+        auto g = [c]() { return c.k; };
+        return r + g();
+    }
+};
+
+// A generic lambda over a nested type of a class template.
+template <class X> int generic_over_nested() {
+    typename W<X>::Ctx c{5};
+    auto f = [](auto& x) { return x.k * 4; };
+    return f(c);
+}
+
+int main() {
+    T a(6);
+
+    int c0 = g_copy;
+    if (by_val(a) != 6) return 50;          // 50: by-value capture readable
+    if (g_copy - c0 != 1) return 51;        // 51: by-value capture COPIES once
+
+    c0 = g_copy;
+    if (by_ref(a) != 6) return 52;          // 52: by-ref capture readable
+    if (g_copy - c0 != 0) return 53;        // 53: by-ref capture copies never
+
+    W<int> wi;
+    if (wi.run(10) != 23) return 54;        // 54: nested-type local, [c] + [&c]
+    W<int>::Ctx ci{3};
+    if (wi.take(ci) != 30) return 55;       // 55: nested-type parameter
+
+    // A second instantiation must not reuse the first one's closure.
+    W<long> wl;
+    if (wl.run(1) != 5) return 56;          // 56: second instance
+    if (generic_over_nested<int>() != 20) return 57;   // 57: generic lambda
+    W2<int> w2;
+    if (w2.shadow() != 201) return 59;      // 59: inner local shadows outer
+
+    // The by-value capture owns its copy: destroying the closure must
+    // destroy it, and nothing may be freed twice.
+    if (g_ctor + g_copy + g_move - g_dtor != 1) return 58;  // 58: only `a` live
+    return 42;
+}
