@@ -1,0 +1,65 @@
+// #1309 — an UNQUALIFIED call to an overloaded member, made from inside
+// another member of the same class, must rank `X&&` above `const X&`
+// for an rvalue argument ([over.ics.rank]/3.2.3). It used to be decided
+// by declaration order in the callee-rescue path (bind_callsites.cpp),
+// so `insert(static_cast<value_type&&>(kv))` inside multimap's hinted
+// `insert` COPIED — ill-formed for a move-only mapped type.
+struct V {
+    int x;
+    V(int v) : x(v) {}
+    V(V&& o) : x(o.x) { o.x = -1; }
+    V(const V&) = delete;
+};
+
+template <class T>
+struct C {
+    using value_type = T;
+    using const_iterator = const T*;
+    int last = 0;
+
+    int take(const value_type& v) { last = 1; return 1; }
+    int take(value_type&& v) { last = 2; return 2; }
+
+    // The unqualified inner call: an XVALUE must reach `take(T&&)`.
+    int hinted(const_iterator hint, value_type&& v) {
+        if (hint == nullptr) return take(static_cast<value_type&&>(v));
+        return 9;
+    }
+    // Control: an LVALUE must still reach `take(const T&)`.
+    int by_lvalue(value_type& v) { return take(v); }
+};
+
+// Same question one level simpler: a copyable element, so both arms
+// are callable and the pick is observable rather than fatal.
+struct W {
+    int x;
+    W(int v) : x(v) {}
+    W(const W&) = default;
+    W(W&&) = default;
+};
+
+struct D {
+    int last = 0;
+    int put(const W&) { last = 1; return 1; }
+    int put(W&&) { last = 2; return 2; }
+    int via_rvalue(W&& w) { return put(static_cast<W&&>(w)); }
+    int via_lvalue(W& w) { return put(w); }
+    int via_prvalue() { return put(W(3)); }
+};
+
+int main() {
+    C<V> c;
+    if (c.hinted(nullptr, V(1)) != 2) return 50;   // 1: xvalue -> T&&
+    if (c.last != 2) return 51;                    // 2: and it ran that body
+
+    V lv(4);
+    if (c.by_lvalue(lv) != 1) return 52;           // 3: lvalue -> const T&
+    if (c.last != 1) return 53;                    // 4
+
+    D d;
+    W w(2);
+    if (d.via_rvalue(W(2)) != 2) return 54;        // 5: xvalue -> W&&
+    if (d.via_lvalue(w) != 1) return 55;           // 6: lvalue -> const W&
+    if (d.via_prvalue() != 2) return 56;           // 7: prvalue -> W&&
+    return 42;
+}

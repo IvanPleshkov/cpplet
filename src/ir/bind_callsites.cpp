@@ -42,6 +42,14 @@ namespace detail {
 // separate "declined" number to keep (round 1 printed one and never
 // incremented it). Printed once at teardown under `CPPLET_DBG_CHAIN=1`,
 // the way `[key-stat]` is.
+//
+// #1309 — a `multi_viable` pick over a set of METHODS is no longer
+// decided by source order: it goes through the same
+// `repick_method_by_score` the explicit-receiver path uses, so the
+// number now counts "the resolver left this set to the IR" rather than
+// "this set was settled by declaration position". It is also exact now
+// without the trace — the candidate walk no longer stops at the first
+// hit, because the re-pick needs the whole set.
 namespace {
 struct RescueCensus {
     long firings = 0;
@@ -1374,31 +1382,75 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             return argc >= w->required && argc <= w->total;
         };
         // `viable` counts every candidate the arity filter admits that
-        // also HAS an `ir::Function` — the pick below is the FIRST of
-        // them in source order, so `viable > 1` means the overload was
-        // chosen by arity alone. Only counted when the trace is on.
+        // also HAS an `ir::Function`; the pick is the FIRST of them in
+        // source order unless the #1309 re-pick below overrules it, so
+        // `viable > 1` still means the overload set reached this
+        // rescue undecided by the resolver. The set is always walked
+        // to completion (#1309 needs the whole candidate list; it used
+        // to stop at the first hit unless the trace was on).
         std::size_t viable = 0;
+        std::vector<Function*> viable_fns;
         if (res.found_any() && !res.is_ambiguous) {
             for (const Declaration* d : res.candidates) {
                 if (d && d->ast_node && arity_ok(d)) {
                     auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
                     if (it != fn_ast_to_ir_.end()) {
                         ++viable;
+                        viable_fns.push_back(it->second);
                         if (!target) target = it->second;
-                        if (!kDbgCalleeRescue) break;
+                    }
+                }
+            }
+            // #1309 — [over.ics.rank]/3.2.3 instead of source order.
+            // An UNQUALIFIED call to an overloaded member from inside
+            // another member of the same class (`insert(static_cast<
+            // value_type&&>(kv))` in std/map's `multimap`) lands here
+            // with `resolved_decl` unpinned, and the source-order pick
+            // above chose `insert(const value_type&)` over
+            // `insert(value_type&&)` for an XVALUE argument — a COPY
+            // where the standard moves, which for a move-only mapped
+            // type is not merely slow but ill-formed ("no callable
+            // copy constructor"). The explicit-receiver path already
+            // ranks such a tie (the #541 ambiguity-recovery re-pick);
+            // ask the SAME scorer here. Narrow on purpose: only when
+            // more than one candidate survived, only when every
+            // candidate is a method (`repick_method_by_score` indexes
+            // `params[i + 1]`, i.e. it assumes the implicit `this`),
+            // and only when it returns a STRICT best — a tie leaves
+            // the historical source-order pick untouched.
+            if (viable > 1 && n.children.size() >= 2 && n.children[1]
+                && n.children[1]->kind == NodeKind::ArgList) {
+                bool all_methods = true;
+                for (Function* f : viable_fns) {
+                    if (!f || !f->owning_class || f->params.empty()) {
+                        all_methods = false;
+                        break;
+                    }
+                }
+                if (all_methods) {
+                    const Node& args_ast = *n.children[1];
+                    std::vector<TypePtr> arg_types;
+                    arg_types.reserve(args_ast.children.size());
+                    for (const auto& a : args_ast.children) {
+                        if (!a) { arg_types.push_back(nullptr); continue; }
+                        IrNodePtr lowered = lower_expr(*a);
+                        arg_types.push_back(lowered ? lowered->type
+                                                    : nullptr);
+                    }
+                    if (Function* best =
+                            callable_select::repick_method_by_score(
+                                viable_fns, args_ast, arg_types)) {
+                        target = best;
                     }
                 }
             }
             // #1241 — the census. `firings` counts every pick this
-            // rescue makes (the pick above is the FIRST viable
-            // candidate in source order), `multi_viable` the picks
-            // that had MORE THAN ONE viable candidate, i.e. the ones
-            // decided by arity + source order alone — exactly the set
-            // a `viable > 1 => DECLINE` arm would refuse, which is why
-            // there is no separate "declined" number. `viable` is only
-            // counted to completion when the trace is on (the loop
-            // breaks at the first hit otherwise), and that is exactly
-            // when the teardown line prints.
+            // rescue makes, `multi_viable` the picks that had MORE
+            // THAN ONE viable candidate, i.e. the ones the resolver
+            // left for arity + source order (or, since #1309, for the
+            // re-pick above) to settle — exactly the set a
+            // `viable > 1 => DECLINE` arm would refuse, which is why
+            // there is no separate "declined" number.
             if (target) {
                 ++g_rescue_census.firings;
                 if (viable > 1) ++g_rescue_census.multi_viable;

@@ -4,6 +4,8 @@
 #include "semantics/value_category.h"
 #include "semantics/instantiate.h"
 #include "semantics/constraint.h"
+#include <algorithm>
+#include <functional>
 #include <cstdio>
 #include <cstdlib>
 
@@ -2777,6 +2779,161 @@ Function* Lowerer::try_instantiate_ctor_template(
         const auto w = callable_select::arity_window(ctor);
         return w ? w->total : 0;
     };
+    // #1309 — [over.ics.rank]/3.2.3 BEFORE body order. Two ctor
+    // TEMPLATES that both deduce for the same call are not
+    // interchangeable when they differ in the reference FORM of a
+    // parameter the call passes an rvalue to: `pair(pair<U1,U2>&&)`
+    // beats `pair(const pair<U1,U2>&)` for a prvalue/xvalue argument,
+    // and taking the first that deduces in body order copied where the
+    // standard moves (a move-only member then had no callable copy
+    // ctor at all — the `multimap<int, unique_ptr<int>>` insert of
+    // #1309). Score each candidate over the argument positions whose
+    // ARGUMENT is an rvalue shape: +1 where the parameter is `X&&`,
+    // -1 where it is `X&`; a stable sort by descending score leaves
+    // body order intact wherever the forms agree, so this can only
+    // reorder a set the old code decided by declaration position.
+    // Deliberately AST-only (no types): this pass runs before the
+    // candidate is instantiated, and the discriminator is the
+    // `punct_id` of the parameter's `ReferenceType`.
+    // #1309 review (rounds 1-2) — the +1 for `X&&` is paid ONLY for an
+    // argument that is PROVABLY a non-const rvalue: an ALLOWLIST of
+    // shapes, because a const rvalue binds `const X&` and never `X&&`
+    // ([dcl.init.ref]/5) and paying the bonus for one MOVED OUT OF a
+    // const object (`static_cast<const Box<int>&&>(csrc)`, a call
+    // returning `const Box<int>`, the same through `?:`). A denylist of
+    // const shapes re-opened the bug on every shape it could not see
+    // (round 2's `flag ? cmk() : cmk()`), so unrecognised shapes score
+    // nothing and the set keeps body order — the pre-#1309 answer.
+    //   * a functional cast / braced temporary `T(…)` / `T{…}` whose head
+    //     names a TYPE: a prvalue of T, const only if T is spelled so;
+    //   * `std::move(x)` of a NAMED variable whose declared type is not
+    //     const (`decl_ast_type_is_const`) — an xvalue of that type;
+    //   * a call whose resolved callee returns a plain non-const class
+    //     type (a prvalue) or a non-const `X&&` (an xvalue);
+    //   * a named cast to a non-const `X&&` or to a non-const `X`.
+    auto type_node_is_const = [](const Node* t) -> bool {
+        return t && t->kind == NodeKind::QualifiedType
+               && t->keyword_id == KeywordId::Const;
+    };
+    auto head_names_type = [](const Node& h) -> bool {
+        const Node* n = &h;
+        if (n->kind == NodeKind::TemplateId && !n->children.empty()
+            && n->children[0] && !n->resolved_decl) {
+            n = n->children[0].get();
+        }
+        if (n->resolved_decl && n->resolved_decl->kind == DeclKind::Type) {
+            return true;
+        }
+        if (n->kind == NodeKind::QualifiedName && !n->children.empty()
+            && n->children.back() && n->children.back()->resolved_decl
+            && n->children.back()->resolved_decl->kind == DeclKind::Type) {
+            return true;
+        }
+        return false;
+    };
+    auto callee_leaf_text = [](const Node& h) -> std::string_view {
+        if (h.kind == NodeKind::NameRef) return h.text;
+        if (h.kind == NodeKind::QualifiedName && !h.children.empty()
+            && h.children.back()) {
+            return h.children.back()->text;
+        }
+        return {};
+    };
+    std::function<bool(const Node&)> arg_is_nonconst_rvalue;
+    arg_is_nonconst_rvalue = [&](const Node& a) -> bool {
+        switch (a.kind) {
+            case NodeKind::ParenExpr:
+                return a.children.size() == 1 && a.children[0]
+                       && arg_is_nonconst_rvalue(*a.children[0]);
+            case NodeKind::CallExpr: {
+                if (a.children.empty() || !a.children[0]) return false;
+                const Node& head = *a.children[0];
+                if (head_names_type(head)) {
+                    return !type_node_is_const(&head);   // `T(…)` / `T{…}`
+                }
+                const ::Declaration* d = a.resolved_decl
+                                             ? a.resolved_decl
+                                             : head.resolved_decl;
+                if (!d || !d->ast_node || d->ast_node->children.empty()
+                    || !d->ast_node->children[0]
+                    || (d->ast_node->kind != NodeKind::FuncDef
+                        && d->ast_node->kind != NodeKind::FuncDecl)) {
+                    return false;
+                }
+                const Node* ret = d->ast_node->children[0].get();
+                const std::string_view leaf = callee_leaf_text(head);
+                if (leaf == "move" && a.children.size() >= 2 && a.children[1]
+                    && a.children[1]->children.size() == 1
+                    && a.children[1]->children[0]
+                    && ret->kind == NodeKind::ReferenceType
+                    && ret->punct_id == PunctuatorId::LogicalAnd) {
+                    // `std::move(x)` — a PROOF, not a name (round 3's
+                    // review: a user `const Box<int> move(Box<int>&)`
+                    // is not one): the RESOLVED callee must return an
+                    // rvalue reference (`remove_reference_t<T>&&` —
+                    // dependent, so its const is x's) AND the named
+                    // argument's declared type must not be const. A
+                    // `move` returning anything else falls through to
+                    // the generic call arm below (round 4's review).
+                    const Node& x = *a.children[1]->children[0];
+                    return x.kind == NodeKind::NameRef && x.resolved_decl
+                           && x.resolved_decl->ast_node
+                           && !decl_ast_type_is_const(*x.resolved_decl->ast_node)
+                           && !ast_receiver_is_const(x);
+                }
+                if (ret->kind == NodeKind::ReferenceType) {
+                    return ret->punct_id == PunctuatorId::LogicalAnd
+                           && !ret->children.empty() && ret->children[0]
+                           && !type_node_is_const(ret->children[0].get());
+                }
+                if (ret->kind == NodeKind::BuiltinType) return false;   // not a class
+                return !type_node_is_const(ret);
+            }
+            case NodeKind::NamedCast: {
+                if (a.children.empty() || !a.children[0]) return false;
+                const Node* t = a.children[0].get();
+                if (t->kind == NodeKind::ReferenceType) {
+                    return t->punct_id == PunctuatorId::LogicalAnd
+                           && !t->children.empty() && t->children[0]
+                           && !type_node_is_const(t->children[0].get());
+                }
+                return !type_node_is_const(t);
+            }
+            default:
+                return false;
+        }
+    };
+    auto rvalue_bind_score = [&](const Node* ctor) -> int {
+        if (!ctor || ctor->children.size() < 2 || !ctor->children[1]
+            || ctor->children[1]->kind != NodeKind::ParamList) return 0;
+        int score = 0;
+        std::size_t i = 0;
+        for (const auto& pd : ctor->children[1]->children) {
+            if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+            const std::size_t idx = i++;
+            if (idx >= synth_args.children.size()) break;
+            const Node* arg = synth_args.children[idx].get();
+            if (!arg || value_category::is_lvalue_expr_shape(*arg)) continue;
+            if (pd->children.empty() || !pd->children[0]) continue;
+            const Node* pty = pd->children[0].get();
+            if (pty->kind != NodeKind::ReferenceType) continue;
+            if (pty->punct_id == PunctuatorId::LogicalAnd) {
+                if (arg_is_nonconst_rvalue(*arg)) ++score;   // allowlist
+            } else if (pty->punct_id == PunctuatorId::Amp
+                       && !pty->children.empty() && pty->children[0]
+                       && !type_node_is_const(pty->children[0].get())) {
+                --score;   // an rvalue never binds a NON-const `X&`;
+                           // `const X&` binds every rvalue and keeps 0
+            }
+        }
+        return score;
+    };
+    struct Pass1Candidate {
+        const Node* member;
+        int score;
+        std::size_t order;
+    };
+    std::vector<Pass1Candidate> pass1;
     for (const auto& member : class_body->children) {
         if (!member || member->kind != NodeKind::TemplateDecl) continue;
         // The wrapped ctor may sit one layer deeper inside a
@@ -2833,7 +2990,15 @@ Function* Lowerer::try_instantiate_ctor_template(
             }
         }
         if (!wrapped) continue;
-        if (Function* f = instantiate_member(*member)) return f;
+        pass1.push_back({member.get(), rvalue_bind_score(wrapped),
+                         pass1.size()});
+    }
+    std::stable_sort(pass1.begin(), pass1.end(),
+                     [](const Pass1Candidate& a, const Pass1Candidate& b) {
+                         return a.score > b.score;
+                     });
+    for (const Pass1Candidate& cand : pass1) {
+        if (Function* f = instantiate_member(*cand.member)) return f;
     }
 
     // Pass 2 — partial ordering over the overlapping-template-ctor case

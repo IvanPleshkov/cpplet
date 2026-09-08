@@ -1,0 +1,76 @@
+// #1309 — two CONVERTING CONSTRUCTOR TEMPLATES that both deduce for the
+// same call are not interchangeable: `P(P<U1,U2>&&)` outranks
+// `P(const P<U1,U2>&)` for an rvalue argument ([over.ics.rank]/3.2.3).
+// `try_instantiate_ctor_template`'s pass 1 (lower_class_init.cpp) took
+// the FIRST that deduced in body order, so `std::pair<const int,
+// unique_ptr<int>>` converting to `pair<int, unique_ptr<int>>` (the
+// element type of cpplet's `multimap`) copied a move-only member.
+struct V {
+    int x;
+    V(int v) : x(v) {}
+    V(V&& o) : x(o.x) { o.x = -1; }
+    V(const V&) = delete;
+};
+
+template <class A, class B>
+struct P {
+    A first;
+    B second;
+    P(A a, B b) : first(a), second(static_cast<B&&>(b)) {}
+    template <class U1, class U2>
+    P(const P<U1, U2>& p) : first(p.first), second(p.second) {}
+    template <class U1, class U2>
+    P(P<U1, U2>&& p)
+        : first(static_cast<U1&&>(p.first)),
+          second(static_cast<U2&&>(p.second)) {}
+};
+
+// A copyable twin, so BOTH converting templates are callable and each
+// one's pick is observable (the move-only pair above can only prove
+// that the copying arm was not taken).
+template <class A, class B>
+struct Q {
+    A first;
+    B second;
+    int via = 0;
+    Q(A a, B b) : first(a), second(b) {}
+    template <class U1, class U2>
+    Q(const Q<U1, U2>& q) : first(q.first), second(q.second), via(1) {}
+    template <class U1, class U2>
+    Q(Q<U1, U2>&& q) : first(q.first), second(q.second), via(2) {}
+};
+
+// #1128 / #1265 control: a forwarding ctor TEMPLATE outranks the
+// concrete `const R&` constructor for an rvalue argument.
+struct R {
+    int x;
+    R(int v) : x(v) {}
+    R(R&& o) : x(o.x) {}
+    R(const R&) = delete;
+};
+
+struct Box {
+    int via = 0;
+    Box(const R&) : via(1) {}
+    template <class U> Box(U&& u) : via(2) {}
+};
+
+int main() {
+    // 1: a move-only member survives the conversion at all.
+    P<int, V> moved(P<const int, V>(1, V(7)));
+    if (moved.second.x != 7) return 50;
+
+    const Q<const int, int> src(1, 7);
+    Q<int, int> from_lvalue(src);                    // must take const&
+    Q<int, int> from_rvalue(Q<const int, int>(1, 7));  // must take &&
+    if (from_lvalue.via != 1) return 51;             // 2
+    if (from_rvalue.via != 2) return 52;             // 3
+    if (from_rvalue.second != 7) return 53;          // 4
+
+    // 5: the #1128 / #1265 forwarding leg must still win for an rvalue
+    // — the reordering above must not demote a `U&&` ctor template
+    // below a concrete `const R&` sibling.
+    Box b(R(1));
+    if (b.via != 2) return 54;
+    return 42;
+}

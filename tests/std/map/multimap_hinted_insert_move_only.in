@@ -1,0 +1,63 @@
+// #1309 — the HINTED insert of a move-only mapped type. `multimap`'s
+// `insert(const_iterator, value_type&&)` forwards to the single-arg
+// `insert(value_type&&)` through an UNQUALIFIED call; the callee-rescue
+// used to settle that overload pair by declaration order and pick
+// `insert(const value_type&)`, which copies — ill-formed for
+// `unique_ptr`. `emplace_hint` goes through the same door, and a
+// `pair<const Key, T>` argument additionally needs `pair`'s CONVERTING
+// constructor template to pick its `pair<U1,U2>&&` arm.
+//
+// Values are read through `&it->second` rather than `*it->second`,
+// as multimap_emplace_move_only.in does — `operator*` on a smart
+// pointer reached through the iterator's `->` is a separate gap.
+#include <map>
+#include <memory>
+#include <utility>
+
+int main() {
+    std::multimap<int, std::unique_ptr<int>> mm;
+
+    // 1: insert(hint, value_type&&) with a converted pair temporary.
+    mm.insert(mm.end(),
+              std::pair<const int, std::unique_ptr<int>>(
+                  1, std::unique_ptr<int>(new int(11))));
+    if (mm.size() != 1) return 50;                   // 50: element dropped
+
+    // 2: emplace_hint builds the element and hands it on as an xvalue.
+    mm.emplace_hint(mm.end(), 2, std::unique_ptr<int>(new int(22)));
+    if (mm.size() != 2) return 51;                   // 51: emplace_hint dropped
+
+    // 3: the same with an exactly-typed rvalue element.
+    std::pair<int, std::unique_ptr<int>> el(3, std::unique_ptr<int>(new int(33)));
+    mm.insert(mm.end(), std::move(el));
+    if (mm.size() != 3) return 52;                   // 52: insert(hint, pair&&)
+
+    // 4: the elements arrived intact and in key order.
+    std::multimap<int, std::unique_ptr<int>>::iterator it = mm.begin();
+    int expect_k[3] = {1, 2, 3};
+    int expect_v[3] = {11, 22, 33};
+    for (int i = 0; i < 3; ++i) {
+        if (it == mm.end()) return 53;               // 53: iteration stopped
+        if (it->first != expect_k[i]) return 54;     // 54: keys out of order
+        std::unique_ptr<int>* pv = &it->second;
+        if (pv->get() == nullptr) return 55;         // 55: a value was moved out
+        if (*(pv->get()) != expect_v[i]) return 56;  // 56: wrong value at a key
+        ++it;
+    }
+
+    // 5: `map`'s hinted forms, the controls the issue says already
+    // work — they must keep working (`map` has no
+    // `insert(const_iterator, value_type&&)` at all today, see the
+    // report's "Other bugs seen", so the pin uses the forms it has).
+    std::map<int, std::unique_ptr<int>> m;
+    m.emplace_hint(m.end(), 7, std::unique_ptr<int>(new int(77)));
+    if (m.size() != 1) return 57;                    // 57: emplace_hint dropped
+    m.try_emplace(m.end(), 8, std::unique_ptr<int>(new int(88)));
+    if (m.size() != 2) return 58;                    // 58: try_emplace(hint)
+    std::map<int, std::unique_ptr<int>>::iterator mt = m.begin();
+    std::unique_ptr<int>* mv = &mt->second;
+    if (mv->get() == nullptr) return 59;             // 59: map value moved out
+    if (*(mv->get()) != 77) return 60;               // 60: wrong map value
+
+    return 42;
+}
