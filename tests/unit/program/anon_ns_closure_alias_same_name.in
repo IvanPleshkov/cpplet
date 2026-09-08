@@ -1,0 +1,28 @@
+// #1312 — `--program`: two TUs each parking a CLOSURE behind an
+// unnamed-namespace alias of the SAME name (`using L = decltype([]…);`)
+// and each instantiating one shared `Box<L>` primary. The two closures
+// are distinct TU-local classes, so the two `Box<L>` instances must
+// carry each TU's OWN closure in their `f` field.
+// Before the fix the IR lowerer's alias chase (lower_type.cpp) built a
+// LookupRequest with no `tu` pinned, so the shared unnamed-namespace
+// bucket handed BOTH instances TU 1's `L`: this TU's `Box<__lambda_1>`
+// got `(Field f (Struct __lambda_0))`, `b.run(40)` computed 41 and the
+// destructor called `~__lambda_0` on it. Exit 51 then; clang 42.
+template <class F>
+struct Box {
+    F f;
+    int run(int x) { return f(x); }
+};
+
+namespace {
+using L = decltype([](int x) { return x + 2; });
+}  // namespace
+
+int fromA();
+
+int main() {
+    Box<L> b{};
+    if (b.run(40) != 42) return 50;   // 1. this TU's closure: x + 2
+    if (fromA() != 42) return 51;     // 2. TU 1's closure: x + 1
+    return 42;
+}

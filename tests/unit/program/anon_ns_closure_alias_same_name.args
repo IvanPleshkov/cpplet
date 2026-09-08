@@ -1,0 +1,3 @@
+# aux_1312_anon_ns_closure_alias.cpp is TU 1, this test's .in is TU 2 (#1312).
+--program
+tests/unit/program/aux_1312_anon_ns_closure_alias.cpp

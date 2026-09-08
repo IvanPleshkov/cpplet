@@ -1,0 +1,29 @@
+// #1312, wider pin: THREE TUs each parking a distinct closure behind an
+// unnamed-namespace alias spelled `L`, all instantiating one shared
+// `Box<L>` primary. Every TU must get its OWN closure in `Box<L>::f`.
+// Before the fix the alias chase in lower_type.cpp asked `lookup()`
+// with no TU pinned, and the shared unnamed-namespace bucket handed
+// every TU the FIRST `L` registered (exit 50 here; clang 42).
+template <class F>
+struct Box {
+    F f;
+    int run(int x) { return f(x); }
+};
+
+namespace {
+using L = decltype([](int x) { return x + 5; });
+}  // namespace
+
+int fromTu1();
+int fromTu2();
+int onlyTu1();
+
+int main() {
+    Box<L> b{};
+    if (b.run(37) != 42) return 50;  // 1. this TU's closure: x + 5
+    if (fromTu1() != 42) return 51;  // 2. TU 1's `L`: x + 1
+    if (fromTu2() != 42) return 52;  // 3. TU 2's `L`: x + 3
+    if (onlyTu1() != 42) return 53;  // 4. control: a uniquely spelled
+                                     //    alias in the same bucket
+    return 42;
+}

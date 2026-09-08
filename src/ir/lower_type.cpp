@@ -1349,6 +1349,21 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     req.from_scope = current_scope_
                         ? current_scope_ : &st_.root();
                     req.kind = LookupKind::Ordinary;
+                    // #1312 — WHICH TU is asking. The unnamed
+                    // namespaces of every TU of a `--program` build
+                    // share ONE Scope (scope_builder.cpp, #763/#798),
+                    // so two TUs that both write `namespace { using L
+                    // = …; }` put both `L` aliases in one bucket and
+                    // this walk, with no TU pinned, took the FIRST —
+                    // TU A's — for TU B's instance too. `Box<L>` in
+                    // TU B then got `(Field f (Struct __lambda_0))`
+                    // and `f(x)` ran the OTHER TU's closure (silent
+                    // wrong value). `req.tu` is the use site's own TU
+                    // exactly as `bind_lookup_request_from_node` sets
+                    // it; `decl_visible_in_tu` stands down whenever
+                    // either side is 0, so a single-TU run and every
+                    // non-TU-local alias are unchanged.
+                    req.tu = cur->tu_index;
                     // #1270 — `using X = ::ns::A;` / a `::ns::A`
                     // written where an alias may stand: a request
                     // built from a name node asks the helper.

@@ -1,0 +1,4 @@
+# TUs 1 and 2 (#1312); this .in is TU 3.
+--program
+tests/unit/program/aux_1312_closure_alias_tu1.cpp
+tests/unit/program/aux_1312_closure_alias_tu2.cpp
