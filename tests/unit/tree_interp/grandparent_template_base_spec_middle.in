@@ -1,0 +1,31 @@
+// The #1284 prescribed shape, structurally: an EXPLICIT SPECIALISATION
+// of the most-derived class over a class-template middle whose members
+// live in the grandparent template.
+template <class T> struct Base {
+    T* p_;
+    explicit Base(T& t) : p_(&t) {}
+    T load() const { return *p_; }
+    void store(T v) { *p_ = v; }
+};
+template <class T> struct Arith : Base<T> {
+    using Base<T>::Base;
+    T fetch_add(T v) { T o = *this->p_; *this->p_ = o + v; return o; }
+};
+template <class T> struct Ref : Arith<T> { using Arith<T>::Arith; };
+template <> struct Ref<float> : Arith<float> { using Arith<float>::Arith; };
+
+int main() {
+    float f = 1.0f;
+    Ref<float> r(f);
+    if (r.load() != 1.0f) return 50;
+    r.store(2.0f);
+    if (f != 2.0f) return 51;
+    if (r.fetch_add(1.0f) != 2.0f) return 52;
+    if (f != 3.0f) return 53;
+    int i = 1;
+    Ref<int> ri(i);
+    if (ri.load() != 1) return 54;
+    if (ri.fetch_add(4) != 1) return 55;
+    if (i != 5) return 56;
+    return 42;
+}

@@ -1,0 +1,24 @@
+// #1300 — a DATA member of a template grandparent, and a grandparent
+// method called from INSIDE the grandchild's own member through
+// `this->` (the dependent-base form clang requires).
+template <class T> struct A {
+    T v;
+    A() : v(T(1)) {}
+    T ga() const { return T(7); }
+};
+template <class T> struct B : A<T> {};
+template <class T> struct C : B<T> {
+    T self() const { return this->ga(); }
+    T bump() { this->v = T(3); return this->v; }
+};
+
+int main() {
+    C<int> c;
+    if (c.v != 1) return 50;         // 50: grandparent data member, read
+    c.v = 5;
+    if (c.v != 5) return 51;         // 51: grandparent data member, write
+    if (c.self() != 7) return 52;    // 52: `this->ga()` from the grandchild's member
+    if (c.bump() != 3) return 53;    // 53: `this->v` from the grandchild's member
+    if (c.v != 3) return 54;         // 54: the write landed in the grandparent subobject
+    return 42;
+}

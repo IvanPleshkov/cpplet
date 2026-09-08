@@ -8,6 +8,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 // Phase A/B collection + post-collection setup.
 //
@@ -407,8 +408,64 @@ void Lowerer::resolve_one_base(Class& cls, const Node& base_spec) {
     cls.base_is_public.push_back(is_public);
 }
 
+namespace {
+
+// #1300 — the two flattening passes below both build a class's
+// transitive answer by reading its DIRECT bases' already-flattened
+// state (`base->methods` for the method lookup set,
+// `base->virtual_subobjects` for the shared-vbase layout). That is
+// only correct if every base was flattened BEFORE the class itself.
+//
+// `module_->classes` is registration order, which for a class
+// template INSTANCE is INSTANTIATION order: `C<int> c;` with
+// `C<T> : B<T> : A<T>` files `C<int>` first, then `B<int>`, then
+// `A<int>` — exactly reversed. So `C<int>` was flattened while
+// `B<int>` still held only what it declared itself, and everything
+// `B<int>` inherits from `A<int>` never reached `C<int>`: a
+// grandparent's member came out as `Placeholder "method not found"`,
+// and a virtual base one level further up was missing from the
+// most-derived layout. A non-template chain worked because classes
+// are collected in DECLARATION order there, which IS bases-first.
+//
+// `bases_first_order` is that order, computed once per pass: a
+// depth-first post-order over the base graph. `done` memoizes and
+// `active` breaks a cycle in a malformed graph. A base that never
+// reached `module_->classes` is included too — the flattening step
+// each caller runs is guarded by its own idempotency check.
+void collect_bases_first(Class* cls, std::vector<Class*>& out,
+                         std::unordered_set<Class*>& done,
+                         std::unordered_set<Class*>& active) {
+    if (!cls) return;
+    if (done.count(cls)) return;
+    if (!active.insert(cls).second) return;  // cycle guard
+    for (Class* base : cls->bases) {
+        collect_bases_first(base, out, done, active);
+    }
+    active.erase(cls);
+    done.insert(cls);
+    out.push_back(cls);
+}
+
+std::vector<Class*> bases_first_order(
+        const std::vector<std::unique_ptr<Class>>& classes) {
+    std::vector<Class*> out;
+    out.reserve(classes.size());
+    std::unordered_set<Class*> done;
+    std::unordered_set<Class*> active;
+    for (const auto& c : classes) {
+        collect_bases_first(c.get(), out, done, active);
+    }
+    return out;
+}
+
+}  // namespace
+
 void Lowerer::flatten_class_fields(const Node& /*root*/) {
-    for (const auto& cls : module_->classes) {
+    // Bases first, NOT `module_->classes` order — see
+    // `bases_first_order` above (#1300): step 1 reads each direct
+    // base's `virtual_subobjects`, which is only populated once that
+    // base has been through this loop.
+    for (Class* cls : bases_first_order(module_->classes)) {
         if (!cls) continue;
         // CB-183.c — idempotency guard: a class that already has
         // its `nv_fields` populated has been flattened; running
@@ -607,7 +664,7 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         }
                         cls->nv_field_union_rep.push_back(union_rep());
                         cls->nv_fields.push_back(std::move(f));
-                        cls->nv_field_origin.push_back(cls.get());
+                        cls->nv_field_origin.push_back(cls);
                         // Capture the optional default-member
                         // initializer (`= 5;` / `{42};`). Lowered later
                         // in `lower_member_initializers`.
@@ -730,7 +787,13 @@ void Lowerer::flatten_class_methods() {
     // Methods reached through a virtual base appear only once even
     // if multiple paths inherit them (Function* identity dedup),
     // mirroring the field-flattening rule for virtual subobjects.
-    for (const auto& cls : module_->classes) {
+    //
+    // The walk is BASE-FIRST, not `module_->classes` order — see
+    // `bases_first_order` above (#1300): a base contributes what IT
+    // inherited only once the base itself has been flattened, so in
+    // registration order a template instance lost every member of its
+    // GRANDparent.
+    for (Class* cls : bases_first_order(module_->classes)) {
         if (!cls) continue;
         // CB-183.d — idempotency: a class whose own methods are
         // already preceded by foreign-owning_class entries has been
@@ -740,7 +803,7 @@ void Lowerer::flatten_class_methods() {
         // untouched.
         bool already_flattened = false;
         for (Function* m : cls->methods) {
-            if (m && m->owning_class && m->owning_class != cls.get()) {
+            if (m && m->owning_class && m->owning_class != cls) {
                 already_flattened = true;
                 break;
             }
@@ -852,17 +915,26 @@ bool Lowerer::matches_override(Function* base, Function* derived) {
     return true;
 }
 
-// Build each class's vtable. Classes are iterated in module order;
-// bases appear before derived (collect_classes preserves source
-// order, and C++ forbids inheriting from a not-yet-defined class),
-// so a class's bases are guaranteed to have their vtables ready
-// when we get to it. For multi-inheritance with virtuals we
-// append every base's vtable in BaseSpec order — slot dispatch
-// through the first base stays correct; dispatch through later
-// bases would need multi-vtable + this-pointer adjustment and
-// sits with Phase 5e.
+// Build each class's vtable. A class's own slots are seeded from
+// its bases' vtables, so every base must have been through this
+// loop before the class itself — the walk is `bases_first_order`,
+// NOT `module_->classes` order (#1300, the THIRD walker with that
+// requirement after the two flatteners above). The old comment
+// here claimed module order was already bases-first "because C++
+// forbids inheriting from a not-yet-defined class"; that holds for
+// SOURCE classes but not for class-template INSTANCES, whose
+// registration order is INSTANTIATION order — `C<T> : B<T> : A<T>`
+// with `C<int> c;` files C<int> before B<int>, so C<int> copied an
+// empty `B<int>->vtable` and ended up with NO vtable at all. Every
+// virtual call on such an object then fell to the interpreter's
+// `dynamic_method_lookup` fallback (cps_interp.cpp), which resolves
+// by name rather than by slot — a silently wrong override.
+// For multi-inheritance with virtuals we append every base's vtable
+// in BaseSpec order — slot dispatch through the first base stays
+// correct; dispatch through later bases would need multi-vtable +
+// this-pointer adjustment and sits with Phase 5e.
 void Lowerer::build_vtables() {
-    for (const auto& cls : module_->classes) {
+    for (Class* cls : bases_first_order(module_->classes)) {
         if (!cls) continue;
         // CB-183.d — idempotency: skip classes whose vtable was
         // already built (re-run from `try_instantiate_ctor_template`
@@ -884,7 +956,7 @@ void Lowerer::build_vtables() {
             }
         }
         for (Function* m : cls->methods) {
-            if (!m || m->owning_class != cls.get()) continue;
+            if (!m || m->owning_class != cls) continue;
             // Check inherited vtable for an override target FIRST
             // — C++ overrides are implicitly virtual when the base
             // method is, even without the `virtual` keyword on the

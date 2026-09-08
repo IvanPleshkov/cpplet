@@ -1,0 +1,34 @@
+// #1300 — a virtual declared in the GRANDparent and overridden in the
+// template MIDDLE must stay the final overrider for the grandchild,
+// through every pointer type and directly on the object.
+//
+// The grandchild's vtable is seeded from its base's, so `build_vtables`
+// has to run bases-first like the two flattening passes; in
+// registration (= instantiation) order `C<int>` copied an EMPTY
+// `B<int>->vtable` and had no vtable at all, and the interpreter's
+// name-based fallback then picked the LEAST-derived `v`.
+template <class T> struct A { virtual T v() const { return T(1); } virtual ~A() {} };
+template <class T> struct B : A<T> { T v() const override { return T(2); } };
+template <class T> struct C : B<T> {};
+
+// The non-template twin of the same shape must behave identically.
+struct A0 { virtual int v() const { return 1; } virtual ~A0() {} };
+struct B0 : A0 { int v() const override { return 2; } };
+struct C0 : B0 {};
+
+int main() {
+    C<int> c;
+    A<int>* p = &c;
+    B<int>* q = &c;
+    if (p->v() != 2) return 50;    // 1: through the grandparent pointer
+    if (q->v() != 2) return 51;    // 2: through the parent pointer
+    if (c.v() != 2) return 52;     // 3: directly on the object
+
+    C0 c0;
+    A0* p0 = &c0;
+    B0* q0 = &c0;
+    if (p0->v() != 2) return 53;   // 4: twin, grandparent pointer
+    if (q0->v() != 2) return 54;   // 5: twin, parent pointer
+    if (c0.v() != 2) return 55;    // 6: twin, direct
+    return 42;
+}

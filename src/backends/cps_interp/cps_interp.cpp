@@ -317,6 +317,35 @@ int override_match_rank(const Function* m, const Function* want) {
     }
     return 3;
 }
+// Is `maybe_base` a proper ancestor of `derived` in the class DAG?
+// The runtime twin of callable_select.cpp's `owner_is_ancestor_of`
+// — same graph question, and deliberately NOT `is_public_base_of`
+// above: accessibility decides what a NAME may reach, while the
+// final overrider of a virtual is chosen by [class.virtual]/2
+// regardless of how the base was inherited.
+bool owner_is_ancestor_of(const Class* maybe_base, const Class* derived) {
+    if (!maybe_base || !derived || maybe_base == derived) return false;
+    std::vector<const Class*> work{derived};
+    std::vector<const Class*> seen{derived};
+    for (std::size_t i = 0; i < work.size(); ++i) {
+        auto push = [&](const Class* b) {
+            if (!b) return;
+            if (std::find(seen.begin(), seen.end(), b) != seen.end()) return;
+            seen.push_back(b);
+            work.push_back(b);
+        };
+        for (const Class* b : work[i]->bases) {
+            if (b == maybe_base) return true;
+            push(b);
+        }
+        for (const Class* vb : work[i]->virtual_subobjects) {
+            if (vb == maybe_base) return true;
+            push(vb);
+        }
+        if (seen.size() > 256) break;   // malformed-graph backstop
+    }
+    return false;
+}
 // Resolve the dynamic override for a virtual call whose vtable
 // slot didn't match the static target (`want`). Matching on the
 // bare name returned whichever same-named method came first in
@@ -325,8 +354,21 @@ int override_match_rank(const Function* m, const Function* want) {
 // of `B` the slot check misses and `p->f(5)` landed in `f()`
 // (#449). Rank candidates by signature, then arity, and keep
 // the name-only match only as a last resort. At equal rank a
-// method owned by `cls` outranks an inherited one, and the
-// first candidate wins, preserving the old ordering.
+// method owned by `cls` outranks an inherited one.
+//
+// #1300 — the remaining tie (two INHERITED candidates, neither
+// owned by `cls`) is broken by OWNER ANCESTRY, not by position in
+// `cls->methods`. That list is flattened bases-first / own-last as
+// a LAYOUT convention, so "the first candidate wins" silently
+// selected the LEAST-derived one: with `C : B : A` and `v`
+// declared in A and overridden in B, `cls->methods` is
+// `[A::v, B::v, …]` and a C receiver dispatched to `A::v`. The
+// most-derived owner is the final overrider, which is the same
+// most-derived-wins rule `find_method`'s [P5b] filter applies on
+// the lookup side (callable_select.cpp) — the two consumers of the
+// flattened list must not disagree about it. Unrelated owners (two
+// arms of a multiple-inheritance lattice) are ancestors of neither,
+// so the first still wins there, exactly as before.
 Function* dynamic_method_lookup(Class* cls, const Function* want) {
     if (!cls || !want) return nullptr;
     Function* best = nullptr;
@@ -335,7 +377,11 @@ Function* dynamic_method_lookup(Class* cls, const Function* want) {
         const int rank = override_match_rank(m, want);
         if (rank == 0) continue;
         const int score = rank * 2 + (m->owning_class == cls ? 1 : 0);
-        if (score > best_score) { best_score = score; best = m; }
+        if (score > best_score) { best_score = score; best = m; continue; }
+        if (score == best_score && best
+            && owner_is_ancestor_of(best->owning_class, m->owning_class)) {
+            best = m;
+        }
     }
     return best;
 }

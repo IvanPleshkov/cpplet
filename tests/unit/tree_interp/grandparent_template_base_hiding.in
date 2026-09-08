@@ -1,0 +1,29 @@
+// #1300 — a NON-virtual member redeclared in the template middle hides
+// the grandparent's ([class.member.lookup]/4), and a grandparent member
+// the middle does NOT redeclare stays reachable from the grandchild.
+// The flattened list carries both declarations once the base walk is
+// bases-first, so the hiding rule is what must pick — not the order the
+// entries happen to sit in.
+template <class T> struct A {
+    T ga() const { return T(1); }
+    T only_a() const { return T(9); }
+};
+template <class T> struct B : A<T> { T ga() const { return T(2); } };
+template <class T> struct C : B<T> {};
+
+struct A0 {
+    int ga() const { return 1; }
+    int only_a() const { return 9; }
+};
+struct B0 : A0 { int ga() const { return 2; } };
+struct C0 : B0 {};
+
+int main() {
+    C<int> c;
+    if (c.ga() != 2) return 50;        // 1: the middle's declaration hides A's
+    if (c.only_a() != 9) return 51;    // 2: not hidden — reaches the grandparent
+    C0 c0;
+    if (c0.ga() != 2) return 52;       // 3: non-template twin
+    if (c0.only_a() != 9) return 53;   // 4
+    return 42;
+}

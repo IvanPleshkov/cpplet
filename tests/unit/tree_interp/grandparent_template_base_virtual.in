@@ -1,0 +1,22 @@
+// #1300 — a virtual declared in a template GRANDPARENT, overridden at
+// the grandchild, dispatched through a pointer to the grandparent.
+template <class T> struct A {
+    virtual T who() const { return T(1); }
+    T call() const { return who(); }
+    virtual ~A() {}
+};
+template <class T> struct B : A<T> {};
+template <class T> struct C : B<T> {
+    T who() const override { return T(9); }
+};
+
+int main() {
+    C<int> c;
+    A<int>* p = &c;
+    if (p->who() != 9) return 50;    // 50: virtual dispatch through the grandparent pointer
+    if (c.who() != 9) return 51;     // 51: the override itself
+    if (c.call() != 9) return 52;    // 52: grandparent's non-virtual member re-dispatching
+    B<int> b;
+    if (b.who() != 1) return 53;     // 53: the middle still gets the grandparent's version
+    return 42;
+}

@@ -1,0 +1,25 @@
+// #1300 — a member inherited from a template GRANDPARENT must be found.
+// The IR's method flattening used to run in `module_->classes` order,
+// which for instances is INSTANTIATION order (C<int>, B<int>, A<int> —
+// reversed), so `C<int>` inherited only `B<int>`'s OWN members.
+template <class T> struct A { T ga() const { return T(7); } };
+template <class T> struct B : A<T> {};
+template <class T> struct C : B<T> {};
+
+// A middle with a member of its own (not an empty body).
+template <class T> struct B2 : A<T> { T mb() const { return T(3); } };
+template <class T> struct C2 : B2<T> {};
+
+// Four levels.
+template <class T> struct D4 : C<T> {};
+
+int main() {
+    C<int> c;
+    if (c.ga() != 7) return 50;      // 50: grandparent method, empty middle
+    C2<int> c2;
+    if (c2.ga() != 7) return 51;     // 51: grandparent method, middle has its own member
+    if (c2.mb() != 3) return 52;     // 52: the middle's own member still reachable
+    D4<int> d;
+    if (d.ga() != 7) return 53;      // 53: four levels
+    return 42;
+}

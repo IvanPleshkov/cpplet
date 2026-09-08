@@ -1,0 +1,27 @@
+// #1300 — the FIELD half of the same order bug: `flatten_class_fields`
+// step 1 builds a class's shared-virtual-base set from its direct
+// bases' `virtual_subobjects`, so a virtual base one level further up
+// was missing from the most-derived layout when the middle had not
+// been flattened yet (instances are filed in instantiation order,
+// which is reversed). Before the fix the call was not even found; the
+// non-template twin below always worked, which is what named the order.
+template <class T> struct A { T v; A() : v(T(7)) {} T ga() const { return v; } };
+template <class T> struct B : virtual A<T> {};
+template <class T> struct C : B<T> {};
+
+struct AN { int v; AN() : v(7) {} int ga() const { return v; } };
+struct BN : virtual AN {};
+struct CN : BN {};
+
+int main() {
+    C<int> c;
+    if (c.ga() != 7) return 50;      // 50: transitive virtual base, template chain
+    if (c.v != 7) return 51;         // 51: its data member
+    A<int>* p = &c;
+    if (p->ga() != 7) return 52;     // 52: through a pointer to the virtual base
+    c.v = 3;
+    if (p->v != 3) return 53;        // 53: ONE shared subobject, not two copies
+    CN cn;
+    if (cn.ga() != 7) return 54;     // 54: the non-template twin
+    return 42;
+}

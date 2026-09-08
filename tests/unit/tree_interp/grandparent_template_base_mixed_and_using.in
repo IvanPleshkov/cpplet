@@ -1,0 +1,24 @@
+// #1300 — the mixed template/non-template chains, and a `using`
+// declaration in the middle that re-exposes the grandparent's member.
+struct A0 { int ga() const { return 7; } };
+template <class T> struct BN : A0 {};
+template <class T> struct CN : BN<T> {};
+
+template <class T> struct A { T ga() const { return T(7); } };
+struct B1 : A<int> {};
+struct C1 : B1 {};
+
+template <class T> struct BU : A<T> { using A<T>::ga; };
+template <class T> struct CU : BU<T> {};
+
+int main() {
+    CN<int> cn;
+    if (cn.ga() != 7) return 50;     // 50: NON-template grandparent through a template middle
+    C1 c1;
+    if (c1.ga() != 7) return 51;     // 51: template grandparent through a NON-template middle
+    CU<int> cu;
+    if (cu.ga() != 7) return 52;     // 52: `using A<T>::ga;` in the middle
+    BU<int> bu;
+    if (bu.ga() != 7) return 53;     // 53: the middle itself still sees it
+    return 42;
+}

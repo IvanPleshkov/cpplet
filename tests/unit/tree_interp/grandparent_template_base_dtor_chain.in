@@ -1,0 +1,30 @@
+// #1300 — `delete` through a GRANDparent pointer over a template chain
+// runs ~C, ~B, ~A exactly once each, in that order. The destructor slot
+// lives in the grandchild's vtable, which only exists once
+// `build_vtables` walks bases-first; without it the grandchild had no
+// vtable and the interpreter's name-based fallback cannot match a
+// destructor at all (`~C` and `~A` are different names).
+int g_log[8];
+int g_n = 0;
+
+template <class T> struct A { virtual ~A() { g_log[g_n] = 1; g_n = g_n + 1; } };
+template <class T> struct B : A<T> { ~B() { g_log[g_n] = 2; g_n = g_n + 1; } };
+template <class T> struct C : B<T> { ~C() { g_log[g_n] = 3; g_n = g_n + 1; } };
+
+struct A0 { virtual ~A0() { g_log[g_n] = 1; g_n = g_n + 1; } };
+struct B0 : A0 { ~B0() { g_log[g_n] = 2; g_n = g_n + 1; } };
+struct C0 : B0 { ~C0() { g_log[g_n] = 3; g_n = g_n + 1; } };
+
+int main() {
+    A<int>* p = new C<int>();
+    delete p;
+    if (g_n != 3) return 50;                                     // 1: each once
+    if (g_log[0] != 3 || g_log[1] != 2 || g_log[2] != 1) return 51;  // 2: order
+
+    g_n = 0;
+    A0* p0 = new C0();
+    delete p0;
+    if (g_n != 3) return 52;                                     // 3: twin
+    if (g_log[0] != 3 || g_log[1] != 2 || g_log[2] != 1) return 53;  // 4
+    return 42;
+}
