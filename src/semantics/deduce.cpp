@@ -1,5 +1,6 @@
 #include "semantics/deduce.h"
 
+#include "semantics/adl.h"
 #include "semantics/ast_helpers.h"
 
 #include "parser/ast.h"
@@ -2468,12 +2469,14 @@ NodePtr infer_type(const Node& expr,
                             head_path.push_back(seg->text);
                         }
                     }
+                    bool ordinary_found_any = false;
                     if (!head_path.empty()) {
                         LookupRequest req;
                         req.path = std::move(head_path);
                         req.from_scope = const_cast<Scope*>(scope);
                         req.kind = LookupKind::Ordinary;
                         LookupResult res = lookup(st, req);
+                        ordinary_found_any = res.found_any();
                         if (res.found_any()
                             && std::all_of(res.candidates.begin(),
                                            res.candidates.end(),
@@ -2481,6 +2484,47 @@ NodePtr infer_type(const Node& expr,
                                                return d && d->kind
                                                    == DeclKind::Function;
                                            })) {
+                            return false;
+                        }
+                    }
+                    // #1283 — ordinary lookup found NOTHING for an
+                    // UNQUALIFIED head. That is not evidence of a
+                    // type: it is the exact shape of an ADL-only
+                    // call, `get<0>(p)` being the canonical one
+                    // (`std::get` is invisible to unqualified lookup
+                    // from a block scope, and the `template for`
+                    // desugar synthesises precisely this callee for
+                    // every tuple-like range). Assuming "type" here
+                    // wrote the callee's own template-id `get<0>`
+                    // into the `auto&` slot — a permanent wrong
+                    // answer no later round can undo, because the
+                    // anchor is gone — and the declaration then
+                    // lowered to the half type `(Reference ?)`.
+                    // ADL never finds types ([basic.lookup.argdep],
+                    // and `adl_lookup_functions` returns only
+                    // `DeclKind::Function`), so a name it answers
+                    // for is a CALL. Ask it before guessing.
+                    // Gated on "ordinary lookup found nothing" exactly:
+                    // [basic.lookup.argdep]/1 SUPPRESSES ADL when the
+                    // unqualified lookup finds a class member, a block-
+                    // scope non-function declaration, or a declaration
+                    // that is not a function — a class TEMPLATE found
+                    // here is a type, and the probe must not run
+                    // (review round 1).
+                    if (!ordinary_found_any
+                        && head.kind == NodeKind::NameRef
+                        && expr.children.size() >= 2
+                        && expr.children[1]
+                        && !expr.children[1]->children.empty()) {
+                        std::vector<const Node*> args;
+                        for (const auto& a : expr.children[1]->children) {
+                            if (a) args.push_back(a.get());
+                        }
+                        AdlAssociated assoc =
+                            associated_entities(args, st, scope, registry);
+                        if (!adl_lookup_functions(head.text,
+                                                  assoc.namespaces,
+                                                  assoc.classes).empty()) {
                             return false;
                         }
                     }

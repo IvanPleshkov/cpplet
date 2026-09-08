@@ -1,0 +1,33 @@
+// #1283 / consolidation C2 gap 2 — the `template for` desugar's
+// per-iteration binding `auto& x = get<i>(__tfor_range_K)` must reach
+// the IR with a CONCRETE type. The callee `get` is reachable only by
+// ADL (it lives in `n`, the call site does not), which is exactly the
+// shape `infer_type` used to mis-read as a functional-cast prvalue:
+// ordinary lookup found nothing for the head, the "assume type"
+// fallback answered `get<0>`, and that template-id got spliced into
+// the `auto` anchor. The declaration then lowered to the half type
+// `(Reference ?)` — a reference whose pointee never lowered.
+//
+// The golden's whole point: NO `(Reference ?)` anywhere. Every
+// `(Local x …)` must read `(Reference (Int 32 signed))`.
+namespace n {
+
+struct P {
+    int a;
+    int b;
+};
+
+template <int I>
+int& get(P& p) {
+    return I == 0 ? p.a : p.b;
+}
+
+}  // namespace n
+
+int f() {
+    n::P p{1, 2};
+    template for (auto& x : p) {
+        x += 1;
+    }
+    return p.a + p.b;
+}

@@ -1,0 +1,132 @@
+// #1283 / consolidation C2 gap 2 — every `template for` iter-decl
+// form must DEDUCE a concrete type for its per-iteration binding.
+//
+// The desugar (src/semantics/expand_template_for.cpp) synthesises
+// `<iter-decl-type> x = get<i>(__tfor_range_K);`, and `get` is an
+// ADL-only name: unqualified lookup from a block scope never sees
+// `std::get`. `infer_type`'s functional-cast leg (deduce.cpp) used to
+// read "ordinary lookup found nothing" as "the head names a TYPE" and
+// answered the callee's own template-id `get<0>`, which got spliced
+// into the `auto` anchor. The declaration then lowered to the half
+// type `(Reference ?)` — and the program stayed correct ONLY because
+// that surviving reference bit still made the binding a reference.
+// Under C2 (`lower_type`'s reference arm returning null) the same
+// declaration becomes a by-value COPY and `x += 100` writes into it.
+//
+// Every check below is therefore a TYPE check dressed as a behaviour
+// check: the by-value forms must not write through, the reference
+// forms must.
+//
+// Exit 42 = passed; failures numbered from 50.
+
+#include <utility>
+#include <array>
+
+int g_copies = 0;
+int g_dtors = 0;
+
+struct C {
+    int v;
+    C(int x) : v(x) {}
+    C(const C& o) : v(o.v) { ++g_copies; }
+    ~C() { ++g_dtors; }
+};
+
+int main() {
+    // (1) `auto&` — the binding is a reference; writes reach the pair.
+    {
+        std::pair<int, int> p{10, 20};
+        template for (auto& x : p) {
+            x += 100;
+        }
+        if (p.first != 110) return 50;
+        if (p.second != 120) return 51;
+    }
+
+    // (2) `const auto&` — reads through, no write-back expected.
+    {
+        std::pair<int, int> p{1, 2};
+        int total = 0;
+        template for (const auto& x : p) {
+            total += x;
+        }
+        if (total != 3) return 52;
+        if (p.first != 1) return 53;
+    }
+
+    // (3) `auto&&` — an lvalue element binds as `T&`; writes reach it.
+    {
+        std::pair<int, int> p{5, 6};
+        template for (auto&& x : p) {
+            x *= 2;
+        }
+        if (p.first != 10) return 54;
+        if (p.second != 12) return 55;
+    }
+
+    // (4) `auto` BY VALUE — a copy; the source must stay untouched.
+    {
+        std::pair<int, int> p{7, 8};
+        int total = 0;
+        template for (auto x : p) {
+            x += 1;
+            total += x;
+        }
+        if (total != 17) return 56;
+        if (p.first != 7) return 57;
+        if (p.second != 8) return 58;
+    }
+
+    // (5) `std::array` range with `auto&`.
+    {
+        std::array<int, 3> a = {1, 2, 3};
+        template for (auto& x : a) {
+            x += 10;
+        }
+        if (a[0] != 11) return 59;
+        if (a[1] != 12) return 60;
+        if (a[2] != 13) return 61;
+    }
+
+    // (6) built-in array range with `auto&` (subscript form, no `get`).
+    {
+        int arr[3] = {1, 2, 3};
+        template for (auto& x : arr) {
+            x *= 3;
+        }
+        if (arr[0] != 3) return 62;
+        if (arr[2] != 9) return 63;
+    }
+
+    // (7) a class element with a destructor, bound by `const auto&`:
+    //     no copy is made and nothing is destroyed inside the loop.
+    {
+        std::pair<C, C> p{C(1), C(2)};
+        g_copies = 0;
+        g_dtors = 0;
+        int total = 0;
+        template for (const auto& c : p) {
+            total += c.v;
+        }
+        if (total != 3) return 64;
+        if (g_copies != 0) return 65;
+        if (g_dtors != 0) return 66;
+    }
+
+    // (8) the same class element bound BY VALUE: one copy and one
+    //     destruction per iteration.
+    {
+        std::pair<C, C> p{C(3), C(4)};
+        g_copies = 0;
+        g_dtors = 0;
+        int total = 0;
+        template for (auto c : p) {
+            total += c.v;
+        }
+        if (total != 7) return 67;
+        if (g_copies != 2) return 68;
+        if (g_dtors != 2) return 69;
+    }
+
+    return 42;
+}

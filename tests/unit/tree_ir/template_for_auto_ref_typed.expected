@@ -1,0 +1,123 @@
+(Module
+  (Class n::P
+    (Field a (Int 32 signed))
+    (Field b (Int 32 signed))
+    (Methods ~P))
+  (Function f
+    (Returns (Int 32 signed))
+    (Local p (Struct n::P))
+    (Local __tfor_range_1 (Reference (Struct n::P)))
+    (Local x (Reference (Int 32 signed)))
+    (Local __ca_0 (Pointer (Reference (Int 32 signed))))
+    (Local x (Reference (Int 32 signed)))
+    (Local __ca_1 (Pointer (Reference (Int 32 signed))))
+    (Body
+      (Block
+        (Block
+          (VarDecl p)
+          (ExprStmt
+            (Assign
+              (FieldAccess n::P.a
+                (VarRef p))
+              (IntConst 1)))
+          (ExprStmt
+            (Assign
+              (FieldAccess n::P.b
+                (VarRef p))
+              (IntConst 2))))
+        (Block
+          (VarDecl __tfor_range_1
+            (UnaryOp AddrOf
+              (VarRef p)))
+          (Block
+            (VarDecl x
+              (Call get<0>
+                (UnaryOp AddrOf
+                  (VarRef __tfor_range_1))))
+            (ExprStmt
+              (ExprBlock
+                (VarDecl __ca_0)
+                (ExprStmt
+                  (Assign
+                    (VarRef __ca_0)
+                    (UnaryOp AddrOf
+                      (VarRef x))))
+                (Assign
+                  (UnaryOp Deref
+                    (VarRef __ca_0))
+                  (BinaryOp Add
+                    (LValueToRValue
+                      (UnaryOp Deref
+                        (VarRef __ca_0)))
+                    (IntConst 1))))))
+          (Block
+            (VarDecl x
+              (Call get<1>
+                (UnaryOp AddrOf
+                  (VarRef __tfor_range_1))))
+            (ExprStmt
+              (ExprBlock
+                (VarDecl __ca_1)
+                (ExprStmt
+                  (Assign
+                    (VarRef __ca_1)
+                    (UnaryOp AddrOf
+                      (VarRef x))))
+                (Assign
+                  (UnaryOp Deref
+                    (VarRef __ca_1))
+                  (BinaryOp Add
+                    (LValueToRValue
+                      (UnaryOp Deref
+                        (VarRef __ca_1)))
+                    (IntConst 1)))))))
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (FieldAccess n::P.a
+                (VarRef p)))
+            (LValueToRValue
+              (FieldAccess n::P.b
+                (VarRef p)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~P
+              (UnaryOp AddrOf
+                (VarRef p))))))))
+  (Function get<0>
+    (Returns (Reference (Int 32 signed)))
+    (Param p (Reference (Struct n::P)))
+    (Body
+      (Block
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (IntConst 0)
+              (IntConst 0))
+            (UnaryOp AddrOf
+              (FieldAccess n::P.a
+                (VarRef p)))
+            (UnaryOp AddrOf
+              (FieldAccess n::P.b
+                (VarRef p))))))))
+  (Function get<1>
+    (Returns (Reference (Int 32 signed)))
+    (Param p (Reference (Struct n::P)))
+    (Body
+      (Block
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (IntConst 1)
+              (IntConst 0))
+            (UnaryOp AddrOf
+              (FieldAccess n::P.a
+                (VarRef p)))
+            (UnaryOp AddrOf
+              (FieldAccess n::P.b
+                (VarRef p))))))))
+  (Function n::P::~P
+    (Returns (Void))
+    (Param this (Pointer (Struct n::P)))
+    (Body
+      (Block))))
