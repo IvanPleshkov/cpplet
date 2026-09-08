@@ -1,2 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "new-expression initializer of W: no callable copy constructor" (at 11:18)
-  #0 main called from <entry>
+<unknown>:11:12: error: call to deleted constructor 'W' (implicitly deleted: member 'd' of type 'D' has a deleted copy constructor)

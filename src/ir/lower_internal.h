@@ -4119,10 +4119,23 @@ private:
     // with a Placeholder — the member may be one a conforming compiler
     // never instantiates, and if it IS called the deferred error
     // rejects the program before anything runs.
+    // #1337 landing follow-up: a FUNCTION-template instance — a member
+    // template of an instance (`allocator_traits<…>::construct<T,
+    // const T&>`, whose `owning_class` the collector leaves unset) or a
+    // free one — is instantiated only when used ([temp.inst]) exactly
+    // like a member of a class-template instance, so its own name's
+    // `<` defers the same way. Without this arm the deleted-copy
+    // refusal inside `construct<unique_ptr<int>, const unique_ptr<int>&>`
+    // (reached only from the never-called `push_back(const T&)`) was a
+    // HARD error that rejected 13 valid unit programs.
     bool lowering_error_defers() const {
-        return current_fn_ && current_fn_->owning_class
+        if (!current_fn_) return false;
+        if (current_fn_->owning_class
             && current_fn_->owning_class->name.find('<')
-                   != std::string_view::npos;
+                   != std::string_view::npos) {
+            return true;
+        }
+        return current_fn_->name.find('<') != std::string_view::npos;
     }
     void report_lowering_error(const DiagnosticLocation& loc,
                                std::string msg) {

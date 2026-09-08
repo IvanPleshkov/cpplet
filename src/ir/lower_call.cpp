@@ -656,6 +656,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 needs_conversion = ctor != nullptr;
             }
             if (ok && ctor) {
+                if (callable_select::is_deleted_function(ctor)) {   // #1337 landing (see the heap twin)
+                    report_deleted_ctor_pick(n, *ctor);
+                    if (!lowering_error_defers()) {
+                        return placeholder(n, std::string("placement-new constructor of ")
+                                                  + std::string(cls->name)
+                                                  + ": call to a deleted constructor");
+                    }
+                }
                 auto out = make_node(IrKind::New, n);
                 out->type = ptr_t;
                 out->class_ref = cls;
@@ -1201,6 +1209,26 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 }
             }
             if (ctor) {
+                // #1337 landing — a DELETED constructor is never called:
+                // with the implicit copy/move constructors now RECORDED
+                // as deleted (a body-less Function), this arm would hand
+                // the interpreter an empty body and the cell stayed
+                // untouched — `new W(w)` with `W`'s copy deleted through
+                // a member read 0 SILENTLY where #1147 had made it loud.
+                // Report through the ONE deleted-pick reporter and answer
+                // with the placeholder the funnel's refusal spells.
+                if (callable_select::is_deleted_function(ctor)) {
+                    report_deleted_ctor_pick(n, *ctor);
+                    // A DEFERRED report keeps today's IR (#1337's rule:
+                    // the member may be one a conforming compiler never
+                    // instantiates; if it IS called, the deferred error
+                    // rejects the program before anything runs).
+                    if (!lowering_error_defers()) {
+                        return placeholder(n, std::string("new-expression constructor of ")
+                                                  + std::string(cls->name)
+                                                  + ": call to a deleted constructor");
+                    }
+                }
                 out->int_value = 3;       // class-with-ctor marker
                 out->callee = ctor;
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
@@ -1288,6 +1316,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         && pointee->kind == TypeKind::Struct && pointee->class_def) {
         if (Function* dctor = pick_constructor(pointee->class_def,
                                                std::size_t{0})) {
+            if (callable_select::is_deleted_function(dctor)) {   // #1337 landing (see above)
+                report_deleted_ctor_pick(n, *dctor);
+                if (!lowering_error_defers()) {
+                    return placeholder(n, std::string("new-expression constructor of ")
+                                              + std::string(pointee->class_def->name)
+                                              + ": call to a deleted constructor");
+                }
+            }
             out->int_value = 3;   // class-with-ctor marker, zero args
             out->callee = dctor;
         }
