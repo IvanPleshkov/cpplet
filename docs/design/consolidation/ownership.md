@@ -302,13 +302,22 @@ question — which is why #1004, #1006, #1013 and #1042 all landed with the cens
    B2 consumers park a dtor-only class's bitwise copy in a slot of its
    own, while an `Assign` / `New` init copies the bits ITSELF, so those
    two rows decline instead and keep byte-identical IR.
+   **CLOSED since #1147:** the two IMPLICIT-COPY `New` 2/5 sites
+   (`new C(x)` / `::new (p) C(x)`, CB-190) are on `own_new_init`. The
+   blocker was the closure's special members, and #1147 settled them at
+   the ONE synthesis ([expr.prim.lambda.closure]/13: a capturing closure's
+   default ctor and copy/move `operator=` are DELETED, its copy and move
+   CONSTRUCTORS and destructor are present — for the instantiated
+   `__lambda_N_M` as much as for the primary). What the move buys is the
+   funnel's refusal, not a new construction: a class whose copy cannot run
+   (`new W(w)` with `W`'s copy implicitly deleted) is now the loud
+   Placeholder clang also rejects, where the site used to store a bitwise
+   image of the live object. A dtor-only / trivially copyable class still
+   DECLINES to that bitwise store — the `materialize_bitwise = false` row
+   below is what says so for a `New` init — so those slots keep their
+   non-zero `NewInit bad` by design, and the IR is byte-identical.
+
    **Still open, and each blocked on a root cause OUTSIDE this step:**
-   * the two IMPLICIT-COPY `New` 2/5 sites (`new C(x)` / `::new (p) C(x)`,
-     CB-190) — an INSTANTIATED closure class (`__lambda_0_0`) comes out of
-     `synthesize_implicit_constructors` / `_destructors` with NO special
-     members at all, so the funnel's verdict is "no callable copy
-     constructor" for the exact shape `std::thread`'s ctor uses. Fix that
-     first, then these two sites are a one-line move onto `own_new_init`;
    * the ASSIGNMENT slot proper (lower_operators.cpp's class arm and
      `build_assign_body`'s memberwise field fallback, 1207 + 196 of the
      1427 remaining `bad`). `own_into` can only CONSTRUCT, and an

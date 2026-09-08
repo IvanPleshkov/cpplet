@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "new-expression initializer of W: no callable copy constructor" (at 11:18)
+  #0 main called from <entry>

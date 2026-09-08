@@ -1,0 +1,1 @@
+<unknown>:9:5: error: call to deleted constructor '__lambda_0': a closure type with captures has no default constructor

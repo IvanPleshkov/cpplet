@@ -3189,6 +3189,15 @@ void stamp_inits_slot(IrNode& body, std::size_t slot) {
     body.children.back()->ctor_inits_slot = static_cast<int>(slot);
 }
 
+// #1147 — a hoisted CLOSURE class. `lower_lambdas.cpp` names every one
+// `__lambda_N` and `instantiate.cpp` names its per-instance copies
+// `__lambda_N_M`, which is exactly the prefix the AST-side predicate
+// `is_closure_class_decl` (bind_capture_types.cpp) tests; `leaf` is the
+// name the ClassDecl SPELLED, so it carries the prefix for both.
+bool class_is_closure(const Class* c) {
+    return c && c->leaf.rfind("__lambda_", 0) == 0;
+}
+
 }  // namespace
 
 void Lowerer::synthesize_implicit_constructors() {
@@ -3298,6 +3307,36 @@ void Lowerer::synthesize_implicit_constructors() {
         const Node* anchor = c->ast_back;
         if (!anchor) return;                 // no source node to hang bodies on
         if (anchor->keyword_id == KeywordId::Union) return;  // unions stay bitwise
+
+        // [expr.prim.lambda.closure]/13 (#1147) — a closure type with
+        // captures has NO default constructor and a DELETED copy
+        // assignment operator (so no implicit move assignment either);
+        // it keeps the implicitly-declared copy and move CONSTRUCTORS
+        // and the destructor. A CAPTURELESS closure is
+        // default-constructible and copy-assignable since C++20, so it
+        // takes every arm below unchanged. Every closure — the primary
+        // `__lambda_N` and the per-instance `__lambda_N_M` alike — is
+        // reached by this one pass, so both get the same set.
+        const bool capturing_closure =
+            class_is_closure(c) && !c->fields.empty();
+        // Give a member the same representation a user `= delete` has —
+        // a body-less declaration node stamped `is_deleted` — instead of
+        // simply not declaring it. That is what makes a USE loud:
+        // `report_deleted_ctor_pick` (the declared-object route) and the
+        // deleted member-call arm in `lower_call` both key on exactly
+        // this, `ctor_has_runtime_body` refuses to call one, and
+        // `find_own_assign` stops handing an enclosing class's
+        // memberwise assignment a closure `operator=` to call.
+        auto delete_special = [&](Function* fn, NodeKind decl_kind,
+                                   const char* why) {
+            auto nd = std::make_unique<Node>();
+            nd->kind = decl_kind;
+            nd->start_loc = c->start_loc;
+            nd->end_loc = c->start_loc;
+            nd->is_deleted = true;
+            nd->deleted_reason = st_.intern(why);
+            fn->ast_back = &own_synth_node(std::move(nd));
+        };
 
         // ---- scan own special members ------------------------------
         bool has_any_ctor = false, has_copy = false, has_move = false;
@@ -3960,6 +3999,13 @@ void Lowerer::synthesize_implicit_constructors() {
             if (fill_default->body) {
                 fill_default->synth_default_ctor_body = true;   // #787
             }
+        } else if (!has_any_ctor && capturing_closure) {
+            // /13 — no default constructor. Before #1147 the closure
+            // got the memberwise one and `decltype(c) x;` silently
+            // default-built the capture fields.
+            delete_special(new_ctor_fn(false, false), NodeKind::CtorDecl,
+                           "a closure type with captures has no default "
+                           "constructor");
         } else if (!has_any_ctor) {
             Function* fn = new_ctor_fn(false, false);
             Variable* md = add_most_derived(fn);
@@ -4167,6 +4213,15 @@ void Lowerer::synthesize_implicit_constructors() {
                     fill_copy_assign->params[1].get(),
                     /*always=*/true);
             }
+        } else if (!has_copy_assign && !has_move_assign && !has_move
+                   && capturing_closure) {
+            // /13 — deleted copy assignment. Declared (not omitted) so
+            // `c1 = c2` picks it and is diagnosed; before #1147 the
+            // memberwise body ran and the census counted its bitwise
+            // seed (`AssignRhs bad`, the issue's own symptom).
+            delete_special(new_assign_fn(false), NodeKind::FuncDecl,
+                           "a closure type with captures has a deleted "
+                           "copy assignment operator");
         } else if (!has_copy_assign && !has_move_assign && !has_move) {
             Function* fn = new_assign_fn(false);
             if (!del_copy_assign.empty()) {
@@ -4186,6 +4241,17 @@ void Lowerer::synthesize_implicit_constructors() {
                     fill_move_assign->params[1].get(),
                     /*always=*/true);
             }
+        } else if (capturing_closure) {
+            // /13 declares only the deleted COPY assignment; a move
+            // assignment is then not declared at all, so `c1 =
+            // static_cast<C&&>(c2)` resolves to that deleted copy
+            // operator. cpplet's operator= binding matches the
+            // parameter's ref form first, so the `C&&` shape is spelled
+            // out here — deleted too — rather than left to fall back on
+            // the `C&` one.
+            delete_special(new_assign_fn(true), NodeKind::FuncDecl,
+                           "a closure type with captures has a deleted "
+                           "copy assignment operator");
         } else if (!has_move_assign && !has_copy_assign
                    && !has_copy && !has_move && !has_own_dtor) {
             Function* fn = new_assign_fn(true);

@@ -3324,6 +3324,33 @@ void Lowerer::report_deleted_ctor_pick(const Node& site, const Function& ctor) {
     report_lowering_error(loc, std::move(msg));
 }
 
+// C8 / P2573, the non-constructor half: picking a deleted member
+// function is ill-formed. Factored out of the member-call arm in
+// `lower_call` (#1147) so the OPERATOR routes report it in the same
+// words — `c1 = c2` on two closures resolves to
+// `__lambda_N::operator=`, which [expr.prim.lambda.closure]/13 deletes,
+// and used to reach the interpreter as "function has no body".
+void Lowerer::report_deleted_call_pick(const Node& site,
+                                       const Function& fn) {
+    if (!fn.ast_back || !fn.ast_back->is_deleted
+        || deleted_call_reported_.count(NodeKey{&site})) {
+        return;
+    }
+    deleted_call_reported_.insert(NodeKey{&site});
+    DiagnosticLocation loc;
+    loc.line = site.start_loc.line;
+    loc.column = site.start_loc.column;
+    std::string msg = "call to deleted member function '";
+    msg.append(fn.name.data(), fn.name.size());
+    msg += "'";
+    if (!fn.ast_back->deleted_reason.empty()) {
+        msg += ": ";
+        msg.append(fn.ast_back->deleted_reason.data(),
+                   fn.ast_back->deleted_reason.size());
+    }
+    report_lowering_error(loc, std::move(msg));
+}
+
 void Lowerer::report_blocked_explicit_init(const Node& site, Class* cls) {
     if (!cls || deleted_call_reported_.count(NodeKey{&site})) return;
     deleted_call_reported_.insert(NodeKey{&site});

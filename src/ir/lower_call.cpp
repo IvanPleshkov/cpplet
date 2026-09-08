@@ -549,22 +549,29 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                             std::move(arg_irs[0]));
                         arg_irs[0] = std::move(dr);
                     }
-                    // #1050 B6 — NOT on the funnel, and the one
-                    // `New` slot that is not. The site's whole reason
-                    // to exist is a class for which this lowering
-                    // synthesized NO copy/move constructor, and the
-                    // funnel's answer to that is a Placeholder ("no
-                    // callable copy constructor"), never an image. For
-                    // an INSTANTIATED closure class that refusal is
-                    // wrong today for a reason outside this step:
-                    // `__lambda_0_0` (the instance of a lambda inside
-                    // a function template) reaches
-                    // `synthesize_implicit_constructors` /
-                    // `_destructors` and comes out with neither — see
-                    // the B6 report's "Other bugs seen". Until the
-                    // closure instance gets its special members, the
-                    // bitwise image IS cpplet's implicit copy for it.
-                    auto init_rv = to_rvalue(std::move(arg_irs[0]));
+                    // #1050 B6 / #1147 — ON the funnel since the
+                    // closure blocker fell. The site's reason to exist
+                    // is a class for which this lowering synthesized no
+                    // CALLABLE copy/move constructor; `own_new_init`
+                    // answers that the same way every other value slot
+                    // does — a class whose copy CANNOT run gets the
+                    // loud Placeholder clang also rejects (`new W(w)`
+                    // with `W`'s copy implicitly deleted used to store
+                    // a bitwise image of the live object), and a class
+                    // with a callable copy/move gets a real
+                    // constructor. A dtor-only / trivially copyable
+                    // class still DECLINES to the bitwise store that IS
+                    // its implicit copy: `NewInit`'s
+                    // `materialize_bitwise = false` row says a `New`
+                    // init copies the bits itself, so the IR for those
+                    // is byte-identical. What unblocked the move is
+                    // #1147 — the closure special members
+                    // [expr.prim.lambda.closure]/13 grants are settled
+                    // at the one synthesis, for the INSTANTIATED
+                    // closure (`__lambda_0_0`) as much as the primary.
+                    auto init_rv = own_new_init(
+                        std::move(arg_irs[0]), pointee,
+                        !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n);
                     auto deref = make_node(IrKind::UnaryOp, n);
                     deref->un_op = UnOp::Deref;
                     deref->type = pointee;
@@ -1165,11 +1172,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     out->int_value = 5;   // class-implicit-copy
                                           // marker
                     out->class_ref = cls;
-                    // #1050 B6 — see the placement twin above: this
-                    // slot stays imaged until an instantiated closure
-                    // class gets its synthesized copy/move ctor.
-                    out->children.push_back(
-                        to_rvalue(std::move(arg_irs[0])));
+                    // #1050 B6 / #1147 — see the placement twin above:
+                    // funnel-issued, never `to_rvalue`'s image.
+                    out->children.push_back(own_new_init(
+                        std::move(arg_irs[0]), pointee,
+                        !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n));
                     return apply_class_operator_new(std::move(out), n);
                 }
             }
@@ -3827,23 +3834,12 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // first; the temp's dtor fires at scope exit.
         obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
 
-        // C8 / P2573 — diagnose if the picked method is deleted.
-        if (method->ast_back && method->ast_back->is_deleted
-            && !deleted_call_reported_.count(NodeKey{&n})) {
-            deleted_call_reported_.insert(NodeKey{&n});
-            DiagnosticLocation loc;
-            loc.line = callee.start_loc.line;
-            loc.column = callee.start_loc.column;
-            std::string msg = "call to deleted member function '";
-            msg.append(method->name.data(), method->name.size());
-            msg += "'";
-            if (!method->ast_back->deleted_reason.empty()) {
-                msg += ": ";
-                msg.append(method->ast_back->deleted_reason.data(),
-                            method->ast_back->deleted_reason.size());
-            }
-            report_lowering_error(loc, std::move(msg));
-        }
+        // C8 / P2573 — diagnose if the picked method is deleted: ONE
+        // report, `report_deleted_call_pick` (lower_class_init.cpp,
+        // #1147), keyed and located on the callee node; the OPERATOR
+        // routes (`lower_overloaded_bin_op`) take the same helper once
+        // std/vector relocates by construction (#1368).
+        report_deleted_call_pick(callee, *method);
         // With the nested-subobject layout, an inherited method's OWN
         // field accesses are relative to its owning class's subobject
         // — but `this` itself always points at the MOST-DERIVED

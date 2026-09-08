@@ -1,0 +1,23 @@
+// #1050 B6 / #1147 — the heap implicit-copy `New` slot for a closure.
+// `Copyable`'s capture has a user copy constructor, so the closure gets the
+// synthesized copy/move pair [expr.prim.lambda.closure]/13 grants it and
+// `new decltype(c)(c)` is a real constructor `New` (mode 3, `callee` set).
+// The `DtorOnly` capture needs no copy constructor, so the same expression
+// takes the implicit-copy slot (mode 5), which is now routed through
+// `own_new_init`; the funnel's `materialize_bitwise = false` row for a
+// `New` init means a dtor-only class still declines to the bitwise store
+// that IS its implicit copy (ownership.md's documented value-slot row).
+struct Copyable { int v; Copyable(int x) : v(x) {} Copyable(const Copyable& o) : v(o.v) {} ~Copyable() {} };
+struct DtorOnly { int v; DtorOnly(int x) : v(x) {} ~DtorOnly() {} };
+int heap_copy_ctor() {
+    Copyable d(5);
+    auto c = [d]() { return d.v; };
+    auto* p = new decltype(c)(c);
+    return (*p)();
+}
+int heap_implicit_copy() {
+    DtorOnly d(5);
+    auto c = [d]() { return d.v; };
+    auto* p = new decltype(c)(c);
+    return (*p)();
+}

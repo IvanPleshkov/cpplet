@@ -1,0 +1,15 @@
+// #1147 — [expr.prim.lambda.closure]/13: the closure type of a lambda WITH
+// a lambda-capture has no default constructor. Before the fix
+// `synthesize_implicit_constructors` gave it the memberwise one and this
+// silently default-built the capture fields; clang rejects it
+// ("call to implicitly-deleted default constructor").
+int main() {
+    int a = 1;
+    auto c = [a]() { return a; };
+    decltype(c) x;
+    // Unreachable once the default construction is refused; on the
+    // pre-#1147 binary the program RAN and returned 42 (the capture field
+    // was silently default-built to 0), which is the A/B for this test.
+    if (x() != 0) return 50;
+    return 42;
+}

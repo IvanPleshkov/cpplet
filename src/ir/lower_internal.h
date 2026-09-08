@@ -2134,6 +2134,8 @@ private:
     // with the Placeholder that replaces the bitwise image.
     IrNodePtr refuse_deleted_assign(const Node& site, const Function& op,
                                     bool always_placeholder = true);
+    // #1147 — the same report for a deleted non-constructor member.
+    void report_deleted_call_pick(const Node& site, const Function& fn);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
 

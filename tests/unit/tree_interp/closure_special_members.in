@@ -1,0 +1,45 @@
+// #1147 — [expr.prim.lambda.closure]/13: a closure type keeps the
+// implicitly-declared copy and move CONSTRUCTORS and destructor whether or
+// not it captures; the deletions /13 adds (default ctor + assignment for a
+// CAPTURING closure) are compile-time and live in the two
+// `closure_*_deleted_diagnosed` tests. This is the positive half: what must
+// still work after those two are refused.
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+int g_copy = 0;
+int g_move = 0;
+int g_dtor = 0;
+struct D {
+    int v;
+    D(int x) : v(x) {}
+    D(const D& o) : v(o.v) { ++g_copy; }
+    D(D&& o) : v(o.v) { ++g_move; o.v = -1; }
+    ~D() { ++g_dtor; }
+};
+int main() {
+    int dtors_at_exit = 0;
+    {
+        D d(5);
+        auto c = [d]() { return d.v; };
+        // Implicit copy constructor: one D copy, both objects usable.
+        int c0 = g_copy;
+        auto c2 = c;
+        if (g_copy - c0 != 1) return 50;   // 50: copy ctor did not run once
+        if (c2() != 5) return 51;          // 51: the copy lost the capture
+        if (c() != 5) return 52;           // 52: the source was damaged
+        // Implicit move constructor.
+        int m0 = g_move;
+        auto c3 = mv(c);
+        if (g_move - m0 != 1) return 53;   // 53: move ctor did not run once
+        if (c3() != 5) return 54;          // 54: the move lost the capture
+        dtors_at_exit = g_dtor;
+    }
+    // Three closure objects plus the local `d` — every capture destroyed.
+    if (g_dtor - dtors_at_exit != 4) return 55;   // 55: missing destructors
+    // A CAPTURELESS closure is default-constructible and copy-assignable
+    // ([expr.prim.lambda.closure]/13, since C++20) — neither is deleted.
+    auto e = []() { return 7; };
+    decltype(e) e2;
+    e2 = e;
+    if (e2() != 7) return 56;              // 56: captureless closure broken
+    return 42;
+}

@@ -1,0 +1,95 @@
+// #1050 B6 / #1147 — the two implicit-copy `New` slots (heap `int_value=5`
+// and its placement twin) now route the closure through the ownership
+// funnel instead of storing `to_rvalue`'s image of a live object. Every
+// route below must run the capture's copy or move constructor exactly once
+// and destroy both objects. Success = 42; failures from 50.
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+// `q->~decltype(c)()` does not parse yet — spell the destructor through a
+// template parameter instead.
+template <class T> void destroy(T* p) { p->~T(); }
+// `auto* q = ::new (buf) T(x)` loses the pointer type (a separate,
+// pre-existing gap), so the placement form is spelled through a template
+// whose return type says `T*`.
+template <class T> T* place(void* p, T& src) { return ::new (p) T(src); }
+int g_copy = 0;
+int g_move = 0;
+int g_dtor = 0;
+int g_qdtor = 0;
+struct D {
+    int v;
+    D(int x) : v(x) {}
+    D(const D& o) : v(o.v) { ++g_copy; }
+    D(D&& o) : v(o.v) { ++g_move; o.v = -1; }
+    ~D() { ++g_dtor; }
+};
+// A capture that needs no copy CONSTRUCTOR (dtor only) is the shape that
+// actually reaches the implicit-copy `New` slot: a closure with a callable
+// copy ctor takes the mode-3 constructor route instead.
+struct Q { int v; Q(int x) : v(x) {} ~Q() { ++g_qdtor; } };
+// The `std::thread` shape: a ctor template that heap-copies the decayed
+// callable into a cell the object owns.
+template <class F> struct Runner {
+    F* p_;
+    Runner(F& f) : p_(new F(f)) {}          // lvalue closure -> copy
+    Runner(F&& f) : p_(new F(mv(f))) {}     // rvalue closure -> move
+    int run() { return (*p_)(); }
+    ~Runner() { delete p_; }
+};
+int main() {
+    D d(5);
+    auto c = [d]() { return d.v; };
+
+    // `new decltype(c)(c)` — the canonical spelling. (`new auto(c)` is
+    // the same slot but does not reach it: the placeholder-type form of
+    // a new-expression is a separate, pre-existing gap — "new: type
+    // didn't lower".)
+    int k = g_copy;
+    auto* b = new decltype(c)(c);
+    if (g_copy - k != 1) return 50;     // 50: heap copy ctor did not run
+    if ((*b)() != 5) return 51;         // 51: heap copy lost the capture
+    k = g_dtor;
+    delete b;
+    if (g_dtor - k != 1) return 52;     // 52: `delete` skipped ~D
+
+    // `new decltype(c)(mv(c))` — MOVE, and the source must stay usable
+    // enough for its own destructor.
+    auto c_src = c;
+    k = g_move;
+    auto* m = new decltype(c)(mv(c_src));
+    if (g_move - k != 1) return 55;     // 55: heap move ctor did not run
+    if ((*m)() != 5) return 56;         // 56: the move lost the capture
+    delete m;
+
+    // `::new (p) decltype(c)(c)` — the placement twin of the same slot.
+    static char buf[128];
+    k = g_copy;
+    auto* q = place((void*)buf, c);
+    if (g_copy - k != 1) return 57;     // 57: placement copy ctor
+    if ((*q)() != 5) return 58;         // 58: placement copy lost capture
+    destroy(q);
+
+    // The `std::thread` shape, both value categories.
+    k = g_copy;
+    { Runner<decltype(c)> r(c); if (r.run() != 5) return 59; }
+    if (g_copy - k != 1) return 60;     // 60: lvalue Runner did not copy
+    auto c2 = c;
+    k = g_move;
+    { Runner<decltype(c)> r2(mv(c2)); if (r2.run() != 5) return 61; }
+    if (g_move - k != 1) return 62;     // 62: rvalue Runner did not move
+
+    // The implicit-copy slot itself, heap and placement.
+    {
+        Q qq(9);
+        auto tc = [qq]() { return qq.v; };
+        int q0 = g_qdtor;
+        auto* h = new decltype(tc)(tc);
+        if ((*h)() != 9) return 63;     // 63: heap implicit copy lost capture
+        delete h;
+        if (g_qdtor - q0 != 1) return 64;   // 64: `delete` skipped ~Q
+        auto* r = place((void*)buf, tc);
+        if ((*r)() != 9) return 65;     // 65: placement copy lost capture
+        destroy(r);
+        if (g_qdtor - q0 != 2) return 66;   // 66: pseudo-dtor skipped ~Q
+    }
+    return 42;
+}

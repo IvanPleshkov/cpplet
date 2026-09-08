@@ -1,0 +1,13 @@
+// #1050 B6 / #1147 — the two implicit-copy `New` slots are on the ownership
+// funnel now, so a class whose copy CANNOT run gets the funnel's loud
+// refusal instead of a silent bitwise image of the live object. `W`'s copy
+// constructor is implicitly deleted (member `d` has a deleted one), which
+// clang reports as "call to implicitly-deleted copy constructor of 'W'";
+// before the fix cpplet accepted `new W(w)` and copied the bits.
+struct D { int v; D(int x) : v(x) {} D(const D&) = delete; ~D() {} };
+struct W { D d; W(int x) : d(x) {} };
+int main() {
+    W w(3);
+    W* p = new W(w);
+    return p->d.v;
+}

@@ -1,0 +1,278 @@
+(Module
+  (Class __lambda_0
+    (Field d (Struct Copyable))
+    (Methods operator() __lambda_0 __lambda_0 __lambda_0 operator= operator= ~__lambda_0))
+  (Class __lambda_1
+    (Field d (Struct DtorOnly))
+    (Methods operator() __lambda_1 operator= operator= ~__lambda_1))
+  (Class Copyable
+    (Field v (Int 32 signed))
+    (Methods Copyable Copyable ~Copyable))
+  (Class DtorOnly
+    (Field v (Int 32 signed))
+    (Methods DtorOnly ~DtorOnly))
+  (Function __lambda_0::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Copyable.v
+              (FieldAccess __lambda_0.d
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function __lambda_1::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess DtorOnly.v
+              (FieldAccess __lambda_1.d
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function Copyable::Copyable
+    (Returns (Void))
+    (Param this (Pointer (Struct Copyable)))
+    (Param x (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Copyable.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef x)))))))
+  (Function Copyable::Copyable
+    (Returns (Void))
+    (Param this (Pointer (Struct Copyable)))
+    (Param o (Reference (Struct Copyable)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Copyable.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess Copyable.v
+                (VarRef o))))))))
+  (Function Copyable::~Copyable
+    (Returns (Void))
+    (Param this (Pointer (Struct Copyable)))
+    (Body
+      (Block)))
+  (Function DtorOnly::DtorOnly
+    (Returns (Void))
+    (Param this (Pointer (Struct DtorOnly)))
+    (Param x (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess DtorOnly.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef x)))))))
+  (Function DtorOnly::~DtorOnly
+    (Returns (Void))
+    (Param this (Pointer (Struct DtorOnly)))
+    (Body
+      (Block)))
+  (Function heap_copy_ctor
+    (Returns (Int 32 signed))
+    (Local d (Struct Copyable))
+    (Local c (Struct __lambda_0))
+    (Local __tmp_0 (Struct Copyable))
+    (Local p (Pointer (Struct __lambda_0)))
+    (Body
+      (Block
+        (Block
+          (VarDecl d)
+          (ExprStmt
+            (Call Copyable
+              (UnaryOp AddrOf
+                (VarRef d))
+              (IntConst 5))))
+        (VarDecl c
+          (Construct __lambda_0
+            (ExprBlock
+              (ExprStmt
+                (Construct Copyable
+                  (UnaryOp AddrOf
+                    (VarRef d))))
+              (LValueToRValue
+                (VarRef __tmp_0)))))
+        (VarDecl p
+          (New
+            (UnaryOp AddrOf
+              (VarRef c))))
+        (Return
+          (Call operator()
+            (UnaryOp AddrOf
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef p))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~__lambda_0
+              (UnaryOp AddrOf
+                (VarRef c))))
+          (ExprStmt
+            (Call ~Copyable
+              (UnaryOp AddrOf
+                (VarRef d))))))))
+  (Function heap_implicit_copy
+    (Returns (Int 32 signed))
+    (Local d (Struct DtorOnly))
+    (Local c (Struct __lambda_1))
+    (Local __tmp_0 (Struct DtorOnly))
+    (Local p (Pointer (Struct __lambda_1)))
+    (Body
+      (Block
+        (Block
+          (VarDecl d)
+          (ExprStmt
+            (Call DtorOnly
+              (UnaryOp AddrOf
+                (VarRef d))
+              (IntConst 5))))
+        (VarDecl c
+          (Construct __lambda_1
+            (Materialize
+              (LValueToRValue
+                (VarRef d)))))
+        (VarDecl p
+          (New
+            (LValueToRValue
+              (VarRef c))))
+        (Return
+          (Call operator()
+            (UnaryOp AddrOf
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef p))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~__lambda_1
+              (UnaryOp AddrOf
+                (VarRef c))))
+          (ExprStmt
+            (Call ~DtorOnly
+              (UnaryOp AddrOf
+                (VarRef d))))))))
+  (Function __lambda_0::__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0))))
+  (Function __lambda_0::__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (Reference (Struct __lambda_0)))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (UnaryOp Deref
+              (VarRef this))
+            (LValueToRValue
+              (VarRef __other))))
+        (ExprStmt
+          (Call Copyable
+            (UnaryOp AddrOf
+              (FieldAccess __lambda_0.d
+                (UnaryOp Deref
+                  (VarRef this))))
+            (UnaryOp AddrOf
+              (FieldAccess __lambda_0.d
+                (VarRef __other)))))
+        (Try
+          (Block)
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~Copyable
+                  (UnaryOp AddrOf
+                    (FieldAccess __lambda_0.d
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function __lambda_0::__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (RvalueReference (Struct __lambda_0)))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (UnaryOp Deref
+              (VarRef this))
+            (LValueToRValue
+              (VarRef __other))))
+        (ExprStmt
+          (Call Copyable
+            (UnaryOp AddrOf
+              (FieldAccess __lambda_0.d
+                (UnaryOp Deref
+                  (VarRef this))))
+            (UnaryOp AddrOf
+              (FieldAccess __lambda_0.d
+                (VarRef __other)))))
+        (Try
+          (Block)
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~Copyable
+                  (UnaryOp AddrOf
+                    (FieldAccess __lambda_0.d
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function __lambda_0::operator=
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (Reference (Struct __lambda_0))))
+  (Function __lambda_0::operator=
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (RvalueReference (Struct __lambda_0))))
+  (Function __lambda_1::__lambda_1
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1))))
+  (Function __lambda_1::operator=
+    (Returns (Reference (Struct __lambda_1)))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Param __other (Reference (Struct __lambda_1))))
+  (Function __lambda_1::operator=
+    (Returns (Reference (Struct __lambda_1)))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Param __other (RvalueReference (Struct __lambda_1))))
+  (Function __lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Copyable
+            (UnaryOp AddrOf
+              (FieldAccess __lambda_0.d
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function __lambda_1::~__lambda_1
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~DtorOnly
+            (UnaryOp AddrOf
+              (FieldAccess __lambda_1.d
+                (UnaryOp Deref
+                  (VarRef this))))))))))
