@@ -1,0 +1,126 @@
+(Module
+  (Class Base
+    (Field a (Int 32 signed))
+    (Field b (Int 32 signed))
+    (Methods ~Base))
+  (Class C
+    (Methods operator Base ~C))
+  (Class I
+    (Methods operator int ~I))
+  (Class D
+    (Field Base (Struct Base))
+    (Field c (Int 32 signed))
+    (Methods ~Base ~D))
+  (Function C::operator Base
+    (Returns (Struct Base))
+    (Param this (Pointer (Struct C)))
+    (Body
+      (Block
+        (Return
+          (Construct Base
+            (IntConst 1)
+            (IntConst 2))))))
+  (Function I::operator int
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct I)))
+    (Body
+      (Block
+        (Return
+          (IntConst 7)))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local q (Struct C))
+    (Local d1 (Struct D))
+    (Local r (Struct I))
+    (Local d2 (Struct D))
+    (Body
+      (Block
+        (VarDecl q)
+        (Block
+          (VarDecl d1)
+          (ExprStmt
+            (Assign
+              (FieldAccess Base.a
+                (FieldAccess D.Base
+                  (VarRef d1)))
+              (LValueToRValue
+                (VarRef q))))
+          (ExprStmt
+            (Assign
+              (FieldAccess Base.b
+                (FieldAccess D.Base
+                  (VarRef d1)))
+              (IntConst 5))))
+        (VarDecl r)
+        (Block
+          (VarDecl d2)
+          (ExprStmt
+            (Assign
+              (FieldAccess Base.a
+                (FieldAccess D.Base
+                  (VarRef d2)))
+              (LValueToRValue
+                (VarRef r))))
+          (ExprStmt
+            (Assign
+              (FieldAccess Base.b
+                (FieldAccess D.Base
+                  (VarRef d2)))
+              (IntConst 8)))
+          (ExprStmt
+            (Assign
+              (FieldAccess D.c
+                (VarRef d2))
+              (IntConst 5))))
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (FieldAccess D.c
+                (VarRef d1)))
+            (LValueToRValue
+              (FieldAccess D.c
+                (VarRef d2)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef d2))))
+          (ExprStmt
+            (Call ~I
+              (UnaryOp AddrOf
+                (VarRef r))))
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef d1))))
+          (ExprStmt
+            (Call ~C
+              (UnaryOp AddrOf
+                (VarRef q))))))))
+  (Function Base::~Base
+    (Returns (Void))
+    (Param this (Pointer (Struct Base)))
+    (Body
+      (Block)))
+  (Function C::~C
+    (Returns (Void))
+    (Param this (Pointer (Struct C)))
+    (Body
+      (Block)))
+  (Function I::~I
+    (Returns (Void))
+    (Param this (Pointer (Struct I)))
+    (Body
+      (Block)))
+  (Function D::~D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Base
+            (UnaryOp AddrOf
+              (FieldAccess D.Base
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

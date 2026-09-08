@@ -1,0 +1,31 @@
+// #1245 — the ONE-SIDEDNESS pin of the base-slot refusal: a class with
+// an IMPLICIT conversion function keeps the elision route it has today.
+//
+// `operator Base()` is a legal path to the base, and `operator int()`
+// is a legal path to the base's FIRST member's type; clang accepts both
+// programs (`C{}` → `Base{1,2}`, `I{}` → `7`). cpplet does NOT apply a
+// conversion FUNCTION at an aggregate element yet — `apply_user_
+// conversion`'s conversion-operator arm is the unclosed hole ir.h names
+// at `Function::is_explicit` — so both run WRONG here (the value is
+// elided bitwise, exit 50 rather than 42). That is a PRE-EXISTING gap,
+// and #1245's arm deliberately stays silent on it: turning a program
+// clang accepts into a REJECTION is the failure mode the one-sided rule
+// exists to prevent. When the conversion arm lands, this golden gains
+// the conversion and loses nothing.
+//
+// The contrast is `explicit`: an aggregate element is COPY-initialised,
+// and [over.match.copy]/1 keeps explicit conversion functions out of
+// that candidate set — which is why the issue's own
+// `std::function<std::string()>` (whose only conversion function is
+// `explicit operator bool`) IS refused.
+struct Base { int a; int b; };
+struct C { operator Base() const { return Base{1, 2}; } };
+struct I { operator int() const { return 7; } };
+struct D : Base { int c; };
+int main() {
+    C q;
+    D d1{ q, 5 };
+    I r;
+    D d2{ r, 8, 5 };
+    return d1.c + d2.c;
+}

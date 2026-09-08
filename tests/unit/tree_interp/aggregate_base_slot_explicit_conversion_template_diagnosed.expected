@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "base subobject of Base: a value of class C is neither that base nor derived from it" (at 8:19)
+  #0 main called from <entry>

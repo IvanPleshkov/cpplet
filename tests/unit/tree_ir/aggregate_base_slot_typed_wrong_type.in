@@ -1,16 +1,23 @@
-// #1245 — MEASUREMENT pin of the #1051 C5 base-slot hole: the gate at
-// lower_class_init.cpp's two base-slot consumers asks `require_typed`
-// ("has a type"), not "has the RIGHT type for this base". `g` is a TYPED
-// value of a class that is neither `Base` nor derived from it; this
-// program is ILL-FORMED (clang: no viable conversion from Other to Base /
-// int), and cpplet lets the value fall into brace elision and writes it
-// into `int a` — silently, exit 50 (`d.c` is right by luck of the slot
-// order). Pre-existing on bb35592c with any typed unrelated class; #1311
-// only made one more producer typed (`std::function<std::string()>`,
-// the shape #1228 held back on — see canonical_name.cpp's note). The
-// golden shows the elision so that #1245's fix — a class value whose
-// class is neither the base nor derived from it is a compile-time
-// diagnostic, never a bitwise write — changes this dump visibly.
+// #1245 — MEASUREMENT pin of the #1051 C5 base-slot hole, now CLOSED.
+// The gate at lower_class_init.cpp's two base-slot consumers asked
+// `require_typed` ("has a type"), not "has the RIGHT type for this
+// base": `g` is a fully TYPED `Other`, so the gate answered null and
+// the value fell into brace elision ([dcl.init.aggr]/15) — the golden
+// used to show `(Assign (FieldAccess Base.a (FieldAccess D.Base
+// (VarRef d))) (LValueToRValue (GlobalRef g)))`, an `Other` written
+// bitwise into an `int`, with `5` shifted onto `Base::b` and `d.c`
+// never written. The program is ILL-FORMED (clang: "no viable
+// conversion from 'Other' to 'int'") and cpplet RAN it, returning 50.
+//
+// The golden now shows the refusal instead: a hard Placeholder naming
+// the base slot and the element's class. The behavioural halves are
+// tests/unit/tree_interp/aggregate_base_slot_wrong_class{,_prvalue}_
+// diagnosed; the legal shapes are aggregate_base_slot_related_class_ok
+// and the one-sidedness pin is aggregate_base_slot_conversion_fn_kept.
+//
+// The `std::function<std::string()>` producer this pin was first
+// written with (#1311 typed it) is one more source of the same shape,
+// not the shape itself — this std-free twin needs no header.
 struct Other { int q; int r; };
 Other g{9, 8};
 struct Base { int a; int b; };

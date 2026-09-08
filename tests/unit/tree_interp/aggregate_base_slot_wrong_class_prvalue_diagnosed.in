@@ -1,0 +1,21 @@
+// #1245 — the PRVALUE route's half of the base-slot rule
+// (`lower_class_construct_with_bases`), same predicate as the
+// declaration route in aggregate_base_slot_wrong_class_diagnosed.
+//
+// `D{g, 5}` in a return statement builds the aggregate as a prvalue
+// instead of assigning into a named local, and that route had the same
+// #1051 C5 gate with the same "has a type" question: the `Other` value
+// was elided into `Base::a` and the program returned 50.
+//
+// Exit 1 = the Placeholder was reached.
+struct Other { int q; int r; };
+Other g{9, 8};
+struct Base { int a; int b; };
+struct D : Base { int c; };
+
+D make() { return D{ g, 5 }; }
+
+int main() {
+    D d = make();
+    return d.c == 5 ? 42 : 50;
+}

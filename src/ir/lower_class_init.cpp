@@ -70,6 +70,171 @@ bool probe_denotes_base_object(const IrNode& probe, TypePtr slot_type) {
     return co.answer == ClassAnswer::Yes && co.cls == slot_type->class_def;
 }
 
+bool class_reaches_base(const Class* derived, const Class* base) {
+    if (!derived || !base) return false;
+    if (derived == base) return true;
+    for (const Class* b : derived->bases) {
+        if (class_reaches_base(b, base)) return true;
+    }
+    for (const Class* b : derived->virtual_subobjects) {
+        if (b == base) return true;
+    }
+    return false;
+}
+
+// #1245 — the base slot's SECOND question, and the one the #1051 C5
+// gate was never asking. `probe_denotes_base_object` above answers "is
+// this element the base object?"; when it is not, the caller falls into
+// brace ELISION ([dcl.init.aggr]/15), which hands the element to the
+// base's OWN first element. The C5 guard between them asks
+// `require_typed` — "the element HAS a type" — which is a different
+// question and answers null for any typed value, so a TYPED class value
+// of a class unrelated to the base fell straight through and was
+// written BITWISE into the base's first scalar, shifting every later
+// element by one subobject:
+//
+//     struct Other { int q; int r; };  Other g{9, 8};
+//     struct Base  { int a; int b; };  struct D : Base { int c; };
+//     D d{g, 5};        // clang: no viable conversion from 'Other' to 'int'
+//
+// ran silently and left `d.c` unwritten. This predicate says so.
+//
+// ONE-SIDED on purpose — silence is not validity. It fires only where
+// no conversion cpplet has yet to model could make the program
+// well-formed:
+//   * the element's class must be PINNED (`ClassAnswer::Yes` through a
+//     NON-pointer: `class_of_operand` answers Yes through a `Base*`
+//     too, and a pointer at a base slot is a different question that
+//     keeps its old route), and must be neither the base nor DERIVED
+//     from it — slicing a derived source into a base slot is legal and
+//     the funnel above has already sliced it (#1013).
+//   * it must declare no IMPLICIT conversion FUNCTION at all.
+//     `operator Base()` and `operator int()` are both legal paths — to
+//     the base itself and to the first member's type — that the
+//     lowerer does not apply at this slot yet; both run WRONG today
+//     and turning them into REJECTIONS is not this arm's business. An
+//     EXPLICIT one is not a path at all: an aggregate element is
+//     COPY-initialised and [over.match.copy]/1 keeps explicit
+//     conversion functions out of that candidate set, which is what
+//     lets the issue's own `std::function<std::string()>` (whose only
+//     conversion function is `explicit operator bool`) be refused.
+//     `is_explicit` defaults to FALSE, so a shape whose modifier list
+//     never reached the IR stays silent — the safe direction.
+//   * the base must be an AGGREGATE, so elision is the rule that
+//     actually applies: a non-aggregate base is copy-initialised
+//     through the converting funnel above (#1039/#1042), whose decline
+//     may be a modelling gap rather than a verdict.
+//   * the base's first element must exist and be neither a class nor
+//     an ARRAY: a class first member can legitimately convert through
+//     its own converting constructor when the elision arm below lowers
+//     it, an array is a SUBAGGREGATE that elision recurses into rather
+//     than a slot this test describes, and an EMPTY base consumes zero
+//     elements, so the element is not really at this slot at all.
+// #1245 review — a conversion-function TEMPLATE (`template <class T>
+// operator T() const`) is never in `methods`: it lands there only once
+// an instance is materialised for a concrete target, which nothing at
+// a base slot has asked for yet. `try_instantiate_conversion_template`
+// (#783) reads it from the class's own AST (`ast_back`), so the
+// carve-out reads the same datum: any member template whose name is
+// an OperatorName, in the class or in a base, is a legal path the
+// lowerer has yet to apply — decline, never refuse. `explicit` on a
+// template is not read here (a declined refusal is the safe side).
+// A plain `explicit` on the template's modifier list ([over.match.copy]/1
+// keeps an explicit conversion function out of copy-initialisation, so
+// it is not a path). A conditional `explicit(cond)` is NOT read as
+// explicit here — declining is the safe side for a shape whose
+// condition this arm does not fold.
+bool template_has_plain_explicit(const Node& template_decl) {
+    for (const auto& ch : template_decl.children) {
+        if (!ch || ch->kind != NodeKind::DeclModifierList) continue;
+        const auto& mods = ch->children;
+        for (std::size_t i = 0; i < mods.size(); ++i) {
+            if (!mods[i] || mods[i]->kind != NodeKind::TokenKw
+                || mods[i]->keyword_id != KeywordId::Explicit) {
+                continue;
+            }
+            const Node* next = i + 1 < mods.size() ? mods[i + 1].get() : nullptr;
+            const bool plain = !next || next->kind == NodeKind::TokenKw
+                               || next->kind == NodeKind::FuncDef
+                               || next->kind == NodeKind::FuncDecl;
+            return plain;
+        }
+    }
+    return false;
+}
+
+bool class_declares_conversion_template(const Class* cls, int depth = 0) {
+    if (!cls || depth > 16) return false;
+    if (cls->ast_back) {
+        for (const auto& c : cls->ast_back->children) {
+            if (!c || c->kind != NodeKind::ClassBody) continue;
+            for (const auto& member : c->children) {
+                if (!member || member->kind != NodeKind::TemplateDecl) continue;
+                const Node* w = template_wrapped_decl(*member);
+                if (!w || (w->kind != NodeKind::FuncDef
+                           && w->kind != NodeKind::FuncDecl)
+                    || w->children.size() < 2 || !w->children[1]) {
+                    continue;
+                }
+                // A conversion-function-id is the OperatorName whose
+                // operand is a TYPE: the operator-name rule stamps
+                // `punct_id` for a punctuator / `()` / `[]` and
+                // `keyword_id` for `new` / `delete` / `co_await`, and
+                // leaves both clear for `operator T` — the same shape
+                // `try_instantiate_conversion_template` (#783) reads
+                // the target from. An `operator==` / `operator()`
+                // template is not a conversion and does not decline.
+                const Node& nm = *w->children[1];
+                if (nm.kind != NodeKind::OperatorName
+                    || nm.punct_id != PunctuatorId{}
+                    || nm.keyword_id == KeywordId::New
+                    || nm.keyword_id == KeywordId::Delete
+                    || nm.keyword_id == KeywordId::CoAwait) {
+                    continue;
+                }
+                if (template_has_plain_explicit(*member)) continue;
+                return true;
+            }
+        }
+    }
+    for (const Class* b : cls->bases) {
+        if (class_declares_conversion_template(b, depth + 1)) return true;
+    }
+    return false;
+}
+
+bool base_slot_element_cannot_elide(const IrNode& probe, TypePtr slot_type) {
+    if (!probe.type || !slot_type || !slot_type->class_def) return false;
+    if (probe.type->kind == TypeKind::Pointer) return false;
+    const ClassOf co = class_of_operand(probe);
+    if (co.answer != ClassAnswer::Yes || !co.cls) return false;
+    Class* base_cls = slot_type->class_def;
+    if (class_reaches_base(co.cls, base_cls)) return false;
+    for (const Function* m : co.cls->methods) {
+        if (m && !m->is_explicit && m->name.rfind("operator ", 0) == 0) {
+            return false;
+        }
+    }
+    if (class_declares_conversion_template(co.cls)) return false;
+    if (base_cls->aggregate_verdict != 1) return false;
+    if (base_cls->fields.empty()) return false;
+    TypePtr first = base_cls->fields[0].type;
+    if (!first || first->kind == TypeKind::Struct
+        || first->kind == TypeKind::Array) {
+        return false;
+    }
+    return true;
+}
+
+std::string base_slot_refusal_reason(const IrNode& probe, TypePtr slot_type) {
+    std::string r("base subobject of ");
+    r.append(slot_type->class_def->name);
+    r.append(": a value of class ");
+    r.append(class_of_operand(probe).cls->name);
+    r.append(" is neither that base nor derived from it");
+    return r;
+}
+
 }  // namespace
 
 value_category::MemberProof Lowerer::member_proof_of(const IrNode* v) const {
@@ -1058,6 +1223,17 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
                         *elem)) {
                     return ph;
                 }
+            }
+            // #1245 — and the RIGHT-type half of the same decision: a
+            // typed class value that is neither the base nor derived
+            // from it cannot be brace-elided into a scalar first
+            // member. A `hard_placeholder`, because the site has
+            // PROVED the program ill-formed rather than "cpplet cannot
+            // lower this here" — the NSDMI and global-init routes must
+            // not zero-fill over it (#1106).
+            if (probe && base_slot_element_cannot_elide(*probe, slot_type)) {
+                return hard_placeholder(
+                    *elem, base_slot_refusal_reason(*probe, slot_type));
             }
             // #677 — brace ELISION into a STATEFUL base
             // ([dcl.init.aggr]/15): `X{5}` for `struct X : A { int d; }`
@@ -4014,6 +4190,19 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                     block.children.push_back(std::move(ph_stmt));
                     continue;
                 }
+            }
+            // #1245 — statement-shaped twin of the prvalue route's
+            // right-type guard, same predicate and the same EMITTED
+            // form as the C5 refusal above it: returning `false` would
+            // hand the aggregate to the generic var-decl path, which
+            // drops the Placeholder as silently as the elision arm did.
+            if (probe && base_slot_element_cannot_elide(*probe, field_type)) {
+                auto ph_stmt = make_node(IrKind::ExprStmt, *value_ast);
+                ph_stmt->children.push_back(hard_placeholder(
+                    *value_ast,
+                    base_slot_refusal_reason(*probe, field_type)));
+                block.children.push_back(std::move(ph_stmt));
+                continue;
             }
             // Elision: the next children fill the base's own fields
             // through a two-level FieldAccess; `k` then resumes at the

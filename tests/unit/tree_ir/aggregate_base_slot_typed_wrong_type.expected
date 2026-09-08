@@ -19,17 +19,11 @@
         (Block
           (VarDecl d)
           (ExprStmt
-            (Assign
-              (FieldAccess Base.a
-                (FieldAccess D.Base
-                  (VarRef d)))
-              (LValueToRValue
-                (GlobalRef g))))
+            (Placeholder "base subobject of Base: a value of class Other is neither that base nor derived from it" @25:19))
           (ExprStmt
             (Assign
-              (FieldAccess Base.b
-                (FieldAccess D.Base
-                  (VarRef d)))
+              (FieldAccess D.c
+                (VarRef d))
               (IntConst 5))))
         (Return
           (Ternary

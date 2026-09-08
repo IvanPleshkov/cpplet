@@ -1,0 +1,8 @@
+// #1245 (review round 2) — an EXPLICIT conversion-function TEMPLATE is not a
+// path either ([over.match.copy]/1 keeps explicit conversion functions out of
+// copy-initialisation): refused, like the explicit non-template arm. A
+// conditional `explicit(cond)` is NOT read as explicit by the template arm
+// (declining is the safe side) — see the tree_ir conversion_template pin.
+struct Base { int a; int b; }; struct D : Base { int c; };
+struct C { template <class T> explicit operator T() const { return T{}; } };
+int main() { D d{ C{}, 5 }; return d.c == 5 ? 42 : 50; }

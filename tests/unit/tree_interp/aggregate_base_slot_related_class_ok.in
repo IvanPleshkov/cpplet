@@ -1,0 +1,29 @@
+// #1245 — the LEGAL half of the base-slot rule, pinned so the refusal
+// arm stays one-sided. Three shapes that must keep running:
+//
+//   (a) the base object spelled outright     — `D{Base{1,2}, 5}`
+//   (b) brace ELISION of the base's own members — `D{{1,2}, 5}`
+//   (c) a DERIVED source SLICED into the slot — `D{mid, 5}`, which is
+//       legal ([class.copy]) and which #1013's funnel already slices
+//       before the class test is asked.
+//
+// (c) is the one the new predicate must not swallow: it reaches the
+// slot as a `Base` after the funnel, but a naive "is the element's
+// class the base?" test asked of the SOURCE would have rejected it.
+struct Base { int a; int b; };
+struct Mid : Base { };
+struct D : Base { int c; };
+
+int main() {
+    D d1{ Base{1, 2}, 5 };
+    if (!(d1.a == 1 && d1.b == 2 && d1.c == 5)) return 50;   // (a)
+
+    D d2{ {3, 4}, 6 };
+    if (!(d2.a == 3 && d2.b == 4 && d2.c == 6)) return 51;   // (b)
+
+    Mid m{7, 8};
+    D d3{ m, 9 };
+    if (!(d3.a == 7 && d3.b == 8 && d3.c == 9)) return 52;   // (c)
+
+    return 42;
+}

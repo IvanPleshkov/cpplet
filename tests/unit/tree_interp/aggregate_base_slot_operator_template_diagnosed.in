@@ -1,0 +1,9 @@
+// #1245 (review round 2) — the template arm of the carve-out is as precise as
+// the non-template one: a member template that is an OPERATOR but not a
+// conversion-function-id (`template <class T> bool operator==(const T&)`)
+// is no path to the base, so the unrelated class value is REFUSED at the
+// base slot (clang: no viable conversion from C to int). Exit 1 + the
+// Placeholder line; never a bitwise write.
+struct Base { int a; int b; }; struct D : Base { int c; };
+struct C { template <class T> bool operator==(const T&) const { return true; } };
+int main() { D d{ C{}, 5 }; return d.c == 5 ? 42 : 50; }

@@ -1,0 +1,29 @@
+// #1245 — an aggregate element at a BASE slot whose value is a TYPED
+// class value of a class that is neither the base nor derived from it
+// is REFUSED, not brace-elided into the base's first scalar member.
+//
+// The #1051 C5 gate at that slot asks `require_typed` — "the element
+// HAS a type" — which is a different question and answers null for any
+// typed value. So `g` (a `Other`, fully typed) fell through into the
+// brace-elision arm ([dcl.init.aggr]/15) and was written BITWISE into
+// `Base::a`, `5` went to `Base::b`, and `d.c` was never written at all:
+// the program RAN and returned 50 where clang rejects it outright
+// ("no viable conversion from 'Other' to 'int'").
+//
+// Exit 1 = the interpreter reached the Placeholder; the program is
+// expected never to return a value of its own. Pinned on the reason
+// text, which names the SLOT's base and the element's class — the two
+// halves of the decision that was being made wrong.
+//
+// This is the DECLARATION route (`emit_class_aggregate_assigns`);
+// aggregate_base_slot_wrong_class_prvalue_diagnosed is the prvalue
+// twin, and the two share ONE predicate.
+struct Other { int q; int r; };
+Other g{9, 8};
+struct Base { int a; int b; };
+struct D : Base { int c; };
+
+int main() {
+    D d{ g, 5 };
+    return d.c == 5 ? 42 : 50;
+}

@@ -1,0 +1,15 @@
+// #1245 (review round 2) — ONE-SIDEDNESS pin: a class whose only path to
+// the base is a conversion-function TEMPLATE (`template <class T>
+// operator T() const`) is NOT refused at the base slot. Such a template
+// is never in `Class::methods` (an instance lands there only when a
+// concrete target asks for one), so the carve-out reads the class's own
+// AST — `class_declares_conversion_template`, the same datum
+// `try_instantiate_conversion_template` (#783) reads — and declines.
+// clang runs this program to 42 (the conversion yields `Base{}`);
+// cpplet still lowers the pre-existing (wrong) elision — this golden
+// documents that it is NOT a refusal; the conversion-function gap at a
+// base slot is the follow-up named in the #1245 landing.
+struct Base { int a; int b; };
+struct D : Base { int c; };
+struct C { template <class T> operator T() const { return T{}; } };
+int main() { D d{ C{}, 5 }; return d.c == 5 ? 42 : 50; }
