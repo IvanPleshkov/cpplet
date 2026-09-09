@@ -1,0 +1,47 @@
+// #1385 — `map<int,int>`'s internal `vector<pair<Key,T>>` and the
+// user's `vector<PI>` (`typedef pair<int,int> PI;`) are ONE registry
+// entry: two canonically equal but structurally different requests.
+// The registry keeps the body of whichever request materialised first,
+// so the kept body's `_alloc` is typed `allocator<PI>` while the
+// sibling `allocator_traits<allocator<pair<int,int>>>` — filed through
+// map's own route — declares `construct(Alloc&, T*, Args&&...)` with
+// the written spelling. Ranking those two structurally dropped the
+// only candidate, `construct`/`destroy` were never instantiated, and
+// `push_back` trapped on `Placeholder "call target unresolved:
+// allocator_traits<...>::construct"` at std/vector:495 — with the map
+// FIRST only (the reverse order passed).
+#include <map>
+#include <utility>
+#include <vector>
+
+using namespace std;
+
+typedef pair<int, int> PI;
+
+int main() {
+    // Order A: the inner-body request (map's) comes first.
+    map<int, int> m;
+    m[1] = 10;
+    vector<PI> vp;
+    PI p;
+    p.first = 3;
+    p.second = 4;
+    vp.push_back(p);
+    if (m[1] != 10) return 50;                          // 50: map value
+    if (vp.size() != 1) return 51;                      // 51: push_back
+    if (vp[0].first != 3 || vp[0].second != 4) return 52;  // 52: element
+
+    // Order B: the alias-spelled user request first, map second.
+    vector<PI> vq;
+    vq.push_back(p);
+    map<int, int> m2;
+    m2[7] = 8;
+    if (vq.size() != 1 || m2[7] != 8) return 53;        // 53: reverse order
+
+    // The written spelling next to the alias, same key.
+    vector<pair<int, int>> vr;
+    vr.push_back(p);
+    if (vr.size() != 1 || vr[0].second != 4) return 54; // 54: written spelling
+
+    return 42;
+}

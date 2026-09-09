@@ -1,0 +1,37 @@
+// #1385 — ONE registry entry for a class instance requested twice, once
+// through an alias (`Box<WI>`, from main) and once with the written
+// spelling (`Box<Wrap<K>>`, from inside `Outer<int>`'s substituted
+// body). The registry keeps the body of whichever request materialised
+// FIRST, so the two spellings meet at a member template of the sibling
+// instance `Tr<Alloc<Wrap<int>>>`. The dump must show a SINGLE
+// `Box<Wrap<int>, Alloc<Wrap<int>>>` AND the member-template instance
+// `Tr<Alloc<Wrap<int>>>::make<Wrap<int>>`; before the fix that row was
+// absent, because the ranker compared `Alloc<WI>` against
+// `Alloc<Wrap<int>>` structurally and dropped the only candidate.
+template <class Z> struct Wrap { Z a; };
+typedef Wrap<int> WI;
+
+template <class Y> struct Alloc { int tag; };
+
+template <class A> struct Tr {
+    template <class T> static int make(A& a, T* p) { return a.tag + p->a; }
+};
+
+template <class T, class A = Alloc<T>> struct Box {
+    A _a;
+    T _v;
+    int put() { return Tr<A>::make(_a, &_v); }
+};
+
+template <class K> struct Outer {
+    Box<Wrap<K>> b;
+    Alloc<Wrap<K>> _a2;
+    Wrap<K> _w2;
+    int go() { return b.put() + Tr<Alloc<Wrap<K>>>::make(_a2, &_w2); }
+};
+
+int main() {
+    Box<WI> alias_first;
+    Outer<int> o;
+    return o.go() + alias_first.put();
+}

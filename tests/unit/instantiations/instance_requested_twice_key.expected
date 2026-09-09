@@ -1,0 +1,367 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef Z dependent)))
+    (ClassDecl struct
+      (NameRef Wrap)
+      (ClassBody struct
+        (VarDecl
+          (NameRef Z dependent)
+          (NameRef a dependent)))))
+  (TypedefDecl
+    (TemplateId
+      (NameRef Wrap -> Wrap@11:20)
+      (TemplateArgList
+        (BuiltinType int)))
+    (NameRef WI -> WI@12:1))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef Y dependent)))
+    (ClassDecl struct
+      (NameRef Alloc)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef tag)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef A dependent)))
+    (ClassDecl struct
+      (NameRef Tr)
+      (ClassBody struct
+        (TemplateDecl
+          (TemplateParamList
+            (TemplateTypeParam class
+              (NameRef T dependent)))
+          (DeclModifierList
+            (TokenKw static)
+            (FuncDef
+              (BuiltinType int)
+              (NameRef make dependent)
+              (ParamList
+                (ParamDecl
+                  (ReferenceType
+                    (NameRef A dependent))
+                  (NameRef a))
+                (ParamDecl
+                  (PointerType
+                    (NameRef T dependent))
+                  (NameRef p)))
+              (Block
+                (ReturnStmt
+                  (BinaryOp +
+                    (MemberAccess .
+                      (NameRef a -> a@17:40)
+                      (NameRef tag))
+                    (MemberAccess ->
+                      (NameRef p -> p@17:46)
+                      (NameRef a)))))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class
+        (NameRef A dependent)
+        (TemplateId
+          (NameRef Alloc -> Alloc@14:20)
+          (TemplateArgList
+            (NameRef T dependent)))))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef A dependent)
+          (NameRef _a dependent))
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef _v dependent))
+        (FuncDef
+          (BuiltinType int)
+          (NameRef put)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (CallExpr
+                (QualifiedName
+                  (TemplateId
+                    (NameRef Tr -> Tr@16:20)
+                    (TemplateArgList
+                      (NameRef A dependent)))
+                  (NameRef make))
+                (ArgList
+                  (NameRef _a dependent)
+                  (UnaryOp &
+                    (NameRef _v dependent))))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef K dependent)))
+    (ClassDecl struct
+      (NameRef Outer)
+      (ClassBody struct
+        (VarDecl
+          (TemplateId
+            (NameRef Box -> Box@20:40)
+            (TemplateArgList
+              (TemplateId
+                (NameRef Wrap -> Wrap@11:20)
+                (TemplateArgList
+                  (NameRef K dependent)))))
+          (NameRef b dependent))
+        (VarDecl
+          (TemplateId
+            (NameRef Alloc -> Alloc@14:20)
+            (TemplateArgList
+              (TemplateId
+                (NameRef Wrap -> Wrap@11:20)
+                (TemplateArgList
+                  (NameRef K dependent)))))
+          (NameRef _a2 dependent))
+        (VarDecl
+          (TemplateId
+            (NameRef Wrap -> Wrap@11:20)
+            (TemplateArgList
+              (NameRef K dependent)))
+          (NameRef _w2 dependent))
+        (FuncDef
+          (BuiltinType int)
+          (NameRef go)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (CallExpr -> put@23:5
+                  (MemberAccess .
+                    (NameRef b dependent)
+                    (NameRef put -> put@23:5))
+                  (ArgList))
+                (CallExpr
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef Tr -> Tr@16:20)
+                      (TemplateArgList
+                        (TemplateId
+                          (NameRef Alloc -> Alloc@14:20)
+                          (TemplateArgList
+                            (TemplateId
+                              (NameRef Wrap -> Wrap@11:20)
+                              (TemplateArgList
+                                (NameRef K dependent)))))))
+                    (NameRef make))
+                  (ArgList
+                    (NameRef _a2 dependent)
+                    (UnaryOp &
+                      (NameRef _w2 dependent)))))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@20:40)
+          (TemplateArgList
+            (NameRef WI -> WI@12:1)
+            (TemplateId
+              (NameRef Alloc -> Alloc@14:20)
+              (TemplateArgList
+                (NameRef WI -> WI@12:1)))))
+        (NameRef alias_first))
+      (VarDecl
+        (TemplateId
+          (NameRef Outer -> Outer@26:20)
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef o))
+      (ReturnStmt
+        (BinaryOp +
+          (CallExpr -> go@30:5
+            (MemberAccess .
+              (NameRef o -> o@35:5)
+              (NameRef go -> go@30:5))
+            (ArgList))
+          (CallExpr -> put@23:5
+            (MemberAccess .
+              (NameRef alias_first -> alias_first@34:5)
+              (NameRef put -> put@23:5))
+            (ArgList)))))))
+
+== Instance: Wrap<int> ==
+(ClassDecl struct
+  (NameRef Wrap<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef a))))
+
+== Instance: Box<Wrap<int>, Alloc<Wrap<int>>> ==
+(ClassDecl struct
+  (NameRef Box<Wrap<int>, Alloc<Wrap<int>>>)
+  (ClassBody struct
+    (VarDecl
+      (TemplateId
+        (NameRef Alloc -> Alloc@14:20)
+        (TemplateArgList
+          (NameRef WI -> WI@12:1)))
+      (NameRef _a))
+    (VarDecl
+      (NameRef WI -> WI@12:1)
+      (NameRef _v))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef put)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (CallExpr -> Tr<Alloc<Wrap<int>>>::make<Wrap<int>>@17:31
+            (QualifiedName -> Tr<Alloc<Wrap<int>>>::make<Wrap<int>>@17:31
+              (TemplateId
+                (NameRef Tr -> Tr@16:20)
+                (TemplateArgList
+                  (TemplateId
+                    (NameRef Alloc -> Alloc@14:20)
+                    (TemplateArgList
+                      (NameRef WI -> WI@12:1)))))
+              (NameRef make -> Tr<Alloc<Wrap<int>>>::make<Wrap<int>>@17:31))
+            (ArgList
+              (NameRef _a -> _a@21:5)
+              (UnaryOp &
+                (NameRef _v -> _v@22:5)))))))))
+
+== Instance: Outer<int> ==
+(ClassDecl struct
+  (NameRef Outer<int>)
+  (ClassBody struct
+    (VarDecl
+      (TemplateId
+        (NameRef Box -> Box@20:40)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Wrap -> Wrap@11:20)
+            (TemplateArgList
+              (BuiltinType int)))
+          (TemplateId
+            (NameRef Alloc -> Alloc@14:20)
+            (TemplateArgList
+              (TemplateId
+                (NameRef Wrap -> Wrap@11:20)
+                (TemplateArgList
+                  (BuiltinType int)))))))
+      (NameRef b))
+    (VarDecl
+      (TemplateId
+        (NameRef Alloc -> Alloc@14:20)
+        (TemplateArgList
+          (TemplateId
+            (NameRef Wrap -> Wrap@11:20)
+            (TemplateArgList
+              (BuiltinType int)))))
+      (NameRef _a2))
+    (VarDecl
+      (TemplateId
+        (NameRef Wrap -> Wrap@11:20)
+        (TemplateArgList
+          (BuiltinType int)))
+      (NameRef _w2))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef go)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (BinaryOp +
+            (CallExpr -> put@23:5
+              (MemberAccess .
+                (NameRef b -> b@27:5)
+                (NameRef put -> put@23:5))
+              (ArgList))
+            (CallExpr -> Tr<Alloc<Wrap<int>>>::make<Wrap<int>>@17:31
+              (QualifiedName -> Tr<Alloc<Wrap<int>>>::make<Wrap<int>>@17:31
+                (TemplateId
+                  (NameRef Tr -> Tr@16:20)
+                  (TemplateArgList
+                    (TemplateId
+                      (NameRef Alloc -> Alloc@14:20)
+                      (TemplateArgList
+                        (TemplateId
+                          (NameRef Wrap -> Wrap@11:20)
+                          (TemplateArgList
+                            (BuiltinType int)))))))
+                (NameRef make -> Tr<Alloc<Wrap<int>>>::make<Wrap<int>>@17:31))
+              (ArgList
+                (NameRef _a2 -> _a2@28:5)
+                (UnaryOp &
+                  (NameRef _w2 -> _w2@29:5))))))))))
+
+== Instance: Alloc<Wrap<int>> ==
+(ClassDecl struct
+  (NameRef Alloc<Wrap<int>>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef tag))))
+
+== Instance: Tr<Alloc<Wrap<int>>> ==
+(ClassDecl struct
+  (NameRef Tr<Alloc<Wrap<int>>>)
+  (ClassBody struct
+    (TemplateDecl
+      (TemplateParamList
+        (TemplateTypeParam class
+          (NameRef T dependent)))
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDef
+          (BuiltinType int)
+          (NameRef make)
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (TemplateId
+                  (NameRef Alloc -> Alloc@14:20)
+                  (TemplateArgList
+                    (NameRef WI -> WI@12:1))))
+              (NameRef a))
+            (ParamDecl
+              (PointerType
+                (NameRef T dependent))
+              (NameRef p)))
+          (Block
+            (ReturnStmt
+              (BinaryOp +
+                (MemberAccess .
+                  (NameRef a -> a@17:40)
+                  (NameRef tag))
+                (MemberAccess ->
+                  (NameRef p -> p@17:46)
+                  (NameRef a))))))))))
+
+== Instance: Tr<Alloc<Wrap<int>>>::make<Wrap<int>> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef Tr<Alloc<Wrap<int>>>::make<Wrap<int>>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (TemplateId
+          (NameRef Alloc -> Alloc@14:20)
+          (TemplateArgList
+            (NameRef WI -> WI@12:1))))
+      (NameRef a))
+    (ParamDecl
+      (PointerType
+        (NameRef WI -> WI@12:1))
+      (NameRef p)))
+  (Block
+    (ReturnStmt
+      (BinaryOp +
+        (MemberAccess .
+          (NameRef a -> a@17:40)
+          (NameRef tag))
+        (MemberAccess ->
+          (NameRef p -> p@17:46)
+          (NameRef a))))))
+

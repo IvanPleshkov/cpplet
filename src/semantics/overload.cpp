@@ -629,6 +629,42 @@ bool is_concrete_referent(const Node& t) {
     }
     if (!x) return false;
     if (x->kind == NodeKind::BuiltinType) return true;
+    // #1385 — a class-template SPECIALISATION is as concrete a referent
+    // as a plain class once its arguments are, and [dcl.init.ref]/5
+    // applies to it identically: `const vector<int>` must not bind
+    // `vector<int>&`. Before #1385 this arm was missing, and what
+    // rejected the non-const overload instead was the STRUCTURAL
+    // inequality of two spellings of one type (`n::pair<int, int>` vs
+    // the bare `pair<int, int>` written inside `n`) — an accident, not
+    // a rule. Teaching the ranker that those two spellings ARE one
+    // type (`same_canonical_type`) removed the accident and
+    // `at<0>(pair&)` tied with `at<0>(const pair&)`
+    // (tree_interp/explicit_template_args_callee), so the rule has to
+    // be stated. An ALIAS-template id is deliberately NOT one: its
+    // cv-qualification lives in the target it stands for, so
+    // `top_cv_quals` reads 0 for `remove_reference_t<const int&>` and
+    // the guard would reject `std::forward`'s own parameter
+    // (tree_interp/alias_template_param). A still-DEPENDENT
+    // specialisation keeps the historical penalty-not-reject
+    // behaviour, exactly as the dependent-NameRef arm below does.
+    if (x->kind == NodeKind::TemplateId && !x->children.empty()) {
+        const Node* h = x->children[0].get();
+        if (h && h->kind == NodeKind::QualifiedName && !h->children.empty()) {
+            h = h->children.back().get();
+        }
+        if (!h || h->kind != NodeKind::NameRef) return false;
+        if (const Declaration* hd = h->resolved_decl) {
+            const Node* dn = hd->ast_node;
+            if (dn && dn->kind == NodeKind::TemplateDecl) {
+                dn = template_wrapped_decl(*dn);
+            }
+            if (dn && (dn->kind == NodeKind::UsingAliasDecl
+                       || dn->kind == NodeKind::TypedefDecl)) {
+                return false;
+            }
+        }
+        return !tree_has_dependent_name_ref(*x);
+    }
     return x->kind == NodeKind::NameRef && !x->is_dependent
            && x->resolved_decl && x->resolved_decl->kind == DeclKind::Type;
 }
@@ -1275,6 +1311,55 @@ bool same_pinned_type(const Node& a, const Node& b) {
     return da->ast_node && da->ast_node == db->ast_node;
 }
 
+// #1385 — the SAME type reaching the ranker under two structurally
+// different spellings, because the two spellings live in two
+// different instance BODIES. The registry files ONE instance per
+// canonical key, so `typedef pair<int,int> PI; vector<PI>` and the
+// `vector<pair<int,int>>` that `map<int,int>`'s own body asks for
+// share one entry — but the body kept is whichever request
+// materialised FIRST, and its `_alloc` field is typed with THAT
+// request's vocabulary. Hand that field to
+// `allocator_traits<allocator<pair<int,int>>>::construct(Alloc&, …)`
+// — a member template of the OTHER spelling's instance — and the
+// pair is `allocator<PI>` vs `allocator<pair<int, int>>`:
+// structurally different, canonically one type.
+//
+// `types_equal` is structural, `same_pinned_type` needs a Type pin on
+// the whole node (a TemplateId has none), and `conversion_rank`'s
+// side-channel `alias_target_type` peel below only peels an alias at
+// the TOP of the type — never one nested in a template ARGUMENT. So
+// the pair ranked incompatible, the member template was never
+// instantiated, and the call lowered to `Placeholder "call target
+// unresolved"`.
+//
+// Type identity is CANONICAL identity: ask the registry-key contract,
+// the one speller whose job is "two semantically equivalent type
+// spellings produce identical output" (it peels every non-dependent
+// alias, at any depth). Deliberately narrow — a NAMED type shape only
+// (NameRef / QualifiedName / TemplateId; pointer, reference and
+// cv wrappers are the callers' business and reach here peeled), both
+// sides must spell, and the `<alias-depth-exceeded` / `<expr>`
+// escape hatches the speller emits for shapes it cannot name are
+// refused so two unspellable nodes never collapse into one type.
+bool same_canonical_type(const Node& a, const Node& b) {
+    auto named_type_shape = [](const Node& n) {
+        return n.kind == NodeKind::NameRef
+               || n.kind == NodeKind::QualifiedName
+               || n.kind == NodeKind::TemplateId;
+    };
+    if (!named_type_shape(a) || !named_type_shape(b)) return false;
+    std::string sa;
+    if (!canonical::spell(a, sa) || sa.empty()) return false;
+    std::string sb;
+    if (!canonical::spell(b, sb) || sb.empty()) return false;
+    if (sa != sb) return false;
+    if (sa.find("<expr>") != std::string::npos) return false;
+    if (sa.find(canonical::kAliasDepthExceeded) != std::string::npos) {
+        return false;
+    }
+    return true;
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
@@ -1314,6 +1399,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     if (!rvalue_ref_param_vs_lvalue_arg) {
         if (types_equal(arg_type, param_type)) return kRankExact;
         if (same_pinned_type(arg_type, param_type)) return kRankExact;
+        // #1385 — one type, two spellings (see `same_canonical_type`).
+        if (same_canonical_type(arg_type, param_type)) return kRankExact;
     }
     if (const Node* ra = reduce_structural_alias(arg_type)) {
         return conversion_rank(*ra, param_type, st, scope, param_scope,
@@ -1326,7 +1413,13 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     const Node& a = strip_const(arg_type);
     const Node& p = strip_const(param_type);
     if ((&a != &arg_type || &p != &param_type)
-        && (types_equal(a, p) || same_pinned_type(a, p))) {
+        && (types_equal(a, p) || same_pinned_type(a, p)
+            // #1385 — one type, two spellings (see
+            // `same_canonical_type`). The qualification DIRECTION is
+            // enforced by the reference branch's [dcl.init.ref]/5
+            // guard, which `is_concrete_referent` now answers for a
+            // concrete class-template specialisation too.
+            || same_canonical_type(a, p))) {
         return kRankCvAdjust;
     }
     // Side-channel alias peel — runs only when the surface

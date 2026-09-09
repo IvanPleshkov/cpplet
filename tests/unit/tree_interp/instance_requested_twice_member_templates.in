@@ -1,0 +1,78 @@
+// #1385 — ONE class instance requested twice under two canonically
+// EQUAL but structurally different spellings (an alias vs the written
+// type). The registry files one instance and keeps the body of
+// whichever request materialised FIRST, so a member template of a
+// SIBLING instance — filed from the other spelling's route — receives
+// an argument whose type is spelled the other way. Type identity is
+// canonical identity, so the ranker must accept the pair; before the
+// fix it ranked incompatible and the member template was never
+// instantiated ("call target unresolved" at run time).
+template <class Z> struct Wrap { Z a; int n; };
+typedef Wrap<int> WI;
+using WU = Wrap<char>;
+
+template <class Y> struct Alloc { int tag; };
+
+template <class A> struct Tr {
+    template <class T> static int make(A& a, T* p) { return a.tag + p->n; }
+};
+
+template <class T, class A = Alloc<T>> struct Box {
+    A _a;
+    T _v;
+    int put() { return Tr<A>::make(_a, &_v); }
+};
+
+// `Box<Wrap<K>>` is DEPENDENT here, so its request is only queued once
+// `Outer<K>` has been substituted — after main's alias-spelled request
+// has already been drained. `Tr<Alloc<Wrap<K>>>` is filed from THIS
+// body, i.e. with the written spelling.
+template <class K> struct Outer {
+    Box<Wrap<K>> b;
+    Alloc<Wrap<K>> _a2;
+    Wrap<K> _w2;
+    int go() { return b.put() + Tr<Alloc<Wrap<K>>>::make(_a2, &_w2); }
+};
+
+// The same shape one level deeper: the alias sits inside a NESTED
+// template argument (`Box<Wrap<Wrap<int>>>` vs `Box<Wrap<WI>>`).
+template <class K> struct Deep {
+    Box<Wrap<Wrap<K>>> d;
+    int go() { return d.put(); }
+};
+
+int main() {
+    // Order A — the ALIAS-spelled request is written first in the TU,
+    // so `Box<Wrap<int>, Alloc<Wrap<int>>>` is materialised from it.
+    Box<WI> alias_first;
+    Outer<int> o;
+    o.b._a.tag = 10;
+    o.b._v.n = 20;
+    o._a2.tag = 5;
+    o._w2.n = 7;
+    if (o.go() != 42) return 50;                    // 50: order A
+
+    // Order B — a second alias (`WU`) over a class the WRITTEN route
+    // reaches first.
+    Outer<char> oc;
+    oc.b._a.tag = 1;
+    oc.b._v.n = 2;
+    oc._a2.tag = 3;
+    oc._w2.n = 4;
+    Box<WU> alias_second;
+    if (oc.go() != 10) return 51;                   // 51: order B
+
+    // Nested-argument spelling.
+    Box<Wrap<WI>> nested_alias;
+    Deep<int> dp;
+    dp.d._a.tag = 8;
+    dp.d._v.n = 9;
+    if (dp.go() != 17) return 52;                   // 52: nested
+
+    // The alias-spelled instance itself still runs.
+    alias_first._a.tag = 3;
+    alias_first._v.n = 4;
+    if (alias_first.put() != 7) return 53;          // 53: alias body
+
+    return 42;
+}
