@@ -1,0 +1,71 @@
+// #1381 — [class.copy.elision]/3 (C++20, P1825) applies to the
+// CONVERTING constructor too: when the return operand names a local or
+// a by-value parameter, the FIRST overload resolution over the RETURN
+// TYPE's constructors treats it as an RVALUE *even when the return type
+// differs from the operand's type*. So `Box f() { M m; return m; }`
+// with `Box(const M&)` + `Box(M&&)` must run the `M&&` one.
+//
+// The negative half matters as much: an operand the caller still owns
+// (a reference parameter, a conditional over two lvalues) is an LVALUE
+// and copies, and a CONST local keeps copying too ([dcl.init.ref]/5 —
+// `M&&` cannot bind a const rvalue, #648's veto).
+
+int g_copies = 0;
+int g_moves = 0;
+
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(const M& o) : v(o.v) { g_copies = g_copies + 1; }
+    M(M&& o) : v(o.v) { g_moves = g_moves + 1; }
+};
+
+struct Box {
+    int v;
+    int how;            // 1 = Box(const M&) ran, 2 = Box(M&&) ran
+    Box(const M& m) : v(m.v), how(1) {}
+    Box(M&& m) : v(m.v), how(2) {}
+};
+
+Box from_local() { M m(1); return m; }              // /3 -> Box(M&&)
+Box from_param(M m) { return m; }                   // /3 -> Box(M&&)
+Box from_prvalue() { return M(3); }                 // prvalue -> Box(M&&)
+Box from_const_local() { const M m(4); return m; }  // #648 -> Box(const M&)
+Box from_ref(M& m) { return m; }                    // lvalue -> Box(const M&)
+Box from_cond(bool c, M& a, M& b) { return c ? a : b; }   // lvalue
+
+int main() {
+    Box b1 = from_local();
+    if (b1.v != 1) return 50;                       // 50: wrong value, local
+    if (b1.how != 2) return 51;                     // 51: local did not move
+
+    M arg(2);
+    Box b2 = from_param(arg);
+    if (b2.v != 2) return 52;                       // 52: wrong value, param
+    if (b2.how != 2) return 53;                     // 53: by-value param did not move
+
+    Box b3 = from_prvalue();
+    if (b3.v != 3) return 54;                       // 54: wrong value, prvalue
+    if (b3.how != 2) return 55;                     // 55: prvalue did not move
+
+    Box b4 = from_const_local();
+    if (b4.v != 4) return 56;                       // 56: wrong value, const local
+    if (b4.how != 1) return 57;                     // 57: const local moved (#648)
+
+    M five(5);
+    Box b5 = from_ref(five);
+    if (b5.v != 5) return 58;                       // 58: wrong value, ref param
+    if (b5.how != 1) return 59;                     // 59: reference parameter moved
+
+    M six(6);
+    Box b6 = from_cond(true, five, six);
+    if (b6.v != 5) return 60;                       // 60: wrong value, conditional
+    if (b6.how != 1) return 61;                     // 61: lvalue conditional moved
+
+    // The by-value parameter of `from_param` was copy-constructed from
+    // `arg` at the call ([expr.call]/7 — an lvalue argument), and
+    // nothing else copies an M in this program.
+    if (g_copies != 1) return 62;                   // 62: unexpected M copies
+    if (g_moves != 0) return 63;                    // 63: unexpected M moves
+    return 42;
+}

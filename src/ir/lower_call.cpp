@@ -1409,7 +1409,21 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             if (!c) continue;
             IrNodePtr ir = lower_expr(*c);
             if (!ir) { args_ok = false; break; }
-            arg_types.push_back(ir->type);
+            // #1381 — the SAME probe the var-decl route builds
+            // (`build_class_ctor_call_block`, lower_class_init.cpp).
+            // #1265 already made both routes ask ONE selector; the
+            // argument TYPE each handed it was still spelled twice, and
+            // this copy handed over `ir->type` raw. A prvalue class
+            // argument lowers to a bare `Struct`, which is
+            // `pick_constructor`'s spelling of an LVALUE (#592), so
+            // `optional<T>(T(args…))` — std/optional's `make_optional`
+            // — scored `optional(const T&)` above `optional(T&&)` and
+            // crowned the COPY, i.e. the #1337 "no callable copy
+            // constructor" Placeholder for a move-only `T`, while the
+            // byte-identical `optional<T> o(T(args…))` picked the move.
+            // `ctor_pick_arg_type` is the #526/#592/#1129 classifier
+            // that answers it, const veto (#648) included.
+            arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
             arg_asts.push_back(c.get());
             arg_irs.push_back(std::move(ir));
         }
@@ -4134,7 +4148,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
 // Struct check declines before the call.
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
-                                   ConvInit init_ctx, const Node* arg_ast) {
+                                   ConvInit init_ctx, const Node* arg_ast,
+                                   InitCategory cat) {
     // #1086 — the ctor-template rescue below DEDUCES against this node,
     // so it must be the argument EXPRESSION. At an argument site that is
     // `src` itself; the RETURN route's site node is the `return`
@@ -4262,9 +4277,35 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     const bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
     const bool allow_explicit = init_ctx == ConvInit::Direct;
     const std::vector<bool> null_args{arg_is_null_constant};
+    // #1381 — [class.copy.elision]/3. The probe the PICK sees, and only
+    // it: every structural gate below (the pointer exactness rule, the
+    // `probe_t->kind == Struct` class-identity rule, the ctor-template
+    // rescue's cache key) keeps reading `probe_t`, because none of them
+    // is about the operand's value category.
+    //
+    // A bare `Struct` probe is `pick_constructor`'s spelling of "this
+    // argument is an LVALUE" (#592), so a `return m;` of a local `M`
+    // into a DIFFERENT class — `std::optional<M> f() { … return m; }` —
+    // scored `optional(const M&)` at 100 and `optional(M&&)` at 80 and
+    // crowned the COPY, whose `storage_(v)` then needs `M`'s copy
+    // constructor: for a move-only `M` that is the #1337 Placeholder
+    // "assignment RHS of M: no callable copy constructor" (the parser's
+    // `try_match` returning a local `Match` as `optional<Match>` — the
+    // `scopes` rung trap). The paragraph says the FIRST resolution
+    // treats the named object as an rvalue whatever the destination
+    // type is, and `Reference(Struct, RValue)` is how that reads here;
+    // the standard's SECOND round (fall back to the lvalue) is
+    // `pick_constructor`'s own behaviour when no `&&` candidate exists,
+    // since `ctor_param_score` still scores `const M&` 90 for an rvalue
+    // argument rather than rejecting it.
+    TypePtr pick_probe_t = probe_t;
+    if (cat == InitCategory::Rvalue && probe_t
+        && probe_t->kind == TypeKind::Struct) {
+        pick_probe_t = module_->types.reference_to(probe_t, RefKind::RValue);
+    }
     Function* ctor = callable_select::pick_constructor_by_types(
-        class_t->class_def, {probe_t}, /*allow_udc=*/false, allow_explicit,
-        &null_args);
+        class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
+        allow_explicit, &null_args);
     // #1062 — the ctor the UNFILTERED pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // gates below can vet it exactly like a real pick and the program
@@ -4289,7 +4330,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // would score an `explicit C(nullptr_t)` -1 and find nothing to
         // report for `f(nullptr)` at a `C` parameter.
         blocked_explicit = callable_select::pick_constructor_by_types(
-            class_t->class_def, {probe_t}, /*allow_udc=*/false,
+            class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
             /*allow_explicit=*/true, &null_args);
         if (blocked_explicit && !blocked_explicit->is_explicit) {
             blocked_explicit = nullptr;

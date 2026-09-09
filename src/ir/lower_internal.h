@@ -3106,10 +3106,24 @@ private:
     // reached the #1062 explicit-ctor diagnosis with the rescue never
     // having had a candidate to find. Null means "the argument AST is
     // `src`", which is true at every argument site.
+    // #1381 — `cat` is [class.copy.elision]/3's datum, the one thing
+    // neither `arg->type` nor `ctor_pick_arg_type`'s syntactic read can
+    // supply: whether the operand NAMES an object whose lifetime ends
+    // with this statement (a `return` / `throw` operand that is a local
+    // or a by-value parameter). The paragraph makes the FIRST overload
+    // resolution over the DESTINATION's constructors treat such an
+    // operand as an rvalue, and the destination need not be the
+    // operand's own class — which is exactly the converting-ctor pick
+    // this function performs. `Rvalue` turns the pick's probe into a
+    // `Struct&&`, so `C(A&&)` outranks `C(const A&)` ([over.ics.rank]);
+    // it changes NOTHING else (the structural gates below keep reading
+    // the un-promoted `probe_t`). Default `AsWritten` = "read the
+    // category off the argument as every argument site always has".
     bool convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                               TypePtr ref_type, const Node& src,
                               ConvInit init_ctx = ConvInit::Copy,
-                              const Node* arg_ast = nullptr);
+                              const Node* arg_ast = nullptr,
+                              InitCategory cat = InitCategory::AsWritten);
 
     // Append the ctor's trailing default arguments to a hand-built
     // ctor `Call` / `New` that supplied only `supplied` of them
@@ -3146,7 +3160,9 @@ private:
                                     const Node& src, bool bind_reference,
                                     bool allow_class_arg = false,
                                     ConvInit init_ctx = ConvInit::Copy,
-                                    const Node* arg_ast = nullptr) {
+                                    const Node* arg_ast = nullptr,
+                                    InitCategory cat
+                                        = InitCategory::AsWritten) {
         if (!param_t || !arg || !arg->type) return false;
         if (arg->type->kind == TypeKind::Struct && !allow_class_arg) {
             return false;
@@ -3160,7 +3176,7 @@ private:
         }
         if (class_t->kind != TypeKind::Struct) return false;
         return convert_arg_via_ctor(arg, class_t, ref_type, src, init_ctx,
-                                    arg_ast);
+                                    arg_ast, cat);
     }
 
     // =========================================================================

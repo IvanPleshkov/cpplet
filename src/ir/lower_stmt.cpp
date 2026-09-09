@@ -1772,6 +1772,24 @@ InitCategory Lowerer::implicit_move_category(const IrNode& expr,
         return InitCategory::AsWritten;
     }
     if (v->type->kind == TypeKind::Struct) {
+        // #1381 — #648's const veto, which only the reference branch
+        // below used to carry. [class.copy.elision]/3's first round
+        // treats the named object as an rvalue, but [dcl.init.ref]/5
+        // then refuses to bind a CONST rvalue to a `T&&` parameter, so
+        // the round finds nothing and the second one — the operand as
+        // an lvalue — is what selects: `const M m; return m;` COPIES.
+        // Latent for a SAME-class return (the funnel elides the local
+        // into the return object before any constructor runs, measured
+        // in run/local/1381/constsame.cpp — clang elides it too), and
+        // LIVE the moment the destination is a different class, where
+        // there is nothing to elide and the pick is all there is:
+        // `Box f() { const M m(4); return m; }` ran `Box(M&&)` over
+        // `Box(const M&)`, i.e. moved out of a const object.
+        if (v->ast_back && !v->ast_back->children.empty()
+            && value_category::is_const_qualified_type(
+                   v->ast_back->children[0].get())) {
+            return InitCategory::AsWritten;
+        }
         return (variable_is_param_of(*current_fn_, v)
                 || is_registered_block_local(v))
                    ? InitCategory::Rvalue
@@ -2019,12 +2037,50 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 || (expr->type->kind == TypeKind::Reference
                     && expr->type->pointee
                     && expr->type->pointee->kind == TypeKind::Struct));
+        // #1381 — [class.copy.elision]/3 reaches the CONVERTING ctor
+        // too. The paragraph's first overload resolution treats the
+        // operand as an RVALUE "even if the destination type is
+        // different" (P1825), so the category has to travel into the
+        // pick here, not only into the funnel below (which sees only
+        // the SAME-class copy/move pair). Two sources, both already
+        // owned by one place each:
+        //
+        //   * a NAMED automatic object or by-value parameter —
+        //     `return_operand_category`, B4's shared predicate, the
+        //     one datum no expression-shape classifier can read;
+        //   * anything the syntactic classifier already calls a
+        //     non-const prvalue (`return M{…};`, `return f();`) —
+        //     `ctor_pick_arg_type`, the #526/#592/#1129 classifier the
+        //     var-decl and mem-init routes ask. It answers with a
+        //     promoted `Struct&&` for exactly that shape, and keeps
+        //     #648's const veto, so a `const M` prvalue stays an
+        //     lvalue-ranked operand and copies.
+        //
+        // Anything else — a reference parameter, a conditional, a
+        // `static_cast<M&>(x)` — keeps `AsWritten` and copies, which is
+        // what [class.copy.elision]/3 says for an object the caller
+        // still owns.
+        InitCategory conv_cat = InitCategory::AsWritten;
+        if (ret_t && expr && expr->type
+            && expr->type->kind == TypeKind::Struct) {
+            conv_cat = return_operand_category(*expr);
+            if (conv_cat != InitCategory::Rvalue) {
+                TypePtr promoted =
+                    ctor_pick_arg_type(operand, expr->type,
+                                       member_proof_of(expr.get()));
+                if (promoted && promoted->kind == TypeKind::Reference
+                    && promoted->ref_is_rvalue) {
+                    conv_cat = InitCategory::Rvalue;
+                }
+            }
+        }
         if (ret_t && expr) {
             maybe_convert_arg_via_ctor(expr, ret_t, n,
                                        /*bind_reference=*/false,
                                        /*allow_class_arg=*/true,
                                        ConvInit::Copy,
-                                       operand_is_class ? nullptr : &operand);
+                                       operand_is_class ? nullptr : &operand,
+                                       conv_cat);
         }
         if (ret_t && ret_t->kind == TypeKind::Reference) {
             // C11 / P2748 / C++26 — diagnose when the returned

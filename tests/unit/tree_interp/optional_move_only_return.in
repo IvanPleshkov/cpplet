@@ -1,0 +1,64 @@
+// #1381 — a MOVE-ONLY class returned as `std::optional<M>`. The
+// converting constructors are `optional(const T&)` and `optional(T&&)`;
+// [class.copy.elision]/3 makes the returned local an rvalue for the
+// first overload resolution even though the destination is a different
+// class, so the `T&&` one must win. Picking `optional(const T&)` makes
+// its `storage_(v)` need `M`'s (deleted) copy constructor — the #1337
+// "no callable copy constructor" Placeholder that traps the `scopes`
+// rung on cpplet's own `func_decl_logic::try_match`.
+//
+// `make_optional<M>()` is the same defect one route over: its body is
+// `optional<T>(T(args…))`, whose PRVALUE argument also read as an
+// lvalue at the constructor pick.
+#include <memory>
+#include <optional>
+#include <vector>
+
+struct M { std::unique_ptr<int> p; int k = 0; };
+
+std::optional<M> from_local(int v) {
+    M m;
+    m.p = std::make_unique<int>(v);
+    m.k = v;
+    return m;                                  // implicit move, /3
+}
+
+std::optional<M> from_prvalue(int v) {
+    return M{std::make_unique<int>(v), v};     // a prvalue is an rvalue
+}
+
+std::optional<M> from_optional_prvalue(int v) {
+    std::optional<M> o;
+    o = from_local(v);
+    return o;
+}
+
+std::optional<std::vector<M>> vec_of_move_only() {
+    std::vector<M> v;
+    v.push_back(M{std::make_unique<int>(7), 7});
+    return v;                                  // vector<M> -> optional<vector<M>>
+}
+
+int main() {
+    auto a = from_local(1);
+    if (!a) return 50;                         // 50: local not engaged
+    if (*a->p != 1) return 51;                 // 51: local wrong value
+
+    auto b = from_prvalue(2);
+    if (!b) return 52;                         // 52: prvalue not engaged
+    if (*b->p != 2) return 53;                 // 53: prvalue wrong value
+
+    auto c = from_optional_prvalue(3);
+    if (!c) return 54;                         // 54: optional prvalue not engaged
+    if (*c->p != 3) return 55;                 // 55: optional prvalue wrong value
+
+    auto d = std::make_optional<M>();
+    if (!d) return 56;                         // 56: make_optional not engaged
+    if (d->k != 0) return 57;                  // 57: make_optional wrong value
+
+    auto e = vec_of_move_only();
+    if (!e) return 58;                         // 58: vector not engaged
+    if (e->size() != 1) return 59;             // 59: vector wrong size
+    if (*(*e)[0].p != 7) return 60;            // 60: vector element wrong value
+    return 42;
+}
