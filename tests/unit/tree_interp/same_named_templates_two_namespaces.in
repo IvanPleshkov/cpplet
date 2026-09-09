@@ -1,0 +1,55 @@
+// #1347 — the KEY HEAD of a class-template instance carries its
+// declaring namespace. `a::Tr<char>` and `b::Tr<char>` used to file ONE
+// `Tr<char>`: one body, one `p`, and the second namespace's members
+// were those of whichever was requested first (the key half of #1319).
+// #989 qualified class ARGUMENTS and #1346 the head of an ARGUMENT
+// TemplateId; this is the same rule at the key's OWN head, so a use
+// from INSIDE the namespace (`Tr<char>`), one from outside
+// (`a::Tr<char>`) and one through a using-directive all mint ONE key.
+// 42 = ran to the end and passed; 50+ names the shape that regressed.
+namespace a {
+template <class T> struct Tr { int v = 1; using p = T*; };
+int inside() { Tr<char> t; return t.v; }      // used BARE, from inside
+}
+namespace b {
+template <class T> struct Tr { int v = 2; using p = T**; };
+}
+namespace n1 { namespace n2 { template <class T> struct Deep { int v = 3; }; } }
+
+template <class X> struct Box { X x; int get() { return x.v; } };
+
+int sz1(a::Tr<char>::p q) { return (int)sizeof(*q); }
+int sz2(b::Tr<char>::p q) { return (int)sizeof(**q); }
+
+int main() {
+    a::Tr<char> ta;
+    b::Tr<char> tb;
+    // 50/51: the two same-named class templates are two types
+    if (ta.v != 1) return 50;
+    if (tb.v != 2) return 51;
+    // 52/53: and each member alias is its own (`T*` vs `T**`)
+    char c = 'x';
+    char* pc = &c;
+    if (sz1(&c) != 1) return 52;
+    if (sz2(&pc) != 1) return 53;
+    // 54: a bare use from INSIDE the namespace is the SAME instance as
+    // the qualified one outside it
+    if (a::inside() != 1) return 54;
+    // 55/56: through a using-directive, still one key
+    {
+        using namespace a;
+        Tr<char> t;
+        if (t.v != 1) return 55;
+        if (sz1(&c) != 1) return 56;
+    }
+    // 57: a NESTED namespace path
+    n1::n2::Deep<int> d;
+    if (d.v != 3) return 57;
+    // 58/59: as a template ARGUMENT, each keeps its own body (#1346's
+    // half reaching the instance's own key)
+    Box<a::Tr<int>> ba;
+    Box<b::Tr<int>> bb;
+    if (ba.get() != 1) return 58;
+    if (bb.get() != 2) return 59;
+    return 42;
+}

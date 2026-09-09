@@ -1305,9 +1305,16 @@ bool spell_head_verbatim_leg(const Node& head, std::string& out,
     // #1346 — the ARG-head rule is a HEAD rule and applies to the
     // verbatim-head contracts too: they must spell the same string the
     // registry filed, or every lookup through them misses.
-    // A contract that truncates a head to its LEAF (`Path::LeafHeads`)
-    // is asking for no qualification at all and keeps its answer.
-    if (head_pos == Pos::ArgHead && path_spells_full(c, head_pos)
+    // #1347 — and it is NOT gated on `Contract::Path` any more. The
+    // truncation `Path::LeafHeads` performs drops a WRITTEN
+    // qualification; the declaration-derived prefix is the head's
+    // IDENTITY, and lookup.cpp's fill (the only `LeafHeads` preset)
+    // exists to spell the string the registry filed. Declining it
+    // there left `struct DT : ::ns::TB<int>`'s base-instance probe
+    // (`instantiated_base_scope`, lookup.cpp) asking for `TB<int>`
+    // while the registry held `ns::TB<int>` — the divergence the #1346
+    // review filed as its note 2, universal once the key moved.
+    if (head_pos == Pos::ArgHead
         && spell_arg_head_from_decl(head, out, c)) {
         return true;
     }
@@ -1742,6 +1749,19 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     }
                 }
             }
+            // #1346 / #1347 — an ARG TemplateId's head is spelled
+            // from its DECLARATION, so `A::B::Thing<int>` and the
+            // substituted body of `namespace A { using AliasB =
+            // B::Thing<T>; }` — written `B::Thing` — agree. Placed
+            // BEFORE the truncating branch since #1347: the components
+            // `Contract::Path` drops are the WRITTEN qualification,
+            // while this prefix is the head's IDENTITY, and every
+            // contract that reaches the registry has to spell it.
+            if (pos == Pos::ArgHead) {
+                const std::size_t qn_rollback = out.size();
+                if (spell_arg_head_from_decl(n, out, c)) return true;
+                out.resize(qn_rollback);
+            }
             // #405 / A3 — a contract that says the registry filed
             // this instance under the LEAF name (`Contract::Path`)
             // truncates here. The leaf goes out VERBATIM: the
@@ -1796,17 +1816,6 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 }
                 out.append(leaf.text.data(), leaf.text.size());
                 return true;
-            }
-            // #1346 — an ARG TemplateId's head is spelled from its
-            // DECLARATION, so `A::B::Thing<int>` and the substituted
-            // body of `namespace A { using AliasB = B::Thing<T>; }`
-            // — written `B::Thing` — agree. Placed after the
-            // truncating branch above: a contract that wants the leaf
-            // alone keeps it.
-            if (pos == Pos::ArgHead) {
-                const std::size_t qn_rollback = out.size();
-                if (spell_arg_head_from_decl(n, out, c)) return true;
-                out.resize(qn_rollback);
             }
             // #1026 round 2 — a QualifiedName ARG carries the TU
             // marker at the FRONT, once. `Vec<inner::Tok>` and
@@ -1915,8 +1924,34 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             const Pos head_pos =
                 top ? Pos::Head
                     : (pos == Pos::Arg ? Pos::ArgHead : Pos::PathFirst);
-            bool head_ok;
-            if (c.head_verbatim) {
+            // #1347 — the key's OWN head carries its declaring
+            // NAMESPACE, spelled from the head's DECLARATION so that a
+            // use from INSIDE the namespace (`Tr<char>`) and one from
+            // outside (`a::Tr<char>`) mint ONE key. It runs ahead of
+            // both head legs and ahead of `Contract::Path`: the
+            // truncation `Path::LeafHead` / `LeafHeads` performs drops
+            // a WRITTEN qualification, while this prefix is the head's
+            // IDENTITY — every contract has to spell it or miss the
+            // bucket the registry now files. Declining (a global-scope
+            // or `::std` head, a class-NESTED template, an alias the
+            // CB-212 hook could not reduce) leaves both legs exactly as
+            // they were.
+            bool head_ok = false;
+            if (c.qualify_namespace && c.qualify_owner_class
+                && head_pos == Pos::Head) {
+                if (const ::Declaration* hd = head_decl(*n.children[0])) {
+                    const std::size_t head_rollback = out.size();
+                    if (spell_head_ns_prefix(*hd, out)) {
+                        out.append(hd->name.data(), hd->name.size());
+                        head_ok = true;
+                    } else {
+                        out.resize(head_rollback);
+                    }
+                }
+            }
+            if (head_ok) {
+                // spelled from the declaration above
+            } else if (c.head_verbatim) {
                 // NOT gated on `act`: `head_verbatim` is a HEAD
                 // rule, independent of whether the default-arg policy
                 // acts on this TemplateId.
@@ -2363,6 +2398,41 @@ bool spell_template_id(const Node& head_leaf, const Node* arg_list,
         for (const auto& c : arg_list->children) args.push_back(c.get());
     }
     return spell_template_id(head_leaf, args, spell_head, spell_arg, out);
+}
+
+
+// #1347 — the key's OWN head takes its declaring namespace. See the
+// declaration in canonical_name.h for the full rationale; the two
+// narrowings are here:
+//   * NAMESPACE scope only. A class-NESTED template's owner chain is
+//     spelled by instantiate.cpp's own walk (#1175), which
+//     deliberately differs from `spell_owner_class_prefix` on an
+//     instance / template-primary owner, so qualifying such a head
+//     through this helper would spell a string the registry never
+//     filed.
+//   * never an INSTANCE Declaration (`Thing<int>`): its name already
+//     carries the arguments, so prefixing it would mint
+//     `a::Thing<int><int>`.
+// Everything else — the `std` exclusion by scope identity (#1025),
+// the unnamed / inline skip, the `$tuN::` TU marker (#1026) — comes
+// from the ONE shared helper, so a head and an argument qualify
+// identically by construction.
+bool spell_head_ns_prefix(const ::Declaration& d, std::string& out) {
+    if (d.name.empty() || !d.ast_node) return false;
+    if (d.ast_node->kind != NodeKind::ClassDecl
+        && d.ast_node->kind != NodeKind::EnumDecl) {
+        return false;
+    }
+    if (d.name.find('<') != std::string_view::npos) return false;
+    if (!d.owning_scope || d.owning_scope->kind != ScopeKind::Namespace) {
+        return false;
+    }
+    return spell_owner_class_prefix(d, out, /*with_namespace=*/true);
+}
+
+bool spell_head_ns_prefix(const Node& head, std::string& out) {
+    const ::Declaration* d = head_decl(head);
+    return d && spell_head_ns_prefix(*d, out);
 }
 
 }  // namespace canonical

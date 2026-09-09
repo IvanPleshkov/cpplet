@@ -92,9 +92,9 @@
         (BuiltinType int)
         (NameRef n)))))
 
-== Instance: Thing<int> ==
+== Instance: A::Thing<int> ==
 (ClassDecl struct
-  (NameRef Thing<int>)
+  (NameRef A::Thing<int>)
   (ClassBody struct
     (VarDecl
       (BuiltinType int)

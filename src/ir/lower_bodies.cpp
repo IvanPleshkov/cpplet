@@ -631,12 +631,26 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 int hits = 0;
                 // (a virtual base is listed under BOTH `bases` and
                 // `virtual_subobjects`; count each class once.)
+                // #1347 — an instance's name now carries the primary's
+                // declaring NAMESPACE (`ns::TB2<int>`), so the prefix
+                // test this used to run (`name` starts with the written
+                // text and then `<`) no longer sees the injected class
+                // name of a namespaced base. Compare the base's own
+                // template-name COMPONENT instead: `ns::TB2<int>` ->
+                // `TB2`. `hits == 1` still does the disambiguating, so
+                // two same-leaf bases from two namespaces stay
+                // unmatched rather than resolved by luck.
+                auto template_leaf = [](std::string_view s) {
+                    const std::size_t lt = s.find('<');
+                    if (lt == std::string_view::npos) return std::string_view{};
+                    std::string_view head = s.substr(0, lt);
+                    const std::size_t cc = head.rfind("::");
+                    return cc == std::string_view::npos
+                               ? head : head.substr(cc + 2);
+                };
                 auto consider = [&](Class* b) {
                     if (!b || b == hit) return;
-                    if (b->name.size() <= name_n.text.size()) return;
-                    if (b->name.compare(0, name_n.text.size(), name_n.text)
-                            == 0
-                        && b->name[name_n.text.size()] == '<') {
+                    if (template_leaf(b->name) == name_n.text) {
                         ++hits;
                         hit = b;
                     }

@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1347_anon_ns_template_head.cpp
+-I
+tests/unit/program

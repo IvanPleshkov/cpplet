@@ -697,6 +697,39 @@ private:
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                               bool with_namespace = false);
 
+// #1347 — the enclosing-NAMESPACE prefix of the key's OWN HEAD.
+//
+// #989 qualified a class-template ARGUMENT by its declaring
+// namespace and #1346 the head of a TemplateId that IS an argument;
+// the key's own head (`Pos::Head`) kept the primary's LEAF name, so
+// `namespace a { template <class T> struct Tr; }` and a `b` twin
+// filed ONE `Tr<char>` — one body, one set of statics, and under
+// `--program` two TUs' anonymous-namespace `Tok` collapsed the same
+// way (the `$tuN::` marker reached arguments but not the head).
+//
+// The prefix comes out of the SAME helper the argument rule uses, so
+// the `std` exclusion (#1025), the unnamed / inline-namespace skip
+// and the `$tuN::` TU marker (#1026) are identical for a head and for
+// an argument by construction. Deliberately narrow in one axis: only
+// a class / enum declared DIRECTLY at namespace scope takes it. A
+// class-NESTED template's key gets its owner chain from
+// instantiate.cpp's own walk (materialize_one, #1175), which
+// deliberately differs from `spell_owner_class_prefix` on an
+// instance / template-primary owner; qualifying such a head here
+// would spell a string the registry never filed.
+//
+// Writes nothing and returns false when the declaration is not a
+// namespace-scope class / enum, when it is an INSTANCE
+// (`Thing<int>`, whose name already carries its args), or when the
+// prefix would be empty (global scope, and the real `::std`).
+bool spell_head_ns_prefix(const ::Declaration& d, std::string& out);
+
+// Node-level wrapper: the TemplateId HEAD node (a NameRef, or a
+// QualifiedName whose leaf or whose own node carries the pin).
+// `Lowerer::canonicalize_template_id` — the one hand-rolled head
+// frame left outside the engine — asks through this.
+bool spell_head_ns_prefix(const Node& head, std::string& out);
+
 // ---------------------------------------------------------------
 // #1049 A5 — the ONE "bare head + `<` + args + `>`" frame.
 //

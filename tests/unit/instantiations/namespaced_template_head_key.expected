@@ -1,0 +1,239 @@
+(Root
+  (NamespaceDecl
+    (NameRef a)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (ClassDecl struct
+          (NameRef Tr)
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef p dependent)
+              (PointerType
+                (NameRef T dependent)))
+            (VarDecl
+              (BuiltinType int)
+              (NameRef v)
+              (IntegerLit 1)))))))
+  (NamespaceDecl
+    (NameRef b)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (ClassDecl struct
+          (NameRef Tr)
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef p dependent)
+              (PointerType
+                (PointerType
+                  (NameRef T dependent))))
+            (VarDecl
+              (BuiltinType int)
+              (NameRef v)
+              (IntegerLit 2)))))))
+  (NamespaceDecl
+    (NameRef n1)
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef n2)
+        (NamespaceBody
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T dependent)))
+            (ClassDecl struct
+              (NameRef Deep)
+              (ClassBody struct
+                (VarDecl
+                  (BuiltinType int)
+                  (NameRef v)
+                  (IntegerLit 3)))))))))
+  (NamespaceDecl
+    (NameRef std)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (ClassDecl struct
+          (NameRef Holder)
+          (ClassBody struct
+            (VarDecl
+              (NameRef T dependent)
+              (NameRef h dependent)))))))
+  (NamespaceDecl
+    (NameRef proj)
+    (NamespaceBody
+      (NamespaceDecl
+        (NameRef std)
+        (NamespaceBody
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T dependent)))
+            (ClassDecl struct
+              (NameRef Holder)
+              (ClassBody struct
+                (VarDecl
+                  (NameRef T dependent)
+                  (NameRef h dependent)))))))))
+  (ClassDecl struct
+    (NameRef Outer)
+    (ClassBody struct
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T dependent)))
+        (ClassDecl struct
+          (NameRef Nested)
+          (ClassBody struct
+            (VarDecl
+              (BuiltinType int)
+              (NameRef v)
+              (IntegerLit 4)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (QualifiedName -> Tr@16:34
+            (NameRef a -> a@16:1)
+            (NameRef Tr))
+          (TemplateArgList
+            (BuiltinType char)))
+        (NameRef ta))
+      (VarDecl
+        (TemplateId
+          (QualifiedName -> Tr@17:34
+            (NameRef b -> b@17:1)
+            (NameRef Tr))
+          (TemplateArgList
+            (BuiltinType char)))
+        (NameRef tb))
+      (VarDecl
+        (TemplateId
+          (QualifiedName -> Deep@18:50
+            (NameRef n1 -> n1@18:1)
+            (NameRef n2)
+            (NameRef Deep))
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef d))
+      (VarDecl
+        (TemplateId
+          (QualifiedName global-qualified -> Holder@19:36
+            (NameRef std -> std@19:1)
+            (NameRef Holder))
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef hs))
+      (VarDecl
+        (TemplateId
+          (QualifiedName -> Holder@20:53
+            (NameRef proj -> proj@20:1)
+            (NameRef std)
+            (NameRef Holder))
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef hp))
+      (VarDecl
+        (TemplateId
+          (QualifiedName -> Nested@21:35
+            (NameRef Outer -> Outer@21:1)
+            (NameRef Nested))
+          (TemplateArgList
+            (BuiltinType int)))
+        (NameRef on))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (BinaryOp +
+              (BinaryOp +
+                (BinaryOp +
+                  (MemberAccess .
+                    (NameRef ta -> ta@24:5)
+                    (NameRef v))
+                  (MemberAccess .
+                    (NameRef tb -> tb@25:5)
+                    (NameRef v)))
+                (MemberAccess .
+                  (NameRef d -> d@26:5)
+                  (NameRef v)))
+              (MemberAccess .
+                (NameRef on -> on@29:5)
+                (NameRef v)))
+            (MemberAccess .
+              (NameRef hs -> hs@27:7)
+              (NameRef h)))
+          (MemberAccess .
+            (NameRef hp -> hp@28:5)
+            (NameRef h)))))))
+
+== Instance: a::Tr<char> ==
+(ClassDecl struct
+  (NameRef a::Tr<char>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef p -> p@16:46)
+      (PointerType
+        (BuiltinType char)))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef v)
+      (IntegerLit 1))))
+
+== Instance: b::Tr<char> ==
+(ClassDecl struct
+  (NameRef b::Tr<char>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef p -> p@17:46)
+      (PointerType
+        (PointerType
+          (BuiltinType char))))
+    (VarDecl
+      (BuiltinType int)
+      (NameRef v)
+      (IntegerLit 2))))
+
+== Instance: n1::n2::Deep<int> ==
+(ClassDecl struct
+  (NameRef n1::n2::Deep<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef v)
+      (IntegerLit 3))))
+
+== Instance: Holder<int> ==
+(ClassDecl struct
+  (NameRef Holder<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef h))))
+
+== Instance: proj::std::Holder<int> ==
+(ClassDecl struct
+  (NameRef proj::std::Holder<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef h))))
+
+== Instance: Outer::Nested<int> ==
+(ClassDecl struct
+  (NameRef Outer::Nested<int>)
+  (ClassBody struct
+    (VarDecl
+      (BuiltinType int)
+      (NameRef v)
+      (IntegerLit 4))))
+

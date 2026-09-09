@@ -1,0 +1,37 @@
+// #1347 — the `$tuN::` TU marker (#1026) reaches the key's OWN HEAD.
+// Two TUs that each write `namespace { template <class T> struct Tok
+// { … }; }` declare two DIFFERENT entities ([namespace.unnamed]/1 +
+// [basic.link]/4). The marker already reached ARGUMENT heads, so
+// `Box<$tu1::Tok<int>>` and `Box<$tu2::Tok<int>>` keyed apart — but
+// the instance's own key stayed the bare `Tok<int>`, so ONE instance
+// served both and both TUs read 11.
+//
+// The scanner half goes with it: `templates` is keyed by the bare name
+// across the whole `--program` merge, so the request from TU 2
+// resolved to TU 1's declaration; the head's own pin decides now.
+// 42 = ran to the end and passed; 50+ names the shape that regressed.
+namespace { template <class T> struct Tok { int v = 11; }; }
+template <class X> struct Box { X x; int get() { return x.v; } };
+int tu1() { Box<Tok<int>> b; return b.get(); }
+int tu1_direct() { Tok<int> t; return t.v; }
+
+namespace shared { template <class T> struct Item { int v = 7; }; }
+int tu1_shared() { shared::Item<int> i; return i.v; }
+
+int tu2();
+int tu2_direct();
+int tu2_shared();
+
+int main() {
+    // 50/51: each TU's anonymous-namespace template is its own instance
+    if (tu1() != 11) return 50;
+    if (tu2() != 22) return 51;
+    // 52/53: and so is a direct (non-argument) use of it
+    if (tu1_direct() != 11) return 52;
+    if (tu2_direct() != 22) return 53;
+    // 54/55: a NAMED namespace of the same name in both TUs is ONE
+    // entity — the marker must not split it
+    if (tu1_shared() != 7) return 54;
+    if (tu2_shared() != 7) return 55;
+    return 42;
+}

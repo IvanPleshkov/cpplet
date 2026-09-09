@@ -149,9 +149,9 @@
         (NameRef p))
       (NameRef v))))
 
-== Instance: Tr<char> ==
+== Instance: a::Tr<char> ==
 (ClassDecl struct
-  (NameRef Tr<char>)
+  (NameRef a::Tr<char>)
   (ClassBody struct
     (UsingAliasDecl
       (NameRef p -> p@26:32)

@@ -200,9 +200,9 @@
       (ReturnStmt
         (IntegerLit 42)))))
 
-== Instance: Str<char, b::Alloc<char>> ==
+== Instance: a::Str<char, b::Alloc<char>> ==
 (ClassDecl struct
-  (NameRef Str<char, b::Alloc<char>>)
+  (NameRef a::Str<char, b::Alloc<char>>)
   (ClassBody struct
     (UsingAliasDecl
       (NameRef pointer -> pointer@35:5)
@@ -244,9 +244,9 @@
         (ReturnStmt
           (NameRef r -> r@36:29))))))
 
-== Instance: Alloc<char> ==
+== Instance: b::Alloc<char> ==
 (ClassDecl struct
-  (NameRef Alloc<char>)
+  (NameRef b::Alloc<char>)
   (ClassBody struct
     (UsingAliasDecl
       (NameRef ptr -> ptr@21:35)
@@ -270,9 +270,9 @@
         (ReturnStmt
           (NameRef cur -> cur@31:33))))))
 
-== Instance: Start<b::Alloc<char>> ==
+== Instance: a::Start<b::Alloc<char>> ==
 (ClassDecl struct
-  (NameRef Start<b::Alloc<char>>)
+  (NameRef a::Start<b::Alloc<char>>)
   (ClassBody struct
     (UsingAliasDecl
       (NameRef pointer -> pointer@28:35)
@@ -288,18 +288,18 @@
                 (BuiltinType char)))))
         (NameRef pointer)))))
 
-== Instance: Tr<b::Alloc<char>> ==
+== Instance: b::Tr<b::Alloc<char>> ==
 (ClassDecl struct
-  (NameRef Tr<b::Alloc<char>>)
+  (NameRef b::Tr<b::Alloc<char>>)
   (ClassBody struct
     (UsingAliasDecl
       (NameRef pointer -> pointer@22:32)
-      (QualifiedName -> ptr@21:35
+      (QualifiedName
         (TemplateId
           (QualifiedName -> Alloc@21:20
             (NameRef b -> b@20:1)
             (NameRef Alloc))
           (TemplateArgList
             (BuiltinType char)))
-        (NameRef ptr -> ptr@21:35)))))
+        (NameRef ptr)))))
 

@@ -2333,6 +2333,15 @@ bool Lowerer::canonicalize_template_id(const Node& tid, std::string& out,
                                bool preserve_ns) {
     if (tid.children.size() < 2) return false;
     const Node& head = *tid.children[0];
+    // #1347 — the key's own head carries its declaring NAMESPACE. This
+    // is the one hand-rolled head frame left outside the engine, and it
+    // has to spell the string `spell_canonical` filed or every IR-side
+    // class lookup for a namespaced template misses: the field of
+    // `Box<b::Tr<char>>` typed `(Struct Tr<char>)` was the OTHER
+    // namespace's instance. The prefix is `canonical::`'s, so a
+    // `::std` head and a class-NESTED one decline here exactly as they
+    // decline at the key.
+    const bool ns_prefixed = canonical::spell_head_ns_prefix(head, out);
     if (head.kind == NodeKind::NameRef) {
         out.append(head.text.data(), head.text.size());
     } else if (head.kind == NodeKind::QualifiedName
@@ -2360,9 +2369,11 @@ bool Lowerer::canonicalize_template_id(const Node& tid, std::string& out,
             out.append(outer_name.text.data(),
                         outer_name.text.size());
             out += "::";
-        } else if (preserve_ns) {
+        } else if (preserve_ns && !ns_prefixed) {
             // Walk all prefix NameRefs (the namespace
-            // segments) before the leaf.
+            // segments) before the leaf. #1347 — skipped when the
+            // declaration already supplied the namespace path, which
+            // would otherwise be spelled twice (`a::a::Tr`).
             for (std::size_t i = 0; i + 1 < head.children.size(); ++i) {
                 const auto& c = head.children[i];
                 if (!c || c->kind != NodeKind::NameRef) {

@@ -215,6 +215,16 @@ std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
                     // reproduced it. So A5 makes it EXPLICIT rather
                     // than silently inherited from a default argument;
                     // the two contracts are reconciled in A2.
+                    // #1347 — the key's own head carries its declaring
+                    // NAMESPACE, so the path COMPONENT that names the
+                    // instance has to carry it too: the walk enters
+                    // `ns` through the components pushed above and then
+                    // asks that scope for `ns::C<app::Tok>`, which is
+                    // the name the instance is registered under there.
+                    // Spelling the bare `C<app::Tok>` here left the
+                    // member-template call unresolved
+                    // (`tree_interp/spell_template_id_qualified_head`).
+                    canonical::spell_head_ns_prefix(head, buf);
                     if (!canonical::spell_template_id(
                             head_leaf,
                             c->children.size() >= 2 ? c->children[1].get()

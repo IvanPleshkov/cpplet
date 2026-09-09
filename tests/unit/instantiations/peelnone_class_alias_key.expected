@@ -78,9 +78,9 @@
             (NameRef d -> d@28:5)
             (NameRef r)))))))
 
-== Instance: ratio<3, 1> ==
+== Instance: nn::ratio<3, 1> ==
 (ClassDecl struct
-  (NameRef ratio<3, 1>)
+  (NameRef nn::ratio<3, 1>)
   (ClassBody struct
     (DeclModifierList
       (TokenKw static)
@@ -90,9 +90,9 @@
         (NameRef num)
         (IntegerLit 3)))))
 
-== Instance: dur<long long int, nn::ratio<3, 1>> ==
+== Instance: nn::dur<long long int, nn::ratio<3, 1>> ==
 (ClassDecl struct
-  (NameRef dur<long long int, nn::ratio<3, 1>>)
+  (NameRef nn::dur<long long int, nn::ratio<3, 1>>)
   (ClassBody struct
     (VarDecl
       (NameRef rep -> rep@22:5)

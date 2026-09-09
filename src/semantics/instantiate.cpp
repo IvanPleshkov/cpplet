@@ -1537,6 +1537,44 @@ const Node* pinned_class_template(const Node& tid, std::string_view nm) {
     return d->template_decl_node;
 }
 
+// #1347 — the TU-LOCAL class template a TemplateId head is pinned to.
+// `templates` is keyed by the BARE name across the WHOLE `--program`
+// merge, so two TUs that each write `namespace { template <class T>
+// struct Tok { … }; }` collide there and every request resolved to
+// whichever TU was collected first. Before the head carried its
+// `$tuN::` marker that collapse was invisible (one key, one instance,
+// the first TU's body silently serving both — the #1136 shape one
+// level up); now TU 2's use site asks for `$tu2::Tok<int>` while the
+// scanner still hands `materialize_one` TU 1's declaration, which
+// files `$tu1::Tok<int>` and leaves the asked-for key empty. The
+// resolver already wrote the answer on the head — it is the same pin
+// the `$tu2::` in the argument came from — so follow it.
+//
+// Deliberately narrow, exactly like #1176's class-scope sibling: only
+// a pin that is TU-local (`tu_local_index != 0`, #798's stamp, which
+// is set only under a multi-TU `--program`), only a NAMESPACE-scope
+// class template, never an explicit specialization, and only when the
+// wrapped ClassDecl carries the same bare name. A single-TU run stamps
+// nothing, so its keys are byte-identical.
+const Node* pinned_tu_local_template(const Node& tid, std::string_view nm) {
+    if (tid.children.empty() || !tid.children[0]) return nullptr;
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName
+        && !head.children.empty() && head.children.back()) {
+        d = head.children.back()->resolved_decl;
+    }
+    if (!d || d->is_specialization) return nullptr;
+    if (!d->is_template || !d->template_decl_node) return nullptr;
+    if (d->tu_local_index == 0) return nullptr;
+    const Scope* own = d->owning_scope;
+    if (!own || own->kind != ScopeKind::Namespace) return nullptr;
+    const Node* w = template_wrapped_decl(*d->template_decl_node);
+    if (!w || w->kind != NodeKind::ClassDecl) return nullptr;
+    if (template_decl_name(*w) != nm) return nullptr;
+    return d->template_decl_node;
+}
+
 // #992 — a FUNCTION template's explicit template-argument list is a
 // PREFIX, not the whole list: [temp.arg.explicit]/3 leaves every
 // parameter the list does not reach to deduction from the call's
@@ -1847,6 +1885,12 @@ void scan_for_requests(const Node& n,
                 if (const Node* owned = pinned_class_template(n, nm)) {
                     chosen = owned;
                 }
+                // #1347 — the same rule one scope out: a TU-LOCAL
+                // (unnamed-namespace) class template is invisible to
+                // both the namespace picker and the class-owner pin.
+                if (const Node* tu_own = pinned_tu_local_template(n, nm)) {
+                    chosen = tu_own;
+                }
                 // #742: `templates` holds ONE declaration per bare
                 // name, so for an overloaded FUNCTION template this
                 // scanner always instantiated the arm collected
@@ -2130,6 +2174,31 @@ bool spell_canonical(const Node& template_decl,
         }
     }
     if (!tmpl_name_node) return false;
+    // #1347 — the KEY's own head carries the primary's declaring
+    // NAMESPACE. Without it `namespace a { template <class T> struct
+    // Tr; }` and a `b` twin both file `Tr<char>`: one body, one set of
+    // statics, and the second namespace's members are those of
+    // whichever was requested first (the key half of #1319). The
+    // prefix comes out of the SAME helper #989 / #1346 use for
+    // arguments, so the `::std` exclusion (#1025), the inline / unnamed
+    // skip and the `$tuN::` TU marker (#1026) are identical for a head
+    // and an argument by construction — `std::vector<int>` keys
+    // exactly as it did.
+    //
+    // CLASS templates only, and only at NAMESPACE scope: a member
+    // template's enclosing-class chain is prepended by the
+    // `outer_class_inst` / `func_decl` block in `materialize_one`
+    // (#1175), whose owner walk deliberately differs from
+    // `spell_owner_class_prefix`, and a FUNCTION template's key is not
+    // a type identity (`spell_owner_class_prefix`'s own #989 walk fires
+    // only for a ClassDecl / EnumDecl, so heads and arguments decline
+    // the same shapes).
+    if (wrapped.kind == NodeKind::ClassDecl) {
+        if (const Declaration* prim =
+                st.primary_for_template_decl(&template_decl)) {
+            canonical::spell_head_ns_prefix(*prim, out);
+        }
+    }
     if (tmpl_name_node->kind == NodeKind::OperatorName) {
         out += spell_operator_name(*tmpl_name_node);
     } else {

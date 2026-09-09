@@ -1,0 +1,31 @@
+// #1347 — the CONTRACT pin for the key's own head. `--dump-instantiations`
+// must show `a::Tr<char>` AND `b::Tr<char>` as two instances: before the
+// fix the head was spelled by the primary's LEAF name, so both filed one
+// `Tr<char>` and the second namespace's members were whichever was
+// requested first (the key half of #1319).
+//
+// The golden also pins the two NARROWINGS, so a later widening is a
+// visible move rather than a silent one:
+//   * `std::` heads are excluded by scope identity (#1025) exactly as
+//     they are for arguments — `Holder<int>` inside the fake `std`
+//     below keys BARE, next to the user `proj::std::Holder<int>` which
+//     keeps its whole path.
+//   * a class-NESTED template keeps its historical spelling: the key's
+//     owner chain comes from `materialize_one`'s own walk (#1175), not
+//     from `spell_owner_class_prefix`.
+namespace a { template <class T> struct Tr { using p = T*; int v = 1; }; }
+namespace b { template <class T> struct Tr { using p = T**; int v = 2; }; }
+namespace n1 { namespace n2 { template <class T> struct Deep { int v = 3; }; } }
+namespace std { template <class T> struct Holder { T h; }; }
+namespace proj { namespace std { template <class T> struct Holder { T h; }; } }
+struct Outer { template <class T> struct Nested { int v = 4; }; };
+
+int main() {
+    a::Tr<char> ta;
+    b::Tr<char> tb;
+    n1::n2::Deep<int> d;
+    ::std::Holder<int> hs;
+    proj::std::Holder<int> hp;
+    Outer::Nested<int> on;
+    return ta.v + tb.v + d.v + on.v + hs.h + hp.h;
+}
