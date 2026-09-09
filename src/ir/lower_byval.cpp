@@ -912,9 +912,36 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                               OwnDecision::Elided, policy, kind);
         }
     }
-    if (!class_passed_by_address(cls)) {
+    // #1370 — a class this funnel does NOT pass by address has exactly
+    // two honest answers, and `Declined` is one of them: its parameter
+    // slot, field or variable holds the `Value` itself, so every
+    // decision but `Declined` (which the accessors read as "the node is
+    // the value") and `Refused` (the loud Placeholder) hands the
+    // consumer an ADDRESS of a slot it does not own — `as_address`
+    // turns `Elided` / `Constructed` into `&tmp` and the callee then
+    // reads a field of a pointer (`FieldAccess parent is not a struct
+    // value`). Kept in one variable so every arm below can say so.
+    const bool by_value_class = !class_passed_by_address(cls);
+    if (by_value_class && !class_has_deleted_copy_or_move_ctor(cls)) {
         // Trivial copy, trivial destructor: the bitwise `Value` copy IS
         // the semantics and the consumer's slot is its own object.
+        //
+        // #1370 — unless one of the class's own copy/move constructors
+        // is DELETED (either spelling: a user `= delete`, or the one
+        // `synthesize_implicit_constructors` defined as deleted because
+        // a base or member's is). Such a class is NOT trivially
+        // copyable ([class.prop]/1 wants at least one eligible,
+        // non-deleted copy/move constructor), and the initialisation
+        // this shortcut is about to make bitwise may be the ill-formed
+        // one — `struct B { B(const B&) = delete; B(B&&) = default; };
+        // struct D { B b; }; D d2 = d;` ran a silent memberwise copy.
+        // Which category is selected is not known here (the shape is
+        // classified below), so the class only loses the SHORTCUT: the
+        // `by_value_class` gate below asks the pick and declines again
+        // — same node, same IR — for every source whose constructor is
+        // not deleted. `class_needs_destruction` is deliberately not
+        // part of this: a class that needs destruction is already by
+        // address.
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }
@@ -946,6 +973,19 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                                                     src)) {
         return OwnedValue(std::move(ph), target, nullptr,
                           OwnDecision::Refused, policy, kind);
+    }
+    // #1370 — the guard above answers null for a class that is NOT
+    // passed by address (`reject_if_untyped_by_address` asks
+    // `class_passed_by_address` first), and since this funnel now walks
+    // past the shortcut for such a class the D4 proof below no longer
+    // covers it. Restate the missing half rather than weaken the proof:
+    // an untyped or half-typed operand of a by-value class keeps the
+    // consumer's own tail exactly as the shortcut would have handed it
+    // back — this funnel has nothing to add and must not deref a type
+    // that is not there.
+    if (by_value_class && type_unusable(*raw)) {
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Declined, policy, kind);
     }
     TypePtr vt = raw->type;
     if (vt->kind == TypeKind::Reference) vt = vt->pointee;  // non-null: see below
@@ -1001,7 +1041,13 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // /1.1 grants NRVO to the name alone — an xvalue of the local is
     // moved from (or, for `const S&&`, copied — #648), never elided.
     // `peeled_ref_t` is exactly the record of that peel.
-    if (tr.nrvo && policy == SlotPolicy::ElidedInto && !peeled_ref_t
+    // #1370 — `!by_value_class`: a class whose slot holds the `Value`
+    // cannot express an elision. It is here at all only because it has
+    // a DELETED copy/move constructor, and the answer it needs is the
+    // yes/no below, not a slot; before the shortcut lost that class
+    // this arm was simply unreachable for it.
+    if (tr.nrvo && !by_value_class && policy == SlotPolicy::ElidedInto
+        && !peeled_ref_t
         && !derived_unsliced
         && raw->kind == IrKind::VarRef && raw->var_ref
         && is_registered_block_local(raw->var_ref)) {
@@ -1015,6 +1061,47 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // (its result object is a `D`, the slot wants a `B`).
     if (derived_unsliced && shape == ArgShape::Prvalue) {
         shape = ArgShape::AliasImage;
+    }
+    // #1370 — the whole of what a BY-VALUE class (one this funnel does
+    // not pass by address) is doing past the shortcut: it has a DELETED
+    // copy or move constructor, so the shortcut's bitwise store may be
+    // an ill-formed initialisation, and this is the one place with both
+    // the shape and the category in hand to ask WHICH constructor the
+    // source selects. Two answers only — `Declined` (the node the
+    // shortcut would have handed back, unchanged: the arms below all
+    // yield a slot, and a by-value consumer cannot take one) and
+    // `Refused` (the loud Placeholder / the C8 diagnostic).
+    //
+    // A PRVALUE selects no constructor at all ([dcl.init]/16.6.1: the
+    // result object IS the destination), so it declines without asking
+    // — `take(mk(42))`, `take(D{B{}, 42})` and the ternary of two such
+    // prvalues are valid C++ that clang runs, and the round-1 shape of
+    // this gate mis-lowered every one of them into an address.
+    if (by_value_class) {
+        if (shape != ArgShape::Prvalue) {
+            Function* pick = pick_copy_or_move_ctor(*raw, target, src,
+                                                    static_cast<int>(shape),
+                                                    peeled_ref_t, cat);
+            if (callable_select::is_deleted_function(pick)) {
+                if (tr.report_deleted_pick) {
+                    report_deleted_ctor_pick(
+                        into && into->ast_back ? *into->ast_back : src, *pick);
+                }
+                const bool copy_shape =
+                    shape == ArgShape::AliasImage
+                    || (cat != InitCategory::Rvalue
+                        && value_category::is_lvalue_expr_shape(
+                               src, member_proof_of(raw.get())));
+                std::string reason = tr.what;
+                reason.append(cls->name);
+                reason.append(copy_shape ? ": no callable copy constructor"
+                                         : ": no callable move constructor");
+                return OwnedValue(placeholder(src, reason), target, nullptr,
+                                  OwnDecision::Refused, policy, kind);
+            }
+        }
+        return OwnedValue(std::move(raw), target, nullptr,
+                          OwnDecision::Declined, policy, kind);
     }
     if (shape == ArgShape::Prvalue) {
         // #1050 B5 — a prvalue that names no slot of its own under a
@@ -1191,6 +1278,82 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
     return owned.as_address(*this, src);
 }
 
+// #1370 — the probe derivation and the pick of `copy_or_move_into_slot`,
+// as ONE question: which copy/move constructor of `param_t` does this
+// source select? Extracted so the funnel can ask it BEFORE it takes the
+// bitwise shortcut for a class it does not pass by address — a class
+// whose selected copy constructor is DELETED is not trivially copyable
+// ([class.prop]/1 needs at least one eligible, non-deleted copy/move
+// constructor), and the shortcut would otherwise store the bits.
+Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
+                                          const Node& src, int shape_i,
+                                          TypePtr peeled_ref_t,
+                                          InitCategory cat) {
+    Class* cls = param_t->class_def;
+    const ArgShape shape = static_cast<ArgShape>(shape_i);
+    const bool force_copy = shape == ArgShape::AliasImage;
+    const value_category::MemberProof mproof = member_proof_of(&arg);
+    TypePtr probe;
+    if (force_copy) {
+        probe = param_t;
+    } else if (cat == InitCategory::Rvalue) {
+        // #1050 B4 — [class.copy.elision]/3, decided by the consumer
+        // and passed in: the first overload-resolution round treats
+        // the named automatic object as an rvalue. `pick_constructor`
+        // spells that with a `Reference(Struct)` probe (bare `Struct`
+        // = lvalue, #592) and falls back to the copy ctor by itself
+        // when the class has no move ctor — the standard's second
+        // round.
+        probe = module_->types.reference_to(param_t, RefKind::RValue);
+    } else if (peeled_ref_t && peeled_ref_t->kind == TypeKind::Reference) {
+        // #1050 B3 r2 — `own_into` peeled a forwarded `&`/`&&` off
+        // this node, so the CATEGORY is the type it peeled, not
+        // `arg.type` (which is now the referred-to variable's own
+        // declared type: `T&` for a reference parameter, which scores
+        // the copy ctor above the move ctor in `ctor_param_score`).
+        // Re-expressed over the SLOT's type rather than passed
+        // through, because `slice_to_base_subobject` may since have
+        // narrowed a DERIVED source and `cls`'s own constructors are
+        // what `pick_constructor` is about to be asked for.
+        probe = ctor_pick_arg_type(
+            src, module_->types.reference_to(param_t,
+                                             peeled_ref_t->ref_is_rvalue
+                                                 ? RefKind::RValue
+                                                 : RefKind::LValue),
+            mproof);
+    } else if (arg.type && arg.type->kind == TypeKind::Reference) {
+        probe = ctor_pick_arg_type(src, arg.type, mproof);
+    } else {
+        // #1129 — the row `pair<K, unique_ptr<V>>::pair(const pair& p)
+        // : second(p.second)` lands on, and the row `makeW(3).m` lands
+        // on: both are bare-`Struct` glvalues, and only the source
+        // AST's category tells the const LVALUE (which binds to
+        // `const T&` only, so a DELETED copy constructor is the loud
+        // refusal below) from the XVALUE member of a prvalue (which
+        // moves). `mproof` is what makes `ctor_pick_arg_type` able to
+        // answer the second one.
+        probe = ctor_pick_arg_type(
+            src, module_->types.reference_to(param_t, RefKind::RValue),
+            mproof);
+    }
+    // #1050 B4 (round 3) — the probe may still spell a DERIVED class
+    // (a derived glvalue the slice could not narrow): re-express it
+    // over the slot's own class, category kept, so `cls`'s copy/move
+    // constructor is what is asked for and `pass_arg` below binds the
+    // derived object to that constructor's base-reference parameter.
+    if (probe) {
+        TypePtr pc = probe->kind == TypeKind::Reference ? probe->pointee
+                                                         : probe;
+        if (pc && pc->kind == TypeKind::Struct && pc->class_def
+            && pc->class_def != cls) {
+            probe = probe->kind == TypeKind::Reference
+                        ? module_->types.reference_to(param_t, RefKind::RValue)
+                        : param_t;
+        }
+    }
+    return pick_constructor(cls, std::vector<TypePtr>{probe});
+}
+
 // The D2 copy/move stage of `own_into`, and since #1050 B2 its only
 // caller: construct `arg` — a glvalue or an alias image of class
 // `param_t` — into a fresh slot with the constructor its value category
@@ -1220,65 +1383,8 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
     // value settles what the source AST cannot (a static or a
     // reference member vs an ordinary one). See `member_proof_of`.
     const value_category::MemberProof mproof = member_proof_of(arg.get());
-    TypePtr probe;
-    if (force_copy) {
-        probe = param_t;
-    } else if (cat == InitCategory::Rvalue) {
-        // #1050 B4 — [class.copy.elision]/3, decided by the consumer
-        // and passed in: the first overload-resolution round treats
-        // the named automatic object as an rvalue. `pick_constructor`
-        // spells that with a `Reference(Struct)` probe (bare `Struct`
-        // = lvalue, #592) and falls back to the copy ctor by itself
-        // when the class has no move ctor — the standard's second
-        // round.
-        probe = module_->types.reference_to(param_t, RefKind::RValue);
-    } else if (peeled_ref_t && peeled_ref_t->kind == TypeKind::Reference) {
-        // #1050 B3 r2 — `own_into` peeled a forwarded `&`/`&&` off
-        // this node, so the CATEGORY is the type it peeled, not
-        // `arg->type` (which is now the referred-to variable's own
-        // declared type: `T&` for a reference parameter, which scores
-        // the copy ctor above the move ctor in `ctor_param_score`).
-        // Re-expressed over the SLOT's type rather than passed
-        // through, because `slice_to_base_subobject` may since have
-        // narrowed a DERIVED source and `cls`'s own constructors are
-        // what `pick_constructor` is about to be asked for.
-        probe = ctor_pick_arg_type(
-            src, module_->types.reference_to(param_t,
-                                             peeled_ref_t->ref_is_rvalue
-                                                 ? RefKind::RValue
-                                                 : RefKind::LValue),
-            mproof);
-    } else if (arg->type && arg->type->kind == TypeKind::Reference) {
-        probe = ctor_pick_arg_type(src, arg->type, mproof);
-    } else {
-        // #1129 — the row `pair<K, unique_ptr<V>>::pair(const pair& p)
-        // : second(p.second)` lands on, and the row `makeW(3).m` lands
-        // on: both are bare-`Struct` glvalues, and only the source
-        // AST's category tells the const LVALUE (which binds to
-        // `const T&` only, so a DELETED copy constructor is the loud
-        // refusal below) from the XVALUE member of a prvalue (which
-        // moves). `mproof` is what makes `ctor_pick_arg_type` able to
-        // answer the second one.
-        probe = ctor_pick_arg_type(
-            src, module_->types.reference_to(param_t, RefKind::RValue),
-            mproof);
-    }
-    // #1050 B4 (round 3) — the probe may still spell a DERIVED class
-    // (a derived glvalue the slice could not narrow): re-express it
-    // over the slot's own class, category kept, so `cls`'s copy/move
-    // constructor is what is asked for and `pass_arg` below binds the
-    // derived object to that constructor's base-reference parameter.
-    if (probe) {
-        TypePtr pc = probe->kind == TypeKind::Reference ? probe->pointee
-                                                         : probe;
-        if (pc && pc->kind == TypeKind::Struct && pc->class_def
-            && pc->class_def != cls) {
-            probe = probe->kind == TypeKind::Reference
-                        ? module_->types.reference_to(param_t, RefKind::RValue)
-                        : param_t;
-        }
-    }
-    Function* ctor = pick_constructor(cls, std::vector<TypePtr>{probe});
+    Function* ctor = pick_copy_or_move_ctor(*arg, param_t, src, shape_i,
+                                            peeled_ref_t, cat);
     // #1050 B5 — the declared object keeps the C8 / P2573 diagnostic the
     // ctor-call route used to emit for it: a DELETED copy/move ctor is
     // reported at the declaration. The report is one-sided by

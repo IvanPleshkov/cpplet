@@ -1,0 +1,94 @@
+// #1384 — a class whose implicit COPY constructor the synthesis
+// defined as deleted through a subobject (#1337) still has its
+// implicit MOVE constructor ([class.copy.ctor]/8: no user copy/move
+// ctor, no user copy/move assignment, no user destructor — so it is
+// declared, and it is TRIVIAL because every subobject's move is).
+// `synthesize_implicit_constructors` used to DISCARD a trivial
+// memberwise body ("the built-in bitwise semantics say the same
+// thing"), which left `pick_constructor` with the deleted COPY as the
+// only self-reference candidate: every rvalue use of such a class was
+// refused with "call to deleted constructor". clang runs all of them.
+//
+// The mirror ([class.copy.ctor]/7) is check 55: a deleted implicit
+// MOVE beside a usable implicit COPY.
+
+struct B {
+    B() {}
+    B(const B&) = delete;
+    B(B&&) = default;
+    int v = 1;
+};
+
+// D's implicit copy is deleted through `b`; its implicit move is not.
+struct D { B b; int w; };
+
+D mk(int n) { D d; d.w = n; return d; }
+int take(D x) { return x.w; }
+
+// The mirror: a deleted implicit MOVE beside a usable implicit COPY.
+struct M {
+    M() {}
+    M(const M&) = default;
+    M(M&&) = delete;
+    int v = 2;
+};
+struct C { M m; int w; };
+
+// The class-template instance route.
+template <class T>
+struct W { T t; int w; };
+
+struct Sink {
+    int seen = 0;
+    void take(D d) { seen += d.w; }
+};
+
+int main() {
+    // 50/51 — `new D(prvalue)`: the New arm's own constructor pick.
+    D* p = new D{B{}, 7};
+    if (p->w != 7) return 50;
+    D* q = new D(D{B{}, 8});
+    if (q->w != 8) return 51;
+
+    // 52/53 — a by-value parameter, from a prvalue and from an xvalue.
+    if (take(mk(9)) != 9) return 52;
+    D d;
+    d.w = 10;
+    if (take(static_cast<D&&>(d)) != 10) return 53;
+
+    // 54 — a declared object moved from.
+    D d2 = static_cast<D&&>(d);
+    if (d2.w != 10) return 54;
+
+    // 55 — the mirror: an lvalue COPY of a class whose implicit move
+    // is deleted ([class.copy.ctor]/7).
+    C c;
+    c.w = 11;
+    C c2 = c;
+    if (c2.w != 11) return 55;
+
+    // 56 — the class-template instance, moved.
+    W<B> w;
+    w.w = 12;
+    W<B> w2 = static_cast<W<B>&&>(w);
+    if (w2.w != 12) return 56;
+
+    // 57 — a member call taking the class by value.
+    Sink s;
+    s.take(mk(13));
+    if (s.seen != 13) return 57;
+
+    // 58 — a lambda that moves one in by capture.
+    D d3 = mk(14);
+    auto f = [z = static_cast<D&&>(d3)]() { return z.w; };
+    if (f() != 14) return 58;
+
+    // 59 — the ternary of two prvalues at a by-value parameter.
+    int k = 1;
+    if (take(k ? mk(15) : mk(16)) != 15) return 59;
+
+    // 60 — a prvalue returned, and the NRVO'd local behind it.
+    if (mk(17).w != 17) return 60;
+
+    return 42;
+}

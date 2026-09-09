@@ -1,0 +1,47 @@
+// #1370 round 3 / #1384 — [class.copy.ctor]/10 and [class.copy.assign]/9:
+// a DEFAULTED move constructor / move assignment operator that is
+// defined as DELETED is IGNORED by overload resolution in all contexts.
+// `B`'s move is user-deleted, so `D`'s implicit move is defined as
+// deleted — and therefore not a candidate: every rvalue use of `D`
+// selects the COPY constructor (clang: is_move_constructible<D> == 1).
+// The same for `D2`, whose move is EXPLICITLY defaulted (and deleted by
+// the same rule). Returns 42; every failing check numbers from 50.
+#include <vector>
+struct B { B() {} B(const B&) = default; B& operator=(const B&) = default;
+           B(B&&) = delete; B& operator=(B&&) = delete; int v = 1; };
+struct D { B b; int w; };
+struct D2 { B b; int w; D2(int x) : w(x) {} D2(const D2&) = default;
+            D2(D2&&) = default; D2& operator=(const D2&) = default;
+            D2& operator=(D2&&) = default; };
+struct E { D d; int k; };
+struct H { B b; int w; ~H() {} };                     // by-address side
+static int take(D d) { return d.w; }
+static D pass(D s) { return static_cast<D&&>(s); }    // return of an xvalue
+int main() {
+    D d; d.w = 7;
+    if (take(static_cast<D&&>(d)) != 7) return 50;     // by-value parameter
+    D d2 = static_cast<D&&>(d);                        // declared object
+    if (d2.w != 7) return 51;
+    if (pass(d).w != 7) return 52;                     // return
+    E e{static_cast<D&&>(d), 3};                       // aggregate element
+    if (e.d.w != 7 || e.k != 3) return 53;
+    D* p = new D(static_cast<D&&>(d));                 // new-expression
+    if (p->w != 7) return 54;
+    delete p;
+    std::vector<D> v;
+    v.push_back(static_cast<D&&>(d));                  // container growth
+    v.push_back(d);
+    if (v.size() != 2 || v[1].w != 7) return 55;
+    H h; h.w = 9;
+    H h2 = static_cast<H&&>(h);                        // with a destructor
+    if (h2.w != 9) return 56;
+    D d3; d3.w = 1;
+    d3 = static_cast<D&&>(d2);                         // move ASSIGN: the copy assignment is selected
+    if (d3.w != 7) return 57;
+    D2 x(5);
+    D2 y = static_cast<D2&&>(x);                       // explicitly defaulted, deleted, ignored
+    if (y.w != 5) return 58;
+    D2 z(0); z = static_cast<D2&&>(y);                 // explicitly defaulted move ASSIGN, deleted, ignored (#1393)
+    if (z.w != 5) return 59;
+    return 42;
+}

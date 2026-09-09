@@ -3612,7 +3612,8 @@ void Lowerer::synthesize_implicit_constructors() {
                                Variable* most_derived,
                                Class* inh_base = nullptr,
                                const std::function<IrNodePtr(std::size_t)>*
-                                   inh_call = nullptr) -> IrNodePtr {
+                                   inh_call = nullptr,
+                               bool keep_trivial = false) -> IrNodePtr {
             auto body = make_node(IrKind::Block, *anchor);
             bool any_call = false;
             TypePtr self_t = module_->types.struct_of(c);
@@ -4005,7 +4006,14 @@ void Lowerer::synthesize_implicit_constructors() {
                 stamp_inits_slot(*body, i);
                 any_call = true;
             }
-            if (!any_call) return nullptr;
+            // #1384 — a copy/move body with no subobject call is the
+            // blanket bitwise `Assign` and nothing else: the TRIVIAL
+            // member, whose effect the built-in bitwise semantics
+            // already express, so it is normally discarded and the
+            // class keeps no Function for it. `keep_trivial` is the one
+            // shape where discarding it is wrong — see the copy/move
+            // arms below.
+            if (!any_call && !keep_trivial) return nullptr;
             return body;
         };
 
@@ -4101,6 +4109,56 @@ void Lowerer::synthesize_implicit_constructors() {
                 && f->params[1]->type->kind == TypeKind::Reference;
         };
 
+        // #1384 — the ONE shape in which a TRIVIAL implicit copy/move
+        // constructor must be kept as a real Function instead of being
+        // discarded: the special member of the OPPOSITE category is
+        // DEFINED AS DELETED (the rule right above, #1337). Both are
+        // declared ([class.copy.ctor]/7 and /8 — a class with neither a
+        // user copy/move ctor, nor a user copy/move assignment, nor a
+        // user destructor gets both), so `pick_constructor` must be
+        // able to find EITHER and let [over.ics.rank] choose: an rvalue
+        // source selects the move, an lvalue the copy. Discard the
+        // trivial one and the deleted one is the only self-reference
+        // candidate left, so every use of a VALID program is refused —
+        // `struct B { B(const B&) = delete; B(B&&) = default; };
+        // struct D { B b; int w; };` could not be moved AT ALL
+        // (`new D(D{…})`, `v.push_back(D{…})`, `D d2 =
+        // static_cast<D&&>(d);` all reported "call to deleted
+        // constructor 'D'" where clang runs them). The kept body is the
+        // blanket bitwise `Assign`, which IS the trivial member's
+        // effect, so nothing about the semantics changes — only that
+        // the pick has the candidate C++ says is there. Asked on the
+        // OPPOSITE deletion only, so no other class gains a Function —
+        // and only when that opposite member is DECLARED here (the two
+        // arms' own conditions, restated), because a `del_*` string is
+        // computed for every class whether or not the member it would
+        // delete exists: a user-declared move ctor, say, leaves no
+        // implicit copy for the rule to delete and must not make the
+        // move non-trivial.
+        // Round 3 (#1370 r2 review): ONLY the deleted-COPY side keeps
+        // its trivial opposite. A defaulted MOVE that the rule deletes
+        // is IGNORED by overload resolution ([class.copy.ctor]/10,
+        // [class.copy.assign]/9 — "in all contexts"), so it is never a
+        // candidate at all: the arms below DISCARD it instead of
+        // marking it, and the trivial copy beside it is discarded as
+        // it always was (the bitwise fallback IS the trivial copy).
+        // `struct B { B(const B&) = default; B(B&&) = delete; };
+        // struct D { B b; int w; };` is move-constructible — the copy
+        // is selected — exactly as clang answers.
+        const bool copy_declared = fill_copy || (!has_copy && !has_move);
+        const bool keep_trivial_move =
+            copy_declared && !del_copy_ctor.empty();
+        // [class.copy.ctor]/10: a user `= default`ed move member the
+        // rule deletes stays a Function of the module (its AST is a
+        // real CtorDef / FuncDef and the body pass knows the marked
+        // shape) but leaves the class's overload set.
+        auto ignore_defaulted_deleted = [&](Function* fn,
+                                            const std::string& why) {
+            mark_deleted(fn, why);
+            auto& ms = c->methods;
+            ms.erase(std::remove(ms.begin(), ms.end(), fn), ms.end());
+        };
+
         // ---- copy ctor ---------------------------------------------
         // A user move ctor deletes the implicit copy per
         // [class.copy.ctor]/6 — don't synthesize one then.
@@ -4129,19 +4187,29 @@ void Lowerer::synthesize_implicit_constructors() {
         // consulted — v1 simplification).
         if (fill_move) {
             if (!del_move_ctor.empty()) {
-                mark_deleted(fill_move, del_move_ctor);   // #1337
+                // [class.copy.ctor]/10 — ignored by overload resolution.
+                ignore_defaulted_deleted(fill_move, del_move_ctor);
             } else if (fillable(fill_move)) {
                 fill_move->body = build_body(
                     fill_move, 2, fill_move->params[0].get(),
-                    fill_move->params[1].get(), nullptr);
+                    fill_move->params[1].get(), nullptr, nullptr, nullptr,
+                    keep_trivial_move);                   // #1384
             }
         } else if (!has_move && !has_copy && !has_own_dtor) {
             Function* fn = new_ctor_fn(true, true);
             if (!del_move_ctor.empty()) {
-                mark_deleted(fn, del_move_ctor);          // #1337
+                // [class.copy.ctor]/10 — a defaulted move constructor
+                // defined as deleted is ignored by overload resolution
+                // in ALL contexts: the class keeps NO Function for it,
+                // an rvalue source falls to the copy constructor (the
+                // #1370 round-2 review's mirror: `B(const B&) =
+                // default; B(B&&) = delete;` inside `D` — clang runs
+                // every rvalue use of `D`, and so did main).
+                discard_last_fn();
             } else {
                 fn->body = build_body(fn, 2, fn->params[0].get(),
-                                      fn->params[1].get(), nullptr);
+                                      fn->params[1].get(), nullptr, nullptr,
+                                      nullptr, keep_trivial_move);  // #1384
                 if (!fn->body) discard_last_fn();
             }
         }
@@ -4310,7 +4378,8 @@ void Lowerer::synthesize_implicit_constructors() {
         }
         if (fill_move_assign) {
             if (!del_move_assign.empty()) {
-                mark_deleted(fill_move_assign, del_move_assign);  // #1337
+                // [class.copy.assign]/9 — ignored by overload resolution.
+                ignore_defaulted_deleted(fill_move_assign, del_move_assign);
             } else if (fillable(fill_move_assign)) {
                 fill_move_assign->body = build_assign_body(
                     true, fill_move_assign->params[0].get(),
@@ -4332,7 +4401,10 @@ void Lowerer::synthesize_implicit_constructors() {
                    && !has_copy && !has_move && !has_own_dtor) {
             Function* fn = new_assign_fn(true);
             if (!del_move_assign.empty()) {
-                mark_deleted(fn, del_move_assign);                // #1337
+                // [class.copy.assign]/9 — see the move ctor arm: no
+                // Function at all, an rvalue RHS assigns through the
+                // copy assignment operator.
+                discard_last_fn();
             } else {
                 fn->body = build_assign_body(true, fn->params[0].get(),
                                              fn->params[1].get());

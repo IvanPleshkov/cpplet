@@ -1,0 +1,19 @@
+// #1370 — the `new` initialiser slot: `new D(d)` direct-initialises the
+// heap object from an lvalue whose copy constructor is deleted. clang
+// rejects; cpplet copied the bits.
+
+struct B {
+    B() {}
+    B(const B&) = delete;
+    B(B&&) = default;
+    int v = 1;
+};
+
+struct D { B b; int w; };
+
+int main() {
+    D d;
+    d.w = 5;
+    D* p = new D(d);
+    return p->w;
+}

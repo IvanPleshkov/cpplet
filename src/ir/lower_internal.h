@@ -2841,6 +2841,16 @@ private:
     // `report_deleted_pick` asks for the C8 / P2573 report on a
     // DELETED pick; only the declared-object row sets it (see
     // `OwnTraits` in lower_byval.cpp).
+    // #1370 — the constructor `copy_or_move_into_slot` would pick for
+    // this source, asked WITHOUT building anything. The funnel needs
+    // the answer one step earlier than the construction: a class it
+    // does not pass by address takes the bitwise shortcut, and that
+    // shortcut is only the implicit copy when the selected copy/move
+    // constructor is not DELETED ([class.prop]/1).
+    Function* pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
+                                     const Node& src, int shape_i,
+                                     TypePtr peeled_ref_t,
+                                     InitCategory cat);
     IrNodePtr copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                      const Node& src, int shape_i, bool reg,
                                      const char* what,

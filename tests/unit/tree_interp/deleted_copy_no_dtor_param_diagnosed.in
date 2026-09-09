@@ -1,0 +1,26 @@
+// #1370 — the by-value PARAMETER slot of the same shape: `f(d)` copied
+// `D`'s bits into the parameter object because the funnel declined the
+// class as trivially copyable before asking whether the copy
+// constructor it would run is deleted. clang rejects the call.
+//
+// The parameter row does not carry the C8 report (`report_deleted_pick`
+// is the declared object's, see `OwnTraits` in lower_byval.cpp), so the
+// answer is the same loud Placeholder a class WITH a destructor already
+// got here — never a silent bitwise duplicate.
+
+struct B {
+    B() {}
+    B(const B&) = delete;
+    B(B&&) = default;
+    int v = 1;
+};
+
+struct D { B b; int w; };
+
+int take(D x) { return x.w; }
+
+int main() {
+    D d;
+    d.w = 5;
+    return take(d);
+}

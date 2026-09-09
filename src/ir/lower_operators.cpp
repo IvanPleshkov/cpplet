@@ -768,6 +768,24 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // declared inside the body block isn't visible yet and every
     // lookup comes back empty.
     target = redirect_to_own_assign(n, target);
+    // #1370 round 3 / #1393 — [class.copy.assign]/9: a DEFAULTED move
+    // assignment operator that is defined as deleted is IGNORED by
+    // overload resolution in all contexts. The synthesis discards the
+    // implicit one and erases an explicitly `= default`ed one from
+    // `Class::methods`, but the resolver bound THIS call to the
+    // class-body declaration before either happened, so the erased
+    // Function can still arrive here as `target`. Re-select the way
+    // every other route now does: the copy assignment (which may be
+    // deleted in its own right — the refusal below then names IT, as
+    // clang does — or absent, the bitwise default).
+    if (target && target->implicitly_deleted && target->name == "operator="
+        && target->params.size() == 2 && target->params[1]
+        && target->params[1]->type
+        && target->params[1]->type->kind == TypeKind::Reference
+        && target->params[1]->type->ref_is_rvalue) {
+        target = own_assign_for_category(target->owning_class,
+                                         /*rhs_is_rvalue=*/false);
+    }
     // #1337 — the picked operator is DELETED (user `= delete`, or the
     // implicit / `= default`ed one [class.copy.assign]/7 deletes because
     // a subobject's is). Ahead of every emitter: `lower_overloaded_bin_op`

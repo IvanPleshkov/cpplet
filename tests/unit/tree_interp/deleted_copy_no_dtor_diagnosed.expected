@@ -1,0 +1,3 @@
+<unknown>:35:5: error: call to deleted constructor 'D' (implicitly deleted: member 'b' of type 'B' has a deleted copy constructor)
+<unknown>:37:5: error: call to deleted constructor 'E' (implicitly deleted: base class 'Base' has a deleted copy constructor)
+<unknown>:39:5: error: call to deleted constructor 'W<B>' (implicitly deleted: member 't' of type 'B' has a deleted copy constructor)

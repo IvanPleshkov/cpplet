@@ -1,0 +1,22 @@
+// #1370 — the aggregate ELEMENT slot: `E e{d, 1}` copy-initialises the
+// `D` field from an lvalue whose copy constructor is deleted. Same
+// shortcut, same silent bitwise store before the fix; clang rejects.
+
+struct B {
+    B() {}
+    B(const B&) = delete;
+    B(B&&) = default;
+    int v = 1;
+};
+
+struct D { B b; int w; };
+struct E { D d; int k; };
+
+int main() {
+    D d;
+    d.w = 5;
+    E e{d, 1};
+    // +40 so the pre-fix bitwise run exits 41, never the 1 this
+    // golden's rejection exits with.
+    return e.k + 40;
+}

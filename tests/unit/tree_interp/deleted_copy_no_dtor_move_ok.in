@@ -1,0 +1,64 @@
+// #1370, the other side of the same gate: the four VALID programs over
+// classes the fix must keep accepting, all with no destructor anywhere
+// (so the funnel's bitwise shortcut is what runs them).
+//
+// The trap the fix has to avoid: `pick_constructor` cannot find the
+// special member these sources select, because
+// `synthesize_implicit_constructors` DISCARDS an implicit copy/move
+// constructor whose memberwise body would do nothing — leaving only the
+// DELETED one of the opposite category as a self-ref candidate. Such a
+// discarded member is trivial and the bitwise image IS it
+// ([class.copy.ctor]/8 gives `D` its move; /7 gives `E` its copy), so a
+// category MISMATCH between the pick and the source declines instead of
+// refusing.
+
+struct B {
+    B() {}
+    B(const B&) = delete;
+    B(B&&) = default;
+    int v = 1;
+};
+
+struct D { B b; int w; };
+
+// A class with a deleted MOVE and a usable copy: the mirror.
+struct M {
+    M() {}
+    M(M&&) = delete;
+    M(const M&) = default;
+    int v = 2;
+};
+struct E { M m; int w; };
+
+// A user-provided copy constructor beside a deleted-copy member: the
+// class HAS a callable copy, so nothing is refused.
+struct U {
+    B b;
+    int w;
+    U() {}
+    U(const U& o) { w = o.w + 7; }
+};
+
+D make() { D d; d.w = 5; return d; }
+
+int main() {
+    D d;
+    d.w = 5;
+    D moved = static_cast<D&&>(d);       // implicit trivial move
+    if (moved.w != 5 || moved.b.v != 1) return 50;
+
+    D r = make();                        // return of a local
+    if (r.w != 5 || r.b.v != 1) return 51;
+
+    E e;
+    e.w = 3;
+    E e2 = e;                            // implicit trivial copy
+    if (e2.w != 3 || e2.m.v != 2) return 52;
+
+    U u;
+    u.w = 5;
+    U u2 = u;                            // user-provided copy
+    if (u2.w != 12) return 53;
+
+    return 42;
+}

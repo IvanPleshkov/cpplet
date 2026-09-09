@@ -1,0 +1,41 @@
+// #1370 — a class whose IMPLICIT copy constructor the synthesis defined
+// as deleted through a subobject (#1337) but which has NO destructor
+// anywhere in its subobject graph: the ownership funnel's "trivially
+// copyable -> bitwise image" shortcut (`class_passed_by_address` is
+// false for such a class) ran BEFORE the deleted-copy question, so
+// `D d2 = d;` stored the bits and the program RAN. [class.prop]/1: a
+// trivially copyable class needs at least one eligible, non-deleted
+// copy/move constructor — `D` has none for an lvalue source. clang
+// rejects all three declarations below.
+//
+// A `*_diagnosed` test: the golden IS the diagnostic and the program
+// must never run.
+
+struct B {
+    B() {}
+    B(const B&) = delete;
+    B(B&&) = default;
+    int v = 1;
+};
+
+// The member route (the issue's own shape).
+struct D { B b; int w; };
+
+// The BASE route: the deleted copy is inherited, and the synthesis
+// folds it into `E`'s own implicit copy exactly as it does a member's.
+struct Base { B b; };
+struct E : Base { int w; };
+
+// The class-template instance route.
+template <class T>
+struct W { T t; int w; };
+
+int main() {
+    D d;
+    D d2 = d;
+    E e;
+    E e2 = e;
+    W<B> w;
+    W<B> w2 = w;
+    return d2.w + e2.w + w2.w;
+}

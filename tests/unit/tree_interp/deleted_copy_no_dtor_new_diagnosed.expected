@@ -1,0 +1,1 @@
+<unknown>:17:12: error: call to deleted constructor 'D' (implicitly deleted: member 'b' of type 'B' has a deleted copy constructor)
