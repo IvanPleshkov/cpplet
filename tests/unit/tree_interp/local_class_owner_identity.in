@@ -1,0 +1,28 @@
+// #1367 item 1 — the OWNER of a function-local class is its function,
+// so two local `S`s in two functions, a local `S` next to a nested
+// class of the same name, and a local `S` in two instances of one
+// function template are all distinct types with distinct methods.
+int f() { struct S { int who() { return 1; } }; S s; return s.who(); }
+int g() { struct S { int who() { return 2; } }; S s; return s.who(); }
+
+struct Owner {
+    struct S { int who() { return 1; } };
+    int m() { struct S { int who() { return 2; } }; S s; return s.who(); }
+    int n() { S s; return s.who(); }
+};
+
+template <class T> int t() {
+    struct S { T v; int who() { return (int) sizeof(v); } };
+    S s; return s.who();
+}
+
+int main() {
+    if (f() != 1) return 50;            // 50 — first function's local S
+    if (g() != 2) return 51;            // 51 — second function's local S
+    Owner o;
+    if (o.n() != 1) return 52;          // 52 — the NESTED class
+    if (o.m() != 2) return 53;          // 53 — the member function's local S
+    if (t<char>() != 1) return 54;      // 54 — instance 1
+    if (t<double>() != 8) return 55;    // 55 — instance 2
+    return 42;
+}

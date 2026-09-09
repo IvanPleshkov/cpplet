@@ -1,0 +1,63 @@
+(Module
+  (Class S
+    (Methods who ~S))
+  (Class f()::S
+    (Methods who ~S))
+  (Function S::who
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block
+        (Return
+          (IntConst 1)))))
+  (Function f
+    (Returns (Int 32 signed))
+    (Local s (Struct f()::S))
+    (Body
+      (Block
+        (Block)
+        (VarDecl s)
+        (Return
+          (Call who
+            (UnaryOp AddrOf
+              (VarRef s))))
+        (Cleanup
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function f()::S::who
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct f()::S)))
+    (Body
+      (Block
+        (Return
+          (IntConst 2)))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local s (Struct S))
+    (Body
+      (Block
+        (VarDecl s)
+        (Return
+          (BinaryOp Add
+            (Call who
+              (UnaryOp AddrOf
+                (VarRef s)))
+            (Call f)))
+        (Cleanup
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block)))
+  (Function f()::S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct f()::S)))
+    (Body
+      (Block)))
+  (Entry main))

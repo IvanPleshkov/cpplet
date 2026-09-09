@@ -1,0 +1,6 @@
+// #1367 item 1 — the IR name of a function-local class carries its
+// owning function (`f()::S`), so it can no longer collide with the
+// namespace class of the same name.
+struct S { int who() { return 1; } };
+int f() { struct S { int who() { return 2; } }; S s; return s.who(); }
+int main() { S s; return s.who() + f(); }

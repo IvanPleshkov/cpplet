@@ -1,23 +1,23 @@
 (Module
   (Class __lambda_0
     (Methods operator() ~__lambda_0))
-  (Class L
+  (Class f()::L
     (Field k (Int 32 signed))
     (Methods ~L))
   (Function __lambda_0::operator()
     (Returns (Int 32 signed))
     (Param this (Pointer (Struct __lambda_0)))
-    (Param l (Reference (Struct L)))
+    (Param l (Reference (Struct f()::L)))
     (Body
       (Block
         (Return
           (LValueToRValue
-            (FieldAccess L.k
+            (FieldAccess f()::L.k
               (VarRef l)))))))
   (Function f
     (Returns (Int 32 signed))
     (Local g (Struct __lambda_0))
-    (Local x (Struct L))
+    (Local x (Struct f()::L))
     (Body
       (Block
         (Block)
@@ -27,7 +27,7 @@
           (VarDecl x)
           (ExprStmt
             (Assign
-              (FieldAccess L.k
+              (FieldAccess f()::L.k
                 (VarRef x))
               (IntConst 7))))
         (Return
@@ -56,9 +56,9 @@
     (Param this (Pointer (Struct __lambda_0)))
     (Body
       (Block)))
-  (Function L::~L
+  (Function f()::L::~L
     (Returns (Void))
-    (Param this (Pointer (Struct L)))
+    (Param this (Pointer (Struct f()::L)))
     (Body
       (Block)))
   (Entry main))

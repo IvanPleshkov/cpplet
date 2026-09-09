@@ -4958,12 +4958,56 @@ void resolve_member_call(SymbolTable& st,
     // failure — `msg.append(p, n)` never pinned). Chase the alias
     // target and retry, bounded.
     const Declaration* class_d = nullptr;
+    // #1367 — IDENTITY beats the name when the receiver's declared
+    // type is a FUNCTION-LOCAL class. The path collected above is a
+    // bare `S`, and a local class is reachable by that name only from
+    // inside its own function: `lower_lambdas` (which runs BEFORE
+    // `build_scopes`) hoists a closure's `operator()` to NAMESPACE
+    // scope, so the lookup below ran from there and, whenever a
+    // same-named class existed at namespace scope, found the WRONG
+    // one — silently, since both classes answer `who()`
+    // (`[](S& v){ return v.who(); }` over a local `S` called the
+    // namespace `S`'s method: 19 where clang says 29). The receiver's
+    // type node already carries the right answer — `infer_type`
+    // returns the DECLARED type, whose NameRef the resolver pinned in
+    // the scope the declaration was written in — so use that
+    // Declaration instead of re-deriving it from a string. Kept to
+    // the block-local case on purpose: for a namespace / class-scope
+    // receiver the name IS a valid handle and the lookup below also
+    // reaches the grafted scope of a template INSTANCE, which a
+    // phase-1 pin at the primary would not.
+    {
+        const Declaration* pin = base_p->resolved_decl;
+        if (!pin && base_p->kind == NodeKind::QualifiedName
+            && !base_p->children.empty() && base_p->children.back()) {
+            pin = base_p->children.back()->resolved_decl;
+        }
+        if (pin && pin->kind == DeclKind::Type && pin->introduced_scope) {
+            bool block_local = false;
+            for (const Scope* s = pin->owning_scope; s; s = s->parent) {
+                if (s->kind == ScopeKind::Function
+                    || s->kind == ScopeKind::Block) {
+                    block_local = true;
+                    break;
+                }
+                if (s->kind != ScopeKind::Class) break;  // ns / global
+            }
+            if (block_local && !pin->name.empty()) {
+                class_d = pin;
+                // The pseudo-destructor path below reads the class's
+                // own name out of `class_path` (`~S` and `S` share a
+                // `by_name` bucket), so fill it in even though this
+                // path did no lookup.
+                class_path.push_back(pin->name);
+            }
+        }
+    }
     // Names inside an alias's target are written in the ALIAS'S OWN
     // scope (`using string = basic_string<...>` spells a bare
     // `basic_string` only resolvable from inside std) — after the
     // first hop, look up from there instead of the callsite.
     Scope* lookup_from = scope;
-    for (int hop = 0; hop < 4; ++hop) {
+    for (int hop = 0; !class_d && hop < 4; ++hop) {
         class_path.clear();
         if (base_p->kind == NodeKind::NameRef
             || base_p->kind == NodeKind::QualifiedName) {

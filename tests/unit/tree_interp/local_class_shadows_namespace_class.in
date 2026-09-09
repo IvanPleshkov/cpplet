@@ -1,0 +1,32 @@
+// #1367 item 1 — a function-LOCAL class and a namespace class of the
+// same name are two DIFFERENT types. The member call must reach the
+// method of the class the receiver was declared with, including from
+// inside a closure body (which `lower_lambdas` hoists to namespace
+// scope, where the bare name `S` finds the OTHER class).
+struct S { int k; int who() { return 1; } };
+
+int direct() {
+    struct S { int k; int who() { return 2; } };
+    S s; s.k = 9;
+    return s.who() * 10 + s.k;              // 29
+}
+
+int through_closure() {
+    struct S { int k; int who() { return 2; } };
+    S s; s.k = 9;
+    auto g = [](S& v) { return v.who() * 10 + v.k; };
+    return g(s);                            // 29
+}
+
+int namespace_one() {
+    S s; s.k = 4;
+    auto g = [](S& v) { return v.who() * 10 + v.k; };
+    return g(s);                            // 14
+}
+
+int main() {
+    if (direct() != 29) return 50;          // 50 — the plain member call
+    if (through_closure() != 29) return 51;  // 51 — the #1367 shape
+    if (namespace_one() != 14) return 52;   // 52 — the namespace class still works
+    return 42;
+}
