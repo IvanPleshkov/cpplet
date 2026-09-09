@@ -4135,7 +4135,16 @@ private:
                    != std::string_view::npos) {
             return true;
         }
-        return current_fn_->name.find('<') != std::string_view::npos;
+        // A function-template INSTANCE name ends in `>` (`construct<T,
+        // const T&>`, `operator<<int>`); an OPERATOR's own name can
+        // carry `<` without being an instance (`operator<`,
+        // `operator<<`, `operator<=`) — reading any `<` deferred those
+        // (review round 3), so the test is the trailing `>`, minus the
+        // four operator spellings that END in one.
+        const std::string_view nm = current_fn_->name;
+        if (nm.empty() || nm.back() != '>') return false;
+        return nm != "operator>" && nm != "operator>>"
+            && nm != "operator->" && nm != "operator<=>";
     }
     void report_lowering_error(const DiagnosticLocation& loc,
                                std::string msg) {
