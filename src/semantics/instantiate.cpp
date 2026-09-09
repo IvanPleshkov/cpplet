@@ -10,6 +10,7 @@
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/default_args.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/intrinsics.h"
@@ -1256,10 +1257,16 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             const Node* name_node = param_name(*params.children[i]);
             const Node* defv = param_default(*params.children[i]);
             if (!defv) return false;
-            SubstitutionResult sub = substitute(*defv, out, out_packs);
-            if (!sub.ok || !sub.tree) return false;
-            sub.tree->start_loc = template_id.start_loc;
-            sub.tree->end_loc = template_id.end_loc;
+            // #1375 — the shared core (semantics/default_args.h): the
+            // default is substituted with the bindings built so far
+            // ([temp.param]/15) and the result is OWNED by the caller.
+            // Here the home is the use-site TemplateArgList below; on
+            // the fold path (fold_variable_templates.cpp) it is the
+            // caller's `owned_defaults`. A failed substitution is a
+            // failed mapping on this path.
+            NodePtr filled =
+                fill_default_arg(*defv, out, &out_packs, template_id);
+            if (!filled) return false;
             // Reduce any `typename TID::member` shapes the default
             // spelling carried in. Sibling-referencing defaults like
             // `Compare = less<typename Container::value_type>` only
@@ -1268,9 +1275,9 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // resolved against vector<int>'s class body so the
             // canonical name lookup against the registered `less<int>`
             // matches. CB-74.
-            reduce_typename_member_aliases(*sub.tree, st);
-            if (NodePtr again = try_reduce_qname_member(*sub.tree, st)) {
-                sub.tree = std::move(again);
+            reduce_typename_member_aliases(*filled, st);
+            if (NodePtr again = try_reduce_qname_member(*filled, st)) {
+                filled = std::move(again);
             }
             // Mark the appended subtree's TemplateIds as
             // "already-default-filled" so a subsequent
@@ -1282,7 +1289,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // instantiate passes, breaking the canonical match
             // against the registered `W<int, vector<int>>`
             // instance. CB-120.
-            mark_default_filled(*sub.tree);
+            mark_default_filled(*filled);
             // Record the appended arg's ROOT node directly so the
             // strip-defaults canonicaliser (lower_type, CB-167) can
             // recognise it even when the default isn't a TemplateId
@@ -1290,7 +1297,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // consumers (the build_mapping skip-guard at lines 479/524)
             // only ever query the PARENT TemplateId, so adding leaf arg
             // nodes here is inert for them.
-            default_filled_tids().insert(NodeKey{sub.tree.get()});
+            default_filled_tids().insert(NodeKey{filled.get()});
             // CB-201 (a) — also set the Node-level flag so the mark
             // survives the deep_copy that substitute() performs when
             // it splices an outer-use-site TID into a substituted body.
@@ -1300,8 +1307,8 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // substituted body's TID still goes through build_mapping
             // to fill its OWN defaults). The flag carries the
             // per-arg "this came from a default" signal alongside.
-            sub.tree->is_default_filled_arg = true;
-            mut_args.children.push_back(std::move(sub.tree));
+            filled->is_default_filled_arg = true;
+            mut_args.children.push_back(std::move(filled));
             // Unnamed param — nothing to bind in the
             // SubstitutionMap, but the synthesised arg still
             // contributes to the canonical TemplateArgList.

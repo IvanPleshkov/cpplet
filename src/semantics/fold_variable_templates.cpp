@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/default_args.h"
 #include "semantics/fold_constants.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
@@ -713,13 +714,21 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
             // `U = T` into `U = char`. Only a dependent default needs
             // it, and a substitution that fails leaves the as-written
             // node — the behaviour every caller had before.
+            //
+            // #1375 — the substitution itself is the shared core
+            // (`fill_default_arg`, semantics/default_args.h), the same
+            // one instantiate.cpp's request-time `build_mapping` runs.
+            // What stays here is this path's OWN policy: only a
+            // dependent default is filled (a non-dependent one is its
+            // own substitution), the home is the caller's
+            // `owned_defaults`, and a substitution that fails leaves
+            // the as-written node.
             const Node* bound = default_node;
             if (out_owned && any_dependent_name_ref(*default_node)) {
-                SubstitutionResult sub = substitute(*default_node, out);
-                if (sub.ok && sub.tree) {
-                    sub.tree->start_loc = default_node->start_loc;
-                    sub.tree->end_loc = default_node->end_loc;
-                    out_owned->push_back(std::move(sub.tree));
+                if (NodePtr filled = fill_default_arg(*default_node, out,
+                                                      nullptr,
+                                                      *default_node)) {
+                    out_owned->push_back(std::move(filled));
                     bound = out_owned->back().get();
                 }
             }
