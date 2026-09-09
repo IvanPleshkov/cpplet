@@ -553,6 +553,77 @@ Each step gates alone: `./cpplet-test --suite tests/unit` + full `tests/std` +
 `tools/self-interp-rung.sh parser scopes`, plus one ladder run after 4, 5 and 7 (ownership/key
 changes have shown whole-program-only regressions — #1040).
 
+9. **The assignment leg and the last value slots** — DESIGN (Fable, 2026-09-08
+   night; measured on 9297f7e1 with run/local/B-assign-probe{1,2}.cpp,
+   B-agg-probe{5,7}.cpp, B-probe-{P,Q}.cpp against clang; the three holes it
+   named landed the same night — #1337 bce84095's chain, #1339 bce84095,
+   #1338 with #1337 — and the leg itself is night 2's). What the measurement
+   said, against what step 6 assumed:
+   - The implicit copy / move ASSIGNMENT is already memberwise: the ONE
+     synthesis (`build_assign_body`, lower_collect.cpp) emits a `Call` to
+     each class-typed field's own `operator=` and a bitwise `Assign` for the
+     rest, and the operator route (`lower_overloaded_bin_op`) binds the RHS
+     by reference with a prvalue's temporary destroyed at the `;` — an
+     lvalue picks the copy, an xvalue / prvalue the move, nested aggregates
+     recurse: probe 1 and probe 2's first six checks are 42 = clang. So the
+     leg is NOT "route `b = a` through `own_into`" (that deep-copied what C++
+     copies bitwise — step 6's 12 traps); it is three holes and one census
+     rule.
+   - **`AssignRhs bad 216` is by DESIGN for a trivially-assignable class**: a
+     bitwise `Assign` IS C++'s trivial copy assignment ([class.copy.assign]/
+     12), so the row measures nothing until it exempts those by PREDICATE
+     (`exempt trivial-assign = N`, the way the memberwise seed is exempt).
+     After that a `bad` is a real bypass, and there were three:
+     1. **#1337** (landed 2026-09-09) — a member whose copy assignment / copy
+        constructor / destructor is DELETED (a `unique_ptr` field) deletes
+        the class's implicit one ([class.copy.assign]/7, [class.copy.ctor]/
+        10, [class.dtor]/7). The synthesis found no member call, DISCARDED
+        the function as trivial, and the plain arm imaged: `Q a, b; b = a;`
+        ran, exit 42, two owners of one cell; clang rejects. The member is
+        now recorded DELETED (`Function::implicitly_deleted`) and a use is
+        reported by `report_deleted_ctor_pick` / `refuse_deleted_assign`.
+     2. **#1339** (landed 2026-09-09) — an aggregate ELEMENT of a class
+        declaring `operator=(C&&)` was filled by CALLING the move-assignment
+        on an unconstructed slot (`emit_class_aggregate_assigns` /
+        `pick_same_class_assign`, the #1004 image fix written as an
+        assignment). C++ constructs the element in place; the census read the
+        route as CLEAN because it emitted a `Call`. The route is DELETED;
+        every element goes through `own_aggregate_element`.
+     3. **#1338** (landed with #1337) — the 12 ladder sites `assignment RHS
+        of unique_ptr<…>: no callable copy constructor` in cps_interp.cpp
+        were std/utility's HAND-WRITTEN `pair(const pair&)` instantiated for
+        `pair<K, unique_ptr<V>>`: with the spec's `= default` the member is
+        deleted and there is nothing to lower.
+   - The leg itself, ONE entry `own_assign(lhs, rhs_raw, src)` for a class
+     LHS at the plain arm (lower_operators.cpp, after #823's converting tail
+     has produced the RHS), the compound-assignment class arm, and
+     `build_assign_body`'s per-field fallback: the ONE predicate
+     `class_assign_op(cls, category)` answers {call F, trivial, deleted} —
+     `call F` binds the RHS by reference in the `FullExprFrame` exactly as
+     `lower_overloaded_bin_op` does; `trivial` emits the bitwise `Assign`
+     stamped for the census exemption (never a `bad`); `deleted` reports.
+     The B6 mem-init entry (lower_bodies.cpp:1563, `own_into(.., AssignRhs,
+     ConsumerOwns)` followed by an `Assign` into the field) is a
+     CONSTRUCTION, not an assignment — it takes the `VarDeclInit` shape
+     (construct into the field slot, **#1365**: `Construct` accepting an
+     lvalue slot is the mechanism every element / mem-init / new-init route
+     needs), and the `AssignRhs` kind is then used only by assignments.
+   - `New` 2/5 (`new C(closure)`, CB-190) was **#1147** (landed 2026-09-09):
+     the closure's special members per [expr.prim.lambda.closure]/13, then
+     the two sites moved onto `own_new_init`; `NewInit bad` does not reach
+     0 for a dtor-only closure because `traits_for(NewInit).
+     materialize_bitwise == false` makes the funnel decline — a policy row
+     for the leg's landing.
+   - After: `AssignRhs bad` and `NewInit bad` = 0 by construction; the three
+     small rows (`MaterializeInit bad 4` — cps_interp.cpp's `Value::payload`
+     variant temporaries; `VarDeclInit bad 5`; `ReturnValue bad 2` — `return
+     block;` of a `unique_ptr` named in an if-condition) are closed or written
+     as exemptions WITH their predicate in the landing report — never left as
+     a number. Gate: unit + FULL std + both rungs (the assignment arm is
+     everywhere) + the ladder judged by function; `tree_ir` goldens whose
+     class-LHS `Assign` becomes a `Call operator=` are read one by one.
+     Size: one Opus night for the leg + #1365 (two review rounds expected).
+
 ## Risk
 
 - **Silent images become loud Placeholders**: expect the ladder count to RISE at steps 3-6, as
