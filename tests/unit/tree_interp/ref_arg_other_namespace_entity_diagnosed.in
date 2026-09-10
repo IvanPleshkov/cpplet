@@ -1,0 +1,4 @@
+template <class T> struct Holder { int tag; };
+namespace n { template <class T> struct Holder { int tag; }; }
+int g(n::Holder<int>& h) { return h.tag + 1; }
+int main() { Holder<int> a; a.tag = 10; return g(a) == 11 ? 42 : 50; }

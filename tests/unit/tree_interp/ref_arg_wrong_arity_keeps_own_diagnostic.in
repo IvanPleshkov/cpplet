@@ -1,0 +1,6 @@
+// #1394 gate — a call NO candidate matches by ARITY never reached the
+// ranker, so the viability verdict must stay out of its way: this keeps
+// the existing #294-family "too many arguments" diagnostic, byte for
+// byte, instead of gaining a second error.
+int g(int a) { return a; }
+int main() { return g(1, 2); }

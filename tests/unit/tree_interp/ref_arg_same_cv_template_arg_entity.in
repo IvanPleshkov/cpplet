@@ -1,0 +1,3 @@
+template <class T> struct S { int tag; };
+int g(S<const int>& s) { return 2; }
+int main() { S<const int> a; return g(a) == 2 ? 42 : 50; }

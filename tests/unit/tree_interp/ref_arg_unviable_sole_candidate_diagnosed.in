@@ -1,0 +1,6 @@
+// #1394 — the ROOT: a call whose ONLY candidate the ranker refuses
+// used to keep the pin ordinary lookup gave it and run (cpplet 42).
+// clang: "no matching function for call to 'g'".
+struct A { int x; };
+int g(A& a) { return 1; }
+int main() { int b = 3; return g(b) == 1 ? 42 : 50; }

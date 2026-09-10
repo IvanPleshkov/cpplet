@@ -1,0 +1,5 @@
+template <class T> struct Box { T v; };
+struct A { struct Inner { int x; }; };
+struct B { struct Inner { int x; }; };
+int g(Box<A::Inner>& b) { return 1; }
+int main() { Box<A::Inner> q; return g(q) == 1 ? 42 : 50; }

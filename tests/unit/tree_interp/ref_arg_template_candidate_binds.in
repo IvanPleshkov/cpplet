@@ -1,0 +1,13 @@
+// #1394 gate — "not yet" vs "never". A template candidate is viable
+// only after deduction (and, for the member call below, after the
+// class instance is materialised), which happens in a LATER resolve
+// round; the verdict must therefore never fire during the fixpoint,
+// only after it converges. 42 = the whole chain resolved.
+template <class T> struct W { T v; };
+template <class T> int take(W<T>& w) { return w.v; }
+template <class T> int twice(T& t) { return take(t) * 2; }
+int main() {
+    W<int> w;
+    w.v = 21;
+    return twice(w);
+}

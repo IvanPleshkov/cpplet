@@ -62,6 +62,35 @@ bool resolve_overloads(SymbolTable& st,
                        Diagnostics& diagnostics,
                        Node& root);
 
+// #1394 — the viability VERDICT. `pick_best` drops every candidate the
+// ranker refuses and returns no winner when none survives; the pin site
+// in `resolve_callee` used to do nothing in that case, so a call NO
+// candidate can accept kept the pin ORDINARY LOOKUP gave it
+// (declaration order) and lowered and ran — `int b = 3; g(b);` against
+// `int g(A&)`, and every #1394 probe. The refusal cannot be reported
+// where it happens, because a candidate that is not viable YET can
+// become viable after a later instantiation round; so each
+// `resolve_overloads` walk RECORDS its refusals (clearing the previous
+// walk's) and `run_pipeline` calls this once the resolve fixpoint has
+// converged — the round after which no instance was created, no
+// callsite was pinned and no `auto` was deduced. What survives there is
+// "never", not "not yet".
+//
+// The verdict is deliberately one-sided (SILENCE IS NOT VALIDITY): it
+// fires only when the callee NAMES its candidate set (NameRef /
+// QualifiedName, not a callable object), the call is written at the TU
+// ROOT (never inside a template instance's body: cpplet instantiates
+// every member of a class template while C++ instantiates one only on
+// use, #1398, so a never-called member's ill-formed-for-this-T call is
+// not an error), the call is outside every uninstantiated template
+// body, at least one candidate matched the
+// ARITY (a wrong-arity call keeps its #294-family diagnostic), every
+// candidate that reached the ranker was refused (an ambiguity is
+// `validate_ambiguous_calls`' verdict), and EVERY argument carries a
+// concrete, canonically spellable, non-dependent type — one unreadable
+// argument abandons the whole call.
+void report_unviable_calls(Diagnostics& diagnostics);
+
 // #855 — the same walk, restricted to instance trees appended to
 // `registry` at or after index `first_entry` (plus everything the walk
 // itself appends, so nested chains drain transitively). No TU root is

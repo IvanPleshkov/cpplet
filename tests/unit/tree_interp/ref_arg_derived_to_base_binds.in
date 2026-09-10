@@ -1,0 +1,4 @@
+struct Base { int x; };
+struct Der : Base { int y; };
+int g(Base& b) { return b.x; }
+int main() { Der d; d.x = 42; return g(d); }

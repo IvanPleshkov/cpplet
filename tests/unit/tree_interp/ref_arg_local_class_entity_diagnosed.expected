@@ -1,0 +1,1 @@
+<unknown>:4:60: error: no matching function for call to 'g' with argument types (Box<S>); candidates: g(Box<Out::S>&)

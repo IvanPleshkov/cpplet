@@ -1,0 +1,4 @@
+template <class T> struct Box { int tag; };
+struct Out { struct S { int x; }; };
+int g(Box<Out::S>& b) { return 1; }
+int main() { Box<Out::S> b; b.tag = 7; return g(b) == 1 ? 42 : 50; }

@@ -1176,6 +1176,15 @@ int Compiler::run_pipeline(Stage stop) {
             diagnostics_.emit_to(std::cerr);
             return 1;
         }
+        // #1394 — the resolve fixpoint has CONVERGED: the loop broke on
+        // a round that created no instance, pinned no callsite and
+        // deduced no `auto`, so the last `resolve_overloads` walk saw
+        // the final tree. A call that walk found NO viable candidate
+        // for will never acquire one — report it now instead of
+        // letting the pin ordinary lookup gave it lower and run.
+        // Errors land in the same sink as the validators and stop the
+        // TU at GATE 2 below (#299).
+        STEP("report_unviable_calls", report_unviable_calls(diagnostics_));
     }
 
     // ---- CORO: coroutine promise resolution + lowering ----------------------

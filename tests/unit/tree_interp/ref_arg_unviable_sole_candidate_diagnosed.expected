@@ -1,0 +1,1 @@
+<unknown>:6:32: error: no matching function for call to 'g' with argument types (int); candidates: g(A&)

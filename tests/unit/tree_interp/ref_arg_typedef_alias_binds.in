@@ -1,0 +1,4 @@
+struct A { int x; };
+typedef A B;
+int g(A& a) { return a.x; }
+int main() { B b; b.x = 42; return g(b); }

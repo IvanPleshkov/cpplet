@@ -1,0 +1,1 @@
+<unknown>:3:31: error: no matching function for call to 'g' with argument types (S<int>); candidates: g(S<const int>&)

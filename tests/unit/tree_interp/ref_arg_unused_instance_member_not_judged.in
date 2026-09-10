@@ -1,0 +1,19 @@
+// #1394 round 3 — a class template's member that is NEVER CALLED is
+// never instantiated in C++ ([temp.inst]/3), so its
+// ill-formed-for-this-T call is not an error. cpplet instantiates every
+// member EAGERLY (gap #1398), so the body is present anyway; the
+// viability verdict must therefore never judge a call inside an
+// instance body. clang: 42.
+struct A { int x; };
+struct C { int y; };
+int g(A& a) { return a.x; }
+template <class T> struct W {
+    int used() { return 42; }
+    int unused() { T c; return g(c); }   // ill-formed for T = C, never called
+};
+int main() {
+    W<C> w;
+    int r = w.used();
+    if (r != 42) return 50;              // 50: `used()` did not run
+    return 42;
+}

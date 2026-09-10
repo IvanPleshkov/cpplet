@@ -1,0 +1,8 @@
+// #1394 gate — the verdict fires only when EVERY candidate the ranker
+// judged said no. Here the FIRST declaration is non-viable and a later
+// one binds, which must still resolve by rank (42), not be rejected.
+struct A { int x; };
+struct C { int y; };
+int g(A& a) { return 1; }
+int g(C& c) { return 42; }
+int main() { C c; c.y = 7; return g(c); }

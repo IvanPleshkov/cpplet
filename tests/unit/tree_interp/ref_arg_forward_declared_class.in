@@ -1,0 +1,5 @@
+struct A;
+int g(A& a);
+struct A { int x; };
+int g(A& a) { return a.x; }
+int main() { A a; a.x = 42; return g(a); }

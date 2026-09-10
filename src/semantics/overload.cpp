@@ -26,6 +26,49 @@
 
 namespace {
 
+// ---------------------------------------------------------------------
+// #1394 — the viability VERDICT.
+//
+// `pick_best` already drops every `kRankIncompat` candidate and returns
+// nothing when none survives, but `resolve_callee`'s pin site did
+// `if (picked) callee.resolved_decl = picked;` with no else and no
+// diagnostic: a call NO candidate can accept simply kept the pin
+// ORDINARY LOOKUP gave it (declaration order, not rank) and lowered and
+// ran. `int b = 3; g(b);` against `int g(A&)` ran; so did every #1394
+// probe (`Holder<int>` bound to `g(n::Holder<int>&)`).
+//
+// The verdict is not decidable DURING the resolve cascade: a candidate
+// that is not viable YET can become viable once a later instantiation
+// round materialises what it needs (compiler.cpp's `run_pipeline`
+// fixpoints — `--max-overload-hops` / `--max-resolve-rounds`,
+// `CPPLET_DBG_CHAIN=1`). So the refusal is RECORDED per full walk (the
+// record is cleared at the start of every `resolve_overloads`, and the
+// registry-tail walk of `resolve_overloads_in_new_instances` records
+// nothing because its walk is partial), and `run_pipeline` drains the
+// LAST walk's records once nothing changes any more. "Nothing changed"
+// is exactly the round the loop breaks on, so what survives there is
+// "never", not "not yet".
+//
+// The record is TU-ROOT-ONLY. Only the walk of the tree WRITTEN in the
+// translation unit can produce a verdict; every instance body is
+// walked with recording disarmed (`resolve_one_instance_tree`), because
+// cpplet instantiates a class template's members EAGERLY while C++
+// instantiates a member only on use ([temp.inst]/3, gap #1398) — a
+// member the program never calls exists here and would be judged
+// against the instance's own T, rejecting valid programs. Until #1398
+// makes instantiation lazy, a call inside any instance body is not
+// judged at all.
+struct UnviableCall {
+    DiagnosticLocation loc;
+    std::string message;
+};
+thread_local std::vector<UnviableCall> g_unviable_calls;
+thread_local bool g_record_unviable = false;
+// Depth of enclosing TemplateDecl nodes in the current walk: a call in
+// an UNINSTANTIATED template body is ranked against arguments that do
+// not exist yet, so the verdict never fires there.
+thread_local int g_template_body_depth = 0;
+
 // Pull the lookup-path out of a CallExpr's callee, returning empty if
 // it's a shape we don't (yet) resolve overloads on — MemberAccess,
 // ParenExpr-of-NameRef, etc.
@@ -2561,6 +2604,23 @@ struct PickResult {
     std::vector<NodePtr> mapping_storage;
 };
 
+// #1394 — what a caller needs to tell "this call has no viable
+// candidate" from "this call was not decidable here". `pick_best`
+// answers only with a winner, and a null winner conflates four very
+// different things: nothing matched the ARITY (that shape keeps its
+// own #294-family diagnostic), an argument had no readable type (the
+// ranker had nothing to rank — silence), every candidate ranked
+// `kRankIncompat` (the real verdict), and an ambiguity (already
+// reported by `validate_ambiguous_calls`). The probe carries the two
+// facts the pin site cannot recompute for free: how many candidates
+// passed the arity gate, and the per-argument inferred types the
+// ranker actually read.
+struct PickProbe {
+    int arity_matches = 0;   // candidates that passed the arity gate
+    int viable = 0;          // candidates the ranker did NOT refuse
+    std::vector<NodePtr> arg_types;
+};
+
 // #847 — "does this explicit template argument unambiguously name a
 // TYPE?" Used below to keep a type argument out of a NON-TYPE
 // parameter slot (`get<E1>` must not bind `E1` to
@@ -3546,7 +3606,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                       SymbolTable& st,
                       const Scope* scope,
                       const Node* explicit_template_args = nullptr,
-                      const InstanceRegistry* registry = nullptr) {
+                      const InstanceRegistry* registry = nullptr,
+                      PickProbe* probe = nullptr) {
     PickResult none;
     if (functions.empty()) return none;
     const int n_args = static_cast<int>(args.size());
@@ -3556,7 +3617,12 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     // Within one pick_best invocation nothing can change an arg's
     // inferred type between candidates, so this is purely a cost
     // transform: O(candidates × args) infer_type walks → O(args).
-    std::vector<NodePtr> cached_arg_types;
+    // #1394 — when a probe is present the cache LIVES in it, so the
+    // pin site reads the very types the ranker read (no second
+    // `infer_type` walk, and no chance of the two disagreeing).
+    std::vector<NodePtr> local_arg_types;
+    std::vector<NodePtr>& cached_arg_types =
+        probe ? probe->arg_types : local_arg_types;
     cached_arg_types.reserve(args.size());
     for (const Node* a : args) {
         // #971 — the registry is what names the receiver class of a
@@ -3647,6 +3713,9 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             if (n_args < pc_min) continue;
             if (n_args > pc && !decl_has_c_ellipsis(*d)) continue;
         }
+        // #1394 — past the arity gate: this candidate is one the
+        // RANKER judged, so its refusal is about types, not shape.
+        if (probe) ++probe->arity_matches;
         if (d->is_template) {
             SubstitutionMap mapping;
             SubstitutionPackMap pack_mapping;
@@ -3679,6 +3748,12 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             survivors.push_back(std::move(c));
         }
     }
+    // #1394 — the VIABILITY half of the verdict: how many candidates
+    // the ranker did not refuse. Zero here (with a non-zero arity
+    // match) is "no candidate can accept these arguments"; anything
+    // else that still returns no winner is a tie-break failure, which
+    // is a different diagnosis and not this one's business.
+    if (probe) probe->viable = static_cast<int>(survivors.size());
     if (survivors.empty()) return none;
 
     // [over.match.best]: the selected function must be a *better
@@ -4383,6 +4458,294 @@ bool adl_allowed(const LookupResult& ordinary) {
     return true;
 }
 
+// #1394 — spell one type node for the verdict message. The
+// registry-key contract is the speller that qualifies an owner class
+// (#657) and a namespace (#989), which is exactly what makes
+// `Holder<int>` and `n::Holder<int>` read differently in the message.
+// A node it refuses has no identity to print; on the ARGUMENT side
+// that refusal is treated as "not decidable" and abandons the whole
+// verdict, so a `?` can only ever appear in a CANDIDATE's parameter
+// list.
+std::string spell_for_verdict(const Node& t) {
+    std::string out;
+    if (canonical::spell(t, out) && !out.empty()) return out;
+    return "?";
+}
+
+// #1394 — the callee's own spelling, for the message only.
+std::string callee_spelling(const Node& callee) {
+    if (callee.kind == NodeKind::NameRef) return std::string(callee.text);
+    std::string out;
+    for (const auto& c : callee.children) {
+        if (!c) continue;
+        const Node* leaf = c.get();
+        if (leaf->kind == NodeKind::TemplateId && !leaf->children.empty()) {
+            leaf = leaf->children[0].get();
+        }
+        if (!leaf || leaf->text.empty()) continue;
+        if (!out.empty()) out += "::";
+        out += std::string(leaf->text);
+    }
+    return out;
+}
+
+// #1394 — one candidate rendered as `name(param, param)`, capped by
+// the caller so a 40-strong overload set cannot produce a 40-line
+// diagnostic.
+std::string candidate_spelling(const Declaration& d) {
+    std::string out(d.name);
+    out += '(';
+    const int pc = param_count(d);
+    for (int i = 0; i < pc; ++i) {
+        if (i) out += ", ";
+        const Node* pt = param_type_at(d, i);
+        out += pt ? spell_for_verdict(*pt) : std::string("?");
+    }
+    out += ')';
+    return out;
+}
+
+// #1394 — the reference / cv wrappers peeled off a type node, with
+// what was peeled reported. Local twin of `probe_ref_shape` (declared
+// 2500 lines below, after this pin site); both spellings of const are
+// folded (`const T&` west, `T const&` east).
+struct RefCvShape {
+    const Node* core = nullptr;
+    bool is_ref = false;
+    bool is_rvalue_ref = false;
+    bool is_const = false;
+    bool other_wrapper = false;   // pointer / array / function / …
+};
+
+RefCvShape peel_ref_cv(const Node& t) {
+    RefCvShape s;
+    const Node* cur = &t;
+    while (cur) {
+        if (cur->kind == NodeKind::ReferenceType) {
+            s.is_ref = true;
+            if (cur->punct_id == PunctuatorId::LogicalAnd) s.is_rvalue_ref = true;
+        } else if (cur->kind == NodeKind::QualifiedType) {
+            if (cur->keyword_id == KeywordId::Const) s.is_const = true;
+            else s.other_wrapper = true;   // volatile and friends
+        } else {
+            break;
+        }
+        cur = cur->children.empty() ? nullptr : cur->children[0].get();
+    }
+    s.core = cur;
+    return s;
+}
+
+// #1394 — "two named types that are provably NOT the same type": the
+// negative twin of #1385's `same_canonical_type`. Same speller, same
+// refusals — the registry-key contract is the one whose job is "two
+// equivalent spellings produce identical output", so two spellings it
+// produces that DIFFER are two types (it peels every non-dependent
+// alias at any depth, and qualifies an owner class (#657) and a
+// namespace (#989), which is exactly what separates `Holder<int>` from
+// `n::Holder<int>` and `Box<A::Inner>` from `Box<B::Inner>`).
+bool provably_different_canonical_type(const Node& a, const Node& b) {
+    auto named_type_shape = [](const Node& n) {
+        return n.kind == NodeKind::NameRef
+               || n.kind == NodeKind::QualifiedName
+               || n.kind == NodeKind::TemplateId;
+    };
+    if (!named_type_shape(a) || !named_type_shape(b)) return false;
+    std::string sa;
+    if (!canonical::spell(a, sa) || sa.empty()) return false;
+    std::string sb;
+    if (!canonical::spell(b, sb) || sb.empty()) return false;
+    auto unspellable = [](const std::string& s) {
+        return s.find("<expr>") != std::string::npos
+               || s.find(canonical::kAliasDepthExceeded) != std::string::npos;
+    };
+    if (unspellable(sa) || unspellable(sb)) return false;
+    return sa != sb;
+}
+
+// #1394 — the class Declaration a named type node stands for, by the
+// two routes the file already uses: ordinary lookup for a NameRef /
+// QualifiedName, the registry for a TemplateId (falling back to the
+// primary template, whose body is what a plainness question is really
+// about).
+const Declaration* class_decl_of_type(const Node& t, SymbolTable& st,
+                                      const Scope* scope) {
+    if (t.kind == NodeKind::TemplateId) {
+        if (const Declaration* inst = resolve_templateid_instance(t)) return inst;
+        if (!t.children.empty() && t.children[0]) {
+            const Node& head = *t.children[0];
+            if (head.resolved_decl) return head.resolved_decl;
+        }
+        return nullptr;
+    }
+    return resolve_class_decl(t, st, scope);
+}
+
+// #1394 — a class whose lvalue can bind ONLY to a reference to its own
+// type: no base (so no derived-to-base binding, [dcl.init.ref]/5) and
+// no member whose name begins with `operator` (so no conversion
+// function can hand out a reference to something else). Deliberately
+// blunt on the second half — `operator+` is not a conversion function,
+// but refusing to judge a class that has one costs only silence, and
+// silence is the safe direction for a widening diagnostic.
+bool class_binds_only_its_own_type(const Declaration* cls) {
+    if (!cls || cls->kind != DeclKind::Type || !cls->ast_node) return false;
+    const Node* body = nullptr;
+    for (const auto& c : cls->ast_node->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec || c->kind == NodeKind::BaseSpecList) {
+            return false;
+        }
+        if (c->kind == NodeKind::ClassBody) body = c.get();
+    }
+    if (!body) return false;
+    for (const auto& m : body->children) {
+        if (!m) continue;
+        const Node* name = nullptr;
+        if (m->kind == NodeKind::FuncDef || m->kind == NodeKind::FuncDecl) {
+            if (m->children.size() >= 2) name = m->children[1].get();
+        } else if (m->kind == NodeKind::TemplateDecl) {
+            return false;      // a member template may be anything
+        }
+        if (name && name->kind == NodeKind::NameRef
+            && name->text.rfind("operator", 0) == 0) {
+            return false;
+        }
+        if (!m->text.empty() && m->text.rfind("operator", 0) == 0) return false;
+    }
+    return true;
+}
+
+// #1394 — the PROOF: parameter `X&` (a plain, non-const lvalue
+// reference to a class type) cannot bind this argument, whatever the
+// ranker's own reason was. Requires the argument to be either a
+// non-class type or a class that binds only to its own type, and the
+// two types to be provably different under the registry-key contract.
+// Anything it cannot establish answers false — silence.
+bool param_provably_cannot_bind(const Node& param_type, const Node& arg_type,
+                                SymbolTable& st, const Scope* scope) {
+    const RefCvShape p = peel_ref_cv(param_type);
+    if (!p.core || p.other_wrapper) return false;
+    // `const X&` and `X&&` both take a materialised temporary, so a
+    // conversion this predicate does not model could still bind them.
+    if (!p.is_ref || p.is_rvalue_ref || p.is_const) return false;
+    const Declaration* pcls = class_decl_of_type(*p.core, st, scope);
+    if (!pcls || pcls->kind != DeclKind::Type) return false;
+
+    const RefCvShape a = peel_ref_cv(arg_type);
+    if (!a.core || a.other_wrapper || a.is_const) return false;
+    if (a.core->kind == NodeKind::BuiltinType) {
+        // A class lvalue reference can never bind a builtin: no
+        // temporary may be materialised for a non-const `X&`.
+        return true;
+    }
+    if (!provably_different_canonical_type(*p.core, *a.core)) return false;
+    const Declaration* acls = class_decl_of_type(*a.core, st, scope);
+    if (!acls) return false;
+    return class_binds_only_its_own_type(acls);
+}
+
+// #1394 — the one place that decides whether a null pick is a VERDICT
+// ("no candidate can ever accept these arguments") or merely this
+// walk's silence. Every test below asks "could the ranker read this?",
+// and a single unreadable thing abandons the whole call: a false
+// rejection is a compile error on valid code, while silence is only
+// the status quo.
+void note_unviable_call(const Node& callee,
+                        const std::vector<const Node*>& args,
+                        const std::vector<const Declaration*>& functions,
+                        const PickProbe& probe,
+                        SymbolTable& st,
+                        const Scope* scope) {
+    if (!g_record_unviable) return;
+    // A call in an uninstantiated template body is ranked against
+    // arguments that do not exist yet.
+    if (g_template_body_depth > 0) return;
+    // The callee must NAME the candidate set. A TemplateId callee adds
+    // explicit-argument filtering on top of the ranker, and a callable
+    // object / expression callee is not a name at all.
+    if (callee.kind != NodeKind::NameRef
+        && callee.kind != NodeKind::QualifiedName) return;
+    if (functions.empty()) return;
+    // Exactly "every candidate the RANKER judged said no": a
+    // wrong-arity call (nothing reached the ranker) keeps its existing
+    // #294-family diagnostic, and an ambiguity (survivors exist, no
+    // unique best) is `validate_ambiguous_calls`' verdict, not this
+    // one.
+    if (probe.arity_matches <= 0 || probe.viable != 0) return;
+    if (probe.arg_types.size() != args.size()) return;
+
+    // The PROOF. `pick_best` refusing every candidate is not on its own
+    // a reason to reject a program: cpplet's ranker refuses plenty of
+    // VALID calls it cannot model yet (a user-defined conversion at an
+    // argument, a braced initializer, a `std::thread`-shaped variadic
+    // template — the general verdict without this gate rejected 40 unit
+    // tests, each a live ranker gap, listed in the report). So the
+    // verdict speaks only where the refusal is INDEPENDENTLY provable:
+    // every candidate the ranker judged must have a parameter position
+    // that [dcl.init.ref] forbids binding — a plain `X&` to a class,
+    // against an argument of a provably different type that cannot
+    // convert. One candidate we cannot prove abandons the whole call.
+    for (const Declaration* d : functions) {
+        if (!d || d->kind != DeclKind::Function) return;
+        // A template candidate's parameters are patterns, not types:
+        // deduction, not [dcl.init.ref], decides them.
+        if (d->is_template) return;
+        if (decl_has_c_ellipsis(*d)) return;
+        const int pc = param_count(*d);
+        if (pc < 0) return;
+        if (pc != static_cast<int>(args.size())) {
+            // Not a candidate the ranker judged on types (defaults /
+            // arity): it carries no proof either way.
+            return;
+        }
+        bool proved = false;
+        for (std::size_t i = 0; i < args.size() && !proved; ++i) {
+            const Node* pt = param_type_at(*d, static_cast<int>(i));
+            const Node* at = probe.arg_types[i].get();
+            if (!pt || !at) continue;
+            if (tree_has_dependent_name_ref(*pt)) return;
+            proved = param_provably_cannot_bind(*pt, *at, st, scope);
+        }
+        if (!proved) return;
+    }
+
+    std::string arg_list;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (!args[i]) return;
+        const Node* t = probe.arg_types[i].get();
+        // No type at all — the ranker had nothing to rank.
+        if (!t) return;
+        // Still dependent, on either side: "not yet", not "never".
+        if (tree_has_dependent_name_ref(*args[i])) return;
+        if (tree_has_dependent_name_ref(*t)) return;
+        // No canonical identity — the same refusal `registry_key()`
+        // gives an unresolved or half-formed type node.
+        std::string s;
+        if (!canonical::spell(*t, s) || s.empty()) return;
+        if (i) arg_list += ", ";
+        arg_list += s;
+    }
+
+    std::string msg = "no matching function for call to '"
+                      + callee_spelling(callee) + "' with argument types ("
+                      + arg_list + "); candidates: ";
+    const std::size_t cap = 4;
+    for (std::size_t i = 0; i < functions.size() && i < cap; ++i) {
+        if (i) msg += ", ";
+        msg += candidate_spelling(*functions[i]);
+    }
+    if (functions.size() > cap) {
+        msg += ", ... (" + std::to_string(functions.size() - cap) + " more)";
+    }
+
+    UnviableCall rec;
+    rec.loc.line = static_cast<std::uint32_t>(callee.start_loc.line);
+    rec.loc.column = static_cast<std::uint32_t>(callee.start_loc.column);
+    rec.message = std::move(msg);
+    g_unviable_calls.push_back(std::move(rec));
+}
+
 void resolve_callee(SymbolTable& st,
                      InstanceRegistry& registry,
                      Diagnostics& diagnostics,
@@ -4686,7 +5049,12 @@ void resolve_callee(SymbolTable& st,
 
     if (functions.empty()) return;
     const Node* tpl_args = explicit_template_args_of(callee);
-    PickResult pick = pick_best(functions, args_v, st, scope, tpl_args);
+    // #1394 — the probe is what turns "no winner" into a VERDICT at
+    // the pin site below; it also owns the arg-type cache, so nothing
+    // is inferred twice.
+    PickProbe probe;
+    PickResult pick = pick_best(functions, args_v, st, scope, tpl_args,
+                                 nullptr, &probe);
     // CB-135: callable-object dispatch on a class-template
     // instance (`s(42)` where `s : S<int>`) picked the inner
     // member-template `operator()`. Find the receiver's
@@ -4817,6 +5185,19 @@ void resolve_callee(SymbolTable& st,
             && callee.children.back()->kind == NodeKind::NameRef) {
             callee.children.back()->resolved_decl = picked;
         }
+    } else if (!went_callable_object) {
+        // #1394 — the missing `else`. Nothing was picked: either the
+        // ranker refused every candidate (the verdict) or this walk
+        // simply could not decide (silence). `note_unviable_call`
+        // owns that distinction; without it the callee keeps whatever
+        // ORDINARY LOOKUP pinned and the call runs.
+        //
+        // Callable-object dispatch is excluded: there the candidate
+        // set is a class's `operator()` overloads reached through a
+        // VARIABLE, and the receiver is not one of `args_v`, so the
+        // arity and the argument list the probe recorded describe a
+        // different call than the one being judged.
+        note_unviable_call(callee, args_v, functions, probe, st, scope);
     }
 }
 
@@ -6666,9 +7047,20 @@ void walk(SymbolTable& st,
     // Post-order: resolve children first so chained operators
     // (`a << b << c`) and nested calls have inner `resolved_decl`
     // available when `infer_type` queries the outer's operands.
+    //
+    // #1394 — a `TemplateDecl` wrapper means everything below it is a
+    // PRIMARY body: its calls are ranked against parameters that have
+    // no arguments yet, so the viability verdict must stay silent
+    // there. Instance bodies are separate trees in the registry and
+    // carry no such wrapper, but they are not judged either — their
+    // walk runs with recording DISARMED (`resolve_one_instance_tree`,
+    // eager instantiation vs [temp.inst]/3, #1398).
+    const bool tpl_wrapper = (node.kind == NodeKind::TemplateDecl);
+    if (tpl_wrapper) ++g_template_body_depth;
     for (auto& c : node.children) {
         walk(st, registry, diagnostics, *c, here);
     }
+    if (tpl_wrapper) --g_template_body_depth;
 
     // UDLs: any literal kind may carry a `ud_suffix`.
     if (!node.ud_suffix.empty()
@@ -7452,6 +7844,27 @@ static void resolve_one_instance_tree(SymbolTable& st,
     if (!entry || entry->pruned || !entry->tree) return;
     Node* tree = entry->tree.get();
     Scope* tree_scope = st.scope_for(tree);
+    // #1394 — an INSTANCE body is never judged for viability. C++
+    // instantiates a class template's member only when it is USED
+    // ([temp.inst]/3); cpplet instantiates every member eagerly
+    // (#1398), so a member that the program never calls is present
+    // here anyway, ranked against the instance's own T. Judging it
+    // turns that known-silent gap into a rejection of a VALID program
+    // (`template<class T> struct W { int unused(){ T c; return g(c); } };`
+    // with only `used()` called). This is the ONE funnel every
+    // instance-body walk goes through — both `resolve_overloads`'
+    // whole-registry pass and `resolve_overloads_in_new_instances`'
+    // tail-only pass — so the verdict is TU-ROOT-ONLY by construction,
+    // and stays so through any re-entry (a pick during the root walk
+    // that materialises an instance and resolves it on the spot).
+    // RAII, not a bare pair (the round-3 review): an exception escaping
+    // `walk` would otherwise leave recording disarmed for the rest of
+    // the pass — silence, the failure mode this verdict exists to end.
+    struct DisarmRecording {
+        bool prev = g_record_unviable;
+        DisarmRecording() { g_record_unviable = false; }
+        ~DisarmRecording() { g_record_unviable = prev; }
+    } disarm_recording;
     walk(st, registry, diagnostics, *tree,
           tree_scope ? tree_scope : &st.root());
 }
@@ -7465,6 +7878,19 @@ bool resolve_overloads(SymbolTable& st,
     // instantiation between rounds changes the candidate buckets, and
     // nothing may dangle into a later compilation stage.
     g_drop_fwd_cache.clear();
+    // #1394 — recording is armed for the TU-ROOT walk only: the
+    // functions and class members WRITTEN in this translation unit,
+    // outside every template body. `resolve_one_instance_tree` below
+    // disarms it for the registry walk (see the note there — eager
+    // instantiation, #1398). Each call restarts the record: what
+    // `report_unviable_calls` drains is the LAST walk's answer, and
+    // the caller only drains after a walk that changed nothing.
+    g_unviable_calls.clear();
+    g_record_unviable = true;
+    g_template_body_depth = 0;
+    struct RecordingGuard {
+        ~RecordingGuard() { g_record_unviable = false; }
+    } recording_guard;
     const std::size_t pre_instances = registry.entries().size();
     walk(st, registry, diagnostics, root, &st.root());
     // Also walk every materialised instance's body so calls *inside*
@@ -7499,6 +7925,25 @@ bool resolve_overloads(SymbolTable& st,
     // missing-symbol one. See #330 and
     // tests/unit/tree_interp/chain_instance_only_progress.in.
     return resolve_overloads_change_count > 0 || created > 0;
+}
+
+// #1394 — drain the LAST full walk's viability verdicts into the
+// diagnostics sink. The caller (compiler.cpp `run_pipeline`) must call
+// this only after the resolve fixpoint has CONVERGED — the round after
+// which no instance was created, no callsite was pinned and no `auto`
+// was deduced. Before that point a refusal can still mean "not yet".
+// Records are deduplicated by (line, column, message) because one
+// source call site inside a class-template body exists once per
+// materialised instance tree.
+void report_unviable_calls(Diagnostics& diagnostics) {
+    std::unordered_set<std::string> seen;
+    for (const UnviableCall& u : g_unviable_calls) {
+        std::string key = std::to_string(u.loc.line) + ":"
+                          + std::to_string(u.loc.column) + ":" + u.message;
+        if (!seen.insert(std::move(key)).second) continue;
+        diagnostics.error(u.loc, u.message);
+    }
+    g_unviable_calls.clear();
 }
 
 // #855 — `resolve_overloads` restricted to the registry tail. Same

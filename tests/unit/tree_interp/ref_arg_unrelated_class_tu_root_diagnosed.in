@@ -1,0 +1,12 @@
+// #1394 round 3 — the TU-ROOT twin of
+// ref_arg_unused_instance_member_not_judged: the SAME ill-formed call,
+// written in a function of this translation unit instead of in a
+// never-called class-template member, IS judged. This is the boundary
+// the round-3 gate draws: instance bodies silent (eager instantiation,
+// #1398), TU-root bodies loud. clang: "no matching function for call
+// to 'g'".
+struct A { int x; };
+struct C { int y; };
+int g(A& a) { return a.x; }
+int use() { C c; c.y = 3; return g(c); }
+int main() { return use(); }

@@ -1,0 +1,2 @@
+namespace ns { struct X { int v; }; int g(X& x) { return x.v; } }
+int main() { ns::X x; x.v = 42; return ns::g(x); }

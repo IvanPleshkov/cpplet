@@ -1,0 +1,16 @@
+// #1394 round 3 — the LIBRARY shape of the same rule: a member that is
+// well-formed only for SOME T, over a data member of type T, with the
+// instance created and a DIFFERENT member called. `viaG()` is never
+// called, so `g(v)` with `v : int` is not an error. clang: 42.
+struct A { int x; };
+int g(A& a) { return a.x; }
+template <class T> struct Holder {
+    T v;
+    int tag() { return 1; }
+    int viaG() { return g(v); }          // ill-formed for T = int, never called
+};
+int main() {
+    Holder<int> h;
+    if (h.tag() != 1) return 50;         // 50: `tag()` did not run
+    return 42;
+}

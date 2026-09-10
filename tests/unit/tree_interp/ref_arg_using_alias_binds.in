@@ -1,0 +1,4 @@
+struct A { int x; };
+using B = A;
+int g(B& b) { return b.x; }
+int main() { A a; a.x = 42; return g(a); }
