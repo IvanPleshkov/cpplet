@@ -61,6 +61,11 @@ bool spell_type_canonical(const Node& n, std::string& out) {
 struct WalkScratch {
     std::vector<Declaration*> uni;      // the unioned candidate set
     std::vector<Declaration*> nodtor;   // direct hit minus dtor entries
+    // #1397 — direct hit minus the names a lambda would have to
+    // CAPTURE, used only past a `Scope::lambda_enclosing` edge. Its own
+    // buffer because the dtor/TU strip above may already own `nodtor`
+    // for the same bucket, and refilling a vector from itself empties it.
+    std::vector<Declaration*> nocap;
 };
 
 // #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
@@ -659,13 +664,117 @@ bool is_invisible_dtor_entry(const Declaration* d) {
             || d->ast_node->kind == NodeKind::DtorDecl);
 }
 
+// #1397 — the filter on the `Scope::lambda_enclosing` edge (scope.h).
+// A lambda body IS in the scope of the block it is written in, so every
+// block-scope declaration must be reachable from the hoisted closure —
+// EXCEPT the ones an unqualified use would have to CAPTURE first: an
+// automatic local variable or an enclosing function's parameter. Those
+// have no storage in the closure (only a capture FIELD does, and that
+// field is found one scope earlier, in the closure's own class scope),
+// so surfacing them here would turn an ill-formed uncaptured use into a
+// silent read of a frame slot that isn't there. A `static` /
+// `thread_local` / `constexpr` local needs no capture
+// ([expr.prim.lambda.capture]/8-9), and neither does a type, an
+// enumerator, a function or a namespace — those all cross.
+//
+// The question is only ever asked of a BLOCK or FUNCTION scope past the
+// edge (`capture_filtered` below). The block chain re-joins the same
+// namespace the closure was parked in, so the walk reaches the namespace
+// and global scopes a SECOND time through it — a namespace-scope
+// variable is also `DeclKind::Variable` and needs no capture, and
+// filtering it there would make every global unreachable from a
+// captureless lambda.
+bool crossing_needs_capture(const Declaration* d) {
+    if (!d) return false;
+    if (d->kind != DeclKind::Variable) return false;
+    return !d->is_static_local && !d->is_constexpr;
+}
+
+// The scope kinds whose declarations a lambda would have to capture:
+// block locals and function parameters. Everything else past the edge
+// (namespace, global, class) is reached exactly as it was before.
+bool capture_filtered(const Scope* s) {
+    return s->kind == ScopeKind::Block || s->kind == ScopeKind::Function;
+}
+
+// [basic.scope.pdecl] on the same edge. A block scope's `by_name` holds
+// everything the block EVER declares, with no position in it, so the
+// hoisted closure would otherwise see a declaration written AFTER the
+// lambda — and that is not a miss but a silently WRONG answer: in
+// tests/unit/tree_interp/lambda_local_type_alias.in case 18 the body
+// means the enclosing `::OrderClock` (7) and a later
+// `using OrderClock = ns::SC;` in the same block would hijack it (3).
+// The whole crossed chain is the blocks the lambda is lexically inside,
+// so a plain line/column comparison against the lambda's own start is
+// the position test — the same rule `BlockFrame::upto` enforces on the
+// alias-copying side (#861).
+bool declared_after(const Declaration* d, const SourceLocation& at) {
+    if (!d) return false;
+    if (d->location.line != at.line) return d->location.line > at.line;
+    return d->location.column > at.column;
+}
+
 const std::vector<Declaration*>* walk_chain(const Scope* from,
                                             std::string_view name,
                                             bool& ambiguous_out,
                                             WalkScratch& scratch,
                                             std::uint32_t tu) {
-    for (const Scope* s = from; s != nullptr; s = s->parent) {
+    // #1397 — true once the walk has crossed a `lambda_enclosing` edge,
+    // i.e. it is now looking at scopes the closure class was HOISTED OUT
+    // OF. A block / function scope found from here on is filtered by
+    // `crossing_needs_capture`; every other scope kind is untouched.
+    bool crossed_lambda = false;
+    SourceLocation lambda_at{};
+    auto next_scope = [&crossed_lambda, &lambda_at](const Scope* s)
+        -> const Scope* {
+        if (s->lambda_enclosing) {
+            crossed_lambda = true;
+            // The closure class scope's node is the synthesized
+            // ClassDecl, stamped with the LambdaExpr's own start.
+            // Innermost crossing wins: a nested closure's lambda sits
+            // inside the outer one's body, so its position is the
+            // tighter bound on both blocks.
+            if (s->ast_node) lambda_at = s->ast_node->start_loc;
+            return s->lambda_enclosing;
+        }
+        return s->parent;
+    };
+    for (const Scope* s = from; s != nullptr; s = next_scope(s)) {
         const auto* direct = s->find_direct(name);
+        // #1397 — a declaration made inside a TEMPLATE means something
+        // different in every instance, and a hoisted closure is ONE
+        // class living outside the template, never re-substituted. So
+        // the edge stops at the template boundary and the walk resumes
+        // at the enclosing namespace, exactly as before. Without this,
+        // tests/unit/tree_interp/lambda_alias_tparam_target_not_rebound
+        // .in pinned the PRIMARY's `using Clock = T;` and answered the
+        // global `::T` (99) instead of the template argument (3) — a
+        // silent wrong answer where the loud Placeholder used to be.
+        // `scope_inside_template` is C-2's predicate, the same question
+        // `substitute` asks before carrying a pin across that boundary.
+        if (crossed_lambda && scope_inside_template(s)) continue;
+        const bool cap_filter = crossed_lambda && capture_filtered(s);
+        if (cap_filter && direct) {
+            bool any_hidden = false;
+            for (Declaration* d : *direct) {
+                if (crossing_needs_capture(d)
+                    || declared_after(d, lambda_at)) {
+                    any_hidden = true;
+                    break;
+                }
+            }
+            if (any_hidden) {
+                scratch.nocap.clear();
+                for (Declaration* d : *direct) {
+                    if (!crossing_needs_capture(d)
+                        && !declared_after(d, lambda_at)) {
+                        scratch.nocap.push_back(d);
+                    }
+                }
+                direct = scratch.nocap.empty() ? nullptr
+                                               : &scratch.nocap;
+            }
+        }
         // Strip invisible dtor entries from the direct hit; a bucket
         // holding ONLY the dtor must not stop the outward walk (the
         // injected-class-name / enclosing-scope declaration is what
@@ -778,11 +887,17 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // dtor entry (collect_from_bases) must not surface either, and
         // neither may another TU's TU-local name arriving through a
         // using-directive (#798).
+        // #1397 adds the third strip: past a `lambda_enclosing` edge a
+        // name that would need a capture is not reachable either.
         scratch.uni.erase(
             std::remove_if(scratch.uni.begin(), scratch.uni.end(),
-                           [tu](Declaration* d) {
+                           [tu, cap_filter, &lambda_at](Declaration* d) {
                                return is_invisible_dtor_entry(d)
-                                      || !visible_in_tu(d, tu);
+                                      || !visible_in_tu(d, tu)
+                                      || (cap_filter
+                                          && (crossing_needs_capture(d)
+                                              || declared_after(d,
+                                                                lambda_at)));
                            }),
             scratch.uni.end());
         if (!scratch.uni.empty()) return &scratch.uni;

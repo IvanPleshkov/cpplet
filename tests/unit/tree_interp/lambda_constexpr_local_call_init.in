@@ -1,0 +1,21 @@
+// #1397 round 2 — a block-scope `constexpr` local initialised by a ONE-ARGUMENT
+// constexpr call, read from a captureless lambda (valid without capture:
+// [expr.prim.lambda.capture]/… — not odr-used), and the same shape at CLASS
+// scope: `fold_constexpr_init` used to read `twice(21)` as a functional cast
+// and fold it to its ARGUMENT (21 for 42) — a silent wrong value where the
+// lambda route used to trap. Returns 42; failing checks return 50+.
+constexpr int twice(int v) { return v * 2; }
+constexpr int add(int a, int b) { return a + b; }
+struct S { static constexpr int k = twice(21); static constexpr int m = add(40, 2); };
+int main() {
+    constexpr int k = twice(21);
+    constexpr int m = add(20, 22);
+    constexpr int c = int(42);            // a REAL functional cast still folds
+    auto g = []() { return k; };
+    auto h = []() { return m + c - 42; };
+    if (g() != 42) return 50;
+    if (h() != 42) return 51;
+    if (k != 42 || m != 42) return 52;
+    if (S::k != 42 || S::m != 42) return 53;
+    return 42;
+}

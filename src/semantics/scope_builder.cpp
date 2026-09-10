@@ -3389,6 +3389,21 @@ void build_scopes(SymbolTable& st, const Node& root) {
         if (still.size() == pending.size()) break;   // no progress
         pending.swap(still);
     }
+    // #1397 — re-attach every hoisted lambda closure to the BLOCK it was
+    // written in. `lower_lambdas` parked the closure class at namespace
+    // scope long before this walk, so its `parent` chain skips the
+    // enclosing blocks entirely and a function-LOCAL declaration (an
+    // enum and its enumerators, a local type, a `static`/`constexpr`
+    // local) was invisible from the hoisted `operator()` body. Both
+    // scopes exist now, so the pairs recorded during hoisting become the
+    // `lambda_enclosing` edge unqualified lookup crosses (lookup.cpp).
+    for (const auto& [closure, block] : st.closure_blocks()) {
+        Scope* cs = st.scope_for(closure);
+        Scope* bs = st.scope_for(block);
+        if (cs && bs && cs->kind == ScopeKind::Class) {
+            cs->lambda_enclosing = bs;
+        }
+    }
     // C-1a (#1067) / C-1b (#992) — an alias, nested type or member
     // declared inside a template's scope chain whose meaning depends on
     // a template parameter is itself dependent. Runs last: the fixpoint

@@ -16,6 +16,12 @@
 // Pins the LOUD failure — Placeholder trap, exit 1 — so a future change
 // that silently answers 77 FAILS here. Re-bless to exit 0 if the head
 // case is ever genuinely supported; never delete.
+//
+// #1397 RE-BLESSED (exit 1 -> 5, the value the body calls correct). The
+// alias is still never COPIED: the hoisted closure now keeps a
+// `Scope::lambda_enclosing` edge to the block that declared `Clock`, so
+// the block-scope `using namespace` in force there is the one that
+// resolves the head. `NEVER 77` is what this file still pins.
 
 struct Inner {
     struct Deep {

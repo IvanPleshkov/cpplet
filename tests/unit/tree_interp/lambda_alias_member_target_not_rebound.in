@@ -20,6 +20,12 @@
 // transfer, since a class-scope target may name other members or the
 // class's template parameters). When that is fixed, this golden should
 // be re-blessed to a clean exit 0 — never deleted.
+//
+// #1397 RE-BLESSED (exit 1 -> 5, the "5 if it ever works" below). NOT by
+// copying the alias: the hoisted closure now keeps a
+// `Scope::lambda_enclosing` edge to the block that declared `Clock`, so
+// the alias is resolved WHERE IT WAS WRITTEN and its class-member target
+// still means `A::Inner`. `NEVER 77` is what this file still pins.
 
 struct Inner {
     static int now() { return 77; }

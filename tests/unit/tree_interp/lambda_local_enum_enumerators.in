@@ -1,0 +1,17 @@
+// #1397 — a function-LOCAL enum's enumerators must be visible inside a
+// lambda written in the same block. `lower_lambdas` hoists the closure's
+// `operator()` to namespace scope before `build_scopes`, so before the
+// `Scope::lambda_enclosing` edge the enumerator lookup never reached the
+// block that declares `Kind` and every use lowered to a Placeholder.
+int f(int k) {
+    enum Kind { kCopy = 1, kMove = 2 };
+    auto why = [&](int kind) { return kind == kCopy ? 10 : kind == kMove ? 20 : 0; };
+    return why(k);
+}
+
+int main() {
+    if (f(1) != 10) return 50;   // 50: enumerator kCopy unresolved / wrong
+    if (f(2) != 20) return 51;   // 51: enumerator kMove unresolved / wrong
+    if (f(3) != 0) return 52;    // 52: the fall-through arm changed
+    return 42;
+}

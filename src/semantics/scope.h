@@ -106,6 +106,18 @@ struct Scope {
     // `--program`. Re-opening a namespace reuses the same scope, so
     // the name is written once and never changes.
     std::string_view name;
+    // #1397 — for the Class scope of a HOISTED lambda closure
+    // (`__lambda_N`), the BLOCK scope the lambda was written in.
+    // `lower_lambdas` parks the closure class at namespace scope before
+    // `build_scopes` runs, so the closure's `parent` chain skips every
+    // block the lambda body is lexically inside; [expr.prim.lambda]/…
+    // says the body IS in the enclosing block's scope, so unqualified
+    // lookup continues HERE instead of at `parent` once the closure's
+    // own class scope has been consulted (the block chain re-joins the
+    // same namespace further out, so nothing is skipped). Names that
+    // would need a CAPTURE are filtered out on the way — see
+    // `crossing_needs_no_capture` in lookup.cpp. Null everywhere else.
+    Scope* lambda_enclosing = nullptr;
     // Module attachment of this scope (typically inherited from parent).
     ModuleId module{};
 

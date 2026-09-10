@@ -9,6 +9,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 // Owns the scope tree and every declaration. Constructed and populated by
@@ -56,6 +57,19 @@ public:
     // injections (`__builtin_va_list`, etc.). The Node lives for the
     // SymbolTable's lifetime; callers receive a stable raw pointer.
     Node* adopt_synth_node(NodePtr node);
+
+    // #1397 — `lower_lambdas` records, for each closure class it hoists
+    // out of a function body, the innermost Block node the lambda was
+    // written in. `build_scopes` runs afterwards and turns each pair
+    // into `Scope::lambda_enclosing` on the closure's class scope, which
+    // is what lets an unqualified lookup from the hoisted `operator()`
+    // body reach the enclosing block's declarations (a local enum's
+    // enumerators, a local type, a `static`/`constexpr` local).
+    void note_closure_block(const Node* closure_class, const Node* block) {
+        closure_blocks_.emplace_back(closure_class, block);
+    }
+    const std::vector<std::pair<const Node*, const Node*>>&
+    closure_blocks() const { return closure_blocks_; }
 
     // Make a Declaration for a template specialisation. Like
     // `make_declaration` but does NOT add the Decl to the owning
@@ -155,6 +169,9 @@ private:
     // `adopt_synth_node` — compiler-builtin declarations
     // (`__builtin_va_list`, etc.) that don't live in the parsed AST.
     std::vector<NodePtr> synth_nodes_;
+    // #1397 — (hoisted closure ClassDecl, enclosing Block) pairs; see
+    // `note_closure_block`.
+    std::vector<std::pair<const Node*, const Node*>> closure_blocks_;
     // Monotonic counter for `Declaration::creation_order`. Provides a
     // deterministic tie-break for dump output when two decls share
     // the same source location (instances synthesised at the same

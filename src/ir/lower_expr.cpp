@@ -2138,6 +2138,40 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
 // The functional-cast / CastExpr forms preserve `inner`'s payload
 // but stamp the source-level builtin type on the resulting IR
 // const so downstream comparisons see the right width / signedness.
+// #1397 round 2 — does this callee node name a TYPE (a functional cast
+// `T(x)`) rather than a function / variable / enumerator? A builtin type
+// keyword, a QualifiedType, or a name pinned to a type-kind Declaration
+// does; a name pinned to a Function / Variable / Enumerator does not; an
+// UNPINNED name is left to the old reading (a dependent or not-yet-bound
+// type name reaches here after substitution).
+static bool callee_names_type(const Node& callee) {
+    // A parenthesized callee `(twice)(21)` is still that callee (a real
+    // C-style cast `(T)(x)` is a CastExpr, so nothing is lost); a
+    // dereferenced function pointer `(*fp)(21)` names no type.
+    if (callee.kind == NodeKind::ParenExpr) {
+        return !callee.children.empty() && callee.children[0]
+            && callee_names_type(*callee.children[0]);
+    }
+    if (callee.kind == NodeKind::UnaryOp) return false;
+    switch (callee.kind) {
+        case NodeKind::BuiltinType:
+        case NodeKind::QualifiedType:
+        case NodeKind::ReferenceType:
+            return true;
+        default: break;
+    }
+    const Declaration* d = callee.resolved_decl;
+    if (!d) return true;
+    switch (d->kind) {
+        case DeclKind::Type:
+        case DeclKind::TypeAlias:
+        case DeclKind::TemplateParam:
+            return true;
+        default:
+            return false;
+    }
+}
+
 IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
                               int depth) {
     if (depth > 4) return nullptr;
@@ -2205,7 +2239,13 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
                && init.children[0] && init.children[1]
                && init.children[1]->kind == NodeKind::ArgList
                && init.children[1]->children.size() == 1
-               && init.children[1]->children[0]) {
+               && init.children[1]->children[0]
+               && callee_names_type(*init.children[0])) {
+        // #1397 round 2 — a one-argument CallExpr is a functional cast
+        // ONLY when its callee names a TYPE; `twice(21)` with a
+        // constexpr FUNCTION callee used to fold to its ARGUMENT (21
+        // for 42) and belongs to the recursive evaluator below, which
+        // calls it.
         cast_type = init.children[0].get();
         cast_arg = init.children[1]->children[0].get();
     } else if (init.kind == NodeKind::NamedCast

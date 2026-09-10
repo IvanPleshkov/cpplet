@@ -1,0 +1,26 @@
+// #1397 — block-scope TYPES reach the hoisted closure too: a local enum
+// named as a parameter type, a local class used inside the body, a local
+// alias, and a `constexpr` local (which needs no capture,
+// [expr.prim.lambda.capture]/8-9 — note the lambdas capture NOTHING).
+//
+// `k` also pins the OTHER half: the block chain the closure now walks
+// re-joins the namespace it was parked in, so a namespace-scope variable
+// and a free function are reached a second time THROUGH it. They need no
+// capture either and must NOT be filtered out on that leg.
+int g_counter = 4;
+int helper(int x) { return x + 1; }
+
+int main() {
+    enum Kind { kA = 1, kB = 2 };
+    struct P { int v; };
+    using Small = int;
+    constexpr int kN = 7;
+    auto g = [](Kind k) { P p{static_cast<int>(k) * 10}; return p.v; };
+    auto h = [](Small v) { return v + kN; };
+    auto k = []() { return g_counter + helper(1) + kN; };
+    if (g(kA) != 10) return 50;   // 50: local enum as a parameter type
+    if (g(kB) != 20) return 51;   // 51: local class P inside the body
+    if (h(5) != 12) return 52;    // 52: local alias / constexpr local
+    if (k() != 13) return 53;     // 53: global / free function past the edge
+    return 42;
+}

@@ -1,0 +1,11 @@
+// #1397's REFUSAL half. The `Scope::lambda_enclosing` edge must NOT make
+// an ordinary automatic local reachable from a captureless lambda: such a
+// use is ill-formed ([expr.prim.lambda.capture]/7) and the closure has no
+// storage for it, so `crossing_needs_capture` (lookup.cpp) drops it and a
+// truly undeclared name stays undeclared as well.
+int main() {
+    int local = 5;
+    auto g = []() { return kNope; };
+    auto h = []() { return local; };
+    return g() + h();
+}

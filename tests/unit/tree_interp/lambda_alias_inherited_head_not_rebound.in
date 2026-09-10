@@ -14,6 +14,12 @@
 // Pins the LOUD failure — Placeholder trap, exit 1 — so a future change
 // that silently answers 77 FAILS here. Re-bless to exit 0 if inherited
 // heads are ever genuinely supported; never delete.
+//
+// #1397 RE-BLESSED (exit 1 -> 5, the value the body calls correct). The
+// alias is still never COPIED: the hoisted closure now keeps a
+// `Scope::lambda_enclosing` edge to the block that declared `Clock`, so
+// the head is resolved in place and means `Base::Inner` by inheritance.
+// `NEVER 77` is what this file still pins.
 
 struct Inner {
     struct Deep {

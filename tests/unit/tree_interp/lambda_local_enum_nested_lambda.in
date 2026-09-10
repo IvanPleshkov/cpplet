@@ -1,0 +1,13 @@
+// #1397 — the same block-scope reach from a lambda nested INSIDE another
+// lambda: the inner closure is hoisted too, and its `lambda_enclosing`
+// edge is the outer lambda's own body block, whose chain still leads out
+// to the function block that declares `E`.
+int main() {
+    enum E { kA = 3 };
+    auto outer = [&]() {
+        auto inner = [&]() { return kA * 2; };
+        return inner() + kA;
+    };
+    if (outer() != 9) return 50;   // 50: kA unresolved in one of the two closures
+    return 42;
+}

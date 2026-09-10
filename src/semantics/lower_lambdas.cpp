@@ -794,6 +794,16 @@ void walk(Node& n, SymbolTable& st, int& next_id, Node* current_ns,
         std::string_view name = st.intern(raw);
         if (NodePtr cd = build_closure_class(n, name, st, block_stack,
                                               escaped, opaque)) {
+            // #1397 — remember the block the lambda was written in.
+            // The closure class is about to be re-parented to namespace
+            // scope, which severs its lookup chain from every enclosing
+            // block; `build_scopes` re-attaches it as
+            // `Scope::lambda_enclosing` once both scopes exist. The
+            // INNERMOST frame is enough: its own `parent` chain covers
+            // the outer blocks and the function.
+            if (!block_stack.empty()) {
+                st.note_closure_block(cd.get(), block_stack.back().blk);
+            }
             // Tag the LambdaExpr with the synth class name so
             // infer_type can recover it via `n.text`.
             n.text = name;
