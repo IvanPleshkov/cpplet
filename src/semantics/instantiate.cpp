@@ -3274,6 +3274,70 @@ bool is_auto_type_node(const Node& t) {
     return false;
 }
 
+// #1390 — a class LOCAL to a function template, named in a
+// CAPTURE-LESS lambda's parameter list. `build_closure_class`
+// (lower_lambdas.cpp) parks ONE closure class at namespace scope for
+// the whole template, so its `operator()`'s parameter can carry only
+// ONE type — and a class local to a function-template body is a
+// DIFFERENT class in every instance (`t<char>()::S` vs
+// `t<double>()::S`, #1367). The shared closure kept the PRIMARY's
+// local class, which no instance ever lowers to an `ir::Class`, so
+// `x.w()` in the body stayed
+// `Placeholder "member-call on non-class type: (Reference ?).w"`.
+// The cure is the one #1058/#1315 applied to capture FIELDS and
+// #1296 to closure parameter/return types: the signature has to be
+// built from the entity AS IT EXISTS IN THE INSTANCE — which means
+// this lambda needs a per-instance closure even though it captures
+// nothing. `synthesize_for_lambda` already builds exactly that; only
+// its "no captures, no class" gate stood in the way.
+bool type_decl_is_function_local(const Declaration& d) {
+    for (const Scope* s = d.owning_scope; s; s = s->parent) {
+        if (scope_pred::is_function_local(s)) return true;
+        if (scope_pred::is_namespace_like(s)) return false;
+    }
+    return false;
+}
+
+// Does this LambdaExpr's parameter list NAME a function-local class?
+// The pin is the whole answer: `synthesize_pack_capture_closures`
+// only ever runs on an INSTANCE tree, whose LambdaExpr parameter
+// types were pinned by substitution / #1296 onto that instance's own
+// local class, and `synthesize_for_lambda` deep-copies THIS node.
+// An unpinned name is deliberately NOT looked up — minting a closure
+// whose parameter still has no declaration would trade one
+// Placeholder for another.
+bool params_name_function_local_class(const Node& le) {
+    const Node* pl = nullptr;
+    for (const auto& c : le.children) {
+        if (c && c->kind == NodeKind::ParamList) { pl = c.get(); break; }
+    }
+    if (!pl) return false;
+    bool found = false;
+    std::function<void(const Node&)> scan = [&](const Node& n) {
+        if (found) return;
+        if (n.kind == NodeKind::NameRef && !n.text.empty()
+            && !n.is_dependent && n.resolved_decl
+            && n.resolved_decl->kind == DeclKind::Type
+            && type_decl_is_function_local(*n.resolved_decl)) {
+            found = true;
+            return;
+        }
+        // A QualifiedName's components are resolved against the
+        // qualifier, not against the enclosing scope — a class named
+        // through one is not the bare local class we are after.
+        if (n.kind == NodeKind::QualifiedName) return;
+        for (const auto& c : n.children) {
+            if (c) scan(*c);
+        }
+    };
+    for (const auto& pd : pl->children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+        if (pd->children.empty() || !pd->children[0]) continue;
+        scan(*pd->children[0]);
+    }
+    return found;
+}
+
 // Synthesize a per-instance closure class for one pack-capture
 // LambdaExpr. The instance tree already has the substituted body
 // (the `(xs + ...)` fold is expanded; `xs` names point at outer
@@ -3285,7 +3349,8 @@ bool is_auto_type_node(const Node& t) {
 //
 // Returns true when the LambdaExpr was rewritten, false otherwise.
 bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
-                              int& fresh_id) {
+                              int& fresh_id,
+                              bool sig_needs_instance = false) {
     if (le.text.empty()) return false;
     if (le.children.empty()
         || le.children[0]->kind != NodeKind::CaptureList) return false;
@@ -3384,7 +3449,12 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                             const_cast<Declaration*>(nm->resolved_decl),
                             cap->is_pack});
     }
-    if (entries.empty()) return false;
+    // #1390 — a capture-LESS lambda still needs its own class when its
+    // SIGNATURE names a class local to this instance (see
+    // `params_name_function_local_class`). Everything below is
+    // capture-count agnostic; only this gate said "no captures, no
+    // per-instance class".
+    if (entries.empty() && !sig_needs_instance) return false;
 
     // Mint a fresh class name unique per pack-lambda instance.
     std::string raw = std::string(le.text) + "_" + std::to_string(fresh_id++);
@@ -3920,7 +3990,10 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
     // Walk a copy-list of pointers — `synthesize_for_lambda` adds
     // ClassDecls to `root.children`, and mutating during iteration
     // is unsafe. We scan first into `pending`, then process.
-    std::vector<Node*> pending;
+    // #1390 — a pending LambdaExpr also records whether it was
+    // selected by the SIGNATURE detector rather than by a capture.
+    struct Pending { Node* le; bool sig_only; };
+    std::vector<Pending> pending;
     std::function<void(Node&)> visit = [&](Node& n) {
         if (n.kind == NodeKind::LambdaExpr) {
             if (!n.children.empty()
@@ -4069,7 +4142,27 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
                         if (body && has_this(*body)) has_pack_shape = false;
                     }
                 }
-                if (has_pack_shape) pending.push_back(&n);
+                // #1390 — a capture-LESS lambda whose parameter list
+                // names a class local to the enclosing function also
+                // needs a per-instance closure: the shared primary
+                // class can only carry ONE parameter type, and the
+                // local class of a function-template body is a
+                // DIFFERENT class in every instance (#1367). Checked
+                // last, and only when the capture list is literally
+                // EMPTY, so a lambda that already qualifies keeps its
+                // existing route and the #870 refusal above (which
+                // needs at least a `this` capture to fire) can never
+                // be undone here.
+                bool sig_only = false;
+                if (!has_pack_shape
+                    && n.children[0]->children.empty()
+                    && params_name_function_local_class(n)) {
+                    has_pack_shape = true;
+                    sig_only = true;
+                }
+                if (has_pack_shape) {
+                    pending.push_back({&n, sig_only});
+                }
             }
         }
         for (auto& c : n.children) {
@@ -4077,12 +4170,13 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
         }
     };
     visit(root);
-    for (Node* le : pending) {
+    for (const Pending& pend : pending) {
+        Node* le = pend.le;
         std::string_view old_text = le->text;
         bool r = synthesize_for_lambda(*le, st, st.root().ast_node
                                   ? const_cast<Node&>(*st.root().ast_node)
                                   : root,
-                                fresh_id);
+                                fresh_id, pend.sig_only);
         if (r) {
             // Update any NameRef in the tree whose text was the OLD
             // closure name to the new per-instance class name. The

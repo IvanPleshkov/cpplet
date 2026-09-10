@@ -1,0 +1,57 @@
+// #1390 — a class LOCAL to a function TEMPLATE, named in the signature
+// of a lambda inside that template, must resolve to the local class of
+// THIS instance. Before the fix the single closure class parked at
+// namespace scope carried one `(Param x (Reference ?))` for every
+// instance and `x.w()` was a Placeholder; the enclosing instance's own
+// local class also lost its `ir::Class` as soon as any lambda in it
+// got a per-instance closure.
+struct S { int w() { return 1; } };          // a namespace-scope twin
+
+template <class T> int t(T seed) {
+    struct S { T v; int w() { return (int) sizeof(v) * 10 + (int) v; } };
+    S s; s.v = seed;
+    auto g = [](S& x) { return x.w(); };     // capture-less, by ref
+    return g(s);
+}
+
+// by value, and a second lambda in the same instance
+template <class T> int byval(T seed) {
+    struct L { T v; int w() { return (int) sizeof(v) * 100 + (int) v; } };
+    L a; a.v = seed;
+    auto f = [](L x) { return x.w(); };
+    auto h = [](const L& x) { return x.v == 0 ? 0 : 1; };
+    return f(a) + h(a);
+}
+
+// a generic lambda: `auto&` deduces the instance's local class
+template <class T> int gen(T seed) {
+    struct G { T v; int w() { return (int) sizeof(v) + (int) v; } };
+    G g; g.v = seed;
+    auto k = [](auto& x) { return x.w(); };
+    return k(g);
+}
+
+// a capture ALONGSIDE the local-class parameter
+template <class T> int mixed(T seed) {
+    struct M { T v; };
+    M m; m.v = seed;
+    int bump = 5;
+    auto f = [bump](M& x) { return (int) x.v + bump; };
+    return f(m);
+}
+
+int main() {
+    S n;
+    if (n.w() != 1) return 50;               // 1 the namespace-scope S
+    if (t<char>((char) 3) != 13) return 51;  // 2 sizeof(char)*10+3
+    if (t<double>(4.0) != 84) return 52;     // 3 sizeof(double)*10+4
+    if (byval<char>((char) 2) != 103) return 53;   // 4 100+2 then +1
+    if (byval<int>(6) != 407) return 54;           // 5 400+6 then +1
+    if (gen<char>((char) 7) != 8) return 55;       // 6 1+7 (ONE
+    // instance only: two instances of a GENERIC lambda over a local
+    // class still share one `operator()<G>`, keyed by the bare `G` —
+    // pre-existing, byte-identical before this fix)
+    if (mixed<char>((char) 4) != 9) return 56;     // 7 4+5
+    if (mixed<int>(10) != 15) return 57;           // 8 10+5
+    return 42;
+}

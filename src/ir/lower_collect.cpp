@@ -129,8 +129,24 @@ void Lowerer::collect_classes(const Node& n) {
             // dropped into the function body by
             // `synthesize_pack_capture_closures`) get collected
             // alongside source-level ones.
-            if (n.children.size() >= 4 && n.children.back()) {
-                collect_classes(*n.children.back());
+            //
+            // #1390 — walk EVERY child, not just the last one, the
+            // way the CtorDef / DtorDef arm below already does.
+            // `synthesize_pack_capture_closures` appends the
+            // per-instance closure ClassDecl as a TRAILING child of
+            // the instance tree it was found in, so for a FuncDef
+            // instance `children.back()` is that ClassDecl and the
+            // BODY was never walked: every class LOCAL to a function
+            // template silently lost its `ir::Class` as soon as any
+            // lambda in that instance got a per-instance closure
+            // (`L x;` lowered to `(Local x ?)` and `x.k` to
+            // `Placeholder "member-access on non-class type:
+            // <untyped>.k"`). The switch's `default` arm drops every
+            // child kind that is not a Block / ClassDecl / definition
+            // node, so widening the walk adds the trailing ClassDecl
+            // and nothing else.
+            for (const auto& c : n.children) {
+                if (c) collect_classes(*c);
             }
             return;
         }
@@ -1207,9 +1223,19 @@ void Lowerer::collect_functions(const Node& n) {
             // Walk into the FuncDef body so post-instantiation
             // synth ClassDecls (e.g. per-instance pack-capture
             // closures) get their methods collected too.
-            if (n.kind == NodeKind::FuncDef
-                && n.children.size() >= 4 && n.children.back()) {
-                collect_functions(*n.children.back());
+            //
+            // #1390 — every child, not just the last one, for the
+            // same reason as the `collect_classes` FuncDef arm: the
+            // synthesized closure ClassDecl is appended AFTER the
+            // Block, so `children.back()` skipped the body and every
+            // method of a class local to a function-template instance
+            // vanished (`(Class t<char>()::S (Methods ~S))` without
+            // its `w`, and `x.w()` a `Placeholder "method not
+            // found"`). `default` drops every non-body child kind.
+            if (n.kind == NodeKind::FuncDef) {
+                for (const auto& c : n.children) {
+                    if (c) collect_functions(*c);
+                }
             }
             return;
         case NodeKind::CtorDef: {

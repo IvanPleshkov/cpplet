@@ -1,0 +1,11 @@
+// #1390 — the IR shape: each instance of `t` gets its OWN closure class
+// whose `operator()` parameter is the local class of THAT instance
+// (`(Param x (Reference (Struct t<char>()::S)))`), and the instance's
+// own local class keeps its `ir::Class` and its methods.
+template <class T> int t(T seed) {
+    struct S { T v; int w() { return (int) sizeof(v) * 10 + (int) v; } };
+    S s; s.v = seed;
+    auto g = [](S& x) { return x.w(); };
+    return g(s);
+}
+int main() { return t<char>((char) 3) + t<double>(4.0); }

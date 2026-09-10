@@ -1,0 +1,42 @@
+// #1390 — a class LOCAL to a function-template body vanished from the
+// IR as soon as ANY lambda in that instance got a per-instance closure
+// class: `synthesize_pack_capture_closures` appends that ClassDecl as
+// a TRAILING child of the instance FuncDef, and `collect_classes` /
+// `collect_functions` (lower_collect.cpp) walked only
+// `children.back()` — so the Block, and every class declared in it,
+// was never visited (`s.k` was
+// `Placeholder "member-access on non-class type: <untyped>.k"`).
+// Pre-existing on main for a CAPTURING lambda; this test pins the
+// field, the method and the two-instance case.
+template <class T> int f(T a) {
+    struct S { int k; int twice() { return k * 2; } };
+    S s; s.k = (int) a;
+    int c = 2;
+    auto g = [c] { return c; };            // forces a per-instance closure
+    return s.k + g() + s.twice();
+}
+
+// the same shape with the closure minted for a pack capture
+template <class... Xs> int p(Xs... xs) {
+    struct L { int n; int plus(int d) { return n + d; } };
+    L l; l.n = 1;
+    auto g = [xs...] { return (xs + ... + 0); };
+    return l.plus(g());
+}
+
+// the local class object itself captured BY REFERENCE
+template <class T> int r(T seed) {
+    struct S { T v; int w() { return (int) sizeof(v) * 10 + (int) v; } };
+    S s; s.v = seed;
+    auto g = [&s] { return s.w(); };
+    return g();
+}
+
+int main() {
+    if (f<int>(10) != 32) return 50;        // 1 10 + 2 + 20
+    if (f<char>((char) 4) != 14) return 51; // 2 4 + 2 + 8, second instance
+    if (p(3, 4) != 8) return 52;            // 3 1 + (3+4)
+    if (r<char>((char) 3) != 13) return 53; // 4 by-ref capture, 1*10+3
+    if (r<double>(4.0) != 84) return 54;    // 5 the second instance
+    return 42;
+}
