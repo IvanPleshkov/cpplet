@@ -1,0 +1,35 @@
+// #1380 — `x = f(...)` where the call's type is NOT inferable at
+// binding time (here: a call through a FUNCTION POINTER, whose
+// `resolved_decl` is the pointer variable, so `infer_type` has no
+// return type to report) must still pick the MOVE assignment: a call
+// is a prvalue ([expr.call]/1), and the `const T&` / `T&&` tie-break
+// used to read an unknown value category as "lvalue" and take the
+// COPY assignment. On a `unique_ptr`-like class whose copy assignment
+// is `= delete`d that pinned a deleted function (cpplet's own
+// src/ir/lower_class_init.cpp and src/ir/lower_collect.cpp were
+// refused); here the copy assignment is merely OBSERVABLE, so the
+// wrong pick shows up as a wrong value instead of a diagnostic.
+struct M {
+    int v;
+    M() : v(0) {}
+    M(int x) : v(x) {}
+    M(const M& o) : v(o.v) {}
+    M(M&& o) : v(o.v) { o.v = 0; }
+    M& operator=(const M& o) { v = -1; return *this; }   // COPY: marks -1
+    M& operator=(M&& o) { v = o.v; o.v = 0; return *this; }
+};
+
+M mk(int x) { return M(x); }
+using MFn = M (*)(int);
+
+int main() {
+    // 50 — the directly-called baseline, which always worked.
+    M a; a = mk(3);
+    if (a.v != 3) return 50;
+    // 51 — the #1380 shape: the same call reached through a function
+    // pointer. Pre-fix this took `operator=(const M&)` and left -1.
+    MFn fp = mk;
+    M b; b = fp(4);
+    if (b.v != 4) return 51;
+    return 42;
+}

@@ -248,6 +248,15 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
         x = x->children[0].get();
     }
     if (!x) return 0;
+    // #1380 round 2 — [expr.comma]/1: the type and value category of a
+    // comma expression are those of its RIGHT operand, so the answer is
+    // the right operand's answer (`p = (0, mk(2));` on a move-only class
+    // is a prvalue — the round-1 review's probe g, which the re-armed
+    // deleted-operator report REFUSED as a copy).
+    if (x->kind == NodeKind::CommaExpr && !x->children.empty()
+        && x->children.back()) {
+        return rhs_value_category(*x->children.back(), inferred_type);
+    }
     switch (x->kind) {
         // An id-expression / member / subscript names an object: an
         // lvalue, even when the named entity's declared type is `T&&`.
@@ -325,6 +334,47 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
             // this one deliberately answers "can't tell" for.
             return 0;
     }
+}
+
+// #1380 — the value category `rhs_value_category` could not name,
+// recovered from the operand's SPECULATIVELY LOWERED IR node.
+//
+// `rhs_value_category`'s `CallExpr` arm answers "can't tell" (0)
+// whenever `infer_type` had no answer for the call — cpplet's own
+// `ph = require_typed(...)` (src/ir/lower_class_init.cpp) and
+// `raw->body = build_body(...)` (src/ir/lower_collect.cpp) are two
+// such sites, and the callers then fall back to the historical
+// LVALUE preference, which hands the `const T&` / `T&&` tie-break to
+// `unique_ptr`'s `= delete`d COPY assignment. But the recovery paths
+// below already lower the operand to find its TYPE, and a call's
+// category is a function of exactly that type ([expr.call]/1: a call
+// is a prvalue unless the return type is a reference — an lvalue for
+// `T&`, an xvalue for `T&&`), so the answer is right there and only
+// needed reading.
+//
+// Deliberately narrow: only the shapes whose category the RETURN TYPE
+// decides are recovered. Every other "can't tell" shape (`++x`, a
+// `ThisExpr`, a comma expression) keeps its 0, because for those the
+// IR type says nothing about the category — a `VarRef`'s type is the
+// object's type, not a reference, and reading it as a prvalue would
+// silently turn a copy into a move.
+int recovered_value_category(const Node& e, const IrNode* ir) {
+    const Node* x = &e;
+    // A comma's category is its right operand's ([expr.comma]/1) and
+    // the recovered IR node's type is that operand's, so peel it like
+    // a paren (#1380 round 2).
+    while (x && !x->children.empty()
+           && ((x->kind == NodeKind::ParenExpr && x->children[0])
+               || (x->kind == NodeKind::CommaExpr && x->children.back()))) {
+        x = x->kind == NodeKind::ParenExpr ? x->children[0].get()
+                                            : x->children.back().get();
+    }
+    if (!x || x->kind != NodeKind::CallExpr) return 0;
+    if (!ir || !ir->type) return 0;
+    if (ir->type->kind == TypeKind::Reference) {
+        return ir->type->ref_is_rvalue ? 2 : 1;
+    }
+    return 2;
 }
 
 }  // namespace
@@ -587,7 +637,12 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // still is not carried by any IR node (#894), so it is
                 // classified from the AST shape here — that is what
                 // picks `const T&` over `T&&` for an lvalue operand.
-                const int rhs_vc =
+                // NOT const since #1380: the recovery paths below
+                // lower the operand speculatively, and a category the
+                // AST could not name is READ BACK off that IR node
+                // (`recovered_value_category`) before any tie-break
+                // consumes it.
+                int rhs_vc =
                     rhs_value_category(*n.children[1], rhs_t_ast.get());
                 // The exact-parameter-match pass, as a callable: it
                 // runs on the inferred type here and — #1089 round 2 —
@@ -654,6 +709,18 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     const bool recovered = !same_t;
                     if (!same_t) {
                         IrNodePtr probe_rhs = lower_expr(*n.children[1]);
+                        // #1380 — the same lowering that recovers the
+                        // TYPE also names the value CATEGORY of a call
+                        // operand `infer_type` could not type. Read it
+                        // BEFORE the Reference peel below throws the
+                        // `&&` away: `exact_pick` is about to break the
+                        // `const T&` / `T&&` tie with it, and an
+                        // unknown category there means the DELETED copy
+                        // assignment of a move-only class wins.
+                        if (rhs_vc == 0) {
+                            rhs_vc = recovered_value_category(
+                                *n.children[1], probe_rhs.get());
+                        }
                         same_t = probe_rhs ? probe_rhs->type : TypePtr{};
                         while (same_t && same_t->kind == TypeKind::Reference)
                             same_t = same_t->pointee;
@@ -699,6 +766,13 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // keep their existing (cheaper) resolution.
                 if (!target && ambig && !rhs_t) {
                     IrNodePtr probe_rhs = lower_expr(*n.children[1]);
+                    // #1380 — same recovery as the #788 branch above,
+                    // for the benefit of the ref-kind tie-break that
+                    // follows this exact-match retry.
+                    if (rhs_vc == 0) {
+                        rhs_vc = recovered_value_category(
+                            *n.children[1], probe_rhs.get());
+                    }
                     TypePtr prt = probe_rhs ? probe_rhs->type : TypePtr{};
                     while (prt && prt->kind == TypeKind::Reference)
                         prt = prt->pointee;

@@ -1,0 +1,26 @@
+// #1380, the move-ONLY half: the same "call whose type the binder
+// cannot infer" operand on a `unique_ptr`. Its copy assignment is
+// `= delete`d, so the wrong pick is not merely observable — with
+// #1368's deleted-`operator@` report armed at
+// `lower_overloaded_bin_op` it REFUSES the program ("call to deleted
+// member function 'operator='"), which is what happened to cpplet's
+// own src/ir/lower_class_init.cpp and src/ir/lower_collect.cpp.
+#include <memory>
+
+struct N { int v; };
+using NP = std::unique_ptr<N>;
+
+NP mk(int x) { return NP(new N{x}); }
+using NPFn = NP (*)(int);
+
+int main() {
+    NPFn fp = mk;
+    NP p;
+    p = fp(7);              // must pick `operator=(unique_ptr&&)`
+    if (!p) return 50;      // 50 — nothing was moved in
+    if (p->v != 7) return 51;  // 51 — the wrong object arrived
+    NP q;
+    q = mk(9);              // the directly-called twin
+    if (!q || q->v != 9) return 52;
+    return 42;
+}

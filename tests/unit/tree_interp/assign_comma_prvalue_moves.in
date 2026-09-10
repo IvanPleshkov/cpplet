@@ -1,0 +1,20 @@
+// #1380 round 2 — [expr.comma]/1: a comma expression's value category is its RIGHT
+// operand's, so `p = (0, mk(2));` on a move-only class selects the MOVE assignment
+// (the round-1 review's probe g / d1: the re-armed deleted-operator report refused
+// it as a copy) and on a copyable class MOVES rather than copies (probe i / l).
+// Returns 42; a failing check returns 50+.
+#include <memory>
+struct N { int v; };
+using NP = std::unique_ptr<N>;
+NP mk(int x) { return NP(new N{x}); }
+int main() {
+    NP p;
+    p = (0, mk(2));                 // CommaExpr operand (prvalue)
+    if (!p || p->v != 2) return 50;
+    // An LVALUE right operand keeps the COPY: the source stays intact.
+    struct C { int v; C& operator=(const C&) = default; C& operator=(C&&) = delete; };
+    C x{7}; C y{0};
+    y = (0, x);
+    if (y.v != 7 || x.v != 7) return 51;
+    return 42;
+}
