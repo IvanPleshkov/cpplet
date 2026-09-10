@@ -4606,11 +4606,72 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // helper (int / pointer / array → class) keep belonging
             // to the literal-only CB-146 branch above; widening them
             // here would change existing lowerings.
+            //
+            // #1391 — the pick needs the operand's VALUE CATEGORY. A
+            // bare `Struct` probe is `pick_constructor`'s spelling of
+            // "this argument is an LVALUE" (#592), and this leg handed
+            // it one unconditionally: `Box b = static_cast<M&&>(m);`
+            // and `std::optional<M> c = std::move(m);` — copy-init of
+            // one class from an XVALUE of an unrelated one — scored
+            // `Box(const M&)` / `optional(const M&)` and, when the only
+            // converting ctor takes `M&&` (or when `M` is move-only, so
+            // the copy has no callable member ctor), found NOTHING and
+            // left the `M` image in the class slot. The first member
+            // read then trapped "FieldAccess parent is not a struct
+            // value" — or, for `optional<M>`, the destructor read the
+            // payload through the wrong image. #1381 threaded the same
+            // datum into the RETURN route; the difference is where it
+            // comes from. There is no [class.copy.elision]/3 rvalue
+            // promotion here — this is an ordinary copy-initialisation
+            // — so the category is the operand's OWN, read by
+            // `ctor_pick_arg_type`, the #526/#592/#648/#1129
+            // classifier this very route already asks at every other
+            // ctor pick (it carries the const veto, so `static_cast<
+            // const M&&>(m)` stays lvalue-ranked and copies, and a
+            // plain NAME stays an lvalue and copies).
+            //
+            // #1391 (second half) — and the source may be a class
+            // GLVALUE carried as a REFERENCE, which this gate excluded
+            // outright. `static_cast<M&&>(m)` lowers to the marked
+            // `AddrOf` typed `M&&` (lower_expr's NamedCast arm) and
+            // `std::move(m)` to a `M&&`-returning call, so `Box b =
+            // static_cast<M&&>(m);` never even asked for a converting
+            // ctor: the ADDRESS was stored bitwise into `b`'s slot.
+            // `convert_arg_via_ctor`'s own #516 Reference arm is
+            // written for exactly this operand and keeps every
+            // one-sidedness this leg relies on — it declines the same
+            // class (a copy), declines a base/derived pair in either
+            // direction (the #650 peel and `slice_to_base_subobject`
+            // just below still own those), and declines any ctor whose
+            // parameter does not name the source's class.
+            const bool init_is_class_glvalue =
+                init && init->type
+                && init->type->kind == TypeKind::Reference
+                && init->type->pointee
+                && init->type->pointee->kind == TypeKind::Struct;
             if (!is_ref && init && init->type
-                && init->type->kind == TypeKind::Struct) {
+                && (init->type->kind == TypeKind::Struct
+                    || init_is_class_glvalue)) {
+                InitCategory vd_cat = InitCategory::AsWritten;
+                TypePtr promoted =
+                    ctor_pick_arg_type(*n.children[2], init->type,
+                                       member_proof_of(init.get()));
+                if (promoted && promoted->kind == TypeKind::Reference
+                    && promoted->ref_is_rvalue) {
+                    vd_cat = InitCategory::Rvalue;
+                } else if (promoted && promoted->kind == TypeKind::Struct
+                           && init->type->kind == TypeKind::Reference) {
+                    // The classifier looked THROUGH the reference: an
+                    // lvalue-referenced source (`static_cast<M&>(x)`)
+                    // or a CONST rvalue, neither of which may rank as
+                    // the xvalue its Reference type otherwise spells.
+                    vd_cat = InitCategory::Lvalue;
+                }
                 maybe_convert_arg_via_ctor(init, v_ptr->type, n,
                                            /*bind_reference=*/false,
-                                           /*allow_class_arg=*/true);
+                                           /*allow_class_arg=*/true,
+                                           ConvInit::Copy,
+                                           /*arg_ast=*/nullptr, vd_cat);
             }
             // #650 — `B val = static_cast<B&>(d);`. The reference-cast
             // lowering (lower_expr's NamedCast branch) yields a MARKED

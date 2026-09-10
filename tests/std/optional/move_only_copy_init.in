@@ -1,0 +1,36 @@
+// #1391 — `std::optional<M> c = std::move(m);` with a move-only `M`.
+//
+// COPY-initialisation of `optional<M>` from an XVALUE of the DIFFERENT
+// type `M` selects the converting constructor `optional(U&&)`
+// ([over.match.copy]), not the copy/move pair. The var-decl route's
+// converting-ctor leg gated on a bare `Struct` initialiser type, so
+// the `M&&` `std::move` produces was never offered to it: the raw
+// reference image landed in the optional's storage and `~optional<M>`
+// read the payload through it — "FieldAccess index out of range:
+// field #1 (storage_) of class optional<M>". The direct-init twin
+// `optional<M> o(std::move(m))` and the prvalue twin `optional<M> o =
+// M{…}` already worked.
+#include <memory>
+#include <optional>
+#include <utility>
+
+struct M { std::unique_ptr<int> p; };
+
+int main() {
+    M m; m.p = std::make_unique<int>(7);
+    std::optional<M> c = std::move(m);
+    if (!c) return 50;                  // 50: converting ctor never ran
+    if (!c->p) return 51;               // 51: the payload was not moved in
+    if (*c->p != 7) return 52;          // 52: wrong payload value
+    if (m.p) return 53;                 // 53: the source was not moved from
+
+    // Direct-init twin.
+    M m2; m2.p = std::make_unique<int>(9);
+    std::optional<M> d(std::move(m2));
+    if (!d || !d->p || *d->p != 9) return 54;   // 54: direct-init twin
+
+    // Prvalue twin.
+    std::optional<M> e = M{std::make_unique<int>(11)};
+    if (!e || !e->p || *e->p != 11) return 55;  // 55: prvalue twin
+    return 42;
+}

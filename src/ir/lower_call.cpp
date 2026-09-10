@@ -4298,10 +4298,23 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // `pick_constructor`'s own behaviour when no `&&` candidate exists,
     // since `ctor_param_score` still scores `const M&` 90 for an rvalue
     // argument rather than rejecting it.
+    //
+    // #1391 — and the mirror. A Reference-typed class operand IS the
+    // picker's xvalue signal (#516's arm keeps it deliberately), so a
+    // CONST xvalue — `static_cast<const M&&>(cm)`, `std::move` of a
+    // const object — would crown a `C(M&&)` that [dcl.init.ref]/5
+    // forbids from binding it. `Lvalue` demotes the probe to the
+    // referent, which is the picker's lvalue spelling; the standard's
+    // fallback needs nothing else, since `ctor_param_score` still
+    // scores `const M&` for it.
     TypePtr pick_probe_t = probe_t;
     if (cat == InitCategory::Rvalue && probe_t
         && probe_t->kind == TypeKind::Struct) {
         pick_probe_t = module_->types.reference_to(probe_t, RefKind::RValue);
+    } else if (cat == InitCategory::Lvalue && probe_t
+               && probe_t->kind == TypeKind::Reference && probe_t->pointee
+               && probe_t->pointee->kind == TypeKind::Struct) {
+        pick_probe_t = probe_t->pointee;
     }
     Function* ctor = callable_select::pick_constructor_by_types(
         class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,

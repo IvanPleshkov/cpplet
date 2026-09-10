@@ -338,7 +338,18 @@ struct TempSpec {
 // the funnel never re-derives it from the AST, which is why a `const
 // S&` parameter returned by value still copies (#469) and a `S&&`
 // one moves (#653) without the funnel knowing either rule.
-enum class InitCategory { AsWritten, Rvalue };
+//
+// #1391 — `Lvalue` is the mirror image, and it exists for the same
+// reason `Rvalue` does: the operand's TYPE is not its category. A
+// REFERENCE-typed operand is `pick_constructor`'s spelling of "this
+// argument is an xvalue", but [dcl.init.ref]/5 lets an `S&&` parameter
+// bind only a NON-const rvalue, so `static_cast<const M&&>(cm)` has
+// `C(const M&)` as its only viable candidate and must rank as an
+// lvalue (#648's rule, one route over). The var-decl converting-ctor
+// leg reads that verdict off `ctor_pick_arg_type` — the ONE syntactic
+// classifier that owns the const veto — and passes it in, exactly as
+// the `return` route passes `Rvalue`.
+enum class InitCategory { AsWritten, Rvalue, Lvalue };
 
 // What `own_into` decided about the raw value. The accessors below
 // shape the node per this verdict, which is why a Placeholder is never

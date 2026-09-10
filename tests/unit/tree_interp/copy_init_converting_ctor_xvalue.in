@@ -1,0 +1,53 @@
+// #1391 — COPY-initialisation of a class from an XVALUE of an
+// UNRELATED class runs the converting constructor.
+//
+// `Box b = static_cast<M&&>(m);` lowers its initialiser to the marked
+// `AddrOf` typed `M&&`, and the var-decl route's #649 converting-ctor
+// leg gated on a bare `Struct` init type, so the ADDRESS was stored
+// bitwise into `b`'s slot and the first member read trapped
+// "FieldAccess parent is not a struct value". The bare-`Struct`
+// spelling (`Box(M)` by value, whose argument still lowers to a
+// Struct image) failed for the other half of the same defect: a bare
+// `Struct` probe is `pick_constructor`'s "this argument is an LVALUE",
+// so an `M&&` parameter was never a candidate.
+//
+// The direct-init twin `Box b(static_cast<M&&>(m));` and the prvalue
+// twin `Box b = M(7);` already worked, which is what made this a
+// copy-init-only hole.
+struct M {
+    int v; int moves;
+    M(int x) : v(x), moves(0) {}
+    M(M&& o) : v(o.v), moves(o.moves + 1) { o.v = -1; }
+    M(const M&) = delete;
+};
+struct Box  { M m; Box(M&& x)  : m(static_cast<M&&>(x)) {} };
+struct ByVal { M m; ByVal(M x) : m(static_cast<M&&>(x)) {} };
+// A const xvalue may NOT bind `M&&` ([dcl.init.ref]/5), so this one
+// must keep picking the const-lvalue-ref constructor.
+struct Cpy { int v; Cpy(const M& x) : v(x.v) {} Cpy(M&&) = delete; };
+
+int main() {
+    M m(7);
+    Box b = static_cast<M&&>(m);
+    if (b.m.v != 7) return 50;          // 50: converting ctor never ran
+    if (b.m.moves != 1) return 51;      // 51: wrong number of moves
+    if (m.v != -1) return 52;           // 52: the source was not moved from
+
+    M m2(9);
+    ByVal bv = static_cast<M&&>(m2);
+    if (bv.m.v != 9) return 53;         // 53: by-value converting ctor
+
+    M m3(11);
+    const M& cm = m3;
+    Cpy c = static_cast<const M&&>(cm);
+    if (c.v != 11) return 54;           // 54: const xvalue must copy
+    if (m3.v != 11) return 55;          // 55: const source was moved from
+
+    // The direct-init and prvalue twins keep working.
+    M m4(13);
+    Box b2(static_cast<M&&>(m4));
+    if (b2.m.v != 13) return 56;        // 56: direct-init twin
+    Box b3 = M(15);
+    if (b3.m.v != 15) return 57;        // 57: prvalue twin
+    return 42;
+}
