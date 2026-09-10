@@ -1,0 +1,185 @@
+(Module
+  (Class Del
+    (Field v (Int 32 signed))
+    (Methods Del Del ~Del))
+  (Class Mv
+    (Field d (Struct Del))
+    (Field w (Int 32 signed))
+    (Methods Mv Mv ~Mv))
+  (Class Dflt
+    (Field v (Int 32 signed))
+    (Methods Dflt Dflt ~Dflt))
+  (Class Impl
+    (Field v (Int 32 signed))
+    (Methods Impl ~Impl))
+  (Function Del::Del
+    (Returns (Void))
+    (Param this (Pointer (Struct Del)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Del.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 1))))))
+  (Function Del::Del deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct Del)))
+    (Param  (Reference (Struct Del)))
+    (Local __most_derived (Bool)))
+  (Function Mv::Mv
+    (Returns (Void))
+    (Param this (Pointer (Struct Mv)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Call Del
+            (UnaryOp AddrOf
+              (FieldAccess Mv.d
+                (UnaryOp Deref
+                  (VarRef this))))))
+        (Try
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess Mv.w
+                  (UnaryOp Deref
+                    (VarRef this)))
+                (IntConst 2))))
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~Del
+                  (UnaryOp AddrOf
+                    (FieldAccess Mv.d
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function Dflt::Dflt
+    (Returns (Void))
+    (Param this (Pointer (Struct Dflt)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Dflt.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 3))))))
+  (Function Dflt::Dflt
+    (Returns (Void))
+    (Param this (Pointer (Struct Dflt)))
+    (Param  (Reference (Struct Dflt)))
+    (Local __most_derived (Bool)))
+  (Function Impl::Impl
+    (Returns (Void))
+    (Param this (Pointer (Struct Impl)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Impl.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 4))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct Del))
+    (Local b (Struct Mv))
+    (Local c (Struct Dflt))
+    (Local d (Struct Impl))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Call Del
+              (UnaryOp AddrOf
+                (VarRef a)))))
+        (Block
+          (VarDecl b)
+          (ExprStmt
+            (Call Mv
+              (UnaryOp AddrOf
+                (VarRef b)))))
+        (Block
+          (VarDecl c)
+          (ExprStmt
+            (Call Dflt
+              (UnaryOp AddrOf
+                (VarRef c)))))
+        (Block
+          (VarDecl d)
+          (ExprStmt
+            (Call Impl
+              (UnaryOp AddrOf
+                (VarRef d)))))
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (BinaryOp Add
+                (LValueToRValue
+                  (FieldAccess Del.v
+                    (VarRef a)))
+                (LValueToRValue
+                  (FieldAccess Mv.w
+                    (VarRef b))))
+              (LValueToRValue
+                (FieldAccess Dflt.v
+                  (VarRef c))))
+            (LValueToRValue
+              (FieldAccess Impl.v
+                (VarRef d)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Impl
+              (UnaryOp AddrOf
+                (VarRef d))))
+          (ExprStmt
+            (Call ~Dflt
+              (UnaryOp AddrOf
+                (VarRef c))))
+          (ExprStmt
+            (Call ~Mv
+              (UnaryOp AddrOf
+                (VarRef b))))
+          (ExprStmt
+            (Call ~Del
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function Mv::Mv deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct Mv)))
+    (Param __other (Reference (Struct Mv))))
+  (Function Del::~Del
+    (Returns (Void))
+    (Param this (Pointer (Struct Del)))
+    (Body
+      (Block)))
+  (Function Mv::~Mv
+    (Returns (Void))
+    (Param this (Pointer (Struct Mv)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Del
+            (UnaryOp AddrOf
+              (FieldAccess Mv.d
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function Dflt::~Dflt
+    (Returns (Void))
+    (Param this (Pointer (Struct Dflt)))
+    (Body
+      (Block)))
+  (Function Impl::~Impl
+    (Returns (Void))
+    (Param this (Pointer (Struct Impl)))
+    (Body
+      (Block)))
+  (Entry main))

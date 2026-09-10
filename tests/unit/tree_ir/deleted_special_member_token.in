@@ -1,0 +1,49 @@
+// #1398 round 3 — the ` deleted` qualifier token on a `(Function` header.
+//
+// `--dump-tree-ir` states, as a POSITIVE fact, that a special member is
+// deleted (`callable_select::is_deleted_function`: a user `= delete`, or
+// #1337's implicit deletion). tools/placeholder-census.sh and
+// tools/ladder-judge.py read exactly this token to decide whether a
+// `no callable copy constructor` Placeholder sits in a body [temp.inst]/3
+// never instantiates or is real, reachable debt.
+//
+// The golden pins the DISCRIMINATOR the round-2 body-index could not see:
+//   - `Del`  — a user `= delete`d copy ctor          -> ` deleted`
+//   - `Mv`   — implicitly deleted copy ([class.copy.ctor]/10, member `d`)
+//                                                    -> ` deleted`
+//   - `Dflt` — an explicitly `= default`ed copy ctor -> NO token, and the
+//              header is body-less all the same. Reading that ABSENCE as
+//              "not copyable" is what round 2 got wrong (review F5).
+//   - `Impl` — a fully implicit, non-deleted copy: no Function at all.
+// Behaviourally inert: nothing here is copied, so no Placeholder appears.
+
+struct Del {
+    int v;
+    Del() : v(1) {}
+    Del(const Del&) = delete;
+};
+
+struct Mv {
+    Del d;
+    int w;
+    Mv() : w(2) {}
+};
+
+struct Dflt {
+    int v;
+    Dflt() : v(3) {}
+    Dflt(const Dflt&) = default;
+};
+
+struct Impl {
+    int v;
+    Impl() : v(4) {}
+};
+
+int main() {
+    Del a;
+    Mv b;
+    Dflt c;
+    Impl d;
+    return a.v + b.w + c.v + d.v;
+}

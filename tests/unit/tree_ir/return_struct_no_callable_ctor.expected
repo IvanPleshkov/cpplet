@@ -29,7 +29,7 @@
     (Param this (Pointer (Struct S)))
     (Param o (RvalueReference (Struct S)))
     (Local __most_derived (Bool)))
-  (Function S::S
+  (Function S::S deleted
     (Returns (Void))
     (Param this (Pointer (Struct S)))
     (Param  (Reference (Struct S)))

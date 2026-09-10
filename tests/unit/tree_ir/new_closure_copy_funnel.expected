@@ -168,7 +168,7 @@
             (Call ~DtorOnly
               (UnaryOp AddrOf
                 (VarRef d))))))))
-  (Function __lambda_0::__lambda_0
+  (Function __lambda_0::__lambda_0 deleted
     (Returns (Void))
     (Param this (Pointer (Struct __lambda_0))))
   (Function __lambda_0::__lambda_0
@@ -235,22 +235,22 @@
                       (UnaryOp Deref
                         (VarRef this))))))
               (Throw)))))))
-  (Function __lambda_0::operator=
+  (Function __lambda_0::operator= deleted
     (Returns (Reference (Struct __lambda_0)))
     (Param this (Pointer (Struct __lambda_0)))
     (Param __other (Reference (Struct __lambda_0))))
-  (Function __lambda_0::operator=
+  (Function __lambda_0::operator= deleted
     (Returns (Reference (Struct __lambda_0)))
     (Param this (Pointer (Struct __lambda_0)))
     (Param __other (RvalueReference (Struct __lambda_0))))
-  (Function __lambda_1::__lambda_1
+  (Function __lambda_1::__lambda_1 deleted
     (Returns (Void))
     (Param this (Pointer (Struct __lambda_1))))
-  (Function __lambda_1::operator=
+  (Function __lambda_1::operator= deleted
     (Returns (Reference (Struct __lambda_1)))
     (Param this (Pointer (Struct __lambda_1)))
     (Param __other (Reference (Struct __lambda_1))))
-  (Function __lambda_1::operator=
+  (Function __lambda_1::operator= deleted
     (Returns (Reference (Struct __lambda_1)))
     (Param this (Pointer (Struct __lambda_1)))
     (Param __other (RvalueReference (Struct __lambda_1))))

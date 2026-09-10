@@ -2,6 +2,8 @@
 
 #include "ir/ir.h"
 
+#include "ir/callable_select.h"
+
 #include <ostream>
 
 namespace ir {
@@ -410,6 +412,20 @@ void dump_function(std::ostream& out, const Function& f, int indent,
     if (f.is_consteval) out << " consteval";
     if (f.is_inline)    out << " inline";
     if (f.is_virtual)   out << " virtual";
+    // #1398 — measurement annotation, and a POSITIVE fact the dump alone
+    // could not state before. A special member that is DELETED (a user
+    // `= delete` on the AST node, or #1337's implicit deletion recorded on
+    // the Function) is emitted body-less — but so is an `= default`ed one,
+    // and a fully implicit one is not emitted at all, so the ABSENCE of a
+    // `(Body` says nothing about copyability. tools/placeholder-census.sh
+    // and tools/ladder-judge.py need exactly this fact to decide whether a
+    // `no callable copy constructor` Placeholder sits in a body that
+    // [temp.inst]/3 never instantiates (the class really has no copy) or is
+    // real debt (cpplet mis-picked the copy of a copyable class), so they
+    // read this token and refuse the bucket without it. One token is
+    // enough for that predicate; the WHY (`implicit_deleted_reason`) is not
+    // printed because nothing else in this dump prints it.
+    if (detail::callable_select::is_deleted_function(&f)) out << " deleted";
     // #1179 — measurement annotation: this body is an instance whose
     // registry KEY still contains a dependent argument (a decoy clang
     // never instantiates). tools/placeholder-census.sh and the two

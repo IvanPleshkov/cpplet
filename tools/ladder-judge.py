@@ -19,32 +19,209 @@ own code, attributed). Three views, all from the same two dumps:
 
 A function is CONCRETE unless its `(Function …` header carries the
 ` dependent-key` token (retired by #1201 — the token is absent since; kept
-for older dumps)."""
+for older dumps) — or unless the site is [temp.inst]/3-DEAD (#1398).
+cpplet instantiates EVERY member of a class-template instance eagerly,
+where [temp.inst]/3 instantiates a member function only when it is USED,
+so a move-only instance grows bodies clang never builds and cpplet cannot
+lower (since #1337 the implicitly-DELETED copy is FOUND and the use is a
+loud Placeholder instead of a silent bitwise copy). Such a site is dead
+when its enclosing function is a member of a class-template INSTANCE, its
+reason is the deleted-COPY family (never the `move` spelling — a refused
+MOVE means something did try to move, which is debt), and it is one of
+  (i)  the reason names the class of one of the member's own `const E&`
+       parameters (`vector<T>::push_back(const T&)`, `pair<A,B>::pair(
+       const A&, const B&)`) — the signature demands that copy, so any
+       call is ill-formed; or
+  (ii) the member IS the instance's COPY ctor / COPY assignment (two
+       params, `this` plus `(Reference (Struct <owner>))`).
+Either way clang, compiling the same corpus, cannot have instantiated the
+body — PROVIDED cpplet's own verdict is right, and the verdict IS the reason
+string. So the bucket demands a POSITIVE, independent fact from the dump:
+the class the reason names must itself have a DELETED copy constructor /
+copy assignment operator, which `--dump-tree-ir` states since #1398 round 3
+as a ` deleted` qualifier token on the `(Function` header (a user
+`= delete`, or #1337's implicit deletion — `callable_select::
+is_deleted_function`, src/ir/dump.cpp). Reading the ABSENCE of a `(Body`
+instead — round 2 — was wrong: an `= default`ed copy member is body-less
+too and a fully implicit one is not emitted at all, so `struct Outer { C2 m;
+int w; };` over the mis-picked `struct C2 { C2(C2&); C2(const C2&); };` was
+bucketed dead although the program CALLS the copy and clang accepts it
+(review F5). With the positive fact a class cpplet merely MIS-PICKS the copy
+for stays CONCRETE, so the judge can only be stricter than before #1398,
+never looser, which is exactly the regression class the landing rule exists
+to catch. The bucket is counted, printed on its own line and IGNORED by the
+verdict, so a silent → loud conversion like #1337 does not read as a
+regression. The twin implementation is the awk `dead_site` test in
+tools/placeholder-census.sh — change BOTH.
+
+Function names in the dump contain SPACES (`vector<unique_ptr<T,
+default_delete<T>>, allocator<…>>::push_back`), so the header is parsed by
+stripping the trailing qualifier words, not by `\S+` (which truncated every
+templated name at its first `, ` and conflated unrelated functions)."""
 import re, sys, collections
 
+DEAD_REASON = re.compile(
+    r'^(?:.* of )?(?P<cls>.+): (?:no callable copy constructor|deleted copy assignment)$')
+QUALIFIERS = re.compile(
+    r'(?: (?:constexpr|consteval|inline|virtual|deleted|dependent-key))+$')
+
+
+def owner_of(fn):
+    """Everything left of the last TOP-LEVEL `::` (a `::` inside `<…>`
+    belongs to a template argument), or '' when the name is unqualified."""
+    d = cut = 0
+    for i, c in enumerate(fn):
+        if c == '<':
+            d += 1
+        elif c == '>':
+            d -= 1
+        elif c == ':' and d == 0 and fn[i + 1:i + 2] == ':':
+            cut = i
+    return fn[:cut] if cut else ''
+
+
+def ctor_names(owner):
+    """Every spelling the dump can give `owner`'s CONSTRUCTOR. The header is
+    `<class name>::<function name>`, and the class name may be qualified by
+    namespaces and enclosing classes (`ir::StaticAssert`,
+    `ir::Module::StaticLocalDtor`) while the constructor's own name is the
+    bare LEAF (`StaticAssert`) — dropping that spelling silently unindexed
+    every non-template move-only class (6 sites per TU, round 3)."""
+    d = cut = 0
+    for i, c in enumerate(owner):
+        if c == '<':
+            d += 1
+        elif c == '>':
+            d -= 1
+        elif c == ':' and d == 0 and owner[i + 1:i + 2] == ':':
+            cut = i
+    leaf = owner[cut + 2:] if cut else owner
+    return {owner, owner.split('<', 1)[0], leaf, leaf.split('<', 1)[0]}
+
+
+def dead_site(fn, params, reason, deleted_ctor, deleted_assign,
+              live_ctor=frozenset(), live_assign=frozenset()):
+    """The [temp.inst]/3-dead predicate — see the module docstring."""
+    m = DEAD_REASON.match(reason)
+    if not m:
+        return False
+    owner = owner_of(fn)
+    if not owner or '<' not in owner or not owner.endswith('>'):
+        return False
+    cls = m.group('cls')
+    # The POSITIVE FACT: the dump must SAY the class's copy member is
+    # deleted. No ` deleted` header for it -> cpplet mis-picked a copy that
+    # exists, which is real, reachable debt.
+    is_ctor = reason.endswith('copy constructor')
+    if cls not in (deleted_ctor if is_ctor else deleted_assign):
+        return False
+    # The closing veto (round 3 review, F6): the dump spells `C&` and
+    # `const C&` alike, so `C(C&) = delete` beside a LIVE `C(const C&)`
+    # marks C deleted — a copy-shaped member of C the dump leaves UNMARKED
+    # means a usable copy exists and the site is real debt.
+    if cls in (live_ctor if is_ctor else live_assign):
+        return False
+    if ('(Reference (Struct %s))' % cls) in params[1:]:
+        return True                                                     # (i)
+    member = fn[len(owner) + 2:]
+    return (member in (ctor_names(owner) | {'operator='})               # (ii)
+            and len(params) == 2
+            and params[1] == '(Reference (Struct %s))' % owner)
+
+
+def param_type(text):
+    """`(Param other (Reference (Struct X)))` -> `(Reference (Struct X))`.
+
+    Trims to the type's OWN closing paren rather than to the end of the
+    line: a BODY-LESS function — and a deleted special member is exactly
+    that — closes on its last `(Param` line, so that line carries one extra
+    `)` and a naive `[:-1]` produced `(Reference (Struct X)))`, which
+    matched nothing (round 3: it unindexed every deleted copy member whose
+    class has no other member printed after it)."""
+    inner = text[len('(Param '):]
+    inner = re.sub(r'^[A-Za-z_][A-Za-z0-9_]*', '', inner).lstrip()
+    if not inner.startswith('('):
+        return ''
+    d = 0
+    for i, c in enumerate(inner):
+        if c == '(':
+            d += 1
+        elif c == ')':
+            d -= 1
+            if d == 0:
+                return inner[:i + 1]
+    return inner
+
 def load(path):
-    cur = None; dep = False
+    cur = None; dep = False; params = []; dele = False
     per_fn = collections.defaultdict(collections.Counter)
+    dead_fn = collections.defaultdict(collections.Counter)
     lam = collections.Counter()
     sites = {}
+    recs = []                       # (fn, params, reason, loc) — decided below
+    # classes whose copy ctor / copy assignment the dump SAYS is deleted
+    deleted_ctor = set(); deleted_assign = set()
+    # classes with a copy-shaped member the dump leaves UNMARKED (F6 veto)
+    live_ctor = set(); live_assign = set()
+
+    def close():
+        """Index the function just read: a class C copy ctor / copy assignment
+        carrying the ` deleted` token proves C has NO usable copy here; the
+        same shape WITHOUT the token proves a usable one exists (F6)."""
+        if cur is None or len(params) != 2:
+            return
+        owner = owner_of(cur)
+        if not owner or params[1] != '(Reference (Struct %s))' % owner:
+            return
+        member = cur[len(owner) + 2:]
+        if member in ctor_names(owner):
+            (deleted_ctor if dele else live_ctor).add(owner)
+        elif member == 'operator=':
+            (deleted_assign if dele else live_assign).add(owner)
+
     for line in open(path, errors='replace'):
-        m = re.match(r'^\s*\((?:Function|Class) (\S+)(.*)$', line)
+        m = re.match(r'^\s*\((?:Function|Class) ([^(].*?)\s*$', line)
         if m:
-            cur = m.group(1); dep = 'dependent-key' in m.group(2); continue
+            close()
+            # A templated name carries spaces; strip the trailing qualifier
+            # words instead of cutting at the first one — and read them,
+            # they carry the ` deleted` fact.
+            raw = m.group(1)
+            q = QUALIFIERS.search(raw)
+            quals = q.group(0) if q else ''
+            cur = QUALIFIERS.sub('', raw)
+            dep = 'dependent-key' in quals
+            dele = ' deleted' in quals
+            params = []
+            continue
+        t = line.strip()
+        if t.startswith('(Param ') and t.endswith(')'):
+            params.append(param_type(t)); continue
         p = re.search(r'\(Placeholder "([^"]*)"(?: @(\S+?))?\)', line)
         if p and cur is not None and not dep:
-            reason = p.group(1)
-            per_fn[cur][reason] += 1
-            if '__lambda_' in cur: lam[reason] += 1
-            if p.group(2): sites.setdefault((reason, p.group(2)), []).append(cur)
-    return per_fn, lam, sites
+            recs.append((cur, params, p.group(1), p.group(2)))
+    close()
+
+    for fn, prm, reason, loc in recs:
+        # #1398 — the eager-instantiation bucket, kept out of the debt.
+        if dead_site(fn, prm, reason, deleted_ctor, deleted_assign,
+                     live_ctor, live_assign):
+            dead_fn[fn][reason] += 1
+            continue
+        per_fn[fn][reason] += 1
+        if '__lambda_' in fn: lam[reason] += 1
+        if loc: sites.setdefault((reason, loc), []).append(fn)
+    return per_fn, lam, sites, dead_fn
 
 def main():
     if len(sys.argv) != 3:
         print(__doc__); sys.exit(2)
-    a_fn, a_lam, a_sites = load(sys.argv[1]); b_fn, b_lam, b_sites = load(sys.argv[2])
+    a_fn, a_lam, a_sites, a_dead = load(sys.argv[1])
+    b_fn, b_lam, b_sites, b_dead = load(sys.argv[2])
     tot = lambda d: sum(sum(c.values()) for c in d.values())
     print("concrete Placeholders: base=%d new=%d" % (tot(a_fn), tot(b_fn)))
+    print("[temp.inst]/3-dead (excluded from the verdict): base=%d new=%d"
+          % (tot(a_dead), tot(b_dead)))
     gained = []
     for fn in set(a_fn) | set(b_fn):
         d = b_fn.get(fn, collections.Counter()) - a_fn.get(fn, collections.Counter())
@@ -54,6 +231,16 @@ def main():
           % (len(non_lambda), len(gained)))
     for fn, d in sorted(non_lambda):
         for txt, n in d.items(): print("  +%d  %s  ||  %s" % (n, fn[:90], txt[:90]))
+    dead_gained = []
+    for fn in set(a_dead) | set(b_dead):
+        d = b_dead.get(fn, collections.Counter()) - a_dead.get(fn, collections.Counter())
+        if d: dead_gained.append((fn, d))
+    print("\n== 1d. [temp.inst]/3-dead functions gaining: %d — NOT a regression,"
+          " these bodies are never instantiated by [temp.inst]/3 (#1398)"
+          % len(dead_gained))
+    for fn, d in sorted(dead_gained)[:20]:
+        for txt, n in d.items(): print("  +%d  %s  ||  %s" % (n, fn[:90], txt[:90]))
+
     up = {k: b_lam[k] - a_lam[k] for k in b_lam if b_lam[k] > a_lam.get(k, 0)}
     print("\n== 2. closures' reason multiset: base=%d new=%d; reasons with MORE in new: %d"
           % (sum(a_lam.values()), sum(b_lam.values()), len(up)))

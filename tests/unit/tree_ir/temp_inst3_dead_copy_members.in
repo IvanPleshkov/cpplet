@@ -1,0 +1,51 @@
+// #1398 — cpplet instantiates EVERY member of a class-template instance
+// eagerly, where [temp.inst]/3 instantiates a member function only when it
+// is USED. With a MOVE-ONLY element the never-called members cannot be
+// lowered, and since #1337 the refused copy is a LOUD Placeholder instead
+// of a silent bitwise copy. This golden pins the two shapes the
+// `[temp.inst]/3-dead` census bucket recognises:
+//   (i)  `Box<M>::push(const M&)` — copies its own by-const-reference
+//        parameter, so no call to it can be well formed;
+//   (ii) `Box<M>::Box(const Box&)` / `operator=(const Box&)` — the
+//        instance's own copy members.
+// clang compiles this file (the members are never referenced); cpplet
+// lowers three dead bodies full of Placeholders and runs the program
+// anyway. When the members become LAZY, those bodies simply disappear
+// from this dump — nothing else here may change.
+//
+// This golden ALSO pins a SECOND, unrelated defect on purpose: the `v = t`
+// of `push` and the `v = o.v` of `operator=` lower to a bare
+// `(Call operator= …)` although `M::operator=(const M&)` is `= delete`d —
+// the assignment leg picks a deleted operator SILENTLY where the
+// constructor leg refuses loudly (#1399). When #1399 is fixed those two
+// calls become Placeholders and this golden must be re-blessed.
+struct M {
+    int* p;
+    M() : p(nullptr) {}
+    M(const M&) = delete;
+    M& operator=(const M&) = delete;
+    M(M&& o) : p(o.p) { o.p = nullptr; }
+    M& operator=(M&& o) { p = o.p; o.p = nullptr; return *this; }
+};
+
+template <class T>
+struct Box {
+    T v;
+    Box() {}
+    Box(T&& t) : v(static_cast<T&&>(t)) {}
+    Box(const Box& o) : v(o.v) {}                       // dead, shape (ii)
+    Box& operator=(const Box& o) { v = o.v; return *this; }  // dead, (ii)
+    // dead, shape (i): `T c = t` copies the by-const-reference parameter,
+    // which is what the census bucket recognises; `v = t` is #1399's silent
+    // deleted `operator=` and is pinned here too.
+    void push(const T& t) { T c = t; v = t; }
+    T& get() { return v; }
+};
+
+int main() {
+    int x = 7;
+    M m;
+    m.p = &x;
+    Box<M> b(static_cast<M&&>(m));
+    return *b.get().p == 7 ? 42 : 50;
+}
