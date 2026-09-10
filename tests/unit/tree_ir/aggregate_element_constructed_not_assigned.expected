@@ -153,7 +153,7 @@
                       (UnaryOp Deref
                         (VarRef this))))))
               (Throw)))))))
-  (Function Box::operator=
+  (Function Box::operator= deleted
     (Returns (Reference (Struct Box)))
     (Param this (Pointer (Struct Box)))
     (Param __other (Reference (Struct Box))))
