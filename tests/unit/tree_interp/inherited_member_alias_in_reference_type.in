@@ -1,0 +1,67 @@
+// #1283 gap 4a: a member alias the matched partial specialisation
+// INHERITS rather than declares.  `elem<I, pack<H, Tl...>>` derives
+// from `elem<I - 1, pack<Tl...>>` and only the `<0, …>` spec declares
+// `type`, so `typename elem<1, pack<char, int, long>>::type` had no
+// lowered type at all: the reference around it became the
+// `(Reference ?)` half-type, and the pointee never resolved.  This is
+// the shape of std::get<I>'s return type
+// (`const typename tuple_element<I, tuple<Types...>>::type&`).
+//
+// Every check goes THROUGH a reference to the inherited alias, so a
+// regression that turns the binding back into a by-value copy fails
+// here rather than silently.
+
+template <class... Ts> struct pack {};
+
+template <unsigned I, class T> struct elem;
+template <unsigned I, class H, class... Tl>
+struct elem<I, pack<H, Tl...>> : elem<I - 1, pack<Tl...>> {};
+template <class H, class... Tl>
+struct elem<0, pack<H, Tl...>> { using type = H; };
+
+// Reference PARAMETER whose pointee is the inherited alias.
+template <unsigned I, class... Ts>
+void bump(typename elem<I, pack<Ts...>>::type& slot) { slot = slot + 1; }
+
+// Reference RETURN whose pointee is the inherited alias.
+template <unsigned I, class... Ts>
+typename elem<I, pack<Ts...>>::type& pick(typename elem<I, pack<Ts...>>::type& a) {
+    return a;
+}
+
+struct Box { int v; int get() const { return v; } };
+
+// Reference parameter three hops deep in the base chain.
+template <unsigned I, class... Ts>
+int read(typename elem<I, pack<Ts...>>::type& v) { return static_cast<int>(v); }
+
+template <unsigned I, class... Ts>
+int call_through(typename elem<I, pack<Ts...>>::type& b) { return b.get(); }
+
+int main() {
+    int x = 10;
+    bump<0, int, char, long>(x);          // depth 0 — the declaring spec
+    if (x != 11) return 50;               // 50: depth-0 alias
+
+    bump<2, char, long, int>(x);          // depth 2 — inherited twice
+    if (x != 12) return 51;               // 51: inherited alias, by-ref write
+
+    int& r = pick<1, char, int, long>(x); // reference RETURN, inherited alias
+    r = 77;
+    if (x != 77) return 52;               // 52: the return was COPIED, not bound
+
+    x = 5;
+    if (read<3, char, char, char, int>(x) != 5) return 53;  // 53: depth 3
+
+    long y = 100;
+    bump<1, char, long>(y);               // a non-int element type
+    if (y != 101) return 54;              // 54: long element
+
+    // The DISCRIMINATING check: a member call through the reference
+    // needs the POINTEE, which the `(Reference ?)` half-type never
+    // had ("member-call on non-class type: (Reference ?).get").
+    Box bx; bx.v = 9;
+    if (call_through<1, int, Box>(bx) != 9) return 55;  // 55: pointee is a class
+
+    return 42;
+}

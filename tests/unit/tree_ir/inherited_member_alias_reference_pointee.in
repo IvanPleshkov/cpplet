@@ -1,0 +1,36 @@
+// #1283 gap 4a — the IR pin.  `elem<I, pack<H, Tl...>>` INHERITS its
+// `type` alias from `elem<I - 1, pack<Tl...>>`; only the `<0, …>` spec
+// declares it.  Before the fix `lower_type`'s `Cls<args>::member`
+// arm looked the leaf up in the matched partial spec's own BODY and
+// nowhere else, so `typename elem<1, pack<int, int>>::type` lowered to
+// nothing and every reference around it was minted as the
+// `(Reference ?)` half-type — the pointee-less shape #1283 is
+// removing.  This golden pins the pointee: `(Reference (Int 32
+// signed))` in the parameter and in the return type, at depth 0
+// (declared) and depth 1/2 (inherited).
+//
+// The `unsigned int` element at index 2 is here so a wrong base hop
+// shows up as a different pointee rather than as the same `int`.
+
+template <class... Ts> struct pack {};
+
+template <unsigned I, class T> struct elem;
+template <unsigned I, class H, class... Tl>
+struct elem<I, pack<H, Tl...>> : elem<I - 1, pack<Tl...>> {};
+template <class H, class... Tl>
+struct elem<0, pack<H, Tl...>> { using type = H; };
+
+template <unsigned I, class... Ts>
+typename elem<I, pack<Ts...>>::type& at(typename elem<I, pack<Ts...>>::type& t) {
+    return t;
+}
+
+int main() {
+    int a = 1;
+    long b = 2;
+    unsigned c = 3;
+    at<0, int, long, unsigned>(a);
+    at<1, int, long, unsigned>(b);
+    at<2, int, long, unsigned>(c);
+    return 0;
+}

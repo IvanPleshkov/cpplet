@@ -120,6 +120,77 @@ void Lowerer::mark_lower_type_cache_eligible(const Node& n) {
     }
 }
 
+// #1283 gap 4a — see the declaration in lower_internal.h.
+TypePtr Lowerer::member_alias_through_bases(const Node& spec_class_decl,
+                                            const SubstitutionMap& mapping,
+                                            const SubstitutionPackMap& packs,
+                                            std::string_view leaf) {
+    if (spec_class_decl.kind != NodeKind::ClassDecl) return nullptr;
+    if (qn_base_chase_depth_ >= 16) return nullptr;
+    ++qn_base_chase_depth_;
+    struct DepthGuard {
+        int* d;
+        ~DepthGuard() { --*d; }
+    } depth_guard{&qn_base_chase_depth_};
+
+    // `: B` parses as a single BaseSpec child; `: B, C` as a
+    // BaseSpecList of them.
+    std::vector<const Node*> bases;
+    for (const auto& c : spec_class_decl.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec) {
+            bases.push_back(c.get());
+        } else if (c->kind == NodeKind::BaseSpecList) {
+            for (const auto& b : c->children) {
+                if (b && b->kind == NodeKind::BaseSpec) bases.push_back(b.get());
+            }
+        }
+    }
+    TypePtr found = nullptr;
+    for (const Node* b : bases) {
+        if (b->children.empty() || !b->children[0]) continue;
+        SubstitutionResult sr = substitute(*b->children[0], mapping, packs);
+        if (!sr.ok || !sr.tree) continue;
+        // The base must name a class TEMPLATE for the leaf to be
+        // reachable through the same arm: a plain NameRef base has no
+        // member-alias chase to run (the instance-scope path above
+        // already covers it).
+        Node qn;
+        qn.kind = NodeKind::QualifiedName;
+        qn.start_loc = b->start_loc;
+        qn.end_loc = b->end_loc;
+        if (sr.tree->kind == NodeKind::TemplateId) {
+            qn.children.push_back(std::move(sr.tree));
+        } else if (sr.tree->kind == NodeKind::QualifiedName
+                   && !sr.tree->children.empty()
+                   && sr.tree->children.back()
+                   && sr.tree->children.back()->kind == NodeKind::TemplateId) {
+            // `ns::Base<args>` — keep the whole path, the arm only
+            // reads the last two components.
+            for (auto& c : sr.tree->children) qn.children.push_back(std::move(c));
+        } else {
+            continue;
+        }
+        auto leaf_node = std::make_unique<Node>();
+        leaf_node->kind = NodeKind::NameRef;
+        leaf_node->text = leaf;
+        leaf_node->start_loc = b->start_loc;
+        leaf_node->end_loc = b->end_loc;
+        qn.children.push_back(std::move(leaf_node));
+        // [class.member.lookup]/6 (the review's probe b): the member found
+        // in TWO bases with DIFFERENT types is ambiguous — clang rejects —
+        // so every base at this level is chased and a second, different
+        // answer REFUSES (nullptr → the caller's loud path), never "the
+        // first base wins". The arena interns, so pointer equality is
+        // type identity.
+        if (TypePtr r = lower_type(qn)) {
+            if (found && found != r) return nullptr;
+            found = r;
+        }
+    }
+    return found;
+}
+
 TypePtr Lowerer::lower_type(const Node& t) {
     // Memoise (AST node, current_scope_) → Type. The chase loops
     // inside `lower_type_impl` recursively re-enter for shared
@@ -854,6 +925,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                         break;
                                     }
                                 }
+                                bool own_leaf_found = false;
                                 if (sbody) {
                                     for (const auto& m : sbody->children) {
                                         if (!m) continue;
@@ -874,6 +946,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                             target = m->children[0].get();
                                         }
                                         if (!target) continue;
+                                        own_leaf_found = true;
                                         SubstitutionResult sr =
                                             substitute(*target,
                                                         sm.spec_mapping);
@@ -883,6 +956,23 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                             }
                                         }
                                         break;
+                                    }
+                                }
+                                // #1283 gap 4a — the spec may INHERIT
+                                // the leaf instead of declaring it
+                                // (`tuple_element<I, tuple<Head,
+                                // Tail...>> : tuple_element<I - 1,
+                                // tuple<Tail...>>`). Own members hide
+                                // inherited ones, so this runs only
+                                // when the spec's own body had none.
+                                if (!own_leaf_found) {
+                                    if (TypePtr inherited =
+                                            member_alias_through_bases(
+                                                *sm.spec->ast_node,
+                                                sm.spec_mapping,
+                                                sm.spec_pack_mapping,
+                                                leaf)) {
+                                        return inherited;
                                     }
                                 }
                             }

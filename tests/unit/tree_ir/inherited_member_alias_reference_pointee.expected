@@ -1,0 +1,137 @@
+(Module
+  (Class elem<0, pack<int, long int, unsigned int>>
+    (Methods ~elem<0, pack<int, long int, unsigned int>>))
+  (Class pack<int, long int, unsigned int>
+    (Methods ~pack<int, long int, unsigned int>))
+  (Class elem<1, pack<int, long int, unsigned int>>
+    (Field elem<0, pack<long int, unsigned int>> (Struct elem<0, pack<long int, unsigned int>>))
+    (Methods ~elem<0, pack<long int, unsigned int>> ~elem<1, pack<int, long int, unsigned int>>))
+  (Class elem<2, pack<int, long int, unsigned int>>
+    (Field elem<1, pack<long int, unsigned int>> (Struct elem<1, pack<long int, unsigned int>>))
+    (Methods ~elem<0, pack<unsigned int>> ~elem<1, pack<long int, unsigned int>> ~elem<2, pack<int, long int, unsigned int>>))
+  (Class elem<0, pack<long int, unsigned int>>
+    (Methods ~elem<0, pack<long int, unsigned int>>))
+  (Class pack<long int, unsigned int>
+    (Methods ~pack<long int, unsigned int>))
+  (Class elem<1, pack<long int, unsigned int>>
+    (Field elem<0, pack<unsigned int>> (Struct elem<0, pack<unsigned int>>))
+    (Methods ~elem<0, pack<unsigned int>> ~elem<1, pack<long int, unsigned int>>))
+  (Class elem<0, pack<unsigned int>>
+    (Methods ~elem<0, pack<unsigned int>>))
+  (Class pack<unsigned int>
+    (Methods ~pack<unsigned int>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Int 32 signed))
+    (Local b (Int 64 signed))
+    (Local c (Int 32 unsigned))
+    (Body
+      (Block
+        (VarDecl a
+          (IntConst 1))
+        (VarDecl b
+          (IntConst 2))
+        (VarDecl c
+          (IntConst 3))
+        (ExprStmt
+          (Call at<0, int, long int, unsigned int>
+            (UnaryOp AddrOf
+              (VarRef a))))
+        (ExprStmt
+          (Call at<1, int, long int, unsigned int>
+            (UnaryOp AddrOf
+              (VarRef b))))
+        (ExprStmt
+          (Call at<2, int, long int, unsigned int>
+            (UnaryOp AddrOf
+              (VarRef c))))
+        (Return
+          (IntConst 0)))))
+  (Function at<0, int, long int, unsigned int>
+    (Returns (Reference (Int 32 signed)))
+    (Param t (Reference (Int 32 signed)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (VarRef t))))))
+  (Function at<1, int, long int, unsigned int>
+    (Returns (Reference (Int 64 signed)))
+    (Param t (Reference (Int 64 signed)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (VarRef t))))))
+  (Function at<2, int, long int, unsigned int>
+    (Returns (Reference (Int 32 unsigned)))
+    (Param t (Reference (Int 32 unsigned)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (VarRef t))))))
+  (Function elem<0, pack<int, long int, unsigned int>>::~elem<0, pack<int, long int, unsigned int>>
+    (Returns (Void))
+    (Param this (Pointer (Struct elem<0, pack<int, long int, unsigned int>>)))
+    (Body
+      (Block)))
+  (Function pack<int, long int, unsigned int>::~pack<int, long int, unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct pack<int, long int, unsigned int>)))
+    (Body
+      (Block)))
+  (Function elem<1, pack<int, long int, unsigned int>>::~elem<1, pack<int, long int, unsigned int>>
+    (Returns (Void))
+    (Param this (Pointer (Struct elem<1, pack<int, long int, unsigned int>>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~elem<0, pack<long int, unsigned int>>
+            (UnaryOp AddrOf
+              (FieldAccess elem<1, pack<int, long int, unsigned int>>.elem<0, pack<long int, unsigned int>>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function elem<2, pack<int, long int, unsigned int>>::~elem<2, pack<int, long int, unsigned int>>
+    (Returns (Void))
+    (Param this (Pointer (Struct elem<2, pack<int, long int, unsigned int>>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~elem<1, pack<long int, unsigned int>>
+            (UnaryOp AddrOf
+              (FieldAccess elem<2, pack<int, long int, unsigned int>>.elem<1, pack<long int, unsigned int>>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function elem<0, pack<long int, unsigned int>>::~elem<0, pack<long int, unsigned int>>
+    (Returns (Void))
+    (Param this (Pointer (Struct elem<0, pack<long int, unsigned int>>)))
+    (Body
+      (Block)))
+  (Function pack<long int, unsigned int>::~pack<long int, unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct pack<long int, unsigned int>)))
+    (Body
+      (Block)))
+  (Function elem<1, pack<long int, unsigned int>>::~elem<1, pack<long int, unsigned int>>
+    (Returns (Void))
+    (Param this (Pointer (Struct elem<1, pack<long int, unsigned int>>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~elem<0, pack<unsigned int>>
+            (UnaryOp AddrOf
+              (FieldAccess elem<1, pack<long int, unsigned int>>.elem<0, pack<unsigned int>>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function elem<0, pack<unsigned int>>::~elem<0, pack<unsigned int>>
+    (Returns (Void))
+    (Param this (Pointer (Struct elem<0, pack<unsigned int>>)))
+    (Body
+      (Block)))
+  (Function pack<unsigned int>::~pack<unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct pack<unsigned int>)))
+    (Body
+      (Block)))
+  (Entry main))

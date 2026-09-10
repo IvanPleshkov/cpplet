@@ -1232,6 +1232,33 @@ private:
 
     TypePtr lower_type(const Node& t);
     TypePtr lower_type_impl(const Node& t);
+    // #1283 gap 4a — the INHERITED half of `Cls<args>::member_type`.
+    // `lower_type_impl`'s QualifiedName arm resolves the leaf either
+    // in the instance's class scope or, when no instance exists, in
+    // the matched partial specialisation's BODY. Neither sees a
+    // member the spec inherits: `tuple_element<I, tuple<Head,
+    // Tail...>> : tuple_element<I - 1, tuple<Tail...>>` declares
+    // `type` in NO body at all — only the `<0, …>` spec does — so
+    // `typename tuple_element<1, tuple<int,int,int>>::type` (the
+    // pointee of std::get<1>'s return type) had no type and the
+    // reference around it became the `(Reference ?)` half-type C2
+    // (#1283) is removing.
+    //
+    // Given the matched spec's ClassDecl and the picker's bindings,
+    // substitute each BaseSpec's type with them and re-enter
+    // `lower_type` on the synthetic `<substituted base>::leaf` —
+    // which re-runs the whole arm (instance scope first, then the
+    // spec fallback, then this walk again), so an arbitrarily deep
+    // recursive chain resolves. Own members HIDE inherited ones, so
+    // the caller must have missed in the body first.
+    // `qn_base_chase_depth_` bounds it: the synthetic nodes are
+    // fresh addresses every hop, so `lower_type`'s (node, scope)
+    // occurs-check cannot see the cycle.
+    TypePtr member_alias_through_bases(const Node& spec_class_decl,
+                                       const SubstitutionMap& mapping,
+                                       const SubstitutionPackMap& packs,
+                                       std::string_view leaf);
+    int qn_base_chase_depth_ = 0;
     // [dcl.fct]/5 parameter type adjustment: a parameter declared as
     // `T a[N]` (or `T a[]`) has type `T*`. The caller side already
     // decays the argument (`&arr[0]`), so leaving the callee's slot
