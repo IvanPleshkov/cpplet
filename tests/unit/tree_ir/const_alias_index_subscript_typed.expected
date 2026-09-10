@@ -1,0 +1,74 @@
+(Module
+  (Class Box
+    (Field d (Array (Int 32 signed) 4))
+    (Methods operator[] ~Box))
+  (Function Box::operator[]
+    (Returns (Reference (Int 32 signed)))
+    (Param this (Pointer (Struct Box)))
+    (Param i (Int 64 unsigned))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (Subscript
+              (FieldAccess Box.d
+                (UnaryOp Deref
+                  (VarRef this)))
+              (LValueToRValue
+                (VarRef i))))))))
+  (Function f
+    (Returns (Int 32 signed))
+    (Param i (Int 64 unsigned))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (Convert
+              (LValueToRValue
+                (VarRef i)))
+            (IntConst 1))))))
+  (Function probe
+    (Returns (Int 32 signed))
+    (Local b (Struct Box))
+    (Local k (Int 8 unsigned))
+    (Local v (Reference (Int 32 signed)))
+    (Local n (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl b
+          (null))
+        (VarDecl k
+          (IntConst 1))
+        (VarDecl v
+          (Call operator[]
+            (UnaryOp AddrOf
+              (VarRef b))
+            (LValueToRValue
+              (VarRef k))))
+        (ExprStmt
+          (Assign
+            (VarRef v)
+            (IntConst 7)))
+        (VarDecl n
+          (Call f
+            (LValueToRValue
+              (VarRef k))))
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (Subscript
+                (FieldAccess Box.d
+                  (VarRef b))
+                (IntConst 1)))
+            (LValueToRValue
+              (VarRef n))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Box
+              (UnaryOp AddrOf
+                (VarRef b))))))))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block))))

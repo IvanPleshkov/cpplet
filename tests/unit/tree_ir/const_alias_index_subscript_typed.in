@@ -1,0 +1,24 @@
+// #1283 (C2 gap 4b) — the TYPE pin for the shape above, std-free: a
+// `const`-qualified alias index must leave the SubscriptExpr pinned to
+// `Box::operator[](std::size_t)`, so `auto& v` deduces and the local
+// is `(Reference (Int 32 signed))`, not the half-type `(Reference ?)`.
+// The `f(k)` call is the control: a plain call always ranked this
+// argument, only the operator path refused it.
+using u8 = unsigned char;
+using usize = unsigned long;
+
+struct Box {
+    int d[4];
+    int& operator[](usize i) { return d[i]; }
+};
+
+int f(usize i) { return static_cast<int>(i) + 1; }
+
+int probe() {
+    Box b{};
+    const u8 k = 1;
+    auto& v = b[k];
+    v = 7;
+    auto n = f(k);
+    return b.d[1] + n;
+}

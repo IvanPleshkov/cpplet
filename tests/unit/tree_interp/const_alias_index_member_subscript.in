@@ -1,0 +1,26 @@
+// #1283 (C2 gap 4b) — a `const`-qualified ALIAS index at an overloaded
+// `operator[]`. `strip_const` peels the argument's top-level const,
+// the alias peel then reveals `unsigned char`, and ranking it against
+// `array<T,N>::operator[](size_type)` is an integral CONVERSION — the
+// rank the alias-peel gate used to refuse. With no viable candidate
+// the SubscriptExpr was never pinned, `infer_type` answered null, and
+// `auto& v = a[k]` kept the bare `auto` anchor: `(Reference ?)`, the
+// half-type of #1283. The reference bit alone carried the binding, so
+// the member call on it lowered to a Placeholder and TRAPPED.
+#include <array>
+#include <vector>
+
+using u8 = unsigned char;
+
+int main() {
+    std::array<std::vector<int>, 4> a{};
+    const u8 k = 1;
+    auto& v = a[k];
+    v.push_back(7);
+    if (a[1].size() != 1) return 50;   // 50: the binding was a copy
+    if (a[1][0] != 7) return 51;       // 51: the element did not update
+    const u8 j = 2;
+    a[j].push_back(9);                 // the same index through a call
+    if (a[2].size() != 1) return 52;   // 52: direct member call lost it
+    return 42;
+}

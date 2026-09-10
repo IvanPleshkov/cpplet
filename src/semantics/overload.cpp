@@ -1538,6 +1538,38 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                                               arg_is_lvalue);
                     --peel_depth;
                     if (r != kRankIncompat && r < kRankConversion) return r;
+                    // #1283 — ONE exception to the gate above, and it
+                    // is not a leniency: `strip_const` peeled exactly
+                    // the ARGUMENT's TOP-LEVEL const (that is what
+                    // `&a != &arg_type` means), and a BY-VALUE
+                    // parameter copy-initialises from the argument,
+                    // which drops precisely that qualifier
+                    // ([dcl.init]/(16.6.2); a prvalue of non-class
+                    // type is cv-unqualified, [expr.type]/2). So for
+                    // a FUNDAMENTAL peeled type against a non-
+                    // reference parameter NOTHING is lost and the
+                    // full conversion ladder is legal — the gate's
+                    // chrono lesson is about a CLASS shape whose
+                    // mismatch falls into the lenient
+                    // kRankConversion fallback, and both extra
+                    // conditions keep that shape out.
+                    //
+                    // Without this, `const std::uint8_t k = …;
+                    // a[k]` found NO viable `array<T,N>::operator[]
+                    // (size_type)` — `unsigned char` → `unsigned
+                    // long` is an integral CONVERSION, exactly the
+                    // rank the gate refuses — so the SubscriptExpr
+                    // was never pinned, `infer_type` answered null
+                    // and `auto& v = a[k]` stayed the bare `auto`
+                    // anchor, i.e. `(Reference ?)`: the half-type
+                    // #1283 is about. cpplet's own
+                    // `ChildList::insert / erase_tomb /
+                    // refresh_kind` are that shape.
+                    if (r != kRankIncompat
+                        && peeled_a->kind == NodeKind::BuiltinType
+                        && param_type.kind != NodeKind::ReferenceType) {
+                        return r;
+                    }
                 }
             }
         }
