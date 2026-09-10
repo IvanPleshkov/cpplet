@@ -1,0 +1,15 @@
+// #1283 gap 4h across a --program merge: the member-template instance
+// of `traits<alloc<int>>` is requested from BOTH TUs with a
+// `decltype(local)` argument, and its `Alloc&` parameter must lower in
+// each. Before the fix the parameter was `(Reference ?)` and the
+// member call trapped.
+#include "aux_1283_member_template_decltype.h"
+
+int main() {
+    int i = 0;
+    alloc<decltype(i)> a{0, 30};
+    if (traits<alloc<decltype(i)>>::plain(a) != 30) return 50;   // 50
+    if (traits<alloc<decltype(i)>>::one(a, 4) != 34) return 51;  // 51
+    if (aux_use() != 7) return 52;                               // 52
+    return 42;
+}

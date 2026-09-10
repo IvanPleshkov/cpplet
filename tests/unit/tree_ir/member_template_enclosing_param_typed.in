@@ -1,0 +1,27 @@
+// #1283 gap 4h — the parameter spelled with the ENCLOSING class
+// template's parameter (`Alloc&`) must lower in a MEMBER TEMPLATE
+// instance exactly as it does in the class's non-template members,
+// even when the class's own template argument contains an expression
+// (`decltype(i)` over a function-local `i`). Before the fix
+// `traits<alloc<int>>::tmpl<int>` lowered `(Param a (Reference ?))`
+// while `traits<alloc<int>>::plain` lowered
+// `(Param a (Reference (Struct alloc<int>)))` — substitute.cpp's [E1]
+// pin policy dropped the `resolved_decl` on the `i` inside the
+// already-concrete `decltype(i)` while binding the member template's
+// own `T`, and the instance-scope re-resolution cannot see `i`.
+template <class U> struct alloc { U u; };
+
+template <class Alloc>
+struct traits {
+    static void plain(Alloc& a) { (void)a; }
+    template <class T>
+    static void tmpl(Alloc& a, T p) { (void)a; (void)p; }
+};
+
+int main() {
+    int i = 0;
+    alloc<decltype(i)> a{0};
+    traits<alloc<decltype(i)>>::plain(a);
+    traits<alloc<decltype(i)>>::tmpl(a, 3);
+    return 42;
+}

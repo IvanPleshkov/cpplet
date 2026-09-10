@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1283_member_template_decltype.cpp
+-I
+tests/unit/program

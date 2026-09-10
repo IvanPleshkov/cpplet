@@ -460,18 +460,44 @@ NodePtr walk(const Node& subtree,
                 // constraint evaluator dispatches CPO calls
                 // structurally via the callee's `resolved_decl`, so
                 // pinning it through substitute lets the substituted
-                // concept body retain that handle. Local variables
-                // and function parameters never reach this code
-                // path with `resolved_decl` set (they're re-bound
-                // at instance scope), so the broader category is
-                // safe to propagate here.
-                if (subtree.resolved_decl->owning_scope
-                    && (subtree.resolved_decl->owning_scope->kind
-                            == ScopeKind::Namespace
-                        || subtree.resolved_decl->owning_scope->kind
-                            == ScopeKind::Global)) {
-                    out->resolved_decl = subtree.resolved_decl;
-                }
+                // concept body retain that handle.
+                //
+                // #1283 gap 4h: the old comment here claimed "local
+                // variables and function parameters never reach this
+                // code path with `resolved_decl` set (they're re-bound
+                // at instance scope)", and restricted the carry to
+                // Namespace / Global owning scopes on that basis. They
+                // DO reach it, and they are re-bound at instance scope
+                // only when the instance scope can SEE them — which is
+                // exactly what a `decltype(i)` template argument
+                // cannot rely on. `traits<alloc<decltype(i)>>` with a
+                // function-local `i` splices the argument node (pin
+                // intact, `deep_copy`, [E1]-exempt) into the class
+                // instance; the class instance's MEMBER TEMPLATE then
+                // goes through this walk to bind its own `T` / `Args`,
+                // the already-concrete `decltype(i)` inside the
+                // `Alloc&` parameter is copied node by node, the pin on
+                // `i` is dropped here, and the instance-scope
+                // re-resolution looks `i` up from inside
+                // `allocator_traits<…>` where no `i` exists. The type
+                // never lowers again: `(Param a (Reference ?))` in
+                // `allocator_traits<allocator<int>>::construct<int,
+                // int>` while the class's NON-template `allocate`
+                // keeps `(Reference (Struct allocator<int>))`.
+                //
+                // `pin_survives_boundary` above is the whole test and
+                // it is already the right one: the declaration is not
+                // dependent and its owning scope is not inside ANY
+                // template, so it names ONE entity for every instance
+                // — the primary's own locals and parameters, the case
+                // the restriction was defending against, live in a
+                // scope inside the template and are refused there.
+                // Re-binding such a name at the instance scope can
+                // only find a DIFFERENT entity or nothing at all, so
+                // carrying the pin is strictly better than dropping
+                // it, at namespace, class (static data member) and
+                // block scope alike.
+                out->resolved_decl = subtree.resolved_decl;
                 break;
             default:
                 break;

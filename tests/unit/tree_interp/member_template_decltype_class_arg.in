@@ -1,0 +1,113 @@
+// #1283 gap 4h — a class-template argument that CONTAINS an expression
+// (`decltype(i)` over a function-local `i`) kept its name pin in the
+// class instance but lost it in every MEMBER TEMPLATE instance of that
+// class, so a parameter spelled with the enclosing class's parameter
+// (`Alloc&`) lowered to `(Reference ?)` while the class's non-template
+// members lowered `(Reference (Struct alloc<int>))`.
+struct Tag { int t; };
+
+template <class U>
+struct alloc {
+    U u;
+    int tag;
+};
+
+template <class Alloc>
+struct traits {
+    int seed;
+
+    static int plain(Alloc& a) { return a.tag; }
+
+    template <class T>
+    static int one(Alloc& a, T p) { return a.tag + static_cast<int>(p); }
+
+    template <class T, class... Args>
+    static constexpr int pack(Alloc& a, T* p, Args&&... args) {
+        return a.tag + *p + static_cast<int>(sizeof...(args));
+    }
+
+    template <class T>
+    int mem(Alloc& a, T p) { return seed + a.tag + static_cast<int>(p); }
+
+    template <class Alloc2>
+    static int shadowy(Alloc& a, Alloc2& b) { return a.tag + b.tag; }
+
+    struct nested {
+        template <class T>
+        static int deep(Alloc& a, T p) { return a.tag * 2 + static_cast<int>(p); }
+    };
+};
+
+template <class A2, class B2>
+struct two {
+    template <class T>
+    static int f(A2& a, B2& b, T p) {
+        return a.tag + b.tag + static_cast<int>(p);
+    }
+};
+
+// Called from a NAMESPACE-scope function (not from another instance).
+template <class Alloc>
+int from_namespace(Alloc& a) { return traits<Alloc>::one(a, 5); }
+
+// Called from another INSTANCE's member.
+template <class T, class Allocator = alloc<T>>
+struct box {
+    Allocator al;
+    int call(T v) { return traits<Allocator>::one(al, v); }
+};
+
+int main() {
+    int i = 0;
+    double d = 0;
+
+    alloc<decltype(i)> ai{0, 10};
+    alloc<decltype(d)> ad{0.0, 20};
+    Tag tg{0};
+
+    // The non-template member is the control: it lowered on main too.
+    if (traits<alloc<decltype(i)>>::plain(ai) != 10) return 50;   // 50
+
+    // The member template: `Alloc&` must lower to `alloc<int>&`.
+    if (traits<alloc<decltype(i)>>::one(ai, 3) != 13) return 51;   // 51
+
+    // The SAME member template a second time, other argument.
+    if (traits<alloc<decltype(i)>>::one(ai, 2.75) != 12) return 52; // 52
+
+    // A different enclosing instance of the same primary.
+    if (traits<alloc<decltype(d)>>::one(ad, 4) != 24) return 53;   // 53
+
+    // Explicit template arguments through `::template` are NOT covered
+    // here: `traits<alloc<decltype(i)>>::template one<int>(ai, 7)` is a
+    // SEPARATE pre-existing gap (the qualifier's key is spelled
+    // `traits<...>` and the callee never resolves) — same on the
+    // pre-fix binary, see run/local/1283h/x2.cpp.
+
+    // A pack, `constexpr`, and a `T*` parameter alongside `Alloc&`.
+    int cell = 1;
+    if (traits<alloc<decltype(i)>>::pack(ai, &cell, 1, 2, 3) != 14) return 55; // 55
+
+    // A NON-static member template of the instance.
+    traits<alloc<decltype(i)>> tr{100};
+    if (tr.mem(ai, 6) != 116) return 56;                          // 56
+
+    // A member template whose own parameter is named like the class's.
+    alloc<decltype(d)> other{0.0, 9};
+    if (traits<alloc<decltype(i)>>::shadowy(ai, other) != 19) return 57; // 57
+
+    // A member template of a NESTED class of the instance.
+    if (traits<alloc<decltype(i)>>::nested::deep(ai, 1) != 21) return 58; // 58
+
+    // TWO class parameters, both spelled through decltype.
+    if (two<alloc<decltype(i)>, alloc<decltype(d)>>::f(ai, ad, 2) != 32) return 59; // 59
+
+    // Called from a namespace-scope function template.
+    if (from_namespace(ai) != 15) return 60;                      // 60
+
+    // Called from another instance's member.
+    box<decltype(i)> b{{0, 30}};
+    if (b.call(2) != 32) return 61;                               // 61
+
+    (void)tg;
+    return 42;
+}

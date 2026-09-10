@@ -1,0 +1,68 @@
+(Module
+  (Class alloc<int>
+    (Field u (Int 32 signed))
+    (Methods ~alloc<int>))
+  (Class traits<alloc<int>>
+    (Methods plain ~traits<alloc<int>>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local i (Int 32 signed))
+    (Local a (Struct alloc<int>))
+    (Body
+      (Block
+        (VarDecl i
+          (IntConst 0))
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (FieldAccess alloc<int>.u
+                (VarRef a))
+              (IntConst 0))))
+        (ExprStmt
+          (Call plain
+            (UnaryOp AddrOf
+              (VarRef a))))
+        (ExprStmt
+          (Call traits<alloc<int>>::tmpl<int>
+            (UnaryOp AddrOf
+              (VarRef a))
+            (IntConst 3)))
+        (Return
+          (IntConst 42))
+        (Cleanup
+          (ExprStmt
+            (Call ~alloc<int>
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function traits<alloc<int>>::plain
+    (Returns (Void))
+    (Param a (Reference (Struct alloc<int>)))
+    (Body
+      (Block
+        (ExprStmt
+          (LValueToRValue
+            (VarRef a))))))
+  (Function traits<alloc<int>>::tmpl<int>
+    (Returns (Void))
+    (Param a (Reference (Struct alloc<int>)))
+    (Param p (Int 32 signed))
+    (Body
+      (Block
+        (ExprStmt
+          (LValueToRValue
+            (VarRef a)))
+        (ExprStmt
+          (LValueToRValue
+            (VarRef p))))))
+  (Function alloc<int>::~alloc<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct alloc<int>)))
+    (Body
+      (Block)))
+  (Function traits<alloc<int>>::~traits<alloc<int>>
+    (Returns (Void))
+    (Param this (Pointer (Struct traits<alloc<int>>)))
+    (Body
+      (Block)))
+  (Entry main))
