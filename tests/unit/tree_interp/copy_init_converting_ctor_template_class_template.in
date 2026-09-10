@@ -1,0 +1,44 @@
+// #1401 — the same var-decl copy-init leg, with the converting ctor
+// TEMPLATE living on a class TEMPLATE and taking an xvalue of a
+// DIFFERENT specialisation of that same template. This is the
+// `unique_ptr<B> b = std::move(unique_ptr<D>)` /
+// `shared_ptr<B> = std::move(unique_ptr<D>)` shape, reduced to no
+// std/ header at all.
+//
+// Before the fix the deduction source handed to
+// `try_instantiate_ctor_template` was the VarDecl node, so nothing
+// deduced, no ctor was picked, and the `Ptr<D>` image was stored
+// bitwise into the `Ptr<B>` slot: the ctor body never ran, so the
+// source was never nulled and both pointers aliased the same object.
+struct B { int v; };
+struct D : B { };
+
+int n = 0;
+
+template <class T> struct Ptr {
+    T* p;
+    Ptr() : p(0) {}
+    explicit Ptr(T* q) : p(q) {}
+    Ptr(Ptr&& o) : p(o.p) { o.p = 0; n = n + 1000; }
+    template <class U> Ptr(Ptr<U>&& o) : p(o.p) { o.p = 0; n = n + 1; }
+};
+
+int main() {
+    D d; d.v = 5;
+    Ptr<D> up(&d);
+    Ptr<B> b = static_cast<Ptr<D>&&>(up);
+    if (n != 1) return 50;          // 50: the converting ctor template never ran
+    if (up.p != 0) return 51;       // 51: the source was not moved from
+    if (b.p == 0) return 52;        // 52: the target is null
+    if (b.p->v != 5) return 53;     // 53: wrong payload
+
+    // The SAME specialisation still takes the concrete move ctor, not
+    // the template ([over.match.best]/2.4 on an identical signature).
+    D d2; d2.v = 9;
+    Ptr<D> up2(&d2);
+    Ptr<D> b2 = static_cast<Ptr<D>&&>(up2);
+    if (n != 1001) return 54;       // 54: the move ctor was not the pick
+    if (up2.p != 0) return 55;      // 55: the source was not moved from
+    if (b2.p->v != 9) return 56;    // 56: wrong payload
+    return 42;
+}

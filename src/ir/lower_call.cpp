@@ -4146,6 +4146,25 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
 // gone; the other null-`current_fn_` site (`emit_aggregate_nsdmi_
 // assigns`) reaches this only with SCALAR targets, which the caller's
 // Struct check declines before the call.
+// #1401 — [class.copy.ctor]/5 / [class.copy.assign]/5: "A member
+// function template is never instantiated to produce such a constructor
+// signature", i.e. the copy or move constructor of its own class. True
+// when `f`'s single user parameter designates `cls` — `cls`, `cls&` or
+// `cls&&`, any cv — which is exactly the signature a template may not
+// supply. Judged on the `Class*` the INSTANTIATED parameter carries,
+// because `Class::name` is not yet spelled while the lowerer runs
+// (`Lowerer::qualify_class_names` fills it later), so a name comparison
+// here reads unset storage.
+// Exactly one user parameter (`params[0]` is `this`): a ctor template
+// that deduced a longer parameter list is not the copy/move signature.
+static bool ctor_signature_is_copy_or_move(const Function& f,
+                                           const Class* cls) {
+    if (!cls || f.params.size() != 2 || !f.params[1]) return false;
+    TypePtr pt = f.params[1]->type;
+    if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+    return pt && pt->kind == TypeKind::Struct && pt->class_def == cls;
+}
+
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
                                    ConvInit init_ctx, const Node* arg_ast,
@@ -4386,6 +4405,38 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             ctor_args.children.push_back(deep_copy(deduce_src));
             ctor = try_instantiate_ctor_template(class_t->class_def,
                                                  ctor_args, deduce_src);
+            // #1401 — [class.copy.ctor]/5: "A member function template
+            // is never instantiated to produce such a constructor
+            // signature". If the deduction just produced one anyway,
+            // UNDO it: the instance was appended to `cls->methods` by
+            // `try_instantiate_ctor_template` as a side effect, and
+            // leaving it there is what breaks the class. Judged on the
+            // instantiated parameter's `Class*` — the only identity
+            // available in this phase, since `Class::name` is not yet
+            // spelled when the lowerer runs.
+            //
+            // The identity gate at the top of this function already
+            // declines an ARGUMENT whose class IS the target's, so this
+            // only ever fires where two DISTINCT `Class*` denote one
+            // type (the alias-keyed duplicate instance of the #1024
+            // family): `auto it = block->cleanup.rbegin();` deduced
+            // `template<class U> reverse_iterator(const
+            // reverse_iterator<U>&)` into the copy constructor's own
+            // signature and registered it on
+            // `reverse_iterator<unique_ptr<IrNode>*>`, after which the
+            // ownership funnel's copy pick (lower_byval.cpp,
+            // `ConsumerKind::VarDeclInit`) no longer found a callable
+            // copy and replaced a working bitwise copy with
+            // "initializer of reverse_iterator<…>: no callable copy
+            // constructor" in `operator++(int)` / `operator--(int)`.
+            if (ctor && ctor_signature_is_copy_or_move(*ctor,
+                                                       class_t->class_def)) {
+                auto& ms = class_t->class_def->methods;
+                for (std::size_t i = ms.size(); i-- > 0;) {
+                    if (ms[i] == ctor) { ms.erase(ms.begin() + (long)i); break; }
+                }
+                ctor = nullptr;
+            }
             if (!ctor) ctor_tmpl_conv_misses_.insert(key);
         }
     }

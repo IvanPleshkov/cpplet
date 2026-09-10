@@ -4667,11 +4667,30 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     // the xvalue its Reference type otherwise spells.
                     vd_cat = InitCategory::Lvalue;
                 }
+                // #1401 — and the DEDUCTION SOURCE is the initialiser,
+                // not the declarator. `convert_arg_via_ctor`'s #776
+                // ctor-TEMPLATE rescue deduces against `arg_ast ? *arg_ast
+                // : src`, and this leg was the one caller still passing
+                // nullptr, so `src` — the VarDecl NODE — reached
+                // `try_instantiate_ctor_template` as the sole synthesized
+                // argument. `infer_type` on a VarDecl yields nothing a
+                // parameter can deduce from, so `deduce_template_args`
+                // failed and NO ctor was picked: `TBox t = static_cast<M&&
+                // >(m);` with `template<class U> TBox(U&&)` left the `M`
+                // image in `t`'s slot and never ran the ctor body (the
+                // value read back right only by layout luck). The CALL
+                // route (#1086) and the RETURN route already hand the
+                // argument EXPRESSION here; `n.children[2]` is this
+                // declarator's initialiser — the same node `vd_ctx` and
+                // `ctor_pick_arg_type` just above already read — so the
+                // three routes now deduce from the same datum. `src`
+                // stays `n` for every location and diagnostic.
                 maybe_convert_arg_via_ctor(init, v_ptr->type, n,
                                            /*bind_reference=*/false,
                                            /*allow_class_arg=*/true,
                                            ConvInit::Copy,
-                                           /*arg_ast=*/nullptr, vd_cat);
+                                           /*arg_ast=*/n.children[2].get(),
+                                           vd_cat);
             }
             // #650 — `B val = static_cast<B&>(d);`. The reference-cast
             // lowering (lower_expr's NamedCast branch) yields a MARKED

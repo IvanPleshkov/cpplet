@@ -1,0 +1,94 @@
+// #1401 — COPY-initialisation of a class from an XVALUE of an
+// unrelated class runs a converting constructor TEMPLATE.
+//
+// #1391 taught the var-decl leg (lower_stmt.cpp, #649) to reach a
+// CONCRETE converting ctor for a class glvalue; the ctor-TEMPLATE
+// rescue behind it (`convert_arg_via_ctor`, #776) deduces against
+// `arg_ast ? *arg_ast : src`, and this leg was the one caller still
+// passing `arg_ast = nullptr`. `src` is the VarDecl NODE, which
+// deduces nothing, so NO ctor was picked at all and the source's
+// bitwise image was dropped into the variable's slot: the ctor body
+// never ran (`n` stayed 0) and the value read back right only by
+// layout luck.
+struct M {
+    int v; int moves;
+    M(int x) : v(x), moves(0) {}
+    M(M&& o) : v(o.v), moves(o.moves + 1) { o.v = -1; }
+    M(const M& o) : v(o.v), moves(o.moves) {}
+};
+
+int n = 0;
+
+// A FORWARDING ctor template: `U&&` deduces `U = M` for an xvalue,
+// `U = M&` for an lvalue.
+struct TBox { int v; template <class U> TBox(U&& x) : v(x.v) { n = n + 1; } };
+
+// A NON-forwarding one — the parameter is a plain `const U&`.
+struct CBox { int v; template <class U> CBox(const U& x) : v(x.v) { n = n + 100; } };
+
+// A CONSTRAINED one beside a concrete ctor for the type the
+// requires-clause excludes: the constraint must still be honoured
+// through this route ([temp.constr.decl], #1128).
+struct Other { int w; };
+struct KBox {
+    int v;
+    template <class U> requires requires (U u) { u.v; }
+    KBox(U&& x) : v(x.v) { n = n + 10000; }
+    KBox(const Other& o) : v(-o.w) { n = n + 1000000; }
+};
+
+// A concrete ctor beside a template: for a CONST LVALUE argument both
+// produce the identical `const M&` signature, and the non-template
+// wins the tiebreak ([over.match.best]/2.4). (For an XVALUE the
+// template's `M&&` is the strictly better binding and clang picks IT,
+// so the source's value category is what decides here.)
+struct PBox {
+    int v;
+    PBox(const M& m) : v(m.v) { n = n + 1000000000; }
+    template <class U> PBox(U&& x) : v(-1) { n = n + 100000000; }
+};
+
+// The converting ctor template MOVES the source through.
+struct MBox { M m; template <class U> MBox(U&& x) : m(static_cast<U&&>(x)) {} };
+
+int main() {
+    M m(7);
+    TBox t = static_cast<M&&>(m);
+    if (n != 1) return 50;              // 50: the ctor template never ran
+    if (t.v != 7) return 51;            // 51: wrong payload
+
+    M m2(9);
+    CBox c = static_cast<M&&>(m2);
+    if (n != 101) return 52;            // 52: non-forwarding parameter
+    if (c.v != 9) return 53;            // 53: wrong payload
+
+    M m3(11);
+    KBox k = static_cast<M&&>(m3);
+    if (n != 10101) return 54;          // 54: constrained arm not picked
+    if (k.v != 11) return 55;           // 55: wrong payload
+    Other o; o.w = 3;
+    KBox k2 = o;
+    if (n != 1010101) return 56;        // 56: constraint not honoured
+    if (k2.v != -3) return 57;          // 57: wrong payload
+
+    const M m4(13);
+    PBox p = m4;
+    if (p.v != 13) return 58;           // 58: concrete ctor must win
+    if (n != 1001010101) return 59;     // 59: the template was picked instead
+
+    // The lvalue / const-lvalue / prvalue twins keep working, and the
+    // ctor really consumes the source it is handed.
+    M m5(15);
+    TBox t2 = m5;
+    if (t2.v != 15) return 60;          // 60: lvalue twin
+    if (m5.v != 15) return 61;          // 61: an lvalue source was consumed
+    TBox t3 = M(17);
+    if (t3.v != 17) return 62;          // 62: prvalue twin
+
+    M m6(19);
+    MBox b = static_cast<M&&>(m6);
+    if (b.m.v != 19) return 63;         // 63: forwarded payload
+    if (b.m.moves != 1) return 64;      // 64: the source was not moved from
+    if (m6.v != -1) return 65;          // 65: the source was left intact
+    return 42;
+}
