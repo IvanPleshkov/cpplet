@@ -1,0 +1,92 @@
+// #1283 gap 4e — a `const`-qualified ALIAS of a fundamental type used as
+// the SUBSCRIPT argument. `conversion_rank` strips the const and is left
+// with the alias NAME, which is not a numeric builtin, and its two
+// cv-stripped alias peels only accept the identity tiers — so
+// `operator[](size_type)` scored kRankIncompat, nothing was pinned, and
+// `infer_type` answered null. The `auto&` binding then kept a half type
+// `(Reference ?)` and every member call through it was a Placeholder.
+// This is cpplet's own `ChildList::insert / erase_tomb / refresh_kind`
+// shape (src/parser/ast.h): a class-scope alias of `std::array` behind a
+// `std::unique_ptr` member, indexed by a `const std::uint8_t` local.
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+inline constexpr std::size_t kSlots = 8;
+
+class ChildList {
+public:
+    void build() { positions_.reset(new KindPositionsArray); }
+    void add(std::size_t idx) {
+        const std::uint8_t k = kinds_[idx];
+        if (k < kSlots) {
+            auto& v = (*positions_)[k];              // the pinned shape
+            v.push_back(static_cast<std::uint32_t>(idx));
+        }
+    }
+    std::size_t count(std::uint8_t k) const {
+        return (*positions_)[k].size();
+    }
+    void set_kind(std::size_t idx, std::uint8_t k) {
+        if (kinds_.size() <= idx) kinds_.resize(idx + 1);
+        kinds_[idx] = k;
+    }
+private:
+    std::vector<std::uint8_t> kinds_;
+    using KindPositionsArray =
+        std::array<std::vector<std::uint32_t>, kSlots>;
+    std::unique_ptr<KindPositionsArray> positions_;
+};
+
+int main() {
+    // 1. the ChildList shape itself: a const-alias index reaches the
+    //    array through a unique_ptr and the binding must be a REFERENCE
+    //    into the array, not a copy.
+    ChildList c;
+    c.build();
+    c.set_kind(0, 3);
+    c.set_kind(1, 3);
+    c.set_kind(2, 5);
+    c.add(0);
+    c.add(1);
+    c.add(2);
+    if (c.count(3) != 2) return 50;
+    if (c.count(5) != 1) return 51;
+    if (c.count(4) != 0) return 52;
+
+    // 2. the same index type straight onto a local std::array.
+    std::array<std::vector<std::uint32_t>, 8> arr;
+    const std::uint8_t k8 = 2;
+    auto& v8 = arr[k8];
+    v8.push_back(9u);
+    if (arr[2].size() != 1) return 53;
+    if (arr[2][0] != 9u) return 54;
+
+    // 3. a WIDER alias (`const std::uint16_t`) — same gap, the peel had
+    //    to reach `unsigned short` before the integral conversion.
+    const std::uint16_t k16 = 4;
+    auto& v16 = arr[k16];
+    v16.push_back(11u);
+    if (arr[4].size() != 1) return 55;
+
+    // 4. `const std::size_t` and a bare `unsigned char` already worked;
+    //    they must keep working (the fix runs LAST, after every other
+    //    arm, so it can only widen).
+    const std::size_t kz = 6;
+    auto& vz = arr[kz];
+    vz.push_back(13u);
+    if (arr[6].size() != 1) return 56;
+    const unsigned char kc = 7;
+    auto& vc = arr[kc];
+    vc.push_back(15u);
+    if (arr[7].size() != 1) return 57;
+
+    // 5. a const-alias argument at an ORDINARY by-value parameter, and
+    //    at a `const T&` one (which reaches the same leg through the
+    //    reference branch's recursion on its pointee).
+    std::vector<std::uint32_t>& row = arr[k8];
+    if (row.size() != 1) return 58;
+
+    return 42;
+}

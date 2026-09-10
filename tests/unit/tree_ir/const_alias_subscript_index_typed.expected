@@ -1,0 +1,135 @@
+(Module
+  (Class Cell
+    (Field a (Int 32 signed))
+    (Methods ~Cell))
+  (Class Vec<Cell>
+    (Field buf (Array (Struct Cell) 8))
+    (Methods operator[] ~Vec<Cell>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local arr (Struct Vec<Cell>))
+    (Local k (Int 8 unsigned))
+    (Local v (Reference (Struct Cell)))
+    (Body
+      (Block
+        (VarDecl arr)
+        (VarDecl k
+          (IntConst 3))
+        (VarDecl v
+          (Call operator[]
+            (UnaryOp AddrOf
+              (VarRef arr))
+            (LValueToRValue
+              (VarRef k))))
+        (ExprStmt
+          (Assign
+            (FieldAccess Cell.a
+              (VarRef v))
+            (IntConst 7)))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (FieldAccess Cell.a
+                  (Subscript
+                    (FieldAccess Vec<Cell>.buf
+                      (VarRef arr))
+                    (IntConst 3))))
+              (IntConst 7))
+            (IntConst 42)
+            (IntConst 50)))
+        (Cleanup
+          (ExprStmt
+            (Call ~Vec<Cell>
+              (UnaryOp AddrOf
+                (VarRef arr))))))))
+  (Function Vec<Cell>::operator[]
+    (Returns (Reference (Struct Cell)))
+    (Param this (Pointer (Struct Vec<Cell>)))
+    (Param i (Int 64 unsigned))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (Subscript
+              (FieldAccess Vec<Cell>.buf
+                (UnaryOp Deref
+                  (VarRef this)))
+              (LValueToRValue
+                (VarRef i))))))))
+  (Function Cell::~Cell
+    (Returns (Void))
+    (Param this (Pointer (Struct Cell)))
+    (Body
+      (Block)))
+  (Function Vec<Cell>::~Vec<Cell>
+    (Returns (Void))
+    (Param this (Pointer (Struct Vec<Cell>)))
+    (Body
+      (Block
+        (Block
+          (ExprStmt
+            (Call ~Cell
+              (UnaryOp AddrOf
+                (Subscript
+                  (FieldAccess Vec<Cell>.buf
+                    (UnaryOp Deref
+                      (VarRef this)))
+                  (IntConst 7)))))
+          (ExprStmt
+            (Call ~Cell
+              (UnaryOp AddrOf
+                (Subscript
+                  (FieldAccess Vec<Cell>.buf
+                    (UnaryOp Deref
+                      (VarRef this)))
+                  (IntConst 6)))))
+          (ExprStmt
+            (Call ~Cell
+              (UnaryOp AddrOf
+                (Subscript
+                  (FieldAccess Vec<Cell>.buf
+                    (UnaryOp Deref
+                      (VarRef this)))
+                  (IntConst 5)))))
+          (ExprStmt
+            (Call ~Cell
+              (UnaryOp AddrOf
+                (Subscript
+                  (FieldAccess Vec<Cell>.buf
+                    (UnaryOp Deref
+                      (VarRef this)))
+                  (IntConst 4)))))
+          (ExprStmt
+            (Call ~Cell
+              (UnaryOp AddrOf
+                (Subscript
+                  (FieldAccess Vec<Cell>.buf
+                    (UnaryOp Deref
+                      (VarRef this)))
+                  (IntConst 3)))))
+          (ExprStmt
+            (Call ~Cell
+              (UnaryOp AddrOf
+                (Subscript
+                  (FieldAccess Vec<Cell>.buf
+                    (UnaryOp Deref
+                      (VarRef this)))
+                  (IntConst 2)))))
+          (ExprStmt
+            (Call ~Cell
+              (UnaryOp AddrOf
+                (Subscript
+                  (FieldAccess Vec<Cell>.buf
+                    (UnaryOp Deref
+                      (VarRef this)))
+                  (IntConst 1)))))
+          (ExprStmt
+            (Call ~Cell
+              (UnaryOp AddrOf
+                (Subscript
+                  (FieldAccess Vec<Cell>.buf
+                    (UnaryOp Deref
+                      (VarRef this)))
+                  (IntConst 0)))))))))
+  (Entry main))

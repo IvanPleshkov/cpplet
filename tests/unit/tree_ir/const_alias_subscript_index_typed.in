@@ -1,0 +1,26 @@
+// #1283 gap 4e — the std-free core of the same gap, as an IR pin: the
+// `auto&` binding must come out TYPED (`(Local v (Reference (Struct
+// Cell)))`) with the subscript lowered to a `Call operator[]`. Before
+// the fix `conversion_rank` scored `operator[](unsigned long)`
+// kRankIncompat for a `const ns::u8` argument — const stripped leaves
+// the alias NAME, which is no numeric builtin, and the cv-stripped
+// alias peels accept only the identity tiers — so nothing was pinned,
+// `infer_type` answered null, and the local read `(Local v (Reference
+// ?))` with a `member-access on non-class type` Placeholder below it.
+namespace ns { using u8 = unsigned char; }
+
+template <class T>
+struct Vec {
+    T buf[8];
+    T& operator[](unsigned long i) { return buf[i]; }
+};
+
+struct Cell { int a = 0; };
+
+int main() {
+    Vec<Cell> arr;
+    const ns::u8 k = 3;
+    auto& v = arr[k];
+    v.a = 7;
+    return arr.buf[3].a == 7 ? 42 : 50;
+}
