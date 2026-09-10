@@ -3207,8 +3207,29 @@ NodePtr infer_type(const Node& expr,
             // still replaced ONLY when the chase lands on a TemplateId
             // — non-TemplateId targets keep the original name, exactly
             // the old contract.
-            if (base->kind == NodeKind::NameRef
-                || base->kind == NodeKind::QualifiedName) {
+            //
+            // #1283 gap 4c — with ONE addition: when the arrow is
+            // still PENDING and the chase bottoms out in a
+            // `PointerType`, the alias WAS the pointer (`using
+            // TypePtr = Type*;`). Consuming it does not widen the
+            // TemplateId contract above (a class NAME is still never
+            // replaced by a different spelling) — it is the very peel
+            // the two `PointerType` arms above already do for a
+            // WRITTEN `Type*`, one alias hop later. Without it the
+            // lookup below landed on the ALIAS declaration, whose
+            // scope holds no fields, so `infer_type` returned null:
+            // the range-for's `auto& __range_K = t->xs` stayed
+            // undeduced — `(Reference ?)`, the #1283 half-type — and
+            // `__range_K.begin()` lowered to `Placeholder
+            // "member-call on non-class type"`, trapping at run time.
+            // The rounds let an alias-to-pointer whose POINTEE is
+            // itself an alias (`using VecPtr = Vec*;` with `using Vec
+            // = vector<int>;`) reach the TemplateId arm afterwards.
+            for (int round = 0; round < 4; ++round) {
+                if (base->kind != NodeKind::NameRef
+                    && base->kind != NodeKind::QualifiedName) {
+                    break;
+                }
                 const Node* probe = base;
                 for (int i = 0; i < 8 && probe; ++i) {
                     if (probe->kind == NodeKind::ReferenceType
@@ -3234,7 +3255,22 @@ NodePtr infer_type(const Node& expr,
                 }
                 if (probe && probe->kind == NodeKind::TemplateId) {
                     base = probe;
+                    break;
                 }
+                if (arrow_consumed || !probe
+                    || probe->kind != NodeKind::PointerType
+                    || probe->children.empty()) {
+                    break;
+                }
+                base = probe->children[0].get();
+                arrow_consumed = true;
+                while (base
+                       && (base->kind == NodeKind::ReferenceType
+                           || base->kind == NodeKind::QualifiedType)) {
+                    if (base->children.empty()) break;
+                    base = base->children[0].get();
+                }
+                if (!base) return nullptr;
             }
             // CB-67 — `a.rbegin()` where `a`'s type is a TemplateId
             // (`array<int, 4>`). The base lookup needs to land on

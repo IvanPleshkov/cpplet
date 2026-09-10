@@ -1,0 +1,119 @@
+(Module
+  (Class Arr
+    (Field a (Array (Int 32 signed) 3))
+    (Methods begin end ~Arr))
+  (Class Type
+    (Methods ~Type))
+  (Class Type
+    (Field xs (Struct Arr))
+    (Methods ~Type))
+  (Function Arr::begin
+    (Returns (Pointer (Int 32 signed)))
+    (Param this (Pointer (Struct Arr)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (Subscript
+              (FieldAccess Arr.a
+                (UnaryOp Deref
+                  (VarRef this)))
+              (IntConst 0)))))))
+  (Function Arr::end
+    (Returns (Pointer (Int 32 signed)))
+    (Param this (Pointer (Struct Arr)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (UnaryOp AddrOf
+              (Subscript
+                (FieldAccess Arr.a
+                  (UnaryOp Deref
+                    (VarRef this)))
+                (IntConst 0)))
+            (IntConst 3))))))
+  (Function total
+    (Returns (Int 32 signed))
+    (Param t (Pointer (Struct Type)))
+    (Local n (Int 32 signed))
+    (Local __range_1 (Reference (Struct Arr)))
+    (Local __it_1 (Pointer (Int 32 signed)))
+    (Local __end_1 (Pointer (Int 32 signed)))
+    (Local x (Reference (Int 32 signed)))
+    (Local __ca_0 (Pointer (Int 32 signed)))
+    (Body
+      (Block
+        (VarDecl n
+          (IntConst 0))
+        (Block
+          (VarDecl __range_1
+            (UnaryOp AddrOf
+              (FieldAccess Type.xs
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef t))))))
+          (VarDecl __it_1
+            (Call begin
+              (UnaryOp AddrOf
+                (VarRef __range_1))))
+          (VarDecl __end_1
+            (Call end
+              (UnaryOp AddrOf
+                (VarRef __range_1))))
+          (For
+            (Block)
+            (BinaryOp Ne
+              (LValueToRValue
+                (VarRef __it_1))
+              (LValueToRValue
+                (VarRef __end_1)))
+            (UnaryOp PreInc
+              (VarRef __it_1))
+            (Block
+              (VarDecl x
+                (UnaryOp AddrOf
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __it_1)))))
+              (ExprStmt
+                (ExprBlock
+                  (VarDecl __ca_0)
+                  (ExprStmt
+                    (Assign
+                      (VarRef __ca_0)
+                      (UnaryOp AddrOf
+                        (VarRef n))))
+                  (Assign
+                    (UnaryOp Deref
+                      (VarRef __ca_0))
+                    (BinaryOp Add
+                      (LValueToRValue
+                        (UnaryOp Deref
+                          (VarRef __ca_0)))
+                      (LValueToRValue
+                        (VarRef x)))))))))
+        (Return
+          (LValueToRValue
+            (VarRef n))))))
+  (Function Arr::~Arr
+    (Returns (Void))
+    (Param this (Pointer (Struct Arr)))
+    (Body
+      (Block)))
+  (Function Type::~Type
+    (Returns (Void))
+    (Param this (Pointer (Struct Type)))
+    (Body
+      (Block)))
+  (Function Type::~Type
+    (Returns (Void))
+    (Param this (Pointer (Struct Type)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Arr
+            (UnaryOp AddrOf
+              (FieldAccess Type.xs
+                (UnaryOp Deref
+                  (VarRef this))))))))))

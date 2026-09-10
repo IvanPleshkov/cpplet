@@ -1,0 +1,57 @@
+// #1283 gap 4c — the range expression is a member reached through a
+// parameter whose type is an ALIAS to a pointer (`using TypePtr =
+// Type*;`). `infer_type`'s MemberAccess branch chased the alias but
+// replaced the receiver only when the chase landed on a TemplateId, so
+// the pointee class was never reached: the lookup landed on the alias
+// declaration (no fields), the deduction returned null, and the
+// desugared `auto& __range_1 = t->xs` stayed undeduced — the
+// `(Reference ?)` half-type of #1283 — so `__range_1.begin()` lowered
+// to `Placeholder "member-call on non-class type"` and the loop
+// trapped. Spelling the parameter `Type*` (or writing `(*t).xs`) hid
+// the gap; `const` is not involved.
+#include <vector>
+
+struct Type;
+using TypePtr = Type*;
+struct Type { std::vector<int> xs; int k = 4; TypePtr inner = nullptr; };
+
+int total(TypePtr t) {
+    int n = t->k;                   // plain member access: worked before
+    for (auto& x : t->xs) n += x;   // the range expression: the gap
+    return n;
+}
+
+// A `const` alias parameter, and the pointee reached through a SECOND
+// arrow — both trapped on the prefix binary too.
+int nested(const TypePtr t) {
+    int n = 0;
+    for (auto& x : t->inner->xs) n += x;
+    return n;
+}
+
+int through_ref(TypePtr& p) {
+    int n = 0;
+    for (auto& x : p->xs) n += x;
+    return n;
+}
+
+int main() {
+    Type t;
+    t.xs.push_back(3);
+    if (total(&t) != 7) return 50;       // 50: alias-pointer parameter
+
+    Type u;
+    u.xs.push_back(5);
+    u.xs.push_back(6);
+    t.inner = &u;
+    if (nested(&t) != 11) return 51;     // 51: const alias + two arrows
+
+    TypePtr p = &u;
+    if (through_ref(p) != 11) return 52;  // 52: reference to the alias
+
+    int n = 0;
+    for (auto& x : p->xs) n += x;         // 53: a LOCAL of alias type
+    if (n != 11) return 53;
+
+    return 42;
+}

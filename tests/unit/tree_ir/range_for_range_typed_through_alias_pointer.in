@@ -1,0 +1,22 @@
+// #1283 gap 4c — pins the TYPE the fix restores, not just the run:
+// `__range_1` must be `(Reference (Class Arr))`, never the
+// `(Reference ?)` half-type. On the prefix binary `infer_type` could
+// not reach `Arr` through the `using TypePtr = Type*;` alias, so the
+// desugared `auto& __range_1 = t->xs` stayed undeduced and both
+// `__range_1.begin()` and `__range_1.end()` became
+// `Placeholder "member-call on non-class type: (Reference ?).begin"`.
+struct Arr {
+    int a[3];
+    int* begin() { return a; }
+    int* end() { return a + 3; }
+};
+
+struct Type;
+using TypePtr = Type*;
+struct Type { Arr xs; };
+
+int total(TypePtr t) {
+    int n = 0;
+    for (auto& x : t->xs) n += x;
+    return n;
+}
