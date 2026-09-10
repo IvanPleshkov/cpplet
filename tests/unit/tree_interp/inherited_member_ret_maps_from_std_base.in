@@ -1,0 +1,34 @@
+// #1283 gap 4d round 2 — the same inherited-member mapping against a
+// STD base: `template <class T> struct MyVec : std::vector<double>`
+// inherits `reference operator[](size_type)` = `double&` from
+// `vector`, whose args must come from `vector<double>` and not from
+// `MyVec<int>`. Before the fix the derived instance's `int` was mapped
+// onto vector's `T`, so `(*p)[0] = 2.5` stored 2 with no diagnostic.
+#include <memory>
+#include <vector>
+
+template <class T>
+struct MyVec : std::vector<double> {
+    T tag;
+};
+
+int main() {
+    auto p = std::make_unique<MyVec<int>>();
+    p->push_back(1.5);
+    auto& v = (*p)[0];
+    if (v != 1.5) return 50;         // 50: the reference reads wrong
+    v = 2.5;
+    if ((*p)[0] != 2.5) return 51;   // 51: the store truncated to int
+
+    // the same directly on an object, and through `at`.
+    MyVec<char> m;
+    m.push_back(3.25);
+    auto& mv = m[0];
+    mv = 4.75;
+    if (m[0] != 4.75) return 52;     // 52: same defect without a pointer
+    auto& av = m.at(0);
+    av = 5.25;
+    if (m.at(0) != 5.25) return 53;  // 53: `at` takes the same route
+
+    return 42;
+}

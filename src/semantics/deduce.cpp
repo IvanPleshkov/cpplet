@@ -1479,6 +1479,83 @@ const Scope* class_member_scope(const Declaration* d) {
     return nullptr;
 }
 
+// #1283 gap 4d — the bare leaf of a TemplateId's head (`TB` for
+// `TB<int>` and for `ns::TB<int>`), which is what a class
+// Declaration's `name` holds. Empty when the head is neither a
+// NameRef nor a QualifiedName ending in one.
+std::string_view template_id_leaf(const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.empty()
+        || !tid.children[0]) {
+        return {};
+    }
+    const Node& head = *tid.children[0];
+    if (head.kind == NodeKind::NameRef) return head.text;
+    if (head.kind == NodeKind::QualifiedName && !head.children.empty()
+        && head.children.back()
+        && head.children.back()->kind == NodeKind::NameRef) {
+        return head.children.back()->text;
+    }
+    return {};
+}
+
+// #1283 gap 4d — walk a class type's BASE chain to the specialization
+// of `owner` (the class template that OWNS the member whose return
+// type is being substituted) and hand back the base's TemplateId: the
+// node whose ARGS map onto `owner`'s params.
+//
+// `struct Derived<T> : Base<double>` inherits `U& operator[](int)`
+// from `Base`; the args that answer `U` are `Base<double>`'s, never
+// `Derived<int>`'s. The receiver instance's own ClassDecl is where a
+// concrete base survives — instantiation substitutes the BaseSpec, so
+// a dependent base (`Derived<T> : Base<T>`) reads `Base<int>` there —
+// which is also why this walks the INSTANCE
+// (`resolve_class_decl_for_type`) and not the primary. Null when no
+// base of that name is reachable; the caller then declines rather
+// than guessing.
+const Node* owner_base_specialization(const Node* type_node,
+                                      const Declaration& owner,
+                                      SymbolTable& st, const Scope* scope,
+                                      const InstanceRegistry* registry,
+                                      int depth) {
+    if (!type_node || depth > 4 || owner.name.empty()) return nullptr;
+    const Declaration* cls =
+        resolve_class_decl_for_type(type_node, st, scope, registry);
+    if (!cls || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl) {
+        return nullptr;
+    }
+    // Names in a base-specifier are spelled relative to the class that
+    // wrote them, so resolve them from that class's own scope.
+    const Scope* inner =
+        cls->introduced_scope ? cls->introduced_scope : scope;
+    const Node* found = nullptr;
+    auto visit = [&](const Node& bs) {
+        if (found || bs.children.empty() || !bs.children[0]) return;
+        const Node* bt = strip_wrappers_and_aliases(bs.children[0].get(),
+                                                    st, inner, registry);
+        if (!bt) return;
+        if (bt->kind == NodeKind::TemplateId
+            && template_id_leaf(*bt) == owner.name) {
+            found = bt;
+            return;
+        }
+        found = owner_base_specialization(bt, owner, st, inner, registry,
+                                          depth + 1);
+    };
+    for (const auto& c : cls->ast_node->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec) {
+            visit(*c);
+        } else if (c->kind == NodeKind::BaseSpecList) {
+            for (const auto& bs : c->children) {
+                if (bs && bs->kind == NodeKind::BaseSpec) visit(*bs);
+            }
+        }
+        if (found) break;
+    }
+    return found;
+}
+
 // CB-72: a method / member operator picked on a class TEMPLATE spells
 // its return type in the PRIMARY's template params (`T&`), even when
 // the receiver is a concrete instance. Substitute those params from the
@@ -1498,7 +1575,23 @@ NodePtr substitute_member_ret(const Declaration& member,
         || !member.owning_scope->owning_decl->template_decl_node) {
         return nullptr;
     }
-    NodePtr recv_t = infer_type(receiver, st, scope);
+    // #1283 gap 4d — the INSTANCE REGISTRY must travel with this
+    // inference. Every other consumer in this function already takes
+    // it (`strip_wrappers_and_aliases` below, and through it
+    // `resolve_class_decl_for_type`), but the receiver's own type was
+    // inferred WITHOUT it, and a class-template INSTANCE's scope is
+    // reachable ONLY through the registry: the #729 deref leg answers
+    // `*p` (`p` a `unique_ptr`) by looking up `operator*` in the
+    // receiver instance's scope via `resolve_class_decl_for_type`,
+    // which with no registry has neither its structural fallback nor
+    // an instance to find and returns null. So `infer_type` of the
+    // receiver `(*p)` came back NULL, this function bailed at the
+    // `!base_t` guard, and the caller kept the PRIMARY's DEPENDENT
+    // return slot (`reference` / `T&`), which `resolve_var_decl`
+    // refuses via `mentions_dependent_name`. `auto& v = (*p)[0];` then
+    // stayed `auto` forever and lowered to a half-typed
+    // `(Reference ?)` whose every member call became a Placeholder.
+    NodePtr recv_t = infer_type(receiver, st, scope, registry);
     const Node* base_t = recv_t.get();
     // Strip wrappers to find the TemplateId.
     while (base_t
@@ -1524,6 +1617,26 @@ NodePtr substitute_member_ret(const Declaration& member,
     if (!base_t || base_t->kind != NodeKind::TemplateId
         || base_t->children.size() < 2 || !base_t->children[1]) {
         return nullptr;
+    }
+    // #1283 gap 4d — the receiver's args answer the OWNER's params
+    // only when the receiver's TemplateId denotes the owner's own
+    // class template. For a member INHERITED from a base class
+    // template it does not: `Derived<int> : Base<double>` mapped
+    // `int` onto `Base`'s `U`, so `U& operator[](int)` came back
+    // `int&` and `v = 1.5` truncated with no trap and no diagnostic.
+    // Re-aim the mapping at the base chain's specialization of the
+    // owner (`Base<double>`, `vector<double>`); when that cannot be
+    // established, decline — a dependent return slot is loud
+    // downstream, a wrongly-substituted one is not.
+    const Declaration& owner_decl = *member.owning_scope->owning_decl;
+    if (template_id_leaf(*base_t) != owner_decl.name) {
+        const Node* via_base = owner_base_specialization(
+            base_t, owner_decl, st, scope, registry, 0);
+        if (!via_base || via_base->children.size() < 2
+            || !via_base->children[1]) {
+            return nullptr;
+        }
+        base_t = via_base;
     }
     const Node* tdecl =
         member.owning_scope->owning_decl->template_decl_node;

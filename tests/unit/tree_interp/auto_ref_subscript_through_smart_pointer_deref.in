@@ -1,0 +1,52 @@
+// #1283 gap 4d — `auto& v = (*p)[0];` through a DEREFERENCED smart
+// pointer. `substitute_member_ret` inferred the receiver `(*p)` WITHOUT
+// the instance registry, so the #729 deref leg could not reach
+// `unique_ptr<T>::operator*` in the instance's scope; the subscript then
+// kept the PRIMARY's dependent `reference` return slot, `auto` never
+// deduced, and `v` lowered to a half-typed `(Reference ?)` whose every
+// member call became a Placeholder ("member-call on non-class type").
+// cpplet's own src/parser/ast.h `ChildList::insert` / `erase_tomb` /
+// `refresh_kind` are exactly this shape.
+#include <array>
+#include <map>
+#include <memory>
+#include <vector>
+
+int main() {
+    // 1. the reported shape: unique_ptr to an array of vectors
+    auto p = std::make_unique<std::array<std::vector<int>, 2>>();
+    auto& v = (*p)[0];
+    v.insert(v.begin(), 7);
+    if (v.size() != 1) return 50;          // 50: the binding is a copy
+    if ((*p)[0].size() != 1) return 51;    // 51: not bound to the array cell
+
+    // 2. the same through a raw pointer obtained from a CALL — the
+    //    receiver is a builtin deref of a non-trivial expression.
+    auto& w = (*p.get())[1];
+    w.push_back(9);
+    if (w.size() != 1) return 52;
+    if ((*p)[1][0] != 9) return 53;
+
+    // 3. `const auto&` and `auto&&` take the same route.
+    const auto& cv = (*p)[0];
+    if (cv.size() != 1) return 54;
+    auto&& rv = (*p)[1];
+    rv.push_back(10);
+    if ((*p)[1].size() != 2) return 55;
+
+    // 4. a nested class element: vector<vector<int>> through unique_ptr.
+    auto q = std::make_unique<std::vector<std::vector<int>>>();
+    q->push_back(std::vector<int>());
+    auto& e = (*q)[0];
+    e.insert(e.begin(), 3);
+    if ((*q)[0].size() != 1) return 56;
+
+    // 5. a class returned by a user `operator[]` written as `T&`
+    //    (std::map) — the pre-existing working arm, kept as a guard.
+    auto m = std::make_unique<std::map<int, std::vector<int>>>();
+    auto& mv = (*m)[3];
+    mv.push_back(1);
+    if ((*m)[3].size() != 1) return 57;
+
+    return 42;
+}

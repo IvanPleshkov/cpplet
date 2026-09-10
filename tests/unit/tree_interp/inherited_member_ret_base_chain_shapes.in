@@ -1,0 +1,94 @@
+// #1283 gap 4d round 2 — the shapes the base-chain walk itself has to
+// get right when it re-aims an inherited member's return-type mapping
+// at the OWNER's specialization: several bases, a base written through
+// an alias, one member name at two levels of the chain (the nearer one
+// hides the deeper — [class.member.lookup]; the owner is found one and
+// two levels down), and a base spelled with a namespace qualifier. Before the fix the derived instance's own args
+// were mapped onto the base's params and every arm truncated to `int`
+// silently (prefix: 50).
+#include <memory>
+
+template <class U>
+struct Base {
+    U held[2];
+    U& operator[](int i) { return held[i]; }
+    U& at(int i) { return held[i]; }
+};
+
+template <class U>
+struct Left {
+    U l[2];
+    U& left(int i) { return l[i]; }
+};
+
+// 1. MULTIPLE bases — the walk must pick the one named by the owner.
+template <class T>
+struct Multi : Left<char>, Base<double> {
+    T tag;
+};
+
+// 2. a base spelled through an ALIAS.
+using BaseD = Base<double>;
+template <class T>
+struct ViaAlias : BaseD {
+    T tag;
+};
+
+// 3. the same member name at TWO levels of the chain: `Shadow<char>`
+//    derives from `Mid2<double>`, which derives from `Base<int>`.
+//    `s[0]` is Mid2's `operator[]` (the nearer base hides the deeper
+//    one, [class.member.lookup]) and must map from `Mid2<double>`, one
+//    level down; `s.at(1)` is Base's and must map from `Base<int>`, TWO
+//    levels down — a mis-map onto Shadow's own `char` truncates both.
+template <class U>
+struct Mid2 : Base<int> {
+    U mheld[2];
+    U& operator[](int i) { return mheld[i]; }
+};
+template <class T>
+struct Shadow : Mid2<double> {
+    T tag;
+};
+
+// 4. a base in a NAMESPACE, spelled qualified.
+namespace ns {
+template <class U>
+struct QBase {
+    U cells[2];
+    U& operator[](int i) { return cells[i]; }
+};
+}  // namespace ns
+template <class T>
+struct QDerived : ns::QBase<double> {
+    T tag;
+};
+
+int main() {
+    Multi<int> m;
+    auto& mv = m[0];
+    mv = 1.5;
+    if (m[0] != 1.5) return 50;
+    auto& ml = m.left(0);
+    ml = 'q';
+    if (m.left(0) != 'q') return 51;
+
+    ViaAlias<int> va;
+    auto& av = va[1];
+    av = 2.5;
+    if (va[1] != 2.5) return 52;
+
+    Shadow<char> s;
+    auto& sv = s[0];
+    sv = 3.5;
+    if (s[0] != 3.5) return 53;
+    auto& sf = s.at(1);
+    sf = 300;
+    if (s.at(1) != 300) return 55;
+
+    auto p = std::make_unique<QDerived<int>>();
+    auto& qv = (*p)[0];
+    qv = 4.5;
+    if ((*p)[0] != 4.5) return 54;
+
+    return 42;
+}

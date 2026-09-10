@@ -1,0 +1,127 @@
+// #1283 gap 4d round 2 — a member INHERITED from a base class template
+// spells its return type in the BASE's params (`U&`), and the args that
+// answer them are the BASE specialization's, never the DERIVED
+// instance's. `substitute_member_ret` mapped the receiver's TemplateId
+// args onto the owner's params with no check that the receiver denotes
+// the owner: `Derived<int> : Base<double>` typed `U& operator[](int)`
+// as `int&`, so `v = 1.5` truncated to 1 SILENTLY. Now the mapping is
+// re-aimed at the owner's specialization in the receiver instance's
+// base chain, and declines (dependent slot, loud downstream) when no
+// such base is reachable.
+#include <memory>
+
+struct Wrap {
+    int x;
+};
+
+template <class U>
+struct Base {
+    U held[2];
+    U& operator[](int i) { return held[i]; }
+    U& first() { return held[0]; }
+};
+
+// 1. a non-dependent base, derived template instantiated with a
+//    DIFFERENT type than the base's argument.
+template <class T>
+struct Derived : Base<double> {
+    T tag;
+};
+
+// 2. the base's argument is a CLASS — the loud face of the same defect
+//    (`(Reference (Int 32 signed)).x`).
+template <class T>
+struct DerivedW : Base<Wrap> {
+    T tag;
+};
+
+// 3. a base that is itself a DEPENDENT instance: `Dep<T> : Base<T>`.
+template <class T>
+struct Dep : Base<T> {
+    int tag;
+};
+
+// 4. a two-level chain: Leaf<T> -> Mid<double> -> Base<double>.
+template <class U>
+struct Mid : Base<U> {
+    int mid_tag;
+};
+
+template <class T>
+struct Leaf : Mid<double> {
+    T tag;
+};
+
+// 5. a base with a NON-TYPE argument.
+template <class U, int N>
+struct NBase {
+    U cells[N];
+    U& at2(int i) { return cells[i]; }
+};
+
+template <class T>
+struct NDerived : NBase<double, 3> {
+    T tag;
+};
+
+// 6. the member found in the class itself — the direct mapping, which
+//    must stay exactly as it was.
+template <class T>
+struct Own {
+    T slots[2];
+    T& operator[](int i) { return slots[i]; }
+};
+
+int main() {
+    // 1. through a smart-pointer deref (the round-1 route) …
+    auto p = std::make_unique<Derived<int>>();
+    auto& v = (*p)[0];
+    v = 1.5;
+    if ((*p)[0] != 1.5) return 50;   // 50: the base's U mis-mapped to int
+    if (v != 1.5) return 51;         // 51: the binding truncated
+
+    // … and directly on an object (no pointer in the way).
+    Derived<int> d;
+    auto& dv = d[1];
+    dv = 2.5;
+    if (d[1] != 2.5) return 52;      // 52: same defect without a pointer
+
+    // 2. a class element: the member call must see Wrap, not int.
+    auto pw = std::make_unique<DerivedW<int>>();
+    auto& w = (*pw)[0];
+    w.x = 7;
+    if ((*pw)[0].x != 7) return 53;  // 53: not bound to the base's cell
+
+    // 3. a dependent base: Dep<double> inherits Base<double>.
+    Dep<double> dep;
+    auto& depv = dep[0];
+    depv = 3.5;
+    if (dep[0] != 3.5) return 54;    // 54: dependent base arg lost
+    auto& depf = dep.first();
+    depf = 4.5;
+    if (dep.first() != 4.5) return 55;  // 55: same through a named member
+
+    // 4. two levels of base chain.
+    Leaf<int> lf;
+    auto& lv = lf[0];
+    lv = 5.5;
+    if (lf[0] != 5.5) return 56;     // 56: the walk stopped at Mid
+
+    // 5. a non-type base argument.
+    NDerived<int> nd;
+    auto& nv = nd.at2(2);
+    nv = 6.5;
+    if (nd.at2(2) != 6.5) return 57; // 57: NBase<double,3> not reached
+
+    // 6. the unchanged direct case.
+    Own<double> own;
+    auto& ov = own[0];
+    ov = 7.5;
+    if (own[0] != 7.5) return 58;    // 58: the direct mapping regressed
+    Own<Wrap> ownw;
+    auto& oww = ownw[1];
+    oww.x = 9;
+    if (ownw[1].x != 9) return 59;   // 59: direct mapping, class arg
+
+    return 42;
+}
