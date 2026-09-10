@@ -124,29 +124,6 @@
   (Function Box<M>::Box<M>
     (Returns (Void))
     (Param this (Pointer (Struct Box<M>)))
-    (Local __most_derived (Bool))
-    (Body
-      (Block
-        (ExprStmt
-          (Call M
-            (UnaryOp AddrOf
-              (FieldAccess Box<M>.v
-                (UnaryOp Deref
-                  (VarRef this))))))
-        (Try
-          (Block)
-          (Catch
-            (Block
-              (ExprStmt
-                (Call ~M
-                  (UnaryOp AddrOf
-                    (FieldAccess Box<M>.v
-                      (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
-  (Function Box<M>::Box<M>
-    (Returns (Void))
-    (Param this (Pointer (Struct Box<M>)))
     (Param t (RvalueReference (Struct M)))
     (Local __most_derived (Bool))
     (Body
@@ -170,72 +147,6 @@
                       (UnaryOp Deref
                         (VarRef this))))))
               (Throw)))))))
-  (Function Box<M>::Box<M>
-    (Returns (Void))
-    (Param this (Pointer (Struct Box<M>)))
-    (Param o (Reference (Struct Box<M>)))
-    (Local __most_derived (Bool))
-    (Body
-      (Block
-        (ExprStmt
-          (Assign
-            (FieldAccess Box<M>.v
-              (UnaryOp Deref
-                (VarRef this)))
-            (Placeholder "assignment RHS of M: no callable copy constructor" @36:27)))
-        (Try
-          (Block)
-          (Catch
-            (Block
-              (ExprStmt
-                (Call ~M
-                  (UnaryOp AddrOf
-                    (FieldAccess Box<M>.v
-                      (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
-  (Function Box<M>::operator=
-    (Returns (Reference (Struct Box<M>)))
-    (Param this (Pointer (Struct Box<M>)))
-    (Param o (Reference (Struct Box<M>)))
-    (Body
-      (Block
-        (ExprStmt
-          (Call operator=
-            (UnaryOp AddrOf
-              (FieldAccess Box<M>.v
-                (UnaryOp Deref
-                  (VarRef this))))
-            (UnaryOp AddrOf
-              (FieldAccess Box<M>.v
-                (VarRef o)))))
-        (Return
-          (UnaryOp AddrOf
-            (UnaryOp Deref
-              (LValueToRValue
-                (VarRef this))))))))
-  (Function Box<M>::push
-    (Returns (Void))
-    (Param this (Pointer (Struct Box<M>)))
-    (Param t (Reference (Struct M)))
-    (Local c (Struct M))
-    (Body
-      (Block
-        (VarDecl c
-          (Placeholder "initializer of M: no callable copy constructor" @41:35))
-        (ExprStmt
-          (Call operator=
-            (UnaryOp AddrOf
-              (FieldAccess Box<M>.v
-                (UnaryOp Deref
-                  (VarRef this))))
-            (UnaryOp AddrOf
-              (VarRef t))))
-        (Cleanup
-          (ExprStmt
-            (Call ~M
-              (UnaryOp AddrOf
-                (VarRef c))))))))
   (Function Box<M>::get
     (Returns (Reference (Struct M)))
     (Param this (Pointer (Struct Box<M>)))

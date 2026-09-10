@@ -41,13 +41,6 @@
         (Return
           (Construct Dur<int>
             (IntConst 1))))))
-  (Function Zoned<Dur<int>>::get
-    (Returns (Struct TP<int, Dur<int>>))
-    (Param this (Pointer (Struct Zoned<Dur<int>>)))
-    (Body
-      (Block
-        (Throw
-          (IntConst 0)))))
   (Function TP<int, Dur<int>>::lo
     (Returns (Struct Dur<int>))
     (Body

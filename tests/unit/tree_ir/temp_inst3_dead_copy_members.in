@@ -9,16 +9,24 @@
 //   (ii) `Box<M>::Box(const Box&)` / `operator=(const Box&)` — the
 //        instance's own copy members.
 // clang compiles this file (the members are never referenced); cpplet
-// lowers three dead bodies full of Placeholders and runs the program
-// anyway. When the members become LAZY, those bodies simply disappear
-// from this dump — nothing else here may change.
+// used to lower three dead bodies full of Placeholders and run the
+// program anyway.
 //
-// This golden ALSO pins a SECOND, unrelated defect on purpose: the `v = t`
-// of `push` and the `v = o.v` of `operator=` lower to a bare
-// `(Call operator= …)` although `M::operator=(const M&)` is `= delete`d —
-// the assignment leg picks a deleted operator SILENTLY where the
-// constructor leg refuses loudly (#1399). When #1399 is fixed those two
-// calls become Placeholders and this golden must be re-blessed.
+// Since #1398 (B) it does not: `drop_unreferenced_instance_bodies`
+// applies the [temp.inst]/3 boundary to the final module, so the golden
+// below holds only `Box<M>::Box<M>(M&&)` and `Box<M>::get` — the two
+// members `main` actually calls — plus the destructors. The default
+// constructor `Box()`, the copy constructor, the copy assignment and
+// `push` are all gone, and with them the four Placeholders this file
+// was filed for. What this golden pins now is exactly that: which
+// members of `Box<M>` a program that calls two of them instantiates.
+//
+// It USED to pin a second, unrelated defect: the `v = t` of `push` and
+// the `v = o.v` of `operator=` lowered to a bare `(Call operator= …)`
+// although `M::operator=(const M&)` is `= delete`d — the assignment leg
+// picks a deleted operator SILENTLY where the constructor leg refuses
+// loudly (#1399). Both bodies are dead, so that shape is no longer
+// visible here; #1399 needs a REACHED body to pin it.
 struct M {
     int* p;
     M() : p(nullptr) {}

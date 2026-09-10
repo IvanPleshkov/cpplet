@@ -42,23 +42,6 @@
             (Call ~Box<MO>
               (UnaryOp AddrOf
                 (VarRef b))))))))
-  (Function Box<MO>::copy_it
-    (Returns (Void))
-    (Param this (Pointer (Struct Box<MO>)))
-    (Param x (Reference (Struct MO)))
-    (Local tmp (Struct MO))
-    (Body
-      (Block
-        (VarDecl tmp
-          (Placeholder "initializer of MO: no callable copy constructor" @24:40))
-        (ExprStmt
-          (LValueToRValue
-            (VarRef tmp)))
-        (Cleanup
-          (ExprStmt
-            (Call ~MO
-              (UnaryOp AddrOf
-                (VarRef tmp))))))))
   (Function Box<MO>::~Box<MO>
     (Returns (Void))
     (Param this (Pointer (Struct Box<MO>)))

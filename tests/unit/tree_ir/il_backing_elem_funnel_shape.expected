@@ -294,34 +294,6 @@
             (Call ~D
               (UnaryOp AddrOf
                 (VarRef a))))))))
-  (Function initializer_list<D>::initializer_list<D> constexpr
-    (Returns (Void))
-    (Param this (Pointer (Struct initializer_list<D>)))
-    (Local __most_derived (Bool))
-    (Body
-      (Block
-        (ExprStmt
-          (Assign
-            (FieldAccess initializer_list<D>.begin_
-              (UnaryOp Deref
-                (VarRef this)))
-            (NullPtrConst null)))
-        (ExprStmt
-          (Assign
-            (FieldAccess initializer_list<D>.size_
-              (UnaryOp Deref
-                (VarRef this)))
-            (IntConst 0))))))
-  (Function initializer_list<D>::size constexpr
-    (Returns (Int 64 unsigned))
-    (Param this (Pointer (Struct initializer_list<D>)))
-    (Body
-      (Block
-        (Return
-          (LValueToRValue
-            (FieldAccess initializer_list<D>.size_
-              (UnaryOp Deref
-                (VarRef this))))))))
   (Function initializer_list<D>::begin constexpr
     (Returns (Pointer (Struct D)))
     (Param this (Pointer (Struct initializer_list<D>)))
@@ -347,30 +319,6 @@
               (FieldAccess initializer_list<D>.size_
                 (UnaryOp Deref
                   (VarRef this)))))))))
-  (Function initializer_list<D>::initializer_list<D> constexpr
-    (Returns (Void))
-    (Param this (Pointer (Struct initializer_list<D>)))
-    (Param b (Pointer (Struct D)))
-    (Param s (Int 64 unsigned))
-    (Local __most_derived (Bool))
-    (Local __tmp_0 (Struct D))
-    (Local __tmp_1 (Struct D))
-    (Body
-      (Block
-        (ExprStmt
-          (Assign
-            (FieldAccess initializer_list<D>.begin_
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (VarRef b))))
-        (ExprStmt
-          (Assign
-            (FieldAccess initializer_list<D>.size_
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (VarRef s)))))))
   (Function initializer_list<D>::~initializer_list<D>
     (Returns (Void))
     (Param this (Pointer (Struct initializer_list<D>)))

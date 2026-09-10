@@ -1294,6 +1294,40 @@ struct Module {
         Variable* guard = nullptr;
     };
     std::vector<StaticLocalDtor> static_local_dtors;
+    // [temp.inst]/3 (#1398) — the bodies `drop_unreferenced_instance_
+    // bodies` took OUT of `functions`: members of a class-template
+    // instance (and function-template instances) that cpplet
+    // materialised eagerly and that nothing in the program can reach.
+    // A conforming compiler never instantiates them, so they are not
+    // part of the module: no backend sees them, no dump prints them,
+    // and the Placeholders inside them are not debt.
+    //
+    // They are MOVED here rather than destroyed because `Class::
+    // methods` / `Class::vtable` still hold raw `Function*`s into
+    // them (the drop runs after every pass that builds those lists,
+    // and rebuilding them would be a second, much larger contract).
+    // Nothing may read this vector except a debugger.
+    std::vector<std::unique_ptr<Function>> dropped_functions;
+    // AST nodes the LOWERER synthesized (`Lowerer::own_synth_node`):
+    // the body-less `is_deleted` declaration a special member deleted
+    // per [class.copy.ctor]/10 or [expr.prim.lambda.closure]/13 is
+    // hung on one of these (#1337 / #1147), and so are the empty
+    // init-list and the rewritten call expressions of lower_call /
+    // lower_class_init. They MUST outlive lowering: `Function::
+    // ast_back` points into this vector and
+    // `callable_select::is_deleted_function` — the dump's ` deleted`
+    // token, the interpreter's refusals — dereferences it long after
+    // `lower_to_ir` returned. They used to be owned by the `Lowerer`,
+    // a LOCAL of `lower_to_ir`, so every such `ast_back` dangled the
+    // moment lowering finished and the flag read recycled heap: the
+    // copy assignment of a capturing closure printed ` deleted` or
+    // not depending on the allocation pattern of whatever ran next
+    // (#1398 (B) found it — a new vector on `Module` flipped one).
+    std::vector<std::unique_ptr<::Node>> synth_ast_nodes;
+    // Out of line: `::Node` is incomplete here and the vector above
+    // needs it complete to destroy (ir.cpp includes parser/ast.h).
+    ~Module();
+    Module() = default;
     // Resolved `main`, if present. Backends use this as the entry
     // point for `--execute` mode.
     Function* entry = nullptr;

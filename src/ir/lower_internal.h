@@ -51,6 +51,30 @@ namespace detail {
 
 bool is_lvalue_kind(IrKind k);
 
+// "cpplet materialised this body EAGERLY for a template instance."
+// [temp.inst]/2,3: an instantiated class template instantiates its
+// members' DECLARATIONS; a member function's DEFINITION is
+// instantiated only when it is odr-used. cpplet builds every member
+// body, so a body a conforming compiler never instantiates still
+// reaches the lowerer — `vector<T>::push_back(const T&)`'s `T tmp =
+// x;` for a move-only `T`. Two consumers, one predicate: a lowering
+// "this program is ill-formed" verdict raised in such a body is
+// DEFERRED until the member is proven called (#493 / #1337,
+// `Lowerer::lowering_error_defers`), and a body nothing can reach at
+// all is DROPPED from the module (#1398,
+// `drop_unreferenced_instance_bodies`).
+//
+// Instance classes are named by the canonical speller, so a '<' in
+// the owning class's name is the template-instance tell (the same
+// test `lower_collect` / `lower_expr` use). A FUNCTION-template
+// instance — a member template of an instance (`allocator_traits<…>
+// ::construct<T, const T&>`, whose `owning_class` the collector
+// leaves unset) or a free one — is instantiated on use exactly the
+// same way, and its own name ends in `>`; an OPERATOR's name can
+// carry `<` or end in `>` without being an instance, hence the four
+// exclusions.
+bool is_eagerly_materialised_instance_member(const Function* f);
+
 // The predicate `to_rvalue` uses to decide an expression is an lvalue
 // and therefore needs an `LValueToRValue` wrap. Shared with
 // `peel_lvalue_to_rvalue`, the exact inverse (#900).
@@ -1623,7 +1647,8 @@ private:
     // node-pointer-keyed maps — `lower_type` cache, `class_ast_to_ir_`
     // — would then alias). #440.
     const Node& own_synth_node(NodePtr n);
-    std::vector<std::unique_ptr<Node>> synth_ast_nodes_;
+    // (The storage is `Module::synth_ast_nodes` — these nodes outlive
+    // the Lowerer by contract, #1398 (B).)
 
     IrNodePtr lower_var_decl(const Node& n);
 
@@ -4192,23 +4217,16 @@ private:
     // refusal inside `construct<unique_ptr<int>, const unique_ptr<int>&>`
     // (reached only from the never-called `push_back(const T&)`) was a
     // HARD error that rejected 13 valid unit programs.
+    //
+    // #1398 (B) — the SAME question decides which bodies
+    // `drop_unreferenced_instance_bodies` may take out of the module,
+    // so it lives beside this class as ONE free predicate
+    // (`is_eagerly_materialised_instance_member`, below) instead of
+    // two copies: a body cpplet materialised eagerly is exactly the
+    // body a deferral is about, and one that is never reached is
+    // exactly the body [temp.inst]/3 says was never instantiated.
     bool lowering_error_defers() const {
-        if (!current_fn_) return false;
-        if (current_fn_->owning_class
-            && current_fn_->owning_class->name.find('<')
-                   != std::string_view::npos) {
-            return true;
-        }
-        // A function-template INSTANCE name ends in `>` (`construct<T,
-        // const T&>`, `operator<<int>`); an OPERATOR's own name can
-        // carry `<` without being an instance (`operator<`,
-        // `operator<<`, `operator<=`) — reading any `<` deferred those
-        // (review round 3), so the test is the trailing `>`, minus the
-        // four operator spellings that END in one.
-        const std::string_view nm = current_fn_->name;
-        if (nm.empty() || nm.back() != '>') return false;
-        return nm != "operator>" && nm != "operator>>"
-            && nm != "operator->" && nm != "operator<=>";
+        return is_eagerly_materialised_instance_member(current_fn_);
     }
     void report_lowering_error(const DiagnosticLocation& loc,
                                std::string msg) {

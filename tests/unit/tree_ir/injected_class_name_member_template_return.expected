@@ -63,43 +63,6 @@
                 (VarRef this)))
             (LValueToRValue
               (VarRef x)))))))
-  (Function V<double>::operator+=
-    (Returns (Reference (Struct V<double>)))
-    (Param this (Pointer (Struct V<double>)))
-    (Param x (Float 64))
-    (Local __ca_0 (Pointer (Float 64)))
-    (Local __cr_1 (Float 64))
-    (Body
-      (Block
-        (ExprStmt
-          (ExprBlock
-            (VarDecl __ca_0)
-            (VarDecl __cr_1)
-            (ExprStmt
-              (Assign
-                (VarRef __cr_1)
-                (LValueToRValue
-                  (VarRef x))))
-            (ExprStmt
-              (Assign
-                (VarRef __ca_0)
-                (UnaryOp AddrOf
-                  (FieldAccess V<double>.v
-                    (UnaryOp Deref
-                      (VarRef this))))))
-            (Assign
-              (UnaryOp Deref
-                (VarRef __ca_0))
-              (BinaryOp Add
-                (LValueToRValue
-                  (UnaryOp Deref
-                    (VarRef __ca_0)))
-                (VarRef __cr_1)))))
-        (Return
-          (UnaryOp AddrOf
-            (UnaryOp Deref
-              (LValueToRValue
-                (VarRef this))))))))
   (Function V<int>::V<int>
     (Returns (Void))
     (Param this (Pointer (Struct V<int>)))
@@ -114,43 +77,6 @@
                 (VarRef this)))
             (LValueToRValue
               (VarRef x)))))))
-  (Function V<int>::operator+=
-    (Returns (Reference (Struct V<int>)))
-    (Param this (Pointer (Struct V<int>)))
-    (Param x (Int 32 signed))
-    (Local __ca_0 (Pointer (Int 32 signed)))
-    (Local __cr_1 (Int 32 signed))
-    (Body
-      (Block
-        (ExprStmt
-          (ExprBlock
-            (VarDecl __ca_0)
-            (VarDecl __cr_1)
-            (ExprStmt
-              (Assign
-                (VarRef __cr_1)
-                (LValueToRValue
-                  (VarRef x))))
-            (ExprStmt
-              (Assign
-                (VarRef __ca_0)
-                (UnaryOp AddrOf
-                  (FieldAccess V<int>.v
-                    (UnaryOp Deref
-                      (VarRef this))))))
-            (Assign
-              (UnaryOp Deref
-                (VarRef __ca_0))
-              (BinaryOp Add
-                (LValueToRValue
-                  (UnaryOp Deref
-                    (VarRef __ca_0)))
-                (VarRef __cr_1)))))
-        (Return
-          (UnaryOp AddrOf
-            (UnaryOp Deref
-              (LValueToRValue
-                (VarRef this))))))))
   (Function V<double>::operator<int>
     (Returns (Reference (Struct V<double>)))
     (Param this (Pointer (Struct V<double>)))

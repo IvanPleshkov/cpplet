@@ -5796,5 +5796,165 @@ void Lowerer::collect_static_asserts(const Node& n, Scope* scope) {
     }
 }
 
+
+// =============================================================================
+// [temp.inst]/3 — the eager-instantiation boundary (#1398)
+// =============================================================================
+
+// The ONE predicate (declared in lower_internal.h, where both
+// consumers are documented): "cpplet materialised this body EAGERLY
+// for a template instance". `Lowerer::lowering_error_defers` is the
+// other consumer.
+bool is_eagerly_materialised_instance_member(const Function* f) {
+    if (!f) return false;
+    if (f->owning_class
+        && f->owning_class->name.find('<') != std::string_view::npos) {
+        return true;
+    }
+    const std::string_view nm = f->name;
+    if (nm.empty() || nm.back() != '>') return false;
+    return nm != "operator>" && nm != "operator>>"
+        && nm != "operator->" && nm != "operator<=>";
+}
+
 }  // namespace detail
+
+namespace {
+
+// Every `Function*` this subtree can name: `callee` is the ONE
+// `Function*` field on `IrNode` (ir.h) and covers `Call`,
+// `VirtualCall`, `Construct`, `New` and `FuncAddr` alike. `cleanup` is
+// walked beside `children` because a Block's scope-exit destructor
+// calls live there and nowhere else — `flush_deferred_deleted_diags`'
+// `collect_callees` walks children only, which is safe for a
+// one-sided diagnostic and would NOT be safe here.
+void mark_callees(const IrNode& n, std::vector<Function*>& out) {
+    if (n.callee) out.push_back(n.callee);
+    for (const auto& c : n.children) if (c) mark_callees(*c, out);
+    for (const auto& c : n.cleanup)  if (c) mark_callees(*c, out);
+}
+
+}  // namespace
+
+void drop_unreferenced_instance_bodies(Module& m) {
+    // ---- candidates ---------------------------------------------------
+    // A body cpplet materialised eagerly for a template instance, minus
+    // every family the backend can enter WITHOUT a `callee` edge in the
+    // IR: a destructor (`run_complete_destruction` scans
+    // `Class::methods` by kind), a virtual (`dynamic_method_lookup`
+    // does the same by signature), the coroutine ramp's `__<fn>_resume`
+    // and `__cpp_contracts_invoke` (found by NAME over
+    // `Module::functions`), the promise's `unhandled_exception` (by
+    // name over the promise class's methods) and the class allocation
+    // functions `find_class_alloc_fn` looks up — every one of those
+    // lookups is in cps_interp.cpp.
+    //
+    // …and minus any method of a POLYMORPHIC class, virtual or not:
+    // `dynamic_method_lookup` matches on NAME and parameter types
+    // alone (`override_match_rank` does not test `is_virtual`), so a
+    // plain member of a class with a vtable can be selected at run
+    // time by a virtual call whose slot did not match. That fallback
+    // is the safety net under an override cpplet failed to stamp
+    // `virtual`, and dropping the method it would have found would
+    // turn a wrong-target call into a body-less one.
+    std::unordered_set<const Class*> polymorphic;
+    {
+        std::function<bool(const Class*)> has_vtable = [&](const Class* c) {
+            if (!c) return false;
+            if (!c->vtable.empty()) return true;
+            for (const Class* b : c->bases) if (has_vtable(b)) return true;
+            for (const Class* vb : c->virtual_subobjects) {
+                if (has_vtable(vb)) return true;
+            }
+            return false;
+        };
+        for (const auto& c : m.classes) {
+            if (c && has_vtable(c.get())) polymorphic.insert(c.get());
+        }
+    }
+
+    auto is_candidate = [&](const Function* f) -> bool {
+        if (!f || !f->body) return false;
+        if (f == m.entry) return false;
+        if (!detail::is_eagerly_materialised_instance_member(f)) return false;
+        if (f->is_destructor || f->is_virtual) return false;
+        if (f->owning_class && polymorphic.count(f->owning_class)) return false;
+        const std::string_view nm = f->name;
+        // The by-NAME lookups themselves, spelled exactly: the ramp's
+        // `__<fn>_resume` (cps_interp.cpp builds the name from the
+        // `__CoroFrame_` class and scans `Module::functions` for it),
+        // `__cpp_contracts_invoke`, the `__cpplet_*` intrinsic stubs
+        // the interpreter intercepts by name, and the promise's
+        // `unhandled_exception`. NOT every `__…` name — `__umap_node<
+        // K, V>`'s own constructor is spelled that way and is an
+        // ordinary instance member.
+        if (nm.size() >= 7 && nm.substr(nm.size() - 7) == "_resume") return false;
+        if (nm == "__cpp_contracts_invoke") return false;
+        if (nm.size() >= 8 && nm.substr(0, 8) == "__cpplet") return false;
+        if (nm == "unhandled_exception") return false;
+        if (nm == "operator new" || nm == "operator new[]"
+            || nm == "operator delete" || nm == "operator delete[]") {
+            return false;
+        }
+        return true;
+    };
+
+    std::unordered_set<const Function*> keep;
+    std::vector<Function*> work;
+    std::vector<Function*> callees;
+    auto keep_fn = [&](Function* f) {
+        if (f && keep.insert(f).second) work.push_back(f);
+    };
+    auto keep_tree = [&](const IrNode* n) {
+        if (!n) return;
+        callees.clear();
+        mark_callees(*n, callees);
+        for (Function* c : callees) keep_fn(c);
+    };
+
+    // ---- roots --------------------------------------------------------
+    // Everything that is NOT a candidate stays in the module, so its
+    // body is a ROOT whether or not that function is itself live: the
+    // question this pass answers is "can a body still be NAMED?", never
+    // "is it reached?".
+    for (const auto& f : m.functions) {
+        if (f && !is_candidate(f.get())) keep_fn(f.get());
+    }
+    keep_fn(m.entry);
+    for (const auto& c : m.classes) {
+        if (!c) continue;
+        for (Function* v : c->vtable) keep_fn(v);      // dispatched by slot
+        for (const auto& ini : c->field_init_ir) keep_tree(ini.get());  // NSDMI
+    }
+    for (const auto& g : m.globals) keep_tree(g ? g->init.get() : nullptr);
+    for (const auto& sa : m.static_asserts) {
+        keep_tree(sa.cond.get());
+        keep_tree(sa.message_expr.get());
+    }
+    for (const auto& sd : m.static_local_dtors) keep_tree(sd.stmt.get());
+
+    // ---- fixpoint -----------------------------------------------------
+    while (!work.empty()) {
+        Function* f = work.back();
+        work.pop_back();
+        if (f->body) keep_tree(f->body.get());
+    }
+
+    // ---- drop ---------------------------------------------------------
+    // Module order is preserved for the survivors (the dump and the
+    // interpreter's by-name scans both read it), and a dropped Function
+    // stays ALIVE in `Module::dropped_functions`: `Class::methods` /
+    // `Class::vtable` still hold raw pointers into it.
+    std::vector<std::unique_ptr<Function>> kept;
+    kept.reserve(m.functions.size());
+    for (auto& f : m.functions) {
+        if (f && !keep.count(f.get())) {
+            m.dropped_functions.push_back(std::move(f));
+            continue;
+        }
+        kept.push_back(std::move(f));
+    }
+    m.functions = std::move(kept);
+}
+
 }  // namespace ir

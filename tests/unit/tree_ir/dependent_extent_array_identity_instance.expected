@@ -46,13 +46,6 @@
                   (VarRef this)))
               (LValueToRValue
                 (VarRef i))))))))
-  (Function Arr<int, 3>::size
-    (Returns (Int 64 unsigned))
-    (Param this (Pointer (Struct Arr<int, 3>)))
-    (Body
-      (Block
-        (Return
-          (IntConst 3)))))
   (Function Arr<int, 3>::~Arr<int, 3>
     (Returns (Void))
     (Param this (Pointer (Struct Arr<int, 3>)))

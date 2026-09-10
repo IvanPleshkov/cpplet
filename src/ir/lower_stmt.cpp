@@ -3443,8 +3443,13 @@ void Lowerer::emit_array_assigns(IrNode& block,
 }
 
 const Node& Lowerer::own_synth_node(NodePtr n) {
-    synth_ast_nodes_.push_back(std::move(n));
-    return *synth_ast_nodes_.back();
+    // Owned by the MODULE, not by this Lowerer (#1398 (B)): a
+    // `Function::ast_back` stamped with one of these is dereferenced
+    // by `callable_select::is_deleted_function` from the dump and from
+    // the interpreter, long after `lower_to_ir` destroyed the Lowerer.
+    // See `Module::synth_ast_nodes`.
+    module_->synth_ast_nodes.push_back(std::move(n));
+    return *module_->synth_ast_nodes.back();
 }
 
 const Node& Lowerer::synth_empty_init_list(const Node& src) {

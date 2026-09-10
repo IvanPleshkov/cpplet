@@ -1,0 +1,177 @@
+(Module
+  (Class M
+    (Field p (Pointer (Int 32 signed)))
+    (Methods M M operator= M ~M))
+  (Class Holder<int>
+    (Field v (Int 32 signed))
+    (Methods Holder<int> Holder<int> get unused_member ~Holder<int>))
+  (Class Holder<M>
+    (Field v (Struct M))
+    (Methods Holder<M> Holder<M> get unused_member operator= ~Holder<M>))
+  (Function M::M
+    (Returns (Void))
+    (Param this (Pointer (Struct M)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess M.p
+              (UnaryOp Deref
+                (VarRef this)))
+            (NullPtrConst null))))))
+  (Function M::M deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct M)))
+    (Param  (Reference (Struct M)))
+    (Local __most_derived (Bool)))
+  (Function M::operator= deleted
+    (Returns (Reference (Struct M)))
+    (Param this (Pointer (Struct M)))
+    (Param  (Reference (Struct M))))
+  (Function M::M
+    (Returns (Void))
+    (Param this (Pointer (Struct M)))
+    (Param o (RvalueReference (Struct M)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess M.p
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess M.p
+                (VarRef o)))))
+        (ExprStmt
+          (Assign
+            (FieldAccess M.p
+              (VarRef o))
+            (NullPtrConst null))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct Holder<int>))
+    (Local b (Struct Holder<int>))
+    (Local m (Struct Holder<M>))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Call Holder<int>
+              (UnaryOp AddrOf
+                (VarRef a)))))
+        (Block
+          (VarDecl b)
+          (ExprStmt
+            (Call Holder<int>
+              (UnaryOp AddrOf
+                (VarRef b))
+              (UnaryOp AddrOf
+                (VarRef a)))))
+        (Block
+          (VarDecl m)
+          (ExprStmt
+            (Call Holder<M>
+              (UnaryOp AddrOf
+                (VarRef m)))))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (Call get
+                (UnaryOp AddrOf
+                  (VarRef b)))
+              (IntConst 1))
+            (IntConst 42)
+            (IntConst 50)))
+        (Cleanup
+          (ExprStmt
+            (Call ~Holder<M>
+              (UnaryOp AddrOf
+                (VarRef m))))
+          (ExprStmt
+            (Call ~Holder<int>
+              (UnaryOp AddrOf
+                (VarRef b))))
+          (ExprStmt
+            (Call ~Holder<int>
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function Holder<int>::Holder<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct Holder<int>)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block)))
+  (Function Holder<int>::Holder<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct Holder<int>)))
+    (Param o (Reference (Struct Holder<int>)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Holder<int>.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess Holder<int>.v
+                (VarRef o))))))))
+  (Function Holder<int>::get
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Holder<int>)))
+    (Body
+      (Block
+        (Return
+          (IntConst 1)))))
+  (Function Holder<M>::Holder<M>
+    (Returns (Void))
+    (Param this (Pointer (Struct Holder<M>)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Call M
+            (UnaryOp AddrOf
+              (FieldAccess Holder<M>.v
+                (UnaryOp Deref
+                  (VarRef this))))))
+        (Try
+          (Block)
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~M
+                  (UnaryOp AddrOf
+                    (FieldAccess Holder<M>.v
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function Holder<M>::operator= deleted
+    (Returns (Reference (Struct Holder<M>)))
+    (Param this (Pointer (Struct Holder<M>)))
+    (Param __other (Reference (Struct Holder<M>))))
+  (Function M::~M
+    (Returns (Void))
+    (Param this (Pointer (Struct M)))
+    (Body
+      (Block)))
+  (Function Holder<int>::~Holder<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct Holder<int>)))
+    (Body
+      (Block)))
+  (Function Holder<M>::~Holder<M>
+    (Returns (Void))
+    (Param this (Pointer (Struct Holder<M>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~M
+            (UnaryOp AddrOf
+              (FieldAccess Holder<M>.v
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

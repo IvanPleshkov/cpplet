@@ -1309,6 +1309,19 @@ int Compiler::run_pipeline(Stage stop) {
         timed("compile_module#2", [&] { backend.compile_module(*module); });
     }
 
+    // [temp.inst]/3 (#1398) — the eager-instantiation boundary, applied
+    // to the FINAL module: an instance member body cpplet materialised
+    // eagerly and that nothing reachable can name leaves `functions`,
+    // so neither the dump nor the interpreter sees a specialization a
+    // conforming compiler never instantiated. AFTER the fold wave
+    // above on purpose — `fold_template_arg_constants_with_backend` /
+    // `enforce_consteval_calls` map an AST callee onto its
+    // `ir::Function` by scanning `Module::functions`, and they may
+    // re-lower the whole module — and BEFORE `evaluate_static_asserts`,
+    // whose conditions are roots of the walk.
+    timed("drop_unreferenced_instance_bodies",
+          [&] { ir::drop_unreferenced_instance_bodies(*module); });
+
     // --dump-tree-ir: run compile-time static asserts, then print the module.
     if (stop == Stage::TreeIr) {
         timed("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, backend, diagnostics_); });

@@ -1,5 +1,7 @@
 #include "ir/ir.h"
 
+#include "parser/ast.h"   // `Module::synth_ast_nodes` destroys `::Node`s
+
 #include <utility>
 
 // Phase 0: TypeArena methods are stubs that return canonical pointers
@@ -126,6 +128,11 @@ TypePtr TypeArena::struct_of(Class* cls) {
     t->class_def = cls;
     return t;
 }
+
+// Out of line so `Module::synth_ast_nodes` can hold `::Node`s that are
+// only forward-declared in ir.h (see the field's comment: they must
+// outlive the Lowerer, because `Function::ast_back` points into them).
+Module::~Module() = default;
 
 TypePtr TypeArena::function_of(TypePtr ret, std::vector<TypePtr> params) {
     for (const auto& t : owned_) {

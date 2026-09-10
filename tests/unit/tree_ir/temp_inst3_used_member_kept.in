@@ -1,0 +1,42 @@
+// #1398 (B) — [temp.inst]/3: a member function of a class-template
+// instance is instantiated only when it is USED. cpplet materialises
+// every member body eagerly and then drops, at the end of the pipeline,
+// the eagerly materialised instance bodies nothing reachable can name.
+// This golden pins BOTH directions of that boundary on ONE template
+// instantiated twice:
+//
+//   Holder<int> — `Holder(const Holder&)` IS called (`Holder<int> b(a);`)
+//                 and `get` IS called, so both bodies are in the dump;
+//                 `unused_member` is called by nobody and is NOT.
+//   Holder<M>   — M is move-only, so the copy constructor's `v(o.v)`
+//                 cannot lower; nothing calls it, so the body is not in
+//                 the dump at all and neither is its Placeholder. Only
+//                 the default constructor (called) survives.
+//
+// The `M` half is #1398's whole point: before (B) that dead body was
+// lowered, carried `no callable copy constructor`, and was counted as
+// debt by the whole-program census.
+struct M {
+    int* p;
+    M() : p(nullptr) {}
+    M(const M&) = delete;
+    M& operator=(const M&) = delete;
+    M(M&& o) : p(o.p) { o.p = nullptr; }
+};
+
+template <class T>
+struct Holder {
+    T v;
+    Holder() {}
+    Holder(const Holder& o) : v(o.v) {}
+    int get() const { return 1; }
+    // Never called for either instantiation.
+    void unused_member(const T& t) { T c = t; }
+};
+
+int main() {
+    Holder<int> a;
+    Holder<int> b(a);
+    Holder<M> m;
+    return b.get() == 1 ? 42 : 50;
+}

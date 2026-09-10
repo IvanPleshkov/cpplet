@@ -1,0 +1,115 @@
+// #1398 (B) — [temp.inst]/3 drops the eagerly materialised bodies of a
+// class-template instance that nothing reachable can name. This test is
+// the OTHER side of that boundary: every instance member a running
+// program DOES reach must still be there. It exercises, in one run, the
+// request shapes the drop could plausibly have missed:
+//   - a copy constructor reached only through a BASE's synthesized copy
+//     (Derived<int> is copied; Base<int>'s copy is called by it, never
+//     directly by main);
+//   - a copy assignment reached only through a member's memberwise one;
+//   - a move constructor reached only by vector growth (_grow_storage
+//     relocates by construction, no source-level call);
+//   - swap on a vector of a move-only element;
+//   - optional<T>'s copy through operator=, and its move;
+//   - a VIRTUAL member of an instance, reached only through the vtable;
+//   - a class-template instance member called only from another instance
+//     member (two hops, no edge from main).
+#include <optional>
+#include <utility>
+#include <vector>
+
+template <class T>
+struct Base {
+    T b;
+    Base() : b(T()) {}
+    Base(const Base& o) : b(o.b) {}
+    Base& operator=(const Base& o) { b = o.b; return *this; }
+};
+
+template <class T>
+struct Derived : Base<T> {
+    T d;
+    Derived() : d(T()) {}
+    // implicit copy ctor / copy assignment: they call Base<T>'s
+};
+
+template <class T>
+struct Shape {
+    T k;
+    Shape(T v) : k(v) {}
+    virtual int tag() const { return 1; }
+    virtual ~Shape() {}
+};
+
+template <class T>
+struct Square : Shape<T> {
+    Square(T v) : Shape<T>(v) {}
+    int tag() const override { return 2; }
+};
+
+template <class T>
+struct TwoHop {
+    T v;
+    TwoHop(T x) : v(x) {}
+    int outer() const { return inner() + 1; }   // only main calls outer()
+    int inner() const { return static_cast<int>(v); }
+};
+
+struct MoveOnly {
+    int n;
+    MoveOnly() : n(0) {}
+    explicit MoveOnly(int v) : n(v) {}
+    MoveOnly(const MoveOnly&) = delete;
+    MoveOnly& operator=(const MoveOnly&) = delete;
+    MoveOnly(MoveOnly&& o) : n(o.n) { o.n = -1; }
+    MoveOnly& operator=(MoveOnly&& o) { n = o.n; o.n = -1; return *this; }
+};
+
+int main() {
+    // 1 — copy through a base's copy member (never called from here)
+    Derived<int> d0;
+    d0.b = 3;
+    d0.d = 4;
+    Derived<int> d1(d0);
+    if (d1.b != 3 || d1.d != 4) return 50;
+    Derived<int> d2;
+    d2 = d0;
+    if (d2.b != 3) return 51;
+
+    // 2 — vector growth moves its elements (no source-level call)
+    std::vector<MoveOnly> v;
+    for (int i = 0; i < 8; ++i) v.push_back(MoveOnly(i));
+    if (v.size() != 8) return 52;
+    if (v[7].n != 7) return 53;
+
+    // 3 — swap of two vectors of a move-only element
+    std::vector<MoveOnly> w;
+    w.push_back(MoveOnly(100));
+    v.swap(w);
+    if (v.size() != 1 || v[0].n != 100) return 54;
+    if (w.size() != 8 || w[3].n != 3) return 55;
+
+    // 4 — optional copy through operator=, and its move
+    std::optional<int> oa(5);
+    std::optional<int> ob;
+    ob = oa;
+    if (!ob || *ob != 5) return 56;
+    std::optional<MoveOnly> om(MoveOnly(9));
+    if (!om || om->n != 9) return 57;
+
+    // 5 — a virtual instance member reached only through the vtable
+    Square<int> sq(1);
+    Shape<int>* sp = &sq;
+    if (sp->tag() != 2) return 58;
+
+    // 6 — an instance member called only from another instance member
+    TwoHop<int> th(41);
+    if (th.outer() != 42) return 59;
+
+    // 7 — pair's `= default` members through copy and move
+    std::pair<int, int> p1(1, 2);
+    std::pair<int, int> p2 = p1;
+    if (p2.first != 1 || p2.second != 2) return 60;
+
+    return 42;
+}
