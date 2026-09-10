@@ -5,7 +5,7 @@
   (Class Box
     (Field t (Struct T))
     (Field k (Int 32 signed))
-    (Methods Box Box operator= ~Box))
+    (Methods Box Box operator= operator= ~Box))
   (Function T::T
     (Returns (Void))
     (Param this (Pointer (Struct T)))
@@ -153,6 +153,10 @@
                       (UnaryOp Deref
                         (VarRef this))))))
               (Throw)))))))
+  (Function Box::operator=
+    (Returns (Reference (Struct Box)))
+    (Param this (Pointer (Struct Box)))
+    (Param __other (Reference (Struct Box))))
   (Function Box::operator=
     (Returns (Reference (Struct Box)))
     (Param this (Pointer (Struct Box)))

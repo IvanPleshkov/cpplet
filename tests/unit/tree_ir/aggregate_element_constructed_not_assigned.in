@@ -6,6 +6,12 @@
 // The #960 route used to emit `Call operator=(&x.t, &Materialize(
 // Construct T))` — a move-assignment on a slot no constructor had
 // ever run on.
+// #1392 — `Box` also carries a body-less (DELETED) copy
+// `operator=` beside the move one: `T` declares a move ctor and a
+// move assignment, so `T`'s implicit COPY assignment is defined as
+// deleted ([class.copy.assign]/2) and `Box`'s is deleted through
+// the `t` subobject (/7) — clang rejects `Box a{…}, b{…}; a = b;`
+// too. Before #1392 that Function was discarded as "trivial".
 struct T {
     int v;
     T(int x) : v(x) {}

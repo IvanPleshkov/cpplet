@@ -1,0 +1,1 @@
+<unknown>:11:5: error: use of deleted assignment operator of 'D' (implicitly deleted: member 'b' of type 'B' has a deleted copy assignment operator)

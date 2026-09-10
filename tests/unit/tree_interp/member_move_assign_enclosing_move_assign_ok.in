@@ -1,0 +1,13 @@
+// #1392 valid twin — the same `B` (a user move assignment, no copy
+// assignment): `D`'s COPY assignment is deleted, but its implicit MOVE
+// assignment is not, because `b`'s move assignment operator is usable.
+// An rvalue source selects it and the program runs.
+struct B { B() = default; B& operator=(B&& o) { v = o.v; return *this; } int v = 0; };
+struct D { B b; int w; };
+int main() {
+    D a{B{}, 1};
+    D b2{B{}, 2};
+    b2 = static_cast<D&&>(a);
+    if (b2.w != 1) return 50;               // 50: memberwise move assign lost `w`
+    return 42;
+}

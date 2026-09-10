@@ -917,6 +917,20 @@ struct Class {
     // without running one of those ctors (no ctor at all, an
     // aggregate, a ctor whose body the lowerer never filled).
     bool nsdmi_ctor_owned = false;
+    // #1392 — [class.copy.assign]/2: "If the class definition declares
+    // a move constructor or move assignment operator, the implicitly
+    // declared copy assignment operator is defined as deleted." That
+    // deletion leaves NO trace in `methods`: the synthesis pass's copy
+    // assignment arm is gated on `!has_move`, so no Function is built
+    // at all, and an enclosing class asking "is my member's copy
+    // assignment deleted?" (`deleting_subobject`, lower_collect.cpp)
+    // found nothing and concluded "trivial". Stamped by that same pass
+    // from the class's DECLARED special members, right after it scans
+    // them and BEFORE any enclosing class asks (member classes are
+    // `ensure`d first), so the datum exists exactly where a Function
+    // cannot. False for a class the pass never reaches (no `ast_back`,
+    // a union) — one-sided like every other rule here.
+    bool implicit_copy_assign_deleted = false;
     // #1012 — the LOWERER owns the elements of this class's own
     // class-typed ARRAY members: every ctor prologue emits one element
     // constructor call per slot and the destructor emits the matching

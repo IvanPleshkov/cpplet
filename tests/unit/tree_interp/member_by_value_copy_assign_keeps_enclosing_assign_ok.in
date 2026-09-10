@@ -1,0 +1,21 @@
+// #1392 round 2 — [class.copy.assign]/1: a BY-VALUE `B& operator=(B o)` (the
+// copy-and-swap idiom, which exists to sit beside a move ctor) IS a user-declared
+// copy assignment operator, so the ENCLOSING class keeps both assignments;
+// round 1's reference-only classifier deleted them (the review's REJECT).
+// Returns 42; failing checks return 50+.
+struct B {
+    int v = 0;
+    B() = default;
+    B(const B& o) : v(o.v) {}
+    B(B&& o) : v(o.v) { o.v = 0; }
+    B& operator=(B o) { int t = v; v = o.v; o.v = t; return *this; }
+};
+struct D { B b; int w = 0; };
+int main() {
+    D a; a.b.v = 5; a.w = 3;
+    D c; c = a;
+    if (c.w != 3 || c.b.v != 5) return 50;
+    D e; e = static_cast<D&&>(a);
+    if (e.w != 3 || e.b.v != 5) return 51;
+    return 42;
+}

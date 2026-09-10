@@ -1,0 +1,15 @@
+// #1392 valid twin — `B` has a user move constructor (so its implicit
+// COPY assignment is deleted, [class.copy.assign]/2) beside a
+// `= default`ed move assignment. `D` is therefore move-assignable and
+// not copy-assignable: the prvalue source below runs, and the lvalue
+// source of `member_move_ctor_deletes_enclosing_assign_diagnosed` is
+// rejected.
+struct B { B() = default; B(const B&) = delete; B(B&&) = default;
+           B& operator=(B&&) = default; int v = 0; };
+struct D { B b; int w; };
+int main() {
+    D b2{B{}, 1};
+    b2 = D{B{}, 9};
+    if (b2.w != 9) return 50;               // 50: memberwise move assign lost `w`
+    return 42;
+}

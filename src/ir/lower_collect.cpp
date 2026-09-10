@@ -3254,6 +3254,18 @@ bool ctor_param_is_selfref(const Variable& pv, const Class* cls) {
     return false;
 }
 
+// #1392 round 2 — [class.copy.assign]/1: a copy assignment operator is a
+// non-template `operator=` with exactly one parameter of type X, X&,
+// const X&, volatile X& or const volatile X& — the BY-VALUE `X` spelling
+// (the copy-and-swap idiom) counts too, where a constructor's by-value
+// self parameter would be ill-formed. The ASSIGNMENT classifier sites ask
+// this; the constructor sites keep `ctor_param_is_selfref`.
+bool assign_param_is_self(const Variable& pv, const Class* cls) {
+    if (ctor_param_is_selfref(pv, cls)) return true;
+    TypePtr t = pv.type;
+    return t && t->kind == TypeKind::Struct && t->class_def == cls;
+}
+
 // [except.ctor]/3 (#764) — record that the statement just appended to
 // a constructor body completes the construction of the subobject at
 // flattened slot `slot`. `wrap_ctors_for_subobject_unwind` reads the
@@ -3434,7 +3446,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 // implicit one).
                 if (m->name == "operator="
                     && m->params.size() == 2 && m->params[1]
-                    && ctor_param_is_selfref(*m->params[1], c)) {
+                    && assign_param_is_self(*m->params[1], c)) {   // #1392 r2
                     // #1053 — either spelling of `= default`.
                     const bool defaulted_no_body_assign =
                         callable_select::is_explicitly_defaulted(m)
@@ -3473,6 +3485,18 @@ void Lowerer::synthesize_implicit_constructors() {
                 }
             }
         }
+
+        // ---- [class.copy.assign]/2 (#1392) -------------------------
+        // A user-declared MOVE constructor or move assignment operator
+        // deletes the implicitly-declared copy assignment operator.
+        // The arm below is gated on exactly that, so it builds no
+        // Function — the deletion has to be recorded on the CLASS or
+        // an enclosing class can never see it (`deleting_subobject`
+        // asks `best_assign_of`, which can only answer with a
+        // Function). Stamped here, after the declared-member scan and
+        // before this class is used as anybody's subobject.
+        c->implicit_copy_assign_deleted =
+            !has_copy_assign && (has_move || has_move_assign);
 
         // ---- [class.copy.ctor]/10, [class.copy.assign]/7 (#1337) ---
         // An implicitly-declared — or explicitly `= default`ed
@@ -3513,7 +3537,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (m->is_constructor || m->is_destructor) continue;
                 if (m->name != "operator=") continue;
                 if (m->params.size() != 2 || !m->params[1]) continue;
-                if (!ctor_param_is_selfref(*m->params[1], f)) continue;
+                if (!assign_param_is_self(*m->params[1], f)) continue;   // #1392 r2
                 if (callable_select::param_is_rvalue_ref(*m->params[1])) {
                     if (!move_op) move_op = m;
                 } else {
@@ -3532,6 +3556,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 }
                 Class* sub = ft->class_def;
                 Function* pick = nullptr;
+                bool sub_deleted = false;
                 if (kind == kCopyCtor || kind == kMoveCtor) {
                     TypePtr st = module_->types.struct_of(sub);
                     // Same probe convention `build_body`'s `probe_for`
@@ -3544,10 +3569,33 @@ void Lowerer::synthesize_implicit_constructors() {
                                      ? st
                                      : module_->types.reference_to(
                                            st, RefKind::RValue)});
+                    sub_deleted =
+                        pick && callable_select::is_deleted_function(pick);
                 } else {
+                    // `best_assign_of` already models [over.match.oper]
+                    // for the rvalue source: no move assignment ⇒ the
+                    // COPY assignment operator is the candidate.
                     pick = best_assign_of(sub, kind == kMoveAssign);
+                    if (pick) {
+                        sub_deleted =
+                            callable_select::is_deleted_function(pick);
+                    } else {
+                        // #1392 — NO `operator=` Function at all. That
+                        // is not "trivial": [class.copy.assign]/2
+                        // deletes the implicit copy assignment of a
+                        // class that declares a move constructor or a
+                        // move assignment operator, and the synthesis
+                        // then builds nothing to find. The stamp made
+                        // when `sub` itself was synthesized carries the
+                        // verdict; a genuinely trivial class leaves it
+                        // false and this stays the old no-op. Both
+                        // assignment kinds read it: with no move
+                        // assignment declared, an rvalue member also
+                        // selects that deleted copy operator.
+                        sub_deleted = sub->implicit_copy_assign_deleted;
+                    }
                 }
-                if (!pick || !callable_select::is_deleted_function(pick)) {
+                if (!sub_deleted) {
                     continue;
                 }
                 const bool is_base = i < c->field_origin.size()
@@ -4233,6 +4281,16 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (m->is_constructor || m->is_destructor) continue;
                 if (m->name != "operator=") continue;
                 if (m->params.size() != 2 || !m->params[1]) continue;
+                // #1392 round 2 — deliberately NOT `assign_param_is_self`:
+                // this picker feeds `build_assign_body`, whose Call passes
+                // the source SLOT'S ADDRESS ("the param is a Reference"),
+                // which is wrong for a BY-VALUE `operator=(X)` (the
+                // copy-and-swap idiom) — the argument would have to be a
+                // COPY constructed through the funnel. Until that call
+                // is built (#1403) such a subobject keeps the memberwise
+                // bitwise `Assign` it always had; the CLASSIFICATION
+                // sites above (the stamp, `best_assign_of`) do count it,
+                // so no enclosing class is wrongly deleted.
                 if (!ctor_param_is_selfref(*m->params[1], f)) continue;
                 const bool callable = m->body
                     || (m->ast_back

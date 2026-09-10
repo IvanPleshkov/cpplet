@@ -1,0 +1,16 @@
+// #1392 — [class.copy.assign]/2: `B` declares a MOVE CONSTRUCTOR, so
+// `B`'s implicitly-declared copy assignment operator is defined as
+// deleted; `D`'s implicit copy assignment is then deleted through the
+// `b` subobject ([class.copy.assign]/7) and its implicit move
+// assignment, deleted the same way, is ignored (/9). `b2 = D{…}` is
+// ill-formed — clang rejects it. Before this the deletion left no
+// Function behind at all (the copy-assign arm is gated on `!has_move`),
+// `deleting_subobject` asked `best_assign_of(B, …)`, got nothing, read
+// it as "trivial", and the bitwise Assign ran: exit 42.
+struct B { B() = default; B(const B&) = delete; B(B&&) = default; };
+struct D { B b; int w; };
+int main() {
+    D b2{B{}, 1};
+    b2 = D{B{}, 9};
+    return b2.w == 9 ? 42 : 50;
+}

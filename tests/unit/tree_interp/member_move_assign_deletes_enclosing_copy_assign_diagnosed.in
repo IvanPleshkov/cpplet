@@ -1,0 +1,13 @@
+// #1392 — the OTHER half of [class.copy.assign]/2: a user-declared
+// move ASSIGNMENT operator deletes the implicit copy assignment just
+// as a move constructor does. `B` has a move assignment and no copy
+// assignment, so `D`'s copy assignment is deleted through `b`; the
+// lvalue source selects it and the program is ill-formed.
+struct B { B() = default; B& operator=(B&&) { return *this; } int v = 0; };
+struct D { B b; int w; };
+int main() {
+    D a{B{}, 1};
+    D b2{B{}, 2};
+    b2 = a;
+    return b2.w == 1 ? 42 : 50;
+}

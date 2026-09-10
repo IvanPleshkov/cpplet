@@ -1,0 +1,15 @@
+// #1392 valid twin — `B` declares a move constructor AND its own
+// `= default`ed copy assignment, so [class.copy.assign]/2 deletes
+// nothing (the implicit copy assignment it would delete is not the one
+// used). `D`'s implicit copy assignment stays usable and the program
+// runs — the rule must not fire on the presence of a move ctor alone.
+struct B { B() = default; B(const B&) = delete; B(B&&) = default;
+           B& operator=(const B&) = default; int v = 0; };
+struct D { B b; int w; };
+int main() {
+    D a{B{}, 1};
+    D b2{B{}, 2};
+    b2 = a;
+    if (b2.w != 1) return 50;               // 50: memberwise copy assign lost `w`
+    return 42;
+}
