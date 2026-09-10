@@ -1,0 +1,43 @@
+// #1362 — an explicit template ARGUMENT that is an UNQUALIFIED
+// class-scope alias, named from inside its own class. Substitution
+// copies the argument verbatim, so the instance body — which lives at
+// namespace scope — holds the bare `NameRef duration`; the alias-chain
+// walk in `lower_type` used to re-look that name up FROM THERE instead
+// of using the resolver's stamp, and `To::period` died as
+// Placeholder "qualified-name: unresolved". This is `std::chrono`'s
+// `duration_cast<duration>(...)` inside `class system_clock`
+// (std/chrono:359), the shape `tests/std/chrono/hh_mm_ss` hit once
+// #1362 merged the two keys that had kept the broken body from ever
+// being called.
+template <long long N> struct rat { static const long long den = N; };
+template <class Rep, class Period> struct dur { typedef Period period; Rep r; };
+
+template <class To, class Rep, class Period>
+long long cast_(const dur<Rep, Period>& d) {
+    typedef typename To::period ToP;
+    return d.r * ToP::den;
+}
+
+// A namespace-scope class template with the SAME NAME as the member
+// alias below: the by-name re-lookup finds THIS one and walks into a
+// body whose `period` is still the dependent parameter — chrono's own
+// `duration` vs `system_clock::duration` collision.
+template <class T> struct duration { typedef T period; };
+
+struct clockx {
+    using duration = dur<long long, rat<1000> >;
+    static long long conv(long long s) {
+        dur<long long, rat<1> > d;
+        d.r = s;
+        return cast_<duration>(d);   // 1. the unqualified class-scope alias
+    }
+};
+
+int main() {
+    if (clockx::conv(2) != 2000) return 50;
+    // 2. the qualified spelling already worked and must keep working.
+    dur<long long, rat<1> > d;
+    d.r = 3;
+    if (cast_<clockx::duration>(d) != 3000) return 51;
+    return 42;
+}

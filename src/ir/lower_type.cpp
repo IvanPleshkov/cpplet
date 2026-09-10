@@ -1316,37 +1316,73 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                             // subsequent components stay in the
                             // accumulated step_scope.
                             const std::vector<Declaration*>* hit = nullptr;
-                            // When walk_start == 0 and i == 0,
-                            // we're looking up the first component
-                            // by ordinary lookup (scope-chain walk
-                            // upward). For subsequent components
-                            // (or when walk_start > 0), stay in
-                            // the accumulated step_scope.
+                            // #1362 — the FIRST component of a
+                            // substituted chain is bound by the
+                            // RESOLVER, in the scope the argument was
+                            // WRITTEN in, and that stamp wins over a
+                            // by-name re-lookup here. Substitution
+                            // copies the argument verbatim, so
+                            // `duration_cast<duration>(d)` written
+                            // inside `class system_clock` (where
+                            // `duration` is the member alias
+                            // `chrono::duration<rep, period>`) lands in
+                            // the instance body — at NAMESPACE scope —
+                            // as the bare `NameRef duration`. Re-asking
+                            // for `duration` from THERE is two-phase
+                            // lookup done twice: it finds the class
+                            // TEMPLATE `chrono::duration` (whose
+                            // `period` is still the dependent `Period`)
+                            // and the chain dies, or in a translation
+                            // unit without that name finds nothing at
+                            // all — `ToPeriod::den` lowered to
+                            // Placeholder "qualified-name: unresolved"
+                            // (std/chrono:247, `tests/std/chrono/
+                            // hh_mm_ss`). The stamp names the ONE
+                            // declaration the resolver already chose;
+                            // the by-name walk stays as the fallback
+                            // for a component the resolver left
+                            // unstamped (a dependent name, or a node
+                            // built after resolution).
+                            const Declaration* picked = nullptr;
                             if (i == 0 && walk_start == 0) {
-                                for (const Scope* s = step_scope;
-                                     s; s = s->parent) {
-                                    if (auto* h = s->find_direct(nm)) {
-                                        if (!h->empty()) {
-                                            hit = h; break;
+                                const Declaration* stamp =
+                                    cur->children[0]->resolved_decl;
+                                if (stamp && stamp->ast_node) {
+                                    const NodeKind sk = stamp->ast_node->kind;
+                                    if (sk == NodeKind::UsingAliasDecl
+                                        || sk == NodeKind::TypedefDecl
+                                        || sk == NodeKind::ClassDecl
+                                        || stamp->kind == DeclKind::Namespace) {
+                                        picked = stamp;
+                                    }
+                                }
+                                if (!picked) {
+                                    for (const Scope* s = step_scope;
+                                         s; s = s->parent) {
+                                        if (auto* h = s->find_direct(nm)) {
+                                            if (!h->empty()) {
+                                                hit = h; break;
+                                            }
                                         }
                                     }
                                 }
                             } else {
                                 hit = step_scope->find_direct(nm);
                             }
-                            if (!hit || hit->empty()) {
+                            if (!picked && (!hit || hit->empty())) {
                                 ok = false; break;
                             }
-                            const Declaration* picked = nullptr;
-                            for (const Declaration* dd : *hit) {
-                                if (!dd || !dd->ast_node) continue;
-                                const NodeKind pak = dd->ast_node->kind;
-                                if (pak == NodeKind::UsingAliasDecl
-                                    || pak == NodeKind::TypedefDecl
-                                    || pak == NodeKind::ClassDecl
-                                    || dd->kind == DeclKind::Namespace) {
-                                    picked = dd;
-                                    break;
+                            if (!picked) {
+                                for (const Declaration* dd : *hit) {
+                                    if (!dd || !dd->ast_node) continue;
+                                    const NodeKind pak = dd->ast_node->kind;
+                                    if (pak == NodeKind::UsingAliasDecl
+                                        || pak == NodeKind::TypedefDecl
+                                        || pak == NodeKind::ClassDecl
+                                        || dd->kind == DeclKind::Namespace) {
+                                        picked = dd;
+                                        break;
+                                    }
                                 }
                             }
                             if (!picked) { ok = false; break; }
