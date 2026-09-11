@@ -1,0 +1,37 @@
+// #1498 — a namespace ALIAS declared in this TU's unnamed namespace was
+// hidden by ANOTHER TU's file-scope alias of the same name: `find_direct`
+// answers with the enclosing scope's own bucket and only folds an inline /
+// unnamed-namespace child in when that bucket MISSES, so once #798's
+// TU-local strip emptied the (foreign) global bucket the walk fell
+// through to nothing and `cell::Cell(…)` stopped naming a type — the use
+// site has to be one whose scope chain reaches the shared global scope,
+// i.e. an out-of-line MEMBER definition, not a function written inside
+// the unnamed namespace (that one finds its own alias first).
+// 42 = passed; 50/51 = the alias resolved to the wrong thing.
+namespace deep {
+struct Cell { int v; };
+Cell twice(int x) { Cell c; c.v = x + x; return c; }
+}  // namespace deep
+
+namespace {
+namespace cell = deep;
+}
+
+struct Host {
+    int run(int x);
+};
+
+int Host::run(int x) {
+    auto c = cell::Cell{x};
+    auto d = cell::twice(x);
+    return c.v + d.v;
+}
+
+int aux_use();
+
+int main() {
+    Host h;
+    if (h.run(4) != 12) return 50;
+    if (aux_use() != 20) return 51;
+    return 42;
+}

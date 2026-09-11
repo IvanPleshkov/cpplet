@@ -854,6 +854,30 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                         scratch.nodtor.push_back(d);
                     }
                 }
+                // #1498 — the strip erased the WHOLE bucket, and
+                // "as if it had never been declared" includes what
+                // `find_direct` would then have folded in: an inline /
+                // unnamed-namespace child's entry for the same name,
+                // which its own-bucket-first shortcut skipped while the
+                // (foreign) enclosing entry existed. Under `--program`
+                // the global scope and the unnamed-namespace body scope
+                // are BOTH shared, so TU 1's file-scope
+                // `namespace fs = std::filesystem;` sat in the global
+                // bucket and hid TU 2's unnamed-namespace alias of the
+                // same name from every TU-2 use site whose scope chain
+                // reaches global (an out-of-line member definition), and
+                // `fs::directory_iterator(…)` stopped naming a type.
+                if (scratch.nodtor.empty()) {
+                    if (const auto* inl =
+                            s->find_direct_inline_children(name)) {
+                        for (Declaration* d : *inl) {
+                            if (!is_invisible_dtor_entry(d)
+                                && visible_in_tu(d, tu)) {
+                                scratch.nodtor.push_back(d);
+                            }
+                        }
+                    }
+                }
                 direct = scratch.nodtor.empty() ? nullptr
                                                 : &scratch.nodtor;
             }

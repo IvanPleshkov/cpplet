@@ -124,6 +124,16 @@ struct Scope {
     // Iterate every declaration with `name` reachable in this scope
     // (direct map lookup; using-directives are not yet consulted).
     const std::vector<Declaration*>* find_direct(std::string_view name) const;
+    // The inline / unnamed-namespace half of `find_direct`, without
+    // this scope's OWN bucket (#1498). `find_direct` consults the own
+    // bucket first and returns it whole, so a name declared BOTH here
+    // and in an inline child answers with the own entry; when that
+    // entry turns out to be invisible (another TU's TU-local
+    // declaration, #798), the caller doing the strip asks for the
+    // children alone — the answer the fold would have given had the
+    // foreign declaration never been written.
+    const std::vector<Declaration*>* find_direct_inline_children(
+        std::string_view name) const;
 };
 
 const char* scope_kind_name(ScopeKind kind);
