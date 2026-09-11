@@ -1,0 +1,46 @@
+// #1459 item 2 — a FUNCTION-LOCAL class and a GLOBAL one of the same
+// leaf are two entities and must key apart. Both spelled the bare
+// `Match`, so `commit<Match>` was filed once: the second call bound an
+// unrelated class value. #1454 fixed the local-vs-NAMESPACE half at the
+// ranker (the keys already differed there); this is the half where the
+// KEYS collide, which no ranker can see. clang: 42.
+struct Match { int pad; int v; };
+
+template <class M> int by_ref(M& m) { return m.v; }
+template <class M> int by_val(M m) { return m.v; }
+template <class M> int by_ptr(M* m) { return m->v; }
+template <class M> struct Holder { M m; int get() { return m.v; } };
+
+int use_global() {
+    Match g;
+    g.pad = 0;
+    g.v = 9;
+    Holder<Match> h;
+    h.m = g;
+    return by_ref(g) + by_val(g) + by_ptr(&g) + h.get();
+}
+
+// A class nested in a LOCAL class keys under the same function owner.
+int local_nested() {
+    struct L { struct In { int v; }; };
+    Holder<L::In> h;
+    h.m.v = 3;
+    return h.get();
+}
+
+int main() {
+    if (use_global() != 36) return 50;  // 50: the global twin is wrong
+
+    struct Match { int v; };
+    Match local;
+    local.v = 10;
+    Holder<Match> h;
+    h.m = local;
+    if (by_ref(local) != 10) return 51;   // 51: by-reference collided
+    if (by_val(local) != 10) return 52;   // 52: by-value collided
+    if (by_ptr(&local) != 10) return 53;  // 53: by-pointer collided
+    if (h.get() != 10) return 54;         // 54: class-template collided
+
+    if (local_nested() != 3) return 55;  // 55: local-nested key wrong
+    return 42;
+}

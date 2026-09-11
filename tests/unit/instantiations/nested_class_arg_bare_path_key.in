@@ -1,0 +1,32 @@
+// #1459 items 1 and 2 — the registry KEYS. The golden pins that
+//   * a nested-class ARGUMENT written bare in its own namespace keys
+//     with its NAMESPACE half (`NBox<out_a::Inner::Match>`), not the
+//     written path (`NBox<Inner::Match>`), so the `out_b` twin is a
+//     second instance instead of sharing the first's body;
+//   * a FUNCTION-LOCAL class keys under its function (`main()::Match`)
+//     and a same-leaf GLOBAL one under the bare name.
+template <class T> struct NBox { T val; };
+template <class M> int commit(M& m) { return m.v; }
+
+namespace out_a {
+struct Inner { struct Match { int pad; int v; }; };
+NBox<Inner::Match> nmake() { NBox<Inner::Match> b; return b; }
+}  // namespace out_a
+
+namespace out_b {
+struct Inner { struct Match { int v; int pad; }; };
+NBox<Inner::Match> nmake() { NBox<Inner::Match> b; return b; }
+}  // namespace out_b
+
+struct Match { int pad; int v; };
+int use_global() { Match g; g.pad = 0; g.v = 9; return commit(g); }
+
+int main() {
+    NBox<out_a::Inner::Match> a = out_a::nmake();
+    NBox<out_b::Inner::Match> b = out_b::nmake();
+    int t = a.val.v + b.val.v + use_global();
+    struct Match { int v; };
+    Match local;
+    local.v = 1;
+    return t + commit(local);
+}

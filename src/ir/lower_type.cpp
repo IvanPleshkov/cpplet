@@ -2918,14 +2918,60 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
     // lookup hands back whichever TU registered first and the filter
     // below then deletes it, leaving the field untyped.
     req.tu = asking_tu;
+    // #1459 item 1 — the PIN is the fallback, as it already is on the
+    // NameRef leg (#989 / CB-205). The walk above re-runs ORDINARY
+    // lookup from `current_scope_`, and inside a template INSTANCE
+    // that scope's parent chain is the namespace the instance was
+    // PARKED in, not the one the argument was WRITTEN in: an argument
+    // written `Inner::Match` inside `namespace out_a` substitutes into
+    // `NBox<out_a::Inner::Match>`'s body verbatim, where `Inner` names
+    // nothing, so the field lowered to `(Field val ?)` and every
+    // `b.val.x` became `Placeholder "member-access on non-class
+    // type"`. The resolver already stamped the whole path at phase 1
+    // (`(QualifiedName -> Match@2:34 (NameRef Inner -> Inner@2:19)
+    // …)`), so the answer is on the node.
+    //
+    // A strict WIDENING: it runs only where this function returned
+    // NULL — a lookup that found nothing, an AMBIGUOUS one, or a
+    // candidate set with no class in it — so every path that already
+    // resolved keeps the walk's answer, pin or no pin. The
+    // forward-vs-body coalescing is re-run in the pinned
+    // declaration's own scope for the same reason the NameRef leg
+    // does it: the pin may be the body-less half of a
+    // forward-declaration pair.
+    const auto pinned_class_of_path = [&]() -> const Declaration* {
+        const Declaration* d = nullptr;
+        if (!name.children.empty() && name.children.back()) {
+            d = name.children.back()->resolved_decl;
+        }
+        if (!d) d = name.resolved_decl;
+        if (!d || d->kind != DeclKind::Type || !d->ast_node
+            || d->ast_node->kind != NodeKind::ClassDecl) {
+            return nullptr;
+        }
+        if (!has_class_body(d) && d->owning_scope) {
+            if (const auto* sib = d->owning_scope->find_direct(d->name)) {
+                if (const Declaration* best =
+                        pick_best_class(*sib, asking_tu)) {
+                    return best;
+                }
+            }
+        }
+        return d;
+    };
     LookupResult res = lookup(st_, req);
-    if (!res.found_any() || res.is_ambiguous) return nullptr;
+    if (!res.found_any() || res.is_ambiguous) {
+        return pinned_class_of_path();
+    }
     std::vector<Declaration*> hits;
     hits.reserve(res.candidates.size());
     for (const Declaration* d : res.candidates) {
         hits.push_back(const_cast<Declaration*>(d));
     }
-    return pick_best_class(hits, asking_tu);
+    if (const Declaration* best = pick_best_class(hits, asking_tu)) {
+        return best;
+    }
+    return pinned_class_of_path();
 }
 
 }  // namespace detail

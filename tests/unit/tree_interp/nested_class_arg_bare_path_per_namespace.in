@@ -1,0 +1,80 @@
+// #1459 item 1 — a class-template ARGUMENT naming a NESTED class,
+// written BARE inside its own namespace, must key with the namespace
+// half too. `out_a::Inner::Match` and `out_b::Inner::Match` are two
+// types with different layouts; written `Inner::Match` from inside
+// their own namespaces both spelled the key `NBox<Inner::Match>`, so
+// ONE instance served both and the second use read the first's
+// layout. clang: 42.
+template <class T> struct NBox { T val; T& get() { return val; } };
+
+namespace out_a {
+struct Inner { struct Match { int pad; int v; }; };
+NBox<Inner::Match> nmake(int x) {
+    NBox<Inner::Match> b;
+    b.val.pad = 0;
+    b.val.v = x;
+    return b;
+}
+}  // namespace out_a
+
+namespace out_b {
+struct Inner { struct Match { int v; int pad; }; };
+NBox<Inner::Match> nmake(int x) {
+    NBox<Inner::Match> b;
+    b.val.v = x + 100;
+    b.val.pad = 0;
+    return b;
+}
+}  // namespace out_b
+
+// Two levels deep, to pin that the WHOLE owner chain is qualified and
+// not just the innermost class.
+namespace deep_a {
+struct A { struct B { struct M { int pad; int v; }; }; };
+NBox<A::B::M> dmake(int x) {
+    NBox<A::B::M> b;
+    b.val.pad = 0;
+    b.val.v = x;
+    return b;
+}
+}  // namespace deep_a
+
+namespace deep_b {
+struct A { struct B { struct M { int v; int pad; }; }; };
+NBox<A::B::M> dmake(int x) {
+    NBox<A::B::M> b;
+    b.val.v = x + 100;
+    b.val.pad = 0;
+    return b;
+}
+}  // namespace deep_b
+
+// A nested class of a class-template INSTANCE keeps its historical
+// bare-owner key (`spell_owner_class_prefix` refuses an instance
+// owner): this arm pins that the new leg DECLINES there.
+template <class T> struct Outer { struct In { int v; }; };
+namespace inst_user {
+NBox<Outer<int>::In> imake() {
+    NBox<Outer<int>::In> b;
+    b.val.v = 7;
+    return b;
+}
+}  // namespace inst_user
+
+int main() {
+    NBox<out_a::Inner::Match> a = out_a::nmake(1);
+    NBox<out_b::Inner::Match> b = out_b::nmake(1);
+    if (a.get().v != 1) return 50;    // 50: out_a read out_b's layout
+    if (b.get().v != 101) return 51;  // 51: out_b read out_a's layout
+    if (a.get().pad != 0) return 52;  // 52: padding field crossed over
+
+    NBox<deep_a::A::B::M> da = deep_a::dmake(1);
+    NBox<deep_b::A::B::M> db = deep_b::dmake(1);
+    if (da.get().v != 1) return 53;    // 53: two-level chain collapsed
+    if (db.get().v != 101) return 54;  // 54: two-level chain collapsed
+
+    NBox<Outer<int>::In> i = inst_user::imake();
+    if (i.get().v != 7) return 55;  // 55: instance-owner key moved
+
+    return 42;
+}

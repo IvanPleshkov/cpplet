@@ -286,81 +286,21 @@ void Lowerer::qualify_class_names(std::size_t from) {
             canonical::spell_owner_class_prefix(*d, prefix,
                                                 /*with_namespace=*/true);
         // #1367 — a FUNCTION-LOCAL class has an owner too, and it is
-        // its FUNCTION. `spell_owner_class_prefix` walks enclosing
-        // CLASSES and then NAMESPACES, so it refuses a local class
-        // outright and two `struct S` — one at namespace scope, one
-        // inside `f()` — both stayed `(Class S)`. That is one IR name
-        // for two types: `type_info::name` cannot tell them apart
-        // (#1167) and every by-name probe over `module_->classes`
-        // lands on whichever was collected first. Spell the owner the
-        // way the source names it, `f()::S`, with the function's own
-        // enclosing classes ahead of it (`Owner::m()::S`) and the
-        // instance spelling for a function template (`f<char>()::S`
-        // vs `f<double>()::S`, since the substituted FuncDef's name
-        // slot IS the instance name). `Class::leaf` keeps the bare
-        // `S` for the 18 source-text consumers (A6's split), and the
-        // name is NOT a registry key — a local class can never be a
-        // TemplateId head — so no key moves.
-        std::string fn_prefix;
-        const Scope* fs = nullptr;
-        for (const Scope* s = d->owning_scope; s; s = s->parent) {
-            if (s->kind == ScopeKind::Function) { fs = s; break; }
-            if (s->kind != ScopeKind::Block && s->kind != ScopeKind::Class) {
-                break;                            // namespace / global
-            }
-        }
-        if (fs && fs->ast_node && fs->ast_node->children.size() >= 2
-            && fs->ast_node->children[1]) {
-            const Node& nn = *fs->ast_node->children[1];
-            std::string fname;
-            // A QualifiedName in the name slot ALREADY carries the
-            // owner (an out-of-line definition writes it, and so does
-            // a member-template INSTANCE: `C::memtpl<int>`), so the
-            // enclosing-class walk below must not add it twice.
-            bool self_qualified = nn.kind == NodeKind::QualifiedName;
-            if (self_qualified) {
-                // An out-of-line member definition names its owner
-                // itself (`void Owner::m() { struct S { … }; }`).
-                for (const auto& c : nn.children) {
-                    if (!c || c->text.empty()) continue;
-                    if (!fname.empty()) fname += "::";
-                    fname.append(c->text.data(), c->text.size());
-                }
-            } else if (!nn.text.empty()) {
-                fname.append(nn.text.data(), nn.text.size());
-                // A member-template INSTANCE's name slot is a plain
-                // NameRef whose TEXT is already qualified
-                // (`C::memtpl<int>`) — same rule, read off the text.
-                if (fname.find("::") != std::string::npos) {
-                    self_qualified = true;
-                }
-            }
-            if (!fname.empty()) {
-                std::vector<std::string_view> fowners;
-                for (const Scope* s = self_qualified ? nullptr : fs->parent;
-                     s && s->kind == ScopeKind::Class; s = s->parent) {
-                    const Declaration* oc = s->owning_decl;
-                    if (!oc || oc->name.empty()) { fowners.clear(); break; }
-                    fowners.push_back(oc->name);
-                }
-                for (auto ot = fowners.rbegin(); ot != fowners.rend(); ++ot) {
-                    fn_prefix.append(ot->data(), ot->size());
-                    fn_prefix += "::";
-                }
-                fn_prefix += fname;
-                fn_prefix += "()::";
-            }
-        }
-        if (!fn_prefix.empty()) {
-            // The class prefix, when there is one, names the LOCAL
-            // classes this one is nested in (`f()::S::Inner`) — the
-            // namespace half of the helper cannot fire under a block
-            // scope.
-            fn_prefix += prefix;
-            fn_prefix.append(cls->name.data(), cls->name.size());
-            cls->name = st_.intern(fn_prefix);
-            continue;
-        }
+        // its FUNCTION: two `struct S`, one at namespace scope and one
+        // inside `f()`, both stayed `(Class S)`, one IR name for two
+        // types (`type_info::name` cannot tell them apart, #1167, and
+        // every by-name probe over `module_->classes` lands on
+        // whichever was collected first). The 50-line walk that used
+        // to live here — `f()::S`, with the function's own enclosing
+        // classes ahead of it (`Owner::m()::S`) and the instance
+        // spelling for a function template (`f<char>()::S`) — is now
+        // inside `spell_owner_class_prefix` itself (#1459 item 2),
+        // because a function-local class DOES reach a registry key as
+        // a template ARGUMENT and the IR name and the key have to be
+        // one answer: with the walk only here, `commit<Match>` was
+        // filed once for a global `Match` and a `main()`-local one.
+        // `Class::leaf` still keeps the bare `S` for the source-text
+        // consumers (A6's split).
         if (!have_owner) continue;
         if (prefix.empty()) continue;
         prefix.append(cls->name.data(), cls->name.size());

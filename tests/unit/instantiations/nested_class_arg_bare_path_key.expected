@@ -1,0 +1,256 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef NBox)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef val dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef M dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef commit)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (NameRef M dependent))
+          (NameRef m)))
+      (Block
+        (ReturnStmt
+          (MemberAccess .
+            (NameRef m -> m@9:31)
+            (NameRef v))))))
+  (NamespaceDecl
+    (NameRef out_a)
+    (NamespaceBody
+      (ClassDecl struct
+        (NameRef Inner)
+        (ClassBody struct
+          (ClassDecl struct
+            (NameRef Match)
+            (ClassBody struct
+              (VarDecl
+                (BuiltinType int)
+                (NameRef pad))
+              (VarDecl
+                (BuiltinType int)
+                (NameRef v))))))
+      (FuncDef
+        (TemplateId
+          (NameRef NBox -> NBox@8:20)
+          (TemplateArgList
+            (QualifiedName -> Match@12:16
+              (NameRef Inner -> Inner@12:1)
+              (NameRef Match))))
+        (NameRef nmake)
+        (ParamList)
+        (Block
+          (VarDecl
+            (TemplateId
+              (NameRef NBox -> NBox@8:20)
+              (TemplateArgList
+                (QualifiedName -> Match@12:16
+                  (NameRef Inner -> Inner@12:1)
+                  (NameRef Match))))
+            (NameRef b))
+          (ReturnStmt
+            (NameRef b -> b@13:30))))))
+  (NamespaceDecl
+    (NameRef out_b)
+    (NamespaceBody
+      (ClassDecl struct
+        (NameRef Inner)
+        (ClassBody struct
+          (ClassDecl struct
+            (NameRef Match)
+            (ClassBody struct
+              (VarDecl
+                (BuiltinType int)
+                (NameRef v))
+              (VarDecl
+                (BuiltinType int)
+                (NameRef pad))))))
+      (FuncDef
+        (TemplateId
+          (NameRef NBox -> NBox@8:20)
+          (TemplateArgList
+            (QualifiedName -> Match@17:16
+              (NameRef Inner -> Inner@17:1)
+              (NameRef Match))))
+        (NameRef nmake)
+        (ParamList)
+        (Block
+          (VarDecl
+            (TemplateId
+              (NameRef NBox -> NBox@8:20)
+              (TemplateArgList
+                (QualifiedName -> Match@17:16
+                  (NameRef Inner -> Inner@17:1)
+                  (NameRef Match))))
+            (NameRef b))
+          (ReturnStmt
+            (NameRef b -> b@18:30))))))
+  (ClassDecl struct
+    (NameRef Match)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef pad))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef use_global)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef Match -> Match@21:1)
+        (NameRef g))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef g -> g@22:20)
+            (NameRef pad))
+          (IntegerLit 0)))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef g -> g@22:20)
+            (NameRef v))
+          (IntegerLit 9)))
+      (ReturnStmt
+        (CallExpr -> commit@9:20
+          (NameRef commit -> commit@9:20)
+          (ArgList
+            (NameRef g -> g@22:20))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef NBox -> NBox@8:20)
+          (TemplateArgList
+            (QualifiedName -> Match@12:16
+              (NameRef out_a -> out_a@11:1)
+              (NameRef Inner)
+              (NameRef Match))))
+        (NameRef a)
+        (CallExpr -> nmake@13:1
+          (QualifiedName -> nmake@13:1
+            (NameRef out_a -> out_a@11:1)
+            (NameRef nmake -> nmake@13:1))
+          (ArgList)))
+      (VarDecl
+        (TemplateId
+          (NameRef NBox -> NBox@8:20)
+          (TemplateArgList
+            (QualifiedName -> Match@17:16
+              (NameRef out_b -> out_b@16:1)
+              (NameRef Inner)
+              (NameRef Match))))
+        (NameRef b)
+        (CallExpr -> nmake@18:1
+          (QualifiedName -> nmake@18:1
+            (NameRef out_b -> out_b@16:1)
+            (NameRef nmake -> nmake@18:1))
+          (ArgList)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef t)
+        (BinaryOp +
+          (BinaryOp +
+            (MemberAccess .
+              (MemberAccess .
+                (NameRef a -> a@25:5)
+                (NameRef val))
+              (NameRef v))
+            (MemberAccess .
+              (MemberAccess .
+                (NameRef b -> b@26:5)
+                (NameRef val))
+              (NameRef v)))
+          (CallExpr -> use_global@22:1
+            (NameRef use_global -> use_global@22:1)
+            (ArgList))))
+      (ClassDecl struct
+        (NameRef Match)
+        (ClassBody struct
+          (VarDecl
+            (BuiltinType int)
+            (NameRef v))))
+      (VarDecl
+        (NameRef Match -> Match@28:5)
+        (NameRef local))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef local -> local@29:5)
+            (NameRef v))
+          (IntegerLit 1)))
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef t -> t@27:5)
+          (CallExpr -> commit@9:20
+            (NameRef commit -> commit@9:20)
+            (ArgList
+              (NameRef local -> local@29:5))))))))
+
+== Instance: NBox<out_a::Inner::Match> ==
+(ClassDecl struct
+  (NameRef NBox<out_a::Inner::Match>)
+  (ClassBody struct
+    (VarDecl
+      (QualifiedName -> Match@12:16
+        (NameRef Inner -> Inner@12:1)
+        (NameRef Match))
+      (NameRef val))))
+
+== Instance: NBox<out_b::Inner::Match> ==
+(ClassDecl struct
+  (NameRef NBox<out_b::Inner::Match>)
+  (ClassBody struct
+    (VarDecl
+      (QualifiedName -> Match@17:16
+        (NameRef Inner -> Inner@17:1)
+        (NameRef Match))
+      (NameRef val))))
+
+== Instance: commit<Match> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef commit<Match>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (NameRef Match -> Match@21:1))
+      (NameRef m)))
+  (Block
+    (ReturnStmt
+      (MemberAccess .
+        (NameRef m -> m@9:31)
+        (NameRef v)))))
+
+== Instance: commit<main()::Match> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef commit<main()::Match>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (NameRef Match -> Match@28:5))
+      (NameRef m)))
+  (Block
+    (ReturnStmt
+      (MemberAccess .
+        (NameRef m -> m@9:31)
+        (NameRef v)))))
+

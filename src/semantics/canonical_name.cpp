@@ -218,18 +218,92 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
         tu_marker += std::to_string(tu_local);
         tu_marker += "::";
     }
+    // #1459 item 2 — a FUNCTION-LOCAL class has an owner too, and it
+    // is its FUNCTION. The two walks above stop dead under a Block
+    // scope (a local class has no enclosing CLASS and no reachable
+    // NAMESPACE chain), so `struct Match` at global scope and `struct
+    // Match` inside `main` both spelled the bare `Match` and a
+    // function template called with each filed ONE `commit<Match>`:
+    // one body, one parameter type, and the second call bound an
+    // unrelated class ("cannot bind a reference to 'Match' to an
+    // unrelated class value"). #1454 fixed the local-vs-NAMESPACE half
+    // at the RANKER because the two keys already differed there; this
+    // is the half where the KEYS collide, so no ranker can see it.
+    //
+    // The spelling is #1367's, `f()::S`, moved here from
+    // lower_collect.cpp (which now asks this helper): the IR class
+    // name and the registry key were two hand-rolled answers to one
+    // question, and a local class reaching a key is exactly where they
+    // have to agree. Under the same `with_namespace` gate as the
+    // namespace walk — POSITION decides it, so an ARG takes it and a
+    // path component never does — and all three contracts get it
+    // through this one helper.
+    std::string fn_prefix;
+    if (is_class_or_enum) {
+        const Scope* fs = nullptr;
+        for (const Scope* p = d.owning_scope; p; p = p->parent) {
+            if (p->kind == ScopeKind::Function) { fs = p; break; }
+            if (p->kind != ScopeKind::Block && p->kind != ScopeKind::Class) {
+                break;                            // namespace / global
+            }
+        }
+        if (fs && fs->ast_node && fs->ast_node->children.size() >= 2
+            && fs->ast_node->children[1]) {
+            const Node& nn = *fs->ast_node->children[1];
+            std::string fname;
+            // A QualifiedName in the name slot ALREADY carries the
+            // owner (an out-of-line definition writes it, and so does
+            // a member-template INSTANCE: `C::memtpl<int>`), so the
+            // enclosing-class walk below must not add it twice.
+            bool self_qualified = nn.kind == NodeKind::QualifiedName;
+            if (self_qualified) {
+                for (const auto& cc : nn.children) {
+                    if (!cc || cc->text.empty()) continue;
+                    if (!fname.empty()) fname += "::";
+                    fname.append(cc->text.data(), cc->text.size());
+                }
+            } else if (!nn.text.empty()) {
+                fname.append(nn.text.data(), nn.text.size());
+                // A member-template INSTANCE's name slot is a plain
+                // NameRef whose TEXT is already qualified
+                // (`C::memtpl<int>`) — same rule, read off the text.
+                if (fname.find("::") != std::string::npos) {
+                    self_qualified = true;
+                }
+            }
+            if (!fname.empty()) {
+                std::vector<std::string_view> fowners;
+                for (const Scope* p = self_qualified ? nullptr : fs->parent;
+                     p && p->kind == ScopeKind::Class; p = p->parent) {
+                    const ::Declaration* oc = p->owning_decl;
+                    if (!oc || oc->name.empty()) { fowners.clear(); break; }
+                    fowners.push_back(oc->name);
+                }
+                for (auto ot = fowners.rbegin(); ot != fowners.rend(); ++ot) {
+                    fn_prefix.append(ot->data(), ot->size());
+                    fn_prefix += "::";
+                }
+                fn_prefix += fname;
+                fn_prefix += "()::";
+            }
+        }
+    }
     // TU marker, then namespaces outermost-first, then the enclosing
-    // classes.
+    // function, then the enclosing classes (which under a function
+    // scope are the LOCAL classes this one is nested in,
+    // `f()::S::Inner`).
     out += tu_marker;
     for (auto it = ns.rbegin(); it != ns.rend(); ++it) {
         out.append(it->data(), it->size());
         out += "::";
     }
+    out += fn_prefix;
     for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
         out.append(it->data(), it->size());
         out += "::";
     }
-    return !owners.empty() || !ns.empty() || !tu_marker.empty();
+    return !owners.empty() || !ns.empty() || !tu_marker.empty()
+           || !fn_prefix.empty();
 }
 
 namespace {
@@ -1300,6 +1374,69 @@ bool spell_arg_head_from_decl(const Node& head, std::string& out,
     return true;
 }
 
+// #1459 item 1 — the same rule for a NON-template class ARGUMENT
+// written as a PATH (`NBox<Inner::Match>`).
+//
+// `Pos::Arg` reaches the declaration-derived #657/#989 prefix only in
+// the NameRef leg, i.e. only when the argument is a BARE name. Written
+// as a QualifiedName the argument fell through to the component loop,
+// which spells `Pos::PathFirst` / `Pos::PathRest` and by the position
+// rule takes no namespace half — the written path IS the qualification
+// there. So `namespace out_a { struct Inner { struct Match { … }; };
+// NBox<Inner::Match> f(); }` and an `out_b` twin both filed ONE
+// `NBox<Inner::Match>`, while `NBox<out_a::Inner::Match>` written from
+// outside filed the real key: the qualification of a class argument
+// was a property of the SPELLING. That is #1346 one shape down (a
+// class-NESTED non-template class instead of a namespace-scope
+// template), and the answer is the same — spell the argument from its
+// DECLARATION, through the one shared prefix helper, so the two
+// spellings agree by construction.
+//
+// It REPLACES the written path for the reason #1346 gives: the path is
+// not a reliable prefix of the canonical one (`using O = Outer;
+// O::Inner`, or a path written from inside a nested namespace).
+//
+// The declaration is read here rather than through `head_decl`: that
+// helper answers an ALIAS question (#1029) and deliberately refuses a
+// QualifiedName-node pin whose declaration is not at namespace scope —
+// which is EVERY class-nested type, the whole subject of this leg. The
+// resolver stamps a qualified path on the QualifiedName NODE and
+// leaves its leaf NameRef unstamped (#1172), so both are consulted,
+// leaf first, exactly as the `TruncatedLeaf::Respell` branch does.
+//
+// Declines — leaving the written path untouched — on every shape
+// `spell_arg_head_from_decl` declines on: a path that resolves to no
+// real class / enum (an alias, a dependent `T::type`), an owner chain
+// `spell_owner_class_prefix` refuses (a template primary or a
+// materialised INSTANCE: `Outer<int>::In` keeps its historical
+// bare-owner key), and an empty derived prefix (global scope and the
+// real `::std`, the #1025 scope limit).
+bool spell_arg_path_from_decl(const Node& qn, std::string& out,
+                              const Contract& c) {
+    if (!c.qualify_namespace || !c.qualify_owner_class) return false;
+    if (qn.kind != NodeKind::QualifiedName || qn.children.empty()) {
+        return false;
+    }
+    const Node* leaf = qn.children.back().get();
+    if (!leaf || leaf->kind != NodeKind::NameRef) return false;
+    const ::Declaration* d = leaf->resolved_decl;
+    if (!d) d = qn.resolved_decl;
+    if (!d || d->name.empty() || !d->ast_node) return false;
+    if (d->ast_node->kind != NodeKind::ClassDecl
+        && d->ast_node->kind != NodeKind::EnumDecl) {
+        return false;
+    }
+    if (!decl_takes_owner_prefix(*d, c)) return false;
+    std::string prefix;
+    if (!spell_owner_class_prefix(*d, prefix, /*with_namespace=*/true)) {
+        return false;
+    }
+    if (prefix.empty()) return false;
+    out += prefix;
+    out.append(d->name.data(), d->name.size());
+    return true;
+}
+
 bool spell_head_verbatim_leg(const Node& head, std::string& out,
                              const Contract& c, Pos head_pos) {
     // #1346 — the ARG-head rule is a HEAD rule and applies to the
@@ -1760,6 +1897,14 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             if (pos == Pos::ArgHead) {
                 const std::size_t qn_rollback = out.size();
                 if (spell_arg_head_from_decl(n, out, c)) return true;
+                out.resize(qn_rollback);
+            }
+            // #1459 item 1 — and a non-template class ARGUMENT written
+            // as a path takes the same declaration-derived identity.
+            // See `spell_arg_path_from_decl`.
+            if (pos == Pos::Arg) {
+                const std::size_t qn_rollback = out.size();
+                if (spell_arg_path_from_decl(n, out, c)) return true;
                 out.resize(qn_rollback);
             }
             // #405 / A3 — a contract that says the registry filed
