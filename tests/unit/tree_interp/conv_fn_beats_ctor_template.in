@@ -1,0 +1,86 @@
+// #1500 (1) — [over.match.copy]/1 + [over.match.best]/2.5: the operand's
+// non-template conversion FUNCTION beats the target's converting ctor
+// TEMPLATE; a non-template ctor with an exact parameter still beats the
+// conversion function; a conversion function to another class is no
+// candidate, so the template keeps the call.
+int n_conv = 0, n_tmpl = 0, n_ctor = 0;
+
+struct Box;
+struct Other { int v; };
+
+struct Src {
+    int v;
+    Src(int x) : v(x) {}
+    operator Box() const;
+};
+
+struct Box {
+    int v;
+    Box(int x) : v(x) { n_ctor = n_ctor + 1; }
+    template <class T> Box(const T& t) : v(t.v + 100) { n_tmpl = n_tmpl + 1; }
+};
+
+Src::operator Box() const { n_conv = n_conv + 1; return Box(v + 1); }
+
+// (a) conversion function vs the ctor template: the conversion wins.
+Box ret_conv() { Src s(5); return s; }
+
+// (b) a NON-template ctor with an exact parameter: `Exact(const Far&)`
+// beats `Far::operator Other()` (whose target is a different class).
+struct Far { int v; operator Other() const { n_conv = n_conv + 1; return Other{0}; } };
+struct Exact {
+    int v;
+    Exact(const Far& f) : v(f.v) { n_ctor = n_ctor + 1; }
+    template <class T> Exact(const T& t) : v(t.v + 100) { n_tmpl = n_tmpl + 1; }
+};
+Exact ret_exact() { Far f; f.v = 7; return f; }
+
+// (c) the conversion function's target is NOT the destination class, so
+// it is no candidate at all and the template is crowned.
+struct Wrap {
+    int v;
+    template <class T> Wrap(const T& t) : v(t.v + 100) { n_tmpl = n_tmpl + 1; }
+};
+Wrap ret_tmpl() { Far f; f.v = 3; return f; }
+
+// (d) an EXPLICIT conversion function is no candidate in copy-init
+// ([over.match.conv]/1): the ctor template runs instead.
+struct Wrap2 {
+    int v;
+    template <class T> Wrap2(const T& t) : v(t.v + 100) { n_tmpl = n_tmpl + 1; }
+};
+struct Exp {
+    int v;
+    explicit operator Wrap2() const;
+};
+Exp::operator Wrap2() const { n_conv = n_conv + 1; return Wrap2(*this); }
+Wrap2 ret_exp() { Exp e; e.v = 4; return e; }
+
+int main() {
+    n_conv = 0; n_tmpl = 0; n_ctor = 0;
+    Box b = ret_conv();
+    if (n_conv != 1) return 50;          // the conversion function ran
+    if (n_tmpl != 0) return 51;          // the template did not
+    if (b.v != 6) return 52;             // 5 + 1, not 5 + 100
+
+    n_conv = 0; n_tmpl = 0; n_ctor = 0;
+    Exact e = ret_exact();
+    if (n_ctor != 1) return 53;          // the exact non-template ctor
+    if (n_tmpl != 0) return 54;
+    if (n_conv != 0) return 55;
+    if (e.v != 7) return 56;
+
+    n_conv = 0; n_tmpl = 0; n_ctor = 0;
+    Wrap w = ret_tmpl();
+    if (n_tmpl != 1) return 57;          // no candidate conversion
+    if (n_conv != 0) return 58;
+    if (w.v != 103) return 59;
+
+    n_conv = 0; n_tmpl = 0; n_ctor = 0;
+    Wrap2 w2 = ret_exp();
+    if (n_tmpl != 1) return 60;          // explicit conversion excluded
+    if (n_conv != 0) return 61;
+    if (w2.v != 104) return 62;
+
+    return 42;
+}

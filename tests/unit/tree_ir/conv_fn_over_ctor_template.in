@@ -1,0 +1,12 @@
+// #1500 (1) — the Tree IR shape: the `return s;` of a `Src` into `Box`
+// must be a Call of `Src::operator Box`, NOT a Call of an instantiated
+// `Box(const T&)`. The prefix emitted the ctor-template call here.
+struct Box;
+struct Src { int v; operator Box() const; };
+struct Box {
+    int v;
+    Box(int x) : v(x) {}
+    template <class T> Box(const T& t) : v(t.v + 100) {}
+};
+Src::operator Box() const { return Box(v + 1); }
+Box make(Src s) { return s; }

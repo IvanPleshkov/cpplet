@@ -1,6 +1,7 @@
 #include "ir/lower_internal.h"
 #include <algorithm>
 #include "ir/callable_select.h"
+#include "semantics/fold_constants.h"  // #1500 — explicit(false)
 
 // Call-site lowering.
 //
@@ -4179,6 +4180,88 @@ static bool ctor_signature_is_copy_or_move(const Function& f,
     return pt && pt->kind == TypeKind::Struct && pt->class_def == cls;
 }
 
+// #1500 - the `explicit` of the ctor TEMPLATE the #776 rescue
+// instantiated. `instantiate_member_template_late` collects the late
+// instance with an EMPTY `DeclMods`, so `Function::is_explicit` reads
+// false on it no matter what the template said; the instantiated
+// DECLARATION still carries the keyword, so read it from there.
+// #665's `explicit(false)` declares a NON-explicit constructor and is
+// honoured exactly as `collect_mods` honours it.
+// #1500 - the explicitness of the ctor TEMPLATE the rescue picked, read
+// where it is actually written: the class body. The late instance's own
+// declaration node carries no `DeclModifierList` (the wrapper is the
+// PARENT of the template's declaration, and the instance is minted from
+// the wrapped node), so `ctor_decl_is_explicit` alone reads false for
+// `template<class T> explicit Box(T)`. Deliberately one-sided in the
+// ACCEPTING direction: it answers true only when the class declares at
+// least one ctor template and EVERY one of them is `explicit`, so a
+// class mixing an explicit and a non-explicit ctor template keeps
+// today's behaviour instead of refusing a program the non-explicit one
+// makes well-formed. Mirrors `class_declares_ctor_template`'s walk
+// (callable_select.cpp) shape for shape.
+static bool every_ctor_template_is_explicit(const Class* cls) {
+    if (!cls || !cls->ast_back) return false;
+    const Node* class_body = nullptr;
+    for (const auto& c : cls->ast_back->children) {
+        if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
+    }
+    if (!class_body) return false;
+    auto is_ctor = [](const Node& n) {
+        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
+    };
+    auto dml_is_explicit = [](const Node& dml) {
+        for (std::size_t k = 0; k < dml.children.size(); ++k) {
+            const Node* m = dml.children[k].get();
+            if (!m || m->kind != NodeKind::TokenKw) continue;
+            if (m->keyword_id != KeywordId::Explicit) continue;
+            if (k + 1 < dml.children.size() && dml.children[k + 1]
+                && semantics::explicit_condition_is_false(
+                       *dml.children[k + 1])) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    };
+    bool any = false;
+    for (const auto& member : class_body->children) {
+        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        for (const auto& tc : member->children) {
+            if (!tc) continue;
+            if (is_ctor(*tc)) { any = true; return false; }  // bare: not explicit
+            if (tc->kind != NodeKind::DeclModifierList) continue;
+            for (const auto& mc : tc->children) {
+                if (!mc || !is_ctor(*mc)) continue;
+                any = true;
+                if (!dml_is_explicit(*tc)) return false;
+            }
+        }
+    }
+    return any;
+}
+
+static bool ctor_decl_is_explicit(const Function* f) {
+    if (!f) return false;
+    if (f->is_explicit) return true;
+    const Node* d = f->ast_back;
+    if (!d) return false;
+    for (const auto& c : d->children) {
+        if (!c || c->kind != NodeKind::DeclModifierList) continue;
+        for (std::size_t k = 0; k < c->children.size(); ++k) {
+            const Node* m = c->children[k].get();
+            if (!m || m->kind != NodeKind::TokenKw) continue;
+            if (m->keyword_id != KeywordId::Explicit) continue;
+            if (k + 1 < c->children.size() && c->children[k + 1]
+                && semantics::explicit_condition_is_false(
+                       *c->children[k + 1])) {
+                continue;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
                                    ConvInit init_ctx, const Node* arg_ast,
@@ -4410,6 +4493,53 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     if (!ctor && class_t->class_def->ast_back
         && callable_select::class_declares_ctor_template(
                class_t->class_def)) {
+        // #1500 (1) - [over.match.copy]/1: the candidate set of a
+        // copy-initialisation holds BOTH the converting constructors of
+        // the target AND the conversion functions of the SOURCE, ranked
+        // by the ordinary rules. `pick_constructor_by_types` above has
+        // already seen every NON-template constructor, so arriving here
+        // with `!ctor` means the only constructor still standing is a
+        // TEMPLATE - and [over.match.best]/2.5 prefers a non-template
+        // function to a template specialisation when neither conversion
+        // sequence is better. So `struct Src { operator Box() const; }`
+        // WINS over `template<class U> Box(U)`: clang runs the
+        // conversion function (probe run/local/1355rv-h.in = 70), the
+        // rescue ran the template (61) and main before #1355 ran
+        // neither (60, a bitwise image).
+        //
+        // This is the RANKING rule, not "conversion function first":
+        // the question is asked only where the template would otherwise
+        // be crowned, so a conversion function to a DIFFERENT type
+        // still loses to a non-template constructor whose parameter
+        // matches exactly (that pick already returned non-null and
+        // never reaches here), and a conversion function whose target
+        // needs a further user conversion is not a candidate at all -
+        // `apply_user_conversion`'s class arm matches on the EXACT
+        // destination class, so the template keeps the call.
+        //
+        // `apply_user_conversion` owns the emission and the
+        // [over.match.conv]/1 explicit filter, which reads `init_ctx`
+        // here rather than a hard-coded `Direct`, so an `explicit
+        // operator Box()` is no candidate in copy-initialisation and
+        // the template is crowned again, as clang does.
+        if (!ref_type) {
+            TypePtr src_cls_t = probe_t->kind == TypeKind::Reference
+                                    ? probe_t->pointee : probe_t;
+            if (src_cls_t && src_cls_t->kind == TypeKind::Struct
+                && src_cls_t->class_def
+                && src_cls_t->class_def != class_t->class_def) {
+                IrNodePtr conv = apply_user_conversion(std::move(arg),
+                                                       class_t, src,
+                                                       init_ctx);
+                const bool converted =
+                    conv && conv->kind == IrKind::Call && conv->callee
+                    && conv->type
+                    && conv->type->kind == TypeKind::Struct
+                    && conv->type->class_def == class_t->class_def;
+                arg = std::move(conv);
+                if (converted) return true;
+            }
+        }
         const CtorTmplConvKey key{class_t->class_def, probe_t};
         if (!ctor_tmpl_conv_misses_.count(key)) {
             Node ctor_args;
@@ -4451,7 +4581,39 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                 }
                 ctor = nullptr;
             }
-            if (!ctor) ctor_tmpl_conv_misses_.insert(key);
+            // #1500 (2) - the leg #1069 wrote and held back. The
+            // rescue deduces and instantiates directly, so it never
+            // passes through `pick_constructor_by_types` and is the one
+            // route by which an `explicit` constructor can still be
+            // selected for a COPY-initialisation after #1062:
+            // `template<class T> explicit Box(T)` made `Box f() {
+            // return 3; }` run (probe run/local/1355rv-d.in = 42) where
+            // clang rejects it, while the non-template twin was already
+            // refused (probe -i). [over.match.copy]/1 admits only
+            // converting (non-`explicit`) constructors, so hand the
+            // candidate to `blocked_explicit` - which reports the
+            // program as ill-formed exactly as it does for a concrete
+            // explicit ctor - and crown nothing. Direct-initialisation
+            // (`Box b(3)`, `Box{3}`, a functional cast,
+            // `static_cast<Box>(3)`) arrives with `ConvInit::Direct`,
+            // i.e. `allow_explicit`, and still runs the template.
+            //
+            // NOT cached as a miss: the cache would make the SECOND
+            // site of the same (class, argument-type) pair skip the
+            // rescue entirely, leaving `blocked_explicit` null, `cand`
+            // null and the operand passed RAW - the silent wrong value
+            // this whole function exists to prevent.
+            bool explicit_tmpl_refused = false;
+            if (ctor && !allow_explicit
+                && (ctor_decl_is_explicit(ctor)
+                    || every_ctor_template_is_explicit(class_t->class_def))) {
+                if (!blocked_explicit) blocked_explicit = ctor;
+                ctor = nullptr;
+                explicit_tmpl_refused = true;
+            }
+            if (!ctor && !explicit_tmpl_refused) {
+                ctor_tmpl_conv_misses_.insert(key);
+            }
         }
     }
     // #1069 — the rescue above deduces and instantiates directly; it

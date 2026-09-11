@@ -1,0 +1,67 @@
+(Module
+  (Class Box
+    (Methods ~Box))
+  (Class Src
+    (Field v (Int 32 signed))
+    (Methods operator Box ~Src))
+  (Class Box
+    (Field v (Int 32 signed))
+    (Methods Box ~Box))
+  (Function Src::operator Box
+    (Returns (Struct Box))
+    (Param this (Pointer (Struct Src)))
+    (Local __tmp_0 (Struct Box))
+    (Body
+      (Block
+        (Block
+          (Return
+            (Construct Box
+              (BinaryOp Add
+                (LValueToRValue
+                  (FieldAccess Src.v
+                    (UnaryOp Deref
+                      (VarRef this))))
+                (IntConst 1))))
+          (Cleanup
+            (ExprStmt
+              (Call ~Box
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
+  (Function Box::Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Param x (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Box.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef x)))))))
+  (Function make
+    (Returns (Struct Box))
+    (Param s (Struct Src))
+    (Body
+      (Block
+        (Return
+          (Call operator Box
+            (UnaryOp AddrOf
+              (VarRef s)))))))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block)))
+  (Function Src::~Src
+    (Returns (Void))
+    (Param this (Pointer (Struct Src)))
+    (Body
+      (Block)))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block))))

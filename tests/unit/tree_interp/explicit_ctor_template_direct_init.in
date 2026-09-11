@@ -1,0 +1,32 @@
+// #1500 (2) — an `explicit` constructor TEMPLATE is no candidate for
+// COPY-initialisation ([over.match.copy]/1), but DIRECT-initialisation
+// admits it. The copy-init halves live in the `*_diagnosed` twin; this
+// test pins the direct-init contexts that must keep RUNNING.
+int n_tmpl = 0;
+
+struct Box {
+    int v;
+    template <class T> explicit Box(T t) : v(t + 100) { n_tmpl = n_tmpl + 1; }
+};
+
+int main() {
+    Box a(3);                       // direct-init
+    if (n_tmpl != 1) return 50;
+    if (a.v != 103) return 51;
+
+    Box b{4};                       // direct-list-init
+    if (n_tmpl != 2) return 52;
+    if (b.v != 104) return 53;
+
+    Box c = Box(5);                 // functional cast: direct
+    if (n_tmpl != 3) return 54;
+    if (c.v != 105) return 55;
+
+    // `static_cast<Box>(6)` is direct-initialisation and clang runs the
+    // explicit template for it; on cpplet it converts through neither
+    // route (n_tmpl stays 3 on the prefix AND on this patch) — a
+    // PRE-EXISTING gap of the cast leg, filed separately, deliberately
+    // not asserted here.
+
+    return 42;
+}
