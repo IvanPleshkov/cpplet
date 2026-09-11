@@ -1,0 +1,152 @@
+(Module
+  (Class Stub
+    (Field v (Int 32 signed))
+    (Methods operator<=> operator< operator<= operator> operator>= ~Stub))
+  (Function sink
+    (Returns (Void))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (GlobalRef log_)
+            (IntConst 1))))))
+  (Function early
+    (Returns (Void))
+    (Param b (Bool))
+    (Body
+      (Block
+        (If
+          (LValueToRValue
+            (VarRef b))
+          (Return))
+        (ExprStmt
+          (Assign
+            (GlobalRef log_)
+            (IntConst 2))))))
+  (Function dsink
+    (Returns (Void))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (GlobalRef log_)
+            (IntConst 3))))))
+  (Function picks
+    (Returns (Int 32 signed))
+    (Param x (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (VarRef x))
+            (IntConst 1))))))
+  (Function Stub::operator<=>
+    (Returns (Void))
+    (Param this (Pointer (Struct Stub)))
+    (Param  (Reference (Struct Stub)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function Stub::operator<
+    (Returns (Bool))
+    (Param this (Pointer (Struct Stub)))
+    (Param __rhs (Reference (Struct Stub)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (Call operator<=>
+              (UnaryOp AddrOf
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef this))))
+              (UnaryOp AddrOf
+                (VarRef __rhs)))
+            (IntConst 0))))))
+  (Function Stub::operator<=
+    (Returns (Bool))
+    (Param this (Pointer (Struct Stub)))
+    (Param __rhs (Reference (Struct Stub)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Le
+            (Call operator<=>
+              (UnaryOp AddrOf
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef this))))
+              (UnaryOp AddrOf
+                (VarRef __rhs)))
+            (IntConst 0))))))
+  (Function Stub::operator>
+    (Returns (Bool))
+    (Param this (Pointer (Struct Stub)))
+    (Param __rhs (Reference (Struct Stub)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Gt
+            (Call operator<=>
+              (UnaryOp AddrOf
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef this))))
+              (UnaryOp AddrOf
+                (VarRef __rhs)))
+            (IntConst 0))))))
+  (Function Stub::operator>=
+    (Returns (Bool))
+    (Param this (Pointer (Struct Stub)))
+    (Param __rhs (Reference (Struct Stub)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ge
+            (Call operator<=>
+              (UnaryOp AddrOf
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef this))))
+              (UnaryOp AddrOf
+                (VarRef __rhs)))
+            (IntConst 0))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local s (Struct Stub))
+    (Body
+      (Block
+        (ExprStmt
+          (Call sink))
+        (ExprStmt
+          (Call early
+            (BoolConst true)))
+        (ExprStmt
+          (Call dsink))
+        (Block
+          (VarDecl s)
+          (ExprStmt
+            (Assign
+              (FieldAccess Stub.v
+                (VarRef s))
+              (IntConst 1))))
+        (Return
+          (Call picks
+            (LValueToRValue
+              (FieldAccess Stub.v
+                (VarRef s)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Stub
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function Stub::~Stub
+    (Returns (Void))
+    (Param this (Pointer (Struct Stub)))
+    (Body
+      (Block)))
+  (GlobalVar log_ (Int 32 signed)
+    (IntConst 0))
+  (Entry main))

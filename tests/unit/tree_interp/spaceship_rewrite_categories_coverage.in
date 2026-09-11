@@ -1,0 +1,85 @@
+// C6 family B coverage sweep: every shape whose `<` / `<=` / `>` / `>=`
+// is the [over.match.oper]/3.4 rewrite of `(a <=> b) <op> 0`, so the
+// `<=>` call's TYPE is what each relational reads. The census family
+// this pins was an `auto operator<=>` over a returnless body (fixed by
+// the [dcl.spec.auto]/8 void deduction); these are the neighbours that
+// must keep working — a defaulted `<=>` over ints, over doubles
+// (partial_ordering), over a member with its own `<=>`, a user `<=>`
+// returning `strong_ordering`, an `auto operator<=>` with a real
+// return, the `==` synthesized from a defaulted `<=>`, a constexpr
+// context, and `std::is_lt`.
+//
+// Success = 42; failing checks are numbered from 50.
+#include <compare>
+#include <string>
+#include <chrono>
+
+struct Empty { friend auto operator<=>(const Empty&, const Empty&) = default; };
+struct Ints  { int a; int b; auto operator<=>(const Ints&) const = default; };
+struct Dbls  { double d; auto operator<=>(const Dbls&) const = default; };
+struct Inner { int i; auto operator<=>(const Inner&) const = default; };
+struct Outer { Inner in; auto operator<=>(const Outer&) const = default; };
+
+struct User {
+    int v;
+    std::strong_ordering operator<=>(const User& r) const { return v <=> r.v; }
+    bool operator==(const User& r) const { return v == r.v; }
+};
+
+struct Auto {
+    int v;
+    constexpr auto operator<=>(const Auto& r) const { return v <=> r.v; }
+};
+
+constexpr bool ordered() { Auto a{1}, b{2}; return a < b && b > a; }
+
+int main() {
+    Empty e1, e2;
+    if (e1 < e2) return 50;
+    if (!(e1 <= e2)) return 51;
+
+    Ints i1{1, 2}, i2{1, 3};
+    if (!(i1 < i2)) return 52;
+    if (!(i1 <= i2)) return 53;
+    if (i1 > i2) return 54;
+    if (!(i2 >= i1)) return 55;
+    if (i1 == i2) return 56;          // == synthesized, [class.compare.default]/4
+    if (!(i1 != i2)) return 57;
+
+    Dbls d1{1.5}, d2{2.5};            // partial_ordering
+    if (!(d1 < d2)) return 58;
+    if (!(d2 > d1)) return 59;
+
+    Outer o1{{1}}, o2{{2}};           // member with its own <=>
+    if (!(o1 < o2)) return 60;
+    if (!(o2 >= o1)) return 61;
+
+    User u1{1}, u2{2};                // user <=> returning strong_ordering
+    if (!(u1 < u2)) return 62;
+    if (!(u2 > u1)) return 63;
+    if (!(u1 <= u2)) return 64;
+
+    Auto a1{1}, a2{2};                // `auto operator<=>` WITH a return
+    if (!(a1 < a2)) return 65;
+    if (a1 >= a2) return 66;
+    if (!((a1 <=> a2) < 0)) return 67;
+    if (!((a2 <=> a1) > 0)) return 68;
+    // `std::is_lt` takes `partial_ordering`, so only the partial
+    // category reaches it without a conversion (`is_lt(a1 <=> a2)` on a
+    // `strong_ordering` traps on BOTH sides of this patch — the
+    // strong->partial conversion is a separate, pre-existing gap).
+    if (!std::is_lt(d1 <=> d2)) return 74;
+    if (!std::is_gt(d2 <=> d1)) return 75;
+
+    if (!ordered()) return 69;        // constexpr context
+
+    std::string s1("abc"), s2("abd");
+    if (!(s1 < s2)) return 70;
+    if (!(s2 > s1)) return 71;
+
+    std::chrono::duration<int> t1(1), t2(2);
+    if (!(t1 < t2)) return 72;
+    if (!(t2 >= t1)) return 73;
+
+    return 42;
+}

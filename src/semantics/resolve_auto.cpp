@@ -431,6 +431,59 @@ void collect_returns(const Node& body, std::vector<const Node*>& out) {
     }
 }
 
+// [dcl.spec.auto]/8 — "If a function with a declared return type that
+// contains a placeholder type has no non-discarded return statements,
+// the return type is deduced as though from a return statement with no
+// operand at the closing brace", i.e. `void`.
+//
+// `collect_returns` above only scans the Block's DIRECT children, so
+// "it found nothing" is NOT the same question: a `return x;` nested in
+// an `if` or a loop is invisible to it. This predicate answers the real
+// one — does the body contain a value-returning `return` ANYWHERE —
+// and the void deduction fires only when it does not. Nested function
+// definitions, lambdas and local classes belong to another function, so
+// the walk stops at them. A coroutine (`co_return` / `co_await` /
+// `co_yield` anywhere in the body) is left alone: its return type comes
+// from the promise, not from [dcl.spec.auto].
+enum class BodyScan { NoValueReturn, HasValueReturn, Coroutine };
+
+BodyScan scan_body_for_returns(const Node& n) {
+    BodyScan result = BodyScan::NoValueReturn;
+    if (n.kind == NodeKind::CoReturnStmt || n.kind == NodeKind::CoAwaitExpr
+        || n.kind == NodeKind::CoYieldExpr) {
+        return BodyScan::Coroutine;
+    }
+    if (n.kind == NodeKind::ReturnStmt && !n.children.empty()
+        && n.children[0]) {
+        result = BodyScan::HasValueReturn;
+    }
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        // Another function's body — its returns are not ours.
+        if (c->kind == NodeKind::FuncDef || c->kind == NodeKind::LambdaExpr
+            || c->kind == NodeKind::ClassDecl || c->kind == NodeKind::CtorDef
+            || c->kind == NodeKind::DtorDef) {
+            continue;
+        }
+        BodyScan sub = scan_body_for_returns(*c);
+        if (sub == BodyScan::Coroutine) return BodyScan::Coroutine;
+        if (sub == BodyScan::HasValueReturn) result = BodyScan::HasValueReturn;
+    }
+    return result;
+}
+
+// The `void` the rule above deduces, as a fresh BuiltinType node
+// stamped with the declaration's own source location so diagnostics and
+// the untyped census point at the function, not at nothing.
+NodePtr make_void_type(const Node& at) {
+    auto void_t = std::make_unique<Node>();
+    void_t->kind = NodeKind::BuiltinType;
+    void_t->keyword_id = KeywordId::Void;
+    void_t->start_loc = at.start_loc;
+    void_t->end_loc = at.end_loc;
+    return void_t;
+}
+
 // True when the inferred type still mentions a name the
 // instantiator has marked dependent (an un-substituted template
 // parameter, e.g. `transform_view<vector<int>, F>` inferred from the
@@ -546,7 +599,27 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     const Node& body = *fd.children[3];
     std::vector<const Node*> returns;
     collect_returns(body, returns);
-    if (returns.empty()) return false;
+    if (returns.empty()) {
+        // [dcl.spec.auto]/8: a body with no value-returning `return`
+        // deduces `void`. Before this the slot stayed `auto` forever,
+        // so EVERY call to such a function lowered with a null type —
+        // the `throw 0;` stubs the std/ house rule prescribes are
+        // exactly this shape, and an `auto operator<=>(…) { throw 0; }`
+        // left the `<=>` operand of every relational rewritten from it
+        // untyped (`[untyped] operator< …: binary-operand:
+        // `operator<=>` has no type`, C6 family B).
+        //
+        // Only the bare placeholders can name `void`: `auto*` / `auto&`
+        // / `Concept auto` around a returnless body are ill-formed, not
+        // void, so they keep the unresolved slot.
+        if (body.kind != NodeKind::Block) return false;
+        if (!is_auto_builtin(type) && !is_decltype_auto(type)) return false;
+        if (scan_body_for_returns(body) != BodyScan::NoValueReturn) {
+            return false;
+        }
+        fd.children[0] = make_void_type(type);
+        return true;
+    }
     const Scope* body_scope = st.scope_for(&body);
     if (!body_scope) body_scope = outer_scope;
     NodePtr inferred = infer_type(*returns.front(), st, body_scope, reg);

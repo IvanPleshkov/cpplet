@@ -1,0 +1,47 @@
+// [dcl.spec.auto]/8 — a function whose declared return type is a bare
+// placeholder and whose body has NO value-returning `return` statement
+// deduces `void`. cpplet used to leave the `auto` slot unresolved
+// forever, so every CALL to such a function lowered with a null type
+// (the C6 untyped-census "family B": an `auto operator<=>(…) { throw 0; }`
+// left the `<=>` operand of every relational rewritten from it untyped).
+//
+// Success = 42; failing checks are numbered from 50.
+int log_ = 0;
+
+auto sink() { log_ = 1; }                       // empty of returns -> void
+auto early(bool b) { if (b) return; log_ = 2; } // only `return;` -> void
+decltype(auto) dsink() { log_ = 3; }            // decltype(auto) -> void
+
+// Negative control: the deduction must still be `int` here, NOT void —
+// the body does carry a value-returning `return`.
+auto picks(int x) { log_ = 4; return x + 1; }
+
+// The shape the std/ house rule prescribes for a not-yet-implementable
+// declaration. Its return type is `void`, so the relationals cpplet
+// derives from it are ill-formed to CALL — but the class must still
+// compile, and the `<=>` call inside them must carry a type.
+struct Stub {
+    int v;
+    auto operator<=>(const Stub&) const { throw 0; }
+};
+
+int main() {
+    sink();
+    if (log_ != 1) return 50;
+
+    early(true);
+    if (log_ != 1) return 51;   // took the `return;` arm, body skipped
+    early(false);
+    if (log_ != 2) return 52;
+
+    dsink();
+    if (log_ != 3) return 53;
+
+    if (picks(6) != 7) return 54;
+    if (log_ != 4) return 55;
+
+    Stub s{1};
+    if (s.v != 1) return 56;
+
+    return 42;
+}

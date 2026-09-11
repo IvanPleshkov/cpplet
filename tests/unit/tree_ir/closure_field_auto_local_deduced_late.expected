@@ -9,6 +9,7 @@
     (Field t (Struct S))
     (Methods ~Box<S>))
   (Function __lambda_0::operator()
+    (Returns (Void))
     (Param this (Pointer (Struct __lambda_0)))
     (Body
       (Block

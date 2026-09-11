@@ -1,0 +1,29 @@
+// [dcl.spec.auto]/8 — a bare-placeholder return type over a body with
+// no value-returning `return` deduces `void`. Pins the IR side of the
+// C6 untyped-census family B: `Stub::operator<=>` must print
+// `(Returns (Void))`, which is what gives the `<=>` CALL inside every
+// relational cpplet derives from it a type — before this the slot
+// stayed `auto` and those calls lowered with a null type
+// (`[untyped] operator< …: binary-operand: `operator<=>` has no type`).
+//
+// `picks` is the negative control: its body DOES return a value, so it
+// must still print `(Returns (Int 32 signed))`.
+int log_ = 0;
+
+auto sink() { log_ = 1; }
+auto early(bool b) { if (b) return; log_ = 2; }
+decltype(auto) dsink() { log_ = 3; }
+auto picks(int x) { return x + 1; }
+
+struct Stub {
+    int v;
+    auto operator<=>(const Stub&) const { throw 0; }
+};
+
+int main() {
+    sink();
+    early(true);
+    dsink();
+    Stub s{1};
+    return picks(s.v);
+}
