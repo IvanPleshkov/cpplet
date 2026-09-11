@@ -1,0 +1,75 @@
+// #1421 — a DECL-SPECIFIER run in front of the `typename`
+// disambiguator hid it from `typename-prefix`'s `after_template_head`
+// context (which required the TemplateParamList DIRECTLY before the
+// keyword), so `const` and `typename` stayed loose `TokenKw` siblings,
+// `func-def` never folded the return type, `template-decl` never joined
+// the FuncDef to its head, and the call bound the UNINSTANTIATED
+// primary. Every shape below leaves loose keywords on the base binary.
+struct N { int v; };
+template <class T> struct rr { using type = T; };
+
+// (a) `const` + reference return type
+template <typename T>
+const typename rr<T>::type& b_cref(T& r) { return r; }
+
+// (b) `const` by value
+template <typename T>
+const typename rr<T>::type c_val(T& r) { return r; }
+
+// (c) `volatile`
+template <typename T>
+volatile typename rr<T>::type& d_vref(T& r) { return r; }
+
+// (d) `const` + pointer return type
+template <typename T>
+const typename rr<T>::type* e_cptr(T& r) { return &r; }
+
+// (e) east const — already worked, kept as the control
+template <typename T>
+typename rr<T>::type const& f_east(T& r) { return r; }
+
+// (f) two specifiers: `constexpr const`
+template <typename T>
+constexpr const typename rr<T>::type& g_cx(T& r) { return r; }
+
+// (g) trailing return type
+template <typename T>
+auto h_trail(T& r) -> const typename rr<T>::type& { return r; }
+
+// (h) `static` + `const` on a member function template
+struct C12 {
+    template <typename T>
+    static const typename rr<T>::type& m(T& r) { return r; }
+};
+
+// (i) member declared in a class template + its out-of-line definition
+//     (the member declaration has no template head of its own — the
+//     specifier run is the only thing in front of the keyword)
+template <class T> struct C13 {
+    const typename rr<T>::type& f(T& r);
+};
+template <class T>
+const typename rr<T>::type& C13<T>::f(T& r) { return r; }
+
+// (j) `using U = const typename rr<T>::type;` — the #729 context lacked
+//     the ordering guard, so `qualified-type-const` folded `const` onto
+//     the still-bare `rr<T>` TemplateId and stranded the `::type` tail.
+template <typename T>
+struct kk { using U = const typename rr<T>::type; };
+
+int main() {
+    N a; a.v = 13;
+    if (b_cref(a).v != 13) return 50;      // 50: const reference return
+    if (c_val(a).v != 13) return 51;       // 51: const by value
+    if (d_vref(a).v != 13) return 52;      // 52: volatile reference
+    if (e_cptr(a)->v != 13) return 53;     // 53: const pointer
+    if (f_east(a).v != 13) return 54;      // 54: east const (control)
+    if (g_cx(a).v != 13) return 55;        // 55: constexpr const
+    if (h_trail(a).v != 13) return 56;     // 56: trailing return type
+    if (C12::m(a).v != 13) return 57;      // 57: static member template
+    C13<N> c13;
+    if (c13.f(a).v != 13) return 58;       // 58: out-of-line member def
+    kk<N>::U* pu = &a;
+    if (pu->v != 13) return 59;            // 59: using-alias target
+    return 42;
+}

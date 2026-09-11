@@ -1,0 +1,80 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef rr)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type)
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (ReferenceType
+        (QualifiedType const
+          (QualifiedName
+            (TemplateId
+              (NameRef rr)
+              (TemplateArgList
+                (NameRef T)))
+            (NameRef type))))
+      (NameRef b_cref)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (NameRef T))
+          (NameRef r)))
+      (Block
+        (ReturnStmt
+          (NameRef r)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (FuncDef
+      (PointerType
+        (QualifiedType volatile
+          (QualifiedName
+            (TemplateId
+              (NameRef rr)
+              (TemplateArgList
+                (NameRef T)))
+            (NameRef type))))
+      (NameRef d_vptr)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (NameRef T))
+          (NameRef r)))
+      (Block
+        (ReturnStmt
+          (UnaryOp &
+            (NameRef r))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (FuncDef
+        (ReferenceType
+          (QualifiedType const
+            (QualifiedName
+              (TemplateId
+                (NameRef rr)
+                (TemplateArgList
+                  (NameRef T)))
+              (NameRef type))))
+        (NameRef g_cx)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (NameRef T))
+            (NameRef r)))
+        (Block
+          (ReturnStmt
+            (NameRef r)))))))

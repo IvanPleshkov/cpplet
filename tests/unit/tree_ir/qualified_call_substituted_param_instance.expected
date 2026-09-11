@@ -56,7 +56,6 @@
             (GlobalRef Dur<int>::zero))))))
   (Function TP<int, Dur<int>>::rp
     (Returns (Int 32 signed))
-    (Param this (Pointer (Struct TP<int, Dur<int>>)))
     (Body
       (Block
         (Return

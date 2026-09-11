@@ -1,0 +1,15 @@
+// #1421 — the STRUCTURAL half of the fix: with a leading `const` in
+// front of the `typename` disambiguator the FuncDef never joined its
+// TemplateDecl, so no instance was ever created and the call bound the
+// uninstantiated PRIMARY (whose `T&` never lowers). The golden pins the
+// instantiated `cvref<N>` Function; on the base binary the dump carries
+// the primary body instead.
+struct N { int v; };
+template <class T> struct rr { using type = T; };
+template <typename T>
+const typename rr<T>::type& cvref(T& r) { return r; }
+int main() {
+    N a; a.v = 13;
+    const N& cr = cvref(a);
+    return cr.v;
+}

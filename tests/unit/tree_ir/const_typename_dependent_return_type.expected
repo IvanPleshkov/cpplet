@@ -1,0 +1,50 @@
+(Module
+  (Class N
+    (Field v (Int 32 signed))
+    (Methods ~N))
+  (Class rr<N>
+    (Methods ~rr<N>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct N))
+    (Local cr (Reference (Struct N)))
+    (Body
+      (Block
+        (VarDecl a)
+        (ExprStmt
+          (Assign
+            (FieldAccess N.v
+              (VarRef a))
+            (IntConst 13)))
+        (VarDecl cr
+          (Call cvref<N>
+            (UnaryOp AddrOf
+              (VarRef a))))
+        (Return
+          (LValueToRValue
+            (FieldAccess N.v
+              (VarRef cr))))
+        (Cleanup
+          (ExprStmt
+            (Call ~N
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function cvref<N>
+    (Returns (Reference (Struct N)))
+    (Param r (Reference (Struct N)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (VarRef r))))))
+  (Function N::~N
+    (Returns (Void))
+    (Param this (Pointer (Struct N)))
+    (Body
+      (Block)))
+  (Function rr<N>::~rr<N>
+    (Returns (Void))
+    (Param this (Pointer (Struct rr<N>)))
+    (Body
+      (Block)))
+  (Entry main))

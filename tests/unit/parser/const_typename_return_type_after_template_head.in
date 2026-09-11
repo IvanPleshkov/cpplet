@@ -1,0 +1,15 @@
+// #1421 — a decl-specifier run in front of the `typename`
+// disambiguator. The golden pins that NO loose `(TokenKw const)` /
+// `(TokenKw typename)` sibling survives and that each FuncDef sits
+// INSIDE its TemplateDecl (on the base binary both keywords stayed
+// loose under Root and the FuncDef was a sibling of the head).
+template <class T> struct rr { using type = T; };
+
+template <typename T>
+const typename rr<T>::type& b_cref(T& r) { return r; }
+
+template <typename T>
+volatile typename rr<T>::type* d_vptr(T& r) { return &r; }
+
+template <typename T>
+constexpr const typename rr<T>::type& g_cx(T& r) { return r; }

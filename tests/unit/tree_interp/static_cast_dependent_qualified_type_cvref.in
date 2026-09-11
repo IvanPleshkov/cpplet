@@ -1,0 +1,22 @@
+// #1421 — `const typename rr<T>::type&` as a function-template RETURN
+// type. On the base binary the leading `const` hid the `typename`
+// disambiguator from `typename-prefix`, the FuncDef never joined its
+// TemplateDecl, `cvref<N>` was never instantiated and the call bound
+// the uninstantiated PRIMARY — which still returned the right address
+// through the reference bit, so this shape passed BY LUCK and the
+// `static_cast` it was written to pin had folded away entirely.
+// The pin is the Tree IR fact, not just the exit code: the sibling
+// tree_ir golden `const_typename_dependent_return_type` asserts that
+// `cvref<N>` exists as an instantiated Function.
+struct N { int v; };
+template <class T> struct rr { using type = T; };
+template <typename T>
+const typename rr<T>::type& cvref(T& r) {
+    return static_cast<const typename rr<T>::type&>(r);
+}
+int main() {
+    N a; a.v = 13;
+    const N& cr = cvref(a);
+    if (cr.v != 13) return 50;   // 50: the cast did not preserve identity
+    return 42;
+}

@@ -28,6 +28,36 @@ bool subtree_has_qualified_name(const Node* n, int depth) {
     return false;
 }
 
+// A declaration-specifier keyword — the only kind of token that may sit
+// between a declaration's start (or its template head) and the type it
+// declares. Neither of the two OTHER meanings of `typename` can ever
+// follow one: a template type-PARAMETER introducer appears only right
+// after `<` / `,` inside a template head, and a requires-body
+// type-REQUIREMENT (`typename T::nested;`) admits no specifiers at all.
+// That is what makes `#1421`'s context below unambiguous in any parent.
+bool is_decl_specifier_kw(const Node* n) {
+    if (!n || n->kind != NodeKind::TokenKw) return false;
+    switch (n->keyword_id) {
+        case KeywordId::Const:
+        case KeywordId::Volatile:
+        case KeywordId::Constexpr:
+        case KeywordId::Consteval:
+        case KeywordId::Constinit:
+        case KeywordId::Static:
+        case KeywordId::Extern:
+        case KeywordId::ThreadLocal:
+        case KeywordId::Register:
+        case KeywordId::Inline:
+        case KeywordId::Mutable:
+        case KeywordId::Virtual:
+        case KeywordId::Explicit:
+        case KeywordId::Friend:
+            return true;
+        default:
+            return false;
+    }
+}
+
 class TypenamePrefixRule : public Rule {
 public:
     std::string_view name() const override { return "typename-prefix"; }
@@ -231,6 +261,53 @@ public:
         const bool after_template_head =
             i > 0 && peek(p, i, -1)
             && peek(p, i, -1)->kind == NodeKind::TemplateParamList;
+        // #1421 — the same disambiguator, but with a DECL-SPECIFIER run
+        // in front of it:
+        //   template <class T> const typename rr<T>::type& f(T&);
+        //   template <class T> const typename rr<T>::type& C<T>::f(T&);
+        //   struct C { template <class T> static const typename
+        //              rr<T>::type& m(T&); };
+        //   struct C { const typename rr<T>::type& f(T&); };   // member
+        //   struct C { static const typename rr<T>::type* p; }; // data
+        // `after_template_head` above sees only a TemplateParamList
+        // DIRECTLY before the keyword, so a leading `const` (or
+        // `static` / `constexpr` / …) hid every one of these from the
+        // rule, and no other context matched either: the parent is a
+        // decl scope, there is no enclosing `<`, and the `using`
+        // silhouette does not fit. Left un-stripped, `const` and
+        // `typename` stayed loose `TokenKw` siblings, `func-def` never
+        // folded the return type, `template-decl` never joined the
+        // FuncDef to its head, and the call bound the UNINSTANTIATED
+        // primary (silent — it passed by luck through the reference
+        // bit until the C2 ownership arm made it trap).
+        //
+        // A non-empty specifier run is the whole gate: see
+        // `is_decl_specifier_kw` — neither of the other two meanings of
+        // `typename` can follow one, so no parent-kind test is needed
+        // and the Block exclusions above stay untouched (a requires-body
+        // type-requirement has no specifiers).
+        //
+        // The ORDERING guard is needed here for the same reason as in
+        // `in_named_cast_type` below, and only when a cv-qualifier is
+        // present: strip while `rr<T>` has folded to a TemplateId but
+        // `::type` has not yet joined it, and `qualified-type-const`
+        // folds `const` onto the TemplateId, stranding the `::type`
+        // tail for good. The disambiguator always precedes a
+        // nested-name ([temp.res]/5), so require a QualifiedName on the
+        // type's spine; the fixpoint retries once it is there.
+        const bool after_decl_specifiers = [&]() -> bool {
+            if (i == 0) return false;
+            int off = -1;
+            int seen = 0;
+            const Node* prev = peek(p, i, off);
+            while (is_decl_specifier_kw(prev)) {
+                ++seen;
+                --off;
+                prev = peek(p, i, off);
+            }
+            if (seen == 0) return false;
+            return subtree_has_qualified_name(t, 0);
+        }();
         // `using X = const typename T::name;` (#729): using-alias
         // swallows a typename sitting DIRECTLY after its `=`, but a
         // cv-qualifier in between hides it from that rule and from
@@ -251,8 +328,23 @@ public:
             if (!prev || !is_punct(prev, PunctuatorId::Assign)) return false;
             const Node* nm = peek(p, i, off - 1);
             const Node* us = peek(p, i, off - 2);
-            return nm && nm->kind == NodeKind::NameRef
-                && is_kw(us, KeywordId::Using);
+            if (!nm || nm->kind != NodeKind::NameRef
+                || !is_kw(us, KeywordId::Using)) {
+                return false;
+            }
+            // #1421 — when a cv-qualifier run WAS skipped above, the
+            // same ordering hazard as in `after_decl_specifiers` /
+            // `in_named_cast_type` applies: strip while `rr<T>` is a
+            // TemplateId but `::type` has not joined it yet, and
+            // `qualified-type-const` folds `const` onto the TemplateId,
+            // stranding the tail — `using U = const typename
+            // rr<T>::type;` became `(QualifiedType const (TemplateId
+            // rr<T>))` with a loose `(NameRef type global-qualified)`
+            // beside it and the `using` never folded at all. Without a
+            // cv-qualifier nothing can steal the head, so the guard is
+            // asked for only in that case.
+            if (off < -1 && !subtree_has_qualified_name(t, 0)) return false;
+            return true;
         }();
         // #746 — the argument list of a PARTIAL-SPECIALISATION HEAD:
         //   template <class T> struct S<T, typename T::tag> { … };
@@ -463,6 +555,7 @@ public:
             && !in_unfolded_targs
             && !in_block_targs
             && !after_template_head
+            && !after_decl_specifiers
             && !in_using_target
             && !in_spec_head_targs
             && !in_template_decl_targs
@@ -489,7 +582,8 @@ public:
                 || is_punct(prev, PunctuatorId::Semicolon)
                 || is_kw(prev, KeywordId::Const)
                 || is_kw(prev, KeywordId::Volatile)
-                || after_template_head;
+                || after_template_head
+                || after_decl_specifiers;
             if (!ok_prev) return {};
         }
 
