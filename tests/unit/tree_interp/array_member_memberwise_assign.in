@@ -1,0 +1,50 @@
+// #1158 (assignment leg) — [class.copy.assign]/12: a class with an
+// ARRAY member of class type assigns each element with the element's
+// own `operator=`, never bitwise. Before the fix `g_assign` stayed 0
+// (the blanket bitwise Assign) and the std::string twin (tests/std/string/
+// array_member_assign_deep_copy) ALIASED the source's buffer.
+int g_assign = 0;
+int g_move_assign = 0;
+
+struct Counted {
+    int v;
+    Counted() : v(0) {}
+    Counted(int x) : v(x) {}
+    Counted(const Counted& o) : v(o.v) {}
+    Counted& operator=(const Counted& o) { v = o.v; ++g_assign; return *this; }
+    Counted& operator=(Counted&& o) { v = o.v; ++g_move_assign; return *this; }
+};
+
+struct WithArr { Counted a[2]; };
+struct With2D { Counted a[2][2]; };
+
+int main() {
+    // 1 — copy assignment runs the element operator= once per element
+    WithArr w; w.a[0].v = 3; w.a[1].v = 4;
+    WithArr w2; w2 = w;
+    if (w2.a[0].v != 3) return 50;
+    if (w2.a[1].v != 4) return 51;
+    if (g_assign != 2) return 52;
+
+    // 2 — move assignment prefers the element's move operator=
+    WithArr w3; w3 = static_cast<WithArr&&>(w);
+    if (w3.a[1].v != 4) return 53;
+    if (g_move_assign != 2) return 54;
+    if (g_assign != 2) return 55;
+
+    // 3 — a 2-D array member: one call per element, row-major
+    g_assign = 0;
+    With2D m; m.a[0][0].v = 1; m.a[0][1].v = 2;
+    m.a[1][0].v = 3; m.a[1][1].v = 4;
+    With2D m2; m2 = m;
+    if (m2.a[0][0].v != 1) return 56;
+    if (m2.a[1][1].v != 4) return 57;
+    if (g_assign != 4) return 58;
+
+    // 4 — self-assignment stays sane
+    g_assign = 0;
+    w2 = w2;
+    if (w2.a[1].v != 4) return 59;
+    if (g_assign != 2) return 60;
+    return 42;
+}

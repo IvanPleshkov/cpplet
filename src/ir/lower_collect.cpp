@@ -4435,6 +4435,31 @@ void Lowerer::synthesize_implicit_constructors() {
         // THAT function's locals (`mint_temp` files it with
         // `current_fn_`), and be destroyed at the end of the statement
         // that built it (the `SpanFrame`, #1050 B7).
+        // #1158 (the ASSIGNMENT leg) — `&this->f[k0][k1]…` as an
+        // lvalue, with the per-dimension subscript supplied by the
+        // caller (`IntConst` for the unrolled form, a loop variable
+        // read for the counted one). The mirror of the ctor arm's
+        // `elem_addr` / `elem_addr_dyn`, one lambda instead of two
+        // because only the index expression differs.
+        auto array_elem_lvalue =
+            [&](Variable* obj, std::size_t fidx, TypePtr ft,
+                std::size_t ndims,
+                const std::function<IrNodePtr(std::size_t)>& index_for)
+            -> IrNodePtr {
+            IrNodePtr cur = slot_lvalue(obj, c, fidx, ft, *anchor);
+            for (std::size_t d = 0; d < ndims; ++d) {
+                TypePtr cur_t = cur->type;
+                TypePtr next_t =
+                    (cur_t && cur_t->kind == TypeKind::Array)
+                        ? cur_t->array.elem : nullptr;
+                auto subs = make_node(IrKind::Subscript, *anchor);
+                subs->type = next_t;
+                subs->children.push_back(std::move(cur));
+                subs->children.push_back(index_for(d));
+                cur = std::move(subs);
+            }
+            return cur;
+        };
         auto build_assign_body = [&](Function* owner_fn, bool is_move,
                                       Variable* this_v, Variable* other_v,
                                       bool always = false) -> IrNodePtr {
@@ -4446,12 +4471,170 @@ void Lowerer::synthesize_implicit_constructors() {
                 ~RestoreFn() { lw->current_fn_ = saved; }
             } restore_fn{this, saved_fn};
             bool any_call = always;
+            // #1158 (the ASSIGNMENT leg) — [class.copy.assign]/12: "if
+            // the subobject is an array, each element is assigned, in
+            // the manner appropriate to the element type". The field
+            // loop below asked only `ft->kind == Struct`, so an ARRAY
+            // of class values fell through to the blanket bitwise
+            // `Assign` and the element's `operator=` never ran: for
+            // `struct W { Inner a[2]; }` with a counting `Inner::
+            // operator=`, `w2 = w` copied the bits and called it ZERO
+            // times (a deep-copying element — `std::string a[2]` — was
+            // therefore aliased, the #977 shape). The ctor leg was
+            // fixed by #1158 / #1161 in `array_member_calls`; this is
+            // the same arm for assignment, with the same unroll bound
+            // and the same counted-loop form above it.
+            auto emit_array_assign = [&](IrNodePtr& out, std::size_t fidx,
+                                         TypePtr ft) -> bool {
+                std::vector<std::uint32_t> dims;
+                TypePtr elem = ft;
+                while (elem && elem->kind == TypeKind::Array) {
+                    dims.push_back(elem->array.size);
+                    elem = elem->array.elem;
+                }
+                if (dims.empty()) return false;
+                if (!elem || elem->kind != TypeKind::Struct
+                    || !elem->class_def) return false;
+                std::size_t total = 1;
+                for (std::uint32_t d : dims) {
+                    if (d == 0) return false;     // `T a[0]` — nothing
+                    total *= static_cast<std::size_t>(d);
+                }
+                Function* eop = find_own_assign(elem->class_def, is_move);
+                if (!eop) return false;           // trivial: bits are right
+                TypePtr elem_ptr = module_->types.pointer_to(elem);
+                TypePtr by_val = assign_param_by_value(eop);
+                // One element assignment, into `blk`, as its own
+                // full-expression (#1403: a by-value `operator=(X)`
+                // mints a temporary that dies with THIS statement).
+                auto one = [&](IrNodePtr& blk,
+                               const std::function<IrNodePtr(std::size_t)>&
+                                   index_for) {
+                    SpanFrame span(*this, *blk, *anchor);
+                    auto addr_of = [&](Variable* obj) -> IrNodePtr {
+                        auto ad = make_node(IrKind::UnaryOp, *anchor);
+                        ad->un_op = UnOp::AddrOf;
+                        ad->type = elem_ptr;
+                        ad->children.push_back(array_elem_lvalue(
+                            obj, fidx, ft, dims.size(), index_for));
+                        return ad;
+                    };
+                    auto call = make_node(IrKind::Call, *anchor);
+                    call->callee = eop;
+                    call->type = eop->return_type;
+                    call->children.push_back(addr_of(this_v));
+                    if (by_val) {
+                        // Same ownership funnel as the scalar arm —
+                        // a bitwise image here is the #977 double free.
+                        call->children.push_back(pass_arg(
+                            array_elem_lvalue(other_v, fidx, ft,
+                                              dims.size(), index_for),
+                            by_val, *anchor,
+                            is_move ? InitCategory::Rvalue
+                                    : InitCategory::Lvalue));
+                    } else {
+                        call->children.push_back(addr_of(other_v));
+                    }
+                    auto stmt = make_node(IrKind::ExprStmt, *anchor);
+                    stmt->children.push_back(std::move(call));
+                    blk->children.push_back(std::move(stmt));
+                };
+                TypePtr idx_t = module_->types.int_t(32, true);
+                if (total <= kArrayMemberUnrollLimit) {
+                    for (std::size_t f = 0; f < total; ++f) {
+                        std::vector<std::size_t> ix(dims.size());
+                        std::size_t rest = f;
+                        for (std::size_t d = dims.size(); d > 0; --d) {
+                            ix[d - 1] = rest % dims[d - 1];
+                            rest /= dims[d - 1];
+                        }
+                        one(out, [&](std::size_t d) -> IrNodePtr {
+                            auto k = make_node(IrKind::IntConst, *anchor);
+                            k->int_value =
+                                static_cast<std::int64_t>(ix[d]);
+                            k->type = idx_t;
+                            return k;
+                        });
+                    }
+                    return true;
+                }
+                // #1161's counted-loop form: one `for` per dimension,
+                // index locals owned by the function being built.
+                if (!owner_fn) return false;
+                std::vector<Variable*> idx;
+                for (std::size_t d = 0; d < dims.size(); ++d) {
+                    auto iv = std::make_unique<Variable>();
+                    iv->name = st_.intern("__arr_i");
+                    iv->type = idx_t;
+                    iv->start_loc = c->start_loc;
+                    iv->ast_back = anchor;
+                    idx.push_back(iv.get());
+                    owner_fn->locals.push_back(std::move(iv));
+                }
+                IrNodePtr inner = make_node(IrKind::Block, *anchor);
+                one(inner, [&](std::size_t d) -> IrNodePtr {
+                    auto kref = make_node(IrKind::VarRef, *anchor);
+                    kref->var_ref = idx[d];
+                    kref->type = idx_t;
+                    auto rd = make_node(IrKind::LValueToRValue, *anchor);
+                    rd->type = idx_t;
+                    rd->children.push_back(std::move(kref));
+                    return rd;
+                });
+                for (std::size_t d = dims.size(); d > 0; --d) {
+                    const std::size_t di = d - 1;
+                    auto decl = make_node(IrKind::VarDecl, *anchor);
+                    decl->var_ref = idx[di];
+                    auto zero = make_node(IrKind::IntConst, *anchor);
+                    zero->int_value = 0;
+                    zero->type = idx_t;
+                    decl->children.push_back(std::move(zero));
+
+                    auto kref = make_node(IrKind::VarRef, *anchor);
+                    kref->var_ref = idx[di];
+                    kref->type = idx_t;
+                    auto rd = make_node(IrKind::LValueToRValue, *anchor);
+                    rd->type = idx_t;
+                    rd->children.push_back(std::move(kref));
+                    auto lim = make_node(IrKind::IntConst, *anchor);
+                    lim->int_value = static_cast<std::int64_t>(dims[di]);
+                    lim->type = idx_t;
+                    auto cond = make_node(IrKind::BinaryOp, *anchor);
+                    cond->bin_op = BinOp::Lt;
+                    cond->type = module_->types.bool_t();
+                    cond->children.push_back(std::move(rd));
+                    cond->children.push_back(std::move(lim));
+
+                    auto sref = make_node(IrKind::VarRef, *anchor);
+                    sref->var_ref = idx[di];
+                    sref->type = idx_t;
+                    auto step = make_node(IrKind::UnaryOp, *anchor);
+                    step->un_op = UnOp::PreInc;
+                    step->type = idx_t;
+                    step->children.push_back(std::move(sref));
+
+                    auto loop = make_node(IrKind::For, *anchor);
+                    loop->children.push_back(std::move(decl));
+                    loop->children.push_back(std::move(cond));
+                    loop->children.push_back(std::move(step));
+                    loop->children.push_back(std::move(inner));
+                    inner = make_node(IrKind::Block, *anchor);
+                    inner->children.push_back(std::move(loop));
+                }
+                out->children.push_back(std::move(inner));
+                return true;
+            };
             for (std::size_t i = 0; i < c->fields.size(); ++i) {
                 TypePtr ft = c->fields[i].type;
                 if (!ft) continue;
                 Function* op = nullptr;
                 if (ft->kind == TypeKind::Struct && ft->class_def) {
                     op = find_own_assign(ft->class_def, is_move);
+                }
+                if (!op && ft->kind == TypeKind::Array
+                    && emit_array_assign(body, i, ft)) {
+                    any_call = true;
+                    continue;
                 }
                 if (op) {
                     // #1403 — one full-expression per subobject

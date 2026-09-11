@@ -1,0 +1,22 @@
+// #1158 (assignment leg) — a class with a `std::string a[2]` member
+// assigns each element through `string::operator=` ([class.copy.assign]/12).
+// Before the fix the whole array was copied BITWISE, so `t.a[0]` shared
+// the source's heap buffer and changed under it. The strings are long on
+// purpose: a short (SSO) string survives a bitwise image.
+#include <string>
+
+struct Strs { std::string a[2]; };
+
+int main() {
+    Strs s;
+    s.a[0] = "hello-hello-hello-hello-hello-hello-hello";
+    s.a[1] = "world-world-world-world-world-world-world";
+    Strs t; t = s;
+    if (t.a[0] != "hello-hello-hello-hello-hello-hello-hello") return 50;  // 1
+    if (t.a[1] != "world-world-world-world-world-world-world") return 51;  // 2
+    s.a[0] = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+    if (t.a[0] != "hello-hello-hello-hello-hello-hello-hello") return 52;  // 3 not aliased
+    Strs u; u = static_cast<Strs&&>(s);                                    // 4 move assign
+    if (u.a[1] != "world-world-world-world-world-world-world") return 53;
+    return 42;
+}
