@@ -5543,6 +5543,28 @@ Instance* materialize_one(const Node& template_decl,
                 continue;
             }
         }
+        // #1481 - a `decltype(expr)` argument must reach the BODY as
+        // the type it DENOTES, not as the DecltypeExpr node. The
+        // registry KEY already reduces it (`alias_reduce_hook` ->
+        // `try_reduce_decltype_arg`), so without this the two
+        // disagree: `forward<decltype(x)>(x)` inside a generic
+        // lambda's instance was filed as `forward<int&>` while its
+        // body substituted `T&&` to `ReferenceType(DecltypeExpr)` -
+        // a shape [dcl.ref]/6's collapser (substitute.cpp) cannot see
+        // through, because the collapse test asks whether the
+        // SUBSTITUTED child is a `ReferenceType`. The uncollapsed
+        // `decltype(x) &&` then read as an RVALUE reference and an
+        // LVALUE argument picked `f(int&&)` - a silent wrong value.
+        // Same authority as the key (#1203 `infer_decltype_type`), so
+        // key and body agree by construction.
+        if (v && v->kind == NodeKind::DecltypeExpr) {
+            if (NodePtr reduced = try_reduce_decltype_arg(*v, st)) {
+                mapping_reduced_storage.push_back(std::move(reduced));
+                reduced_mapping[kv.first] =
+                    mapping_reduced_storage.back().get();
+                continue;
+            }
+        }
         reduced_mapping[kv.first] = v;
     }
     effective_mapping = std::move(reduced_mapping);

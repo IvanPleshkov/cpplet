@@ -1,0 +1,77 @@
+// #1481 - `std::forward<decltype(x)>(x)` on a forwarding-reference
+// parameter must keep the argument's value category. The explicit
+// template argument now reaches the instance body as the type it
+// DENOTES (`int&` for an lvalue), so [dcl.ref]/6 collapses `T&&` to
+// `int&` and the LVALUE overload wins. Before the fix cpplet returned
+// 50 (it picked `f(int&&)` for an lvalue). clang: 42.
+#include "utility"
+
+int f(int&)        { return 1; }
+int f(int&&)       { return 2; }
+int f(const int&)  { return 3; }
+
+struct S { int m; };
+int h(S&)       { return 11; }
+int h(S&&)      { return 12; }
+int h(const S&) { return 13; }
+
+template <class T> struct Tag { static int v() { return 0; } };
+template <> struct Tag<int>   { static int v() { return 1; } };
+template <> struct Tag<int&>  { static int v() { return 2; } };
+template <> struct Tag<int&&> { static int v() { return 3; } };
+
+template <class T> int g(T&& x) { return f(std::forward<T>(x)); }
+template <class T> int gdt(T&& x) { return f(std::forward<decltype(x)>(x)); }
+
+struct Counted {
+    int tag;
+    Counted(int t) : tag(t) {}
+    Counted(const Counted& o) : tag(o.tag + 100) {}
+    Counted(Counted&& o) : tag(o.tag + 200) {}
+};
+int ctag(const Counted& c) { return c.tag; }
+
+int main() {
+    auto fwd  = [](auto&& x) { return f(std::forward<decltype(x)>(x)); };
+    auto hfwd = [](auto&& x) { return h(std::forward<decltype(x)>(x)); };
+    auto tag  = [](auto&& x) { return Tag<decltype(x)>::v(); };
+
+    int v = 0;
+    const int cv = 0;
+    if (fwd(v) != 1) return 50;
+    if (fwd(std::move(v)) != 2) return 51;
+    if (fwd(1) != 2) return 52;
+    if (fwd(cv) != 3) return 53;
+
+    // function template, named T and decltype(x)
+    if (g(v) != 1) return 54;
+    if (g(1) != 2) return 55;
+    if (gdt(v) != 1) return 56;
+    if (gdt(1) != 2) return 57;
+    if (gdt(cv) != 3) return 58;
+
+    // nested generic lambdas
+    auto outer = [&](auto&& x) { return fwd(std::forward<decltype(x)>(x)); };
+    if (outer(v) != 1) return 59;
+    if (outer(1) != 2) return 60;
+
+    // class arguments
+    S s{7};
+    const S cs{8};
+    if (hfwd(s) != 11) return 61;
+    if (hfwd(std::move(s)) != 12) return 62;
+    if (hfwd(S{9}) != 12) return 63;
+    if (hfwd(cs) != 13) return 64;
+
+    // Tag<decltype(x)> spellings
+    if (tag(v) != 2) return 65;
+    if (tag(1) != 3) return 66;
+
+    // forward as a ctor argument: copy vs move counted
+    auto mk = [](auto&& x) { return ctag(Counted(std::forward<decltype(x)>(x))); };
+    Counted c{1};
+    if (mk(c) != 101) return 67;
+    if (mk(Counted{2}) != 202) return 68;
+
+    return 42;
+}

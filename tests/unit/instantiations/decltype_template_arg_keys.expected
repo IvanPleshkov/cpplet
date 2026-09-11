@@ -159,8 +159,7 @@
   (NameRef Box<int>)
   (ClassBody struct
     (VarDecl
-      (DecltypeExpr
-        (NameRef a -> a@16:5))
+      (BuiltinType int)
       (NameRef v))))
 
 == Instance: Box<int&> ==
@@ -168,9 +167,8 @@
   (NameRef Box<int&>)
   (ClassBody struct
     (VarDecl
-      (DecltypeExpr
-        (ParenExpr
-          (NameRef a -> a@16:5)))
+      (ReferenceType
+        (BuiltinType int))
       (NameRef v))))
 
 == Instance: Box<double> ==
@@ -178,8 +176,7 @@
   (NameRef Box<double>)
   (ClassBody struct
     (VarDecl
-      (DecltypeExpr
-        (NameRef b -> b@16:16))
+      (BuiltinType double)
       (NameRef v))))
 
 == Instance: Box<S> ==
@@ -187,9 +184,6 @@
   (NameRef Box<S>)
   (ClassBody struct
     (VarDecl
-      (DecltypeExpr
-        (CallExpr -> make@13:1
-          (NameRef make -> make@13:1)
-          (ArgList)))
+      (NameRef S -> S@12:1)
       (NameRef v))))
 
