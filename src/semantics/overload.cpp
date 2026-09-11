@@ -1403,6 +1403,67 @@ bool same_canonical_type(const Node& a, const Node& b) {
     return true;
 }
 
+// #1394's resolver, used by the #1396 base walk below; defined after
+// `conversion_rank` because its TemplateId leg belongs with the other
+// registry probes.
+const Declaration* class_decl_of_type(const Node& t, SymbolTable& st,
+                                      const Scope* scope);
+
+// #1396 — derived-to-base when the BASE is a class-template
+// specialisation. Two things kept the B5 arm below from ever seeing
+// that shape: it is gated on BOTH sides being a NameRef /
+// QualifiedName, and `Declaration::bases` records a TemplateId base as
+// the PRIMARY template's Declaration (scope_builder's CB-211 note), so
+// `is_derived_from` could at best answer "derives from SOME `B<…>`",
+// never "from `B<int>`". `struct D : B<int>` against a `B<int>`
+// parameter therefore ranked Incompat — EVERY candidate did — and
+// #1394's fallback pin then handed the call the first-declared
+// overload, which is how `g(B<int>&)` came to bind a `const D`.
+//
+// So walk the base clause in the AST, where the arguments are written
+// out, and compare each base type node against the target under the
+// ONE canonical-identity rule this file already uses
+// (`same_canonical_type`, #1385) — that is what makes `B<int>` match
+// `B<int>` and refuse `B<double>`. Intermediate bases (`D : M<int>`,
+// `M<T> : B<T>`) are reached by resolving each base node to its class
+// Declaration — the INSTANCE for a TemplateId, whose AST carries the
+// substituted base clause. Depth- and cycle-guarded; answers only
+// "some reachable base spells the target", the same weak verdict
+// `is_derived_from` gives (access, ambiguity and virtual bases stay
+// deferred, exactly as the B5 comment says).
+bool derives_from_spelled_base(const Declaration* derived, const Node& target,
+                               SymbolTable& st, int depth,
+                               std::unordered_set<const Declaration*>& seen) {
+    if (!derived || !derived->ast_node || depth > 8) return false;
+    if (!seen.insert(derived).second) return false;
+    std::vector<const Node*> specs;
+    auto take = [&](const Node& n) {
+        if (n.kind == NodeKind::BaseSpec) {
+            specs.push_back(&n);
+        } else if (n.kind == NodeKind::BaseSpecList) {
+            for (const auto& bs : n.children) {
+                if (bs && bs->kind == NodeKind::BaseSpec) {
+                    specs.push_back(bs.get());
+                }
+            }
+        }
+    };
+    for (const auto& c : derived->ast_node->children) {
+        if (c) take(*c);
+    }
+    for (const Node* bs : specs) {
+        if (bs->children.empty() || !bs->children[0]) continue;
+        const Node& base_t = *bs->children[0];
+        if (same_canonical_type(base_t, target)) return true;
+        const Declaration* bd =
+            class_decl_of_type(base_t, st, derived->owning_scope);
+        if (bd && derives_from_spelled_base(bd, target, st, depth + 1, seen)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
@@ -2171,6 +2232,29 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                  && param_type.keyword_id == KeywordId::Const);
             return arg_has_const == param_has_const ? kRankExact
                                                      : kRankCvAdjust;
+        }
+    }
+    // #1396 — derived-to-base where either side is a class-template
+    // specialisation, the case the B5 arm above cannot reach (see
+    // `derives_from_spelled_base`). Runs AFTER both TemplateId
+    // identity arms so an exact / cv-adjust match is never downgraded
+    // to a conversion, and only when at least one side is a TemplateId
+    // — a plain NameRef-vs-NameRef pair is B5's, unchanged.
+    // [dcl.init.ref]/5 is NOT re-stated here: the reference branch
+    // below already rejects a const argument against a non-const
+    // referent before it ever asks for this rank, which is precisely
+    // what makes `g(const B<int>&)` the only viable candidate for a
+    // `const D` once the conversion itself is modelled at all.
+    if ((a.kind == NodeKind::TemplateId || p.kind == NodeKind::TemplateId)
+        && (a.kind == NodeKind::TemplateId || a.kind == NodeKind::NameRef
+            || a.kind == NodeKind::QualifiedName)
+        && (p.kind == NodeKind::TemplateId || p.kind == NodeKind::NameRef
+            || p.kind == NodeKind::QualifiedName)) {
+        if (const Declaration* da = class_decl_of_type(a, st, scope)) {
+            std::unordered_set<const Declaration*> seen;
+            if (derives_from_spelled_base(da, p, st, 0, seen)) {
+                return kRankConversion;
+            }
         }
     }
     if (a.kind == NodeKind::PointerType && p.kind == NodeKind::PointerType

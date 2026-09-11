@@ -1,0 +1,28 @@
+// #1396 — the base walk compares the base's TEMPLATE ARGUMENTS under
+// the one canonical-identity rule (`same_canonical_type`, #1385), so
+// `D : B<int>` converts to `B<int>` and never to `B<double>`; a
+// partial specialisation is reached like any other base, and the
+// pointer form rides the same arm through the PointerType recursion.
+template <class T, class U> struct P { int tag; };
+template <class T> struct P<T, int> { int tag; };
+struct DP : P<char, int> { int y; };
+template <class T> struct B { int tag; };
+struct D : B<int> { int y; };
+
+int pick(const B<int>& b) { return 1; }
+int pick(const B<double>& b) { return 2; }
+int gp(P<char, int>& b) { return 1; }
+int gp(const P<char, int>& b) { return 2; }
+int ptr(B<int>* b) { return 1; }
+int ptr(const B<int>* b) { return 2; }
+
+int main() {
+    D d; const D cd = d;
+    if (pick(d) != 1) return 50;    // 50: B<double> must not match D
+    DP dp; const DP cdp = dp;
+    if (gp(dp) != 1) return 51;     // 51: base is a partial specialisation
+    if (gp(cdp) != 2) return 52;    // 52: same, const
+    if (ptr(&d) != 1) return 53;    // 53: D* -> B<int>*
+    if (ptr(&cd) != 2) return 54;   // 54: const D* -> const B<int>*
+    return 42;
+}

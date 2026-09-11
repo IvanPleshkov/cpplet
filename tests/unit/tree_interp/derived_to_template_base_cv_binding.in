@@ -1,0 +1,38 @@
+// #1396 — derived-to-base reference binding when the BASE is a
+// class-template specialisation. `Declaration::bases` records a
+// TemplateId base as the PRIMARY template's Declaration (CB-211), and
+// conversion_rank's B5 arm only ever ran for a NameRef/QualifiedName
+// pair, so `struct D : B<int>` against a `B<int>` parameter ranked
+// Incompat for EVERY candidate and the callee kept the pin ordinary
+// lookup gave it — declaration order. `g(B<int>&)` therefore bound a
+// `const D`, which [dcl.init.ref]/5 forbids.
+template <class T> struct B { int tag; };
+struct D : B<int> { int y; };
+template <class T> struct M : B<T> { int m; };
+struct D2 : M<int> { int y; };
+template <class T> struct D3 : B<T> { int y; };
+template <class T, int N = 0> struct Def { int tag; };
+struct D4 : Def<int> { int y; };
+
+int g(B<int>& b) { return 1; }
+int g(const B<int>& b) { return 2; }
+int gd(Def<int, 0>& b) { return 1; }
+int gd(const Def<int, 0>& b) { return 2; }
+int fwd(const D& r) { return g(r); }
+
+int main() {
+    D d; const D cd = d;
+    if (g(d) != 1) return 50;       // 50: non-const D binds B<int>&
+    if (g(cd) != 2) return 51;      // 51: const D binds const B<int>&
+    if (fwd(d) != 2) return 52;     // 52: forwarded through const D&
+    D2 d2; const D2 cd2 = d2;
+    if (g(d2) != 1) return 53;      // 53: D2 : M<int> : B<int>
+    if (g(cd2) != 2) return 54;     // 54: same, const
+    D3<int> d3; const D3<int> cd3 = d3;
+    if (g(d3) != 1) return 55;      // 55: dependent base D3<T> : B<T>
+    if (g(cd3) != 2) return 56;     // 56: same, const
+    D4 d4; const D4 cd4 = d4;
+    if (gd(d4) != 1) return 57;     // 57: base with a defaulted argument
+    if (gd(cd4) != 2) return 58;    // 58: same, const
+    return 42;
+}
