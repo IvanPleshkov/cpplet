@@ -1,0 +1,68 @@
+// #1355 — a closure RETURNED in a `std::function` (the implicit
+// conversion in the return statement runs `function`'s converting ctor
+// TEMPLATE `template<class F> function(F)`). On the base the stored
+// callable was null after the return and `make()()` trapped "null
+// pointer deref" at std/functional:294.
+//
+// 50: the implicit conversion in the return statement (the issue)
+// 51: a functor STRUCT instead of a lambda (the non-template twin)
+// 52: the functional-cast shape
+// 53: the var-decl + `return f;` (NRVO) shape
+// 54: a by-value PARAMETER converted from a lambda (#1401 territory)
+// 55: a returned `function` handed straight to a by-value parameter
+// 56: a `function<void(int)>` returned and called TWICE
+// 57: a `vector<function<int()>>` filled in a loop and called later
+// 58:   … its second element
+// 59: a plain function POINTER converted in a return
+
+#include <functional>
+#include <vector>
+
+struct Fun { int k; int operator()() const { return k + 1; } };
+
+int plus_one(int x) { return x + 1; }
+
+int sink = 0;
+void add(int x) { sink = sink + x; }
+
+std::function<int()> make_lambda() { int k = 41; return [k] { return k + 1; }; }
+std::function<int()> make_functor() { Fun f; f.k = 41; return f; }
+std::function<int()> make_cast() { int k = 41; return std::function<int()>([k] { return k + 1; }); }
+std::function<int()> make_nrvo() { int k = 41; std::function<int()> f = [k] { return k + 1; }; return f; }
+std::function<void(int)> make_void() { return [](int x) { add(x); }; }
+std::function<int(int)> make_fnptr() { return plus_one; }
+
+int take(std::function<int()> f) { return f(); }
+
+int main() {
+    if (make_lambda()() != 42) return 50;
+    if (make_functor()() != 42) return 51;
+    if (make_cast()() != 42) return 52;
+    if (make_nrvo()() != 42) return 53;
+
+    int k = 41;
+    if (take([k] { return k + 1; }) != 42) return 54;
+    if (take(make_lambda()) != 42) return 55;
+
+    std::function<void(int)> v = make_void();
+    sink = 0;
+    v(3);
+    v(4);
+    if (sink != 7) return 56;
+
+    std::vector<std::function<int()>> fs;
+    for (int i = 0; i < 3; ++i) {
+        fs.push_back([i] { return i * 10; });
+    }
+    // NB: `fs[0]()` directly is a separate, pre-existing gap ("call
+    // callee shape not yet lowered"), identical on the base — bind the
+    // element to a named `function` first.
+    std::function<int()> e0 = fs[0];
+    std::function<int()> e2 = fs[2];
+    if (e0() != 0) return 57;
+    if (e2() != 20) return 58;
+
+    if (make_fnptr()(41) != 42) return 59;
+
+    return 42;
+}

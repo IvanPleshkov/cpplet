@@ -1,0 +1,13 @@
+// #1355 — the return object of a CLASS operand converted through a
+// converting constructor TEMPLATE must be a CONSTRUCT of the target
+// class (the ctor instance), not a bitwise image of the operand.
+// Before the fix the Return child was the `Src` value itself.
+struct Src { int v; };
+struct Box {
+    int v;
+    Box() : v(0) {}
+    template <class T>
+    Box(const T& t) : v(t.v + 1) {}
+};
+Box make() { Src s; s.v = 40; return s; }
+int main() { return make().v; }

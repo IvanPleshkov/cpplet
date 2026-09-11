@@ -1,0 +1,96 @@
+(Module
+  (Class Src
+    (Field v (Int 32 signed))
+    (Methods ~Src))
+  (Class Box
+    (Field v (Int 32 signed))
+    (Methods Box ~Box Box))
+  (Function Box::Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Box.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 0))))))
+  (Function make
+    (Returns (Struct Box))
+    (Local s (Struct Src))
+    (Local __tmp_0 (Struct Box))
+    (Body
+      (Block
+        (VarDecl s)
+        (ExprStmt
+          (Assign
+            (FieldAccess Src.v
+              (VarRef s))
+            (IntConst 40)))
+        (Block
+          (Return
+            (ExprBlock
+              (VarDecl __tmp_0)
+              (ExprStmt
+                (Call Box
+                  (UnaryOp AddrOf
+                    (VarRef __tmp_0))
+                  (UnaryOp AddrOf
+                    (VarRef s))))
+              (VarRef __tmp_0)))
+          (Cleanup
+            (ExprStmt
+              (Call ~Box
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Src
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local __tmp_0 (Struct Box))
+    (Body
+      (Block
+        (Block
+          (Return
+            (LValueToRValue
+              (FieldAccess Box.v
+                (Materialize
+                  (Call make)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~Box
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
+  (Function Src::~Src
+    (Returns (Void))
+    (Param this (Pointer (Struct Src)))
+    (Body
+      (Block)))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block)))
+  (Function Box::Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Param t (Reference (Struct Src)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Box.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (BinaryOp Add
+              (LValueToRValue
+                (FieldAccess Src.v
+                  (VarRef t)))
+              (IntConst 1)))))))
+  (Entry main))

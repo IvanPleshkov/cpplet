@@ -2029,29 +2029,32 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
         // miss. So the operand goes in as `arg_ast`: deduction sees the
         // expression, everything else keeps the statement.
         //
-        // One-sided on purpose: only a NON-CLASS operand hands its AST
-        // over. The class -> class direction of the rescue reaches
-        // unconstrained catch-all `template<class U> C(U&&)` ctors,
-        // whose real-library SFINAE cpplet does not evaluate, and the
-        // live example is `std::cref(std::cref(x))`
-        // (`cb72_cref_of_cref`): `cref(reference_wrapper<T>)` returns
-        // `reference_wrapper<const T>` with T = `const int`, which
-        // cpplet spells `reference_wrapper<const const int>` — a
-        // DISTINCT class from the operand's `reference_wrapper<const
+        // #1355 — and the CLASS -> class direction too. #1086 held it
+        // back (`operand_is_class ? nullptr : &operand`) because the
+        // rescue then reached unconstrained catch-all
+        // `template<class U> C(U&&)` ctors whose real-library SFINAE
+        // cpplet does not evaluate, and `std::cref(std::cref(x))`
+        // (`cb72_cref_of_cref`) crowned `reference_wrapper(U&&)` for
+        // what C++ says is a plain COPY: `cref(reference_wrapper<T>)`
+        // returns `reference_wrapper<const T>` with T = `const int`,
+        // which cpplet spells `reference_wrapper<const const int>` — a
+        // DISTINCT `Class*` from the operand's `reference_wrapper<const
         // int>`, because the canonical speller does not collapse
-        // duplicate cv-qualifiers — so the rescue crowns
-        // `reference_wrapper(U&&)` for what C++ says is a plain copy,
-        // and its `__builtin_addressof(static_cast<T&>(u))` then stores
-        // the address of the WRAPPER because `static_cast<X&>` does not
-        // run a conversion operator either. Two pre-existing defects,
-        // both out of #1086's scope; until they are fixed the class
-        // direction keeps the statement node and stays as it was.
-        const bool operand_is_class =
-            expr && expr->type
-            && (expr->type->kind == TypeKind::Struct
-                || (expr->type->kind == TypeKind::Reference
-                    && expr->type->pointee
-                    && expr->type->pointee->kind == TypeKind::Struct));
+        // duplicate cv-qualifiers. That is EXACTLY the shape #1401's
+        // [class.copy.ctor]/5 undo now refuses inside the rescue
+        // (lower_call.cpp: a ctor template deduced into the class's own
+        // copy / move signature is erased from `cls->methods` again,
+        // judged on the instantiated parameter's `Class*` — the case
+        // "two distinct `Class*` denote one type"), so the reason for
+        // the one-sidedness is gone and the hole it left was the whole
+        // of #1355: `std::function<int()> make() { return [k]{…}; }`
+        // never ran `function`'s converting ctor TEMPLATE
+        // `template<class F> function(F)`, left the closure's bitwise
+        // image in the return object, and `make()()` trapped "null
+        // pointer deref" on the null `p_` — the RETURN twin of the
+        // var-decl leg #1401 fixed one route over. The three legs
+        // (call, var-decl, return) now all deduce from the argument
+        // EXPRESSION while their own `src` keeps the statement.
         // #1381 — [class.copy.elision]/3 reaches the CONVERTING ctor
         // too. The paragraph's first overload resolution treats the
         // operand as an RVALUE "even if the destination type is
@@ -2094,7 +2097,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                                        /*bind_reference=*/false,
                                        /*allow_class_arg=*/true,
                                        ConvInit::Copy,
-                                       operand_is_class ? nullptr : &operand,
+                                       &operand,
                                        conv_cat);
         }
         if (ret_t && ret_t->kind == TypeKind::Reference) {

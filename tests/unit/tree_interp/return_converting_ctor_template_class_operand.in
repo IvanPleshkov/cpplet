@@ -1,0 +1,75 @@
+// #1355 — a CLASS operand converted in a RETURN statement through a
+// converting constructor TEMPLATE. `lower_stmt.cpp`'s Return leg passed
+// `arg_ast = nullptr` for a class operand (#1086's one-sidedness), so the
+// #776 ctor-template rescue deduced against the `return` STATEMENT node,
+// found nothing, and left the operand's bitwise IMAGE in the return
+// object with the ctor body never run.
+//
+// The std shape is `std::function<int()> make() { return [k]{…}; }`,
+// which trapped "null pointer deref" when called; this is the non-std
+// twin, so the pin does not depend on a header.
+//
+// 50: implicit conversion of a class LVALUE in the return statement
+// 51:   … its ctor body did not run
+// 52: implicit conversion of a class PRVALUE in the return statement
+// 53:   … its ctor body did not run
+// 54: the functional-cast shape (already worked — a control)
+// 55: the var-decl / NRVO shape (already worked — a control)
+// 56: a non-class operand still picks the template (#1086 — a control)
+// 57: the same class still COPIES instead of hijacking the template
+
+int n_tmpl = 0;
+int n_copy = 0;
+
+struct Src { int v; };
+
+struct Box {
+    int v;
+    Box() : v(0) {}
+    Box(const Box& o) : v(o.v) { n_copy = n_copy + 1; }
+    template <class T>
+    Box(const T& t) : v(t.v + 1) { n_tmpl = n_tmpl + 1; }
+};
+
+// The int leg, for the non-class control.
+struct IBox {
+    int v;
+    IBox() : v(0) {}
+    template <class T>
+    IBox(T t) : v(t + 1) { n_tmpl = n_tmpl + 1; }
+};
+
+Box from_lvalue() { Src s; s.v = 40; return s; }
+Box from_prvalue() { return Src{40}; }
+Box from_cast() { Src s; s.v = 40; return Box(s); }
+Box from_local() { Src s; s.v = 40; Box b = s; return b; }
+IBox from_int() { return 41; }
+Box from_box(const Box& b) { return b; }
+
+int main() {
+    n_tmpl = 0; n_copy = 0;
+    if (from_lvalue().v != 41) return 50;
+    if (n_tmpl != 1) return 51;
+
+    n_tmpl = 0;
+    if (from_prvalue().v != 41) return 52;
+    if (n_tmpl != 1) return 53;
+
+    n_tmpl = 0;
+    if (from_cast().v != 41) return 54;
+
+    n_tmpl = 0;
+    if (from_local().v != 41) return 55;
+
+    n_tmpl = 0;
+    if (from_int().v != 42) return 56;
+
+    // A Box operand returned as a Box is a COPY, never the template.
+    Box b;
+    b.v = 7;
+    n_tmpl = 0;
+    if (from_box(b).v != 7) return 57;
+    if (n_tmpl != 0) return 57;
+
+    return 42;
+}
