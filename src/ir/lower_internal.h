@@ -1261,6 +1261,26 @@ private:
 
     TypePtr lower_type(const Node& t);
     TypePtr lower_type_impl(const Node& t);
+    // The IR type of a DECLARATOR whose type node is an `ArrayType`
+    // with NO bound child — `int a[] = {…}`, `char s[] = "hi"`,
+    // `extern const T a[];`. `lower_type` answers null for those (it
+    // needs the second child), so every route that meets the shape
+    // used to invent its own recovery or drop the declaration
+    // entirely: `lower_var_decl` had two inline blocks for the local
+    // case, and `collect_globals` simply `return`ed on a null type,
+    // which is why a namespace-scope `static const std::uint8_t
+    // kBlob[]` had no `GlobalVar` at all and every `kBlob[i]` lowered
+    // to `Placeholder "subscript: base has no type"`.
+    //
+    // ONE answer for all of them: the bound comes from the
+    // initialiser ([dcl.array]/7 — the element count; [dcl.init.
+    // string]/1 — the literal's code units plus its null), and with
+    // NO initialiser the array is INCOMPLETE, whose ELEMENT type is
+    // still known: a zero-extent `Array` so `a[i]` and `&a[i]` type,
+    // exactly as `extern int x;` already gets a typed `GlobalVar`
+    // with no storage. Returns null when `t` is not a bound-less
+    // `ArrayType` or its element type does not lower.
+    TypePtr deduced_array_type(const Node& t, const Node* init);
     // #1283 gap 4a — the INHERITED half of `Cls<args>::member_type`.
     // `lower_type_impl`'s QualifiedName arm resolves the leaf either
     // in the instance's class scope or, when no instance exists, in

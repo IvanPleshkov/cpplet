@@ -1,0 +1,35 @@
+(Module
+  (Function label_at
+    (Returns (Pointer (Int 8 unsigned)))
+    (Param c (Int 64 unsigned))
+    (Local label (Pointer (Int 8 unsigned)))
+    (Body
+      (Block
+        (VarDecl label
+          (UnaryOp AddrOf
+            (Subscript
+              (GlobalRef kBlob)
+              (LValueToRValue
+                (VarRef c)))))
+        (Return
+          (LValueToRValue
+            (VarRef label))))))
+  (Function first_of
+    (Returns (Int 8 unsigned))
+    (Param c (Int 64 unsigned))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (Subscript
+              (GlobalRef kBlob)
+              (LValueToRValue
+                (VarRef c))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (GlobalVar kBlob (Array (Int 8 unsigned) 0))
+  (Entry main))

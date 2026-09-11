@@ -1,0 +1,34 @@
+// A namespace-scope array with a DEDUCED bound (`T a[] = {…}`) had no
+// `GlobalVar` at all: `lower_type` answers null for an `ArrayType`
+// with no bound child, and `collect_globals` dropped the declaration
+// on that null, so every `a[i]` lowered to `Placeholder "subscript:
+// base has no type"` and the `&a[i]` above it reached the IR untyped.
+// The local route had recovered the bound from the initialiser since
+// #618; this asserts the namespace-scope route does too, and that the
+// recovered extent is the element count ([dcl.array]/7) — including
+// the string spelling ([dcl.init.string]/1, units + null).
+
+static const unsigned char kBlob[] = {10, 20, 30, 40};
+static const char kText[] = "abc";
+namespace d { const int kNums[] = {7, 8, 9}; }
+
+const unsigned char* label_at(unsigned long c) { return &kBlob[c]; }
+
+int main() {
+    // 50 — the pointer into a deduced-bound array reads the element.
+    const unsigned char* p = label_at(2);
+    if (*p != 30) return 50;
+    // 51 — pointer arithmetic off that address stays inside the array.
+    if (*(p + 1) != 40) return 51;
+    // 52 — the recovered extent is the element count, not 0.
+    if (sizeof(kBlob) != 4) return 52;
+    // 53 — [dcl.init.string]/1: units plus the terminating null.
+    if (sizeof(kText) != 4) return 53;
+    if (kText[3] != '\0') return 54;
+    // 55 — a deduced bound inside a namespace behaves the same.
+    const int* q = &d::kNums[1];
+    if (*q != 8) return 55;
+    // 56 — plain subscript of the same array still reads.
+    if (kBlob[0] != 10) return 56;
+    return 42;
+}

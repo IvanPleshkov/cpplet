@@ -3582,48 +3582,15 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // `string_lit_for_array_init` peels for the emitters below. It has
     // to run BEFORE the brace-list block, which would otherwise deduce
     // the extent from the LIST (one element) instead of the literal.
-    const Node* deduced_extent_lit =
-        (n.children.size() >= 3 && n.children[2]) ? n.children[2].get()
-                                                  : nullptr;
-    if (deduced_extent_lit
-        && deduced_extent_lit->kind == NodeKind::InitList
-        && deduced_extent_lit->children.size() == 1
-        && deduced_extent_lit->children[0]) {
-        deduced_extent_lit = deduced_extent_lit->children[0].get();
-    }
-    if (!v->type
-        && n.children[0]
-        && n.children[0]->kind == NodeKind::ArrayType
-        && !n.children[0]->children.empty()
-        && deduced_extent_lit
-        && deduced_extent_lit->kind == NodeKind::StringLit) {
-        TypePtr elem = lower_type(*n.children[0]->children[0]);
-        // Only a CHARACTER array takes its extent from the literal's
-        // units: `const char* a[] = {"abc"}` is an array of ONE
-        // pointer ([dcl.init.aggr]), and falls through to the
-        // brace-list block below. Same element gate as
-        // `string_lit_for_array_init`, which lowers the value.
-        if (elem && elem->kind == TypeKind::Int) {
-            v->type = module_->types.array_of(
-                elem,
-                static_cast<std::uint32_t>(
-                    string_lit_units(*deduced_extent_lit) + 1));
-        }
-    }
-    if (!v->type
-        && n.children[0]
-        && n.children[0]->kind == NodeKind::ArrayType
-        && !n.children[0]->children.empty()
-        && n.children.size() >= 3
-        && n.children[2]
-        && n.children[2]->kind == NodeKind::InitList) {
-        TypePtr elem = lower_type(*n.children[0]->children[0]);
-        if (elem) {
-            v->type = module_->types.array_of(
-                elem,
-                static_cast<std::uint32_t>(
-                    n.children[2]->children.size()));
-        }
+    // Both recoveries — and the no-initialiser one a LOCAL cannot
+    // reach but a namespace-scope `extern T a[];` can — are one
+    // answer now (`deduced_array_type`, lower_type.cpp), shared with
+    // `collect_globals`, which used to have none at all.
+    if (!v->type && n.children[0]) {
+        v->type = deduced_array_type(
+            *n.children[0],
+            (n.children.size() >= 3 && n.children[2]) ? n.children[2].get()
+                                                      : nullptr);
     }
     // #1109 — an OBJECT of an incomplete class type (`class F; F f;`).
     // Keyed on the TYPE NODE's own Declaration, three gates deep, each

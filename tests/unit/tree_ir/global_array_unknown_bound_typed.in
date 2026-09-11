@@ -1,0 +1,26 @@
+// An array of UNKNOWN bound — `extern const T a[];`, the shape
+// cpplet's own src/lexer/named_character_table.cpp declares `kBlob`
+// with — is INCOMPLETE, but its ELEMENT type is known, so `a[i]` is
+// an lvalue of that element type and `&a[i]` a pointer to it.
+// `lower_type` answers null for a bound-less `ArrayType` and
+// `collect_globals` dropped the declaration on that null, so the
+// subscript lowered to `Placeholder "subscript: base has no type"`
+// and the `UnaryOp AddrOf` above it reached the IR with NO type at
+// all (the C6 untyped census counted it). The global is now typed
+// `(Array (Int 8 unsigned) 0)` — no storage this TU can know, the
+// element type every use needs — exactly as `extern int x;` already
+// gets a typed `GlobalVar` with no initialiser.
+
+namespace d {
+extern const unsigned char kBlob[];
+}
+using d::kBlob;
+
+const unsigned char* label_at(unsigned long c) {
+    const unsigned char* label = &kBlob[c];
+    return label;
+}
+
+unsigned char first_of(unsigned long c) { return kBlob[c]; }
+
+int main() { return 0; }

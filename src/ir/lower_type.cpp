@@ -191,6 +191,42 @@ TypePtr Lowerer::member_alias_through_bases(const Node& spec_class_decl,
     return found;
 }
 
+// See the contract on the declaration (lower_internal.h): the ONE
+// answer for a declarator whose `ArrayType` carries no bound.
+TypePtr Lowerer::deduced_array_type(const Node& t, const Node* init) {
+    if (t.kind != NodeKind::ArrayType) return nullptr;
+    if (t.children.size() != 1 || !t.children[0]) return nullptr;
+    TypePtr elem = lower_type(*t.children[0]);
+    if (!elem) return nullptr;
+    // #1205 — [dcl.init.string]/1 admits the BRACED spelling of the
+    // string case (`char a[] = {"abc"}`), the same single-element
+    // wrapper `string_lit_for_array_init` peels. Test it BEFORE the
+    // brace-list arm, which would otherwise read the extent off the
+    // LIST (one element) instead of the literal.
+    const Node* lit = init;
+    if (lit && lit->kind == NodeKind::InitList && lit->children.size() == 1
+        && lit->children[0]) {
+        lit = lit->children[0].get();
+    }
+    if (lit && lit->kind == NodeKind::StringLit
+        && elem->kind == TypeKind::Int) {
+        // Only a CHARACTER array takes its extent from the literal's
+        // units: `const char* a[] = {"abc"}` is an array of ONE
+        // pointer ([dcl.init.aggr]) and falls through to the list arm.
+        return module_->types.array_of(
+            elem, static_cast<std::uint32_t>(string_lit_units(*lit) + 1));
+    }
+    if (init && init->kind == NodeKind::InitList) {
+        return module_->types.array_of(
+            elem, static_cast<std::uint32_t>(init->children.size()));
+    }
+    // No initialiser: an array of UNKNOWN bound. The element type is
+    // what every subscript and `&a[i]` needs; the extent is not this
+    // TU's to know.
+    if (!init) return module_->types.array_of(elem, 0);
+    return nullptr;
+}
+
 TypePtr Lowerer::lower_type(const Node& t) {
     // Memoise (AST node, current_scope_) → Type. The chase loops
     // inside `lower_type_impl` recursively re-enter for shared

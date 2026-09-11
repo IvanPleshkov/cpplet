@@ -2679,6 +2679,24 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             current_scope_ = parent_scope;
             TypePtr type = nullptr;
             if (n.children[0]) type = lower_type(*n.children[0]);
+            // `static const std::uint8_t kBlob[] = {…};` and
+            // `extern const std::uint8_t kBlob[];` — a declarator
+            // whose `ArrayType` carries no bound. `lower_type`
+            // answers null for it, and the `!type` return below then
+            // dropped the global ENTIRELY, so every `kBlob[i]` in the
+            // TU lowered to `Placeholder "subscript: base has no
+            // type"` and the `&kBlob[i]` above it reached the IR
+            // untyped. The local route has recovered the bound from
+            // the initialiser since #618/#1205; this is the same one
+            // answer (`deduced_array_type`), plus the incomplete
+            // (`extern`) case neither route had.
+            if (!type && n.children[0]) {
+                type = deduced_array_type(
+                    *n.children[0],
+                    (n.children.size() >= 3 && n.children[2])
+                        ? n.children[2].get()
+                        : nullptr);
+            }
             current_scope_ = saved_scope;
             if (!type) return;
             auto gv = std::make_unique<GlobalVar>();
