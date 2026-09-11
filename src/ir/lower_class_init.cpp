@@ -269,7 +269,49 @@ value_category::MemberProof Lowerer::member_proof_of(const IrNode* v) const {
         && v->class_ref->fields[v->field_index].is_const) {
         return value_category::MemberProof::Unknown;
     }
-    return value_category::MemberProof::PlainDataMember;
+    // #1506 — the DEPTH half. `static_cast<S&&>(s).n.m` is an xvalue by
+    // [expr.ref]/6.2 applied at BOTH hops, but the classifier can only
+    // apply the paragraph at a hop it has a proof for, and the AST-side
+    // recursion has none. So count the further hops HERE, where the
+    // links are visible: each nested `.` access lowers to a
+    // `FieldAccess` over `&object`, so peel the `AddrOf` and ask the
+    // same two questions of the next link, one proven hop each.
+    // The count is a BOUND the recursion spends (`MemberProof::nested`),
+    // never a blanket licence: an object the walk cannot see through
+    // (the `GlobalRef` of a static member, an `ExprBlock`, a `Deref`, a
+    // `Call`) simply stops the counting, so the AST hop standing on it
+    // is asked as `Unknown` and reads as the conservative lvalue — a
+    // copy. Counting the whole chain instead (round 1 of #1506) moved
+    // out of a static-storage object: `struct S { static N sn; };
+    // static_cast<S&&>(s).sn.m` is ONE IR link under TWO AST hops.
+    const IrNode* obj = v->children.empty() ? nullptr : v->children[0].get();
+    int hops_proven = 0;
+    for (int links = 0; obj && links < 16; ++links) {
+        if (obj->kind == IrKind::UnaryOp && obj->un_op == UnOp::AddrOf) {
+            obj = obj->children.empty() ? nullptr : obj->children[0].get();
+            continue;                       // an address, not a hop
+        }
+        if (obj->kind != IrKind::FieldAccess) break;
+        if (obj->type && obj->type->kind == TypeKind::Reference) break;
+        const Field* fld =
+            (obj->class_ref
+             && obj->field_index < obj->class_ref->fields.size())
+                ? &obj->class_ref->fields[obj->field_index]
+                : nullptr;
+        if (!fld || fld->is_const) break;
+        // A BASE subobject access is a `FieldAccess` the LOWERING
+        // inserts (the field is named after the base class and typed as
+        // it) — it costs an IR link but no source `.` hop, and the
+        // recursion spends hops in AST hops. Walk through it without
+        // crediting one; the reverse mistake would hand the recursion a
+        // spare hop to spend on an object expression nothing proved.
+        const bool base_link = fld->type && fld->type->kind == TypeKind::Struct
+                               && fld->type->class_def
+                               && fld->type->class_def->name == fld->name;
+        if (!base_link) ++hops_proven;
+        obj = obj->children.empty() ? nullptr : obj->children[0].get();
+    }
+    return {value_category::MemberProof::PlainDataMember, hops_proven};
 }
 
 TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast, TypePtr ir_type,
@@ -3459,7 +3501,17 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         const bool empty_braced_arg =
             !ir && c->kind == NodeKind::InitList && c->children.empty();
         if (!ir && !empty_braced_arg) return nullptr;
-        arg_types.push_back(ir ? ctor_pick_arg_type(*c, ir->type)
+        // #1506 — [expr.ref]/6.2: `E1.E2` with an XVALUE E1 and a
+        // plain data member E2 is an xvalue, so `C d(std::move(s).m)`
+        // must pick the MOVE constructor. The proof of "plain data
+        // member" is not on the AST (no `resolved_decl` on a member
+        // NameRef) — it is on the LOWERED value, which is exactly what
+        // `member_proof_of` reads (#1129). This route lowered the
+        // argument and then threw that datum away, passing the default
+        // `Unknown`, so every member access stayed the historical
+        // lvalue and the copy ctor won.
+        arg_types.push_back(ir ? ctor_pick_arg_type(*c, ir->type,
+                                                    member_proof_of(ir.get()))
                                : nullptr);
         arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));

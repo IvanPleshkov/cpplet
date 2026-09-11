@@ -231,10 +231,48 @@ inline bool is_const_qualified_type(const Node* t) {
 // /3's discarded object expression sequenced in front of it — and a
 // reference member's `FieldAccess` is Reference-typed).
 //
-// The proof applies to `e` ITSELF only. A nested member access reached
-// through the recursion below is asked as `Unknown`, so `makeW().a.b`
-// keeps the lvalue answer: conservative, never the other way.
-enum class MemberProof { Unknown, PlainDataMember };
+// The proof applies to `e` ITSELF only — unless the caller proved the
+// whole CHAIN (`PlainDataMemberChain`, #1506 below). A nested member
+// access reached through the recursion below is otherwise asked as
+// `Unknown`, so `makeW().a.b` keeps the lvalue answer: conservative,
+// never the other way.
+// #1506 — a proof can extend DOWNWARD, for a BOUNDED number of hops:
+// `static_cast<S&&>(s).n.m` is an xvalue by [expr.ref]/6.2 applied at
+// BOTH hops, but the classifier may only apply the paragraph at a hop
+// it has a proof for, and the AST-side recursion has none. Only the IR
+// can prove a hop (the `FieldAccess` walk in `member_proof_of`), so the
+// proof carries the NUMBER of further hops that walk verified: `hops`.
+// `nested()` spends one per descent and answers `Unknown` at 0, so the
+// paragraph applies for exactly as many `.` hops as the IR proved and
+// not one more — the depth bound is the whole point, because the AST
+// can be arbitrarily deeper than the IR chain the walk could see
+// through (a static data member mid-chain lowers to a `GlobalRef`, one
+// IR link for two AST hops, and licensing the unproven hop moves out of
+// an object with static storage duration).
+// A link that is a reference member, a const member or anything the
+// walk cannot see through simply does not add a hop: the recursion
+// reaching it asks `Unknown` and gets the conservative historical
+// lvalue (an inner access read as an lvalue makes the outer one an
+// lvalue too — a copy, in BOTH halves).
+struct MemberProof {
+    enum Kind : unsigned char { Unknown, PlainDataMember };
+    Kind kind = Unknown;
+    // Nested `.` hops BELOW `e` that the supplier also proved clean.
+    int hops = 0;
+    constexpr MemberProof(Kind k = Unknown, int h = 0) : kind(k), hops(h) {}
+    // The proof to hand a nested object expression: one hop is spent.
+    constexpr MemberProof nested() const {
+        return hops > 0 ? MemberProof(PlainDataMember, hops - 1)
+                        : MemberProof(Unknown, 0);
+    }
+};
+
+constexpr bool operator==(MemberProof a, MemberProof::Kind b) {
+    return a.kind == b;
+}
+constexpr bool operator!=(MemberProof a, MemberProof::Kind b) {
+    return a.kind != b;
+}
 
 // True iff the expression `e` is known to have a `const`-qualified
 // type, judged syntactically from the shapes that carry a readable
@@ -278,11 +316,12 @@ inline bool is_const_qualified_expr_shape(
             // contract calls the safe answer. Same `MemberProof` gate,
             // same `Unknown` default, and a nested access recurses as
             // `Unknown` exactly like the category half.
-            if (proof != MemberProof::PlainDataMember) return false;
+            if (proof == MemberProof::Unknown) return false;
             if (e.punct_id != PunctuatorId::Dot) return false;
             if (e.is_destructor_name) return false;
             if (e.children.size() < 2 || !e.children[0]) return false;
-            return is_const_qualified_expr_shape(*e.children[0], reduce);
+            return is_const_qualified_expr_shape(*e.children[0], reduce,
+                                                 proof.nested());
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:
             // Both node kinds keep the target type in `children[0]`.
@@ -333,19 +372,22 @@ inline bool is_lvalue_expr_shape(const Node& e,
             // `punct_id` (an unstamped node is UNDEFINED, not `.`), a
             // pseudo-destructor name and a malformed shape all keep the
             // historical answer, as does every `Unknown` caller.
-            if (proof != MemberProof::PlainDataMember) return true;
+            if (proof == MemberProof::Unknown) return true;
             if (e.punct_id != PunctuatorId::Dot) return true;
             if (e.is_destructor_name) return true;
             if (e.children.size() < 2 || !e.children[0]) return true;
-            return is_lvalue_expr_shape(*e.children[0]);
+            return is_lvalue_expr_shape(*e.children[0], proof.nested());
         case NodeKind::UnaryOp:
             if (e.punct_id == PunctuatorId::Star) return true;
             if (e.punct_id == PunctuatorId::PlusPlus
                 || e.punct_id == PunctuatorId::MinusMinus) return true;
             return false;
         case NodeKind::ParenExpr:
+            // The proof was taken from the LOWERED value, and a paren
+            // lowers to the same value — so it carries through, exactly
+            // as it does in the const half.
             return !e.children.empty() && e.children[0]
-                && is_lvalue_expr_shape(*e.children[0]);
+                && is_lvalue_expr_shape(*e.children[0], proof);
         case NodeKind::CallExpr: {
             // The call node itself is usually pinned; when it is not,
             // fall back to the callee child, and through a member-access

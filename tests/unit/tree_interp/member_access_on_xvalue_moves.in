@@ -1,0 +1,164 @@
+// #1506 — [expr.ref]/6.2: `E1.E2` is an XVALUE when E1 is an xvalue and
+// E2 a non-static, non-reference data member, so `C d(std::move(s).m)`
+// must run the MOVE constructor. Exit 42 = every count matches clang
+// (verified with clang++ -std=c++17); the numbered returns name the
+// first case that does not.
+//
+// The three exceptions that stay LVALUES whatever E1 is are cases
+// 3/4/5: a reference member, a static member, and `->`.
+
+int copies = 0;
+int moves = 0;
+
+struct C {
+    int v;
+    C() : v(0) {}
+    C(const C& o) : v(o.v) { copies = copies + 1; }
+    C(C&& o) : v(o.v) { moves = moves + 1; o.v = -1; }
+};
+
+struct N { C m; };
+
+struct S {
+    C m;
+    N n;
+    const C cm;
+    C& r;
+    static C sm;
+    S(C& rr) : r(rr) {}
+};
+
+C S::sm;
+
+// #1506 round 2 — the DEPTH cases. The proof of [expr.ref]/6.2 reaches
+// exactly as many `.` hops as the IR walk proved; an object the walk
+// cannot see through (a static member, a reference member, a `->`)
+// stops it, and a BASE subobject costs an IR link but no source hop.
+struct N2 { C m; };
+struct SS { static N2 sn; };
+N2 SS::sn;
+struct RefMid { N2& rn; RefMid(N2& r) : rn(r) {} };
+struct PtrMid { N2* pn; PtrMid(N2* p) : pn(p) {} };
+struct BaseC { C bm; };
+struct DerC : BaseC { int pad; };
+struct A3 { C c; };
+struct B3 { A3 a; };
+struct C3 { B3 b; };
+struct BaseN { N2 n; };
+struct DerN : BaseN { int pad2; };
+N2 g_n2;
+
+template <typename T>
+T&& mv(T& x) { return static_cast<T&&>(x); }
+
+void take(C q) { q.v = q.v + 0; }
+
+C ret(S& s) { return static_cast<S&&>(s).m; }
+
+int main() {
+    C glob;
+    // 1: xvalue object, plain member -> move
+    { S s(glob); C d(static_cast<S&&>(s).m); if (d.v != 0) return 50; }
+    if (moves != 1) return 51;
+    if (copies != 0) return 52;
+
+    // 2: lvalue object -> copy (unchanged)
+    { S s(glob); C d(s.m); }
+    if (copies != 1) return 53;
+    if (moves != 1) return 54;
+
+    // 3: a REFERENCE member is an lvalue whatever E1 is -> copy
+    { S s(glob); C d(static_cast<S&&>(s).r); }
+    if (copies != 2) return 55;
+    if (moves != 1) return 56;
+
+    // 4: a STATIC member names an object of its own -> copy
+    { S s(glob); C d(static_cast<S&&>(s).sm); }
+    if (copies != 3) return 57;
+    if (moves != 1) return 58;
+
+    // 5: `->` means `(*p).m`, and a dereference is an lvalue -> copy
+    { S s(glob); S* p = &s; C d(p->m); }
+    if (copies != 4) return 59;
+    if (moves != 1) return 60;
+
+    // 6: nested — the xvalue propagates through both hops
+    { S s(glob); C d(static_cast<S&&>(s).n.m); }
+    if (moves != 2) return 61;
+    if (copies != 4) return 62;
+
+    // 7: a CONST member of an xvalue is a CONST xvalue, and a `C&&`
+    //    binds no const rvalue ([dcl.init.ref]/5) -> copy
+    { S s(glob); C d(static_cast<S&&>(s).cm); }
+    if (copies != 5) return 63;
+    if (moves != 2) return 64;
+
+    // 8: a plain member of a CONST xvalue object -> copy
+    { S s(glob); const S& cs = s; C d(static_cast<const S&&>(cs).m); }
+    if (copies != 6) return 65;
+    if (moves != 2) return 66;
+
+    // 9: a by-value parameter (the `pass_arg` funnel)
+    { S s(glob); take(static_cast<S&&>(s).m); }
+    if (moves != 3) return 67;
+    if (copies != 6) return 68;
+
+    // 10: a return operand
+    { S s(glob); C d = ret(s); }
+    if (copies != 6) return 69;
+
+    // 11: the same through a function template returning `T&&`
+    //     (`std::move`'s shape)
+    { S s(glob); C d(mv(s).m); }
+    if (copies != 6) return 70;
+
+    // 12: a STATIC member in the MIDDLE of the chain. `ss.sn` names the
+    //     static object, so it is an LVALUE ([expr.ref]/6.1) and `.m`
+    //     is an lvalue -> COPY, and the static must stay INTACT. The
+    //     IR is ONE link (`FieldAccess N2.m (GlobalRef sn)`) under TWO
+    //     AST hops: the depth bound is what refuses the unproven hop.
+    { int c0 = copies; int m0 = moves;
+      SS ss; C d(static_cast<SS&&>(ss).sn.m);
+      if (copies != c0 + 1) return 71;
+      if (moves != m0) return 72;
+      if (d.v != 0) return 73; }
+    if (SS::sn.m.v != 0) return 74;
+
+    // 13: a REFERENCE member mid-chain -> the hop is an lvalue -> COPY,
+    //     and the referenced object stays intact.
+    { int c0 = copies; int m0 = moves;
+      RefMid rm(g_n2); C d(static_cast<RefMid&&>(rm).rn.m);
+      if (copies != c0 + 1) return 75;
+      if (moves != m0) return 76; }
+    if (g_n2.m.v != 0) return 77;
+
+    // 14: a POINTER member mid-chain: `->` is an lvalue ([expr.ref]/6
+    //     through the dereference) -> COPY.
+    { int c0 = copies; int m0 = moves;
+      PtrMid pm(&g_n2); C d(static_cast<PtrMid&&>(pm).pn->m);
+      if (copies != c0 + 1) return 78;
+      if (moves != m0) return 79; }
+    if (g_n2.m.v != 0) return 80;
+
+    // 15: a member of a BASE subobject: one AST hop, TWO IR links (the
+    //     lowering inserts the base `FieldAccess`) -> MOVE.
+    { int c0 = copies; int m0 = moves;
+      DerC dc; C d(static_cast<DerC&&>(dc).bm);
+      if (moves != m0 + 1) return 81;
+      if (copies != c0) return 82; }
+
+    // 16: a 3-deep chain of plain members -> MOVE.
+    { int c0 = copies; int m0 = moves;
+      C3 x; C d(static_cast<C3&&>(x).b.a.c);
+      if (moves != m0 + 1) return 83;
+      if (copies != c0) return 84; }
+
+    // 17: more IR links than AST hops — a plain member of a plain
+    //     member of a BASE subobject: TWO hops, THREE links -> MOVE.
+    { int c0 = copies; int m0 = moves;
+      DerN dn; C d(static_cast<DerN&&>(dn).n.m);
+      if (moves != m0 + 1) return 85;
+      if (copies != c0) return 86; }
+
+    return 42;
+}
