@@ -1,0 +1,54 @@
+// #1443 — families C + D of the #1051 untyped-operand census.
+//
+// A deduction guide whose template-parameter DEFAULTS are template-ids
+// over a `typename`-qualified argument (std/set:203, std/map:381) did
+// not fold: the guide stayed a run of loose siblings at namespace
+// scope, so it got no `TemplateDecl` and no parameter scope, its own
+// parameter name `It` was UNRESOLVED, `args_are_concrete_at` read an
+// unpinned name inside a QualifiedName as CONCRETE, and
+// `instantiate_all` FILED the DECOYS `Cmp<It::value_type>` /
+// `Alo<It::value_type>` straight out of the defaults. Their members
+// lowered with parameters whose type nothing could spell — the census's
+// `operator() @78: value-read: x has no type` (family C, std/functional
+// `less<T>` reached through std/set's guide) and `deallocate @98:
+// value-read: p has no type` / `allocate_at_least @91: call-arg:
+// allocate has no type` (family D, std/memory's `allocator<T>`).
+//
+// The golden pins the positive half: the only instances are the
+// CONCRETE ones, whose parameters carry real types —
+// `(Param x (Reference (Int 32 signed)))` and
+// `(Param p (Pointer (Int 32 signed)))` — and no member anywhere
+// lowers to a Placeholder. The `IntIter::value_type` inside the keys is
+// the #405 as-registered spelling of the CONCRETE deduced `int` (an
+// instance key keeps alias NAMES); what the decoy looked like instead
+// was `It::value_type`, naming the GUIDE's own parameter.
+template<class T> struct Cmp {
+    bool operator()(const T& x, const T& y) const { return x < y; }
+};
+template<class T> struct Alo {
+    T* take(T* p) const { return p; }
+};
+
+struct IntIter { using value_type = int; int v; };
+
+template<class K, class C = Cmp<K>, class A = Alo<K>>
+struct Set {
+    K k;
+    C c;
+    A a;
+    template<class It> Set(It first, It last, C cc = C(), A aa = A())
+        : k(first.v + last.v), c(cc), a(aa) {}
+};
+
+template<class It,
+         class C = Cmp<typename It::value_type>,
+         class A = Alo<typename It::value_type>>
+Set(It, It, C = C(), A = A()) -> Set<typename It::value_type, C, A>;
+
+int main() {
+    IntIter lo{1};
+    IntIter hi{4};
+    Set s(lo, hi);
+    int cell = 7;
+    return s.c(1, 2) && *s.a.take(&cell) == 7 ? 42 : 50;
+}

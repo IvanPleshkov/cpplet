@@ -1,0 +1,35 @@
+// #1443 — CTAD through std/map:381's deduction guide, whose
+// template-parameter defaults are template-ids over a
+// `typename`-qualified argument:
+//
+//   template<class InputIt,
+//            class Compare = less<typename iterator_traits<InputIt>::value_type::first_type>,
+//            class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+//   map(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
+//       -> map<typename iterator_traits<InputIt>::value_type::first_type, …>;
+//
+// The defaults cost the head one extra parse pass, in which
+// `typename-prefix` refused to strip the `typename` in the RESULT type;
+// the guide then stranded as loose siblings at namespace scope and
+// `std::map m(a, a + 2);` trapped with `Placeholder "unsupported
+// expression kind: ParenGroup"`.
+#include <map>
+#include <utility>
+
+int main() {
+    std::pair<const int, int> a[2] = { {1, 10}, {2, 20} };
+
+    std::map m(a, a + 2);
+    if (m.size() != 2) return 50;           // 50: range ctor / CTAD
+    if (m[1] != 10) return 51;              // 51: first pair lost
+    if (m[2] != 20) return 52;              // 52: second pair lost
+
+    // The deduced type is `std::map<int, int>`.
+    std::map<int, int> spelled;
+    spelled[7] = 70;
+    m = spelled;
+    if (m.size() != 1) return 53;           // 53: deduced type disagrees
+    if (m[7] != 70) return 54;              // 54: assignment lost
+
+    return 42;
+}

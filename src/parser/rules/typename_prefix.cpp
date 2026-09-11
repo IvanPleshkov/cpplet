@@ -491,6 +491,57 @@ public:
             }
             return false;
         }();
+        // #1443 — the trailing result type of a DEDUCTION GUIDE (and,
+        // by the same silhouette, any trailing return type written at
+        // a declaration scope):
+        //   template<class InputIt,
+        //            class Compare = less<typename iterator_traits<
+        //                                     InputIt>::value_type>,
+        //            class Allocator = allocator<...>>
+        //   set(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
+        //       -> set<typename iterator_traits<InputIt>::value_type,
+        //              Compare, Allocator>;
+        // `in_template_decl_targs` (#1225) already OWNS this shape --
+        // but only once the guide's template head has folded into a
+        // `TemplateParamList`. When a template-parameter DEFAULT is
+        // itself a template-id (`less<...>`, `allocator<...>`), that
+        // fold costs an extra parse pass, and in that pass
+        // `typename-prefix` is asked with the head still a RAW
+        // `template < class ... >` token run: the backward walk leaves
+        // the head through its own `<` and stands down on the
+        // `template` keyword. The node is clean afterwards and the rule
+        // is never asked again, so the keyword survives,
+        // `template-id-typed`'s arg-slot loop rejects the raw
+        // `TokenKw`, the result type never becomes a TemplateId and
+        // `deduction-guide`'s window never matches -- std/set:203,
+        // std/set:427, std/map:381 and std/map:620 all stranded as
+        // loose siblings at namespace scope. Their template-parameter
+        // names were then UNRESOLVED (no TemplateDecl, so no parameter
+        // scope), `args_are_concrete_at` reads an unpinned name inside
+        // a QualifiedName as CONCRETE, and `instantiate_all` FILED the
+        // decoys `less<InputIt::value_type>` /
+        // `allocator<InputIt::value_type>` -- whose members
+        // (`operator()`, `allocate_at_least`, `deallocate`) lower with
+        // untyped parameters (families C + D of the #1051 census).
+        //
+        // Recognised by the silhouette alone -- the `<` this slot
+        // belongs to is headed by a name that a `->` immediately
+        // precedes -- so it is independent of how far the head has
+        // folded. Unambiguous: the other reading of `-> Name <` is a
+        // member-arrow followed by a relational `<`, and
+        // `a->count < typename T::x` is not a C++ expression, so a
+        // `typename` right after that `<` can only be the
+        // [temp.res]/5 disambiguator.
+        const bool in_trailing_result_targs = outer_lt >= 0 && [&] {
+            long j = outer_lt - 1;
+            while (j >= 0 && !peek(p, static_cast<std::size_t>(j))) --j;
+            if (j <= 0) return false;   // `outer_lt` proved j is the head
+            long m = j - 1;
+            while (m >= 0 && !peek(p, static_cast<std::size_t>(m))) --m;
+            if (m < 0) return false;
+            return is_punct(peek(p, static_cast<std::size_t>(m)),
+                            PunctuatorId::Arrow);
+        }();
         // #903 — the type operand of a named cast:
         //   `static_cast<typename rr<T>::type&&>(x)` (the hand-written
         //   `std::move` shape). The `<` right after `static_cast` /
@@ -559,6 +610,7 @@ public:
             && !in_using_target
             && !in_spec_head_targs
             && !in_template_decl_targs
+            && !in_trailing_result_targs
             && !in_named_cast_type) {
             return {};
         }

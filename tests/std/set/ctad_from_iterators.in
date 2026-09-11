@@ -1,0 +1,42 @@
+// #1443 — CTAD through std/set:203's deduction guide
+//
+//   template<class InputIt,
+//            class Compare = less<typename iterator_traits<InputIt>::value_type>,
+//            class Allocator = allocator<typename iterator_traits<InputIt>::value_type>>
+//   set(InputIt, InputIt, Compare = Compare(), Allocator = Allocator())
+//       -> set<typename iterator_traits<InputIt>::value_type, Compare, Allocator>;
+//
+// The template-id defaults cost the guide's head one extra parse pass,
+// and in that pass `typename-prefix` refused to strip the `typename` in
+// the RESULT type; the whole guide then stranded as loose siblings at
+// namespace scope. `std::set s(a, a + 3);` trapped with `Placeholder
+// "unsupported expression kind: ParenGroup"`. The same four guides are
+// std/set:203, std/set:427 (multiset), std/map:381 and std/map:620.
+#include <set>
+
+int main() {
+    int a[3] = {3, 1, 2};
+
+    std::set s(a, a + 3);
+    if (s.size() != 3) return 50;           // 50: range ctor / CTAD
+    if (!s.contains(1)) return 51;          // 51: element 1 missing
+    if (!s.contains(3)) return 52;          // 52: element 3 missing
+    if (s.contains(4)) return 53;           // 53: spurious element
+
+    // The deduced type is `std::set<int>` — assignable from the
+    // explicitly spelled one.
+    std::set<int> spelled;
+    spelled.insert(1);
+    spelled.insert(2);
+    spelled.insert(3);
+    s = spelled;
+    if (s.size() != 3) return 54;           // 54: deduced type disagrees
+
+    // std/set:427 (multiset) is the same guide shape and now parses
+    // too, but `multiset<int>::size()` traps on a pre-existing
+    // container bug (`FieldAccess parent is not a struct value` on
+    // `vector<int>::_size`, reproduces with the type spelled
+    // EXPLICITLY), so it is not exercised here.
+
+    return 42;
+}

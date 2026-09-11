@@ -1,0 +1,202 @@
+(Module
+  (Class IntIter
+    (Field v (Int 32 signed))
+    (Methods ~IntIter))
+  (Class Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>
+    (Field k (Int 32 signed))
+    (Field c (Struct Cmp<IntIter::value_type>))
+    (Field a (Struct Alo<IntIter::value_type>))
+    (Methods ~Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>> Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>))
+  (Class Cmp<IntIter::value_type>
+    (Methods operator() ~Cmp<IntIter::value_type>))
+  (Class Alo<IntIter::value_type>
+    (Methods take ~Alo<IntIter::value_type>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local lo (Struct IntIter))
+    (Local hi (Struct IntIter))
+    (Local s (Struct Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>))
+    (Local cell (Int 32 signed))
+    (Local __tmp_0 (Int 32 signed))
+    (Local __tmp_1 (Int 32 signed))
+    (Body
+      (Block
+        (Block
+          (VarDecl lo)
+          (ExprStmt
+            (Assign
+              (FieldAccess IntIter.v
+                (VarRef lo))
+              (IntConst 1))))
+        (Block
+          (VarDecl hi)
+          (ExprStmt
+            (Assign
+              (FieldAccess IntIter.v
+                (VarRef hi))
+              (IntConst 4))))
+        (Block
+          (VarDecl s)
+          (ExprStmt
+            (Call Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>
+              (UnaryOp AddrOf
+                (VarRef s))
+              (LValueToRValue
+                (VarRef lo))
+              (LValueToRValue
+                (VarRef hi))
+              (Construct Cmp<IntIter::value_type>)
+              (Construct Alo<IntIter::value_type>))))
+        (VarDecl cell
+          (IntConst 7))
+        (Return
+          (Ternary
+            (BinaryOp LogicalAnd
+              (Call operator()
+                (UnaryOp AddrOf
+                  (FieldAccess Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>.c
+                    (VarRef s)))
+                (UnaryOp AddrOf
+                  (Materialize
+                    (IntConst 1)))
+                (UnaryOp AddrOf
+                  (Materialize
+                    (IntConst 2))))
+              (BinaryOp Eq
+                (LValueToRValue
+                  (UnaryOp Deref
+                    (Call take
+                      (UnaryOp AddrOf
+                        (FieldAccess Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>.a
+                          (VarRef s)))
+                      (UnaryOp AddrOf
+                        (VarRef cell)))))
+                (IntConst 7)))
+            (IntConst 42)
+            (IntConst 50)))
+        (Cleanup
+          (ExprStmt
+            (Call ~Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>
+              (UnaryOp AddrOf
+                (VarRef s))))
+          (ExprStmt
+            (Call ~IntIter
+              (UnaryOp AddrOf
+                (VarRef hi))))
+          (ExprStmt
+            (Call ~IntIter
+              (UnaryOp AddrOf
+                (VarRef lo))))))))
+  (Function Cmp<IntIter::value_type>::operator()
+    (Returns (Bool))
+    (Param this (Pointer (Struct Cmp<IntIter::value_type>)))
+    (Param x (Reference (Int 32 signed)))
+    (Param y (Reference (Int 32 signed)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (LValueToRValue
+              (VarRef x))
+            (LValueToRValue
+              (VarRef y)))))))
+  (Function Alo<IntIter::value_type>::take
+    (Returns (Pointer (Int 32 signed)))
+    (Param this (Pointer (Struct Alo<IntIter::value_type>)))
+    (Param p (Pointer (Int 32 signed)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef p))))))
+  (Function IntIter::~IntIter
+    (Returns (Void))
+    (Param this (Pointer (Struct IntIter)))
+    (Body
+      (Block)))
+  (Function Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>::~Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>
+    (Returns (Void))
+    (Param this (Pointer (Struct Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Alo<IntIter::value_type>
+            (UnaryOp AddrOf
+              (FieldAccess Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>.a
+                (UnaryOp Deref
+                  (VarRef this))))))
+        (ExprStmt
+          (Call ~Cmp<IntIter::value_type>
+            (UnaryOp AddrOf
+              (FieldAccess Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>.c
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function Cmp<IntIter::value_type>::~Cmp<IntIter::value_type>
+    (Returns (Void))
+    (Param this (Pointer (Struct Cmp<IntIter::value_type>)))
+    (Body
+      (Block)))
+  (Function Alo<IntIter::value_type>::~Alo<IntIter::value_type>
+    (Returns (Void))
+    (Param this (Pointer (Struct Alo<IntIter::value_type>)))
+    (Body
+      (Block)))
+  (Function Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>::Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>
+    (Returns (Void))
+    (Param this (Pointer (Struct Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>)))
+    (Param first (Struct IntIter))
+    (Param last (Struct IntIter))
+    (Param cc (Struct Cmp<IntIter::value_type>))
+    (Param aa (Struct Alo<IntIter::value_type>))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>.k
+              (UnaryOp Deref
+                (VarRef this)))
+            (BinaryOp Add
+              (LValueToRValue
+                (FieldAccess IntIter.v
+                  (VarRef first)))
+              (LValueToRValue
+                (FieldAccess IntIter.v
+                  (VarRef last))))))
+        (ExprStmt
+          (Assign
+            (FieldAccess Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>.c
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef cc))))
+        (Try
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>.a
+                  (UnaryOp Deref
+                    (VarRef this)))
+                (LValueToRValue
+                  (VarRef aa))))
+            (Try
+              (Block)
+              (Catch
+                (Block
+                  (ExprStmt
+                    (Call ~Alo<IntIter::value_type>
+                      (UnaryOp AddrOf
+                        (FieldAccess Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>.a
+                          (UnaryOp Deref
+                            (VarRef this))))))
+                  (Throw)))))
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~Cmp<IntIter::value_type>
+                  (UnaryOp AddrOf
+                    (FieldAccess Set<IntIter::value_type, Cmp<IntIter::value_type>, Alo<IntIter::value_type>>.c
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Entry main))

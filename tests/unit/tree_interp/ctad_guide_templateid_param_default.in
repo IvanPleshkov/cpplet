@@ -1,0 +1,78 @@
+// #1443 — CTAD through a deduction guide whose TEMPLATE-PARAMETER
+// DEFAULTS are themselves template-ids (`class C = Cmp<typename
+// It::value_type>`), with a `typename`-qualified argument in the
+// guide's RESULT. std/set:203, std/set:427, std/map:381 and
+// std/map:620 are this exact shape.
+//
+// Before the fix the template-id default cost the head one extra parse
+// pass, so `typename-prefix` was asked while `template < class ... >`
+// was still a raw token run; its backward walk left the head through
+// its own `<` and stood down on the `template` keyword. The keyword
+// survived, the result type never folded into a TemplateId, the
+// `deduction-guide` window never matched — and the whole declaration
+// stayed a run of loose siblings at namespace scope, so CTAD through it
+// could not work at all (this file trapped on `Placeholder
+// "unsupported expression kind: ParenGroup"`).
+template<class T> struct Cmp {
+    bool operator()(const T& x, const T& y) const { return x < y; }
+};
+template<class T> struct Alo {
+    T* take(T* p) const { return p; }
+};
+
+// An iterator-like source whose `value_type` the guide reads.
+struct IntIter { using value_type = int; int v; };
+
+template<class K, class C = Cmp<K>, class A = Alo<K>>
+struct Set {
+    K k;
+    C c;
+    A a;
+    Set() : k(K()), c(C()), a(A()) {}
+    template<class It> Set(It first, It last, C cc = C(), A aa = A())
+        : k(first.v + last.v), c(cc), a(aa) {}
+    bool less(K x, K y) const { return c(x, y); }
+};
+
+template<class It,
+         class C = Cmp<typename It::value_type>,
+         class A = Alo<typename It::value_type>>
+Set(It, It, C = C(), A = A())
+    -> Set<typename It::value_type, C, A>;
+
+// The same shape with only TWO template parameters, to pin that what
+// the rule recognises is the `-> Name <` silhouette, not an arity.
+template<class K, class C = Cmp<K>>
+struct Bag {
+    K k;
+    C c;
+    Bag() : k(K()), c(C()) {}
+    template<class It> Bag(It first, It last, C cc = C())
+        : k(first.v * last.v), c(cc) {}
+};
+template<class It, class C = Cmp<typename It::value_type>>
+Bag(It, It, C = C()) -> Bag<typename It::value_type, C>;
+
+int main() {
+    IntIter lo{1};
+    IntIter hi{4};
+
+    Set s(lo, hi);
+    if (s.k != 5) return 50;              // 50: deduced ctor never ran
+    if (!s.less(2, 3)) return 51;         // 51: comparator not called
+    if (s.less(3, 2)) return 52;          // 52: comparator inverted
+
+    // The deduced type is the explicitly-spelled one.
+    Set<int, Cmp<int>, Alo<int>> spelled;
+    spelled.k = 5;
+    if (spelled.k != s.k) return 53;      // 53: types disagree
+
+    int cell = 7;
+    int* got = s.a.take(&cell);
+    if (*got != 7) return 54;             // 54: third default lost
+
+    Bag g(lo, hi);
+    if (g.k != 4) return 55;              // 55: two-parameter guide
+
+    return 42;
+}

@@ -1,0 +1,60 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef Cmp)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef t)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef K))
+      (TemplateTypeParam class
+        (NameRef C)
+        (TemplateId
+          (NameRef Cmp)
+          (TemplateArgList
+            (NameRef K))))
+      (TemplateTypeParam class
+        (NameRef A)
+        (BuiltinType int)))
+    (ClassDecl struct
+      (NameRef Set)
+      (ClassBody struct
+        (VarDecl
+          (NameRef K)
+          (NameRef k)))))
+  (DeductionGuide
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef I))
+      (TemplateTypeParam class
+        (NameRef C)
+        (TemplateId
+          (NameRef Cmp)
+          (TemplateArgList
+            (BuiltinType int))))
+      (TemplateTypeParam class
+        (NameRef A)
+        (BuiltinType int)))
+    (ParamList
+      (ParamDecl
+        (NameRef I))
+      (ParamDecl
+        (NameRef I))
+      (ParamDecl
+        (NameRef C))
+      (ParamDecl
+        (NameRef A)))
+    (TemplateId
+      (NameRef Set)
+      (TemplateArgList
+        (QualifiedName
+          (NameRef I)
+          (NameRef value_type))
+        (NameRef C)
+        (NameRef A)))))

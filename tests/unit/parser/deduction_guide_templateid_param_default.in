@@ -1,0 +1,15 @@
+// #1443 — a deduction guide whose TEMPLATE-PARAMETER DEFAULT is itself
+// a template-id, with a `typename`-qualified argument in the RESULT
+// (std/set:203's shape). The template-id default costs the head one
+// extra parse pass; `typename-prefix` used to be asked while
+// `template < class ... >` was still a raw token run, stood down on the
+// `template` keyword, and the whole guide stranded as loose siblings —
+// `(TokenPunct ->) (NameRef Set) (TokenPunct <) (TokenKw typename) ...`
+// at Root. The golden pins that the guide folds: one `DeductionGuide`
+// node with a `TemplateParamList`, a `ParamList` and a `TemplateId`
+// result, and NO loose tokens left over.
+template<class T> struct Cmp { T t; };
+template<class K, class C = Cmp<K>, class A = int> struct Set { K k; };
+
+template<class I, class C = Cmp<int>, class A = int>
+Set(I, I, C, A) -> Set<typename I::value_type, C, A>;
