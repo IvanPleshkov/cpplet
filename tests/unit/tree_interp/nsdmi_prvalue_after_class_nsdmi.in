@@ -1,0 +1,80 @@
+// #1098 — a same-class PRVALUE default member initializer (`V n = V(8);`)
+// that FOLLOWS another class-typed NSDMI must construct the member in
+// place ([dcl.init]/16.6.1's guaranteed elision), never store the raw
+// constructor argument. The reported shape read `h.n.tag == 8` — the
+// argument — because `V(8)` reached the class slot unconstructed.
+// Covered here: the issue's pair, three prvalue NSDMIs in a row, the
+// prvalue FIRST, a direct-list NSDMI after a class one, a nested class
+// with its own NSDMIs, an NSDMI whose initializer is a CALL returning a
+// prvalue, a class-template instance, a mem-initializer overriding the
+// NSDMI, and a copy of the object afterwards.
+int n_int = 0;
+int n_dbl = 0;
+int n_cpy = 0;
+
+struct V {
+    int tag;
+    explicit V(int) : tag(1) { n_int = n_int + 1; }
+    V(double) : tag(2) { n_dbl = n_dbl + 1; }
+    V(const V& o) : tag(o.tag) { n_cpy = n_cpy + 1; }
+};
+
+struct H { V m = 5.0; V n = V(8); };
+struct T3 { V a = V(1); V b = V(2); V c = V(3); };
+struct R { V n = V(8); V m = 5.0; };
+struct D { V m = 5.0; V n{8}; };
+struct Inner { V p = 7.0; V q = V(4); };
+struct Outer { V lead = 1.0; Inner in; };
+V mk(int x) { return V(x); }
+struct C { V m = 5.0; V n = mk(8); };
+template <class X> struct G { V m = 5.0; V n = V(8); X extra; };
+struct O { V m = 5.0; V n = V(8); O() : n(V(9)) {} };
+
+int main() {
+    H h;
+    if (h.m.tag != 2) return 50;
+    if (h.n.tag != 1) return 51;          // the bug: read 8
+
+    T3 t;
+    if (t.a.tag != 1) return 52;
+    if (t.b.tag != 1) return 53;
+    if (t.c.tag != 1) return 54;
+
+    R r;
+    if (r.n.tag != 1) return 55;
+    if (r.m.tag != 2) return 56;
+
+    D d;
+    if (d.m.tag != 2) return 57;
+    if (d.n.tag != 1) return 58;
+
+    Outer o;
+    if (o.lead.tag != 2) return 59;
+    if (o.in.p.tag != 2) return 60;
+    if (o.in.q.tag != 1) return 61;
+
+    C c;
+    if (c.m.tag != 2) return 62;
+    if (c.n.tag != 1) return 63;
+
+    G<int> g;
+    if (g.m.tag != 2) return 64;
+    if (g.n.tag != 1) return 65;
+
+    O ov;
+    if (ov.m.tag != 2) return 66;
+    if (ov.n.tag != 1) return 67;         // the mem-initializer's V(9) wins
+
+    H h2 = h;
+    if (h2.m.tag != 2) return 68;
+    if (h2.n.tag != 1) return 69;
+
+    // Every prvalue NSDMI runs its OWN constructor exactly once — the
+    // ctor inside the initializer, not a copy.
+    // int ctor: h.n, t.a t.b t.c, r.n, d.n, o.in.q, c.n (mk's return),
+    //           g.n, ov.n  == 10
+    if (n_int != 10) return 70;
+    // double ctor: h.m, r.m, d.m, o.lead, o.in.p, c.m, g.m, ov.m == 8
+    if (n_dbl != 8) return 71;
+    return 42;
+}
