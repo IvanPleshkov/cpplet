@@ -20,7 +20,13 @@
 //              after the `*` the declarator is a 3-child
 //              `[S, ::, *]` group `member-func-pointer-type` owns, so
 //              this rule must produce NO firing for it. That absence
-//              is the assertion.
+//              is the assertion. Since #1395 that sibling rule is a
+//              skeleton COMPOSER too, so the parameter arrives here
+//              already folded into a `MemberPointerType` instead of
+//              three raw siblings; the absence of a firing — and the
+//              fact that this rule leaves the shape alone — is
+//              unchanged, and the full-rule parse of this file is
+//              byte-identical to the pre-#1395 one.
 
 struct S { int v; int bump(); int get() const; };
 

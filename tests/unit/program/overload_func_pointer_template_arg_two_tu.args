@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1395_fnptr_arg.cpp
+-I
+tests/unit/program

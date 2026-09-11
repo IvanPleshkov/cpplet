@@ -1,0 +1,60 @@
+// #1395 — overloads differing ONLY in a FUNCTION-POINTER template
+// argument. `S<int(*)(int)>&` and `S<int(*)(long)>&` used to be lost
+// before overload resolution ever saw them: `func-pointer-type` was a
+// FIXPOINT-only rule at a priority BELOW `unary-prefix`, so the
+// template-id never folded during the skeleton, `unary-prefix` fused
+// the declarator `& s` into a `UnaryOp` (its left neighbour is the `>`
+// punctuator, not an Expr), `param-list` refused the slot and the
+// whole `int g(S<int(*)(int)>& s) { … }` stayed loose tokens — the
+// overload was never declared at all. Same loss for a `*` declarator
+// and for a `const …&` parameter.
+struct C { int m(int) { return 0; } };
+template <class T> struct S { int tag; };
+
+int g(S<int(*)(int)>& s) { return 1; }
+int g(S<int(*)(long)>& s) { return 2; }
+int g(S<long(*)(int)>& s) { return 3; }
+int g(S<void(*)()>& s) { return 4; }
+int g(S<void(*)(int)>& s) { return 5; }
+int g(S<int (C::*)(int)>& s) { return 6; }
+int g(S<int(int)>& s) { return 8; }
+int g(S<int(long)>& s) { return 9; }
+int g(S<int(*)(int, long)>& s) { return 11; }
+
+// The `const &` spelling of the same parameter (#661's shape, pointer
+// variant): `qualified-type-const` runs ONLY in the skeleton composer,
+// so it needs the TemplateId to exist there.
+int cg(const S<int(*)(int)>& s) { return s.tag; }
+// A `*` declarator on the same type, at block scope and at namespace
+// scope.
+S<int(*)(int)> gv{99};
+S<int(*)(int)>* gp = &gv;
+
+template <class T> int viaptr(S<T>* p) { return p->tag; }
+
+int main() {
+    S<int(*)(int)> a{21};
+    S<int(*)(long)> b; S<long(*)(int)> c; S<void(*)()> d;
+    S<void(*)(int)> e; S<int (C::*)(int)> h;
+    S<int(int)> j; S<int(long)> k;
+    S<int(*)(int, long)> n;
+    if (g(a) != 1) return 50;   // 50 — int(*)(int)
+    if (g(b) != 2) return 51;   // 51 — parameter type only
+    if (g(c) != 3) return 52;   // 52 — return type only
+    if (g(d) != 4) return 53;   // 53 — void()
+    if (g(e) != 5) return 54;   // 54 — void(int)
+    if (g(h) != 6) return 55;   // 55 — member-function pointer
+    if (g(j) != 8) return 57;   // 57 — bare function type
+    if (g(k) != 9) return 58;   // 58 — bare function type, other param
+    if (g(n) != 11) return 60;  // 60 — two parameters
+    if (cg(a) != 21) return 61; // 61 — const& parameter
+    // 62 — `*` declarator after the closing `>`, namespace scope
+    if (gp->tag != 99) return 62;
+    S<int(*)(int)>* lp = &a;
+    if (lp->tag != 21) return 63;   // 63 — same at block scope
+    S<int(*)(int)>& lr = a;
+    lr.tag = 22;
+    if (a.tag != 22) return 64;     // 64 — `&` declarator, block scope
+    if (viaptr(lp) != 22) return 65; // 65 — deduced through S<T>*
+    return 42;
+}

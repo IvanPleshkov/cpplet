@@ -1,0 +1,17 @@
+// #1395, whole-program (--program) form: two overloads differing only
+// in a FUNCTION-POINTER template argument, DECLARED in a shared header
+// and DEFINED in the other TU. Before the fix neither declaration nor
+// definition parsed (`unary-prefix` fused the `& s` declarator into a
+// UnaryOp because the TemplateId had not folded yet), so both TUs lost
+// the whole overload set and the ODR merge saw nothing.
+#include "aux_1395_fnptr_arg.h"
+
+int main() {
+    S1395<int(*)(int)> a{10};
+    S1395<int(*)(long)> b{20};
+    if (pick1395(a) != 11) return 50;  // 50 — int(*)(int) arm
+    if (pick1395(b) != 22) return 51;  // 51 — int(*)(long) arm
+    S1395<int(*)(int)>* pa = &a;
+    if (pick1395(*pa) != 11) return 52; // 52 — `*` declarator on the type
+    return 42;
+}

@@ -236,8 +236,28 @@ public:
 // `Type (*)(Params)` — unnamed function-pointer type, used in casts,
 // template args, and conversion-operator return slots. The `(*)` slot
 // parses as a `ParenGroup` whose only child is the bare `*` punctuator.
+// `take_param_list_from` reads only the FIRST live child of the
+// parameter group: a group already collapsed by `param-list` /
+// `arg-list` (or holding a single unnamed type) is lossless, a group
+// still holding the raw `[Type, `,`, Type]` run is NOT — it would
+// yield a ONE-parameter FunctionType with the rest of the list
+// silently dropped. The main fixpoint carries `param-list` and
+// `arg-list` and collapses the group before these rules claim it; the
+// SKELETON composer carries neither, so the composer registrations of
+// the two abstract type rules gate on this (#1395;
+// tests/unit/parser/alias_forms pins the loss —
+// `using StrCmp = int (*)(const char*, const char*);`).
+bool params_group_collapsed(const Node& pg) {
+    std::size_t live = 0;
+    for (const auto& c : pg.children) {
+        if (c) ++live;
+    }
+    return live <= 1;
+}
+
 class FuncPointerTypeRule : public Rule {
 public:
+    explicit FuncPointerTypeRule(bool composer) : composer_(composer) {}
     std::string_view name() const override { return "func-pointer-type"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
@@ -267,6 +287,7 @@ public:
         if (!params_pg
             || (params_pg->kind != NodeKind::ParenGroup
                 && params_pg->kind != NodeKind::ParenExpr)) return {};
+        if (composer_ && !params_group_collapsed(*params_pg)) return {};
 
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
@@ -290,6 +311,9 @@ public:
         auto ptr = wrap_in_pointer(std::move(fn_type));
         return {consumed, std::move(ptr)};
     }
+
+private:
+    bool composer_;
 };
 
 // True when the sibling is the ABSTRACT declarator slot of a
@@ -458,6 +482,7 @@ std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
 // to trigger the variable-decl rule.
 class MemberFuncPointerTypeRule : public Rule {
 public:
+    explicit MemberFuncPointerTypeRule(bool composer) : composer_(composer) {}
     std::string_view name() const override { return "member-func-pointer-type"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
@@ -477,6 +502,7 @@ public:
         if (!is_punct(star, PunctuatorId::Star)) return {};
         const Node* params_pg = peek(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
+        if (composer_ && !params_group_collapsed(*params_pg)) return {};
 
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
@@ -505,6 +531,9 @@ public:
             std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         return {consumed, std::move(mpt)};
     }
+
+private:
+    bool composer_;
 };
 
 // The `(Class::*Name)` declarator slot of a pointer-to-member-FUNCTION.
@@ -1754,7 +1783,10 @@ RulePtr make_func_pointer_decl_rule() {
     return std::make_unique<FuncPointerDeclRule>();
 }
 RulePtr make_func_pointer_type_rule() {
-    return std::make_unique<FuncPointerTypeRule>();
+    return std::make_unique<FuncPointerTypeRule>(/*composer=*/false);
+}
+RulePtr make_func_pointer_type_composer_rule() {
+    return std::make_unique<FuncPointerTypeRule>(/*composer=*/true);
 }
 RulePtr make_func_pointer_return_type_rule() {
     return std::make_unique<FuncPointerReturnTypeRule>();
@@ -1766,7 +1798,10 @@ RulePtr make_member_func_pointer_decl_rule() {
     return std::make_unique<MemberFuncPointerDeclRule>();
 }
 RulePtr make_member_func_pointer_type_rule() {
-    return std::make_unique<MemberFuncPointerTypeRule>();
+    return std::make_unique<MemberFuncPointerTypeRule>(/*composer=*/false);
+}
+RulePtr make_member_func_pointer_type_composer_rule() {
+    return std::make_unique<MemberFuncPointerTypeRule>(/*composer=*/true);
 }
 RulePtr make_member_func_pointer_param_rule() {
     return std::make_unique<MemberFuncPointerParamRule>();

@@ -98,6 +98,9 @@ struct ComposerRules {
     RulePtr elaborated_type_spec;
     RulePtr pack_expansion;
     RulePtr func_type_template_arg;
+    RulePtr func_pointer_return_type;
+    RulePtr func_pointer_type;
+    RulePtr member_func_pointer_type;
 };
 
 const ComposerRules& composer_rules() {
@@ -119,6 +122,9 @@ const ComposerRules& composer_rules() {
         make_elaborated_type_spec_rule(),
         make_pack_expansion_rule(),
         make_func_type_template_arg_composer_rule(),
+        make_func_pointer_return_type_rule(),
+        make_func_pointer_type_composer_rule(),
+        make_member_func_pointer_type_composer_rule(),
     };
     return r;
 }
@@ -243,6 +249,30 @@ void compose_types_at_scope(Node& parent) {
         // its `A ...` folded into the PackExpansion the param-paren
         // check needs.
         cr.func_type_template_arg.get(),
+        // #1395 — the POINTER-to-function spelling of the same
+        // argument (`S<int(*)(int)>`, `S<int(C::*)(int)>`) needs the
+        // identical treatment for the identical reason: its arg slot
+        // holds THREE nodes (`[BuiltinType, ParenGroup{*},
+        // ParenGroup{params}]`), template-id-typed's arg-shape loop
+        // bails, and the TemplateId never commits during the
+        // skeleton — so `pointer-type` / `reference-type` /
+        // `qualified-type-const`, which run HERE and nowhere else,
+        // have nothing to attach their `*` / `&` / `const` to. The
+        // main fixpoint then read `S<int(*)(int)>& s` as
+        // `[…, >, UnaryOp(&, s)]` (unary-prefix sees a `>`, not an
+        // Expr, to the left) and the whole declaration
+        // `int g(S<int(*)(int)>& s) { … }` stayed loose tokens: the
+        // overload was never declared at all. Only the three ABSTRACT
+        // (name-less) members of the family are composers — they key
+        // on `(*)` / `(Cls::*)`, which is not a well-formed
+        // expression in ANY context (`is_abstract_fn_ptr_declarator`,
+        // func_pointer.cpp), so no expression reading competes for
+        // the shape; the NAMED declarators stay in the fixpoint,
+        // where the declaration-vs-expression ambiguity is resolved.
+        // Return-type composer first, as everywhere else (#1118).
+        cr.func_pointer_return_type.get(),
+        cr.func_pointer_type.get(),
+        cr.member_func_pointer_type.get(),
         cr.template_id_typed.get(),
         cr.member_pointer_type.get(),
         cr.pointer_type.get(),

@@ -69,10 +69,9 @@
       (NameRef S))
     (NameRef s)
     (TokenPunct ,)
-    (BuiltinType int)
-    (ParenGroup
-      (NameRef S)
-      (TokenPunct ::)
-      (TokenPunct *))
-    (ParenGroup))
+    (MemberPointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList))
+      (NameRef S)))
   (TokenPunct ;))

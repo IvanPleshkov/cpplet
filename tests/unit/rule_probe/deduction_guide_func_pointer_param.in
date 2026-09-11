@@ -1,5 +1,14 @@
 // #1225 — attribution: the abstract function-pointer parameter of a
 // deduction guide is folded by `func-pointer-type`, the same rule a
-// function declaration's is, and only after `paren-expr` has claimed
-// the trailing `(Args...)` group.
+// function declaration's is.
+//
+// #1395 moved WHERE that rule runs: the abstract (name-less) members
+// of the family are now skeleton COMPOSERS as well, so the fold
+// happens during the skeleton pass and no `[fire]` line is attributed
+// to the fixpoint any more — the two lines this golden used to carry
+// (`paren-expr`, then `func-pointer-type` on the lifted ParenExpr) are
+// gone. What the golden still pins is the RESULT, byte for byte: the
+// same `PointerType(FunctionType(R, ParamList(PackExpansion Args)))`
+// reaches `param-list` and `deduction-guide`, which are still
+// fixpoint rules and still fire here.
 template<class R, class... Args> F(R(*)(Args...)) -> F<R>;

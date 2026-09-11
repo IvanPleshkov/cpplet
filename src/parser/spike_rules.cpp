@@ -218,6 +218,37 @@ RuleSet build_rules() {
     // interpretation unambiguous (a BuiltinType / pointer / ref /
     // qualified / nested-TemplateId arg, multiple args, or a type-
     // position trailing context).
+    // #1395 — the three ABSTRACT (name-less) function-pointer TYPE
+    // rules run HERE, ahead of `template-id-typed`, not down in the
+    // declarator family below. `template-id-typed` fires only once
+    // every argument between its angles is type-shaped, and every
+    // other type spelling reaches it that way: `int*` / `const int*`
+    // are folded by the skeleton's `pointer-type`, `int[3]` by
+    // `array-type`. The function-pointer spelling was the one
+    // exception — its rules sat at priority ~330, BELOW
+    // `unary-prefix` (~282) — so on the first sweep `S<int(*)(int)>&
+    // s` still held raw `[S, <, int, (…*…), (…int…), >, &, s]`,
+    // `unary-prefix` saw a `>` (not an Expr) to the left of the `&`
+    // and fused `& s` into a `UnaryOp`. Nothing can re-split a
+    // UnaryOp, so `param-list` refused the slot and the whole
+    // declaration `int g(S<int(*)(int)>& s) { … }` stayed loose
+    // tokens: the overload was never declared. Same loss for
+    // `S<int(*)(int)>* p = &v;` and `S<int(*)(int)>& r = v;` at any
+    // scope, where the `*` / `&` became a deref / address-of instead
+    // of a declarator. Hoisting is safe for exactly these three and
+    // no others: all three key on the ABSTRACT declarator `(*)` /
+    // `(Cls::*)` (`is_abstract_fn_ptr_declarator`, func_pointer.cpp),
+    // which is not a well-formed expression in ANY context, so no
+    // expression reading competes for the shape — the NAMED
+    // declarators (`(*p)`, `(*f())`) stay below, where the
+    // declaration-vs-expression ambiguity is resolved as before.
+    // `func-pointer-return-type` composes a DECORATED return type
+    // (`int* (*)(int)`, `T& (*)(T&)`) into a single type sibling so
+    // the rules that start their window at ONE type node can see the
+    // shape at all, and must precede the whole family. #1118.
+    rs.add(make_func_pointer_return_type_rule());
+    rs.add(make_func_pointer_type_rule());
+    rs.add(make_member_func_pointer_type_rule());
     rs.add(make_template_id_typed_rule());
     // `template-id-ambig` follows: handles `f<a>(b)` shape where
     // both template-call and comparison-chain are syntactically
@@ -320,22 +351,16 @@ RuleSet build_rules() {
     // the concept rule can match. Lives in the same priority band as
     // var-decl, which also competes with binary-op for the `=`.
     rs.add(make_concept_decl_rule());
-    // Function-pointer declarators (`Type (*p)(Params);`) and unnamed
-    // function-pointer types (`Type (*)(Params)`) — fold before
+    // Function-pointer declarators (`Type (*p)(Params);`) — fold before
     // var-decl / cast-builtin / paren-expr would otherwise grab the
-    // `(*p)` / `(*)` chunks as expression shapes.
-    // `func-pointer-return-type` composes a DECORATED return type
-    // (`int* (*)(int)`, `T& (*)(T&)`) into a single type sibling so the
-    // four rules below — which all start their window at ONE type node —
-    // can see the shape at all. Must precede them. #1118.
-    rs.add(make_func_pointer_return_type_rule());
+    // `(*p)` chunk as an expression shape. The three ABSTRACT
+    // (name-less) members of the family are registered far higher, next
+    // to `template-id-typed` — see the #1395 note there.
     rs.add(make_func_pointer_decl_rule());
-    rs.add(make_func_pointer_type_rule());
     // `Type (Class::*Name)(Params) [= Init];` — member function pointer.
     // Sits in the same family; runs after func-pointer-decl so the
     // shapes don't collide.
     rs.add(make_member_func_pointer_decl_rule());
-    rs.add(make_member_func_pointer_type_rule());
     // Parameter form of the same declarator — `void f(int (S::*g)(int))`.
     // Fires inside a ParenGroup and produces a `ParamDecl`, exactly as
     // `array-pointer-param` does for its family. Placed after the type
