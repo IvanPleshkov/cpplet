@@ -466,6 +466,101 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
     }
 }
 
+// #1283 gap 4i — a base spelled through a type ALIAS (`using BaseD =
+// Base<double>; template <class T> struct V : BaseD {…};`, and the
+// `typedef` / alias-template / alias-of-alias spellings of the same)
+// resolves to the ALIAS Declaration, which carries no class scope and
+// no bases of its own. `decl->bases` then holds a node the base graph
+// cannot walk THROUGH: `collect_from_bases` (lookup.cpp) found no
+// inherited member and `try_member_operator`'s `collect_member_fns`
+// (overload.cpp) no inherited operator, so `va.at(1)` / `va[1]` pinned
+// NO Declaration at all — and with `expr.resolved_decl` null, the
+// CB-72 / #1283-gap-4d return-type mapping in deduce.cpp
+// (`substitute_member_ret`) was never even called. `auto& av = va[1];`
+// stayed undeduced and lowered to a half-typed `(Reference ?)`, which
+// happened to carry the reference BIT and therefore still ran — until
+// C2 stage (c) turns that half-type into an honest refusal.
+//
+// So chase the alias to the class it NAMES and record THAT, which is
+// exactly the Declaration a direct spelling of the same base records
+// (CB-211: the PRIMARY template for `Base<double>`); everything that
+// reads `bases` — name lookup, member-operator dispatch,
+// `is_derived_from` — then behaves as if the base had been written
+// out. Bounded to 4 hops like the alias loops in `try_member_operator`
+// / `resolve_member_call`, and each hop is resolved from the ALIAS's
+// OWN scope, because an alias target is spelled where the alias was
+// declared (`using string = basic_string<…>` inside `std`).
+//
+// Deliberately narrow: only a Declaration that has NO scope of its own
+// and whose ast_node is an alias is followed, and a target that is not
+// a plain type NAME (a pointer, an array, a decltype) is left alone —
+// such a base is ill-formed anyway and guessing would be worse than
+// today's dead end.
+Declaration* peel_alias_base(SymbolTable& st, Declaration* base) {
+    for (int hop = 0; base && hop < 4; ++hop) {
+        const Node* ad = base->ast_node;
+        if (!ad) break;
+        // Only an ALIAS is followed — a class / enum Declaration is
+        // already the answer. (An alias TEMPLATE carries a parameter
+        // scope of its own, so `introduced_scope` is not the test.)
+        const Node* tgt = nullptr;
+        if (ad->kind == NodeKind::UsingAliasDecl && ad->children.size() >= 2) {
+            tgt = ad->children[1].get();
+        } else if (ad->kind == NodeKind::TypedefDecl && !ad->children.empty()) {
+            tgt = ad->children[0].get();
+        }
+        if (!tgt) break;
+        // `using CB = const Base<double>;` — the cv-qualifier is not
+        // part of the base's identity here (a cv-qualified base is
+        // ill-formed), so look through it to the name.
+        while (tgt && tgt->kind == NodeKind::QualifiedType
+               && !tgt->children.empty()) {
+            tgt = tgt->children[0].get();
+        }
+        if (!tgt) break;
+        // The name path, exactly as the base-specifier handler below
+        // extracts it: a bare NameRef, a QualifiedName of NameRefs, or
+        // a TemplateId reduced to its head (CB-211 — the ARGUMENTS are
+        // recovered later, from the BaseSpec node, by
+        // `instantiated_base_scope` / `owner_base_specialization`).
+        const Node* name_n = tgt;
+        if (name_n->kind == NodeKind::TemplateId && !name_n->children.empty()
+            && name_n->children[0]) {
+            name_n = name_n->children[0].get();
+        }
+        std::vector<std::string_view> path;
+        if (name_n->kind == NodeKind::NameRef) {
+            path.push_back(name_n->text);
+        } else if (name_n->kind == NodeKind::QualifiedName) {
+            for (const auto& part : name_n->children) {
+                if (!part || part->kind != NodeKind::NameRef) {
+                    path.clear();
+                    break;
+                }
+                path.push_back(part->text);
+            }
+        }
+        if (path.empty()) break;
+        LookupRequest req;
+        req.path = std::move(path);
+        req.from_scope = base->owning_scope;
+        req.kind = LookupKind::Ordinary;
+        if (!req.from_scope) break;
+        LookupResult res = lookup(st, req);
+        if (!res.found_any() || res.is_ambiguous) break;
+        Declaration* next = nullptr;
+        for (const Declaration* d : res.candidates) {
+            if (d && d->kind == DeclKind::Type) {
+                next = const_cast<Declaration*>(d);
+                break;
+            }
+        }
+        if (!next || next == base) break;
+        base = next;
+    }
+    return base;
+}
+
 void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     if (sd.children.empty()) return;
     // Anonymous union/struct (no leading NameRef child) — inject members
@@ -677,7 +772,10 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
                     break;
                 }
             }
-            decl->bases.push_back(base_decl);
+            // #1283 gap 4i — a base written through a type alias
+            // resolves to the alias, which no base walk can step
+            // through; record the class it names instead.
+            decl->bases.push_back(peel_alias_base(st, base_decl));
         };
         if (c->kind == NodeKind::BaseSpec) {
             handle(*c);

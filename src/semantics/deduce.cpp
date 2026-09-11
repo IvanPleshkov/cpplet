@@ -1516,7 +1516,8 @@ const Node* owner_base_specialization(const Node* type_node,
                                       const Declaration& owner,
                                       SymbolTable& st, const Scope* scope,
                                       const InstanceRegistry* registry,
-                                      int depth) {
+                                      int depth,
+                                      std::vector<NodePtr>& storage) {
     if (!type_node || depth > 4 || owner.name.empty()) return nullptr;
     const Declaration* cls =
         resolve_class_decl_for_type(type_node, st, scope, registry);
@@ -1534,13 +1535,36 @@ const Node* owner_base_specialization(const Node* type_node,
         const Node* bt = strip_wrappers_and_aliases(bs.children[0].get(),
                                                     st, inner, registry);
         if (!bt) return;
+        // #1283 gap 4i — `strip_wrappers_and_aliases` chases NAME
+        // aliases only; an ALIAS TEMPLATE (`template <class X> using
+        // BaseOf = Base<X>; template <class T> struct V : BaseOf<T>`)
+        // still reads as a TemplateId spelling `BaseOf`, so the owner
+        // match below failed and the mapping declined: `auto& r = v[0]`
+        // kept the primary's dependent `U&` and lowered to the
+        // half-typed `(Reference ?)`. Bind the alias template's own
+        // parameters to the arguments written HERE — the only place
+        // they exist — with the same reducer the canonical speller and
+        // the instantiator use; `storage` (owned by the caller, which
+        // reads the result long after this returns) keeps the
+        // substituted node alive. Nothing changes when the head is a
+        // real class template: the reducer answers null for it.
+        if (bt->kind == NodeKind::TemplateId
+            && template_id_leaf(*bt) != owner.name) {
+            if (NodePtr reduced = try_reduce_alias_template_id(*bt, st)) {
+                storage.push_back(std::move(reduced));
+                if (const Node* peeled = strip_wrappers_and_aliases(
+                        storage.back().get(), st, inner, registry)) {
+                    bt = peeled;
+                }
+            }
+        }
         if (bt->kind == NodeKind::TemplateId
             && template_id_leaf(*bt) == owner.name) {
             found = bt;
             return;
         }
         found = owner_base_specialization(bt, owner, st, inner, registry,
-                                          depth + 1);
+                                          depth + 1, storage);
     };
     for (const auto& c : cls->ast_node->children) {
         if (!c) continue;
@@ -1629,9 +1653,14 @@ NodePtr substitute_member_ret(const Declaration& member,
     // established, decline — a dependent return slot is loud
     // downstream, a wrongly-substituted one is not.
     const Declaration& owner_decl = *member.owning_scope->owning_decl;
+    // #1283 gap 4i — owns any alias-template reduction the base walk
+    // has to mint; `base_t` may point into it for the rest of this
+    // function (the mapping, the injected-class-name rebind and the
+    // `deep_copy(*base_t)` return all read it).
+    std::vector<NodePtr> base_walk_storage;
     if (template_id_leaf(*base_t) != owner_decl.name) {
         const Node* via_base = owner_base_specialization(
-            base_t, owner_decl, st, scope, registry, 0);
+            base_t, owner_decl, st, scope, registry, 0, base_walk_storage);
         if (!via_base || via_base->children.size() < 2
             || !via_base->children[1]) {
             return nullptr;

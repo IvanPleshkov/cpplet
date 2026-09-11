@@ -1,0 +1,219 @@
+(Module
+  (Class Base<double>
+    (Field held (Array (Float 64) 2))
+    (Methods operator[] at ~Base<double>))
+  (Class V1<int>
+    (Field Base<double> (Struct Base<double>))
+    (Field tag (Int 32 signed))
+    (Methods operator[] at ~Base<double> ~V1<int>))
+  (Class V2<int>
+    (Field Base<double> (Struct Base<double>))
+    (Field tag (Int 32 signed))
+    (Methods operator[] at ~Base<double> ~V2<int>))
+  (Class V3<int>
+    (Field Base<double> (Struct Base<double>))
+    (Field tag (Int 32 signed))
+    (Methods operator[] at ~Base<double> ~V3<int>))
+  (Class V4<int>
+    (Field Base<double> (Struct Base<double>))
+    (Field tag (Int 32 signed))
+    (Methods operator[] at ~Base<double> ~V4<int>))
+  (Class V5<int>
+    (Field Base<double> (Struct Base<double>))
+    (Field tag (Int 32 signed))
+    (Methods operator[] at ~Base<double> ~V5<int>))
+  (Class V7<double>
+    (Field Base<double> (Struct Base<double>))
+    (Field tag (Int 32 signed))
+    (Methods operator[] at ~Base<double> ~V7<double>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a1 (Struct V1<int>))
+    (Local r1 (Reference (Float 64)))
+    (Local a2 (Struct V2<int>))
+    (Local r2 (Reference (Float 64)))
+    (Local a3 (Struct V3<int>))
+    (Local r3 (Reference (Float 64)))
+    (Local a4 (Struct V4<int>))
+    (Local r4 (Reference (Float 64)))
+    (Local a5 (Struct V5<int>))
+    (Local r5 (Reference (Float 64)))
+    (Local a7 (Struct V7<double>))
+    (Local r7 (Reference (Float 64)))
+    (Local a8 (Struct V1<int>))
+    (Local r8 (Reference (Float 64)))
+    (Body
+      (Block
+        (VarDecl a1)
+        (VarDecl r1
+          (Call operator[]
+            (UnaryOp AddrOf
+              (VarRef a1))
+            (IntConst 1)))
+        (VarDecl a2)
+        (VarDecl r2
+          (Call operator[]
+            (UnaryOp AddrOf
+              (VarRef a2))
+            (IntConst 1)))
+        (VarDecl a3)
+        (VarDecl r3
+          (Call operator[]
+            (UnaryOp AddrOf
+              (VarRef a3))
+            (IntConst 1)))
+        (VarDecl a4)
+        (VarDecl r4
+          (Call operator[]
+            (UnaryOp AddrOf
+              (VarRef a4))
+            (IntConst 1)))
+        (VarDecl a5)
+        (VarDecl r5
+          (Call operator[]
+            (UnaryOp AddrOf
+              (VarRef a5))
+            (IntConst 1)))
+        (VarDecl a7)
+        (VarDecl r7
+          (Call operator[]
+            (UnaryOp AddrOf
+              (VarRef a7))
+            (IntConst 1)))
+        (VarDecl a8)
+        (VarDecl r8
+          (Call at
+            (UnaryOp AddrOf
+              (VarRef a8))
+            (IntConst 0)))
+        (Return
+          (IntConst 0))
+        (Cleanup
+          (ExprStmt
+            (Call ~V1<int>
+              (UnaryOp AddrOf
+                (VarRef a8))))
+          (ExprStmt
+            (Call ~V7<double>
+              (UnaryOp AddrOf
+                (VarRef a7))))
+          (ExprStmt
+            (Call ~V5<int>
+              (UnaryOp AddrOf
+                (VarRef a5))))
+          (ExprStmt
+            (Call ~V4<int>
+              (UnaryOp AddrOf
+                (VarRef a4))))
+          (ExprStmt
+            (Call ~V3<int>
+              (UnaryOp AddrOf
+                (VarRef a3))))
+          (ExprStmt
+            (Call ~V2<int>
+              (UnaryOp AddrOf
+                (VarRef a2))))
+          (ExprStmt
+            (Call ~V1<int>
+              (UnaryOp AddrOf
+                (VarRef a1))))))))
+  (Function Base<double>::operator[]
+    (Returns (Reference (Float 64)))
+    (Param this (Pointer (Struct Base<double>)))
+    (Param i (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (Subscript
+              (FieldAccess Base<double>.held
+                (UnaryOp Deref
+                  (VarRef this)))
+              (LValueToRValue
+                (VarRef i))))))))
+  (Function Base<double>::at
+    (Returns (Reference (Float 64)))
+    (Param this (Pointer (Struct Base<double>)))
+    (Param i (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (Subscript
+              (FieldAccess Base<double>.held
+                (UnaryOp Deref
+                  (VarRef this)))
+              (LValueToRValue
+                (VarRef i))))))))
+  (Function Base<double>::~Base<double>
+    (Returns (Void))
+    (Param this (Pointer (Struct Base<double>)))
+    (Body
+      (Block)))
+  (Function V1<int>::~V1<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct V1<int>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Base<double>
+            (UnaryOp AddrOf
+              (FieldAccess V1<int>.Base<double>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function V2<int>::~V2<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct V2<int>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Base<double>
+            (UnaryOp AddrOf
+              (FieldAccess V2<int>.Base<double>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function V3<int>::~V3<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct V3<int>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Base<double>
+            (UnaryOp AddrOf
+              (FieldAccess V3<int>.Base<double>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function V4<int>::~V4<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct V4<int>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Base<double>
+            (UnaryOp AddrOf
+              (FieldAccess V4<int>.Base<double>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function V5<int>::~V5<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct V5<int>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Base<double>
+            (UnaryOp AddrOf
+              (FieldAccess V5<int>.Base<double>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function V7<double>::~V7<double>
+    (Returns (Void))
+    (Param this (Pointer (Struct V7<double>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~Base<double>
+            (UnaryOp AddrOf
+              (FieldAccess V7<double>.Base<double>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

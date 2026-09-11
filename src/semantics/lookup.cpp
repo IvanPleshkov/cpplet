@@ -393,6 +393,60 @@ bool is_value_decl(const Declaration& d) {
         || d.kind == DeclKind::Enumerator;
 }
 
+// #1283 gap 4i — a base-specifier may WRITE a type alias
+// (`using BaseD = Base<double>; struct V : BaseD`, and the `typedef`
+// / alias-of-alias / namespace-qualified / class-scope spellings of
+// the same). The alias name is where the base's template ARGUMENTS
+// survive on this shape, so `instantiated_base_scope` below — which
+// re-spells the base from the BaseSpec node — saw a NameRef instead of
+// a TemplateId, declined, and the caller fell back to the PRIMARY's
+// scope, whose members are still spelled in the primary's own
+// parameters: `auto& a = v.at(1)` on `Base<double>::at` came back
+// `U&`, stayed undeduced and lowered to the half-typed `(Reference ?)`
+// this issue is about.
+//
+// Follow the alias to what it NAMES, through the pin the resolver put
+// on the written name (`resolved_decl` → the alias declaration → its
+// target TYPE NODE), never by re-looking the name up: the target is
+// spelled in the alias's own scope and a re-lookup from here would
+// resolve it somewhere else (#1417). An alias TEMPLATE is left alone —
+// binding its own parameters to the arguments written here needs the
+// substitution engine, which this layer has no access to.
+const Node* peel_base_spec_alias(const Node& written) {
+    const Node* n = &written;
+    for (int hop = 0; n && hop < 4; ++hop) {
+        if (n->kind == NodeKind::QualifiedType && !n->children.empty()) {
+            n = n->children[0].get();
+            continue;
+        }
+        // A TemplateId here is either a real class template (done) or
+        // an alias template (out of scope, see above) — either way the
+        // walk stops.
+        if (n->kind != NodeKind::NameRef
+            && n->kind != NodeKind::QualifiedName) {
+            break;
+        }
+        const Declaration* d = n->resolved_decl;
+        if (!d && n->kind == NodeKind::QualifiedName
+            && !n->children.empty() && n->children.back()) {
+            d = n->children.back()->resolved_decl;
+        }
+        // A class Declaration has a scope of its own; only an alias
+        // (no scope, an alias ast_node) is followed.
+        if (!d || d->introduced_scope || !d->ast_node) break;
+        const Node& ad = *d->ast_node;
+        const Node* tgt = nullptr;
+        if (ad.kind == NodeKind::UsingAliasDecl && ad.children.size() >= 2) {
+            tgt = ad.children[1].get();
+        } else if (ad.kind == NodeKind::TypedefDecl && !ad.children.empty()) {
+            tgt = ad.children[0].get();
+        }
+        if (!tgt || tgt == n) break;
+        n = tgt;
+    }
+    return n;
+}
+
 // Resolve a class-TEMPLATE base to the scope of its INSTANTIATED
 // class. `struct DT : TB<int>` records the PRIMARY template's
 // Declaration in `derived->bases` (scope_builder's CB-211 base
@@ -421,7 +475,9 @@ Scope* instantiated_base_scope(const Declaration* derived,
     Scope* found = nullptr;
     auto try_spec = [&](const Node& bs) {
         if (found || bs.children.empty() || !bs.children[0]) return;
-        const Node& name = *bs.children[0];
+        // #1283 gap 4i — the base may be written through an alias.
+        const Node* peeled = peel_base_spec_alias(*bs.children[0]);
+        const Node& name = peeled ? *peeled : *bs.children[0];
         if (name.kind != NodeKind::TemplateId
             || name.children.empty() || !name.children[0]) {
             return;

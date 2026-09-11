@@ -1,0 +1,37 @@
+// #1283 gap 4i — the shape the behavioural test cannot assert: every
+// `auto&` initialised from a member INHERITED through an ALIAS-spelled
+// base is a TYPED reference. On the base commit each of these lowered
+// to `(Local rN (Reference ?))` — the half-type that still carries the
+// reference bit, so the program ran and the golden was the only way to
+// see the mapping had not happened.
+template <class U>
+struct Base {
+    U held[2];
+    U& operator[](int i) { return held[i]; }
+    U& at(int i) { return held[i]; }
+};
+
+using BaseD = Base<double>;
+typedef Base<double> BaseT;
+template <class X> using BaseA = Base<X>;
+using BaseDD = BaseD;
+namespace ns { using BaseN = Base<double>; }
+template <class X> using BaseOf = Base<X>;
+
+template <class T> struct V1 : BaseD { T tag; };
+template <class T> struct V2 : BaseT { T tag; };
+template <class T> struct V3 : BaseA<double> { T tag; };
+template <class T> struct V4 : BaseDD { T tag; };
+template <class T> struct V5 : ns::BaseN { T tag; };
+template <class T> struct V7 : BaseOf<T> { int tag; };
+
+int main() {
+    V1<int> a1; auto& r1 = a1[1];
+    V2<int> a2; auto& r2 = a2[1];
+    V3<int> a3; auto& r3 = a3[1];
+    V4<int> a4; auto& r4 = a4[1];
+    V5<int> a5; auto& r5 = a5[1];
+    V7<double> a7; auto& r7 = a7[1];
+    V1<int> a8; auto& r8 = a8.at(0);
+    return 0;
+}

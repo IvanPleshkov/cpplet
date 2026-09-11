@@ -1,0 +1,103 @@
+// #1283 gap 4i — an inherited member's return type must map from the
+// base's OWN specialization when the base is spelled through a type
+// ALIAS. Before the fix `Declaration::bases` recorded the ALIAS (no
+// class scope, no bases of its own), so no base walk could step
+// THROUGH it: `va[1]` / `va.at(1)` pinned no Declaration at all, the
+// CB-72 / gap-4d return-type mapping was never called, and `auto& av`
+// stayed undeduced — a half-typed `(Reference ?)` that still carried
+// the reference bit and so ran BY LUCK. The typed shape is pinned by
+// tests/unit/tree_ir/inherited_member_ret_through_base_alias; what
+// discriminates HERE is a use that needs the deduced type to BE
+// `double`: the explicit specialization `kind<double>` (prefix: 51).
+#include <memory>
+
+template <class U>
+struct Base {
+    U held[2];
+    U& operator[](int i) { return held[i]; }
+    U& at(int i) { return held[i]; }
+};
+
+using BaseD = Base<double>;                   // a using-alias
+typedef Base<double> BaseT;                   // a typedef
+template <class X> using BaseA = Base<X>;     // an alias template
+using BaseDD = BaseD;                         // an alias to an alias
+namespace ns { using BaseN = Base<double>; }  // an alias in a namespace
+template <class X> using BaseOf = Base<X>;    // dependent through an alias
+
+template <class T> struct V1 : BaseD { T tag; };
+template <class T> struct V2 : BaseT { T tag; };
+template <class T> struct V3 : BaseA<double> { T tag; };
+template <class T> struct V4 : BaseDD { T tag; };
+template <class T> struct V5 : ns::BaseN { T tag; };
+template <class T> struct V7 : BaseOf<T> { int tag; };
+
+template <class X> int kind(X&) { return 0; }
+template <> int kind<double>(double&) { return 1; }
+
+int main() {
+    // 1. a using-alias: the value must round-trip as a double AND the
+    //    deduced type must be `double`, not "undeduced".
+    V1<int> a1;
+    auto& r1 = a1[1];
+    r1 = 2.5;
+    if (a1[1] != 2.5) return 50;
+    if (kind(r1) != 1) return 51;
+
+    // 2. a typedef.
+    V2<int> a2;
+    auto& r2 = a2[1];
+    r2 = 2.5;
+    if (a2[1] != 2.5) return 52;
+    if (kind(r2) != 1) return 53;
+
+    // 3. an alias TEMPLATE with a concrete argument.
+    V3<int> a3;
+    auto& r3 = a3[1];
+    r3 = 2.5;
+    if (a3[1] != 2.5) return 54;
+    if (kind(r3) != 1) return 55;
+
+    // 4. an alias to an alias.
+    V4<int> a4;
+    auto& r4 = a4[1];
+    r4 = 2.5;
+    if (a4[1] != 2.5) return 56;
+    if (kind(r4) != 1) return 57;
+
+    // 5. an alias declared in a namespace and used qualified.
+    V5<int> a5;
+    auto& r5 = a5[1];
+    r5 = 2.5;
+    if (a5[1] != 2.5) return 58;
+    if (kind(r5) != 1) return 59;
+
+    // 6. an alias template whose argument is the DERIVED template's
+    //    own parameter — the base is reduced only per instance.
+    V7<double> a7;
+    auto& r7 = a7[1];
+    r7 = 2.5;
+    if (a7[1] != 2.5) return 60;
+    if (kind(r7) != 1) return 61;
+
+    // 7. a NAMED member beside the operator, same alias base.
+    V1<int> a8;
+    auto& r8 = a8.at(0);
+    r8 = 4.5;
+    if (a8.at(0) != 4.5) return 62;
+    if (kind(r8) != 1) return 63;
+
+    // 8. through a dereferenced smart pointer (the gap-4d receiver).
+    auto p = std::make_unique<V1<int>>();
+    auto& r9 = (*p)[0];
+    r9 = 3.5;
+    if ((*p)[0] != 3.5) return 64;
+    if (kind(r9) != 1) return 65;
+
+    // 9. a `decltype` copy of the deduced reference still binds.
+    decltype(r1) r10 = a1[0];
+    r10 = 7.5;
+    if (a1[0] != 7.5) return 66;
+
+    return 42;
+}
