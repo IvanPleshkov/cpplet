@@ -1,0 +1,77 @@
+// #984 — a class TEMPLATE carrying BOTH a member `operator==(const Box&)`
+// and a hidden friend `operator==(const Box&, int)` bound `Box<int> ==
+// Box<int>` to the FRIEND (a free 2-param `operator==` whose first
+// parameter is the receiver class), so two equal objects compared false.
+// The member's body and the friend's body return DISTINGUISHABLE answers.
+template<class T> struct Box {
+    T v;
+    bool operator==(const Box& o) const { return v == o.v; }
+    friend bool operator==(const Box& a, int x) { return a.v == x + 1000; }
+    Box next() const { Box r; r.v = v + 1; return r; }
+};
+template<class T> auto mk(T t) { Box<T> b; b.v = t; return b; }
+
+struct Plain {
+    int v;
+    bool operator==(const Plain& o) const { return v == o.v; }
+    friend bool operator==(const Plain& a, int x) { return a.v == x + 1000; }
+    Plain next() const { Plain r; r.v = v + 1; return r; }
+};
+
+template<class T> struct MemOnly {
+    T v;
+    bool operator==(const MemOnly& o) const { return v == o.v; }
+};
+
+template<class T> struct FriendOnly {
+    T v;
+    friend bool operator==(const FriendOnly& a, const FriendOnly& b) {
+        return a.v == b.v;
+    }
+};
+
+struct DBox : Box<int> {};
+
+int main() {
+    auto x = mk(3);
+    auto y = x.next();          // v == 4
+    // the MEMBER, all four value categories
+    if (!(y == y)) return 50;
+    if (!(x.next() == y)) return 51;
+    if (!(y == x.next())) return 52;
+    if (!(x.next() == x.next())) return 53;
+    if (x == y) return 54;       // 3 == 4 is false through the member
+    // the FRIEND, still reachable by ADL with an int right operand
+    if (y == 4) return 55;       // 4 == 1004 is false
+    if (!(y == -996)) return 56; // 4 == 4 is true
+    // the REVERSED (C++20) form of the friend
+    if (!(-996 == y)) return 57;
+    // `!=` synthesised from the member `==`
+    if (y != y) return 58;
+    if (!(x != y)) return 59;
+    // two instances of the same template, each against its own
+    Box<double> d; d.v = 2.5;
+    Box<double> e; e.v = 2.5;
+    if (!(d == e)) return 60;
+    e.v = 3.5;
+    if (d == e) return 61;
+    // the non-template shape (was always correct)
+    Plain p; p.v = 3;
+    Plain q = p.next();
+    if (!(q == q)) return 62;
+    if (!(q == -996)) return 63;
+    // member alone / hidden friend alone
+    MemOnly<int> m1; m1.v = 7;
+    MemOnly<int> m2; m2.v = 7;
+    if (!(m1 == m2)) return 64;
+    FriendOnly<int> f1; f1.v = 9;
+    FriendOnly<int> f2; f2.v = 9;
+    if (!(f1 == f2)) return 65;
+    f2.v = 10;
+    if (f1 == f2) return 66;
+    // a derived class of Box<int> compares through the inherited member
+    DBox db1; db1.v = 5;
+    DBox db2; db2.v = 5;
+    if (!(db1 == db2)) return 67;
+    return 42;
+}

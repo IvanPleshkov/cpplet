@@ -1,0 +1,16 @@
+// #984 — the IR binding of `Box<int> == Box<int>` must name the
+// INSTANCE's member `Box<int>::operator==`, not the instantiated hidden
+// friend `operator==(const Box<int>&, int)`, which the CB-84 free-operator
+// rescue used to match on name + first-parameter class alone.
+template<class T> struct Box {
+    T v;
+    bool operator==(const Box& o) const { return v == o.v; }
+    friend bool operator==(const Box& a, int x) { return a.v == x + 1000; }
+};
+int main() {
+    Box<int> a; a.v = 1;
+    Box<int> b; b.v = 1;
+    bool same = (a == b);
+    bool thou = (a == -999);
+    return (same && thou) ? 42 : 50;
+}

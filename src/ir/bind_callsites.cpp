@@ -861,7 +861,39 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
         // (it's collected as a free function from the instance's
         // body). Search module_->functions by name and a first-
         // param-class match against the LHS receiver. CB-84.
+        // #984 — the rescue below matches a FREE two-parameter
+        // `operator@` on name + first-parameter class alone, so a
+        // class template carrying BOTH a member `operator==(const
+        // Box&) const` and a hidden friend `operator==(const Box&,
+        // int)` bound `Box<int> == Box<int>` to the FRIEND: the
+        // instantiated friend is a free function named `operator==`
+        // with two params whose first is `const Box<int>&`, which is
+        // everything the match asked for, while the resolver had
+        // correctly pinned the MEMBER (whose instance copy the CB-40
+        // block further down finds). The two forms are told apart by
+        // what the PINNED declaration itself declares: a free
+        // operator writes both operands, a member writes only the
+        // right-hand one. So refuse the free rescue whenever the pin's
+        // own parameter list is known and is not the two-operand form;
+        // an unknown shape keeps the pre-#984 behaviour.
+        auto pinned_declares_two_params = [](const Declaration& d) -> int {
+            const Node* a = d.ast_node;
+            if (!a || a->children.size() < 3 || !a->children[2]) return -1;
+            const Node& pl = *a->children[2];
+            if (pl.kind != NodeKind::ParamList) return -1;
+            int count = 0;
+            for (const auto& c : pl.children) {
+                if (c && c->kind == NodeKind::ParamDecl) ++count;
+            }
+            return count;
+        };
         if (!target) {
+            const int pinned_arity = pinned_declares_two_params(*n.resolved_decl);
+            if (pinned_arity >= 0 && pinned_arity != 2) {
+                // A member pin (one explicit operand) — leave it to
+                // the CB-40 instance-method rescue below.
+                goto after_friend_rescue;
+            }
             NodePtr recv_t = infer_type(*n.children[0], st_,
                                          current_scope_);
             Class* lhs_cls = nullptr;
@@ -912,6 +944,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 }
             }
         }
+    after_friend_rescue:
         if (!target && n.resolved_decl->owning_scope
                 && n.resolved_decl->owning_scope->kind
                         == ScopeKind::Class) {
