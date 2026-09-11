@@ -1,0 +1,37 @@
+(Module
+  (Class V
+    (Field x (Int 32 signed))
+    (Methods ~V))
+  (Function getp
+    (Returns (Pointer (Struct V)))
+    (Param v (Pointer (Struct V)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef v))))))
+  (Function probe
+    (Returns (Int 32 signed))
+    (Param t (Pointer (Struct V)))
+    (Local p (Pointer (Struct V)))
+    (Body
+      (Block
+        (VarDecl p
+          (Ternary
+            (LValueToRValue
+              (VarRef t))
+            (Call getp
+              (LValueToRValue
+                (VarRef t)))
+            (NullPtrConst null)))
+        (Return
+          (LValueToRValue
+            (FieldAccess V.x
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef p)))))))))
+  (Function V::~V
+    (Returns (Void))
+    (Param this (Pointer (Struct V)))
+    (Body
+      (Block))))

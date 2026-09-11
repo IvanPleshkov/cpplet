@@ -1,0 +1,54 @@
+// [expr.cond]/7 -> [expr.type]/5.3: one arm a null pointer constant,
+// the other a pointer => the conditional has the OTHER arm's pointer
+// type. `infer_type`'s TernaryExpr arm knew only the arithmetic
+// ladder, so `auto* p = c ? q : nullptr;` deduced NOTHING and every
+// later use of `p` lowered to a Placeholder ("member-access on
+// non-class type: <untyped>.x"). The shape is cpplet's own
+// `exec_stmt` NsdmiInit arm (`auto* objp = thisv ? get_if(...)
+// : nullptr;`), 13 untyped operands from one declaration.
+struct V {
+    int x;
+};
+
+V* getp(V* v) { return v; }
+
+struct W {
+    int m;
+};
+
+int main() {
+    V v{7};
+    V* t = &v;
+
+    // 1. `auto*` with the pointer arm first.
+    auto* p = t ? getp(t) : nullptr;
+    if (!p) return 50;
+    if (p->x != 7) return 51;
+
+    // 2. the null arm FIRST — [expr.type]/5 is symmetric.
+    auto* q = t ? nullptr : getp(t);
+    if (q) return 52;
+
+    // 3. plain `auto` (no `*` in the declarator) deduces the pointer.
+    auto r = t ? getp(t) : nullptr;
+    if (!r) return 53;
+    if (r->x != 7) return 54;
+
+    // 4. a false condition still yields a usable pointer slot.
+    V* n = nullptr;
+    auto* s = n ? getp(n) : nullptr;
+    if (s) return 55;
+
+    // 5. pointer to a DIFFERENT class — the composite is that arm's
+    //    own type, not some shared `void*`.
+    W w{9};
+    W* wt = &w;
+    auto* u = wt ? wt : nullptr;
+    if (!u) return 56;
+    if (u->m != 9) return 57;
+
+    // 6. the conditional as a value, not only as an initializer.
+    if ((t ? getp(t) : nullptr)->x != 7) return 58;
+
+    return 42;
+}

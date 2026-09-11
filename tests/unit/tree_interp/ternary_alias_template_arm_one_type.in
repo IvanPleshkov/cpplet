@@ -1,0 +1,69 @@
+// [expr.cond]/7 first sentence: two arms of the SAME type give the
+// conditional that type. `infer_type`'s TernaryExpr arm peels an alias
+// NAME off each arm before comparing, but an ALIAS TEMPLATE
+// specialization is a `TemplateId`, not a NameRef, so the peel walked
+// straight past it — and that is the spelling EVERY `std::move` /
+// `std::forward` return type arrives in (`remove_reference_t<T>&&`).
+// `auto body = c ? mv(inner) : Box{};` therefore compared
+// `rem_ref_t<Box&>` against `Box`, `types_equal` said no, the
+// arithmetic ladder answers null for a class, and `body` — plus every
+// use of it — came back UNTYPED. The shape is cpplet's own
+// `namespace_decl` rule (`auto body = (idx == parts.size())
+// ? std::move(inner_body) : NodePtr{};`).
+struct Node {
+    int v;
+};
+
+template <class T>
+struct RemRef {
+    using type = T;
+};
+template <class T>
+struct RemRef<T&> {
+    using type = T;
+};
+template <class T>
+using rem_ref_t = typename RemRef<T>::type;
+
+template <class T>
+rem_ref_t<T>&& mv(T& t) {
+    return static_cast<rem_ref_t<T>&&>(t);
+}
+
+struct Box {
+    Node* p;
+    Box() : p(nullptr) {}
+    Box(Node* q) : p(q) {}
+};
+
+using BoxAlias = Box;
+
+int main() {
+    Node n{7};
+
+    // 1. the alias-template arm first, a default-constructed one second.
+    BoxAlias inner(&n);
+    unsigned idx = 1;
+    auto body = (idx == 1) ? mv(inner) : BoxAlias{};
+    if (!body.p) return 50;
+    if (body.p->v != 7) return 51;
+
+    // 2. the other order — the reduction is applied to BOTH arms.
+    BoxAlias inner2(&n);
+    auto body2 = (idx == 0) ? BoxAlias{} : mv(inner2);
+    if (!body2.p) return 52;
+    if (body2.p->v != 7) return 53;
+
+    // 3. the false branch really is taken, and the slot is typed.
+    BoxAlias inner3(&n);
+    auto body3 = (idx == 0) ? mv(inner3) : BoxAlias{};
+    if (body3.p) return 54;
+
+    // 4. both arms spelled through the alias template.
+    BoxAlias a4(&n);
+    BoxAlias b4(&n);
+    auto body4 = (idx == 1) ? mv(a4) : mv(b4);
+    if (body4.p->v != 7) return 55;
+
+    return 42;
+}

@@ -1,0 +1,14 @@
+// The Tree IR side of [expr.cond]/7 -> [expr.type]/5.3: with the
+// composite pointer type inferred, `auto* p = t ? getp(t) : nullptr;`
+// gives `p` a real `(Pointer (Struct V))` slot instead of `?`, and the
+// `p->x` below is a FieldAccess rather than a Placeholder.
+struct V {
+    int x;
+};
+
+V* getp(V* v) { return v; }
+
+int probe(V* t) {
+    auto* p = t ? getp(t) : nullptr;
+    return p->x;
+}

@@ -3089,6 +3089,40 @@ NodePtr infer_type(const Node& expr,
             t = peel_prvalue(std::move(t));
             e = peel_prvalue(std::move(e));
             if (!t || !e) return nullptr;
+            // The peels above reduce an alias NAME (`unwrap_alias`
+            // fires on a NameRef / QualifiedName). An ALIAS TEMPLATE
+            // specialization is a `TemplateId`, so they walk straight
+            // past it — and that is the spelling EVERY `std::move` /
+            // `std::forward` return type arrives in
+            // (`remove_reference_t<T>&&`). So the two arms of
+            // `auto body = c ? std::move(inner) : NodePtr{};` — the
+            // shape cpplet's own `namespace_decl` rule is written in —
+            // reached the comparison below as
+            // `remove_reference_t<unique_ptr<Node, default_delete<
+            // Node>>&>` against `unique_ptr<Node, default_delete<
+            // Node>>`: ONE type under two spellings, `types_equal`
+            // says no, the arithmetic ladder answers null for a class,
+            // and the whole conditional — hence the `auto` it
+            // initialises and every later use of `body` — came back
+            // UNTYPED. `try_reduce_alias_template_id` is the same
+            // reduction the registry key and `lower_type` already run
+            // (instantiate.cpp), bounded at 8 hops; re-peel afterwards
+            // because the alias target may itself be a reference /
+            // cv-qualified / another alias.
+            const auto reduce_alias_template_ids = [&st, &expr](NodePtr& ty) {
+                for (int i = 0; i < 8; ++i) {
+                    if (!ty || ty->kind != NodeKind::TemplateId) break;
+                    NodePtr reduced = try_reduce_alias_template_id(*ty, st);
+                    if (!reduced) break;
+                    ty = std::move(reduced);
+                    peel_arith_operand_type(ty, expr);
+                }
+            };
+            reduce_alias_template_ids(t);
+            reduce_alias_template_ids(e);
+            t = peel_prvalue(std::move(t));
+            e = peel_prvalue(std::move(e));
+            if (!t || !e) return nullptr;
             // [expr.cond]/7 first sentence: operands of the SAME type
             // give the conditional that type — the conversions never
             // run, so no promotion either. `c ? ch1 : ch2` is a `char`,
@@ -3125,13 +3159,42 @@ NodePtr infer_type(const Node& expr,
             if (t->kind != NodeKind::BuiltinType && types_equal(*t, *e)) {
                 return t;
             }
+            // [expr.cond]/7 → [expr.type]/5, the COMPOSITE POINTER
+            // TYPE, in the ONE shape where it is provable from the two
+            // arm types alone: exactly one arm is the `nullptr`
+            // sentinel (`BuiltinType(Nullptr)`, what the NullPtrLit arm
+            // of `infer_type` answers) and the other is a pointer or a
+            // pointer-to-member. [expr.type]/5.3 then makes the
+            // composite the OTHER arm's type — no conversion to choose,
+            // no cv-union to compute, no base to find. Without it
+            // `auto* p = c ? q : nullptr;` deduced NOTHING (the ladder
+            // below only knows arithmetic), so `p` reached the lowerer
+            // untyped and every use of it became a Placeholder —
+            // `!p` / `*p` / `p->m` (the `NsdmiInit` arm of cps_interp's
+            // own `exec_stmt`, 13 untyped operands from one `auto*`).
+            // Deliberately NOT widened to the cv-union / derived-to-
+            // base / `void*` arms of [expr.type]/5: each needs a
+            // conversion decision this function does not make, and a
+            // WRONG composite is worse than none — an argument with no
+            // inferable type is merely invisible to the ranker (CB-30),
+            // one with the wrong type outranks the right candidate.
+            const auto is_null_sentinel = [](const Node* n) {
+                return n && n->kind == NodeKind::BuiltinType
+                       && n->keyword_id == KeywordId::Nullptr;
+            };
+            const auto is_pointerish = [](const Node* n) {
+                return n && (n->kind == NodeKind::PointerType
+                             || n->kind == NodeKind::MemberPointerType);
+            };
+            if (is_null_sentinel(t.get()) && is_pointerish(e.get())) return e;
+            if (is_null_sentinel(e.get()) && is_pointerish(t.get())) return t;
             // Otherwise the usual arithmetic conversions decide, on the
             // one shared ladder. Anything they do not cover
-            // ([expr.cond]/4-6 — class conversions, the composite
-            // POINTER type) stays un-inferable rather than guessing one
-            // arm: `usual_arith_result_type` answers null there, which
-            // is exactly the behaviour every non-arithmetic conditional
-            // had before this arm existed.
+            // ([expr.cond]/4-6 — class conversions, the rest of the
+            // composite POINTER type) stays un-inferable rather than
+            // guessing one arm: `usual_arith_result_type` answers null
+            // there, which is exactly the behaviour every
+            // non-arithmetic conditional had before this arm existed.
             return usual_arith_result_type(*t, *e, expr);
         }
         case NodeKind::ParenExpr:
