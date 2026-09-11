@@ -211,6 +211,44 @@ NodePtr strip_top_reference(NodePtr t) {
     return t;
 }
 
+// True when a REDUCED type node cannot be spelled at the USE site.
+// The member-alias reducer below is shared with the registry-key
+// speller, which reads a key from INSIDE the instance: there a nested
+// class filed under its bare name (`Cont<int>::iterator` -> `It`) is a
+// perfectly good key. A deduced TYPE SLOT is read where the variable
+// is declared, and the qualification WAS the only spelling that
+// reached that name (#987 / #997 say the same from the lookup side) —
+// so a bare leaf that carries no pin, or one declared directly in a
+// CLASS scope, is refused and the alias spelling stands. Anything
+// else (a TemplateId, a builtin, a pointer to a namespace-scope
+// class — `allocator<T>::value_type -> T`, the shape this issue is
+// about) is adopted.
+bool reduced_leaf_is_unspellable(const Node& n) {
+    const Node* t = &n;
+    for (int peel = 0; t && peel < 8; ++peel) {
+        if (t->kind == NodeKind::ReferenceType
+            || t->kind == NodeKind::QualifiedType
+            || t->kind == NodeKind::PointerType) {
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        break;
+    }
+    if (!t) return true;
+    if (t->kind != NodeKind::NameRef
+        && t->kind != NodeKind::QualifiedName) {
+        return false;
+    }
+    const Declaration* d = t->resolved_decl;
+    if (t->kind == NodeKind::QualifiedName && !d && !t->children.empty()
+        && t->children.back()) {
+        d = t->children.back()->resolved_decl;
+    }
+    if (!d) return true;
+    return d->owning_scope
+        && d->owning_scope->kind == ScopeKind::Class;
+}
+
 // #1122 — reduce every alias-template id inside a freshly INFERRED
 // type, in place, before the deduction rules below look at its shape.
 //
@@ -242,9 +280,42 @@ void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st, int depth) {
     for (auto& c : slot->children) {
         reduce_inferred_alias_ids(c, st, depth + 1);
     }
-    if (slot->kind != NodeKind::TemplateId) return;
-    if (NodePtr reduced = try_reduce_alias_template_id(*slot, st)) {
-        slot = std::move(reduced);
+    if (slot->kind == NodeKind::TemplateId) {
+        if (NodePtr reduced = try_reduce_alias_template_id(*slot, st)) {
+            slot = std::move(reduced);
+        }
+        return;
+    }
+    // #1428 — the MEMBER-alias half of the same hazard, and the one
+    // `desugar_range_for` walks into on every container: a type
+    // inferred from an instantiated return slot can be spelled
+    // through an UNRELATED class's member alias. `vector<T>::begin()`
+    // returns `iterator` = `pointer` =
+    // `allocator_traits<allocator<T>>::pointer` = `allocator<T>::
+    // value_type*`, so `const auto& m = *__it_K;` stamped
+    // `const allocator<unique_ptr<A, default_delete<A>>>::value_type&`
+    // on the loop variable. That spelling lowers fine (lower_type.cpp
+    // reduces it) but the SEMANTIC side never re-asks: `infer_type`
+    // has no route from a member-alias QualifiedName to the class it
+    // names, so `*m` came back UNTYPED, `rank_args_vec` skipped its
+    // conversion check for that argument (CB-30), and a call with
+    // several same-arity candidates fell to the by-name rescue's
+    // source order — `pick(const B&, int)` won over
+    // `pick(const A&, int)` for an `A`. Same contract as the
+    // alias-template arm above: `reduce_member_alias_for_key` refuses
+    // a dependent shape (that would be the primary's own body) and a
+    // partially reduced one, so anything it cannot resolve is left
+    // byte-identical and this never guesses.
+    //
+    // ONE extra guard on top of that (`reduced_leaf_is_unspellable`
+    // above): the reducer is shared with the registry-key speller,
+    // which may drop a qualification this slot still needs.
+    if (slot->kind == NodeKind::QualifiedName) {
+        if (NodePtr reduced = reduce_member_alias_for_key(*slot, st)) {
+            if (!reduced_leaf_is_unspellable(*reduced)) {
+                slot = std::move(reduced);
+            }
+        }
     }
 }
 

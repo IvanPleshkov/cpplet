@@ -1,0 +1,54 @@
+// #1428 — the loop variable of a range-for over a std container was
+// typed through an UNRELATED class's MEMBER ALIAS.
+// `vector<T>::begin()` returns `iterator` = `pointer` =
+// `allocator_traits<allocator<T>>::pointer` = `allocator<T>::value_type*`,
+// so `desugar_range_for_loops`' `const auto& m = *__it_K;` deduced
+// `const allocator<unique_ptr<A, default_delete<A>>>::value_type&`.
+// `infer_type` has no route from a member-alias QualifiedName to the
+// class it names, so `*m` came back UNTYPED, `rank_args_vec` skipped
+// its conversion check (CB-30), and the call fell to the by-name
+// rescue's source order: `pick(const B&, int)`, declared FIRST, won
+// for an argument of type `A` and the interpreter trapped on
+// "cannot bind a reference to 'B' to an unrelated class value".
+// The same shape read through a plain `auto it = v.begin();`.
+#include <vector>
+#include <memory>
+
+struct A { int k = 1; };
+struct B { int k = 2; };
+
+// Declared in the order that makes source-order arity matching WRONG.
+int pick(const B& b, int z) { return 2; }
+int pick(const A& a, int z) { return 1; }
+
+int through_range_for(std::vector<std::unique_ptr<A>>& v) {
+    for (const auto& m : v) return pick(*m, 0);
+    return 0;
+}
+
+int through_explicit_iterator(std::vector<std::unique_ptr<A>>& v) {
+    auto it = v.begin();
+    const auto& m = *it;
+    return pick(*m, 0);
+}
+
+int through_value_element(std::vector<A>& v) {
+    for (const auto& m : v) return pick(m, 0);
+    return 0;
+}
+
+int main() {
+    std::vector<std::unique_ptr<A>> v;
+    v.push_back(std::unique_ptr<A>(new A()));
+    // 50 — the range-for desugar's loop variable
+    if (through_range_for(v) != 1) return 50;
+    // 51 — the same chain written by hand
+    if (through_explicit_iterator(v) != 1) return 51;
+    std::vector<A> w;
+    w.push_back(A());
+    // 52 — a by-value element (no unique_ptr hop)
+    if (through_value_element(w) != 1) return 52;
+    // 53 — the element itself still reads correctly
+    if (v[0]->k != 1) return 53;
+    return 42;
+}

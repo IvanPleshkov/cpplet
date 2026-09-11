@@ -97,12 +97,8 @@
         (TemplateId
           (NameRef Box -> Box@23:20)
           (TemplateArgList
-            (QualifiedName
-              (TemplateId
-                (NameRef Tr -> Tr@26:20)
-                (TemplateArgList
-                  (BuiltinType char)))
-              (NameRef p))))
+            (PointerType
+              (BuiltinType char))))
         (NameRef x)
         (CallExpr -> mk@27:1
           (QualifiedName -> mk@27:1
@@ -113,12 +109,9 @@
         (TemplateId
           (NameRef Box -> Box@23:20)
           (TemplateArgList
-            (QualifiedName
-              (TemplateId
-                (NameRef Tr -> Tr@31:20)
-                (TemplateArgList
-                  (BuiltinType char)))
-              (NameRef p))))
+            (PointerType
+              (PointerType
+                (BuiltinType char)))))
         (NameRef y)
         (CallExpr -> mk@32:1
           (QualifiedName -> mk@32:1
