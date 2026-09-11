@@ -2341,6 +2341,30 @@ private:
     IrNodePtr select_overload_by_target(
         const Node& n, const std::vector<const Declaration*>& cands);
 
+    // #1447 — the ONE route from "a name in expression position denotes
+    // a set of function declarations" to a `FuncAddr`. Three steps, in
+    // this order: a lone candidate decays straight ([conv.func]);
+    // otherwise [over.over] narrows the set with `overload_target_`;
+    // otherwise the CB-167 "declaration and definition are two
+    // `ir::Function`s" collapse of #1411 proves the set is ONE entity.
+    // Every step ends in `prefer_definition_over_declaration`, so the
+    // pointer names the body rather than the body-less twin. Returns
+    // null when nothing in `cands` answers — the caller keeps its own
+    // Placeholder. `lower_name_ref` (unqualified `&g`) and
+    // `lower_qualified_name` (qualified `&ns::g`) are the two callers;
+    // before #1447 only the first had any of this (#1052 — one
+    // predicate, not two drifting copies).
+    IrNodePtr lower_function_name_ref(
+        const Node& n, const std::vector<const Declaration*>& cands);
+
+    // #1447 — the function declarations a QualifiedName in expression
+    // position names: qualified lookup of the whole component path,
+    // filtered to `DeclKind::Function`. `pinned` is the resolver's own
+    // answer when it has one; it is used as the fallback (and is kept
+    // in the set) so a name the lookup cannot re-derive still lowers.
+    std::vector<const Declaration*> qualified_function_candidates(
+        const Node& n, const Declaration* pinned);
+
     // RAII setter for `overload_target_`. Nesting is fine: the previous
     // target is restored on scope exit, so `g(f)` inside an initializer
     // narrows its argument against `g`'s parameter, not the variable.

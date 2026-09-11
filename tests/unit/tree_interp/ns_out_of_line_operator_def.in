@@ -1,0 +1,86 @@
+// #1447 — an out-of-line NAMESPACE-scope OPERATOR definition
+// (`ns::P ns::operator+(ns::P, ns::P) { … }`). #1411 already collects
+// such a definition into the IR (the `qualifier_is_namespace` gate
+// takes an `OperatorName` leaf), so the body was there — but the CALL
+// SITE never reconciled it with the body-less declaration: the three
+// operator binders in bind_callsites.cpp ended at
+// `narrow_op_target_to_const_receiver` and, unlike `resolve_callee`,
+// never ran `prefer_definition_over_declaration` (CB-167). So `x + y`
+// emitted a `Call` to the declaration and trapped "function
+// 'operator+' has no body" — while the plain-function twin linked.
+// clang runs every check here.
+
+namespace ar {
+struct P { int v; };
+P operator+(P, P);
+P operator-(P);
+bool operator==(P, P);
+}
+ar::P ar::operator+(ar::P a, ar::P b) { return ar::P{a.v + b.v}; }
+ar::P ar::operator-(ar::P a) { return ar::P{-a.v}; }
+bool ar::operator==(ar::P a, ar::P b) { return a.v == b.v; }
+
+namespace st {
+struct S { int v; };
+struct O { int acc; };
+O& operator<<(O&, S);
+}
+st::O& st::operator<<(st::O& o, st::S s) { o.acc += s.v; return o; }
+
+namespace fr {
+struct P { int v; friend P operator*(P, P); };
+}
+fr::P fr::operator*(fr::P a, fr::P b) { return fr::P{a.v * b.v}; }
+
+namespace outer { namespace inner {
+struct P { int v; };
+P operator+(P, P);
+} }
+outer::inner::P outer::inner::operator+(outer::inner::P a,
+                                        outer::inner::P b) {
+    return outer::inner::P{a.v + b.v};
+}
+
+namespace sub {
+struct Box { int a[3]; int& operator[](int); };
+}
+int& sub::Box::operator[](int i) { return a[i]; }
+
+namespace mem {
+struct P { int v; P operator-() const; };
+}
+mem::P mem::P::operator-() const { return mem::P{-v}; }
+
+int main() {
+    // 1. binary `operator+` declared in the namespace, defined out of line
+    ar::P x{20}, y{22};
+    if ((x + y).v != 42) return 50;
+    // 2. the UNARY form through the same route
+    ar::P n{-42};
+    if ((-n).v != 42) return 51;
+    // 3. `operator==` out of line
+    ar::P e1{42}, e2{42}, e3{1};
+    if (!(e1 == e2)) return 52;
+    if (e1 == e3) return 53;
+    // 4. a stream-like `operator<<` returning a reference, chained
+    st::O o{0};
+    st::S s1{20}, s2{22};
+    o << s1 << s2;
+    if (o.acc != 42) return 54;
+    // 5. declared as a class FRIEND, defined out of line at
+    //    namespace scope
+    fr::P f1{6}, f2{7};
+    if ((f1 * f2).v != 42) return 55;
+    // 6. a NESTED namespace
+    outer::inner::P i1{20}, i2{22};
+    if ((i1 + i2).v != 42) return 56;
+    // 7. a MEMBER `operator[]` defined out of line — the subscript
+    //    binder, and a shape that already worked (no regression)
+    sub::Box b{{1, 42, 3}};
+    if (b[1] != 42) return 57;
+    // 8. a MEMBER unary operator defined out of line — must not
+    //    regress
+    mem::P m{-42};
+    if ((-m).v != 42) return 58;
+    return 42;
+}

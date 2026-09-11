@@ -2446,27 +2446,8 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
         // call case back to a known-callee `Call` so the
         // common path doesn't go indirect.
         if (d->kind == DeclKind::Function && d->ast_node) {
-            auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
-            if (it != fn_ast_to_ir_.end()) {
-                // #1411 — the name may be pinned to the body-less
-                // DECLARATION while the definition lives further down
-                // the TU (or, under `--program`, in another TU). A
-                // direct call already redirects (CB-167); the decayed
-                // pointer must too, or the indirect call traps with
-                // "function 'f' has no body".
-                Function* target =
-                    prefer_definition_over_declaration(it->second);
-                auto out = make_node(IrKind::FuncAddr, n);
-                out->callee = target;
-                std::vector<TypePtr> param_types;
-                param_types.reserve(target->params.size());
-                for (const auto& pv : target->params) {
-                    if (pv) param_types.push_back(pv->type);
-                }
-                TypePtr fn_t = module_->types.function_of(
-                    target->return_type, std::move(param_types));
-                out->type = module_->types.pointer_to(fn_t);
-                return out;
+            if (IrNodePtr fa = lower_function_name_ref(n, res.candidates)) {
+                return fa;
             }
         }
     }
@@ -2497,11 +2478,71 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
             "placeholder declarations are in scope ([basic.scope."
             "declarative]/4)");
     }
+    // #690 / #1411 — [over.over] with the context's target type, then
+    // the "declaration + definition are ONE entity" collapse. Both live
+    // in `lower_function_name_ref` since #1447, which is also what the
+    // QUALIFIED spelling `&ns::g` now reaches. Last resort, right
+    // before the Placeholder, so nothing that already resolves changes
+    // shape.
+    if (IrNodePtr fa = lower_function_name_ref(n, res.candidates)) {
+        return fa;
+    }
+    // #979 — name the identifier and whether lookup found candidates
+    // it couldn't pick between, or nothing at all, instead of a bare
+    // bucket.
+    std::string cand_desc = res.candidates.empty()
+        ? std::string("no decl")
+        : (std::to_string(res.candidates.size()) + " candidate"
+           + (res.candidates.size() == 1 ? "" : "s"));
+    return placeholder(n, "ambiguous or unresolved name: "
+        + std::string(n.text) + " (" + cand_desc + ")");
+}
+
+// #1447 — see the contract note on the declaration in lower_internal.h.
+IrNodePtr Lowerer::lower_function_name_ref(
+        const Node& n, const std::vector<const Declaration*>& cands) {
+    // Build the decayed pointer for a picked `ir::Function`
+    // ([conv.func]). One spelling, so the three arms below cannot
+    // drift in the function type they stamp.
+    auto decay = [&](Function* target) -> IrNodePtr {
+        // #1411 — the name may be pinned to the body-less DECLARATION
+        // while the definition lives further down the TU (or, under
+        // `--program`, in another TU). A direct call already redirects
+        // (CB-167); the decayed pointer must too, or the indirect call
+        // traps with "function 'f' has no body".
+        target = prefer_definition_over_declaration(target);
+        auto out = make_node(IrKind::FuncAddr, n);
+        out->callee = target;
+        std::vector<TypePtr> param_types;
+        param_types.reserve(target->params.size());
+        for (const auto& pv : target->params) {
+            if (pv) param_types.push_back(pv->type);
+        }
+        TypePtr fn_t = module_->types.function_of(
+            target->return_type, std::move(param_types));
+        out->type = module_->types.pointer_to(fn_t);
+        return out;
+    };
+    // One candidate: plain function-to-pointer decay. Both ordinary
+    // calls (`f(x)` — the picker downstream rewrites to a direct
+    // `Call`) and indirect uses (`int(*fp)(int) = f;`, `g(f);` where
+    // `g` takes a fn-ptr) flow through here; `lower_call_expr`
+    // collapses the direct-call case back to a known-callee `Call` so
+    // the common path doesn't go indirect.
+    if (cands.size() == 1) {
+        const Declaration* d = cands.front();
+        if (d && d->kind == DeclKind::Function && d->ast_node) {
+            auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
+            if (it != fn_ast_to_ir_.end() && it->second) {
+                return decay(it->second);
+            }
+        }
+        return nullptr;
+    }
     // #690 — [over.over]: the name is an overload set, but the context
     // supplies a function-pointer target type that selects exactly one
-    // of them (`int (*p)(double) = f;`). Last resort, right before the
-    // Placeholder, so nothing that already resolves changes shape.
-    if (auto picked = select_overload_by_target(n, res.candidates)) {
+    // of them (`int (*p)(double) = f;`).
+    if (IrNodePtr picked = select_overload_by_target(n, cands)) {
         return picked;
     }
     // #1411 — a function DECLARED and then DEFINED is ONE entity, but
@@ -2530,11 +2571,11 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
     // answer and it discriminates on the full function type (return
     // type included), so `int (*p)(int) = &rt;` over `a::rt`/`b::rt`
     // must reach it first.
-    if (res.candidates.size() > 1) {
+    {
         Function* pick = nullptr;
         bool one_entity = true;
         bool saw_definition = false;
-        for (const Declaration* c : res.candidates) {
+        for (const Declaration* c : cands) {
             if (!c || c->kind != DeclKind::Function || !c->ast_node) {
                 one_entity = false;
                 break;
@@ -2563,30 +2604,45 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
                 saw_definition = true;
             }
         }
-        if (one_entity && pick) {
-            Function* target = prefer_definition_over_declaration(pick);
-            auto out = make_node(IrKind::FuncAddr, n);
-            out->callee = target;
-            std::vector<TypePtr> param_types;
-            param_types.reserve(target->params.size());
-            for (const auto& pv : target->params) {
-                if (pv) param_types.push_back(pv->type);
-            }
-            TypePtr fn_t = module_->types.function_of(
-                target->return_type, std::move(param_types));
-            out->type = module_->types.pointer_to(fn_t);
-            return out;
-        }
+        if (one_entity && pick) return decay(pick);
     }
-    // #979 — name the identifier and whether lookup found candidates
-    // it couldn't pick between, or nothing at all, instead of a bare
-    // bucket.
-    std::string cand_desc = res.candidates.empty()
-        ? std::string("no decl")
-        : (std::to_string(res.candidates.size()) + " candidate"
-           + (res.candidates.size() == 1 ? "" : "s"));
-    return placeholder(n, "ambiguous or unresolved name: "
-        + std::string(n.text) + " (" + cand_desc + ")");
+    return nullptr;
+}
+
+// #1447 — see the contract note on the declaration in lower_internal.h.
+std::vector<const Declaration*> Lowerer::qualified_function_candidates(
+        const Node& n, const Declaration* pinned) {
+    std::vector<const Declaration*> out;
+    auto keep = [&](const Declaration* d) {
+        if (!d || d->kind != DeclKind::Function || !d->ast_node) return;
+        for (const Declaration* have : out) {
+            if (have == d) return;
+        }
+        out.push_back(d);
+    };
+    // Qualified lookup of the whole component path — `ns::g`,
+    // `a::b::g`. Every component must be a plain NameRef: a TemplateId
+    // head (`ns::t<int>`) or a decltype-qualifier is a different
+    // question and stays with the existing routes.
+    LookupRequest req;
+    bool plain_path = !n.children.empty();
+    for (const auto& c : n.children) {
+        if (!c || c->kind != NodeKind::NameRef) { plain_path = false; break; }
+        req.path.push_back(c->text);
+    }
+    if (plain_path && req.path.size() >= 2) {
+        req.from_scope = current_scope_ ? current_scope_ : &st_.root();
+        req.kind = LookupKind::Ordinary;
+        req.tu = n.tu_index;
+        LookupResult res = lookup(st_, req);
+        for (const Declaration* d : res.candidates) keep(d);
+    }
+    // The resolver's own pin is kept in the set (and is the whole set
+    // when the walk above found nothing): a name the re-lookup cannot
+    // reproduce — an instantiated member, a using-declaration's target
+    // — must still decay exactly as it did before this route existed.
+    keep(pinned);
+    return out;
 }
 
 // [over.over] — narrow an overload set with the destination type.
@@ -2866,6 +2922,21 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             if (!d) d = find_member_in_bases(cur_cls, leaf_n.text);
         }
     }
+    // #1447 — a QUALIFIED function name in expression position whose
+    // resolver pin is EMPTY. `namespace ns { int g(int); }` plus
+    // `namespace ns { int g(int v) { … } }` is one entity spelled by
+    // two declarations, so ordinary resolution reads `ns::g` as
+    // ambiguous and pins nothing; the class-scope chain walk above
+    // never applies (the qualifier is a namespace) and `&ns::g`
+    // Placeholdered with "qualified-name: unresolved" while the
+    // UNQUALIFIED twin linked through #1411. Hand the set qualified
+    // lookup finds to the SAME [over.over] + one-entity route.
+    if (!d) {
+        if (IrNodePtr fa = lower_function_name_ref(
+                n, qualified_function_candidates(n, nullptr))) {
+            return fa;
+        }
+    }
     if (!d) return placeholder(n, "qualified-name: unresolved");
     if (d->kind == DeclKind::Enumerator) {
         auto out = make_node(IrKind::IntConst, n);
@@ -2989,22 +3060,24 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     // Function name in expression position via QualifiedName —
     // `&std::foo` / `auto fp = std::foo;`. Same function-to-pointer
     // decay as the NameRef path, just reached through QualifiedName.
+    //
+    // #1447 — through the SAME route since this issue, so the three
+    // things the unqualified spelling has always done happen here too:
+    // [over.over] against the target type, the #1411 one-entity
+    // collapse, and `prefer_definition_over_declaration`. The pin here
+    // is routinely the body-less DECLARATION (`namespace ns { int
+    // g(int); }` + `int ns::g(int v) { … }`), which decayed to a
+    // pointer that trapped "function 'g' has no body" on the call.
     if (d->kind == DeclKind::Function && d->ast_node) {
-        auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
-        if (it != fn_ast_to_ir_.end()) {
-            Function* target = it->second;
-            auto out = make_node(IrKind::FuncAddr, n);
-            out->callee = target;
-            std::vector<TypePtr> param_types;
-            param_types.reserve(target->params.size());
-            for (const auto& pv : target->params) {
-                if (pv) param_types.push_back(pv->type);
-            }
-            TypePtr fn_t = module_->types.function_of(
-                target->return_type, std::move(param_types));
-            out->type = module_->types.pointer_to(fn_t);
-            return out;
+        if (IrNodePtr fa = lower_function_name_ref(
+                n, qualified_function_candidates(n, d))) {
+            return fa;
         }
+        // The wider set answered nothing — two entities the target
+        // type cannot tell apart, say. The resolver's own pin is still
+        // an answer, and it is the one this arm gave before #1447;
+        // never lose it to the Placeholder below.
+        if (IrNodePtr fa = lower_function_name_ref(n, {d})) return fa;
     }
     // Future kinds (Type-via-conversion) plug in here. For now,
     // fall back to a placeholder so the failure is loud and

@@ -1,0 +1,65 @@
+// #1447 — a QUALIFIED address-of `&ns::g` where the declaration and
+// the definition are two `ir::Function`s (CB-167). The unqualified
+// twin (`using namespace ns; &g`) links through #1411's route in
+// `lower_name_ref`; the qualified spelling took `lower_qualified_name`,
+// which never reached [over.over] or
+// `prefer_definition_over_declaration` — so it Placeholdered with
+// "qualified-name: unresolved" (nothing pinned: the resolver reads two
+// declarations of one name as ambiguous) or, with an out-of-line
+// definition, decayed the body-less DECLARATION and trapped
+// "function 'g' has no body". clang runs every check here.
+
+namespace decl_then_def { int g(int); }
+namespace decl_then_def { int g(int v) { return v + 1; } }
+
+namespace def_then_decl { int g(int v) { return v + 2; } }
+namespace def_then_decl { int g(int); }
+
+namespace out_of_line { int g(int); }
+int out_of_line::g(int v) { return v + 3; }
+
+namespace over_set { int pick(int); double pick(double); }
+int over_set::pick(int v) { return v + 4; }
+double over_set::pick(double v) { return v + 5.0; }
+
+namespace outer { namespace inner { int g(int); } }
+int outer::inner::g(int v) { return v + 6; }
+
+struct C { static int sf(int); int m(int v) { return v + 8; } };
+int C::sf(int v) { return v + 7; }
+
+int main() {
+    // 1. declaration then definition, both inside the namespace
+    int (*p1)(int) = &decl_then_def::g;
+    if (p1(41) != 42) return 50;
+    // 2. definition BEFORE the declaration
+    int (*p2)(int) = &def_then_decl::g;
+    if (p2(40) != 42) return 51;
+    // 3. out-of-line definition at global scope
+    int (*p3)(int) = &out_of_line::g;
+    if (p3(39) != 42) return 52;
+    // 4. an overload SET picked by the target type ([over.over])
+    int (*p4)(int) = &over_set::pick;
+    if (p4(38) != 42) return 53;
+    // 5. the other arm of the same set
+    double (*p5)(double) = &over_set::pick;
+    if (p5(37.0) != 42.0) return 54;
+    // 6. a NESTED namespace qualifier
+    int (*p6)(int) = &outer::inner::g;
+    if (p6(36) != 42) return 55;
+    // 7. a class STATIC member — must not regress (a different
+    //    qualifier kind through the same arm)
+    int (*p7)(int) = &C::sf;
+    if (p7(35) != 42) return 56;
+    // 8. a pointer to MEMBER function — a different node kind
+    //    entirely; must not regress
+    int (C::*p8)(int) = &C::m;
+    C c;
+    if ((c.*p8)(34) != 42) return 57;
+    // 9. the address WITHOUT the `&` (plain function-to-pointer decay)
+    int (*p9)(int) = decl_then_def::g;
+    if (p9(41) != 42) return 58;
+    // 10. the same pointer used as a call argument, not an initializer
+    if (p1(41) + p2(40) != 84) return 59;
+    return 42;
+}

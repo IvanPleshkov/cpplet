@@ -1,0 +1,4 @@
+# aux_1447_qualified_fn.cpp is TU 1 (declarations + the qualified uses),
+# this .in is TU 2 (both out-of-line definitions). #1447.
+--program
+tests/unit/program/aux_1447_qualified_fn.cpp

@@ -1,0 +1,31 @@
+// #1447 — TU 2. `ns::g` and the `ns::h` overload pair are declared in
+// both TUs and DEFINED here, out of line; TU 1 takes the QUALIFIED
+// address of each. The merged program holds several body-less twins
+// beside each definition (CB-167), and the qualified spelling never
+// reached the reconciliation the unqualified one got in #1411 — it
+// Placeholdered with "qualified-name: unresolved" and trapped.
+// clang links and runs this at 42.
+
+namespace ns {
+int g(int);
+int h(int);
+double h(double);
+}
+
+int ns::g(int v) { return v + 1; }
+int ns::h(int v) { return v + 2; }
+double ns::h(double v) { return v + 2.0; }
+
+int tu1_takes_qualified_pointer();
+int tu1_picks_overload_by_target();
+
+int main() {
+    if (tu1_takes_qualified_pointer() != 42) return 50;  // 1. &ns::g in TU 1
+    int (*p)(int) = &ns::g;
+    if (p(41) != 42) return 51;                          // 2. &ns::g here
+    if (ns::g(41) != 42) return 52;                      // 3. the direct call
+    if (tu1_picks_overload_by_target() != 42) return 53; // 4. [over.over] in TU 1
+    int (*q)(int) = &ns::h;
+    if (q(40) != 42) return 54;                          // 5. the int arm here
+    return 42;
+}

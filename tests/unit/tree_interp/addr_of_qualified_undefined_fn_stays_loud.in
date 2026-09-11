@@ -1,0 +1,16 @@
+// #1447 control — the #1411 home_scope rule must survive the new
+// QUALIFIED route. `ns::g` is DECLARED and never defined; a same-named
+// `other::g` IS defined. `&ns::g` must NOT link to the unrelated twin's
+// body: `same_signature` compares `Function::home_scope`, so the two
+// are two entities and `prefer_definition_over_declaration` refuses.
+// clang rejects this program at LINK time ("undefined symbol
+// ns::g(int)"); cpplet traps loudly at run time instead. A silent 7
+// (the other namespace's body) is the failure this pins.
+
+namespace ns { int g(int); }
+namespace other { int g(int) { return 7; } }
+
+int main() {
+    int (*p)(int) = &ns::g;
+    return p(41);
+}

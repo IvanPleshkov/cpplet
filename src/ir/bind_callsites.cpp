@@ -1097,8 +1097,16 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
     }
     // #1239 — a member binary operator takes the LHS as its implicit
     // object argument (arity 1: the RHS is the only explicit param).
-    return narrow_op_target_to_const_receiver(target, n,
-                                              /*call_arg_count=*/1);
+    // #1447 — and then the CB-167 reunion, exactly as `resolve_callee`
+    // ends: an operator DECLARED in its namespace and DEFINED out of
+    // line (`namespace ns { P operator+(P, P); }` + `ns::P ns::
+    // operator+(…) { … }`) is two `ir::Function`s, the resolver pins
+    // the body-less one, and `x + y` emitted a `Call` to it — "function
+    // 'operator+' has no body". Ordinary calls have redirected since
+    // CB-167; only the operator binders never did.
+    return prefer_definition_over_declaration(
+        narrow_op_target_to_const_receiver(target, n,
+                                           /*call_arg_count=*/1));
 }
 
 // #647 — [class.copy.assign]/1 + [over.match.oper]/3: a class's OWN
@@ -1988,8 +1996,12 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
         n.kind == NodeKind::PostfixUnaryOp
         && (n.punct_id == PunctuatorId::PlusPlus
              || n.punct_id == PunctuatorId::MinusMinus);
-    return narrow_op_target_to_const_receiver(target, n,
-                                              postfix_form ? 1 : 0);
+    // #1447 — the CB-167 declaration/definition reunion, as in
+    // `resolve_binary_op_target`: a unary `ns::operator-` declared in
+    // the namespace and defined out of line is two `ir::Function`s.
+    return prefer_definition_over_declaration(
+        narrow_op_target_to_const_receiver(target, n,
+                                           postfix_form ? 1 : 0));
 }
 
 // Two-pass refactor (slice 5 — member-call pinned target).
@@ -2034,8 +2046,10 @@ Function* Lowerer::resolve_subscript_target(const Node& n) {
     // #1239 — `a[i]` takes `a` as the implicit object argument; the
     // explicit arity is the index count (one per child after the base,
     // C++23 multi-index included).
-    return narrow_op_target_to_const_receiver(
-        it->second, n, static_cast<int>(n.children.size()) - 1);
+    // #1447 — plus the CB-167 reunion, as in the other two binders.
+    return prefer_definition_over_declaration(
+        narrow_op_target_to_const_receiver(
+            it->second, n, static_cast<int>(n.children.size()) - 1));
 }
 
 }  // namespace detail

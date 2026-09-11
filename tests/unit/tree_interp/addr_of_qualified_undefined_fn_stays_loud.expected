@@ -1,0 +1,2 @@
+cpplet: cps-interp: function 'g' has no body (near 15:12)
+  #0 main called from <entry>
