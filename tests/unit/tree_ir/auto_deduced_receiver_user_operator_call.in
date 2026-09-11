@@ -1,0 +1,32 @@
+// #1008 — the IR shape: a class-typed member reached through an
+// `auto`-deduced smart pointer must lower `==` to a `Call` to the
+// user operator, never to a builtin `BinaryOp Eq` over two structs.
+// No std/ include: the same bare-NameRef TemplateId head an `auto`
+// deduction writes is produced here by `mk<P>()` in a namespace.
+namespace ns {
+
+struct V { int x; };
+bool operator==(const V& a, const V& b) { return a.x == b.x; }
+
+template <class T>
+struct Ptr {
+    T* p;
+    T* operator->() const { return p; }
+    T& operator*() const { return *p; }
+};
+
+template <class T>
+Ptr<T> mk(T* raw) { return Ptr<T>{raw}; }
+
+}  // namespace ns
+
+struct P { ns::V v; };
+
+int main() {
+    P storage{ns::V{7}};
+    auto p = ns::mk(&storage);
+    ns::V w{7};
+    if (!(p->v == w)) return 50;
+    if (!((*p).v == w)) return 51;
+    return 42;
+}

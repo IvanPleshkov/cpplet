@@ -1,0 +1,85 @@
+// #1008 — an `auto` variable deduced from a function-template call
+// returning a class-template instance (`std::make_unique<P>(…)`) got a
+// deduced type node whose TemplateId head is a BARE NameRef, which no
+// namespaced lookup retry in `infer_type`'s MemberAccess cascade could
+// reach. `infer_type(p->n_)` answered null, `operand_is_class_typed`
+// said "not a class", `resolve_operator` cleared the free-operator
+// candidate set and `p->n_ == "main"` lowered to a BUILTIN struct
+// compare that silently answered false. Spelling the same variable
+// `std::unique_ptr<P> p = …` always worked.
+#include <memory>
+#include <string_view>
+#include <string>
+#include <utility>
+
+struct P {
+    std::string_view n_;
+    explicit P(std::string_view n) : n_(n) {}
+    int k = 3;
+};
+
+struct V {
+    int x;
+    bool operator==(const V& o) const { return x == o.x; }
+};
+
+struct W { int x; };
+bool operator==(const W& a, const W& b) { return a.x == b.x; }
+
+struct Q {
+    V v;
+    W w;
+    std::string s;
+    Q() : v{7}, w{9}, s("hi") {}
+};
+
+std::unique_ptr<P> make_p() { return std::make_unique<P>(std::string_view("main")); }
+
+int main() {
+    // the issue's four checks
+    auto p = std::make_unique<P>(std::string_view("main"));
+    if (p->k != 3) return 50;
+    if (p->n_.size() != 4) return 51;
+    std::string_view lit = "main";
+    if (!(p->n_ == lit)) return 52;
+    if (!(p->n_ == "main")) return 53;
+
+    // ==, != and < on the string_view member through the `auto` pointer
+    if (p->n_ != "main") return 54;
+    if (p->n_ == "mainx") return 55;
+    if (!(p->n_ < "maio")) return 56;
+    // the same through `(*p).n_`
+    if (!((*p).n_ == "main")) return 57;
+
+    // through `auto& r = *p`
+    auto& r = *p;
+    if (!(r.n_ == "main")) return 58;
+
+    // through `auto q = std::move(p)`
+    auto q = std::move(p);
+    if (!(q->n_ == "main")) return 59;
+
+    // `auto` from a function returning unique_ptr<P> by value
+    auto f = make_p();
+    if (!(f->n_ == "main")) return 60;
+
+    // a const auto
+    const auto c = std::make_unique<P>(std::string_view("main"));
+    if (!(c->n_ == "main")) return 61;
+
+    // a user class with operator== as a MEMBER, and a prvalue RHS
+    auto qq = std::make_unique<Q>();
+    if (!(qq->v == V{7})) return 62;
+    if (qq->v == V{8}) return 63;
+    // a FREE operator== found by ADL
+    if (!(qq->w == W{9})) return 64;
+    // a std::string member against a literal
+    if (!(qq->s == "hi")) return 65;
+    if (qq->s != "hi") return 66;
+
+    // std::make_shared through `auto`
+    auto sp = std::make_shared<P>(std::string_view("main"));
+    if (!(sp->n_ == "main")) return 67;
+
+    return 42;
+}

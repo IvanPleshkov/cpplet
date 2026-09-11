@@ -842,6 +842,23 @@ const Declaration* resolve_class_decl_for_type(
         }
         return nullptr;
     };
+    // #1008 — same rule as the MemberAccess cascade in `infer_type`:
+    // an `auto`-deduced type node spells its TemplateId head as a BARE
+    // NameRef pinned at the primary template, so ordinary lookup from
+    // the USE site cannot see an instance filed in the template's own
+    // namespace. The pin carries that namespace; retry from it, never
+    // in preference to a use-site hit.
+    const Scope* head_pin_scope = nullptr;
+    if (!t->children.empty() && t->children[0]
+        && t->children[0]->kind == NodeKind::NameRef
+        && t->children[0]->resolved_decl
+        && t->children[0]->resolved_decl->kind == DeclKind::Type
+        && t->children[0]->resolved_decl->owning_scope
+        && t->children[0]->resolved_decl->owning_scope->kind
+                == ScopeKind::Namespace
+        && t->children[0]->resolved_decl->owning_scope != scope) {
+        head_pin_scope = t->children[0]->resolved_decl->owning_scope;
+    }
     auto by_key = [&](const std::string& key) -> const Declaration* {
         LookupRequest req;
         req.path = {st.intern(key)};
@@ -851,7 +868,13 @@ const Declaration* resolve_class_decl_for_type(
         // is filed in the GLOBAL namespace's tree, so the walk starts
         // there. `is_global_qualified_name` reads a TemplateId's HEAD.
         apply_global_qualifier(st, *t, req);
-        return pick_concrete(lookup(st, req));
+        if (const Declaration* d = pick_concrete(lookup(st, req))) return d;
+        if (!head_pin_scope) return nullptr;
+        LookupRequest alt;
+        alt.path = {st.intern(key)};
+        alt.from_scope = const_cast<Scope*>(head_pin_scope);
+        alt.kind = LookupKind::Ordinary;
+        return pick_concrete(lookup(st, alt));
     };
     static const bool dbg = std::getenv("CPPLET_DBG_PEEL") != nullptr;
     std::string key;
@@ -3748,13 +3771,61 @@ NodePtr infer_type(const Node& expr,
             // back to a qualified path [ns..., W<int, 8>] when
             // the unqualified lookup misses — the instantiator
             // parks specs in the primary's owning namespace. CB-86.
+            // #1008 — the receiver's declared type node may name its
+            // template with a BARE NameRef head that ordinary lookup
+            // from THIS scope cannot see. That is what `auto`
+            // deduction writes: `auto p = std::make_unique<P>(…)`
+            // stamps `unique_ptr<P>` with the head pinned to
+            // `std::unique_ptr` but spelled unqualified, while the
+            // hand-written `std::unique_ptr<P> p = …` keeps the
+            // QualifiedName every namespaced retry below reads. So the
+            // whole cascade missed on the `auto` spelling only, and
+            // `infer_type` answered null — which made
+            // `operand_is_class_typed` false at `p->n_ == "main"`,
+            // cleared the free-operator candidate set in
+            // `resolve_operator`, and silently lowered a BUILTIN
+            // `BinaryOp Eq` over two `basic_string_view` structs.
+            //
+            // The pin IS the missing qualification: the primary
+            // template's Declaration knows the namespace it lives in,
+            // and the instance is filed in that same namespace scope.
+            // Retry every key shape from THERE when the use-site
+            // lookup misses — one place, so all the spellings below
+            // inherit it, and never in preference to a use-site hit.
+            const Scope* head_pin_scope = nullptr;
+            {
+                const Node* head =
+                    (base->kind == NodeKind::TemplateId
+                     && !base->children.empty() && base->children[0])
+                        ? base->children[0].get()
+                        : nullptr;
+                if (head && head->kind == NodeKind::NameRef
+                    && head->resolved_decl
+                    && head->resolved_decl->kind == DeclKind::Type
+                    && head->resolved_decl->owning_scope
+                    && head->resolved_decl->owning_scope->kind
+                            == ScopeKind::Namespace
+                    && head->resolved_decl->owning_scope != scope) {
+                    head_pin_scope = head->resolved_decl->owning_scope;
+                }
+            }
             auto try_lookup = [&](std::vector<std::string_view> path)
                                   -> LookupResult {
                 LookupRequest r;
-                r.path = std::move(path);
+                r.path = path;
                 r.from_scope = const_cast<Scope*>(scope);
                 r.kind = LookupKind::Ordinary;
-                return lookup(st, r);
+                LookupResult out = lookup(st, r);
+                if (head_pin_scope
+                    && (!out.found_any() || out.is_ambiguous)) {
+                    LookupRequest r2;
+                    r2.path = std::move(path);
+                    r2.from_scope = const_cast<Scope*>(head_pin_scope);
+                    r2.kind = LookupKind::Ordinary;
+                    LookupResult alt = lookup(st, r2);
+                    if (alt.found_any() && !alt.is_ambiguous) return alt;
+                }
+                return out;
             };
             std::vector<std::string_view> unqualified =
                 !qualified_path.empty()

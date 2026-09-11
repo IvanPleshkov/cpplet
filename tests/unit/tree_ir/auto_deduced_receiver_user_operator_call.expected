@@ -1,0 +1,143 @@
+(Module
+  (Class ns::V
+    (Field x (Int 32 signed))
+    (Methods ~V))
+  (Class P
+    (Field v (Struct ns::V))
+    (Methods ~P))
+  (Class ns::Ptr<P>
+    (Field p (Pointer (Struct P)))
+    (Methods operator-> operator* ~ns::Ptr<P>))
+  (Function operator==
+    (Returns (Bool))
+    (Param a (Reference (Struct ns::V)))
+    (Param b (Reference (Struct ns::V)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess ns::V.x
+                (VarRef a)))
+            (LValueToRValue
+              (FieldAccess ns::V.x
+                (VarRef b))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local storage (Struct P))
+    (Local p (Struct ns::Ptr<P>))
+    (Local w (Struct ns::V))
+    (Body
+      (Block
+        (Block
+          (VarDecl storage)
+          (ExprStmt
+            (Assign
+              (FieldAccess P.v
+                (VarRef storage))
+              (Construct ns::V
+                (IntConst 7)))))
+        (VarDecl p
+          (Call mk<P>
+            (UnaryOp AddrOf
+              (VarRef storage))))
+        (Block
+          (VarDecl w)
+          (ExprStmt
+            (Assign
+              (FieldAccess ns::V.x
+                (VarRef w))
+              (IntConst 7))))
+        (If
+          (UnaryOp LogicalNot
+            (Call operator==
+              (UnaryOp AddrOf
+                (FieldAccess P.v
+                  (UnaryOp Deref
+                    (Call operator->
+                      (UnaryOp AddrOf
+                        (VarRef p))))))
+              (UnaryOp AddrOf
+                (VarRef w))))
+          (Return
+            (IntConst 50)))
+        (If
+          (UnaryOp LogicalNot
+            (Call operator==
+              (UnaryOp AddrOf
+                (FieldAccess P.v
+                  (Call operator*
+                    (UnaryOp AddrOf
+                      (VarRef p)))))
+              (UnaryOp AddrOf
+                (VarRef w))))
+          (Return
+            (IntConst 51)))
+        (Return
+          (IntConst 42))
+        (Cleanup
+          (ExprStmt
+            (Call ~V
+              (UnaryOp AddrOf
+                (VarRef w))))
+          (ExprStmt
+            (Call ~ns::Ptr<P>
+              (UnaryOp AddrOf
+                (VarRef p))))
+          (ExprStmt
+            (Call ~P
+              (UnaryOp AddrOf
+                (VarRef storage))))))))
+  (Function mk<P>
+    (Returns (Struct ns::Ptr<P>))
+    (Param raw (Pointer (Struct P)))
+    (Body
+      (Block
+        (Return
+          (Construct ns::Ptr<P>
+            (LValueToRValue
+              (VarRef raw)))))))
+  (Function ns::Ptr<P>::operator->
+    (Returns (Pointer (Struct P)))
+    (Param this (Pointer (Struct ns::Ptr<P>)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess ns::Ptr<P>.p
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function ns::Ptr<P>::operator*
+    (Returns (Reference (Struct P)))
+    (Param this (Pointer (Struct ns::Ptr<P>)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (FieldAccess ns::Ptr<P>.p
+                  (UnaryOp Deref
+                    (VarRef this))))))))))
+  (Function ns::V::~V
+    (Returns (Void))
+    (Param this (Pointer (Struct ns::V)))
+    (Body
+      (Block)))
+  (Function P::~P
+    (Returns (Void))
+    (Param this (Pointer (Struct P)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~V
+            (UnaryOp AddrOf
+              (FieldAccess P.v
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function ns::Ptr<P>::~ns::Ptr<P>
+    (Returns (Void))
+    (Param this (Pointer (Struct ns::Ptr<P>)))
+    (Body
+      (Block)))
+  (Entry main))
