@@ -7,11 +7,12 @@
 // `#include <string>`. Exercise the int_type-typed members of all five
 // specialisations so the alias has to resolve for real.
 //
-// `eof()` of the char8_t / char16_t / char32_t specialisations is
-// spelled `(int_type)-1` — a C-style cast to a CLASS-SCOPE alias, which
-// cpplet still lowers to `ambiguous or unresolved name: int_type` (an
-// independent parser gap, filed separately). `not_eof` calls `eof()`,
-// so those three are covered here through the members that do not.
+// #1472 — `eof()` of the char8_t / char16_t / char32_t specialisations
+// is spelled `(int_type)-1`, a C-style cast to a CLASS-SCOPE alias
+// applied to a SIGNED operand. That lowered to `ambiguous or unresolved
+// name: int_type` and trapped, so when this test was written those
+// three were reachable only through the members that do not call
+// `eof()`. They are covered directly now — the last block below.
 
 #include <string>
 
@@ -53,6 +54,26 @@ int main() {
     if (i32 != 69u) return 69;
     if (std::char_traits<char32_t>::to_char_type(i32) != U'E') return 70;
     if (!std::char_traits<char32_t>::eq_int_type(i32, i32)) return 71;
+
+    // #1472 — the three `(int_type)-1` spellings of `eof()`, and
+    // `not_eof`, which calls it. `int_type` is `unsigned int` /
+    // `uint_least16_t` / `uint_least32_t`, so each eof() is that
+    // type's all-ones value, not -1. The cast type is written through
+    // a local alias: `(std::char_traits<char16_t>::int_type)-1` — a
+    // qualified name whose QUALIFIER is a template-id — is a separate,
+    // still-open gap and would not discriminate this fix.
+    using T8 = std::char_traits<char8_t>;
+    using T16 = std::char_traits<char16_t>;
+    using T32 = std::char_traits<char32_t>;
+    if (T8::eof() != (T8::int_type)-1) return 72;
+    if (T16::eof() != (T16::int_type)-1) return 73;
+    if (T32::eof() != (T32::int_type)-1) return 74;
+    if (T8::not_eof(i8) != i8) return 75;
+    if (T8::not_eof(T8::eof()) != 0) return 76;
+    if (T16::not_eof(i16) != i16) return 77;
+    if (T16::not_eof(T16::eof()) != 0) return 78;
+    if (T32::not_eof(i32) != i32) return 79;
+    if (T32::not_eof(T32::eof()) != 0) return 80;
 
     return 42;
 }

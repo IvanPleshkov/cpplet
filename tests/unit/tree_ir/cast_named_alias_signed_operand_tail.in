@@ -1,0 +1,27 @@
+// #1472 — the operand EXTENT of `(T) - x * y`.
+//
+// [expr.cast]/4: a cast operand is a cast-expression, so a
+// multiplicative tail binds OUTSIDE the cast — `(T)-x*y` is
+// `((T)(-x))*y`, never `(T)(-(x*y))` — while the VALUE reading of the
+// same five tokens is `a-(x*y)`. The parser cannot tell the two apart
+// without lookup, so `cast-unary-ambig` builds BOTH and the resolver
+// collapses; the discriminating fact this golden pins is that each
+// alternative owns its OWN operand extent.
+//
+// `narrow`'s body is the cast reading: `(Convert (UnaryOp Neg …))`
+// multiplied by `y`, i.e. 255 * 300 = 76500. Folding the whole tail
+// into one shared operand instead lowered `(Convert (UnaryOp Neg
+// (BinaryOp Mul …)))` — (unsigned char)(-300) = 212.
+//
+// `value`'s body is the value reading of the identical shape: the
+// subtraction owns the whole `x * y` chain.
+
+using Byte = unsigned char;
+
+int narrow(int x, int y) { return (Byte)-x*y; }
+
+int value(int a, int x, int y) { return (a)-x*y; }
+
+int main() {
+    return (narrow(1, 300) == 76500 && value(30, 1, 300) == -270) ? 42 : 50;
+}

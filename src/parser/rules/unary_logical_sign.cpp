@@ -63,6 +63,13 @@ public:
         // An unfolded postfix `a++` to our left is an Expr in waiting —
         // `a++ - 2` is a subtraction, not a unary minus (#668).
         if (left_is_pending_postfix(p, i)) return {};
+        // #1472 — an unfolded `( Name )` cast prefix to our left is a
+        // CAST in waiting: `cast-unary-ambig` folds `(T) - x` into the
+        // two readings as one unit and must get the operand intact, so
+        // that the binary reading keeps its association. Only `-` / `+`
+        // are held; the unary-only operators fold here as they always
+        // did (that is how THEIR deferral clears).
+        if (prefix_sign_defers_to_pending_named_cast(p, i)) return {};
         if (i > 0) {
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) {

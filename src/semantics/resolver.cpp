@@ -74,11 +74,25 @@ void collapse_to(Node& amb, NodePtr chosen) {
 // request can go through `apply_global_qualifier` (#1253) — otherwise
 // `::T(x)` inside a class with a member `T` is disambiguated against
 // the member.
+//
+// #1472: the CastExpr is not always the alternative's ROOT. A cast
+// operand is a cast-expression ([expr.cast]/4), so when the sign was
+// followed by a multiplicative / pointer-to-member tail the chain
+// closes OVER the cast — `(T)-x*y` is `((T)(-x))*y` — while the value
+// alternative keeps the whole chain below its own operator. The rule
+// (`cast-unary-ambig`, build_cast_alt) therefore parks the CastExpr at
+// the bottom of the alternative's LEFT SPINE; follow it. The template
+// ambiguity's `CallExpr` root stops the walk at once and falls through
+// to `template_ambig_name` as before.
 std::vector<std::string_view> cast_ambig_inner_name(const Node& amb,
                                                     const Node*& name_out) {
     if (amb.children.size() != 2) return {};
-    const Node& cast_alt = *amb.children[0];
-    if (cast_alt.kind != NodeKind::CastExpr) return {};
+    const Node* alt = amb.children[0].get();
+    while (alt && alt->kind == NodeKind::BinaryOp && !alt->children.empty()) {
+        alt = alt->children[0].get();
+    }
+    if (!alt || alt->kind != NodeKind::CastExpr) return {};
+    const Node& cast_alt = *alt;
     if (cast_alt.children.empty()) return {};
     name_out = cast_alt.children[0].get();
     return path_of(*cast_alt.children[0]);

@@ -1,0 +1,53 @@
+(Module
+  (Function narrow
+    (Returns (Int 32 signed))
+    (Param x (Int 32 signed))
+    (Param y (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Mul
+            (Convert
+              (UnaryOp Neg
+                (LValueToRValue
+                  (VarRef x))))
+            (LValueToRValue
+              (VarRef y)))))))
+  (Function value
+    (Returns (Int 32 signed))
+    (Param a (Int 32 signed))
+    (Param x (Int 32 signed))
+    (Param y (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Sub
+            (LValueToRValue
+              (VarRef a))
+            (BinaryOp Mul
+              (LValueToRValue
+                (VarRef x))
+              (LValueToRValue
+                (VarRef y))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (Ternary
+            (BinaryOp LogicalAnd
+              (BinaryOp Eq
+                (Call narrow
+                  (IntConst 1)
+                  (IntConst 300))
+                (IntConst 76500))
+              (BinaryOp Eq
+                (Call value
+                  (IntConst 30)
+                  (IntConst 1)
+                  (IntConst 300))
+                (UnaryOp Neg
+                  (IntConst 270))))
+            (IntConst 42)
+            (IntConst 50))))))
+  (Entry main))

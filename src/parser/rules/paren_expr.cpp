@@ -71,6 +71,13 @@ public:
         // enclosing declaration goes with it. Hold the group; the
         // deferral clears as soon as the call folds.
         if (cast_named_primary_defers_to_pending_call(p, i)) return {};
+        // #1472 — `(T)-1` / `(T)~m` / `(T)++n`: the parens are a CAST
+        // type and what follows is a PREFIX operator, not a binary one.
+        // We outrank every rule that could fold that operator
+        // (`unary-logical-sign`, `binary-op`) and every cast rule only
+        // matches an unlifted ParenGroup, so lifting now is terminal.
+        // Hold the group for the one pass the operand needs.
+        if (cast_named_type_defers_to_pending_prefix_operand(p, i)) return {};
         auto rep = fresh(NodeKind::ParenExpr, *g, *g);
         rep->children.push_back(std::move(p.children[i]->children[0]));
         return {1, std::move(rep)};

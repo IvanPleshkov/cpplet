@@ -180,6 +180,27 @@ bool cast_named_primary_defers_to_pending_call(const Node& p, std::size_t i);
 bool cast_named_primary_group_in_cast_position(const Node& p,
                                                std::size_t i);
 
+// Cross-rule query, cast_unary_ambig.cpp -> paren_expr.cpp (#1472).
+// True when the ParenGroup at `p.children[i]` is a `( Name )` cast
+// prefix followed by a PREFIX OPERATOR and its operand — `(T)-1`,
+// `(T)+1`, `(T)~m`, `(T)!b`, `(T)++n`, `(T)--n`. `paren-expr` outranks
+// every rule that can fold a prefix operator, and its lift is terminal,
+// so without asking here the cast reading is destroyed permanently: the
+// sign forms became a subtraction of an unresolved NAME (a run-time
+// Placeholder trap), the other four never folded at all. The rationale
+// in full lives at the definition.
+bool cast_named_type_defers_to_pending_prefix_operand(const Node& p,
+                                                      std::size_t i);
+
+// Cross-rule query, cast_unary_ambig.cpp -> unary_logical_sign.cpp
+// (#1472). True when the prefix `-` / `+` at `p.children[i]` belongs to
+// a `( Name )` C-style cast still waiting to fold: `cast-unary-ambig`
+// claims the operator and its operand TOGETHER, and folding the operand
+// alone here would strand the BINARY reading's association
+// (`(a)-1*2`). The rationale in full lives at the definition.
+bool prefix_sign_defers_to_pending_named_cast(const Node& p,
+                                              std::size_t i);
+
 // Cross-rule query, func_param_rescue.cpp -> binary_op.cpp (#927).
 // True when the ParenExpr at `p.children[i]` is a mis-folded single
 // parameter paren (`(N& r)` read as `(N & r)`) sitting in a declarator

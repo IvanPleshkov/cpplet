@@ -1,0 +1,33 @@
+// #1472 — `(int_type)-1` inside an explicit specialisation, the
+// std/string:191 `char_traits<char8_t>::eof()` shape, reduced.
+//
+// The discriminating lines are `Traits<short>::eof`'s body: the patch
+// lowers `(Convert (UnaryOp Neg (IntConst 1)))` into the function's
+// `(Int 16 unsigned)` return — a real narrowing conversion through a
+// CLASS-scope alias that names a NAMESPACE-scope alias in turn. Before
+// the fix `paren-expr` lifted the `(int_type)` ParenGroup into a value
+// and the whole return read as a SUBTRACTION, so those same three lines
+// were
+//   (BinaryOp Sub
+//     (Placeholder "ambiguous or unresolved name: int_type (1 candidate)")
+//     (IntConst 1))
+// and `--execute` trapped on the Placeholder. Base and patch differ by
+// exactly this hunk.
+//
+// `not_eof`'s `(Param c (Int 16 unsigned))` is the second half: the
+// parameter declared through the same alias carries the alias TARGET's
+// type, so nothing downstream sees an untyped operand.
+
+using uint_least16_t = unsigned short;
+
+template<class C> struct Traits;
+
+template<> struct Traits<short> {
+    using int_type = uint_least16_t;
+    static int_type eof() { return (int_type)-1; }
+    static int_type not_eof(int_type c) { return c == eof() ? 0 : c; }
+};
+
+int main() {
+    return Traits<short>::not_eof(9) == 9 ? 42 : 50;
+}

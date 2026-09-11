@@ -1,0 +1,43 @@
+(Module
+  (Class Traits<short int>
+    (Methods eof not_eof ~Traits<short int>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (Call not_eof
+                (IntConst 9))
+              (IntConst 9))
+            (IntConst 42)
+            (IntConst 50))))))
+  (Function Traits<short int>::eof
+    (Returns (Int 16 unsigned))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (UnaryOp Neg
+              (IntConst 1)))))))
+  (Function Traits<short int>::not_eof
+    (Returns (Int 16 unsigned))
+    (Param c (Int 16 unsigned))
+    (Body
+      (Block
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (VarRef c))
+              (Call eof))
+            (IntConst 0)
+            (LValueToRValue
+              (VarRef c)))))))
+  (Function Traits<short int>::~Traits<short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct Traits<short int>)))
+    (Body
+      (Block)))
+  (Entry main))
