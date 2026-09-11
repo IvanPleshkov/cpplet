@@ -1,0 +1,45 @@
+// #1420 companion — the IR-side rescue's re-pick must rank a FREE
+// overload set by the argument types, in BOTH declaration orders.
+//
+// Same trigger as `free_overload_repick_unpinned_arity.in`: the first
+// argument is a `const auto&` whose `auto` chains through
+// `auto it = body.begin()`, which the semantic resolver cannot type, so
+// the callee reaches the IR-side rescue unpinned. Here every candidate
+// has the SAME arity, so the arity filter settles nothing and the
+// pre-fix "first admissible candidate in source order" pick was simply
+// the first declaration — wrong for exactly one of the two calls below
+// whichever order they are written in.
+#include <memory>
+#include <vector>
+
+struct Node { int k = 3; };
+struct A {}; struct B {};
+struct C {}; struct D {};
+
+int pick(const Node& n, A& a, B& b) { return 1; }
+int pick(const Node& n, C& c, D& d) { return 2; }
+
+int later_overload(std::vector<std::unique_ptr<Node>>& body, C& c, D& d) {
+    auto it = body.begin();
+    const auto& member = *it;
+    return pick(*member, c, d);
+}
+
+int earlier_overload(std::vector<std::unique_ptr<Node>>& body, A& a, B& b) {
+    auto it = body.begin();
+    const auto& member = *it;
+    return pick(*member, a, b);
+}
+
+int main() {
+    std::vector<std::unique_ptr<Node>> body;
+    body.push_back(std::unique_ptr<Node>(new Node()));
+    A a; B b; C c; D d;
+
+    // The SECOND declaration is the right one — the pre-fix source-order
+    // pick returned 1 here.
+    if (later_overload(body, c, d) != 2) return 50;   // 50
+    // The FIRST declaration is the right one; it must stay right.
+    if (earlier_overload(body, a, b) != 1) return 51; // 51
+    return 42;
+}

@@ -1487,21 +1487,47 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             // copy constructor"). The explicit-receiver path already
             // ranks such a tie (the #541 ambiguity-recovery re-pick);
             // ask the SAME scorer here. Narrow on purpose: only when
-            // more than one candidate survived, only when every
-            // candidate is a method (`repick_method_by_score` indexes
-            // `params[i + 1]`, i.e. it assumes the implicit `this`),
-            // and only when it returns a STRICT best — a tie leaves
-            // the historical source-order pick untouched.
+            // more than one candidate survived, only when the set is
+            // uniform in whether it carries the implicit receiver (see
+            // below), and only when the scorer returns a STRICT best —
+            // a tie leaves the historical source-order pick untouched.
+            //
+            // #1420 — the set does NOT have to be methods. Source
+            // order among FREE functions is how cpplet, compiling its
+            // own src/, bound `instantiate_on_demand(*member, mapping,
+            // pack_mapping, cls_decl, st, registry, diagnostics)`
+            // (overload.cpp:7039, SEVEN arguments) to the FIVE-
+            // parameter overload, whose two trailing `int depth = 1,
+            // int max_depth = 1024` defaults make its arity window
+            // [5, 7] admit a 7-argument call: `pack_mapping` (an
+            // `unordered_map`) went into the `SymbolTable&` slot and
+            // `registry` / `diagnostics` into the two `int`s, silently.
+            // The resolver leaves the callee unpinned there because
+            // `*member`'s type is unknown to the SEMANTIC phase
+            // (`member` is a range-for `const auto&` whose `auto`
+            // chains through `auto __it = __range.begin()`, and
+            // `infer_type` cannot type that member call — a separate,
+            // upstream gap), but by LOWERING time every argument has a
+            // real IR type, so the same scorer that settles the member
+            // case settles this one: the 7-parameter overload wins
+            // 350 to 90 on exact structural matches.
+            //
+            // The uniformity gate is what `has_implicit_this` needs:
+            // the scorer indexes ONE param array with ONE offset, so a
+            // set mixing methods and free functions stays on the
+            // historical source-order pick rather than scoring half of
+            // it against the wrong slots.
             if (viable > 1 && n.children.size() >= 2 && n.children[1]
                 && n.children[1]->kind == NodeKind::ArgList) {
                 bool all_methods = true;
+                bool all_free = true;
                 for (Function* f : viable_fns) {
                     if (!f || !f->owning_class || f->params.empty()) {
                         all_methods = false;
-                        break;
                     }
+                    if (!f || f->owning_class) all_free = false;
                 }
-                if (all_methods) {
+                if (all_methods || all_free) {
                     const Node& args_ast = *n.children[1];
                     std::vector<TypePtr> arg_types;
                     arg_types.reserve(args_ast.children.size());
@@ -1513,7 +1539,8 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                     }
                     if (Function* best =
                             callable_select::repick_method_by_score(
-                                viable_fns, args_ast, arg_types)) {
+                                viable_fns, args_ast, arg_types,
+                                /*has_implicit_this=*/all_methods)) {
                         target = best;
                     }
                 }

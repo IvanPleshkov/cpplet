@@ -438,9 +438,17 @@ bool is_explicitly_defaulted(const Function* f);
 // which may be a NEGATIVE total — or nullptr when the call stays
 // ambiguous (tie or no candidate). `CPPLET_DBG_PICK=1` traces every
 // arg shape, per-candidate total and the verdict.
+//
+// `has_implicit_this` says whether the candidates carry the implicit
+// receiver at `params[0]` (a member overload set — the historical and
+// default case) or not (a FREE-function overload set, #1420). It is
+// the ONLY difference between the two: the scoring arms are identical,
+// they just index `params[i + 1]` vs `params[i]`. A mixed set must not
+// be passed — split it or leave the call unranked.
 Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const Node& args_ast,
-                                 const std::vector<TypePtr>& arg_types);
+                                 const std::vector<TypePtr>& arg_types,
+                                 bool has_implicit_this = true);
 
 // Site 6 — candidate gather for the re-pick above (#541). Follows
 // [P5] OwnShadowsInherited: own methods when the receiver class

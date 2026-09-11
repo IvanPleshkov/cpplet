@@ -1,0 +1,97 @@
+// #1420 — a SEVEN-argument call to a free-function overload set bound
+// the FIVE-parameter overload, because that overload's two trailing
+// defaulted `int` parameters make its arity window [5, 7] admit seven
+// arguments and the IR-side rescue picked the FIRST arity-admissible
+// candidate in SOURCE ORDER.
+//
+// The rescue runs at all because the semantic resolver leaves this
+// callee unpinned: `member` is a `const auto&` whose `auto` chains
+// through `auto it = body.begin()`, and `infer_type` cannot type that
+// member call, so no candidate can be ranked. By lowering time every
+// argument HAS an IR type, so the same scorer that settles a member
+// overload tie settles this one.
+//
+// This is cpplet's own `instantiate_on_demand(*member, mapping,
+// pack_mapping, cls_decl, st, registry, diagnostics)` at
+// src/semantics/overload.cpp:7039, reduced: `pack_mapping` used to land
+// at the `SymbolTable&` parameter and `registry` / `diagnostics` at the
+// two `int`s.
+#include <memory>
+#include <vector>
+
+struct Node { int k = 3; };
+struct SubMap {};
+struct PackMap {};
+struct SymTab {};
+struct Registry {};
+struct Diags {};
+struct Decl { int tag = 9; };
+
+int inst(const Node& n, const SubMap& m, SymTab& st, Registry& r, Diags& d,
+         int depth = 1, int max_depth = 1024) { return 5; }
+
+int inst(const Node& n, const SubMap& m, const PackMap& pm,
+         SymTab& st, Registry& r, Diags& d,
+         int depth = 1, int max_depth = 1024) { return 6; }
+
+int inst(const Node& n, const SubMap& m, const PackMap& pm, const Decl* outer,
+         SymTab& st, Registry& r, Diags& d,
+         int depth = 1, int max_depth = 1024) {
+    // The trailing defaults must still be the DEFAULTS, not the two
+    // trailing class arguments read as ints.
+    if (depth != 1 || max_depth != 1024) return -1;
+    if (!outer || outer->tag != 9) return -2;
+    if (n.k != 3) return -3;
+    return 7;
+}
+
+int seven_via_range_for(std::vector<std::unique_ptr<Node>>& body,
+                        const Decl* cls_decl,
+                        SymTab& st, Registry& r, Diags& d) {
+    SubMap m; PackMap pm;
+    for (const auto& member : body) {
+        if (!member) continue;
+        return inst(*member, m, pm, cls_decl, st, r, d);
+    }
+    return 0;
+}
+
+int seven_via_chained_auto(std::vector<std::unique_ptr<Node>>& body,
+                           const Decl* cls_decl,
+                           SymTab& st, Registry& r, Diags& d) {
+    SubMap m; PackMap pm;
+    auto it = body.begin();
+    const auto& member = *it;
+    return inst(*member, m, pm, cls_decl, st, r, d);
+}
+
+// Six arguments must still reach the SIX-parameter overload, and five
+// the five-parameter one — the re-pick must not simply prefer the
+// widest signature.
+int six_args(std::vector<std::unique_ptr<Node>>& body,
+             SymTab& st, Registry& r, Diags& d) {
+    SubMap m; PackMap pm;
+    auto it = body.begin();
+    const auto& member = *it;
+    return inst(*member, m, pm, st, r, d);
+}
+
+int five_args(std::vector<std::unique_ptr<Node>>& body,
+              SymTab& st, Registry& r, Diags& d) {
+    SubMap m;
+    auto it = body.begin();
+    const auto& member = *it;
+    return inst(*member, m, st, r, d);
+}
+
+int main() {
+    std::vector<std::unique_ptr<Node>> body;
+    body.push_back(std::unique_ptr<Node>(new Node()));
+    Decl dc; SymTab st; Registry r; Diags d;
+
+    if (seven_via_range_for(body, &dc, st, r, d) != 7) return 50;  // 50
+    if (seven_via_chained_auto(body, &dc, st, r, d) != 7) return 51;  // 51
+    if (six_args(body, st, r, d) != 6) return 52;  // 52
+    if (five_args(body, st, r, d) != 5) return 53;  // 53
+    return 42;
+}

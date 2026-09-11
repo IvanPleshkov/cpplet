@@ -974,7 +974,12 @@ static bool il_param_provably_unviable(const Variable* pv,
 // `arity_window`; behavior unchanged).
 Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const Node& args_ast,
-                                 const std::vector<TypePtr>& arg_types) {
+                                 const std::vector<TypePtr>& arg_types,
+                                 bool has_implicit_this) {
+    // #1420 — the implicit receiver occupies `params[0]` for a member
+    // overload set and NOTHING for a free one; every param index below
+    // is offset by it and nothing else changes.
+    const std::size_t param_base = has_implicit_this ? 1u : 0u;
     auto types_structurally_match =
         [](const Type* a, const Type* b) -> bool {
         if (!a || !b) return false;
@@ -1005,7 +1010,7 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
     // FuncDef/FuncDecl ParamList (the kind guard keeps
     // `arity_window`'s ctor arm unreachable here), trust
     // `m->params` as an UPPER bound only — skip the lower bound.
-    auto candidate_arity_ok = [&args_ast](Function* m) -> bool {
+    auto candidate_arity_ok = [&args_ast, param_base](Function* m) -> bool {
         const std::size_t argc = args_ast.children.size();
         std::optional<ArityWindow> w;
         if (m->ast_back
@@ -1014,8 +1019,8 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             w = arity_window(m->ast_back);
         }
         if (!w) {
-            const std::size_t user_pc = m->params.size() >= 1
-                ? m->params.size() - 1 : 0;
+            const std::size_t user_pc = m->params.size() >= param_base
+                ? m->params.size() - param_base : 0;
             return user_pc >= argc;
         }
         return argc >= w->required && argc <= w->total;
@@ -1068,8 +1073,8 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             }
             continue;
         }
-        const std::size_t user_param_count = m->params.size() >= 1
-            ? m->params.size() - 1 : 0;
+        const std::size_t user_param_count = m->params.size() >= param_base
+            ? m->params.size() - param_base : 0;
         if (user_param_count < args_ast.children.size()) continue;
         int sum = 0;
         bool reject = false;
@@ -1083,7 +1088,7 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             // `const T&` for `d.take(ref())`.
             const bool arg_is_lvalue =
                 value_category::is_lvalue_expr_shape(*a);
-            const Variable* pv = m->params[i + 1].get();
+            const Variable* pv = m->params[i + param_base].get();
             // Was [P10] "flag-blind rref peek": this site read ONLY
             // the ParamDecl AST, so a SYNTHESIZED copy/move assignment
             // pair — which has no ParamDecl AST — scored as non-rref
