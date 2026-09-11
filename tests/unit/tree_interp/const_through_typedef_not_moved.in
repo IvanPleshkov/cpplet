@@ -1,0 +1,118 @@
+// #1171 — `is_const_qualified_type` read the type node LITERALLY, so a
+// `const` spelled through a typedef / using-alias was invisible to the
+// #648/#793 const veto and `C&&` outranked `const C&`: the live const
+// object was MOVED OUT OF. Every shape below is a const source through
+// an alias hop; clang copies each one (gm must stay 0).
+int gc = 0, gm = 0;
+struct C {
+    int v;
+    C(int x) { v = x; }
+    C(const C& o) { v = o.v; ++gc; }
+    C(C&& o) { v = o.v; o.v = -1; ++gm; }
+};
+
+typedef const C CC;          // typedef spelling
+using CU = const C;          // using-alias spelling
+using CU2 = CU;              // an alias OF an alias
+template<class T> using K = const T;   // alias TEMPLATE (#793's leg)
+typedef C PlainC;            // a NON-const alias: must stay moveable
+typedef const C* PCC;        // the POINTEE is const, the pointer is not
+
+struct S {
+    using SCC = const C;     // class-scope alias
+    SCC m;
+    S(int x) : m(x) {}
+};
+
+template<class T> struct Holder {
+    using const_type = const T;   // a member alias of an instance
+    const_type m;
+    Holder(int x) : m(x) {}
+};
+
+struct W { CC cm; W(int x) : cm(x) {} };
+
+int main() {
+    // 1. the issue itself: a typedef'd const local, cast to `CC&&`.
+    {
+        CC c(5);
+        C d(static_cast<CC&&>(c));
+        if (d.v != 5) return 50;
+        if (c.v != 5) return 51;      // the live const object was stolen
+        if (gm) return 52;
+        if (gc != 1) return 53;
+    }
+    // 2. the `using` spelling, and an alias of an alias.
+    gc = gm = 0;
+    {
+        CU2 c(6);
+        C d(static_cast<CU2&&>(c));
+        if (d.v != 6 || c.v != 6 || gm || gc != 1) return 54;
+    }
+    // 3. `const` on the alias AND on the use — still const.
+    gc = gm = 0;
+    {
+        const CU c(7);
+        C d(static_cast<const CU&&>(c));
+        if (d.v != 7 || c.v != 7 || gm || gc != 1) return 55;
+    }
+    // 4. the alias TEMPLATE leg (#793) still answers const.
+    gc = gm = 0;
+    {
+        K<C> c(8);
+        C d(static_cast<K<C>&&>(c));
+        if (d.v != 8 || c.v != 8 || gm || gc != 1) return 56;
+    }
+    // 5. a reference to the aliased const: `CU&` binds the const-ness.
+    gc = gm = 0;
+    {
+        CU c(9);
+        CU& r = c;
+        C d(static_cast<CU&&>(r));
+        if (d.v != 9 || c.v != 9 || gm || gc != 1) return 57;
+    }
+    // 6. a class-scope alias naming a const member.
+    gc = gm = 0;
+    {
+        S s(10);
+        C d(static_cast<S&&>(s).m);
+        if (d.v != 10 || s.m.v != 10 || gm || gc != 1) return 58;
+    }
+    // 7. the same through a template INSTANCE's member alias.
+    gc = gm = 0;
+    {
+        Holder<C> h(11);
+        C d(static_cast<Holder<C>&&>(h).m);
+        if (d.v != 11 || h.m.v != 11 || gm || gc != 1) return 59;
+    }
+    // 8. #1129's Field::is_const, read through the typedef.
+    gc = gm = 0;
+    {
+        W w(12);
+        C d(static_cast<W&&>(w).cm);
+        if (d.v != 12 || w.cm.v != 12 || gm || gc != 1) return 60;
+    }
+    // 9. a NON-const alias is unchanged: the move still wins.
+    gc = gm = 0;
+    {
+        PlainC c(13);
+        C d(static_cast<PlainC&&>(c));
+        if (d.v != 13 || gc || gm != 1) return 61;
+    }
+    // 10. a pointer whose POINTEE is const is not a const-qualified
+    //     type — the pointer itself is copied either way, and the
+    //     pointee stays readable.
+    {
+        CC pc(14);
+        PCC p = &pc;
+        if (p->v != 14) return 62;
+    }
+    // 11. `decltype` of a typedef'd const local keeps the const.
+    gc = gm = 0;
+    {
+        CU c(15);
+        decltype(c) c2(c);         // a copy: `decltype` keeps the const
+        if (c2.v != 15 || gm || gc != 1) return 63;
+    }
+    return 42;
+}

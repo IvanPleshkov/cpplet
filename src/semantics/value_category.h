@@ -55,6 +55,7 @@
 // validity — see the CLAUDE.md diagnostics note.
 
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 
 #include <functional>
@@ -119,19 +120,68 @@ inline bool is_lvalue_ref_type(const Node* t) {
         && t->punct_id == PunctuatorId::Amp;
 }
 
+// #1171 — one hop of a NON-template type alias, through the PINNED
+// declaration.
+//
+// `typedef const C CC;` / `using CU = const C;` put the `const` on the
+// ALIAS's target, not on the use: the type node at `CC c(5);` is a bare
+// `NameRef CC`, which the cv walk below reads as "not known to be
+// const". #793 taught the walk to reduce an alias TEMPLATE (the
+// `remove_reference_t<const S&>` of an instantiated `std::move`), but a
+// plain typedef never reaches that reducer — so the const veto of
+// #648/#793 did not fire, `C&&` outranked `const C&`, and
+// `C d(static_cast<CC&&>(c));` MOVED OUT OF A LIVE CONST OBJECT
+// (#1171 probe r3; `ir::Field::is_const` read the same node the same
+// way, so a `CC` member was writable and moveable too — probe r2).
+//
+// The hop is the declaration's, never a by-name lookup (#1417): the
+// resolver has already pinned this spelling to ONE `Declaration`, and
+// `alias_target_of` reads the target off that declaration's own AST
+// node — so a class-scope alias inside an instance peels to the
+// INSTANCE's grafted copy (C-2), and an unpinned or ambiguous spelling
+// hops nowhere and keeps the previous answer.
+//
+// Deliberately NOT applied to a `TemplateId`: that node is #793's, and
+// hopping it here would hand the reducer a substituted body instead of
+// the id it knows how to reduce (`template<class T> using Id = T;`
+// would peel to the bare `T` and lose the argument's const).
+inline const Node* alias_hop_through_pin(const Node* t) {
+    if (!t) return nullptr;
+    if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName) {
+        return nullptr;
+    }
+    const Declaration* d = t->resolved_decl;
+    if (!d || d->kind != DeclKind::Type || !d->ast_node) return nullptr;
+    return ast_helpers::alias_target_of(*d->ast_node);
+}
+
 // True iff the type node `t` denotes a `const`-qualified type at the
 // top level. One leading ReferenceType is peeled first — the const in
 // `const S&&` sits on the REFERRED-TO type, which is exactly the
 // qualification [dcl.init.ref] compares against a reference parameter.
-// Nested QualifiedType wrappers (`const volatile S`) are walked.
+// Nested QualifiedType wrappers (`const volatile S`) are walked, and a
+// type ALIAS is peeled through its pinned declaration (#1171) — a
+// leading ReferenceType on the alias's own target (`using CR = const
+// C&;`) is peeled exactly like a written one. A POINTER is never
+// peeled: `typedef const C* PC;` makes the POINTEE const, not the
+// pointer, so `PC` is not a const-qualified type and moving one is
+// fine.
 inline bool is_const_qualified_type(const Node* t,
                                     const AliasReducer& reduce) {
-    if (t && t->kind == NodeKind::ReferenceType) {
-        t = t->children.empty() ? nullptr : t->children[0].get();
-    }
-    while (t && t->kind == NodeKind::QualifiedType) {
-        if (t->keyword_id == KeywordId::Const) return true;
-        t = t->children.empty() ? nullptr : t->children[0].get();
+    // Bounded: a cyclic alias chain is ill-formed but must not hang a
+    // predicate this many phases call. Real chains are 1-2 hops.
+    for (int hops = 0; ; ++hops) {
+        if (t && t->kind == NodeKind::ReferenceType) {
+            t = t->children.empty() ? nullptr : t->children[0].get();
+        }
+        while (t && t->kind == NodeKind::QualifiedType) {
+            if (t->keyword_id == KeywordId::Const) return true;
+            t = t->children.empty() ? nullptr : t->children[0].get();
+        }
+        if (hops >= 8) break;
+        const Node* next = alias_hop_through_pin(t);
+        if (!next) break;
+        t = next;
     }
     // #793 — the referent may still be an unreduced alias-template
     // TemplateId (`remove_reference_t<const S&>`). Ask the caller's
