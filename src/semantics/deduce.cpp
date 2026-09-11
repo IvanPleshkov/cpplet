@@ -1495,6 +1495,63 @@ const Scope* class_member_scope(const Declaration* d) {
     return nullptr;
 }
 
+// C6 family L — the `operator()` of the closure class behind an
+// IMMEDIATELY-INVOKED lambda, `[...](args)`.
+//
+// `resolve_callee` pins a CallExpr by looking its callee up BY NAME,
+// and an IIFE's callee is a LambdaExpr node, not a name — so such a
+// call is never pinned and every `expr.resolved_decl` arm of
+// `infer_type` answered nothing: `auto x = [&]() -> T { … }();`
+// stayed UNTYPED while the two-step `auto f = [&]() -> T { … };
+// auto x = f();` typed fine (the second call's callee IS a name).
+//
+// The closure class is not missing at this point: `lower_lambdas`
+// runs as pipeline pass #914, roughly 150 passes BEFORE
+// `resolve_auto_types#1`, and stashes the class's synthesised name
+// (`__lambda_N`) on the LambdaExpr's `text` — the same datum the
+// `LambdaExpr` arm of `infer_type` already resolves to give a
+// lambda OBJECT its type. So the call's type is the return type of
+// that class's `operator()`, read through the very block that types
+// a pinned call (deduced-`auto` body return and generic-lambda
+// template deduction included), rather than off the LambdaExpr's
+// own trailing-return child — which would answer only half the
+// shapes and would answer them from a COPY of the body that
+// `resolve_auto` has no reason to keep in step with the closure's.
+//
+// Conservative by construction: null unless the callee really is a
+// LambdaExpr carrying a stashed name whose class exposes exactly
+// one `operator()` Function. A generic lambda whose `operator()` is
+// overloaded (it never is — one closure, one call operator, plus
+// its instances) or a name that does not resolve keeps the old
+// "answer nothing" behaviour.
+const Declaration* iife_call_operator_decl(const Node& callee,
+                                           SymbolTable& st,
+                                           const Scope* scope) {
+    const Node* c = ast_helpers::peel_parens(&callee);
+    if (!c || c->kind != NodeKind::LambdaExpr || c->text.empty()) {
+        return nullptr;
+    }
+    Node nr;
+    nr.kind = NodeKind::NameRef;
+    nr.text = c->text;
+    nr.start_loc = c->start_loc;
+    nr.end_loc = c->end_loc;
+    const Declaration* cls =
+        lookup_name_decl(nr, st, scope ? scope : &st.root());
+    const Scope* body = class_member_scope(cls);
+    if (!body) return nullptr;
+    const auto* hit = body->find_direct(std::string_view("operator()"));
+    if (!hit) return nullptr;
+    const Declaration* only = nullptr;
+    for (Declaration* op : *hit) {
+        if (!op || op->kind != DeclKind::Function) continue;
+        if (only) return nullptr;  // overloaded: not our shape
+        only = op;
+    }
+    if (!only || !only->ast_node) return nullptr;
+    return only;
+}
+
 // #1283 gap 4d — the bare leaf of a TemplateId's head (`TB` for
 // `TB<int>` and for `ns::TB<int>`), which is what a class
 // Declaration's `name` holds. Empty when the head is neither a
@@ -2425,12 +2482,28 @@ NodePtr infer_type(const Node& expr,
             // this expression, use the picked function's declared
             // return type as the expression's value type. Enables
             // chained operator resolution (`a << b << c`).
-            if (expr.resolved_decl && expr.resolved_decl->ast_node) {
-                const Node& fn = *expr.resolved_decl->ast_node;
+            //
+            // C6 family L — plus the ONE callee overload resolution
+            // structurally cannot pin, because it has no name: the
+            // IMMEDIATELY-INVOKED lambda `[...](args)`. Its target is
+            // the closure class's `operator()`, which
+            // `iife_call_operator_decl` names; feeding it through
+            // this same block (rather than reading the LambdaExpr's
+            // trailing return child) gives the IIFE deduced-`auto`
+            // body returns and generic-lambda argument deduction for
+            // free.
+            const Declaration* callee_decl = expr.resolved_decl;
+            if (!callee_decl && expr.kind == NodeKind::CallExpr
+                && !expr.children.empty() && expr.children[0]) {
+                callee_decl =
+                    iife_call_operator_decl(*expr.children[0], st, scope);
+            }
+            if (callee_decl && callee_decl->ast_node) {
+                const Node& fn = *callee_decl->ast_node;
                 if ((fn.kind == NodeKind::FuncDef
                      || fn.kind == NodeKind::FuncDecl)
                     && !fn.children.empty()) {
-                    NodePtr ret = resolved_return_type(*expr.resolved_decl, fn);
+                    NodePtr ret = resolved_return_type(*callee_decl, fn);
                     // When the callee is a function template, the
                     // raw return type still mentions the template's
                     // params (`T&&` for `std::move<T>`, etc.). Run
@@ -2439,8 +2512,8 @@ NodePtr infer_type(const Node& expr,
                     // (e.g. `auto v = std::move(obj)` in an init-
                     // capture) see the resolved type instead of the
                     // dependent placeholder.
-                    if (expr.resolved_decl->is_template
-                        && expr.resolved_decl->template_decl_node
+                    if (callee_decl->is_template
+                        && callee_decl->template_decl_node
                         && expr.children.size() >= 2
                         && expr.children[1]) {
                         const Node& call_args = *expr.children[1];
@@ -2469,7 +2542,7 @@ NodePtr infer_type(const Node& expr,
                                 && callee_n.children[1]->kind
                                        == NodeKind::TemplateArgList) {
                                 const Node& tpl_params =
-                                    *expr.resolved_decl->template_decl_node
+                                    *callee_decl->template_decl_node
                                         ->children[0];
                                 const Node& tpl_args =
                                     *callee_n.children[1];
@@ -2507,7 +2580,7 @@ NodePtr infer_type(const Node& expr,
                                 }
                             }
                             if (deduce_template_args(
-                                    *expr.resolved_decl->template_decl_node,
+                                    *callee_decl->template_decl_node,
                                     call_args, st, scope,
                                     m, mp, storage)) {
                                 SubstitutionResult sr =
@@ -2543,7 +2616,7 @@ NodePtr infer_type(const Node& expr,
                         && !expr.children.empty()
                         && expr.children[0]) {
                         if (NodePtr subst = substitute_member_ret(
-                                *expr.resolved_decl, *expr.children[0],
+                                *callee_decl, *expr.children[0],
                                 *ret, st, scope, registry)) {
                             return subst;
                         }

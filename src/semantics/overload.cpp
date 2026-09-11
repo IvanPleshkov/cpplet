@@ -4610,6 +4610,65 @@ void drop_forward_redeclarations(
             }
         }
     }
+    // C6 family M — the third case, the one the two loops above left
+    // open: same-name, same-signature declarations NEITHER of which
+    // has a body, and with no body-bearing sibling to collapse onto.
+    // [basic.def]/1 — a redeclaration declares the SAME entity, so
+    // this is ONE candidate however many times it was written; the
+    // picker instead tied them, partial ordering found them
+    // mutually equivalent, and the call was left UNPINNED — no
+    // diagnostic, and every `auto` deduced from it stayed untyped.
+    //
+    // cpplet's own `src/ir/lower_call.cpp` is the worked example:
+    // `ir::detail::require_typed` is declared at namespace scope in
+    // require_typed.h and re-declared as a `friend` inside
+    // `class Lowerer` (lower_internal.h), with the definition in
+    // ANOTHER TU — so all three `if (auto ph = require_typed(…))`
+    // call sites went unpinned and `ph` was untyped at eight census
+    // positions. Two plain `int f(X&);` lines in one header do it
+    // just as well; the `friend` form is only the commonest way to
+    // write the second one. (A friend declaration should not be
+    // found by ordinary unqualified lookup at all,
+    // [namespace.memdef]/3 — but that is a lookup-visibility bug in
+    // its own right, and fixing only it would leave the plain
+    // redeclaration pair still ambiguous. This is the general root.)
+    //
+    // Tighter than the body-bearing arm above, because a pair of
+    // bodyless declarations has none of a definition's evidence that
+    // they are the same entity: the receiver's constness must agree
+    // (`iterator begin(); const_iterator begin() const;` are two
+    // overloads, and `same_signature` does not look at cv) and so
+    // must the RETURN TYPE — two declarations of one function in one
+    // scope spell it identically, so a difference means they are not
+    // a redeclaration pair (or the tree is not what it claims) and
+    // the safe answer is to keep both. Default arguments accumulate
+    // across declarations ([dcl.fct.default]/4), so they move to the
+    // survivor before the loser goes, exactly as the forward-
+    // declaration arm does.
+    auto same_return_type = [](const Declaration* a,
+                                const Declaration* b) -> bool {
+        if (!a->ast_node || !b->ast_node) return false;
+        if (a->ast_node->children.empty()
+            || b->ast_node->children.empty()) return false;
+        const Node* ra = a->ast_node->children[0].get();
+        const Node* rb = b->ast_node->children[0].get();
+        if ((ra == nullptr) != (rb == nullptr)) return false;
+        if (!ra) return true;
+        return types_equal_modulo_tparams(*ra, *rb, tparam_index_map(a),
+                                          tparam_index_map(b));
+    };
+    for (std::size_t i = 0; i < functions.size(); ++i) {
+        if (drop[i] || function_has_body(functions[i])) continue;
+        for (std::size_t j = i + 1; j < functions.size(); ++j) {
+            if (drop[j] || function_has_body(functions[j])) continue;
+            if (functions[i]->is_const_method
+                != functions[j]->is_const_method) continue;
+            if (!same_signature(functions[i], functions[j])) continue;
+            if (!same_return_type(functions[i], functions[j])) continue;
+            carry_default_args_forward(functions[j], functions[i]);
+            drop[j] = true;
+        }
+    }
     std::vector<const Declaration*> kept;
     kept.reserve(functions.size());
     for (std::size_t i = 0; i < functions.size(); ++i) {

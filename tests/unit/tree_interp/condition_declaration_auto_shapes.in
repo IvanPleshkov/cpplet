@@ -1,0 +1,123 @@
+// C6 family M, runnable half — the [stmt.if]/2, [stmt.while] and
+// [stmt.switch] CONDITION DECLARATIONS whose `auto` the family's fix
+// has to keep typing: `if (auto p = f())`, the init-statement form,
+// `while`, `switch`, `const auto&`, `auto*`, nesting, and the use of
+// the declared name in BOTH branches and in a `return`.
+//
+// The family's own defect needs a function REDECLARED with no
+// definition in the TU, which no program that RUNS can contain — that
+// half is pinned by tests/unit/tree_ir/redeclared_function_call_pinned.
+// This test is the guard on the shapes around it.
+//
+// 42 = every check passed; 50.. name the first that did not.
+
+struct Flag {
+    int v;
+    explicit operator bool() const { return v != 0; }
+};
+
+int g_cells[4] = {7, 8, 9, 0};
+int g_cursor = 0;
+
+int* next_cell() {
+    if (g_cursor >= 3) return nullptr;
+    int* p = &g_cells[g_cursor];
+    g_cursor = g_cursor + 1;
+    return p;
+}
+
+int* cell(int i) { return (i >= 0 && i < 4) ? &g_cells[i] : nullptr; }
+int count(bool on) { return on ? 5 : 0; }
+Flag flag(int v) { Flag f; f.v = v; return f; }
+
+int take(int i) {
+    // the declared name used in BOTH branches, and returned
+    if (auto p = cell(i)) {
+        return *p;
+    } else {
+        return -1;
+    }
+}
+
+int main() {
+    // 1. `if (auto p = f())` with a raw pointer
+    if (auto p = cell(0)) {
+        if (*p != 7) return 50;
+    } else {
+        return 51;
+    }
+
+    // 2. the null arm is not taken
+    if (auto p = cell(99)) {
+        return 52;
+    }
+
+    // 3. an `int` condition declaration
+    if (auto k = count(true)) {
+        if (k != 5) return 53;
+    } else {
+        return 54;
+    }
+    if (auto k = count(false)) return 55;
+
+    // 4. a class with `explicit operator bool`
+    if (auto f = flag(3)) {
+        if (f.v != 3) return 56;
+    } else {
+        return 57;
+    }
+    if (auto f = flag(0)) return 58;
+
+    // 5. if-init + condition (`if (auto p = …; p)`)
+    if (auto p = cell(1); p) {
+        if (*p != 8) return 59;
+    } else {
+        return 60;
+    }
+
+    // 6. `const auto&` bound to a call's result
+    if (const auto& r = count(true)) {
+        if (r != 5) return 61;
+    } else {
+        return 62;
+    }
+
+    // 7. `auto*`
+    if (auto* p = cell(2)) {
+        if (*p != 9) return 63;
+    } else {
+        return 64;
+    }
+
+    // 8. nested condition declarations, the outer used by the inner
+    if (auto a = cell(0)) {
+        if (auto b = cell(*a - 7)) {
+            if (*b != 7) return 65;
+        } else {
+            return 66;
+        }
+    } else {
+        return 67;
+    }
+
+    // 9. `while (auto p = next())`
+    int sum = 0;
+    while (auto p = next_cell()) {
+        sum = sum + *p;
+    }
+    if (sum != 24) return 68;
+
+    // 10. `switch (auto k = key())`
+    int hit = 0;
+    switch (auto k = count(true)) {
+        case 5: hit = 1; break;
+        default: hit = 2; break;
+    }
+    if (hit != 1) return 69;
+
+    // 11. the name used in both branches and returned
+    if (take(0) != 7) return 70;
+    if (take(99) != -1) return 71;
+
+    return 42;
+}

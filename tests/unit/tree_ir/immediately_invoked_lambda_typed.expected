@@ -1,0 +1,106 @@
+(Module
+  (Class __lambda_0
+    (Methods operator() ~__lambda_0))
+  (Class __lambda_1
+    (Methods operator() ~__lambda_1))
+  (Class SV
+    (Field p (Pointer (Int 8 signed)))
+    (Field n (Int 32 signed))
+    (Methods ~SV))
+  (Function __lambda_0::operator()
+    (Returns (Struct SV))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Local s (Struct SV))
+    (Body
+      (Block
+        (VarDecl s)
+        (ExprStmt
+          (Assign
+            (FieldAccess SV.p
+              (VarRef s))
+            (StringConst "ab")))
+        (ExprStmt
+          (Assign
+            (FieldAccess SV.n
+              (VarRef s))
+            (IntConst 2)))
+        (Return
+          (LValueToRValue
+            (VarRef s)))
+        (Cleanup
+          (ExprStmt
+            (Call ~SV
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function __lambda_1::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Body
+      (Block
+        (Return
+          (IntConst 7)))))
+  (Function probe
+    (Returns (Int 32 signed))
+    (Local leaf (Struct SV))
+    (Local __tmp_0 (Struct __lambda_0))
+    (Local k (Int 32 signed))
+    (Local __tmp_1 (Struct __lambda_1))
+    (Body
+      (Block
+        (Block
+          (VarDecl leaf
+            (Call operator()
+              (UnaryOp AddrOf
+                (Materialize
+                  (Construct __lambda_0)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~__lambda_0
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0))))))
+        (Block
+          (VarDecl k
+            (Call operator()
+              (UnaryOp AddrOf
+                (Materialize
+                  (Construct __lambda_1)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~__lambda_1
+                (UnaryOp AddrOf
+                  (VarRef __tmp_1))))))
+        (If
+          (BinaryOp LogicalAnd
+            (BinaryOp Eq
+              (LValueToRValue
+                (VarRef k))
+              (IntConst 7))
+            (BinaryOp Eq
+              (LValueToRValue
+                (FieldAccess SV.n
+                  (VarRef leaf)))
+              (IntConst 2)))
+          (Return
+            (IntConst 1)))
+        (Return
+          (IntConst 0))
+        (Cleanup
+          (ExprStmt
+            (Call ~SV
+              (UnaryOp AddrOf
+                (VarRef leaf))))))))
+  (Function __lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block)))
+  (Function __lambda_1::~__lambda_1
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Body
+      (Block)))
+  (Function SV::~SV
+    (Returns (Void))
+    (Param this (Pointer (Struct SV)))
+    (Body
+      (Block))))

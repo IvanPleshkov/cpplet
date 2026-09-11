@@ -1,0 +1,79 @@
+// C6 family L — `auto x = [&]() -> T { … }();`
+//
+// An IMMEDIATELY-INVOKED lambda's callee is a LambdaExpr node, not a
+// name, so overload resolution structurally cannot pin the CallExpr
+// and every `expr.resolved_decl` arm of `infer_type` answered
+// nothing: `x` stayed UNTYPED, while the two-step
+// `auto f = [&]() -> T { … }; auto x = f();` typed fine.
+// `infer_type` now reads the closure class `lower_lambdas` already
+// synthesised and takes its `operator()`'s return type.
+//
+// 42 = every check passed; 50.. name the first that did not.
+
+struct S { int a; int b; };
+
+int g_n = 11;
+
+struct Holder {
+    int m;
+    int probe() const {
+        auto v = [this]() -> int { return m * 2; }();
+        return v;
+    }
+};
+
+template <class T>
+T twice(T x) {
+    auto r = [&]() -> T { return x + x; }();
+    return r;
+}
+
+int main() {
+    // 1. trailing `-> T`, builtin
+    auto a = [&]() -> int { return 3; }();
+    if (a != 3) return 50;
+
+    // 2. trailing `-> T`, class
+    auto s = [&]() -> S { S q; q.a = 1; q.b = 2; return q; }();
+    if (s.a + s.b != 3) return 51;
+
+    // 3. trailing `-> T*`, pointer
+    auto p = [&]() -> int* { return &g_n; }();
+    if (*p != 11) return 52;
+
+    // 4. trailing `-> T&`: plain `auto` STRIPS the reference, so the
+    //    assignment below writes to the COPY and `g_n` is untouched.
+    auto c = [&]() -> int& { return g_n; }();
+    c = c + 1;
+    if (g_n != 11) return 53;
+    if (c != 12) return 54;
+
+    // 5. `auto&` KEEPS it — this one writes through.
+    auto& r = [&]() -> int& { return g_n; }();
+    r = r + 5;
+    if (g_n != 16) return 55;
+
+    // 6. NO trailing type — deduced from the body
+    auto d = [&]() { return 7; }();
+    if (d != 7) return 56;
+
+    // 7. capture by reference, used after the call
+    int acc = 0;
+    auto e = [&acc]() -> int { acc = acc + 4; return acc; }();
+    if (e != 4) return 57;
+    if (acc != 4) return 58;
+
+    // 8. inside a member function (`this` capture)
+    Holder h;
+    h.m = 6;
+    if (h.probe() != 12) return 59;
+
+    // 9. inside a function-template INSTANCE
+    if (twice(5) != 10) return 60;
+
+    // 10. the census's own shape: the result as a binary operand
+    //     against a literal
+    if (!(([&]() -> int { return 42; }()) == 42)) return 61;
+
+    return 42;
+}

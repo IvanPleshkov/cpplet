@@ -1,0 +1,85 @@
+(Module
+  (Class Val
+    (Field v (Int 32 signed))
+    (Methods ~Val))
+  (Class Owner
+    (Methods ~Owner))
+  (Class Owner
+    (Field secret (Int 32 signed))
+    (Methods run ~Owner))
+  (Function probe
+    (Returns (Int 32 signed))
+    (Param lo (Reference (Struct Owner)))
+    (Param operand (Reference (Struct Val))))
+  (Function probe
+    (Returns (Int 32 signed))
+    (Param lo (Reference (Struct Owner)))
+    (Param operand (Reference (Struct Val))))
+  (Function other
+    (Returns (Int 32 signed))
+    (Param lo (Reference (Struct Owner)))
+    (Param operand (Reference (Struct Val))))
+  (Function other
+    (Returns (Int 32 signed))
+    (Param lo (Reference (Struct Owner)))
+    (Param operand (Reference (Struct Val))))
+  (Function Owner::run
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Owner)))
+    (Param n (Reference (Struct Val)))
+    (Local ph (Int 32 signed))
+    (Local qh (Int 32 signed))
+    (Body
+      (Block
+        (Block
+          (VarDecl ph
+            (Call probe
+              (UnaryOp AddrOf
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef this))))
+              (UnaryOp AddrOf
+                (VarRef n))))
+          (If
+            (LValueToRValue
+              (VarRef ph))
+            (Block
+              (Return
+                (LValueToRValue
+                  (VarRef ph))))))
+        (Block
+          (VarDecl qh
+            (Call other
+              (UnaryOp AddrOf
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef this))))
+              (UnaryOp AddrOf
+                (VarRef n))))
+          (If
+            (LValueToRValue
+              (VarRef qh))
+            (Block
+              (Return
+                (LValueToRValue
+                  (VarRef qh))))))
+        (Return
+          (LValueToRValue
+            (FieldAccess Owner.secret
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function Val::~Val
+    (Returns (Void))
+    (Param this (Pointer (Struct Val)))
+    (Body
+      (Block)))
+  (Function Owner::~Owner
+    (Returns (Void))
+    (Param this (Pointer (Struct Owner)))
+    (Body
+      (Block)))
+  (Function Owner::~Owner
+    (Returns (Void))
+    (Param this (Pointer (Struct Owner)))
+    (Body
+      (Block))))

@@ -1,0 +1,46 @@
+// C6 family M, the typed operand — a function DECLARED TWICE.
+//
+// [basic.def]/1: a redeclaration declares the SAME entity, so this is
+// ONE candidate however many times it was written. The picker instead
+// tied the two, partial ordering found them mutually equivalent, and
+// the call was left UNPINNED with no diagnostic — so `auto ph`
+// deduced from nothing and the `if` condition, the `return` and both
+// reads of `ph` were `CPPLET_DBG_UNTYPED` census sites.
+//
+// Both spellings of the second declaration are here: a plain repeat
+// at namespace scope, and the `friend` form inside the class — which
+// is how cpplet's own `ir::detail::require_typed` acquires its second
+// declaration (namespace scope in ir/require_typed.h, `friend` in
+// `class Lowerer`), with the definition in another TU. No definition
+// in this file on purpose: that is the shape, and it is why a
+// tree_ir golden rather than a tree_interp run pins it.
+//
+// The golden's load-bearing lines are `(Local ph …)` and
+// `(Local qh …)`, which read `?` before the fix. The `Call` itself
+// was already NAMED there — the IR's by-name fallback finds a single
+// spelling whatever the resolver did — which is exactly why this was
+// silent: the call ran, and only the deduced type was missing.
+
+struct Val { int v; };
+class Owner;
+
+int probe(Owner& lo, const Val& operand);
+int probe(Owner& lo, const Val& operand);
+
+int other(Owner& lo, const Val& operand);
+
+class Owner {
+    friend int other(Owner& lo, const Val& operand);
+    int secret;
+
+public:
+    int run(const Val& n) {
+        if (auto ph = probe(*this, n)) {
+            return ph;
+        }
+        if (auto qh = other(*this, n)) {
+            return qh;
+        }
+        return secret;
+    }
+};

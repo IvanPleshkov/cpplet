@@ -1,0 +1,19 @@
+// C6 family L, the typed operand — `auto leaf = [&]() -> T { … }();`
+//
+// The golden's load-bearing lines are `leaf`'s and `k`'s VarDecl
+// slots: an IIFE's callee is a LambdaExpr, not a name, so overload
+// resolution could never pin the CallExpr and `infer_type` answered
+// nothing — both locals lowered UNTYPED (`<untyped>`) and the
+// comparison below was a `binary-operand: <expr> has no type` site of
+// the `CPPLET_DBG_UNTYPED` census. They now carry the closure's
+// `operator()` return type, read off the class `lower_lambdas`
+// already synthesised.
+
+struct SV { const char* p; int n; };
+
+int probe() {
+    auto leaf = [&]() -> SV { SV s; s.p = "ab"; s.n = 2; return s; }();
+    auto k = [&]() -> int { return 7; }();
+    if (k == 7 && leaf.n == 2) return 1;
+    return 0;
+}
