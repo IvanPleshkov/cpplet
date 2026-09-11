@@ -1,0 +1,23 @@
+// #1059 — structured bindings over `std::array<std::string, 2>`: the
+// tuple-like protocol ([dcl.struct.bind]/4.1 via `std::tuple_size<
+// array<T, N>>`), not the aggregate walk over the single `__elems_`
+// member. Both bindings must be typed and `auto&` must write through.
+// 42 = ran to the end and passed; 50+ = the numbered check that failed.
+#include <array>
+#include <string>
+
+int main() {
+    std::array<std::string, 2> a{std::string("ab"), std::string("cde")};
+
+    auto& [x, y] = a;
+    if (x.size() != 2) return 50;
+    if (y.size() != 3) return 51;
+    y = std::string("z");
+    if (a[1] != "z") return 52;
+
+    auto [cx, cy] = a;                  // copies
+    if (cx.size() != 2) return 53;
+    if (cy.size() != 1) return 54;
+
+    return 42;
+}

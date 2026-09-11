@@ -56,6 +56,29 @@ NodePtr make_var_decl(NodePtr type, std::string_view name,
     return n;
 }
 
+// `arg.get<I>()` — the [dcl.struct.bind]/4.2 MEMBER form:
+// CallExpr(MemberAccess(NameRef arg, TemplateId(NameRef get,
+// TemplateArgList(I))), ArgList()).
+NodePtr make_member_get_call(std::int64_t index,
+                              std::string_view arg_name,
+                              const Node& src) {
+    auto tid = make_node(NodeKind::TemplateId, src);
+    tid->children.push_back(make_name_ref("get", src));
+    auto args_t = make_node(NodeKind::TemplateArgList, src);
+    args_t->children.push_back(make_int_lit(index, src));
+    tid->children.push_back(std::move(args_t));
+
+    auto ma = make_node(NodeKind::MemberAccess, src);
+    ma->punct_id = PunctuatorId::Dot;
+    ma->children.push_back(make_name_ref(arg_name, src));
+    ma->children.push_back(std::move(tid));
+
+    auto call = make_node(NodeKind::CallExpr, src);
+    call->children.push_back(std::move(ma));
+    call->children.push_back(make_node(NodeKind::ArgList, src));
+    return call;
+}
+
 // `get<I>(arg)` — CallExpr(TemplateId(NameRef get, TemplateArgList(I)),
 // ArgList(NameRef arg)).
 NodePtr make_get_call(std::int64_t index, std::string_view arg_name,
@@ -126,6 +149,69 @@ bool has_tuple_size_spec(SymbolTable& st, const Scope* scope,
     return match.spec != nullptr;
 }
 
+// [dcl.struct.bind]/4.2 — WHICH `get` the decomposition calls is not a
+// preference, it is a lookup: "if the qualified-id E::get names at
+// least one declaration that is a function template … `e.get<i>()`;
+// otherwise `get<i>(e)` with only ADL considered". The two forms are
+// NOT interchangeable — a class whose `get` is a member has no free
+// `get` for ADL to find (the call then resolves to nothing, and cpplet
+// lowered `get<0>` as a TYPE: `reference to a type that did not lower:
+// get<...>&`), and a namespace-scope `get` is invisible to member
+// lookup. So ask the same question the standard asks.
+//
+// The question is asked of the CLASS's own scope, with `find_direct`
+// and not `lookup(…, LookupKind::MemberAccess)`: the latter continues
+// into the enclosing namespace when the class scope has no `get`, so a
+// type whose `get` is the free one at global scope (the shape
+// tests/unit/tree_interp/structured_binding_tuple_like.in pins) would
+// answer "member" and be decomposed through `__sb.get<0>()`, which it
+// has no member to satisfy. A `get` inherited from a base is the
+// residue this leaves — it still takes the ADL arm.
+//
+// "a function template" is not the whole condition. /4.2 asks for a
+// function template "whose FIRST template parameter is a non-type
+// parameter", because the form it licenses spells the INDEX as that
+// first argument (`e.get<i>()`). A member `template<class T> T get()`
+// — the variant-like accessor — is a function template too, and
+// taking the member arm for it binds `T = 0` at a TYPE parameter: a
+// valid program (a member `get<T>` beside a free `get<I>`) trapped.
+// So reach the hit's wrapping `TemplateDecl` (`Declaration::
+// template_decl_node`; children = (TemplateParamList, decl) —
+// ast.h:260-261) and ask what parameter 0 is.
+//
+// The quantifier is the standard's too: /4.2 says the qualified-id
+// names "at least ONE declaration" of such a template, so a single
+// qualifying member decides the whole decomposition — a class
+// carrying both `template<class T> get()` and `template<size_t I>
+// get()` takes the member arm.
+bool get_decl_is_index_first_template(const Declaration* d) {
+    if (!d || d->kind != DeclKind::Function || !d->is_template) return false;
+    const Node* td = d->template_decl_node;
+    if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty())
+        return false;
+    const Node* params = td->children[0].get();
+    if (!params || params->kind != NodeKind::TemplateParamList ||
+        params->children.empty())
+        return false;
+    const Node* first = params->children[0].get();
+    return first && first->kind == NodeKind::TemplateNonTypeParam;
+}
+
+bool class_has_member_get(SymbolTable& st, const Scope* scope,
+                            const Node& src_type) {
+    const Declaration* cls = class_decl_for_type(src_type, st, scope,
+                                                   nullptr);
+    if (!cls || !cls->ast_node) return false;
+    Scope* cls_scope = st.scope_for(cls->ast_node);
+    if (!cls_scope) return false;
+    const auto* hit = cls_scope->find_direct(std::string_view{"get"});
+    if (!hit) return false;
+    for (const Declaration* d : *hit) {
+        if (get_decl_is_index_first_template(d)) return true;
+    }
+    return false;
+}
+
 // Locate the existing binding Declaration for `name` registered by
 // scope_builder against `sbd_ast`. Returns nullptr if not found
 // (shouldn't happen for well-formed input).
@@ -157,7 +243,8 @@ Declaration* find_binding_decl(Scope* parent, std::string_view name,
 std::vector<NodePtr> build_rewrite(SymbolTable& st,
                                      Scope* parent_scope,
                                      Node& sbd,
-                                     const std::vector<const Node*>& names) {
+                                     const std::vector<const Node*>& names,
+                                     bool member_get) {
     std::vector<NodePtr> out;
     const Node& type_spec = *sbd.children[0];
     NodePtr init_owned = std::move(sbd.children[2]);
@@ -186,9 +273,11 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
     for (std::size_t i = 0; i < names.size(); ++i) {
         if (!names[i]) continue;
         std::string_view bname = names[i]->text;
+        std::int64_t idx = static_cast<std::int64_t>(i);
         NodePtr bvd = make_var_decl(
             make_auto_ref_type(sbd), bname,
-            make_get_call(static_cast<std::int64_t>(i), sb_name, sbd),
+            member_get ? make_member_get_call(idx, sb_name, sbd)
+                       : make_get_call(idx, sb_name, sbd),
             sbd);
         Node* bvd_ptr = bvd.get();
 
@@ -277,8 +366,9 @@ struct Walker {
         // of `std::tuple_size<T>` exists.
         if (!has_tuple_size_spec(st, current, *src_type)) return false;
 
+        bool member_get = class_has_member_get(st, current, *src_type);
         std::vector<NodePtr> replacement =
-            build_rewrite(st, current, sbd, names);
+            build_rewrite(st, current, sbd, names, member_get);
         if (replacement.empty()) return false;
 
         splice_at(parent, idx, std::move(replacement));

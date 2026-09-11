@@ -1,0 +1,93 @@
+// #1059 — [dcl.struct.bind]/4.2: a tuple-like class whose `get` is a
+// MEMBER template must decompose through `e.get<i>()`, not through the
+// ADL form `get<i>(e)` (which finds nothing here, and used to lower
+// `get<0>` as a TYPE: `reference to a type that did not lower:
+// get<...>&`). The free-`get` type in the same file pins the other arm
+// of the same lookup — both must keep working, and a write through a
+// binding must reach the source object.
+// 42 = ran to the end and passed; 50+ = the numbered check that failed.
+
+namespace std {
+template<class T> struct tuple_size;
+template<unsigned long I, class T> struct tuple_element;
+}
+
+struct Memb {
+    int a;
+    int b;
+    template<int I> int& get() { if constexpr (I == 0) return a; else return b; }
+};
+
+namespace nn {
+struct Free { int a; int b; };
+template<int I> int& get(Free& f) { if constexpr (I == 0) return f.a; else return f.b; }
+}
+
+// /4.2's predicate is not "a member template named get": it is "a
+// function template whose FIRST template parameter is a NON-TYPE
+// parameter". `Var`'s member `get` is a variant-like accessor keyed by
+// a TYPE, so the FREE form applies — taking the member arm binds
+// `T = 0` at a type parameter and traps.
+struct Var {
+    int a;
+    int b;
+    template<class T> T get() { return T(); }
+};
+template<int I> int get(Var& r) { return I == 0 ? r.a : r.b; }
+
+// Both spellings in ONE class: /4.2 says the qualified-id names "at
+// least one" qualifying declaration, so the member form applies even
+// though `get<class T>` is in the same overload set.
+struct Both {
+    int a;
+    int b;
+    template<class T> T get() { return T(); }
+    template<int I> int& get() { if constexpr (I == 0) return a; else return b; }
+};
+
+namespace std {
+template<> struct tuple_size<Memb> { static constexpr unsigned long value = 2; };
+template<> struct tuple_element<0, Memb> { using type = int; };
+template<> struct tuple_element<1, Memb> { using type = int; };
+template<> struct tuple_size<nn::Free> { static constexpr unsigned long value = 2; };
+template<> struct tuple_element<0, nn::Free> { using type = int; };
+template<> struct tuple_element<1, nn::Free> { using type = int; };
+template<> struct tuple_size<Var> { static constexpr unsigned long value = 2; };
+template<> struct tuple_element<0, Var> { using type = int; };
+template<> struct tuple_element<1, Var> { using type = int; };
+template<> struct tuple_size<Both> { static constexpr unsigned long value = 2; };
+template<> struct tuple_element<0, Both> { using type = int; };
+template<> struct tuple_element<1, Both> { using type = int; };
+}
+
+int main() {
+    Memb m{1, 2};
+    auto& [x, y] = m;
+    if (x != 1) return 50;
+    if (y != 2) return 51;
+    y = 7;
+    if (m.b != 7) return 52;          // write-through the member form
+
+    nn::Free f{3, 4};
+    auto& [u, v] = f;
+    if (u != 3) return 53;
+    if (v != 4) return 54;
+    v = 9;
+    if (f.b != 9) return 55;          // write-through the ADL form
+
+    Var r{11, 12};                    // member get<T> -> the FREE arm
+    auto& [p, q] = r;
+    if (p != 11) return 56;
+    if (q != 12) return 57;
+
+    Both bo{13, 14};                  // one qualifying member -> member arm
+    auto& [s, t] = bo;
+    if (s != 13) return 58;
+    if (t != 14) return 59;
+    t = 15;
+    if (bo.b != 15) return 60;
+
+    const Memb cm{5, 6};
+    (void)cm;
+    return 42;
+}

@@ -1,0 +1,41 @@
+// #1059 — structured bindings over the tuple-like std surface:
+// `std::pair` (copy, `auto&` write-through, `const auto&`, an `auto&&`
+// over a prvalue) and a pair returned from a function. The map /
+// array arms live in tests/std/map and tests/std/array.
+// 42 = ran to the end and passed; 50+ = the numbered check that failed.
+#include <string>
+#include <utility>
+
+std::pair<int, std::string> f() {
+    return std::pair<int, std::string>(3, std::string("xy"));
+}
+
+int main() {
+    std::pair<std::string, int> p{std::string("hello"), 7};
+
+    auto [cs, cn] = p;                  // copy
+    if (cn != 7) return 50;
+    if (cs.size() != 5) return 51;
+
+    auto& [s, n] = p;                   // refs — write through
+    if (n != 7) return 52;
+    if (s != "hello") return 53;
+    n = 9;
+    s = std::string("bye");
+    if (p.second != 9) return 54;
+    if (p.first != "bye") return 55;
+
+    const auto& [ks, kn] = p;
+    if (kn != 9) return 56;
+    if (ks.size() != 3) return 57;
+
+    auto&& [rs, rn] = std::make_pair(std::string("hello"), 7);
+    if (rn != 7) return 58;
+    if (rs.size() != 5) return 59;
+
+    auto [a, b] = f();                  // a prvalue from a call
+    if (a != 3) return 60;
+    if (b.size() != 2) return 61;
+
+    return 42;
+}
