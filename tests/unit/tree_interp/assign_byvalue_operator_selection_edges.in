@@ -1,0 +1,38 @@
+// the SELECTION edges: a TEMPLATE operator= is not a copy assignment
+// operator ([class.copy.assign]/1, "non-template"), and a by-value
+// operator= that is ref-qualified `&` still is one.
+struct T {
+    int v = 0;
+    static int tmpl_ops;
+    T() = default;
+    T(const T& o) : v(o.v) {}
+    template <class U> T& operator=(U o) { ++tmpl_ops; v = o.v; return *this; }
+};
+int T::tmpl_ops = 0;
+struct HasT { T t; int w = 0; };
+struct R {
+    int v = 0;
+    static int ops;
+    R() = default;
+    R(const R& o) : v(o.v) {}
+    R(R&& o) : v(o.v) { o.v = 0; }
+    R& operator=(R o) & { ++ops; v = o.v; return *this; }
+};
+int R::ops = 0;
+struct HasR { R r; int w = 0; };
+int main() {
+    HasT a; a.t.v = 7; a.w = 3;
+    HasT b;
+    b = a;                       // T's implicit copy assignment, not the template
+    if (b.t.v != 7) return 50;
+    if (b.w != 3) return 51;
+    if (T::tmpl_ops != 0) return 52;
+    HasR c; c.r.v = 11; c.w = 13;
+    HasR d;
+    d = c;                       // R::operator=(R) & through the funnel
+    if (d.r.v != 11) return 53;
+    if (d.w != 13) return 54;
+    if (R::ops != 1) return 55;
+    if (c.r.v != 11) return 56;
+    return 42;
+}

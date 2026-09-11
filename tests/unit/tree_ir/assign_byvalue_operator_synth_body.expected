@@ -1,0 +1,444 @@
+(Module
+  (Class B
+    (Field v (Int 32 signed))
+    (Methods B B ~B operator=))
+  (Class Base
+    (Field k (Int 32 signed))
+    (Methods Base Base ~Base operator=))
+  (Class D
+    (Field Base (Struct Base))
+    (Field b (Struct B))
+    (Field w (Int 32 signed))
+    (Methods Base Base ~Base operator= D D D operator= operator= ~D))
+  (Function B::B
+    (Returns (Void))
+    (Param this (Pointer (Struct B)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess B.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 0))))))
+  (Function B::B
+    (Returns (Void))
+    (Param this (Pointer (Struct B)))
+    (Param o (Reference (Struct B)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess B.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess B.v
+                (VarRef o))))))))
+  (Function B::~B
+    (Returns (Void))
+    (Param this (Pointer (Struct B)))
+    (Body
+      (Block)))
+  (Function B::operator=
+    (Returns (Reference (Struct B)))
+    (Param this (Pointer (Struct B)))
+    (Param o (Struct B))
+    (Local t (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl t
+          (LValueToRValue
+            (FieldAccess B.v
+              (UnaryOp Deref
+                (VarRef this)))))
+        (ExprStmt
+          (Assign
+            (FieldAccess B.v
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess B.v
+                (VarRef o)))))
+        (ExprStmt
+          (Assign
+            (FieldAccess B.v
+              (VarRef o))
+            (LValueToRValue
+              (VarRef t))))
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef this))))))))
+  (Function Base::Base
+    (Returns (Void))
+    (Param this (Pointer (Struct Base)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Base.k
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 0))))))
+  (Function Base::Base
+    (Returns (Void))
+    (Param this (Pointer (Struct Base)))
+    (Param o (Reference (Struct Base)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Base.k
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess Base.k
+                (VarRef o))))))))
+  (Function Base::~Base
+    (Returns (Void))
+    (Param this (Pointer (Struct Base)))
+    (Body
+      (Block)))
+  (Function Base::operator=
+    (Returns (Reference (Struct Base)))
+    (Param this (Pointer (Struct Base)))
+    (Param o (Struct Base))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess Base.k
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess Base.k
+                (VarRef o)))))
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef this))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct D))
+    (Local c (Struct D))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Call D
+              (UnaryOp AddrOf
+                (VarRef a)))))
+        (Block
+          (VarDecl c)
+          (ExprStmt
+            (Call D
+              (UnaryOp AddrOf
+                (VarRef c)))))
+        (ExprStmt
+          (Call operator=
+            (UnaryOp AddrOf
+              (VarRef c))
+            (UnaryOp AddrOf
+              (VarRef a))))
+        (Return
+          (LValueToRValue
+            (FieldAccess B.v
+              (FieldAccess D.b
+                (VarRef c)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef c))))
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function D::D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Call Base
+            (UnaryOp AddrOf
+              (FieldAccess D.Base
+                (UnaryOp Deref
+                  (VarRef this))))))
+        (Try
+          (Block
+            (ExprStmt
+              (Call B
+                (UnaryOp AddrOf
+                  (FieldAccess D.b
+                    (UnaryOp Deref
+                      (VarRef this))))))
+            (Try
+              (Block)
+              (Catch
+                (Block
+                  (ExprStmt
+                    (Call ~B
+                      (UnaryOp AddrOf
+                        (FieldAccess D.b
+                          (UnaryOp Deref
+                            (VarRef this))))))
+                  (Throw)))))
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~Base
+                  (UnaryOp AddrOf
+                    (FieldAccess D.Base
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function D::D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Param __other (Reference (Struct D)))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (UnaryOp Deref
+              (VarRef this))
+            (LValueToRValue
+              (VarRef __other))))
+        (ExprStmt
+          (Call Base
+            (UnaryOp AddrOf
+              (FieldAccess D.Base
+                (UnaryOp Deref
+                  (VarRef this))))
+            (UnaryOp AddrOf
+              (FieldAccess D.Base
+                (VarRef __other)))))
+        (Try
+          (Block
+            (ExprStmt
+              (Call B
+                (UnaryOp AddrOf
+                  (FieldAccess D.b
+                    (UnaryOp Deref
+                      (VarRef this))))
+                (UnaryOp AddrOf
+                  (FieldAccess D.b
+                    (VarRef __other)))))
+            (Try
+              (Block)
+              (Catch
+                (Block
+                  (ExprStmt
+                    (Call ~B
+                      (UnaryOp AddrOf
+                        (FieldAccess D.b
+                          (UnaryOp Deref
+                            (VarRef this))))))
+                  (Throw)))))
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~Base
+                  (UnaryOp AddrOf
+                    (FieldAccess D.Base
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function D::D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Param __other (RvalueReference (Struct D)))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (UnaryOp Deref
+              (VarRef this))
+            (LValueToRValue
+              (VarRef __other))))
+        (ExprStmt
+          (Call Base
+            (UnaryOp AddrOf
+              (FieldAccess D.Base
+                (UnaryOp Deref
+                  (VarRef this))))
+            (UnaryOp AddrOf
+              (FieldAccess D.Base
+                (VarRef __other)))))
+        (Try
+          (Block
+            (ExprStmt
+              (Call B
+                (UnaryOp AddrOf
+                  (FieldAccess D.b
+                    (UnaryOp Deref
+                      (VarRef this))))
+                (UnaryOp AddrOf
+                  (FieldAccess D.b
+                    (VarRef __other)))))
+            (Try
+              (Block)
+              (Catch
+                (Block
+                  (ExprStmt
+                    (Call ~B
+                      (UnaryOp AddrOf
+                        (FieldAccess D.b
+                          (UnaryOp Deref
+                            (VarRef this))))))
+                  (Throw)))))
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~Base
+                  (UnaryOp AddrOf
+                    (FieldAccess D.Base
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function D::operator=
+    (Returns (Reference (Struct D)))
+    (Param this (Pointer (Struct D)))
+    (Param __other (Reference (Struct D)))
+    (Local __tmp_0 (Struct Base))
+    (Local __tmp_1 (Struct B))
+    (Body
+      (Block
+        (Block
+          (ExprStmt
+            (Call operator=
+              (UnaryOp AddrOf
+                (FieldAccess D.Base
+                  (UnaryOp Deref
+                    (VarRef this))))
+              (ExprBlock
+                (ExprStmt
+                  (Construct Base
+                    (UnaryOp AddrOf
+                      (FieldAccess D.Base
+                        (VarRef __other)))))
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~Base
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0))))))
+        (Block
+          (ExprStmt
+            (Call operator=
+              (UnaryOp AddrOf
+                (FieldAccess D.b
+                  (UnaryOp Deref
+                    (VarRef this))))
+              (ExprBlock
+                (ExprStmt
+                  (Construct B
+                    (UnaryOp AddrOf
+                      (FieldAccess D.b
+                        (VarRef __other)))))
+                (UnaryOp AddrOf
+                  (VarRef __tmp_1)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~B
+                (UnaryOp AddrOf
+                  (VarRef __tmp_1))))))
+        (ExprStmt
+          (Assign
+            (FieldAccess D.w
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess D.w
+                (VarRef __other)))))
+        (Return
+          (LValueToRValue
+            (VarRef this))))))
+  (Function D::operator=
+    (Returns (Reference (Struct D)))
+    (Param this (Pointer (Struct D)))
+    (Param __other (RvalueReference (Struct D)))
+    (Local __tmp_2 (Struct Base))
+    (Local __tmp_3 (Struct B))
+    (Body
+      (Block
+        (Block
+          (ExprStmt
+            (Call operator=
+              (UnaryOp AddrOf
+                (FieldAccess D.Base
+                  (UnaryOp Deref
+                    (VarRef this))))
+              (ExprBlock
+                (ExprStmt
+                  (Construct Base
+                    (UnaryOp AddrOf
+                      (FieldAccess D.Base
+                        (VarRef __other)))))
+                (UnaryOp AddrOf
+                  (VarRef __tmp_2)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~Base
+                (UnaryOp AddrOf
+                  (VarRef __tmp_2))))))
+        (Block
+          (ExprStmt
+            (Call operator=
+              (UnaryOp AddrOf
+                (FieldAccess D.b
+                  (UnaryOp Deref
+                    (VarRef this))))
+              (ExprBlock
+                (ExprStmt
+                  (Construct B
+                    (UnaryOp AddrOf
+                      (FieldAccess D.b
+                        (VarRef __other)))))
+                (UnaryOp AddrOf
+                  (VarRef __tmp_3)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~B
+                (UnaryOp AddrOf
+                  (VarRef __tmp_3))))))
+        (ExprStmt
+          (Assign
+            (FieldAccess D.w
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess D.w
+                (VarRef __other)))))
+        (Return
+          (LValueToRValue
+            (VarRef this))))))
+  (Function D::~D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~B
+            (UnaryOp AddrOf
+              (FieldAccess D.b
+                (UnaryOp Deref
+                  (VarRef this))))))
+        (ExprStmt
+          (Call ~Base
+            (UnaryOp AddrOf
+              (FieldAccess D.Base
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

@@ -1,0 +1,31 @@
+// the real copy-and-swap shape: a class that OWNS a heap buffer. The
+// synthesized memberwise assignment must construct the by-value
+// parameter (a real copy) and destroy it after the call; the bitwise
+// image it used to store made the two objects share ONE cell — a
+// double free at scope exit (#977's family), invisible to a
+// value-only check.
+struct Buf {
+    int* p = nullptr;
+    static int live;
+    Buf() : p(new int(0)) { ++live; }
+    Buf(const Buf& o) : p(new int(*o.p)) { ++live; }
+    ~Buf() { delete p; --live; }
+    Buf& operator=(Buf o) { int* t = p; p = o.p; o.p = t; return *this; }
+};
+int Buf::live = 0;
+struct Holder { Buf b; int w = 0; };
+int main() {
+    {
+        Holder a; *a.b.p = 7; a.w = 3;
+        Holder c;
+        c = a;
+        if (*c.b.p != 7) return 50;
+        if (c.w != 3) return 51;
+        if (Buf::live != 2) return 52;   // the parameter copy is gone again
+        *a.b.p = 99;                     // the two must NOT share one cell
+        if (*c.b.p != 7) return 53;
+        if (*a.b.p != 99) return 54;
+    }
+    if (Buf::live != 0) return 55;
+    return 42;
+}

@@ -1,0 +1,38 @@
+// the `= default` spelling of the enclosing copy assignment, and the
+// same subobject inside a class TEMPLATE instance.
+struct B {
+    int v = 0;
+    static int ops;
+    B() = default;
+    B(const B& o) : v(o.v) {}
+    B(B&& o) : v(o.v) { o.v = 0; }
+    B& operator=(B o) { ++ops; int t = v; v = o.v; o.v = t; return *this; }
+};
+int B::ops = 0;
+struct D {
+    B b;
+    int w = 0;
+    D() = default;
+    D& operator=(const D&) = default;
+};
+template <class T>
+struct Holder {
+    T t;
+    int n = 0;
+};
+int main() {
+    D a; a.b.v = 7; a.w = 3;
+    D c;
+    c = a;
+    if (c.b.v != 7) return 50;
+    if (c.w != 3) return 51;
+    if (B::ops != 1) return 52;
+    Holder<B> h; h.t.v = 9; h.n = 4;
+    Holder<B> k;
+    k = h;
+    if (k.t.v != 9) return 53;
+    if (k.n != 4) return 54;
+    if (B::ops != 2) return 55;
+    if (h.t.v != 9) return 56;
+    return 42;
+}

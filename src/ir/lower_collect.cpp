@@ -4422,39 +4422,46 @@ void Lowerer::synthesize_implicit_constructors() {
         // a callable `operator=` gets the method call, every other
         // slot (scalars, arrays, PODs, base/vb slots without one)
         // gets a bitwise Assign — the pre-#470 semantics for it.
+        // #1403 / #1407 — ONE selection, shared with the deletion
+        // classifier: the operator this body calls for a subobject is
+        // exactly the one `best_assign_of` says would be SELECTED for
+        // it ([class.copy.assign]/1-2, `assign_param_is_self`: `X`,
+        // `X&`, `const X&` …), plus the filter that separates "has a
+        // body to call" from "declared only". Before this the two
+        // pickers disagreed on the BY-VALUE `operator=(X)` (the
+        // copy-and-swap idiom): the classifier counted it (#1392 r2)
+        // while this one did not, because the Call built below passed
+        // the source SLOT'S ADDRESS ("the param is a Reference") — so
+        // the subobject silently got the memberwise bitwise `Assign`
+        // and the user's operator never ran (#1403 for a member; for a
+        // BASE the whole synthesized body then had no call at all, was
+        // discarded, and `d1 = d2` bound the BASE's own
+        // `operator=(B)`, which assigns the base and LOSES every
+        // derived member — #1407). The argument is now built through
+        // the ownership funnel below, so the by-value spelling is
+        // selectable here too.
         auto find_own_assign = [&](Class* f, bool want_move)
                 -> Function* {
-            Function* copy_op = nullptr;
-            Function* move_op = nullptr;
-            for (Function* m : f->methods) {
-                if (!m || m->owning_class != f) continue;
-                if (m->is_constructor || m->is_destructor) continue;
-                if (m->name != "operator=") continue;
-                if (m->params.size() != 2 || !m->params[1]) continue;
-                // #1392 round 2 — deliberately NOT `assign_param_is_self`:
-                // this picker feeds `build_assign_body`, whose Call passes
-                // the source SLOT'S ADDRESS ("the param is a Reference"),
-                // which is wrong for a BY-VALUE `operator=(X)` (the
-                // copy-and-swap idiom) — the argument would have to be a
-                // COPY constructed through the funnel. Until that call
-                // is built (#1403) such a subobject keeps the memberwise
-                // bitwise `Assign` it always had; the CLASSIFICATION
-                // sites above (the stamp, `best_assign_of`) do count it,
-                // so no enclosing class is wrongly deleted.
-                if (!ctor_param_is_selfref(*m->params[1], f)) continue;
-                const bool callable = m->body
-                    || (m->ast_back
-                        && m->ast_back->kind == NodeKind::FuncDef
-                        && !m->ast_back->is_deleted);
-                if (!callable) continue;
-                if (callable_select::param_is_rvalue_ref(*m->params[1])) {
-                    if (!move_op) move_op = m;
-                } else {
-                    if (!copy_op) copy_op = m;
-                }
+            Function* m = best_assign_of(f, want_move);
+            if (!m) return nullptr;
+            const bool callable = m->body
+                || (m->ast_back
+                    && m->ast_back->kind == NodeKind::FuncDef
+                    && !m->ast_back->is_deleted);
+            return callable ? m : nullptr;
+        };
+        // Is `op`'s source parameter the BY-VALUE spelling
+        // `operator=(X)`? Then the argument is a parameter OBJECT the
+        // caller constructs, not a reference bound to the source.
+        auto assign_param_by_value = [&](Function* op) -> TypePtr {
+            if (!op || op->params.size() != 2 || !op->params[1]) {
+                return nullptr;
             }
-            if (want_move && move_op) return move_op;
-            return copy_op;
+            TypePtr pt = op->params[1]->type;
+            if (!pt || pt->kind != TypeKind::Struct || !pt->class_def) {
+                return nullptr;
+            }
+            return pt;
         };
         // `always` = the target is a user-WRITTEN `= default`
         // declaration (#635). Such a function exists in the AST, so a
@@ -4464,10 +4471,22 @@ void Lowerer::synthesize_implicit_constructors() {
         // right: a call-free body means the class assigns bitwise, so
         // the caller discards the Function and the built-in Assign
         // path handles the site.
-        auto build_assign_body = [&](bool is_move, Variable* this_v,
-                                      Variable* other_v,
+        //
+        // #1403 — `owner_fn` is the Function this body belongs to: the
+        // by-value argument arm mints a temporary, which has to live in
+        // THAT function's locals (`mint_temp` files it with
+        // `current_fn_`), and be destroyed at the end of the statement
+        // that built it (the `SpanFrame`, #1050 B7).
+        auto build_assign_body = [&](Function* owner_fn, bool is_move,
+                                      Variable* this_v, Variable* other_v,
                                       bool always = false) -> IrNodePtr {
             auto body = make_node(IrKind::Block, *anchor);
+            Function* saved_fn = current_fn_;
+            current_fn_ = owner_fn;
+            struct RestoreFn {
+                Lowerer* lw; Function* saved;
+                ~RestoreFn() { lw->current_fn_ = saved; }
+            } restore_fn{this, saved_fn};
             bool any_call = always;
             for (std::size_t i = 0; i < c->fields.size(); ++i) {
                 TypePtr ft = c->fields[i].type;
@@ -4477,15 +4496,41 @@ void Lowerer::synthesize_implicit_constructors() {
                     op = find_own_assign(ft->class_def, is_move);
                 }
                 if (op) {
+                    // #1403 — one full-expression per subobject
+                    // assignment ([intro.execution]/5): the by-value
+                    // argument's temporary is destroyed at the end of
+                    // THIS statement, so the frame is opened and
+                    // closed around the one statement appended below.
+                    SpanFrame span(*this, *body, *anchor);
                     auto call = make_node(IrKind::Call, *anchor);
                     call->callee = op;
                     call->type = op->return_type;
                     call->children.push_back(
                         slot_addr(this_v, c, i, ft, *anchor));
-                    // The param is a Reference — pass the source
-                    // slot's address, mirroring bind_ref's shape.
-                    call->children.push_back(
-                        slot_addr(other_v, c, i, ft, *anchor));
+                    if (TypePtr pv = assign_param_by_value(op)) {
+                        // A BY-VALUE `operator=(X)`: the parameter is
+                        // an OBJECT of the caller's full-expression,
+                        // copy-constructed (copy assignment) or
+                        // move-constructed (move assignment) from the
+                        // source subobject and passed by address for a
+                        // class stamped `passed_by_address`
+                        // (docs/design/by-value-param-ownership.md,
+                        // D2'/D3). `pass_arg` is that funnel — a
+                        // bitwise image here is the #977 double free.
+                        // The synthesis has no argument AST, so the
+                        // value category is stated instead of read
+                        // (`InitCategory`, #1403).
+                        call->children.push_back(pass_arg(
+                            slot_lvalue(other_v, c, i, ft, *anchor), pv,
+                            *anchor,
+                            is_move ? InitCategory::Rvalue
+                                    : InitCategory::Lvalue));
+                    } else {
+                        // The param is a Reference — pass the source
+                        // slot's address, mirroring bind_ref's shape.
+                        call->children.push_back(
+                            slot_addr(other_v, c, i, ft, *anchor));
+                    }
                     auto stmt = make_node(IrKind::ExprStmt, *anchor);
                     stmt->children.push_back(std::move(call));
                     body->children.push_back(std::move(stmt));
@@ -4561,7 +4606,8 @@ void Lowerer::synthesize_implicit_constructors() {
                 mark_deleted(fill_copy_assign, del_copy_assign);  // #1337
             } else if (fillable(fill_copy_assign)) {
                 fill_copy_assign->body = build_assign_body(
-                    false, fill_copy_assign->params[0].get(),
+                    fill_copy_assign, false,
+                    fill_copy_assign->params[0].get(),
                     fill_copy_assign->params[1].get(),
                     /*always=*/true);
             }
@@ -4579,7 +4625,8 @@ void Lowerer::synthesize_implicit_constructors() {
             if (!del_copy_assign.empty()) {
                 mark_deleted(fn, del_copy_assign);                // #1337
             } else {
-                fn->body = build_assign_body(false, fn->params[0].get(),
+                fn->body = build_assign_body(fn, false,
+                                             fn->params[0].get(),
                                              fn->params[1].get());
                 if (!fn->body) discard_last_fn();
             }
@@ -4590,7 +4637,8 @@ void Lowerer::synthesize_implicit_constructors() {
                 ignore_defaulted_deleted(fill_move_assign, del_move_assign);
             } else if (fillable(fill_move_assign)) {
                 fill_move_assign->body = build_assign_body(
-                    true, fill_move_assign->params[0].get(),
+                    fill_move_assign, true,
+                    fill_move_assign->params[0].get(),
                     fill_move_assign->params[1].get(),
                     /*always=*/true);
             }
@@ -4614,7 +4662,8 @@ void Lowerer::synthesize_implicit_constructors() {
                 // copy assignment operator.
                 discard_last_fn();
             } else {
-                fn->body = build_assign_body(true, fn->params[0].get(),
+                fn->body = build_assign_body(fn, true,
+                                             fn->params[0].get(),
                                              fn->params[1].get());
                 if (!fn->body) discard_last_fn();
             }

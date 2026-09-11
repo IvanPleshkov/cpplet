@@ -1,0 +1,32 @@
+// a by-value operator= reached through a BASE and a MEMBER at once,
+// nested one level deeper, plus an ARRAY member of such a class.
+struct B {
+    int v = 0;
+    static int ops;
+    B() = default;
+    B(const B& o) : v(o.v) {}
+    B(B&& o) : v(o.v) { o.v = 0; }
+    B& operator=(B o) { ++ops; int t = v; v = o.v; o.v = t; return *this; }
+};
+int B::ops = 0;
+struct Mid { B b; int m = 0; };           // member: by-value operator=
+struct Deep : Mid { B c; int d = 0; };    // base Mid (memberwise) + member B
+struct Arr { B a[2]; int n = 0; };
+int main() {
+    Deep x; x.b.v = 1; x.m = 2; x.c.v = 3; x.d = 4;
+    Deep y;
+    y = x;
+    if (y.b.v != 1) return 50;
+    if (y.m != 2) return 51;
+    if (y.c.v != 3) return 52;
+    if (y.d != 4) return 53;
+    if (B::ops != 2) return 54;     // both B subobjects through the operator
+    if (x.b.v != 1 || x.c.v != 3) return 55;
+    Arr p; p.a[0].v = 5; p.a[1].v = 6; p.n = 7;
+    Arr q;
+    q = p;
+    if (q.a[0].v != 5) return 56;
+    if (q.a[1].v != 6) return 57;
+    if (q.n != 7) return 58;
+    return 42;
+}

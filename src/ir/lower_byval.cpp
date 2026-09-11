@@ -523,13 +523,14 @@ Variable* Lowerer::prvalue_result_slot(const IrNode& n) {
     }
 }
 
-IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src) {
+IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
+                            InitCategory cat) {
     if (!arg) return arg;
     if (param_t && param_t->kind == TypeKind::Reference) {
         return bind_ref(std::move(arg), param_t, src);
     }
     if (param_t && param_t->kind == TypeKind::Struct && param_t->class_def) {
-        return init_by_value_param(std::move(arg), param_t, src);
+        return init_by_value_param(std::move(arg), param_t, src, cat);
     }
     peel_forwarded_addrof(arg);
     return to_rvalue(std::move(arg));
@@ -1265,16 +1266,18 @@ IrNodePtr OwnedValue::as_value(Lowerer& lw, const Node& src) {
 }
 
 IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
-                                       const Node& src) {
+                                       const Node& src, InitCategory cat) {
     // [expr.call]/7 + [class.copy.elision]/1, as parameters: the
     // parameter object is a temporary of the CALLER's full-expression
     // (`FullExpr`), and the callee's slot takes its ADDRESS
     // (D2'/#1004). Which constructor runs — lvalue → copy, xvalue →
     // move, an alias image → always a copy ([expr.cond]/4) — is the
     // funnel's `ArgShape`, read off `src` exactly as before.
+    // #1403 — `cat` is `AsWritten` for every callsite that HAS an
+    // argument AST; a synthesized argument states its category instead.
     OwnedValue owned = own_into(std::move(arg), param_t, src,
                                 ConsumerKind::ByValueParam,
-                                SlotPolicy::FullExpr);
+                                SlotPolicy::FullExpr, cat);
     return owned.as_address(*this, src);
 }
 
@@ -1305,6 +1308,16 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
         // when the class has no move ctor — the standard's second
         // round.
         probe = module_->types.reference_to(param_t, RefKind::RValue);
+    } else if (cat == InitCategory::Lvalue) {
+        // #1403 — the mirror of the arm above, and the same spelling
+        // convention (#592: a bare `Struct` probe is the LVALUE one,
+        // which `ctor_param_score` scores `const X&` for and `X&&`
+        // against). Stated by the consumer for a source with no
+        // argument AST: the memberwise COPY assignment's subobject,
+        // whose by-value `operator=(X)` parameter must be
+        // copy-constructed even where `src` (the class declaration)
+        // classifies as nothing at all.
+        probe = param_t;
     } else if (peeled_ref_t && peeled_ref_t->kind == TypeKind::Reference) {
         // #1050 B3 r2 — `own_into` peeled a forwarded `&`/`&&` off
         // this node, so the CATEGORY is the type it peeled, not
@@ -1440,6 +1453,7 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
         std::string reason = what;
         reason.append(cls->name);
         reason.append(force_copy
+                              || cat == InitCategory::Lvalue    // #1403
                               || (cat != InitCategory::Rvalue
                                   && value_category::is_lvalue_expr_shape(
                                          src, mproof))

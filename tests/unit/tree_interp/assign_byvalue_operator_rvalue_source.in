@@ -1,0 +1,34 @@
+// move assignment through a by-value operator= ([class.copy.assign]/7:
+// a by-value `operator=(B)` serves the rvalue source too — no move
+// assignment operator is declared for B, so `D` has none either and
+// `c = static_cast<D&&>(a)` selects D's COPY assignment, whose
+// subobject argument is still MOVE-constructed from the xvalue member.
+struct B {
+    int v = 0;
+    static int copies;
+    static int moves;
+    B() = default;
+    B(const B& o) : v(o.v) { ++copies; }
+    B(B&& o) : v(o.v) { o.v = 0; ++moves; }
+    B& operator=(B o) { int t = v; v = o.v; o.v = t; return *this; }
+};
+int B::copies = 0;
+int B::moves = 0;
+struct D { B b; int w = 0; };
+int main() {
+    D a; a.b.v = 7; a.w = 3;
+    D c;
+    c = static_cast<D&&>(a);
+    if (c.b.v != 7) return 50;
+    if (c.w != 3) return 51;
+    if (B::moves != 1) return 52;   // the source subobject was MOVED from
+    if (B::copies != 0) return 53;
+    if (a.b.v != 0) return 54;      // ... and emptied by B(B&&)
+    D e; e.b.v = 9;
+    D f;
+    f = e;                          // the copy assignment: a COPY
+    if (f.b.v != 9) return 55;
+    if (B::copies != 1) return 56;
+    if (e.b.v != 9) return 57;
+    return 42;
+}

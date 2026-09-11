@@ -1,0 +1,34 @@
+// #1403 / #1407 — the shape of the SYNTHESIZED memberwise copy
+// assignment when a subobject's only copy assignment operator takes its
+// source BY VALUE (the copy-and-swap idiom). The `D::operator=` body
+// must, for each such subobject, CONSTRUCT the parameter object from
+// the source slot (`Construct` of `B::B(const B&)` into a `__tmp_`
+// slot, destroyed after the statement) and pass its ADDRESS
+// (docs/design/by-value-param-ownership.md D2'/D3), never the source
+// slot's address and never a bitwise `Assign`. The plain `int` member
+// after it still gets its bitwise assignment, and the BASE subobject
+// is assigned before it.
+struct B {
+    int v;
+    B() : v(0) {}
+    B(const B& o) : v(o.v) {}
+    ~B() {}
+    B& operator=(B o) { int t = v; v = o.v; o.v = t; return *this; }
+};
+struct Base {
+    int k;
+    Base() : k(0) {}
+    Base(const Base& o) : k(o.k) {}
+    ~Base() {}
+    Base& operator=(Base o) { k = o.k; return *this; }
+};
+struct D : Base {
+    B b;
+    int w;
+};
+int main() {
+    D a;
+    D c;
+    c = a;
+    return c.b.v;
+}

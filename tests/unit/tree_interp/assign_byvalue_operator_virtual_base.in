@@ -1,0 +1,22 @@
+// a VIRTUAL base whose only copy assignment is by-value, and a
+// `mutable` member beside it.
+struct B {
+    int v = 0;
+    static int ops;
+    B() = default;
+    B(const B& o) : v(o.v) {}
+    B(B&& o) : v(o.v) { o.v = 0; }
+    B& operator=(B o) { ++ops; v = o.v; return *this; }
+};
+int B::ops = 0;
+struct D : virtual B { mutable int w = 0; };
+int main() {
+    D a; a.v = 7; a.w = 3;
+    D c;
+    c = a;
+    if (c.v != 7) return 50;
+    if (c.w != 3) return 51;
+    if (B::ops != 1) return 52;
+    if (a.v != 7) return 53;
+    return 42;
+}

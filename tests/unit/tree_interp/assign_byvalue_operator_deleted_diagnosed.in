@@ -1,0 +1,15 @@
+// a DELETED by-value operator= must delete the enclosing class's
+// implicit copy assignment too ([class.copy.assign]/7): `y = x` is
+// ill-formed and must be REFUSED, never run.
+struct B {
+    int v = 0;
+    B() = default;
+    B(const B&) = default;
+    B& operator=(B o) = delete;
+};
+struct D { B b; int w = 0; };
+int main() {
+    D x; D y;
+    y = x;              // ill-formed
+    return 42;
+}

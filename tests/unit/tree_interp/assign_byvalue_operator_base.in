@@ -1,0 +1,21 @@
+// #1407: by-value operator= on a BASE
+struct B {
+    int v = 0;
+    static int ops;
+    B() = default;
+    B(const B& o) : v(o.v) {}
+    B(B&& o) : v(o.v) { o.v = 0; }
+    B& operator=(B o) { ++ops; int t = v; v = o.v; o.v = t; return *this; }
+};
+int B::ops = 0;
+struct D : B { int w = 0; };
+int main() {
+    D a; a.v = 7; a.w = 3;
+    D c;
+    c = a;
+    if (c.v != 7) return 50;
+    if (c.w != 3) return 51;
+    if (a.v != 7) return 52;
+    if (B::ops != 1) return 53;
+    return 42;
+}

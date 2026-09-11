@@ -2686,7 +2686,16 @@ private:
     // Final binding of one lowered argument to the parameter type it
     // initialises. `src` is the argument's AST — its value category
     // ([expr.call]/7: lvalue → copy, xvalue → move) is read there.
-    IrNodePtr pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src);
+    // #1403 — `cat` overrides that reading for a SYNTHESIZED argument,
+    // which has no argument AST of its own: the memberwise assignment
+    // body (lower_collect.cpp `build_assign_body`) passes the source
+    // SUBOBJECT to a by-value `operator=(X)` and knows its category
+    // from the operator it is filling in — `Lvalue` for the copy
+    // assignment operator, `Rvalue` for the move one — where `src` is
+    // only the class's own declaration node and would be classified as
+    // neither. `AsWritten` keeps every real callsite on the AST.
+    IrNodePtr pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
+                       InitCategory cat = InitCategory::AsWritten);
     // The D2 table for a class-typed by-value parameter: elision for a
     // prvalue, copy/move construction into a fresh full-expression
     // temp for a glvalue, a copy for an aliasing value image; yields
@@ -2695,7 +2704,8 @@ private:
     // ConsumerKind::ByValueParam, SlotPolicy::FullExpr)` asked for
     // `as_address`.
     IrNodePtr init_by_value_param(IrNodePtr arg, TypePtr param_t,
-                                  const Node& src);
+                                  const Node& src,
+                                  InitCategory cat = InitCategory::AsWritten);
     // #1004 — the same D2 table for an AGGREGATE element (`S{a, 1}`,
     // `return {2, std::move(rep)}`): a class-typed element whose class
     // is passed by address must be copy/move-CONSTRUCTED, never stored
