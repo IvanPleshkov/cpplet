@@ -138,6 +138,17 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // since cpplet doesn't yet track triviality precisely).
 // `require_nothrow` constrains the matched ctor to one with
 // `Node::is_noexcept` set.
+// #1385 — "are these two spellings ONE type?", asked of a NAMED type
+// shape (NameRef / QualifiedName / TemplateId; wrappers reach it
+// peeled) through the canonical registry-key speller, the one engine
+// whose contract is "two equivalent spellings produce identical
+// output". Strictly narrower than `types_equal` (deduce.cpp), which is
+// structural and reads neither the pin nor an alias: a bare `K` written
+// inside `namespace ir` and the `ir::K` the same entity is spelled as
+// elsewhere are ONE type here and two there. Hoisted to this header by
+// #1495 for `infer_type`'s conditional arm.
+bool same_canonical_type(const Node& a, const Node& b);
+
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
                         SymbolTable& st,

@@ -3310,6 +3310,41 @@ NodePtr infer_type(const Node& expr,
             if (t->kind != NodeKind::BuiltinType && types_equal(*t, *e)) {
                 return t;
             }
+            // #1495 — the SAME sentence again, for one type reaching
+            // the two arms under two SPELLINGS. `types_equal` is
+            // STRUCTURAL: a member read `t->kind` infers the member's
+            // declared spelling (a bare `NameRef K` written inside
+            // `namespace ir`), while an ENUMERATOR operand infers the
+            // CB-163 synthesis — `QualifiedName(ir, K)` — so
+            // `t ? t->kind : K::Ref` compared `K` against `ir::K`,
+            // answered "not the same type", fell through the
+            // arithmetic ladder (which knows nothing of enums) and
+            // came back NULL. That is a whole conditional with no
+            // type; when it is a `return` of a lambda with a DEDUCED
+            // return, [dcl.spec.auto]/9's agreement check
+            // (`resolve_auto.cpp`) gets NOTHING from that return and
+            // the closure's `operator()` keeps no return type at all,
+            // so the `auto` call result reached the lowerer untyped
+            // (`const TypeKind lk = peeled_kind(...)`,
+            // lower_operators.cpp:1340 — #1495's census sites).
+            // `same_canonical_type` (overload.cpp, #1385) is the one
+            // predicate for "two spellings, one type": it asks the
+            // canonical registry-key speller, which qualifies through
+            // the pin and peels aliases at any depth, and refuses the
+            // unspellable escape hatches — so it can only ever
+            // CONFIRM an identity `types_equal` missed, never invent
+            // one. Returning the QUALIFIED spelling when exactly one
+            // arm carries it keeps the answer usable in a scope where
+            // the bare name does not resolve.
+            if (t->kind != NodeKind::BuiltinType
+                && e->kind != NodeKind::BuiltinType
+                && same_canonical_type(*t, *e)) {
+                if (e->kind == NodeKind::QualifiedName
+                    && t->kind != NodeKind::QualifiedName) {
+                    return e;
+                }
+                return t;
+            }
             // [expr.cond]/7 → [expr.type]/5, the COMPOSITE POINTER
             // TYPE, in the ONE shape where it is provable from the two
             // arm types alone: exactly one arm is the `nullptr`

@@ -1,0 +1,65 @@
+// #1495 — a conditional whose arms are ONE enum type under TWO
+// spellings: `t->kind` infers the member's bare `K` (written inside
+// `namespace ir`), `K::Ref` infers the CB-163 synthesis
+// `QualifiedName(ir, K)`. `types_equal` is structural and said "not
+// the same type", so the conditional had NO type — and a lambda whose
+// `return` it is kept no deduced return type at all.
+namespace ir {
+enum class K { Int, Ref, Ptr };
+enum U { UA, UB };
+struct T;
+using TPtr = const T*;
+struct T { K kind; TPtr pointee; };
+
+struct L {
+    int run(TPtr a, TPtr b) {
+        auto peeled = [](TPtr t) {
+            if (t && t->kind == K::Ref && t->pointee) {
+                return t->pointee->kind;
+            }
+            return t ? t->kind : K::Ref;
+        };
+        const K lk = peeled(a);
+        const K rk = peeled(b);
+        int score = 0;
+        switch (lk) {            // the deduced type drives case folding
+            case K::Int: score += 1; break;
+            case K::Ref: score += 10; break;
+            default: break;
+        }
+        if (rk == K::Int) score += 100;
+        return score;
+    }
+};
+
+int nested(bool c, bool d, const T& t) {
+    auto k = c ? (d ? t.kind : K::Ptr) : K::Ref;   // ternary in ternary
+    return k == K::Ptr ? 1 : 0;
+}
+
+U unscoped(bool c, U u) {
+    auto v = c ? u : UB;         // unscoped enum, both spellings
+    return v;
+}
+
+const K& cref(const K& k) { return k; }
+}
+
+int main() {
+    ir::T inner{ir::K::Int, nullptr};
+    ir::T outer{ir::K::Ref, &inner};
+    ir::L l;
+    // peeled(&outer) peels to inner's K::Int; peeled(&inner) is K::Int
+    if (l.run(&outer, &inner) != 101) return 50;
+    // peeled(nullptr) is K::Ref -> 10, rk = K::Int -> 100
+    if (l.run(nullptr, &inner) != 110) return 51;
+    if (ir::nested(true, true, inner) != 0) return 52;
+    if (ir::nested(true, false, inner) != 1) return 53;
+    if (ir::unscoped(true, ir::UA) != ir::UA) return 54;
+    if (ir::unscoped(false, ir::UA) != ir::UB) return 55;
+    // a `const E&` operand against an enumerator
+    bool c = true;
+    auto m = c ? ir::cref(outer.kind) : ir::K::Ptr;
+    if (m != ir::K::Ref) return 56;
+    return 42;
+}

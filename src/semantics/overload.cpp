@@ -24,6 +24,59 @@
 #include <unordered_set>
 #include <vector>
 
+// Hoisted out of this file's anonymous namespace by #1495: the
+// conditional-operator arm of `infer_type` (deduce.cpp) asks the
+// SAME question — "are these two spellings one type?" — and one
+// question gets one predicate (#1052). Declared in overload.h.
+// #1385 — the SAME type reaching the ranker under two structurally
+// different spellings, because the two spellings live in two
+// different instance BODIES. The registry files ONE instance per
+// canonical key, so `typedef pair<int,int> PI; vector<PI>` and the
+// `vector<pair<int,int>>` that `map<int,int>`'s own body asks for
+// share one entry — but the body kept is whichever request
+// materialised FIRST, and its `_alloc` field is typed with THAT
+// request's vocabulary. Hand that field to
+// `allocator_traits<allocator<pair<int,int>>>::construct(Alloc&, …)`
+// — a member template of the OTHER spelling's instance — and the
+// pair is `allocator<PI>` vs `allocator<pair<int, int>>`:
+// structurally different, canonically one type.
+//
+// `types_equal` is structural, `same_pinned_type` needs a Type pin on
+// the whole node (a TemplateId has none), and `conversion_rank`'s
+// side-channel `alias_target_type` peel below only peels an alias at
+// the TOP of the type — never one nested in a template ARGUMENT. So
+// the pair ranked incompatible, the member template was never
+// instantiated, and the call lowered to `Placeholder "call target
+// unresolved"`.
+//
+// Type identity is CANONICAL identity: ask the registry-key contract,
+// the one speller whose job is "two semantically equivalent type
+// spellings produce identical output" (it peels every non-dependent
+// alias, at any depth). Deliberately narrow — a NAMED type shape only
+// (NameRef / QualifiedName / TemplateId; pointer, reference and
+// cv wrappers are the callers' business and reach here peeled), both
+// sides must spell, and the `<alias-depth-exceeded` / `<expr>`
+// escape hatches the speller emits for shapes it cannot name are
+// refused so two unspellable nodes never collapse into one type.
+bool same_canonical_type(const Node& a, const Node& b) {
+    auto named_type_shape = [](const Node& n) {
+        return n.kind == NodeKind::NameRef
+               || n.kind == NodeKind::QualifiedName
+               || n.kind == NodeKind::TemplateId;
+    };
+    if (!named_type_shape(a) || !named_type_shape(b)) return false;
+    std::string sa;
+    if (!canonical::spell(a, sa) || sa.empty()) return false;
+    std::string sb;
+    if (!canonical::spell(b, sb) || sb.empty()) return false;
+    if (sa != sb) return false;
+    if (sa.find("<expr>") != std::string::npos) return false;
+    if (sa.find(canonical::kAliasDepthExceeded) != std::string::npos) {
+        return false;
+    }
+    return true;
+}
+
 namespace {
 
 // ---------------------------------------------------------------------
@@ -1403,54 +1456,6 @@ bool same_pinned_type(const Node& a, const Node& b) {
     return da->ast_node && da->ast_node == db->ast_node;
 }
 
-// #1385 — the SAME type reaching the ranker under two structurally
-// different spellings, because the two spellings live in two
-// different instance BODIES. The registry files ONE instance per
-// canonical key, so `typedef pair<int,int> PI; vector<PI>` and the
-// `vector<pair<int,int>>` that `map<int,int>`'s own body asks for
-// share one entry — but the body kept is whichever request
-// materialised FIRST, and its `_alloc` field is typed with THAT
-// request's vocabulary. Hand that field to
-// `allocator_traits<allocator<pair<int,int>>>::construct(Alloc&, …)`
-// — a member template of the OTHER spelling's instance — and the
-// pair is `allocator<PI>` vs `allocator<pair<int, int>>`:
-// structurally different, canonically one type.
-//
-// `types_equal` is structural, `same_pinned_type` needs a Type pin on
-// the whole node (a TemplateId has none), and `conversion_rank`'s
-// side-channel `alias_target_type` peel below only peels an alias at
-// the TOP of the type — never one nested in a template ARGUMENT. So
-// the pair ranked incompatible, the member template was never
-// instantiated, and the call lowered to `Placeholder "call target
-// unresolved"`.
-//
-// Type identity is CANONICAL identity: ask the registry-key contract,
-// the one speller whose job is "two semantically equivalent type
-// spellings produce identical output" (it peels every non-dependent
-// alias, at any depth). Deliberately narrow — a NAMED type shape only
-// (NameRef / QualifiedName / TemplateId; pointer, reference and
-// cv wrappers are the callers' business and reach here peeled), both
-// sides must spell, and the `<alias-depth-exceeded` / `<expr>`
-// escape hatches the speller emits for shapes it cannot name are
-// refused so two unspellable nodes never collapse into one type.
-bool same_canonical_type(const Node& a, const Node& b) {
-    auto named_type_shape = [](const Node& n) {
-        return n.kind == NodeKind::NameRef
-               || n.kind == NodeKind::QualifiedName
-               || n.kind == NodeKind::TemplateId;
-    };
-    if (!named_type_shape(a) || !named_type_shape(b)) return false;
-    std::string sa;
-    if (!canonical::spell(a, sa) || sa.empty()) return false;
-    std::string sb;
-    if (!canonical::spell(b, sb) || sb.empty()) return false;
-    if (sa != sb) return false;
-    if (sa.find("<expr>") != std::string::npos) return false;
-    if (sa.find(canonical::kAliasDepthExceeded) != std::string::npos) {
-        return false;
-    }
-    return true;
-}
 
 // #1454 — `types_equal` (deduce.cpp) is a STRUCTURAL comparison: it
 // reads `kind` / `text` / `punct_id` and NEVER the pin, so two classes

@@ -1,0 +1,24 @@
+// #1495 — the conditional `t ? t->kind : K::Ref` is ONE enum type
+// under two spellings (bare `K` from the member, `ir::K` from the
+// CB-163 enumerator synthesis), so it had no type; the lambda whose
+// `return` it is then deduced no return type and `lk` reached the
+// lowerer untyped. The golden pins the TYPED local.
+namespace ir {
+enum class K { Int, Ref };
+struct T { K kind; const T* pointee; };
+struct L {
+    int run(const T* a) {
+        auto peeled = [](const T* t) {
+            if (t && t->pointee) { return t->pointee->kind; }
+            return t ? t->kind : K::Ref;
+        };
+        const K lk = peeled(a);
+        return lk == K::Int ? 1 : 0;
+    }
+};
+}
+int main() {
+    ir::T i{ir::K::Int, nullptr};
+    ir::L l;
+    return l.run(&i) == 0 ? 42 : 50;
+}

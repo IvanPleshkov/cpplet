@@ -1,0 +1,128 @@
+(Module
+  (Class ir::__lambda_0
+    (Methods operator() ~__lambda_0))
+  (Class ir::T
+    (Field kind (Int 32 signed))
+    (Field pointee (Pointer (Struct ir::T)))
+    (Methods ~T))
+  (Class ir::L
+    (Methods run ~L))
+  (Function ir::__lambda_0::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct ir::__lambda_0)))
+    (Param t (Pointer (Struct ir::T)))
+    (Body
+      (Block
+        (If
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (VarRef t))
+            (LValueToRValue
+              (FieldAccess ir::T.pointee
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef t))))))
+          (Block
+            (Return
+              (LValueToRValue
+                (FieldAccess ir::T.kind
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (FieldAccess ir::T.pointee
+                        (UnaryOp Deref
+                          (LValueToRValue
+                            (VarRef t)))))))))))
+        (Return
+          (Ternary
+            (LValueToRValue
+              (VarRef t))
+            (LValueToRValue
+              (FieldAccess ir::T.kind
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef t)))))
+            (IntConst 1))))))
+  (Function ir::L::run
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct ir::L)))
+    (Param a (Pointer (Struct ir::T)))
+    (Local peeled (Struct ir::__lambda_0))
+    (Local lk (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl peeled
+          (Construct ir::__lambda_0))
+        (VarDecl lk
+          (Call operator()
+            (UnaryOp AddrOf
+              (VarRef peeled))
+            (LValueToRValue
+              (VarRef a))))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (VarRef lk))
+              (IntConst 0))
+            (IntConst 1)
+            (IntConst 0)))
+        (Cleanup
+          (ExprStmt
+            (Call ~__lambda_0
+              (UnaryOp AddrOf
+                (VarRef peeled))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local i (Struct ir::T))
+    (Local l (Struct ir::L))
+    (Body
+      (Block
+        (Block
+          (VarDecl i)
+          (ExprStmt
+            (Assign
+              (FieldAccess ir::T.kind
+                (VarRef i))
+              (IntConst 0)))
+          (ExprStmt
+            (Assign
+              (FieldAccess ir::T.pointee
+                (VarRef i))
+              (NullPtrConst null))))
+        (VarDecl l)
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (Call run
+                (UnaryOp AddrOf
+                  (VarRef l))
+                (UnaryOp AddrOf
+                  (VarRef i)))
+              (IntConst 0))
+            (IntConst 42)
+            (IntConst 50)))
+        (Cleanup
+          (ExprStmt
+            (Call ~L
+              (UnaryOp AddrOf
+                (VarRef l))))
+          (ExprStmt
+            (Call ~T
+              (UnaryOp AddrOf
+                (VarRef i))))))))
+  (Function ir::__lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct ir::__lambda_0)))
+    (Body
+      (Block)))
+  (Function ir::T::~T
+    (Returns (Void))
+    (Param this (Pointer (Struct ir::T)))
+    (Body
+      (Block)))
+  (Function ir::L::~L
+    (Returns (Void))
+    (Param this (Pointer (Struct ir::L)))
+    (Body
+      (Block)))
+  (Entry main))
