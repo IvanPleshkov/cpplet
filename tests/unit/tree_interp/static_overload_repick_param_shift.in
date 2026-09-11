@@ -1,0 +1,26 @@
+// #1438 — a set of STATIC member overloads reached by the IR bare-name
+// rescue (`resolve_call_target_free`, bind_callsites.cpp) was classified
+// with the non-static members and scored with `has_implicit_this = true`,
+// which offsets every parameter index by one for the implicit receiver a
+// static member does NOT have ([class.static.mfct]/2).  The `#1428` auto
+// chain below keeps the callee unpinned so the rescue is what decides.
+#include <memory>
+#include <vector>
+struct Node { int k = 3; };
+struct S {
+    static int g(const Node& n, double b, int c = 0) { return 1; }
+    static int g(const Node& n, int b, double c = 0) { return 2; }
+};
+int main() {
+    std::vector<std::unique_ptr<Node>> body;
+    body.push_back(std::unique_ptr<Node>(new Node()));
+    auto it = body.begin();
+    const auto& member = *it;
+    // 1 — the int argument must pick `(const Node&, int, double)`;
+    //     shifted by one it was scored against the THIRD parameter and
+    //     the first-declared overload won instead.
+    if (S::g(*member, 5) != 2) return 50;
+    // 2 — and the double argument picks the other one.
+    if (S::g(*member, 1.5) != 1) return 51;
+    return 42;
+}

@@ -1527,15 +1527,33 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             // it against the wrong slots.
             if (viable > 1 && n.children.size() >= 2 && n.children[1]
                 && n.children[1]->kind == NodeKind::ArgList) {
-                bool all_methods = true;
-                bool all_free = true;
+                // #1438 — the question is NOT "is this a member" but
+                // "does `params[0]` hold the implicit receiver". A
+                // STATIC member has `owning_class` set and NO `this`
+                // ([class.static.mfct]/2; lower_collect.cpp:2129-2130
+                // pushes the synthetic `this` only for
+                // `owning && !mods.is_static`), so classifying it with
+                // the non-static members scored every one of its
+                // parameters ONE SLOT TO THE RIGHT — and the equal-
+                // arity case is worse than a shifted score: the
+                // `user_param_count < argc` guard below then drops
+                // EVERY candidate and the rescue silently reverts to
+                // the source-order pick #1309 exists to replace.
+                bool all_with_this = true;
+                bool all_without_this = true;
                 for (Function* f : viable_fns) {
-                    if (!f || !f->owning_class || f->params.empty()) {
-                        all_methods = false;
+                    const bool has_this =
+                        f && f->owning_class && !f->is_static;
+                    if (!f || !has_this || f->params.empty()) {
+                        all_with_this = false;
                     }
-                    if (!f || f->owning_class) all_free = false;
+                    if (!f || has_this) all_without_this = false;
                 }
-                if (all_methods || all_free) {
+                // A set MIXING the two (a static and a non-static
+                // overload of one name) keeps the historical source-
+                // order pick, exactly as #1420 left a mixed free /
+                // member set: one param array, one offset.
+                if (all_with_this || all_without_this) {
                     const Node& args_ast = *n.children[1];
                     std::vector<TypePtr> arg_types;
                     arg_types.reserve(args_ast.children.size());
@@ -1548,7 +1566,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                     if (Function* best =
                             callable_select::repick_method_by_score(
                                 viable_fns, args_ast, arg_types,
-                                /*has_implicit_this=*/all_methods)) {
+                                /*has_implicit_this=*/all_with_this)) {
                         target = best;
                     }
                 }
