@@ -1,0 +1,63 @@
+// #1283 C2 gap 4g — a capture of an `auto` local whose OWN deduction
+// needs overload resolution first (`auto b = make(S{});`) kept the
+// `auto` ANCHOR in the closure field: `bind_capture_types` spliced the
+// declared type ~140 passes before `resolve_auto`, the one #941
+// re-splice ran BEFORE the (resolve_overloads, resolve_auto) fixpoint
+// — where `b` is still `auto` — and nothing revisited the field, so it
+// lowered to `(Field b (Reference ?))` and every use through it
+// trapped as a Placeholder. The pass now runs after EVERY auto hop.
+// 42 = ran and passed; 50+ names the failing check.
+struct S { int v = 0; };
+template <class T> struct Box { T t; };
+template <class T> Box<T> make(T t) { Box<T> b; b.t = t; return b; }
+template <class F> void run(F f) { f(); }
+int main() {
+    // 50 — the plain `[&]` capture-default over the late-deduced local
+    auto b = make(S{});
+    run([&] { b.t.v = 42; });
+    if (b.t.v != 42) return 50;
+
+    // 51 — an `auto&` alias of a member of that local
+    auto& r = b.t;
+    run([&] { r.v = 7; });
+    if (b.t.v != 7) return 51;
+
+    // 52 — `decltype(auto)`: the anchor is `DecltypeExpr(auto)`, a
+    // second placeholder spelling the field can carry
+    decltype(auto) d = make(S{});
+    run([&] { d.t.v = 9; });
+    if (d.t.v != 9) return 52;
+
+    // 53 — a by-VALUE capture-default reads the same deduced type
+    b.t.v = 11;
+    int out = 0;
+    run([=, &out] { out = b.t.v; });
+    if (out != 11) return 53;
+
+    // 54 — a NAMED by-value capture
+    out = 0;
+    run([b, &out] { out = b.t.v; });
+    if (out != 11) return 54;
+
+    // 55 — a NAMED by-reference capture
+    run([&b] { b.t.v = 13; });
+    if (b.t.v != 13) return 55;
+
+    // 56 — nested lambdas: the inner closure's field is bound too
+    run([&] { run([&] { b.t.v = 17; }); });
+    if (b.t.v != 17) return 56;
+
+    // 57 — `const auto&`: the anchor sits under the cv-qualifier
+    // (`ReferenceType(QualifiedType const (auto))`), two levels down
+    const auto& cr = b.t;
+    out = 0;
+    run([&] { out = cr.v; });
+    if (out != 17) return 57;
+
+    // 58 — `auto*`: the anchor sits under the pointer
+    auto* q = &b.t;
+    run([&] { q->v = 19; });
+    if (b.t.v != 19) return 58;
+
+    return 42;
+}

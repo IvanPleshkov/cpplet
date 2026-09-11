@@ -1,0 +1,109 @@
+(Module
+  (Class __lambda_0
+    (Field b (Reference (Struct Box<S>)))
+    (Methods operator() __lambda_0 operator= operator= ~__lambda_0))
+  (Class S
+    (Field v (Int 32 signed))
+    (Methods ~S))
+  (Class Box<S>
+    (Field t (Struct S))
+    (Methods ~Box<S>))
+  (Function __lambda_0::operator()
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess S.v
+              (FieldAccess Box<S>.t
+                (FieldAccess __lambda_0.b
+                  (UnaryOp Deref
+                    (VarRef this)))))
+            (IntConst 42))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local b (Struct Box<S>))
+    (Body
+      (Block
+        (VarDecl b
+          (Call make<S>
+            (Construct S
+              (null))))
+        (ExprStmt
+          (Call run<__lambda_0>
+            (Construct __lambda_0
+              (UnaryOp AddrOf
+                (VarRef b)))))
+        (Return
+          (LValueToRValue
+            (FieldAccess S.v
+              (FieldAccess Box<S>.t
+                (VarRef b)))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Box<S>
+              (UnaryOp AddrOf
+                (VarRef b))))))))
+  (Function make<S>
+    (Returns (Struct Box<S>))
+    (Param t (Struct S))
+    (Local b (Struct Box<S>))
+    (Body
+      (Block
+        (VarDecl b)
+        (ExprStmt
+          (Assign
+            (FieldAccess Box<S>.t
+              (VarRef b))
+            (LValueToRValue
+              (VarRef t))))
+        (Return
+          (LValueToRValue
+            (VarRef b)))
+        (Cleanup
+          (ExprStmt
+            (Call ~Box<S>
+              (UnaryOp AddrOf
+                (VarRef b))))))))
+  (Function run<__lambda_0>
+    (Returns (Void))
+    (Param f (Struct __lambda_0))
+    (Body
+      (Block
+        (ExprStmt
+          (Call operator()
+            (UnaryOp AddrOf
+              (VarRef f)))))))
+  (Function __lambda_0::__lambda_0 deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0))))
+  (Function __lambda_0::operator= deleted
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (Reference (Struct __lambda_0))))
+  (Function __lambda_0::operator= deleted
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (RvalueReference (Struct __lambda_0))))
+  (Function __lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block)))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block)))
+  (Function Box<S>::~Box<S>
+    (Returns (Void))
+    (Param this (Pointer (Struct Box<S>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~S
+            (UnaryOp AddrOf
+              (FieldAccess Box<S>.t
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

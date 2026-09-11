@@ -1,0 +1,16 @@
+// #1283 C2 gap 4g — the closure FIELD of a by-reference capture must
+// carry the captured local's DEDUCED type. `auto b = make(S{})` is
+// deduced only after the initializer's call is overload-resolved, so
+// the one #941 re-splice (which runs before that fixpoint) saw `auto`
+// and bailed; the field stayed `(Field b (Reference ?))` — the half
+// type #1283 is about — and every use through it lowered to a
+// Placeholder. The golden pins `(Field b (Reference (Struct Box<S>)))`.
+struct S { int v = 0; };
+template <class T> struct Box { T t; };
+template <class T> Box<T> make(T t) { Box<T> b; b.t = t; return b; }
+template <class F> void run(F f) { f(); }
+int main() {
+    auto b = make(S{});
+    run([&] { b.t.v = 42; });
+    return b.t.v;
+}

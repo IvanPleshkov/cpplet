@@ -55,5 +55,12 @@ void sync_closure_init_resolutions(SymbolTable& st, Node& root);
 //
 // Run AFTER `resolve_auto_types#1` and BEFORE the overload/auto
 // fixpoint, so the closure body's member calls resolve against a
-// typed field on the first hop.
-void resolve_capture_auto_types(SymbolTable& st, Node& root);
+// typed field on the first hop — and again after EVERY later
+// `resolve_auto_types` hop (#1283 C2 gap 4g): when the captured
+// variable's own deduction needs overload resolution first (`auto p =
+// std::make_unique<S>();`), the outer declaration is still `auto` on
+// that first run, this pass bails by design, and before #1283 nothing
+// revisited the field. Returns the number of fields it newly bound so
+// the fixpoints can count it as progress; the term is monotone — a
+// bind REMOVES the `auto` anchor, so a field can fire at most once.
+int resolve_capture_auto_types(SymbolTable& st, Node& root);

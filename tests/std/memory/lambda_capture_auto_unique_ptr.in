@@ -1,0 +1,28 @@
+// #1283 C2 gap 4g — the ORIGINAL repro: `auto p = std::make_unique<S>();`
+// is deduced only after `make_unique`'s call is overload-resolved, so the
+// closure field of `[&]` kept the `auto` anchor, lowered to
+// `(Field p (Reference ?))` and trapped at `<untyped>.v`. Every one of
+// cpplet's own `timed("…", [&]{ … })` captures of a `make_unique` local
+// (src/compiler.cpp:823) is this shape.
+// 42 = ran and passed; 50+ names the failing check.
+#include <memory>
+#include <vector>
+struct S { int v = 0; };
+template <class F> void timed(F f) { f(); }
+int main() {
+    auto p = std::make_unique<S>();
+    timed([&] { p->v = 42; });
+    if (p->v != 42) return 50;
+
+    auto vs = std::make_unique<std::vector<int>>();
+    timed([&] { vs->push_back(7); });
+    if (vs->size() != 1u) return 51;
+    if ((*vs)[0] != 7) return 52;
+
+    // the same local through an `auto&` alias, captured by name
+    auto& r = *p;
+    timed([&r] { r.v = 9; });
+    if (p->v != 9) return 53;
+
+    return 42;
+}

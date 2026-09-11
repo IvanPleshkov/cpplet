@@ -1088,11 +1088,21 @@ int Compiler::run_pipeline(Stage stop) {
             const std::string auto_name =
                 hop < 3 ? std::string(auto_labels[hop])
                         : "resolve_auto_types#hop" + std::to_string(hop);
+            const std::string cap_name =
+                "resolve_capture_auto_types#hop" + std::to_string(hop);
             STEP(ro_name.c_str(), progress = resolve_overloads(st, registry, diagnostics_, *root));
             if (!progress) break;
             if (hop == 0)
                 STEP("sync_closure_init_resolutions", sync_closure_init_resolutions(st, *root));
             STEP(auto_name.c_str(), resolve_auto_types_with_instances(st, *root, registry));
+            // #1283 C2 gap 4g — the pre-loop run above bailed on every
+            // capture whose outer `auto` local is deduced only once
+            // its initializer has been overload-resolved (`auto p =
+            // std::make_unique<S>();`), and nothing revisited the
+            // field: it kept the `auto` ANCHOR, lowered to
+            // `(Field p (Reference ?))` and trapped. Re-run after each
+            // auto hop; the pass is a no-op for a field already bound.
+            STEP(cap_name.c_str(), resolve_capture_auto_types(st, *root));
         }
         if (hop == max_overload_hops_ && progress) {
             diagnostics_.error({},
@@ -1163,9 +1173,21 @@ int Compiler::run_pipeline(Stage stop) {
             if (dbg_chain && auto_progress)
                 std::fprintf(stderr, "[DBG-CHAIN] round=%d auto_deduced=%d\n",
                              chain_round + 1, auto_progress);
+            // #1283 C2 gap 4g — same companion as in the hop loop
+            // above: a capture of an `auto` local whose deduction only
+            // lands in THIS round (an instance's body, a late
+            // callsite) must still get its closure field bound, and
+            // the field's binding may unblock a member call in the
+            // closure body, so it is a progress term of the fixpoint.
+            // Monotone by construction: a bind REMOVES the `auto`
+            // anchor the pass looks for, so a field fires at most once.
+            int cap_progress = 0;
+            timed(("resolve_capture_auto_types#chain" + suffix).c_str(), [&] {
+                cap_progress = resolve_capture_auto_types(st, *root);
+            });
             const std::size_t entries_after = registry.entries().size();
             if (entries_after == entries_before && !ro_progress
-                && !auto_progress) break;
+                && !auto_progress && !cap_progress) break;
         }
         if (chain_round == max_resolve_rounds_) {
             diagnostics_.error({},

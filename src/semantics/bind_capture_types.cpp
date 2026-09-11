@@ -1575,38 +1575,65 @@ void sync_closure_init_resolutions(SymbolTable& st, Node& root) {
 
 namespace {
 
-// True when `t` is the `auto` anchor a capture field carries, in
-// either of the two shapes `lower_lambdas` synthesises: bare
-// `BuiltinType auto` (by-value capture) or `ReferenceType(auto)`
-// (by-reference capture). `out_slot` receives the node to overwrite.
-bool capture_auto_anchor(Node& t, Node** out_slot, bool& by_ref) {
-    if (is_auto_builtin(t)) {
-        *out_slot = &t;
-        by_ref = false;
-        return true;
-    }
-    if (t.kind == NodeKind::ReferenceType
-        && !t.children.empty() && t.children[0]
-        && is_auto_builtin(*t.children[0])) {
-        *out_slot = t.children[0].get();
-        by_ref = true;
-        return true;
-    }
-    return false;
+// True when `t` IS a placeholder anchor: `BuiltinType auto` for an
+// `auto` local, `DecltypeExpr(auto)` for a `decltype(auto)` one. Both
+// are spellings the outer declaration wore before deduction, neither
+// is a type, and `bind_capture_types` copies whichever one it found
+// into the closure field (#1283 C2 gap 4g added the second).
+bool is_capture_placeholder(const Node& t) {
+    return is_auto_builtin(t) || ast_helpers::is_decltype_auto(t);
 }
 
-// See declaration in bind_capture_types.h.
-void resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
-                                 SymbolTable& st) {
-    if (le.text.empty()) return;
+// Does `t` still carry a placeholder anchor anywhere down its
+// single-child wrapper chain? `const auto&` reaches the field as
+// `ReferenceType(QualifiedType const (auto))`, so the anchor is TWO
+// levels down and a test that only looks at the top two nodes reads
+// the field as "already bound" (#1283 C2 gap 4g).
+bool type_carries_placeholder(const Node& t) {
+    if (is_capture_placeholder(t)) return true;
+    if (t.children.size() != 1 || !t.children[0]) return false;
+    return type_carries_placeholder(*t.children[0]);
+}
+
+// Splice the DEDUCED outer type into the field's placeholder anchor by
+// walking the two types in PARALLEL. The field's type slot is a COPY
+// of the outer declaration's type node (that is how `bind_capture_types`
+// built it) and `resolve_auto` splices its deduction into the same
+// position of the original, so the two chains have the same shape and
+// the outer node facing the anchor is exactly what the anchor must
+// become — `const auto&` / `auto*` / `decltype(auto)` all fall out of
+// the same walk instead of one hand-written shape each. Refuses when
+// the outer side is still a placeholder (swapping one anchor for
+// another would report progress forever — #577's non-convergence) and
+// when the shapes disagree.
+bool splice_placeholder_parallel(NodePtr& field_slot, const Node& outer) {
+    if (!field_slot) return false;
+    if (is_capture_placeholder(*field_slot)) {
+        if (is_capture_placeholder(outer)) return false;
+        field_slot = deep_copy(outer);
+        return true;
+    }
+    if (field_slot->kind != outer.kind) return false;
+    if (field_slot->children.size() != 1 || outer.children.size() != 1) return false;
+    if (!outer.children[0]) return false;
+    return splice_placeholder_parallel(field_slot->children[0], *outer.children[0]);
+}
+
+// See declaration in bind_capture_types.h. Returns the number of
+// fields it newly bound.
+int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
+                                SymbolTable& st) {
+    if (le.text.empty()) return 0;
     if (le.children.empty()
-        || le.children[0]->kind != NodeKind::CaptureList) return;
+        || le.children[0]->kind != NodeKind::CaptureList) return 0;
     Node& caps = *le.children[0];
 
     Node* closure = find_closure_class(root, le.text);
-    if (!closure || closure->children.size() < 2) return;
+    if (!closure || closure->children.size() < 2) return 0;
     Node& classbody = *closure->children[1];
-    if (classbody.kind != NodeKind::ClassBody) return;
+    if (classbody.kind != NodeKind::ClassBody) return 0;
+
+    int bound_count = 0;
 
     // Same order-based Capture/field pairing the two passes above use.
     std::size_t field_idx = 0;
@@ -1627,9 +1654,7 @@ void resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         const Node& cap_name = *cap.children[0];
         if (cap_name.kind != NodeKind::NameRef) continue;
         if (field.children.empty() || !field.children[0]) continue;
-        Node* slot = nullptr;
-        bool by_ref = false;
-        if (!capture_auto_anchor(*field.children[0], &slot, by_ref)) {
+        if (!type_carries_placeholder(*field.children[0])) {
             continue;  // already bound by `bind_capture_types`
         }
         const Node* outer_t =
@@ -1643,36 +1668,44 @@ void resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
             outer_t = outer_t->children[0].get();
         }
         // Still undeduced upstream — leave the anchor alone rather
-        // than swapping one `auto` for another.
-        if (is_auto_builtin(*outer_t)) continue;
-        NodePtr bound = deep_copy(*outer_t);
-        if (by_ref) {
-            field.children[0]->children[0] = std::move(bound);
-        } else {
-            field.children[0] = std::move(bound);
+        // than swapping one placeholder for another.
+        if (is_capture_placeholder(*outer_t)) continue;
+        // A by-REFERENCE capture wears a `ReferenceType` the peeled
+        // outer type no longer has: that node is the CAPTURE's, not
+        // the entity's, so step past it before the parallel walk.
+        NodePtr* target = &field.children[0];
+        if ((*target)->kind == NodeKind::ReferenceType
+            && outer_t->kind != NodeKind::ReferenceType
+            && !(*target)->children.empty() && (*target)->children[0]) {
+            target = &(*target)->children[0];
         }
+        if (!splice_placeholder_parallel(*target, *outer_t)) continue;
         // The copy has just left the scope it was written in — same
         // #917 pin `bind_capture_types` applies at its own splice.
         if (field.children[0]) {
             pin_local_type_names(*field.children[0], enclosing, st);
         }
+        ++bound_count;
     }
+    return bound_count;
 }
 
-void resolve_captures_walk(Node& n, Node& root, Scope* current,
-                           SymbolTable& st) {
+int resolve_captures_walk(Node& n, Node& root, Scope* current,
+                          SymbolTable& st) {
+    int bound = 0;
     if (n.kind == NodeKind::LambdaExpr) {
-        resolve_captures_for_lambda(n, root, current, st);
+        bound += resolve_captures_for_lambda(n, root, current, st);
     }
     Scope* child = current;
     if (Scope* s = st.scope_for(&n)) child = s;
     for (auto& c : n.children) {
-        if (c) resolve_captures_walk(*c, root, child, st);
+        if (c) bound += resolve_captures_walk(*c, root, child, st);
     }
+    return bound;
 }
 
 }  // namespace
 
-void resolve_capture_auto_types(SymbolTable& st, Node& root) {
-    resolve_captures_walk(root, root, &st.root(), st);
+int resolve_capture_auto_types(SymbolTable& st, Node& root) {
+    return resolve_captures_walk(root, root, &st.root(), st);
 }

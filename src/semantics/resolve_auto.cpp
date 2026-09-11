@@ -16,16 +16,13 @@
 namespace {
 
 using ast_helpers::is_auto_builtin;   // #1052 D1 — one definition
+using ast_helpers::is_decltype_auto;  // #1052 D1 — one definition
 
-// `decltype(auto)` shape: DecltypeExpr whose single child is bare auto.
+// `decltype(auto)` shape: DecltypeExpr whose single child is bare auto
+// (`ast_helpers::is_decltype_auto`, one definition — #1052 D1).
 // Preserves value category per [dcl.spec.auto.deduct]/5.2 —
 // `is_lvalue_expr` below classifies the initializer so the inferred
 // type can be wrapped in a `ReferenceType` when init is an lvalue.
-bool is_decltype_auto(const Node& n) {
-    return n.kind == NodeKind::DecltypeExpr
-        && n.children.size() == 1
-        && is_auto_builtin(*n.children[0]);
-}
 
 // The `ReferenceType` node a cast's TARGET type spells, or null when
 // the target is not a reference. Both `NamedCast` (`static_cast<T&>`)

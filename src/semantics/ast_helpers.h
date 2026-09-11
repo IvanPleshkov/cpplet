@@ -82,6 +82,18 @@ inline bool is_auto_builtin(const Node& n) {
         && n.keyword_id == KeywordId::Auto;
 }
 
+// Is `n` the `decltype(auto)` placeholder — a `DecltypeExpr` whose one
+// child is the bare `auto` builtin? (#1052 D1: hoisted out of
+// resolve_auto.cpp when `bind_capture_types` needed the same test to
+// recognise the anchor a `decltype(auto)` local leaves in a closure
+// capture field — #1283 C2 gap 4g.)
+inline bool is_decltype_auto(const Node& n) {
+    return n.kind == NodeKind::DecltypeExpr
+        && n.children.size() == 1
+        && n.children[0]
+        && is_auto_builtin(*n.children[0]);
+}
+
 // Is `name` compiler-synthesised? Everything the pipeline invents for
 // itself is spelled with a leading `__`, and the validators use that to
 // stay silent on trees the user never wrote.
