@@ -1,0 +1,106 @@
+// C6 round 3 — the three one-sidedness doors of the body-local-alias
+// reduction in `resolve_auto.cpp`. The reduction ([dcl.spec.auto]/9
+// deduces a TYPE, but `infer_type` hands back the SPELLING, so a
+// function-local `using` has to be reduced to its target before the
+// slot outside the body is stamped) must never make a program the
+// compiler already got right WORSE. Round 2 broke all three of these.
+// Door 2 (a reduction landing on a body-local CLASS name, which
+// outside the body binds to something else) cannot be asserted from a
+// running program — the correct answer there is a REFUSAL — so it is
+// pinned by tests/unit/tree_ir/auto_return_body_local_class_refused.
+//
+// Success is 42; each check fails with its own code from 50 up.
+
+// ---- door 1: a component of a QualifiedName is NOT this spelling ----
+// `typename T::S` asks QUALIFIED lookup for `S` inside `T`. The
+// unrelated body-local `using S = int;` has no bearing on it; a
+// reduction keyed on the bare name anywhere in the inferred tree
+// rewrote the component, and the call lowered untyped and trapped.
+struct Bag { struct S { int a; int get() const { return a; } }; };
+
+template<class T> auto qualified_component(T&) {
+    using S = int;          // shares the name, owns nothing here
+    S k = 3;
+    typename T::S out{k};
+    return out;
+}
+
+// control: the same shape with the alias renamed — this one never
+// depended on the door.
+struct Bag2 { struct S { int a; int get() const { return a; } }; };
+
+template<class T> auto qualified_component_control(T&) {
+    using SS = int;
+    SS k = 5;
+    typename T::S out{k};
+    return out;
+}
+
+// ---- door 3: the hop bound is a cycle stop, not a veto ----
+// A long body-local alias chain is a program the base compiles and
+// RUNS (the pin on the copied NameRef reaches the alias). Overrunning
+// the chase bound must keep the ORIGINAL spelling, never delete the
+// return type of a valid function.
+struct Big {
+    int a;
+    Big(int v) : a(v) {}
+    int get() const { return a; }
+};
+
+auto ten_hops() {
+    using A0 = Big;
+    using A1 = A0;
+    using A2 = A1;
+    using A3 = A2;
+    using A4 = A3;
+    using A5 = A4;
+    using A6 = A5;
+    using A7 = A6;
+    using A8 = A7;
+    using A9 = A8;
+    A9 out(7);
+    return out;
+}
+
+auto eight_hops() {
+    using B0 = Big;
+    using B1 = B0;
+    using B2 = B1;
+    using B3 = B2;
+    using B4 = B3;
+    using B5 = B4;
+    using B6 = B5;
+    using B7 = B6;
+    using B8 = B7;
+    B8 out(9);
+    return out;
+}
+
+// under the bound: the reduction really does fire here
+auto three_hops() {
+    using C0 = Big;
+    using C1 = C0;
+    using C2 = C1;
+    C2 out(11);
+    return out;
+}
+
+// ---- the fix itself still works ----
+template<class T> auto through_alias(T v) {
+    using R = Big;
+    R out((int)v);
+    return out;
+}
+
+int main() {
+    Bag b;
+    if (qualified_component(b).get() != 3) return 50;
+    Bag2 b2;
+    if (qualified_component_control(b2).get() != 5) return 51;
+    if (ten_hops().get() != 7) return 52;
+    if (eight_hops().get() != 9) return 53;
+    if (three_hops().get() != 11) return 54;
+    if (through_alias(13).get() != 13) return 55;
+    if (through_alias('A').get() != 65) return 56;
+    return 42;
+}

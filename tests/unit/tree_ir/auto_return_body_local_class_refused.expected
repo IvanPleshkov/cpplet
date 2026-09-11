@@ -1,0 +1,91 @@
+(Module
+  (Class S
+    (Field c (Int 8 signed))
+    (Methods get ~S))
+  (Class Outer
+    (Field v (Int 32 signed))
+    (Methods get ~Outer))
+  (Class g<int>()::S
+    (Field a (Int 32 signed))
+    (Field b (Int 32 signed))
+    (Field c (Int 32 signed))
+    (Methods get ~S))
+  (Function S::get
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (LValueToRValue
+              (FieldAccess S.c
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function Outer::get
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Outer)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Outer.v
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local __tmp_0 (Struct Outer))
+    (Body
+      (Block
+        (Block
+          (Return
+            (BinaryOp Add
+              (Placeholder "member-call on non-class type: <untyped>.get" @36:12)
+              (Call get
+                (UnaryOp AddrOf
+                  (Materialize
+                    (Call h<int>
+                      (IntConst 2)))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~Outer
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
+  (Function h<int>
+    (Returns (Struct Outer))
+    (Param x (Int 32 signed))
+    (Local out (Struct Outer))
+    (Body
+      (Block
+        (Block)
+        (Block
+          (VarDecl out)
+          (ExprStmt
+            (Assign
+              (FieldAccess Outer.v
+                (VarRef out))
+              (LValueToRValue
+                (VarRef x)))))
+        (Return
+          (LValueToRValue
+            (VarRef out)))
+        (Cleanup
+          (ExprStmt
+            (Call ~Outer
+              (UnaryOp AddrOf
+                (VarRef out))))))))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block)))
+  (Function Outer::~Outer
+    (Returns (Void))
+    (Param this (Pointer (Struct Outer)))
+    (Body
+      (Block)))
+  (Function g<int>()::S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct g<int>()::S)))
+    (Body
+      (Block)))
+  (Entry main))

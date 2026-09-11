@@ -1,0 +1,168 @@
+// C6 — [dcl.spec.auto]/9 deduces a TYPE, not the SPELLING the returned
+// entity was declared with. A function-local `using` / `typedef` is
+// visible only INSIDE the body; the deduced return slot sits outside
+// it. In a NON-template that was invisible (the copied NameRef's pin
+// still reached the one alias Declaration), but a function TEMPLATE
+// deduces the primary's slot ONCE and copies it into every instance,
+// where the pin names the PRIMARY's body-local alias and no instance
+// scope holds it: `lower_type` resolved nothing and the instance was
+// emitted with no `(Returns …)` at all, so every call to it lowered
+// untyped. Scalar returns only showed up in the untyped census
+// (`std::visit`'s `using __R = decltype(vis(…)); __R out{}; return
+// out;`, std/variant:339-342 — the last 2 NON-EXEMPT operands on
+// cpplet's own compiler.cpp); a CLASS return TRAPPED with
+// `member-call on non-class type: <untyped>.get`.
+//
+// Success is 42; each check fails with its own code from 50 up.
+
+struct Big {
+    int a;
+    int* p;
+    Big() : a(0), p(nullptr) {}
+    Big(int v) : a(v), p(new int(v)) {}
+    Big(const Big& o) : a(o.a), p(o.p ? new int(*o.p) : nullptr) {}
+    Big& operator=(const Big& o) {
+        if (this != &o) {
+            delete p;
+            a = o.a;
+            p = o.p ? new int(*o.p) : nullptr;
+        }
+        return *this;
+    }
+    ~Big() { delete p; }
+    int get() const { return p ? *p : -1; }
+};
+
+template<class T> struct Box {
+    T v;
+    int get() const { return (int)v; }
+};
+
+// The trap: a CLASS returned through a body-local alias.
+template<class T> auto make_big(T v) {
+    using R = Big;
+    R out(v);
+    return out;
+}
+
+// A class-template INSTANCE through a body-local alias.
+template<class T> auto make_box(T v) {
+    using R = Box<T>;
+    R out{v};
+    return out;
+}
+
+// `using` and `typedef`, scalar.
+template<class T> auto with_using(T x) { using R = int; R out = x; return out; }
+template<class T> auto with_typedef(T x) { typedef int R; R out = x; return out; }
+
+// The alias names the TEMPLATE PARAMETER — inside an uninstantiated
+// template neither its name nor its target carries a pin, so the
+// reduction has to fall back to the NAME.
+template<class T> auto alias_to_param(T x) { using R = T; R out = x; return out; }
+
+// An alias OF a body-local alias: the chase must not stop after one hop.
+template<class T> auto alias_of_alias(T x) {
+    using A = int;
+    using B = A;
+    B out = x;
+    return out;
+}
+
+// A POINTER through a body-local alias.
+template<class T> auto alias_to_pointer(T* p) { using R = T*; R out = p; return out; }
+
+// TWO returns spelled through the SAME body-local alias: the
+// [dcl.spec.auto]/9 consistency check compares them, so both sides
+// must be reduced or the agreement is lost and nothing is deduced.
+template<class T> auto two_returns(T x) {
+    using R = int;
+    R a = x;
+    R b = x + 1;
+    if (x > 100) return b;
+    return a;
+}
+
+// The std/variant `visit` shape: the alias target is a `decltype` of a
+// call through a forwarding-reference callable parameter.
+struct Store { int head_; };
+template<class V> auto visit1(V&& vis, Store& s) {
+    using R = decltype(vis(s.head_));
+    R out{};
+    out = vis(s.head_);
+    return out;
+}
+
+// The OVERLOAD-SET form of the same shape, and the reason a `decltype`
+// target may never be spliced verbatim: `std::visit` has two of these
+// side by side (std/variant:337-349). Putting the raw
+// `decltype(vis(…))` — an expression over the body's own parameters —
+// into the PRIMARY's return slot is strictly worse than the alias name
+// it replaces: `std::visit(lambda, v)` became
+// `Placeholder "call target unresolved"` (tests/std/variant/visit_basic).
+// The reduction asks `infer_decltype_type` instead, which cannot answer
+// in the uninstantiated primary, refuses the deduction there, and gets
+// its answer on the INSTANCE.
+struct S1 { int h; };
+struct S2 { int h; };
+template<class V> auto pick(V&& vis, S1& s) {
+    using R = decltype(vis(s.h));
+    R out{};
+    out = vis(s.h);
+    return out;
+}
+template<class V> auto pick(V&& vis, S2& s) {
+    using R = decltype(vis(s.h));
+    R out{};
+    out = vis(s.h) + 1;
+    return out;
+}
+
+// NEGATIVE 1 — a NAMESPACE-scope alias of the SAME name must keep
+// working, and must not be reduced by the body-local rule.
+using R = long;
+R outer() { return 11; }
+template<class T> auto shadowing(T x) { using R = int; R out = x; return out; }
+
+// NEGATIVE 2 — a CLASS-scope alias is visible at the return slot and
+// is left exactly as written.
+struct H { using R = int; };
+template<class T> auto class_scope(T x) { H::R out = x; return out; }
+
+// NEGATIVE 3 — an alias in a NESTED function context (a lambda) belongs
+// to THAT function, never to this one.
+template<class T> auto lambda_own_alias(T x) {
+    auto g = [](int y) { using R = long; R r = y + 1; return r; };
+    using R = int;
+    R out = (int)g(x);
+    return out;
+}
+
+int main() {
+    if (make_big(5).get() != 5) return 50;
+    Big b = make_big(6);
+    if (b.get() != 6) return 51;
+    if (b.a != 6) return 52;
+    if (make_box(7).get() != 7) return 53;
+    if (with_using(8) != 8) return 54;
+    if (with_typedef(9) != 9) return 55;
+    if (alias_to_param(10) != 10) return 56;
+    if (alias_of_alias(11) != 11) return 57;
+    int v = 12;
+    if (*alias_to_pointer(&v) != 12) return 58;
+    if (two_returns(13) != 13) return 59;
+    if (two_returns(200) != 201) return 60;
+    Store s{14};
+    auto inc = [](int x) { return x + 1; };
+    if (visit1(inc, s) != 15) return 61;
+    if (outer() != 11) return 62;
+    if (shadowing(16) != 16) return 63;
+    if (class_scope(17) != 17) return 64;
+    if (lambda_own_alias(18) != 19) return 65;
+    S1 s1{20};
+    S2 s2{20};
+    auto dbl = [](int x) { return x * 2; };
+    if (pick(dbl, s1) != 40) return 66;
+    if (pick(dbl, s2) != 41) return 67;
+    return 42;
+}

@@ -1,0 +1,99 @@
+(Module
+  (Class H
+    (Methods ~H))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local v (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl v
+          (IntConst 3))
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (BinaryOp Add
+                (BinaryOp Add
+                  (Call f<int>
+                    (IntConst 1))
+                  (Call g<int>
+                    (IntConst 2)))
+                (Call h<int>
+                  (IntConst 3)))
+              (LValueToRValue
+                (UnaryOp Deref
+                  (Call k<int>
+                    (UnaryOp AddrOf
+                      (VarRef v))))))
+            (Call n<int>
+              (IntConst 5)))))))
+  (Function f<int>
+    (Returns (Int 32 signed))
+    (Param x (Int 32 signed))
+    (Local out (Int 32 signed))
+    (Body
+      (Block
+        (Block)
+        (VarDecl out
+          (LValueToRValue
+            (VarRef x)))
+        (Return
+          (LValueToRValue
+            (VarRef out))))))
+  (Function g<int>
+    (Returns (Int 16 signed))
+    (Param x (Int 32 signed))
+    (Local out (Int 16 signed))
+    (Body
+      (Block
+        (Block)
+        (VarDecl out
+          (Convert
+            (LValueToRValue
+              (VarRef x))))
+        (Return
+          (LValueToRValue
+            (VarRef out))))))
+  (Function h<int>
+    (Returns (Int 32 signed))
+    (Param x (Int 32 signed))
+    (Local out (Int 32 signed))
+    (Body
+      (Block
+        (Block)
+        (VarDecl out
+          (LValueToRValue
+            (VarRef x)))
+        (Return
+          (LValueToRValue
+            (VarRef out))))))
+  (Function k<int>
+    (Returns (Pointer (Int 32 signed)))
+    (Param p (Pointer (Int 32 signed)))
+    (Local out (Pointer (Int 32 signed)))
+    (Body
+      (Block
+        (Block)
+        (VarDecl out
+          (LValueToRValue
+            (VarRef p)))
+        (Return
+          (LValueToRValue
+            (VarRef out))))))
+  (Function n<int>
+    (Returns (Int 32 signed))
+    (Param x (Int 32 signed))
+    (Local out (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl out
+          (LValueToRValue
+            (VarRef x)))
+        (Return
+          (LValueToRValue
+            (VarRef out))))))
+  (Function H::~H
+    (Returns (Void))
+    (Param this (Pointer (Struct H)))
+    (Body
+      (Block)))
+  (Entry main))

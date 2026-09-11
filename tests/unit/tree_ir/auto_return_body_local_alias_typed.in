@@ -1,0 +1,32 @@
+// C6 — the compiler half of `tree_interp/auto_return_through_body_
+// local_alias`: [dcl.spec.auto]/9 must stamp the deduced return slot
+// with a TYPE, not with the body-local NAME the returned entity was
+// declared through. On the base each instance below was emitted with
+// NO `(Returns …)` line at all, because the slot named the PRIMARY's
+// body-local alias and no instance scope holds it; here every
+// instance carries the alias TARGET.
+//
+// `f<int>` reads `(Returns (Int 32 signed))` (a plain body-local
+// `using`), `g<int>` `(Returns (Int 16 signed))` through a
+// `typedef` whose target is NOT the parameter type, `h<int>`
+// `(Returns (Int 32 signed))` through an alias naming the TEMPLATE
+// PARAMETER (neither the alias name nor its target carries a pin
+// inside the template, so the reduction falls back to the name), and
+// `k<int>` `(Returns (Pointer (Int 32 signed)))`.
+//
+// The NEGATIVE half is `n<int>`: a CLASS-scope alias is visible where
+// the return slot sits, so it is left exactly as written and still
+// lowers to its target.
+
+template<class T> auto f(T x) { using R = int; R out = x; return out; }
+template<class T> auto g(T x) { typedef short R; R out = (short)x; return out; }
+template<class T> auto h(T x) { using R = T; R out = x; return out; }
+template<class T> auto k(T* p) { using R = T*; R out = p; return out; }
+
+struct H { using R = int; };
+template<class T> auto n(T x) { H::R out = x; return out; }
+
+int main() {
+    int v = 3;
+    return f(1) + g(2) + h(3) + (int)(*k(&v)) + n(5);
+}

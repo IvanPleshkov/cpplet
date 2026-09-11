@@ -12,6 +12,7 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -799,6 +800,263 @@ bool same_deduced_type(const Node& a, const Node& b) {
     return true;
 }
 
+// [dcl.spec.auto]/9 deduces a TYPE; `infer_type` hands back the
+// SPELLING the returned entity was declared with. When that spelling
+// is a name introduced INSIDE the body — a function-local `using` /
+// `typedef` — the deduced slot it is spliced into sits OUTSIDE the
+// body, where the name is not visible. In a NON-template that is
+// invisible (the pin on the copied NameRef still reaches the one
+// alias Declaration, and every consumer follows the pin); in a
+// function TEMPLATE it is fatal, because the primary's return slot is
+// deduced once and then COPIED into each instance, where the pin
+// names the PRIMARY's body-local alias and no instance scope contains
+// it: `lower_type` resolves nothing, the instance is emitted with NO
+// `(Returns …)` at all, and every call to it lowers untyped. With a
+// scalar that only shows up in the census (`std::visit`'s `using __R
+// = decltype(vis(…)); __R out{}; return out;`, std/variant:339-342 —
+// the 2 NON-EXEMPT operands left on cpplet's own compiler.cpp); with
+// a CLASS it traps (`member-call on non-class type: <untyped>.get`).
+//
+// So reduce every body-local ALIAS spelling to the alias TARGET
+// before the slot is stamped, chasing an alias whose target is itself
+// a body-local alias. A body-local name that is NOT an alias (a local
+// class) is left exactly as it is: that name IS the type, not a
+// spelling of one, and the instance carries its own copy of the
+// declaration. An alias that cannot be reduced refuses the deduction
+// (returns false) rather than stamping a name the return slot cannot
+// see — the same one-sidedness the rest of this function keeps.
+//
+// Matching is by the PIN when there is one. Inside an uninstantiated
+// TEMPLATE there often is not: `using R = T;` marks both its name and
+// its target `dependent` and `build_scopes` pins neither, so the pin
+// alone misses exactly the alias-to-a-template-parameter shape. For an
+// unpinned NameRef the fallback is the NAME, and only when the body
+// declares exactly ONE alias by that name — a shadowed name has no
+// single answer here, and a wrong reduction would stamp the wrong
+// type rather than none.
+struct LocalAlias {
+    const Declaration* decl = nullptr;  // the pin, when there is one
+    std::string_view name;              // the alias name
+    const Node* decl_node = nullptr;    // the UsingAliasDecl/TypedefDecl
+    bool name_is_unique = true;         // false once a second one appears
+};
+using LocalAliasSet = std::vector<LocalAlias>;
+
+// A type DECLARED in the body (a local class / enum). Round 2 left
+// these out of the picture and that was door 2 of the review's REJECT:
+// `using R = S;` with a body-local `struct S` shadowing a namespace
+// `S` reduced to the bare name `S`, which at the return slot binds to
+// the NAMESPACE one — a silent wrong type (a 3-int object read as
+// `struct{char;}`). A local class is the declared boundary of this
+// whole fix: its name IS the type and nothing outside the body can
+// spell it, so a reduction that lands on one REFUSES (the base's loud
+// untyped stays; the real answer is the instance's own copy of the
+// declaration, #1367 territory).
+struct LocalTypeDecl {
+    const Declaration* decl = nullptr;
+    std::string_view name;
+};
+using LocalTypeSet = std::vector<LocalTypeDecl>;
+
+void collect_body_local_aliases(const Node& n, LocalAliasSet& out,
+                                LocalTypeSet& types) {
+    if (n.kind == NodeKind::UsingAliasDecl
+        || n.kind == NodeKind::TypedefDecl) {
+        if (const Node* nm = ast_helpers::alias_name_of(n)) {
+            if (nm->kind == NodeKind::NameRef && !nm->text.empty()) {
+                LocalAlias a;
+                a.decl = nm->resolved_decl;
+                a.name = nm->text;
+                a.decl_node = &n;
+                for (auto& prev : out) {
+                    if (prev.name == a.name) {
+                        prev.name_is_unique = false;
+                        a.name_is_unique = false;
+                    }
+                }
+                out.push_back(a);
+            }
+        }
+    }
+    if (n.kind == NodeKind::ClassDecl || n.kind == NodeKind::EnumDecl) {
+        for (const auto& c : n.children) {
+            if (c && c->kind == NodeKind::NameRef && !c->text.empty()) {
+                types.push_back(LocalTypeDecl{c->resolved_decl, c->text});
+                break;
+            }
+        }
+    }
+    // A nested function / class body declares aliases of its OWN, not
+    // of this one — and `opens_own_return_context` already names that
+    // boundary for the return walk. Reuse it so the two agree.
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        if (opens_own_return_context(c->kind)) {
+            // A local CLASS is one of the kinds this walk does not
+            // descend into — but its NAME is precisely what must be
+            // recorded, so record it here and still do not descend.
+            if (c->kind == NodeKind::ClassDecl) {
+                for (const auto& g : c->children) {
+                    if (g && g->kind == NodeKind::NameRef && !g->text.empty()) {
+                        types.push_back(LocalTypeDecl{g->resolved_decl, g->text});
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        collect_body_local_aliases(*c, out, types);
+    }
+}
+
+// Does this spelling name one of the body's OWN type declarations?
+bool names_body_local_type(const Node& n, const LocalTypeSet& types) {
+    if (n.kind == NodeKind::NameRef && !n.text.empty()) {
+        for (const LocalTypeDecl& t : types) {
+            if (n.resolved_decl && t.decl) {
+                if (n.resolved_decl == t.decl) return true;
+            } else if (t.name == n.text) {
+                return true;
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && names_body_local_type(*c, types)) return true;
+    }
+    return false;
+}
+
+// The body-local alias a NameRef denotes, or null.
+const LocalAlias* body_local_alias_for(const Node& nr,
+                                       const LocalAliasSet& s) {
+    if (nr.kind != NodeKind::NameRef) return nullptr;
+    if (nr.resolved_decl) {
+        for (const LocalAlias& a : s) {
+            if (a.decl && a.decl == nr.resolved_decl) return &a;
+        }
+        // A pin that names something else is an answer: this NameRef
+        // is not one of the body's aliases, whatever it is spelled.
+        return nullptr;
+    }
+    if (nr.text.empty()) return nullptr;
+    for (const LocalAlias& a : s) {
+        if (a.name == nr.text) return a.name_is_unique ? &a : nullptr;
+    }
+    return nullptr;
+}
+
+bool contains_decltype_expr(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr) return true;
+    for (const auto& c : n.children) {
+        if (c && contains_decltype_expr(*c)) return true;
+    }
+    return false;
+}
+
+// false = a body-local alias was found that could not be reduced.
+//
+// The alias TARGET has to be visible at the return slot too, and one
+// shape never is: a `decltype(<expr>)`, whose operand names the body's
+// own parameters and locals. `std/variant:339` is exactly that
+// (`using __R = decltype(vis(v.__store_.head_));`), and splicing the
+// `decltype` verbatim into the PRIMARY's return slot is strictly worse
+// than the alias name it replaced — it made `std::visit(lambda, v)`
+// unresolvable (`tests/std/variant/visit_basic`, caught by the std
+// gate). So a `decltype` target is put through `infer_decltype_type`,
+// the ONE authority for what a `decltype` denotes, in the scope the
+// return was inferred in: inside the uninstantiated primary it cannot
+// answer (the operand is dependent) and the deduction is refused, which
+// leaves the primary's slot `auto` — and that is what lets
+// `resolve_func_def` run again on the INSTANCE, where the operand IS
+// concrete and the answer is a real type.
+//
+// Three answers, not two (the round-2 review's doors 1 and 3):
+//   Ok      — nothing to reduce, or every reduction succeeded.
+//   Refuse  — a body-local alias was found that cannot be reduced, or
+//             the reduction lands on a body-local TYPE. The deduction
+//             is refused: the base's loud untyped is better than a
+//             name the slot resolves to something ELSE.
+//   Overrun — the hop bound was hit. NOT a refusal: a 10-hop alias
+//             chain in a non-template is a program the base compiles
+//             and RUNS (the pin on the copied NameRef reaches the
+//             alias), so the caller keeps the ORIGINAL spelling and
+//             the deduction stands. The bound exists to stop a cycle,
+//             not to delete a valid return type.
+enum class Reduce { Ok, Refuse, Overrun };
+
+Reduce reduce_body_local_aliases(NodePtr& t, const LocalAliasSet& s,
+                                 const LocalTypeSet& types, SymbolTable& st,
+                                 const Scope* scope, int hops = 0) {
+    if (!t) return Reduce::Ok;
+    // Door 1: a component of a QualifiedName is NOT this spelling to
+    // reduce. `typename T::S` asks QUALIFIED lookup for `S` in `T`,
+    // and an unrelated body-local `using S = int;` has no bearing on
+    // it — round 2 rewrote that component by bare name and turned a
+    // valid program into a trap (run/local/c6k2rv-o.in). Leaving the
+    // subtree alone is exactly the base's behaviour for it, so this
+    // stays one-sided: we neither reduce nor refuse in there.
+    if (t->kind == NodeKind::QualifiedName) return Reduce::Ok;
+    if (const LocalAlias* a = body_local_alias_for(*t, s)) {
+        if (hops >= 8) return Reduce::Overrun;  // cycle / pathological chain
+        const Node* decl_node = a->decl_node;
+        if (!decl_node && a->decl) decl_node = a->decl->ast_node;
+        const Node* tgt =
+            decl_node ? ast_helpers::alias_target_of(*decl_node) : nullptr;
+        if (!tgt) return Reduce::Refuse;
+        NodePtr rep;
+        if (tgt->kind == NodeKind::DecltypeExpr) {
+            rep = infer_decltype_type(*tgt, st, scope);
+            if (!rep || contains_decltype_expr(*rep)
+                || contains_auto_anchor(*rep)) {
+                return Reduce::Refuse;
+            }
+        } else {
+            rep = deep_copy(*tgt);
+        }
+        if (!rep) return Reduce::Refuse;
+        // Door 2: the replacement must be spellable at the slot. A
+        // body-local class/enum name is not — outside the body it
+        // binds to whatever else carries that name. KEEP the original
+        // spelling (Overrun), never refuse: the base stamped the alias
+        // and in a non-template the pin resolves it to the local class
+        // (the program runs); in a template it stays the base's loud
+        // untyped instead of a silently WRONG outer class (round-3
+        // review: `struct S{…}; using R = S; R out; return out;` ran on
+        // the base and trapped on a Refuse).
+        if (!types.empty() && names_body_local_type(*rep, types)) {
+            return Reduce::Overrun;
+        }
+        t = std::move(rep);
+        return reduce_body_local_aliases(t, s, types, st, scope, hops + 1);
+    }
+    for (auto& c : t->children) {
+        Reduce r = reduce_body_local_aliases(c, s, types, st, scope, hops);
+        if (r != Reduce::Ok) return r;
+    }
+    return Reduce::Ok;
+}
+
+// Reduce on a COPY and commit only on Ok, so an Overrun leaves the
+// inferred tree byte-identical to what the base would have stamped.
+// Returns false only for a real refusal.
+bool reduce_or_keep(NodePtr& inferred, const LocalAliasSet& s,
+                    const LocalTypeSet& types, SymbolTable& st,
+                    const Scope* scope) {
+    if (s.empty() || !inferred) return true;
+    NodePtr work = deep_copy(*inferred);
+    if (!work) return true;
+    switch (reduce_body_local_aliases(work, s, types, st, scope)) {
+        case Reduce::Ok:
+            inferred = std::move(work);
+            return true;
+        case Reduce::Overrun:
+            return true;  // keep the original spelling
+        case Reduce::Refuse:
+            return false;
+    }
+    return false;
+}
+
 bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
                       const InstanceRegistry* reg) {
     if (fd.children.size() < 4) return false;
@@ -884,6 +1142,15 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     NodePtr inferred =
         infer_type(*returns[ref].expr, st, returns[ref].scope, reg);
     if (!inferred) return false;
+    // The deduced slot lives OUTSIDE the body — reduce every spelling
+    // that only the body can see (see `reduce_body_local_aliases`).
+    LocalAliasSet body_aliases;
+    LocalTypeSet body_types;
+    collect_body_local_aliases(body, body_aliases, body_types);
+    if (!reduce_or_keep(inferred, body_aliases, body_types, st,
+                        returns[ref].scope)) {
+        return false;
+    }
     // #577 — same guard as resolve_var_decl: `return g();` where g's
     // own `auto` return isn't deduced yet infers to `auto` — splicing
     // that is a self-confirming no-op that keeps the fixpoint loop
@@ -917,6 +1184,13 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
         NodePtr other =
             infer_type(*returns[i].expr, st, returns[i].scope, reg);
         if (!other) return false;
+        // Same reduction before the comparison, or a second return
+        // spelled through the SAME body-local alias reads as a
+        // different type than the reduced reference and vetoes.
+        if (!reduce_or_keep(other, body_aliases, body_types, st,
+                            returns[i].scope)) {
+            return false;
+        }
         if (!same_deduced_type(*inferred, *other)) return false;
     }
     // Same decay rule as for var-decl auto.

@@ -1,0 +1,37 @@
+// C6 round 3, door 2 — a body-local ALIAS whose target is a body-local
+// CLASS must REFUSE the [dcl.spec.auto]/9 reduction, not splice the
+// class's bare name into the return slot.
+//
+// `using R = S;` names the local `struct S`. That name is spellable
+// only inside the body; outside it, it binds to the NAMESPACE-scope
+// `S`. Round 2 reduced the alias to `S` and stamped it, so `g<int>`
+// was emitted as `(Returns (Struct S))` — the OUTER class — and a
+// 3-int object was read as a 1-char one: a silent wrong type where the
+// base merely left the slot undeduced. A local class is this fix's
+// declared boundary (the real answer is the instance's own copy of the
+// declaration, #1367 territory), so the refusal is the correct verdict
+// and the dump must carry NO `(Returns (Struct S))` for `g`.
+struct S { char c; int get() const { return (int)c; } };
+
+template<class T> auto g(T x) {
+    struct S { int a; int b; int c; int get() const { return a + b + c; } };
+    S out{(int)x, (int)x, (int)x};
+    using R = S;
+    R copy = out;
+    return copy;
+}
+
+// The control the same dump carries: an alias to a NAMESPACE-scope
+// class is reducible and IS reduced — that spelling means the same
+// thing at the slot.
+struct Outer { int v; int get() const { return v; } };
+
+template<class T> auto h(T x) {
+    using R = Outer;
+    R out{(int)x};
+    return out;
+}
+
+int main() {
+    return g(4).get() + h(2).get();
+}
