@@ -1,0 +1,66 @@
+#include <vector>
+#include <optional>
+#include <functional>
+#include <string>
+#include <memory>
+#include <algorithm>
+
+struct Base { int tag; };
+struct Der : Base { int y; };
+
+struct Counted {
+    int v;
+    static int copies;
+    static int moves;
+    Counted(int x) : v(x) {}
+    Counted(const Counted& o) : v(o.v) { ++copies; }
+    Counted(Counted&& o) : v(o.v) { ++moves; }
+    Counted& operator=(const Counted&) = default;
+};
+int Counted::copies = 0;
+int Counted::moves = 0;
+
+int take(const Base&) { return 2; }
+int take(Base&) { return 1; }
+
+int main() {
+    // 1: vector<D>::push_back picks the rvalue overload for a temporary
+    std::vector<Counted> v;
+    v.reserve(8);
+    v.push_back(Counted(1));
+    if (Counted::moves != 1) return 50;
+    // 2: and the const-lvalue overload for a named object
+    Counted c(2);
+    v.push_back(c);
+    if (Counted::copies != 1) return 51;
+    if (v.size() != 2) return 52;
+    if (v[0].v != 1 || v[1].v != 2) return 53;
+
+    // 3: optional of a derived class, and the base binding off its value
+    std::optional<Der> o;
+    o = Der{};
+    if (!o.has_value()) return 54;
+    o->tag = 5;
+    if (take(*o) != 1) return 55;
+    const std::optional<Der>& co = o;
+    if (take(*co) != 2) return 56;
+
+    // 4: std::function invoker over a derived argument
+    std::function<int(Der&)> f = [](Der& d) { return d.tag; };
+    Der d; d.tag = 9;
+    if (f(d) != 9) return 57;
+
+    // 5: string / algorithm still route unchanged
+    std::string s = "abc";
+    s += "d";
+    if (s != "abcd") return 58;
+    std::vector<int> nums = {3, 1, 2};
+    std::sort(nums.begin(), nums.end());
+    if (nums[0] != 1 || nums[2] != 3) return 59;
+
+    // 6: unique_ptr of a derived class through a base reference
+    std::unique_ptr<Der> up(new Der);
+    up->tag = 4;
+    if (take(*up) != 1) return 60;
+    return 42;
+}

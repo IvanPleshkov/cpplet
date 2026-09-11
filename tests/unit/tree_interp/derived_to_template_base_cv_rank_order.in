@@ -1,0 +1,29 @@
+// #1442, the template twin of derived_to_base_cv_rank_order: the base
+// is a class-template specialisation, so the binding goes through
+// #1396's `derives_from_spelled_base` arm, which charged no cv tick
+// either.
+template <class T> struct B { T tag; };
+struct D : B<int> { int y; };
+
+int g(const B<int>&) { return 2; }
+int g(B<int>&) { return 1; }      // declared SECOND
+
+int h(B<int>&) { return 1; }      // declared FIRST
+int h(const B<int>&) { return 2; }
+
+template <class T> struct M : B<T> { int m; };
+struct D2 : M<int> { int d; };
+
+int main() {
+    D d;
+    if (g(d) != 1) return 50;    // 1: non-const D, `B<int>&` second
+    if (h(d) != 1) return 51;    // 2: the same pair in the other order
+    const D cd{};
+    if (g(cd) != 2) return 52;   // 3: const D -- only `const B<int>&` binds
+    if (h(cd) != 2) return 53;   // 4: same, other declaration order
+    D2 dd;
+    if (g(dd) != 1) return 54;   // 5: through an intermediate `M<int>`
+    const D2 cdd{};
+    if (g(cdd) != 2) return 55;  // 6: const, through the intermediate
+    return 42;
+}

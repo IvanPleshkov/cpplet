@@ -517,6 +517,21 @@ constexpr int kSubConvCrossFamily    = 2;  // `int → float`
 constexpr int kSubConvPointerToVoid  = 3;  // `T* → void*`
 constexpr int kSubConvBoolean        = 4;  // `T* / numeric → bool`
 
+// [over.ics.rank]/3.2.6 — two conversion sequences that are
+// indistinguishable except for the cv-qualification of the type the
+// reference binds to (or the pointer points at) are ordered: the LESS
+// cv-qualified referent wins. The identity arms already say this
+// (kRankExact for the same cv, kRankCvAdjust when it differs); the
+// derived-to-base arms said nothing, so `g(B&)` and `g(const B&)` both
+// answered a flat kRankConversion for a non-const `D` argument, tied,
+// and DECLARATION ORDER decided the call (#1442). One tick inside the
+// Conversion band — it never combines with the numeric sub-ranks above
+// (a class argument is not an arithmetic one), so its sharing a value
+// with `kSubConvSignChanging` cannot make two different conversions
+// compare equal. Charged once per EXTRA qualifier, so the widest value
+// it can reach is 2 (`const volatile`) — still inside the band.
+constexpr int kSubConvMoreCvQualifiedReferent = 1;
+
 // Sub-rank offset within `kRankCvAdjust` for the function-pointer
 // noexcept-stripping conversion ([conv.fctptr]/1). A pointer to a
 // noexcept function converts to a pointer to a same-signature
@@ -655,6 +670,40 @@ unsigned top_cv_quals(const Node& t) {
         x = x->children[0].get();
     }
     return q;
+}
+
+// [over.ics.rank]/3.2.6 as a sub-rank tick — the derived-to-base twin
+// of the identity arms' kRankExact-vs-kRankCvAdjust split, and the ONE
+// place that rule is stated for a conversion-band binding (#1052: one
+// predicate, both arms). Charged when the PARAMETER's referent is
+// strictly more cv-qualified than the argument's, which is exactly
+// "the two bindings differ only in cv and mine is the more qualified
+// one": `const B&` binding a non-const `D` is a worse sequence than
+// `B&` binding it.
+//
+// The opposite direction is deliberately NOT a tick. Through a
+// reference it is not a worse binding but an invalid one, and the
+// reference branch's [dcl.init.ref]/5 guard has already returned
+// kRankIncompat before this arm runs; through a BY-VALUE parameter the
+// top-level cv is not part of the signature at all ([dcl.fct]/5), so a
+// `const D` argument sliced into a `B` parameter must keep its plain
+// kRankConversion. `volatile` rides along because `top_cv_quals`
+// tracks both bits — the same datum, from the same helper, that the
+// [dcl.init.ref]/5 guard and the [conv.qual] pointer guard read. One
+// tick PER extra qualifier, so `const B&` (one) beats `const volatile
+// B&` (two) for a plain `D` while two INCOMPARABLE signatures (`const
+// B&` vs `volatile B&`, which clang calls ambiguous) still tie and
+// keep the historical first-declared pick. Whether a `volatile`
+// ARGUMENT reaches here carrying its qualifier at all is #1443's
+// question, not this helper's: the [dcl.init.ref]/5 guard lets a
+// `volatile D` lvalue bind `const B&` on base and on this patch alike
+// (run/local/1442p/vol2.in), and widening that is deliberately left
+// to #1443.
+int cv_tick_for_referent(const Node& arg_type, const Node& param_type) {
+    unsigned extra = top_cv_quals(param_type) & ~top_cv_quals(arg_type);
+    int ticks = 0;
+    for (; extra; extra &= extra - 1) ++ticks;
+    return ticks * kSubConvMoreCvQualifiedReferent;
 }
 
 // True when `t` names a type concrete enough to reject on. Dependent
@@ -2040,9 +2089,13 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // param expects `Base` (or any further-base) is a standard
         // conversion. Sub-ranks (private-base, multiple-base
         // ambiguity, virtual bases) are deferred — for our purposes
-        // any reachable base is acceptable.
+        // any reachable base is acceptable. The cv tick is
+        // [over.ics.rank]/3.2.6 (#1442): `g(B&)` and `g(const B&)` are
+        // both derived-to-base for a non-const `D`, and without it they
+        // tie and declaration order picks.
         if (da && dp && is_derived_from(da, dp)) {
-            return kRankConversion;
+            return kRankConversion + cv_tick_for_referent(arg_type,
+                                                           param_type);
         }
         // Derived-to-base where the BASE param type couldn't be
         // resolved: a constructor/destructor named like the class
@@ -2063,7 +2116,10 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 const Declaration* b = stack.back();
                 stack.pop_back();
                 if (!b || !seen.insert(b).second) continue;
-                if (b->name == p.text) return kRankConversion;
+                if (b->name == p.text) {
+                    return kRankConversion
+                        + cv_tick_for_referent(arg_type, param_type);
+                }
                 for (Declaration* bb : b->bases) stack.push_back(bb);
             }
         }
@@ -2356,7 +2412,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (const Declaration* da = class_decl_of_type(a, st, scope)) {
             std::unordered_set<const Declaration*> seen;
             if (derives_from_spelled_base(da, p, st, 0, seen)) {
-                return kRankConversion;
+                // The same [over.ics.rank]/3.2.6 tick the non-template
+                // B5 arm charges (#1442) — the template twin ties the
+                // same way without it.
+                return kRankConversion + cv_tick_for_referent(arg_type,
+                                                               param_type);
             }
         }
     }

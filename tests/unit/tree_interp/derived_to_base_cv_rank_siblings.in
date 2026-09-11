@@ -1,0 +1,45 @@
+// #1442 — the cv tick on a derived-to-base binding must not disturb the
+// alternatives that sit beside it: an rvalue-reference sibling
+// ([over.ics.rank]/3.2.3), a user-defined conversion (a whole rank
+// band worse), the implicit object parameter of an inherited member,
+// and a DEDUCED template pair, which is an identity match on both arms
+// and never a derived-to-base conversion at all.
+struct B { int tag; };
+struct D : B { int y; operator int() const { return 7; } };
+
+int g(const B&) { return 2; }
+int g(B&&) { return 3; }
+int g2(B&&) { return 3; }
+int g2(const B&) { return 2; }
+
+int u(const B&) { return 2; }
+int u(B&) { return 1; }
+int u(int) { return 9; }
+
+struct RB {
+    int f() { return 1; }
+    int f() const { return 2; }
+};
+struct RD : RB { int y; };
+
+struct P { int tag; };
+struct PD : P { int y; };
+template <class T> int tp(const T&) { return 2; }
+template <class T> int tp(T&) { return 1; }
+
+int main() {
+    if (g(D{}) != 3) return 50;    // 1: rvalue arg prefers `B&&`
+    if (g2(D{}) != 3) return 51;   // 2: same, other declaration order
+    D d;
+    if (g(d) != 2) return 52;      // 3: an lvalue cannot take `B&&`
+    if (u(d) != 1) return 53;      // 4: base binding beats the UDC arm
+    RD r;
+    if (r.f() != 1) return 54;     // 5: non-const receiver of derived type
+    const RD cr{};
+    if (cr.f() != 2) return 55;    // 6: const receiver
+    PD pd;
+    if (tp(pd) != 1) return 56;    // 7: deduced `T&` (identity, no tick)
+    const PD cpd{};
+    if (tp(cpd) != 2) return 57;   // 8: deduced `const T&`
+    return 42;
+}

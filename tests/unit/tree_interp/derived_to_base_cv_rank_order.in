@@ -1,0 +1,48 @@
+// #1442 — [over.ics.rank]/3.2.6: two derived-to-base reference bindings
+// that differ only in the cv-qualification of the referent are ordered,
+// the LESS cv-qualified referent winning. Both were a flat
+// kRankConversion, so they tied and DECLARATION ORDER decided the call.
+struct B { int tag; };
+struct D : B { int y; };
+
+int g(const B&) { return 2; }
+int g(B&) { return 1; }          // declared SECOND
+
+int h(B&) { return 1; }          // declared FIRST
+int h(const B&) { return 2; }
+
+struct A2 { int a; };
+struct M2 : A2 { int m; };
+struct D2 : M2 { int d; };
+int t(const A2&) { return 2; }
+int t(A2&) { return 1; }
+
+int p(const B*) { return 2; }
+int p(B*) { return 1; }
+
+int slice(B b) { return b.tag; }
+
+// One tick per EXTRA qualifier: `const B&` (one) beats
+// `const volatile B&` (two).
+int q(const volatile B&) { return 2; }
+int q(const B&) { return 1; }
+
+int main() {
+    D d; d.tag = 7;
+    if (g(d) != 1) return 50;    // 1: non-const D, `B&` declared second
+    if (h(d) != 1) return 51;    // 2: the same pair in the other order
+    const D cd{};
+    if (g(cd) != 2) return 52;   // 3: const D -- only `const B&` binds
+    if (h(cd) != 2) return 53;   // 4: same, other declaration order
+    D2 dd;
+    if (t(dd) != 1) return 54;   // 5: a two-level base chain
+    const D2 cdd{};
+    if (t(cdd) != 2) return 55;  // 6: const two-level
+    if (p(&d) != 1) return 56;   // 7: the pointer form ([conv.qual])
+    const D* cp = &cd;
+    if (p(cp) != 2) return 57;   // 8: const pointee takes the const arm
+    if (slice(d) != 7) return 58;  // 9: by-value base param still slices
+    if (q(d) != 1) return 59;      // 10: one extra qualifier beats two
+    if (q(cd) != 1) return 60;     // 11: same for a const object
+    return 42;
+}
