@@ -1,0 +1,85 @@
+// C6 family H. A call that deduces a function parameter PACK against a
+// local whose declared type still spells `const auto` runs inside the
+// resolve fixpoint, BEFORE `resolve_auto_types` pins the placeholder.
+// The deduced argument was `const auto&`, `args_are_concrete` read the
+// `BuiltinType auto` anchor as concrete (it is neither a NameRef nor
+// has children), and the request was FILED: a decoy instance
+// `make<const auto&, int&>` whose `args_0` parameter type cannot lower.
+// The real `make<const int&, int&>` is filed by the next round, so the
+// decoy was pure debt — the census's `emplace_back<const auto&,
+// std::size_t&>` / `allocator_traits<…>::construct<…, const auto&,
+// std::size_t&>` sites.
+//
+// Coverage: 1 / 2 / 3 pack elements, by-value / by-lvalue-ref /
+// rvalue-ref parameters, a forwarded pack, a pack reaching a
+// CONSTRUCTOR, and a pack of exactly one `auto`-typed argument.
+
+struct Acc {
+    int total;
+    Acc(const int& a, int& b) : total(a + b) {}
+};
+
+template <class... A>
+static int sum_by_value(A... a) {
+    int t = 0;
+    int vals[] = {0, static_cast<int>(a)...};
+    for (int i = 1; i <= static_cast<int>(sizeof...(A)); ++i) t += vals[i];
+    return t;
+}
+
+template <class... A>
+static int sum_fwd(A&&... a) {
+    return sum_by_value(static_cast<A&&>(a)...);
+}
+
+template <class... A>
+static Acc make_acc(A&&... a) {
+    return Acc(static_cast<A&&>(a)...);
+}
+
+static int rvalue_only(int&& x) { return x * 2; }
+
+template <class... A>
+static int one_rvalue(A&&... a) {
+    return rvalue_only(static_cast<A&&>(a)...);
+}
+
+static int src(int i) { return i + 7; }
+
+int main() {
+    int i = 0;
+
+    // One element, `const auto` local.
+    const auto one = src(i);            // 7
+    if (sum_fwd(one) != 7) return 50;
+
+    // Two elements: `const auto` + a plain lvalue.
+    const auto two = src(i + 3);        // 10
+    if (sum_fwd(one, two) != 17) return 51;
+
+    // Three elements, including a prvalue.
+    if (sum_fwd(one, two, src(i + 1)) != 25) return 52;
+
+    // By-value pack, deduced straight from the `const auto` local.
+    if (sum_by_value(one, two) != 17) return 53;
+
+    // A pack reaching a CONSTRUCTOR (the `allocator_traits::construct`
+    // shape): `const int&` then `int&`.
+    Acc a = make_acc(one, i);
+    if (a.total != 7) return 54;
+
+    // A single-element pack bound to an rvalue-reference parameter.
+    const auto three = src(i + 5);      // 12
+    if (one_rvalue(static_cast<int>(three)) != 24) return 55;
+
+    // `const auto&` local — a REFERENCE placeholder, same anchor.
+    const auto& r = two;
+    if (sum_fwd(r) != 10) return 56;
+
+    // `auto` with no cv — the shape that always worked; kept so a
+    // regression here shows up next to the fixed one.
+    auto plain = src(i + 2);            // 9
+    if (sum_fwd(plain) != 9) return 57;
+
+    return 42;
+}

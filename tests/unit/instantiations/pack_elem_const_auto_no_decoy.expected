@@ -1,0 +1,129 @@
+(Root
+  (ClassDecl struct
+    (NameRef Acc)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef total))
+      (CtorDef
+        (NameRef Acc)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (BuiltinType int)))
+            (NameRef a))
+          (ParamDecl
+            (ReferenceType
+              (BuiltinType int))
+            (NameRef b)))
+        (MemInitList
+          (MemInit
+            (NameRef total -> total@16:5)
+            (ArgList
+              (BinaryOp +
+                (NameRef a -> a@17:9)
+                (NameRef b -> b@17:23)))))
+        (Block))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class pack
+        (NameRef A dependent)))
+    (DeclModifierList
+      (TokenKw static)
+      (FuncDef
+        (NameRef Acc -> Acc@15:1)
+        (NameRef make)
+        (ParamList
+          (ParamDecl pack
+            (ReferenceType
+              (NameRef A dependent))
+            (NameRef a)))
+        (Block
+          (ReturnStmt
+            (CallExpr -> Acc@15:1
+              (NameRef Acc -> Acc@15:1)
+              (ArgList
+                (PackExpansion
+                  (NamedCast static_cast
+                    (ReferenceType
+                      (NameRef A dependent))
+                    (NameRef a -> a@21:17))))))))))
+  (DeclModifierList
+    (TokenKw static)
+    (FuncDef
+      (BuiltinType int)
+      (NameRef src)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int)
+          (NameRef i)))
+      (Block
+        (ReturnStmt
+          (BinaryOp +
+            (NameRef i -> i@23:16)
+            (IntegerLit 7))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef i)
+        (IntegerLit 0))
+      (VarDecl
+        (QualifiedType const
+          (BuiltinType int))
+        (NameRef v)
+        (CallExpr -> src@23:8
+          (NameRef src -> src@23:8)
+          (ArgList
+            (NameRef i -> i@26:5))))
+      (VarDecl
+        (NameRef Acc -> Acc@15:1)
+        (NameRef a)
+        (CallExpr -> make<const int&, int&>@21:8
+          (NameRef make -> make<const int&, int&>@21:8)
+          (ArgList
+            (NameRef v -> v@27:5)
+            (NameRef i -> i@26:5))))
+      (ReturnStmt
+        (TernaryExpr
+          (BinaryOp ==
+            (MemberAccess .
+              (NameRef a -> a@28:5)
+              (NameRef total))
+            (IntegerLit 7))
+          (IntegerLit 42)
+          (IntegerLit 50))))))
+
+== Instance: make<const int&, int&> ==
+(FuncDef
+  (NameRef Acc -> Acc@15:1)
+  (NameRef make<const int&, int&>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (QualifiedType const
+          (BuiltinType int)))
+      (NameRef a_0))
+    (ParamDecl
+      (ReferenceType
+        (BuiltinType int))
+      (NameRef a_1)))
+  (Block
+    (ReturnStmt
+      (CallExpr -> Acc@15:1
+        (NameRef Acc -> Acc@15:1)
+        (ArgList
+          (NamedCast static_cast
+            (ReferenceType
+              (QualifiedType const
+                (BuiltinType int)))
+            (NameRef a_0 -> a_0@21:17))
+          (NamedCast static_cast
+            (ReferenceType
+              (BuiltinType int))
+            (NameRef a_1 -> a_1@21:17)))))))
+

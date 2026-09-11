@@ -4,6 +4,12 @@
 
 #include "cstddef"
 #include "cstdlib"
+// `char_traits<char16_t>` / `<char32_t>` below spell their `int_type` as
+// `uint_least16_t` / `uint_least32_t`, which live here. Without it those
+// two `using int_type = …;` members name an UNDECLARED type, and every
+// parameter declared through the alias lowers with no type at all
+// (the C6 family-F census sites).
+#include "cstdint"
 #include "memory"
 #include "iterator"
 #include "initializer_list"

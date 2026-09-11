@@ -1,0 +1,58 @@
+// C6 family F. `char_traits<char16_t>` / `<char32_t>` spell their
+// `int_type` as `uint_least16_t` / `uint_least32_t`, which live in
+// <cstdint> — a header <string> did not include. The alias then named
+// an UNDECLARED type, every member declared through it (`not_eof`,
+// `to_char_type`, `eq_int_type`) lowered with an untyped `c`, and the
+// CPPLET_DBG_UNTYPED census counted 20 non-exempt operands on a bare
+// `#include <string>`. Exercise the int_type-typed members of all five
+// specialisations so the alias has to resolve for real.
+//
+// `eof()` of the char8_t / char16_t / char32_t specialisations is
+// spelled `(int_type)-1` — a C-style cast to a CLASS-SCOPE alias, which
+// cpplet still lowers to `ambiguous or unresolved name: int_type` (an
+// independent parser gap, filed separately). `not_eof` calls `eof()`,
+// so those three are covered here through the members that do not.
+
+#include <string>
+
+int main() {
+    // char: int_type = int, eof() == -1.
+    if (std::char_traits<char>::eof() != -1) return 50;
+    if (std::char_traits<char>::not_eof(5) != 5) return 51;
+    if (std::char_traits<char>::not_eof(std::char_traits<char>::eof()) != 0) return 52;
+    if (std::char_traits<char>::to_char_type(65) != 'A') return 53;
+    if (std::char_traits<char>::to_int_type('A') != 65) return 54;
+    if (!std::char_traits<char>::eq_int_type(7, 7)) return 55;
+    if (std::char_traits<char>::eq_int_type(7, 8)) return 56;
+
+    // wchar_t: the macro-expanded bodies, int_type = int.
+    if (std::char_traits<wchar_t>::eof() != -1) return 57;
+    if (std::char_traits<wchar_t>::not_eof(9) != 9) return 58;
+    if (std::char_traits<wchar_t>::not_eof(std::char_traits<wchar_t>::eof()) != 0) return 59;
+    if (std::char_traits<wchar_t>::to_char_type(66) != L'B') return 60;
+    if (!std::char_traits<wchar_t>::eq_int_type(3, 3)) return 61;
+
+    // char8_t: int_type = unsigned int.
+    std::char_traits<char8_t>::int_type i8 =
+        std::char_traits<char8_t>::to_int_type(u8'C');
+    if (i8 != 67u) return 62;
+    if (std::char_traits<char8_t>::to_char_type(i8) != u8'C') return 63;
+    if (!std::char_traits<char8_t>::eq_int_type(i8, i8)) return 64;
+
+    // char16_t: int_type = uint_least16_t — the alias that did not resolve.
+    std::char_traits<char16_t>::int_type i16 =
+        std::char_traits<char16_t>::to_int_type(u'D');
+    if (i16 != 68u) return 65;
+    if (std::char_traits<char16_t>::to_char_type(i16) != u'D') return 66;
+    if (!std::char_traits<char16_t>::eq_int_type(i16, i16)) return 67;
+    if (std::char_traits<char16_t>::eq_int_type(i16, 0)) return 68;
+
+    // char32_t: int_type = uint_least32_t — the other one.
+    std::char_traits<char32_t>::int_type i32 =
+        std::char_traits<char32_t>::to_int_type(U'E');
+    if (i32 != 69u) return 69;
+    if (std::char_traits<char32_t>::to_char_type(i32) != U'E') return 70;
+    if (!std::char_traits<char32_t>::eq_int_type(i32, i32)) return 71;
+
+    return 42;
+}

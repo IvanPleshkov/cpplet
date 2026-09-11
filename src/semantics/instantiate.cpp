@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "diagnostics/diagnostics.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
@@ -162,6 +163,30 @@ bool has_dependent(const Node& subtree) {
 bool args_are_concrete_at(const Node& subtree,
                           bool unresolved_is_concrete = true,
                           bool unpinned_ok = false) {
+    // A `BuiltinType auto` anchor is a PLACEHOLDER, not a type: it has
+    // no identity until `resolve_auto_types` replaces it with the
+    // deduced one ([dcl.spec.auto]/1 — a placeholder "is replaced" by
+    // deduction; a template argument may not be one). It reaches here
+    // when a call deduces against a local whose declared type still
+    // spells `const auto` — the deduction runs in the resolve fixpoint
+    // BEFORE the auto is pinned — and until now the walk read it as
+    // concrete because the node is neither a NameRef nor has children.
+    // The request was filed, and the decoy `make<const auto&, int&>`
+    // got a body whose `args_0` parameter type does not lower: the
+    // family-H census sites (`emplace_back<const auto&, std::size_t&>`,
+    // `allocator_traits<…>::construct<…, const auto&, std::size_t&>`).
+    // The same rule #1192 armed for an unresolved NAME, for the one
+    // placeholder that is not a name. The REAL instance is filed by the
+    // next resolve round, once the auto is pinned, so nothing is lost
+    // by refusing now. `decltype(auto)` is a `DecltypeExpr` over this
+    // same anchor and is refused through it — note the `DecltypeExpr`
+    // arm below only relaxes the UNPINNED-NAME rule, not this one.
+    // The refusal fires in the DEFAULT permissive mode too, so it
+    // reaches the non-gate callers that ask "may this be BUILT" (the
+    // instantiate.cpp sites around 653 / 676 / 832 / 1852 / 1949 /
+    // 2789 / 2833), not only `request_key_is_dependent` — right in
+    // each: an `auto` placeholder is not a type in either question.
+    if (ast_helpers::is_auto_builtin(subtree)) return false;
     if (subtree.kind == NodeKind::NameRef) {
         // `is_dependent` on a leaf NameRef is the reliable signal:
         // the resolver sets it at template-DEFINITION scope for

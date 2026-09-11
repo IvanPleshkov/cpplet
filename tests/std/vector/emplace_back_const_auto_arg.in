@@ -1,0 +1,53 @@
+// C6 family H, the std shape the census named. `const auto ap = v[i];`
+// is passed to `vector<pair<size_t,size_t>>::emplace_back`, whose
+// `Args&&...` pack is deduced inside the resolve fixpoint — before
+// `resolve_auto_types` pins the placeholder. The deduced element was
+// `const auto&`, and the request was FILED: decoy instances
+// `emplace_back<const auto&, std::size_t&>` and
+// `allocator_traits<…>::construct<…, const auto&, std::size_t&>` whose
+// `args_0` parameter had no type (4 non-exempt census sites in
+// src/parser/parser.cpp, which writes exactly this loop).
+
+#include <vector>
+#include <utility>
+#include <cstddef>
+
+struct Tagged {
+    std::size_t a;
+    std::size_t b;
+    Tagged(const std::size_t& x, std::size_t& y) : a(x), b(y) {}
+};
+
+int main() {
+    std::vector<std::size_t> src;
+    src.push_back(7);
+    src.push_back(11);
+
+    std::vector<std::pair<std::size_t, std::size_t>> out;
+    std::vector<Tagged> tagged;
+    for (std::size_t i = 0; i < src.size(); ++i) {
+        const auto ap = src[i];
+        out.emplace_back(ap, i);
+        tagged.emplace_back(ap, i);
+    }
+
+    if (out.size() != 2) return 50;
+    if (out[0].first != 7) return 51;
+    if (out[0].second != 0) return 52;
+    if (out[1].first != 11) return 53;
+    if (out[1].second != 1) return 54;
+
+    if (tagged.size() != 2) return 55;
+    if (tagged[0].a != 7) return 56;
+    if (tagged[1].a != 11) return 57;
+    if (tagged[1].b != 1) return 58;
+
+    // A one-element pack whose only argument is `const auto&`.
+    const auto& r = src[0];
+    std::vector<std::size_t> single;
+    single.emplace_back(r);
+    if (single.size() != 1) return 59;
+    if (single[0] != 7) return 60;
+
+    return 42;
+}

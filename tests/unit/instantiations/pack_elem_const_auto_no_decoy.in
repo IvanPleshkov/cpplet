@@ -1,0 +1,30 @@
+// C6 family H — the instance-registry half of tests/unit/tree_interp/
+// pack_elem_from_const_auto_local.in.
+//
+// `const auto v = src(i);` is deduced against `make`'s parameter pack
+// inside the resolve fixpoint, BEFORE `resolve_auto_types` pins the
+// placeholder. Until the `BuiltinType auto` anchor became a REFUSAL in
+// `args_are_concrete_at`, the request was filed and TWO `make`
+// instances were registered: the real `make<const int&, int&>` and a
+// decoy `make<const auto&, int&>` whose `a_0` parameter type
+// (`const auto&`) cannot lower — the untyped census's `args_0` sites.
+// The decoy never reached the dump (`drop_unreferenced_instance_bodies`
+// removes it) nor the interpreter, so ONLY this dump can pin it: the
+// golden must show exactly ONE `== Instance: make<…> ==`.
+
+struct Acc {
+    int total;
+    Acc(const int& a, int& b) : total(a + b) {}
+};
+
+template <class... A>
+static Acc make(A&&... a) { return Acc(static_cast<A&&>(a)...); }
+
+static int src(int i) { return i + 7; }
+
+int main() {
+    int i = 0;
+    const auto v = src(i);
+    Acc a = make(v, i);
+    return a.total == 7 ? 42 : 50;
+}

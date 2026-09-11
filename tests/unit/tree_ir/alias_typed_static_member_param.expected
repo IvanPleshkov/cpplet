@@ -1,0 +1,167 @@
+(Module
+  (Class Cell
+    (Field v (Int 32 signed))
+    (Methods ~Cell))
+  (Class Tr<char>
+    (Methods not_eof to_char_type take_cell ~Tr<char>))
+  (Class Tr<short int>
+    (Methods not_eof to_char_type take_cell ~Tr<short int>))
+  (Class Tr<int>
+    (Methods not_eof to_char_type take_cell ~Tr<int>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local k (Struct Cell))
+    (Body
+      (Block
+        (VarDecl k)
+        (ExprStmt
+          (Assign
+            (FieldAccess Cell.v
+              (VarRef k))
+            (IntConst 5)))
+        (If
+          (BinaryOp Ne
+            (Call not_eof
+              (IntConst 0))
+            (IntConst 1))
+          (Return
+            (IntConst 50)))
+        (If
+          (BinaryOp Ne
+            (Call to_char_type
+              (IntConst 65))
+            (IntConst 65))
+          (Return
+            (IntConst 51)))
+        (If
+          (BinaryOp Ne
+            (Call take_cell
+              (LValueToRValue
+                (VarRef k)))
+            (IntConst 6))
+          (Return
+            (IntConst 52)))
+        (If
+          (BinaryOp Ne
+            (Call not_eof
+              (UnaryOp Neg
+                (IntConst 1)))
+            (IntConst 0))
+          (Return
+            (IntConst 53)))
+        (If
+          (BinaryOp Ne
+            (Call not_eof
+              (IntConst 9))
+            (IntConst 9))
+          (Return
+            (IntConst 54)))
+        (If
+          (BinaryOp Ne
+            (Call take_cell
+              (LValueToRValue
+                (VarRef k)))
+            (IntConst 5))
+          (Return
+            (IntConst 55)))
+        (Return
+          (IntConst 42))
+        (Cleanup
+          (ExprStmt
+            (Call ~Cell
+              (UnaryOp AddrOf
+                (VarRef k))))))))
+  (Function Tr<char>::not_eof
+    (Returns (Int 32 unsigned))
+    (Param c (Int 32 unsigned))
+    (Body
+      (Block
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (VarRef c))
+              (IntConst 0))
+            (IntConst 1)
+            (LValueToRValue
+              (VarRef c)))))))
+  (Function Tr<char>::to_char_type
+    (Returns (Int 8 signed))
+    (Param c (Int 32 unsigned))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (LValueToRValue
+              (VarRef c)))))))
+  (Function Tr<char>::take_cell
+    (Returns (Int 32 signed))
+    (Param k (Struct Cell))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (FieldAccess Cell.v
+                (VarRef k)))
+            (IntConst 1))))))
+  (Function Tr<short int>::not_eof
+    (Returns (Int 32 signed))
+    (Param c (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (VarRef c))
+              (UnaryOp Neg
+                (IntConst 1)))
+            (IntConst 0)
+            (LValueToRValue
+              (VarRef c)))))))
+  (Function Tr<short int>::take_cell
+    (Returns (Int 32 signed))
+    (Param k (Struct Cell))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Cell.v
+              (VarRef k)))))))
+  (Function Tr<int>::not_eof
+    (Returns (Int 32 signed))
+    (Param c (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (VarRef c))
+              (UnaryOp Neg
+                (IntConst 1)))
+            (IntConst 0)
+            (LValueToRValue
+              (VarRef c)))))))
+  (Function Cell::~Cell
+    (Returns (Void))
+    (Param this (Pointer (Struct Cell)))
+    (Body
+      (Block)))
+  (Function Tr<char>::~Tr<char>
+    (Returns (Void))
+    (Param this (Pointer (Struct Tr<char>)))
+    (Body
+      (Block)))
+  (Function Tr<short int>::~Tr<short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct Tr<short int>)))
+    (Body
+      (Block)))
+  (Function Tr<int>::~Tr<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct Tr<int>)))
+    (Body
+      (Block)))
+  (Entry main))

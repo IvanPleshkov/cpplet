@@ -1,0 +1,50 @@
+// C6 family F, compiler side. The census sites were the `int_type c`
+// parameters of `char_traits<char16_t>` / `<char32_t>`'s static members:
+// `int_type` is a CLASS-SCOPE alias whose target (`uint_least16_t`)
+// <string> never declared, so the parameter lowered with NO TYPE at all
+// and every read of it was a non-exempt untyped operand. The missing
+// `#include "cstdint"` is the root of those 20 sites.
+//
+// This golden pins the compiler half the fix relies on: a static member
+// whose parameter is declared through a class-scope alias must lower
+// with the ALIAS TARGET's type — for the primary, for a full
+// specialisation whose alias target DIFFERS, for two instances of the
+// same primary, and for an alias to a CLASS type (where the parameter
+// is a by-address class value, not a scalar).
+
+struct Cell { int v; };
+
+template <class C>
+struct Tr {
+    using char_type = C;
+    using int_type = int;
+    using cell_type = Cell;
+    static int_type not_eof(int_type c) { return c == -1 ? 0 : c; }
+    static char_type to_char_type(int_type c) { return static_cast<char_type>(c); }
+    static int take_cell(cell_type k) { return k.v; }
+};
+
+template <>
+struct Tr<char> {
+    using char_type = char;
+    // A DIFFERENT alias target from the primary's — the parameter type
+    // has to come from THIS class, not from the primary.
+    using int_type = unsigned int;
+    using cell_type = Cell;
+    static int_type not_eof(int_type c) { return c == 0u ? 1u : c; }
+    static char_type to_char_type(int_type c) { return static_cast<char_type>(c); }
+    static int take_cell(cell_type k) { return k.v + 1; }
+};
+
+int main() {
+    Cell k;
+    k.v = 5;
+    if (Tr<char>::not_eof(0u) != 1u) return 50;
+    if (Tr<char>::to_char_type(65u) != 'A') return 51;
+    if (Tr<char>::take_cell(k) != 6) return 52;
+    // Two instances of the SAME primary.
+    if (Tr<short>::not_eof(-1) != 0) return 53;
+    if (Tr<int>::not_eof(9) != 9) return 54;
+    if (Tr<short>::take_cell(k) != 5) return 55;
+    return 42;
+}
