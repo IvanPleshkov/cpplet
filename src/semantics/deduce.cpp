@@ -2764,6 +2764,68 @@ NodePtr infer_type(const Node& expr,
                     return deep_copy(*expr.children[0]);
                 }
             }
+            // #1051 C6 family I — a call THROUGH an OBJECT of
+            // function-pointer (or function-reference) type. The
+            // resolver pins such a CallExpr to the VARIABLE it calls
+            // (`CallExpr -> fp@3:12`), and every branch above answers
+            // only for a pinned FUNCTION / constructor / member, so
+            // `auto r = fp(x);` kept a bare `auto` slot forever. Through
+            // a generic lambda it costs one more level: `[](auto&& f,
+            // int x){ return f(x); }` instantiated with a function
+            // pointer deduces `operator()<int(int)*&>`'s `auto` return
+            // from `f(x)` — answering nothing there leaves the INSTANCE
+            // with no return type, so every call of it is untyped in
+            // turn. The type of the call is the function type's return
+            // type ([expr.call]/12): ask the callee EXPRESSION for its
+            // type and peel the wrappers a pointer-to-function can
+            // legally wear — the reference of an `FP&` parameter (and
+            // the one `F&&` collapses to), the pointer itself, and cv
+            // on either side.
+            //
+            // Deliberately gated on having peeled at least one
+            // POINTER / REFERENCE: a BARE `FunctionType` answer means
+            // the callee names a function directly, which the pinned-
+            // `FuncDef` branch above already types — firing here too
+            // would newly type calls whose pin the resolver has not
+            // made yet (an overload set mid-fixpoint), and a wrong
+            // answer written into an `auto` slot is permanent.
+            if (expr.kind == NodeKind::CallExpr
+                && !expr.children.empty()
+                && expr.children[0]) {
+                if (NodePtr callee_ty =
+                        infer_type(*expr.children[0], st, scope, registry)) {
+                    const Node* leaf = callee_ty.get();
+                    bool through_indirection = false;
+                    for (int hop = 0; leaf && hop < 8; ++hop) {
+                        // `using FP = int (*)(int); void f(FP& p)` —
+                        // the wrapper chain bottoms out in the ALIAS
+                        // NAME, not in the FunctionType it stands for.
+                        if (const Node* un =
+                                peel_alias_by_name(leaf, st, scope, registry)) {
+                            leaf = un;
+                        }
+                        const NodeKind k = leaf->kind;
+                        const bool peelable =
+                            k == NodeKind::PointerType
+                            || k == NodeKind::ReferenceType
+                            || k == NodeKind::QualifiedType;
+                        if (!peelable || leaf->children.empty()
+                            || !leaf->children[0]) {
+                            break;
+                        }
+                        if (k != NodeKind::QualifiedType) {
+                            through_indirection = true;
+                        }
+                        leaf = leaf->children[0].get();
+                    }
+                    if (through_indirection
+                        && leaf->kind == NodeKind::FunctionType
+                        && !leaf->children.empty()
+                        && leaf->children[0]) {
+                        return deep_copy(*leaf->children[0]);
+                    }
+                }
+            }
             // Built-in subscript: `arr[i]` / `ptr[i]` yields the
             // element type of the array / pointer's pointee. Used by
             // `decltype(auto)` value-category preservation and

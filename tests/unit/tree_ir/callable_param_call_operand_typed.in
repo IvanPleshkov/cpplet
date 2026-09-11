@@ -1,0 +1,25 @@
+// #1051 C6 family I — a call THROUGH a callable parameter.
+//
+// `fn(...)` where `fn` is a forwarding-reference parameter holding a
+// closure lowered to an `AddrOf(VarRef fn)` `this` argument with NO
+// type (the untyped-`this` fallback in lower_call.cpp), and a call
+// through a function-POINTER parameter had no type at all, so the
+// enclosing `auto` return of the generic lambda's `operator()<F>`
+// instance was never deduced.
+//
+// What this golden pins is the deduced return type: without the fix
+// `__lambda_1::operator()<int(int)*&>` carries NO `(Returns ...)` line
+// and its `(Call ?)` result feeds an untyped `auto` slot, while
+// `__lambda_0::operator()<__lambda_2>` shows the closure route.
+
+int triple(int x) { return x * 3; }
+
+int main() {
+    // closure through `auto&&`
+    auto run_it = [](auto&& fn) { return fn() + 1; };
+    // function pointer through `auto&&`
+    auto call_fp = [](auto&& fp, int x) { return fp(x); };
+
+    int (*tp)(int) = &triple;
+    return run_it([] { return 4; }) + call_fp(tp, 2);
+}

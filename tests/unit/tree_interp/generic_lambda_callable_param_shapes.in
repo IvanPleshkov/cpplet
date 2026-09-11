@@ -1,0 +1,76 @@
+// cover: value-returning fn(), argument-taking f(b) in `if (b && f(b))`,
+// by-value `auto`, `const auto&`, functor struct, function pointer,
+// nested generic lambdas, member-function use.
+int g_sum = 0;
+
+struct Functor {
+    int k;
+    int operator()(int x) const { return k + x; }
+};
+
+int fptr_target(int x) { return x * 3; }
+
+struct Holder {
+    int base;
+    int run() {
+        auto timed = [&](auto&& fn) { return base + fn(); };
+        return timed([] { return 7; });
+    }
+};
+
+int main() {
+    // 1. value-returning fn() through auto&&
+    auto call_it = [](auto&& fn) { return fn(); };
+    auto r1 = call_it([] { return 5; });
+    if (r1 != 5) return 50;
+
+    // 2. two distinct closure types -> two operator()<F> instances
+    auto r2 = call_it([] { return 9; });
+    if (r2 != 9) return 51;
+
+    // 3. argument + bool result in `if (a && f(b))`
+    auto any_of3 = [](auto&& f) {
+        for (int i = 1; i <= 3; ++i) {
+            if (i && f(i)) return true;
+        }
+        return false;
+    };
+    if (!any_of3([](int v) { return v == 2; })) return 52;
+    if (any_of3([](int v) { return v == 9; })) return 53;
+
+    // 4. by-value `auto` parameter
+    auto by_value = [](auto fn) { return fn() + 1; };
+    if (by_value([] { return 10; }) != 11) return 54;
+
+    // 5. `const auto&` parameter
+    auto by_cref = [](const auto& fn) { return fn() + 2; };
+    if (by_cref([] { return 10; }) != 12) return 55;
+
+    // 6. functor struct through auto&&
+    Functor fo{100};
+    auto with_arg = [](auto&& f, int x) { return f(x); };
+    if (with_arg(fo, 5) != 105) return 56;
+
+    // 7. function POINTER through auto&&
+    int (*fp)(int) = &fptr_target;
+    if (with_arg(fp, 4) != 12) return 57;
+
+    // 8. nested: a generic lambda calling another generic lambda's param
+    auto outer = [&](auto&& inner) { return call_it(inner) * 2; };
+    if (outer([] { return 6; }) != 12) return 58;
+
+    // 9. captured-by-reference generic lambda invoked in a member fn
+    Holder h{1};
+    if (h.run() != 8) return 59;
+
+    // 10. void fn() with side effect, two closure types
+    auto timed = [&](const char* name, auto&& fn) {
+        (void)name;
+        fn();
+    };
+    timed("a", [&] { g_sum += 1; });
+    timed("b", [&] { g_sum += 2; });
+    if (g_sum != 3) return 60;
+
+    return 42;
+}

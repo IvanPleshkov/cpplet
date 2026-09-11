@@ -1,0 +1,26 @@
+// C6 family I, R2 (review probe n): the type `infer_type` deduces for a call
+// through an OBJECT of function-pointer type DRIVES overload selection —
+// `pick(fd(1))` must pick the double arm, `takes(fr(3))` the int& arm.
+// Prefix (before R2): 50 — `fd(1)` had no type and `pick` bound its first arm.
+int pick(int) { return 1; }
+int pick(double) { return 2; }
+int pick(char*) { return 3; }
+double retd(int x) { return x + 0.5; }
+int reti(int x) { return x; }
+static int g = 0;
+int& retr(int x) { g = x; return g; }
+using FPD = double (*)(int);
+using FPI = int (*)(int);
+using FPR = int& (*)(int);
+int takes(int&) { return 10; }
+int takes(const int&) { return 20; }
+int main() {
+    FPD fd = &retd;
+    if (pick(fd(1)) != 2) return 50;
+    FPI fi = &reti;
+    if (pick(fi(1)) != 1) return 51;
+    FPR fr = &retr;
+    if (takes(fr(3)) != 10) return 52;   // int& lvalue -> int& overload
+    if (takes(fi(3)) != 20) return 53;   // prvalue int -> const int&
+    return 42;
+}
