@@ -1,0 +1,108 @@
+// #1051 C6 family E — a deduced (`auto`) return type was collected
+// from the body Block's DIRECT children only, so a function or a
+// lambda whose every `return` sits inside an `if` / `switch` / loop /
+// inner block / try deduced NOTHING: the return slot stayed `auto`,
+// the closure's `operator()` had no return type, and every CALL
+// through it lowered to a Call with NO TYPE (the untyped census's
+// 224-site `paren_group_shows_call_argument_proof` family).
+//
+// Exit: 42 = every shape deduced and ran; 50.. = the numbered check.
+
+enum class PId { Plus, Minus, Star };
+
+int free_switch_only(int x) {
+    switch (x) {
+        case 0: return 10;
+        default: return 20;
+    }
+}
+
+// A deduced return whose only `return` is inside an inner BLOCK, and
+// whose operand names a variable declared in THAT block — the scope
+// the collector now carries per site.
+auto inner_block_scope() {
+    {
+        int local = 7;
+        return local;
+    }
+}
+
+int main() {
+    // 1. lambda, switch-only returns, called as a binary operand.
+    auto only_p = [](PId id) {
+        switch (id) {
+            case PId::Plus: return true;
+            case PId::Minus: return true;
+            default: return false;
+        }
+    };
+    bool past = false;
+    if (!(!past && only_p(PId::Plus))) return 50;
+    if (!past && only_p(PId::Star)) return 51;
+
+    // 2. lambda, if/else-only returns, used as a call argument.
+    auto pick = [](int x) { if (x > 1) { return 7; } else { return 3; } };
+    auto twice = [](int v) { return v + v; };
+    if (twice(pick(9)) != 14) return 52;
+    if (twice(pick(0)) != 6) return 53;
+
+    // 3. lambda, return inside a loop, used as a return operand.
+    auto first_hit = [](int n) {
+        for (int i = 0; i < 10; ++i) {
+            if (i * i >= n) { return i; }
+        }
+        return -1;
+    };
+    if (first_hit(9) != 3) return 54;
+
+    // 4. lambda, return inside a while, nested call f(g(x)).
+    auto down = [](int n) {
+        while (n > 0) {
+            if (n == 4) { return n; }
+            --n;
+        }
+        return 0;
+    };
+    if (twice(down(9)) != 8) return 55;
+
+    // 5. lambda, return inside a try block.
+    auto guarded = [](int n) {
+        try {
+            if (n > 0) { return n * 2; }
+            return 0;
+        } catch (...) {
+            return -1;
+        }
+    };
+    if (guarded(5) != 10) return 56;
+
+    // 6. a plain function with the same shape, and one whose only
+    //    return sits in an inner block with its own scope.
+    if (free_switch_only(0) != 10) return 57;
+    if (inner_block_scope() != 7) return 58;
+
+    // 7. a deduced return that is a REFERENCE, reached only from
+    //    inside an `if` — the reference must survive the deduction.
+    int a = 1;
+    int b = 2;
+    auto bigger = [](int& l, int& r) -> int& {
+        if (l > r) { return l; }
+        return r;
+    };
+    bigger(a, b) = 9;
+    if (b != 9) return 59;
+
+    // 8. a void-returning lambda whose only `return;` is nested —
+    //    a bare `return;` carries no operand and must stay ignored.
+    int seen = 0;
+    auto noisy = [&seen](int v) {
+        if (v < 0) { return; }
+        seen = v;
+    };
+    noisy(-1);
+    if (seen != 0) return 60;
+    noisy(5);
+    if (seen != 5) return 61;
+
+    return 42;
+}

@@ -1,0 +1,145 @@
+(Module
+  (Class __lambda_0
+    (Methods operator() ~__lambda_0))
+  (Class __lambda_1
+    (Field seen (Reference (Int 32 signed)))
+    (Methods operator() __lambda_1 operator= operator= ~__lambda_1))
+  (Function __lambda_0::operator()
+    (Returns (Bool))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param id (Int 32 signed))
+    (Local __tmp_0 (Int 32 signed))
+    (Body
+      (Block
+        (Block
+          (ExprStmt
+            (Materialize
+              (LValueToRValue
+                (VarRef id))))
+          (If
+            (BinaryOp Eq
+              (LValueToRValue
+                (VarRef __tmp_0))
+              (IntConst 0))
+            (Goto __case_1_0))
+          (Goto __default_1)
+          (Label __case_1_0)
+          (Return
+            (BoolConst true))
+          (Label __default_1)
+          (Return
+            (BoolConst false))
+          (Label __switch_end_1)))))
+  (Function __lambda_1::operator()
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Param v (Int 32 signed))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess __lambda_1.seen
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef v)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local only_p (Struct __lambda_0))
+    (Local seen (Int 32 signed))
+    (Local noisy (Struct __lambda_1))
+    (Local past (Bool))
+    (Local id (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl only_p
+          (Construct __lambda_0))
+        (VarDecl seen
+          (IntConst 0))
+        (VarDecl noisy
+          (Construct __lambda_1
+            (UnaryOp AddrOf
+              (VarRef seen))))
+        (VarDecl past
+          (BoolConst false))
+        (VarDecl id
+          (IntConst 0))
+        (If
+          (UnaryOp LogicalNot
+            (BinaryOp LogicalAnd
+              (UnaryOp LogicalNot
+                (LValueToRValue
+                  (VarRef past)))
+              (Call operator()
+                (UnaryOp AddrOf
+                  (VarRef only_p))
+                (LValueToRValue
+                  (VarRef id)))))
+          (Return
+            (IntConst 50)))
+        (If
+          (UnaryOp LogicalNot
+            (Call invoke<__lambda_0, PId>
+              (UnaryOp AddrOf
+                (VarRef only_p))
+              (UnaryOp AddrOf
+                (VarRef id))))
+          (Return
+            (IntConst 51)))
+        (ExprStmt
+          (Call operator()
+            (UnaryOp AddrOf
+              (VarRef noisy))
+            (IntConst 9)))
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (VarRef seen))
+            (IntConst 9))
+          (Return
+            (IntConst 52)))
+        (Return
+          (IntConst 42))
+        (Cleanup
+          (ExprStmt
+            (Call ~__lambda_1
+              (UnaryOp AddrOf
+                (VarRef noisy))))
+          (ExprStmt
+            (Call ~__lambda_0
+              (UnaryOp AddrOf
+                (VarRef only_p))))))))
+  (Function invoke<__lambda_0, PId>
+    (Returns (Bool))
+    (Param f (Reference (Struct __lambda_0)))
+    (Param a (Reference (Int 32 signed)))
+    (Body
+      (Block
+        (Return
+          (Call operator()
+            (UnaryOp AddrOf
+              (VarRef f))
+            (LValueToRValue
+              (VarRef a)))))))
+  (Function __lambda_1::__lambda_1 deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1))))
+  (Function __lambda_1::operator= deleted
+    (Returns (Reference (Struct __lambda_1)))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Param __other (Reference (Struct __lambda_1))))
+  (Function __lambda_1::operator= deleted
+    (Returns (Reference (Struct __lambda_1)))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Param __other (RvalueReference (Struct __lambda_1))))
+  (Function __lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block)))
+  (Function __lambda_1::~__lambda_1
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Body
+      (Block)))
+  (Entry main))

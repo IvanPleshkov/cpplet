@@ -2691,16 +2691,30 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     }
                 }
             }
-            if (recv_var && recv_var->type
-                && recv_var->type->kind == TypeKind::Struct
-                && recv_var->type->class_def) {
+            // #1051 C6 family E — a functor reached through a
+            // REFERENCE (`R call(F& f, …) { return f(a…); }`, the whole
+            // of `std::function`'s invoker) used to miss this arm and
+            // fall into the untyped-`this` fallback below, which builds
+            // `AddrOf(VarRef f)` with NO type. The referent IS the
+            // object, and the ordinary member-call route already spells
+            // that `this` as `pointer_to(struct_of(class))` whether the
+            // receiver is a reference or not (`obj.m()` on an `S&`), so
+            // spell it the same way here instead of inventing a second
+            // convention.
+            TypePtr recv_obj_t = recv_var ? recv_var->type : nullptr;
+            if (recv_obj_t && recv_obj_t->kind == TypeKind::Reference) {
+                recv_obj_t = recv_obj_t->pointee;
+            }
+            if (recv_var && recv_obj_t
+                && recv_obj_t->kind == TypeKind::Struct
+                && recv_obj_t->class_def) {
                 auto var_ref = make_node(IrKind::VarRef, n);
                 var_ref->var_ref = recv_var;
                 var_ref->type = recv_var->type;
                 auto this_addr = make_node(IrKind::UnaryOp, n);
                 this_addr->un_op = UnOp::AddrOf;
                 this_addr->type =
-                    module_->types.pointer_to(recv_var->type);
+                    module_->types.pointer_to(recv_obj_t);
                 this_addr->children.push_back(std::move(var_ref));
                 auto out = make_node(IrKind::Call, n);
                 out->callee = target;

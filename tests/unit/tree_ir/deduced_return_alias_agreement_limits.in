@@ -1,0 +1,30 @@
+// #1051 C6 family E — the LIMITS of the [dcl.spec.auto]/9 agreement
+// check. Two `return`s agree when they deduce the same TYPE, and an
+// alias is not a type, so the check asks the canonical registry-key
+// speller (which peels every non-dependent alias) after the structural
+// `types_equal` has said no. That is a relaxation, so it needs a
+// negative control: a speller answer must not collapse two DIFFERENT
+// types into one.
+//
+// Only `alias_agrees` may carry a `(Returns …)` line. Each of the
+// others is a disagreement the deduction must refuse — two distinct
+// classes with the same shape, the SAME class name in two namespaces
+// (the #989 qualification is what keeps those apart), `int` vs
+// `double`, and `int&` vs `int`.
+namespace N1 { struct T { int x; }; }
+namespace N2 { struct T { int x; }; }
+
+struct A { int x; };
+struct B { int x; };
+
+using IntAlias = int;
+
+auto two_classes() { return A{1}; return B{2}; }
+
+auto two_namespaces() { return N1::T{1}; return N2::T{2}; }
+
+auto int_vs_double() { return 1; return 1.5; }
+
+auto int_vs_ref(int& r, int v) { return r; return v; }
+
+auto alias_agrees(IntAlias a, int b) { return a; return b; }

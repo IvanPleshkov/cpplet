@@ -1,0 +1,57 @@
+(Module
+  (Class Big
+    (Field b (Array (Int 8 signed) 200))
+    (Methods ~Big))
+  (Function keep
+    (Returns (Int 32 signed))
+    (Param x (Int 32 signed))
+    (Body
+      (Block
+        (If
+          (BinaryOp Gt
+            (LValueToRValue
+              (VarRef x))
+            (IntConst 0))
+          (Block
+            (Return
+              (BinaryOp Add
+                (LValueToRValue
+                  (VarRef x))
+                (IntConst 1))))
+          (Block
+            (Return
+              (IntConst 0)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (ExprStmt
+          (Call pick<int>
+            (IntConst 1)))
+        (If
+          (BinaryOp Ne
+            (Call keep
+              (IntConst 1))
+            (IntConst 2))
+          (Return
+            (IntConst 50)))
+        (Return
+          (IntConst 42)))))
+  (Function pick<int>
+    (Returns (Void))
+    (Param v (Int 32 signed))
+    (Body
+      (Block
+        (Block
+          (ExprStmt
+            (Assign
+              (GlobalRef g_)
+              (IntConst 1)))))))
+  (Function Big::~Big
+    (Returns (Void))
+    (Param this (Pointer (Struct Big)))
+    (Body
+      (Block)))
+  (GlobalVar g_ (Int 32 signed)
+    (IntConst 0))
+  (Entry main))

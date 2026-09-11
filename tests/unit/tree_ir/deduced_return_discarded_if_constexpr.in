@@ -1,0 +1,43 @@
+// #1051 C6 family E — collecting `return`s RECURSIVELY (so a deduced
+// return reached only from inside an `if` / `switch` / loop counts)
+// must not read a `return` under an `if constexpr` branch that
+// `evaluate_if_constexpr` has not folded: [stmt.if]/2 makes the
+// untaken branch a DISCARDED statement and [dcl.spec.auto]/9 keeps a
+// discarded `return` out of the deduction.
+//
+// The uninstantiated PRIMARY of `pick` is the shape that proves it:
+// its condition is dependent and can NEVER fold, so `return v;` is
+// visible in the tree for every instantiation. Reading it stamps the
+// primary's slot with `T`, which substitutes into `pick<int>` — whose
+// branch is discarded and whose return type is `void`.
+//
+// The golden's discriminating line is `(Returns (Void))` on
+// `pick<int>`; `keep`'s `(Returns (Int 32 signed))` is the positive
+// control (an ordinary nested return, which the recursive walk DOES
+// collect, and which prints no `(Returns …)` at all before this fix).
+int g_ = 0;
+
+struct Big { char b[200]; };
+
+template <class T>
+auto pick(T v) {
+    if constexpr (sizeof(T) > 100) {
+        return v;
+    } else {
+        g_ = 1;
+    }
+}
+
+auto keep(int x) {
+    if (x > 0) {
+        return x + 1;
+    } else {
+        return 0;
+    }
+}
+
+int main() {
+    pick(1);
+    if (keep(1) != 2) return 50;
+    return 42;
+}

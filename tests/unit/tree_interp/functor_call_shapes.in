@@ -1,0 +1,113 @@
+// #1051 C6 family E coverage — a call through a class's `operator()`
+// in every shape the census names: a const and a non-const
+// `operator()`, an overload SET of them, a generic (member-template)
+// one, a lambda object, a member functor called as `this->pred(x)`, a
+// functor reached through a REFERENCE parameter (the `std::function`
+// invoker shape), one returning a reference / `void` / a class, a
+// nested `f(g(x))`, and one with a conversion to a function pointer.
+//
+// Exit: 42 = all shapes ran and agreed; 50.. = the numbered check.
+
+struct Box { int v; int get() const { return v; } };
+
+struct ConstPred { bool operator()(int x) const { return x > 0; } };
+struct MutCounter { int n = 0; int operator()(int d) { n += d; return n; } };
+
+struct OverSet {
+    int operator()(int x) const { return x + 1; }
+    int operator()(int x, int y) const { return x * y; }
+    const char* operator()() const { return "none"; }
+};
+
+struct Generic {
+    template <class T> T operator()(T t) const { return t + t; }
+};
+
+struct RefBack {
+    int slot = 0;
+    int& operator()() { return slot; }
+};
+
+struct VoidSink {
+    int seen = 0;
+    void operator()(int x) { seen = x; }
+};
+
+struct BoxMaker { Box operator()(int n) const { Box b; b.v = n; return b; } };
+
+int doubled(int x) { return x * 2; }
+typedef int (*IntFn)(int);
+struct ToFnPtr { operator IntFn() const { return &doubled; } };
+
+// The `std::function`-invoker shape: the functor arrives BY REFERENCE.
+template <class F, class A> auto through_ref(F& f, A& a) { return f(a); }
+template <class F, class A> void through_ref_void(F& f, A& a) { f(a); }
+
+struct Holder {
+    ConstPred pred;
+    bool check(int x) const { return this->pred(x); }
+    bool check_unqualified(int x) const { return pred(x); }
+};
+
+int main() {
+    // 1. const operator(), and through a reference parameter.
+    ConstPred cp;
+    if (!cp(3)) return 50;
+    if (cp(-1)) return 51;
+    int three = 3;
+    if (!through_ref(cp, three)) return 52;
+
+    // 2. non-const operator() with state.
+    MutCounter mc;
+    if (mc(2) != 2) return 53;
+    if (mc(5) != 7) return 54;
+    if (mc.n != 7) return 55;
+
+    // 3. an overload SET of operator()s.
+    OverSet os;
+    if (os(4) != 5) return 56;
+    if (os(4, 5) != 20) return 57;
+    if (os()[0] != 'n') return 58;
+
+    // 4. a generic (member-template) operator().
+    Generic g;
+    if (g(21) != 42) return 59;
+    if (g(1.5) != 3.0) return 60;
+
+    // 5. a functor returning a REFERENCE.
+    RefBack rb;
+    rb() = 11;
+    if (rb.slot != 11) return 61;
+
+    // 6. a VOID-returning functor, direct and through a reference.
+    VoidSink vs;
+    vs(6);
+    if (vs.seen != 6) return 62;
+    int eight = 8;
+    through_ref_void(vs, eight);
+    if (vs.seen != 8) return 63;
+
+    // 7. a functor returning a CLASS, and a NESTED call f(g(x)).
+    BoxMaker bm;
+    if (bm(9).get() != 9) return 64;
+    if (!cp(mc(1))) return 65;
+
+    // 8. a lambda OBJECT, including through a reference parameter.
+    auto lam = [](int x) { return x * 3; };
+    if (lam(4) != 12) return 66;
+    int four = 4;
+    if (through_ref(lam, four) != 12) return 67;
+
+    // 9. a member functor called as `this->pred(x)` and unqualified.
+    Holder h;
+    if (!h.check(1)) return 68;
+    if (h.check(-1)) return 69;
+    if (!h.check_unqualified(1)) return 70;
+
+    // 10. a functor with a conversion to a function pointer.
+    ToFnPtr tp;
+    IntFn fp = tp;
+    if (fp(7) != 14) return 71;
+
+    return 42;
+}

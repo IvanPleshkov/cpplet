@@ -1,0 +1,77 @@
+// #1051 C6 family E — [dcl.spec.auto]/9 says every `return` of a
+// function with a deduced return type deduces the SAME type, so WHICH
+// return the deduction reads cannot change the answer. Collecting the
+// nested returns (the widening that made `auto f() { switch (x) { case
+// 0: return 1; default: return 2; } }` deduce at all) moved the
+// reference from the first TOP-LEVEL return to the first return in
+// SOURCE order, and three separate things then VETOED deductions that
+// had worked before — each a door to the same loss, each pinned here:
+//
+//   1. the first return in source order is NESTED and its operand
+//      cannot be inferred (`c ? arr : nullptr` has no composite
+//      pointer type in this phase yet) — the top-level `return arr;`
+//      is what the deduction must read, and a nested return next to a
+//      top-level one may not veto;
+//   2. two returns of ONE type spelled two ways (`MyInt` and `int`) —
+//      agreement is TYPE identity, so it is asked of the canonical
+//      registry-key speller, which peels the alias, not of the
+//      structural `types_equal`, which cannot;
+//   3. an `if constexpr` whose condition this compiler cannot fold
+//      (`sizeof(<class>)` never folds here) makes the returns UNDER IT
+//      undecidable — not the function: the top-level `return 18;`
+//      still deduces, exactly as it did before the widening.
+//
+// Exit: 42 = every shape deduced and ran; 50.. = the numbered check.
+
+using MyInt = int;
+
+int arr[3] = {1, 2, 3};
+
+struct H { char b[4]; };
+
+// Door 1. The nested return comes FIRST in source order.
+auto first_nested_uninferable(int n) {
+    while (n > 0) { return (n > 1 ? arr : nullptr); }
+    return arr;
+}
+
+// Door 2. Both returns are TOP-LEVEL; one is spelled through an alias.
+auto alias_and_target(int n) {
+    MyInt m = n;
+    return m;
+    return n;
+}
+
+// Door 3. An unfoldable `if constexpr` plus a top-level return.
+auto unfolded_if_constexpr() {
+    if constexpr (sizeof(H) == sizeof(int)) { return 17; }
+    return 18;
+}
+
+// Door 1 again, with a nested return that DISAGREES in type instead of
+// being un-inferable: the top-level `return n;` is the reference, and
+// the pre-widening answer (`int`) must survive.
+auto nested_disagrees(int n) {
+    if (n > 100) { char c = 'a'; return c; }
+    return n;
+}
+
+int main() {
+    // 1. the deduced `int*` is subscriptable.
+    if (first_nested_uninferable(0)[1] != 2) return 50;
+    if (first_nested_uninferable(5)[2] != 3) return 51;
+
+    // 2. `MyInt` and `int` are ONE type: the function deduces `int`
+    //    and its result is usable as one.
+    if (alias_and_target(5) != 5) return 52;
+    int sum = alias_and_target(3) + alias_and_target(4);
+    if (sum != 7) return 53;
+
+    // 3. the top-level return still decides the type.
+    if (unfolded_if_constexpr() != 17) return 54;
+
+    // 4. the nested disagreement does not erase the deduction.
+    if (nested_disagrees(9) != 9) return 55;
+
+    return 42;
+}

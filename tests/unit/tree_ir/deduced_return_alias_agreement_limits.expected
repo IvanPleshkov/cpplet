@@ -1,0 +1,77 @@
+(Module
+  (Class N1::T
+    (Field x (Int 32 signed))
+    (Methods ~T))
+  (Class N2::T
+    (Field x (Int 32 signed))
+    (Methods ~T))
+  (Class A
+    (Field x (Int 32 signed))
+    (Methods ~A))
+  (Class B
+    (Field x (Int 32 signed))
+    (Methods ~B))
+  (Function two_classes
+    (Body
+      (Block
+        (Return
+          (Placeholder "return object of A: argument has no type (<ReturnStmt>)" @22:22))
+        (Return
+          (Placeholder "return object of B: argument has no type (<ReturnStmt>)" @22:35)))))
+  (Function two_namespaces
+    (Body
+      (Block
+        (Return
+          (Placeholder "return object of N1::T: argument has no type (<ReturnStmt>)" @24:25))
+        (Return
+          (Placeholder "return object of N2::T: argument has no type (<ReturnStmt>)" @24:42)))))
+  (Function int_vs_double
+    (Body
+      (Block
+        (Return
+          (IntConst 1))
+        (Return
+          (FloatConst 1.5)))))
+  (Function int_vs_ref
+    (Param r (Reference (Int 32 signed)))
+    (Param v (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef r)))
+        (Return
+          (LValueToRValue
+            (VarRef v))))))
+  (Function alias_agrees
+    (Returns (Int 32 signed))
+    (Param a (Int 32 signed))
+    (Param b (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef a)))
+        (Return
+          (LValueToRValue
+            (VarRef b))))))
+  (Function N1::T::~T
+    (Returns (Void))
+    (Param this (Pointer (Struct N1::T)))
+    (Body
+      (Block)))
+  (Function N2::T::~T
+    (Returns (Void))
+    (Param this (Pointer (Struct N2::T)))
+    (Body
+      (Block)))
+  (Function A::~A
+    (Returns (Void))
+    (Param this (Pointer (Struct A)))
+    (Body
+      (Block)))
+  (Function B::~B
+    (Returns (Void))
+    (Param this (Pointer (Struct B)))
+    (Body
+      (Block))))

@@ -1,0 +1,46 @@
+// #1051 C6 family E — the TYPE side of
+// tree_interp/deduced_return_top_level_reference: each of the three
+// doors, as the `(Returns …)` line the deduction must still produce
+// once nested returns are collected too ([dcl.spec.auto]/9 — every
+// return deduces the same type, so the first TOP-LEVEL return is the
+// reference whenever the body has one).
+//
+//   1. `first_nested_uninferable` — the first return in SOURCE order
+//      is nested and un-inferable (`c ? arr : nullptr`): the top-level
+//      `return arr;` decides, `(Returns (Pointer (Int 32 signed)))`.
+//   2. `alias_and_target` — `MyInt` and `int` are ONE type, so the two
+//      top-level returns AGREE and it deduces `(Returns (Int 32
+//      signed))` (the structural `types_equal` said "different" and
+//      the function had no return type at all).
+//   3. `unfolded_if_constexpr` — the returns under an `if constexpr`
+//      this compiler cannot fold are undecidable, the function is not:
+//      the top-level `return 18;` deduces `(Returns (Int 32 signed))`.
+//
+// `probe` is the negative control: if any of the three loses its type,
+// its call site lowers to a Placeholder instead of a typed operand.
+using MyInt = int;
+
+int arr[3] = {1, 2, 3};
+
+struct H { char b[4]; };
+
+auto first_nested_uninferable(int n) {
+    while (n > 0) { return (n > 1 ? arr : nullptr); }
+    return arr;
+}
+
+auto alias_and_target(int n) {
+    MyInt m = n;
+    return m;
+    return n;
+}
+
+auto unfolded_if_constexpr() {
+    if constexpr (sizeof(H) == sizeof(int)) { return 17; }
+    return 18;
+}
+
+int probe(int n) {
+    return first_nested_uninferable(n)[0] + alias_and_target(n)
+         + unfolded_if_constexpr();
+}

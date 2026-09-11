@@ -6,6 +6,7 @@
 #include "semantics/scope_builder.h"
 
 #include "parser/ast.h"
+#include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/scope.h"
@@ -419,55 +420,143 @@ bool wrapper_chain_has_pointer(const Node& t) {
     return false;
 }
 
-// Walk into a function body for return statements that carry an
-// expression. Function-try-block bodies aren't supported here yet.
-// Returns up to `limit` return-operand pointers in source order.
-void collect_returns(const Node& body, std::vector<const Node*>& out) {
-    if (body.kind != NodeKind::Block) return;
-    for (const auto& c : body.children) {
-        if (c->kind == NodeKind::ReturnStmt && !c->children.empty()) {
-            out.push_back(c->children[0].get());
-        }
-    }
+// One `return <expr>;` found in a body, together with the scope its
+// operand must be inferred in. That scope is NOT always the body's — a
+// return nested in an inner block, in an `if` with an init-statement or
+// under a `for` header sees names the body scope does not, so inferring
+// `return it;` of `for (auto it = …) return it;` against the body scope
+// finds nothing.
+//
+// `top_level` says the `return` is a DIRECT child of the body Block —
+// i.e. one of the returns the pre-widening walk (`collect_returns`)
+// saw and deduced from. It is what keeps this widening ONE-SIDED: the
+// reference return is the first top-level one whenever the body has
+// any, so the answer for every body the old walk could answer is
+// unchanged, and a nested return can only ADD a deduction where there
+// was none (see `resolve_func_def`).
+struct ReturnSite {
+    const Node* expr = nullptr;
+    const Scope* scope = nullptr;
+    bool top_level = false;
+};
+
+// A node that opens a NEW function (or requirement) context: every
+// `return` below it belongs to THAT function, never to the one being
+// deduced. A lambda is the live case (`auto f() { auto g = []{ return
+// 1; }; }`); the others are the same rule for a local class's members,
+// an out-of-line definition parked under the body, and a
+// `requires`-expression's opaque body. `lower_lambdas` rewrites a
+// LambdaExpr into a closure ClassDecl whose `operator()` is a FuncDef,
+// and `synthesize_pack_capture_closures` parks such a ClassDecl as a
+// trailing child of the instance it belongs to, so both spellings have
+// to be refused.
+bool opens_own_return_context(NodeKind k) {
+    return k == NodeKind::LambdaExpr
+        || k == NodeKind::FuncDef
+        || k == NodeKind::FuncDecl
+        || k == NodeKind::ClassDecl
+        || k == NodeKind::ClassBody
+        || k == NodeKind::CtorDef
+        || k == NodeKind::DtorDef
+        || k == NodeKind::RequiresExpr;
 }
 
-// [dcl.spec.auto]/8 — "If a function with a declared return type that
-// contains a placeholder type has no non-discarded return statements,
-// the return type is deduced as though from a return statement with no
-// operand at the closing brace", i.e. `void`.
+// The ONE body walk behind [dcl.spec.auto] return deduction. It
+// answers both questions the rule asks, in one pass:
 //
-// `collect_returns` above only scans the Block's DIRECT children, so
-// "it found nothing" is NOT the same question: a `return x;` nested in
-// an `if` or a loop is invisible to it. This predicate answers the real
-// one — does the body contain a value-returning `return` ANYWHERE —
-// and the void deduction fires only when it does not. Nested function
-// definitions, lambdas and local classes belong to another function, so
-// the walk stops at them. A coroutine (`co_return` / `co_await` /
-// `co_yield` anywhere in the body) is left alone: its return type comes
-// from the promise, not from [dcl.spec.auto].
-enum class BodyScan { NoValueReturn, HasValueReturn, Coroutine };
+//   * WHICH value-returning `return`s does this body have — every one
+//     of them, at any statement depth, each paired with the innermost
+//     scope enclosing it (`out`).
+//   * Is this body a COROUTINE (`co_return` / `co_await` / `co_yield`
+//     anywhere)? Then the return type comes from the promise, not from
+//     [dcl.spec.auto], and the caller must leave the slot alone.
+//
+// It used to be two: `collect_returns`, which scanned the body Block's
+// DIRECT children only, and a recursive predicate that merely said
+// whether a value return existed anywhere. The gap between them WAS a
+// bug (#1051 C6 family E): a function whose every `return` sits inside
+// an `if` / `switch` / loop / inner block / `try` — `[](PId id) {
+// switch (id) { case PId::A: return true; default: return false; } }`,
+// the shape `rule_helpers.h` spells 200+ times — collected NOTHING, the
+// `auto` slot stayed undeduced, the closure's `operator()` reached the
+// IR with no return type, and every CALL through it lowered to a `Call`
+// with no type. Collecting them all is [dcl.spec.auto]/9 as written:
+// every `return` deduces, and they must all agree.
+//
+// One shape the walk must NOT read: an `if constexpr` that
+// `evaluate_if_constexpr` has not folded. [stmt.if]/2 makes the
+// untaken branch a DISCARDED statement, and [dcl.spec.auto]/9 says a
+// discarded `return` does not participate in deduction — so until the
+// fold has picked a branch, a `return` under either arm is not yet
+// known to be one of this function's returns. The live case is the
+// uninstantiated PRIMARY of `template <class T> auto pick(T v) { if
+// constexpr (sizeof(T) > 100) { return v; } else { g_ = 1; } }`, whose
+// condition is dependent and can never fold: reading `return v;` there
+// stamps the PRIMARY's slot with `T`, which then substitutes into
+// EVERY instance — `pick<int>`, whose branch is discarded and whose
+// return type is `void`, silently becomes `int`. So an unfolded `if
+// constexpr` that carries a value-returning `return` is NOT collected
+// and raises `undecidable`; one that carries none is simply skipped,
+// which leaves the [dcl.spec.auto]/8 void arm reachable over it.
+//
+// `undecidable` is a REFUSAL TO STAMP FROM THOSE RETURNS, not a
+// refusal of the function: a body that also has a top-level `return`
+// is deduced from that one exactly as it was before this change (the
+// `pick<int>` miscompile above has no top-level value return, which is
+// what makes it undecidable). The flag therefore does not abort the
+// walk either — the returns after it still have to be collected.
+struct BodyScan {
+    bool has_value_return = false;
+    bool coroutine = false;
+    bool undecidable = false;
+};
 
-BodyScan scan_body_for_returns(const Node& n) {
-    BodyScan result = BodyScan::NoValueReturn;
+bool is_unfolded_if_constexpr(const Node& n) {
+    return n.kind == NodeKind::IfStmt
+        && n.keyword_id == KeywordId::Constexpr;
+}
+
+BodyScan scan_body_for_returns(const Node& n, SymbolTable& st,
+                               const Scope* cur,
+                               std::vector<ReturnSite>* out) {
+    BodyScan result;
     if (n.kind == NodeKind::CoReturnStmt || n.kind == NodeKind::CoAwaitExpr
         || n.kind == NodeKind::CoYieldExpr) {
-        return BodyScan::Coroutine;
+        result.coroutine = true;
+        return result;
     }
     if (n.kind == NodeKind::ReturnStmt && !n.children.empty()
         && n.children[0]) {
-        result = BodyScan::HasValueReturn;
+        result.has_value_return = true;
+        if (out) out->push_back({n.children[0].get(), cur, false});
     }
     for (const auto& c : n.children) {
         if (!c) continue;
-        // Another function's body — its returns are not ours.
-        if (c->kind == NodeKind::FuncDef || c->kind == NodeKind::LambdaExpr
-            || c->kind == NodeKind::ClassDecl || c->kind == NodeKind::CtorDef
-            || c->kind == NodeKind::DtorDef) {
+        if (opens_own_return_context(c->kind)) continue;
+        const Scope* inner = cur;
+        if (const Scope* s = st.scope_for(c.get())) inner = s;
+        if (is_unfolded_if_constexpr(*c)) {
+            // Probe it WITHOUT collecting: a value return under an
+            // undecided branch is not known to be one of this
+            // function's returns, so it may not be deduced FROM;
+            // anything else under it is invisible to the deduction.
+            BodyScan probe = scan_body_for_returns(*c, st, inner, nullptr);
+            if (probe.coroutine) {
+                result.coroutine = true;
+                return result;
+            }
+            if (probe.has_value_return || probe.undecidable) {
+                result.undecidable = true;
+            }
             continue;
         }
-        BodyScan sub = scan_body_for_returns(*c);
-        if (sub == BodyScan::Coroutine) return BodyScan::Coroutine;
-        if (sub == BodyScan::HasValueReturn) result = BodyScan::HasValueReturn;
+        BodyScan sub = scan_body_for_returns(*c, st, inner, out);
+        if (sub.coroutine) {
+            result.coroutine = true;
+            return result;
+        }
+        if (sub.undecidable) result.undecidable = true;
+        if (sub.has_value_return) result.has_value_return = true;
     }
     return result;
 }
@@ -591,14 +680,77 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     return true;
 }
 
+// [dcl.spec.auto]/9's "deduced ... same type" is TYPE identity, not
+// SPELLING identity: `using MyInt = int; auto f(int n) { MyInt m = n;
+// return m; return n; }` has two returns of ONE type, and an alias is
+// not a type. `types_equal` is structural and never peels an alias, so
+// it answered "different" and the whole function lost its return type
+// — on a body the pre-widening walk already looked at, which is why
+// this is a widening of its own and not a detail of the one above.
+//
+// The second opinion is the registry-KEY contract, the one speller
+// whose job is "two semantically equivalent type spellings produce
+// identical output" (it peels every non-dependent alias at any depth)
+// — the same instrument `same_canonical_type` (overload.cpp, #1385)
+// uses for the same question one phase later, with the same two
+// escape hatches refused so that two UNSPELLABLE types never collapse
+// into one. It is only ever consulted after `types_equal` has said no,
+// so it can add agreement, never remove it.
+bool same_deduced_type(const Node& a, const Node& b) {
+    if (types_equal(a, b)) return true;
+    std::string sa;
+    if (!canonical::spell(a, sa) || sa.empty()) return false;
+    std::string sb;
+    if (!canonical::spell(b, sb) || sb.empty()) return false;
+    if (sa != sb) return false;
+    if (sa.find("<expr>") != std::string::npos) return false;
+    if (sa.find(canonical::kAliasDepthExceeded) != std::string::npos) {
+        return false;
+    }
+    return true;
+}
+
 bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
                       const InstanceRegistry* reg) {
     if (fd.children.size() < 4) return false;
     Node& type = *fd.children[0];
     if (!contains_auto_anchor(type)) return false;
     const Node& body = *fd.children[3];
-    std::vector<const Node*> returns;
-    collect_returns(body, returns);
+    const Scope* body_scope = st.scope_for(&body);
+    if (!body_scope) body_scope = outer_scope;
+    std::vector<ReturnSite> returns;
+    const BodyScan scan =
+        scan_body_for_returns(body, st, body_scope, &returns);
+    // A coroutine's return type is the promise's business, not
+    // [dcl.spec.auto]'s — leave the slot exactly as written.
+    if (scan.coroutine) return false;
+    // Which of the collected sites are the ones the pre-widening walk
+    // saw: the `return`s that are DIRECT children of the body Block.
+    // Marked here rather than in the walk because that is exactly the
+    // old `collect_returns`, spelled once, next to the rule it serves.
+    std::size_t top_level_count = 0;
+    // A bare top-level `return;` is a top-level site too — one that
+    // deduces `void` ([dcl.spec.auto]/9); next to any value-returning
+    // `return` the body is ill-formed, so it must not fall through to
+    // "no top-level site" and deduce from a NESTED one (round-3
+    // review: `auto f(int k){ if (k) { return 7; } return; }`).
+    bool top_level_void = false;
+    if (body.kind == NodeKind::Block) {
+        for (const auto& c : body.children) {
+            if (!c || c->kind != NodeKind::ReturnStmt) continue;
+            if (c->children.empty() || !c->children[0]) {
+                top_level_void = true;
+                continue;
+            }
+            for (auto& site : returns) {
+                if (site.expr == c->children[0].get()) {
+                    site.top_level = true;
+                    ++top_level_count;
+                }
+            }
+        }
+    }
+    if (top_level_void && !returns.empty()) return false;
     if (returns.empty()) {
         // [dcl.spec.auto]/8: a body with no value-returning `return`
         // deduces `void`. Before this the slot stayed `auto` forever,
@@ -614,30 +766,69 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
         // void, so they keep the unresolved slot.
         if (body.kind != NodeKind::Block) return false;
         if (!is_auto_builtin(type) && !is_decltype_auto(type)) return false;
-        if (scan_body_for_returns(body) != BodyScan::NoValueReturn) {
-            return false;
-        }
+        // A value return DOES exist, it just isn't one this deduction
+        // may read (an undecided `if constexpr` branch). `void` is a
+        // claim about the body, so it may not be made here either: the
+        // slot stays unresolved, which is what the pre-widening walk's
+        // recursive "has a value return anywhere" predicate did.
+        if (scan.undecidable || scan.has_value_return) return false;
         fd.children[0] = make_void_type(type);
         return true;
     }
-    const Scope* body_scope = st.scope_for(&body);
-    if (!body_scope) body_scope = outer_scope;
-    NodePtr inferred = infer_type(*returns.front(), st, body_scope, reg);
+    // [dcl.spec.auto]/9 — every return deduces the SAME type, so the
+    // REFERENCE may be any of them, and taking the first TOP-LEVEL one
+    // whenever the body has one reproduces the pre-widening answer
+    // exactly. That is the whole one-sidedness argument: on a body the
+    // old walk could answer, this deduces from the same return it did;
+    // a nested return only ever becomes the reference for a body the
+    // old walk answered with NOTHING.
+    std::size_t ref = 0;
+    for (std::size_t i = 0; i < returns.size(); ++i) {
+        if (returns[i].top_level) { ref = i; break; }
+    }
+    // With no top-level return to fall back on, an undecided `if
+    // constexpr` leaves the deduction genuinely undecidable: which of
+    // the body's returns are discarded is not known yet, so nothing
+    // may be stamped (the pre-widening answer for such a body, and the
+    // `pick<int>` miscompile's shape).
+    if (top_level_count == 0 && scan.undecidable) return false;
+    NodePtr inferred =
+        infer_type(*returns[ref].expr, st, returns[ref].scope, reg);
     if (!inferred) return false;
     // #577 — same guard as resolve_var_decl: `return g();` where g's
     // own `auto` return isn't deduced yet infers to `auto` — splicing
     // that is a self-confirming no-op that keeps the fixpoint loop
     // reporting progress forever.
     if (contains_auto_anchor(*inferred)) return false;
-    // Consistency: every additional return statement must infer to a
-    // structurally-equal type. If any disagrees we leave the auto
-    // unresolved — that surfaces the conflict in downstream consumers
-    // instead of silently picking the first one. The check uses the
-    // existing `types_equal` machinery.
-    for (std::size_t i = 1; i < returns.size(); ++i) {
-        NodePtr other = infer_type(*returns[i], st, body_scope, reg);
+    // Consistency: every additional return statement must infer to the
+    // same type. If one disagrees we leave the `auto` unresolved —
+    // that surfaces the conflict in downstream consumers instead of
+    // silently picking the first one.
+    //
+    // WHICH sites get that veto is the second half of the
+    // one-sidedness rule. A TOP-LEVEL site always does: that is the
+    // pre-widening check, unchanged. A NESTED site does only when it
+    // is all the body has (`top_level_count == 0`), where refusing
+    // means "no deduction" — the pre-widening answer. A nested site
+    // next to a top-level one must NOT veto, because the pre-widening
+    // walk never saw it and deduced anyway: the live shapes are a
+    // nested return whose operand cannot be inferred YET (this runs
+    // inside the CB-200 resolve fixpoint, so "not yet" is the normal
+    // state of a round) and one whose inference needs machinery this
+    // phase does not have (`return c ? arr : nullptr;` — no composite
+    // pointer type from an array). Letting either veto is how round 2
+    // of this family LOST two deductions the base made on valid code.
+    //
+    // A site that cannot veto is not inferred at all: its answer has
+    // no consumer, and `infer_type` is not free of consequences (it
+    // reaches lookup and can materialise an instance).
+    for (std::size_t i = 0; i < returns.size(); ++i) {
+        if (i == ref) continue;
+        if (!returns[i].top_level && top_level_count != 0) continue;
+        NodePtr other =
+            infer_type(*returns[i].expr, st, returns[i].scope, reg);
         if (!other) return false;
-        if (!types_equal(*inferred, *other)) return false;
+        if (!same_deduced_type(*inferred, *other)) return false;
     }
     // Same decay rule as for var-decl auto.
     if (is_decltype_auto(type)) {
@@ -648,7 +839,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
         // static_cast<T&&>(t);` — the return of every perfect-
         // forwarding wrapper — is an xvalue and gives `T&&` (#765).
         inferred = apply_decltype_category(std::move(inferred),
-                                           *returns.front());
+                                           *returns[ref].expr);
     } else if (wrapper_chain_has_reference(type)) {
         inferred = strip_top_reference(std::move(inferred));
     } else {

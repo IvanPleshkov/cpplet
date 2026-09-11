@@ -1,0 +1,52 @@
+// #1051 C6 family E — a call through a class's `operator()` reached
+// the IR as a `Call` with NO TYPE. Three independent roots, one
+// golden:
+//
+//  (1) `only_p`'s deduced return: every `return` sits inside the
+//      `switch`, and the collector scanned the body Block's DIRECT
+//      children only, so nothing was collected and the `auto` slot
+//      stayed `auto` — `__lambda_0::operator()` had no `(Returns …)`
+//      and `!past && only_p(id)` had an untyped binary operand
+//      (the 224-site `paren_group_shows_call_argument_proof` family).
+//  (2) `noisy` has NO return statement at all: [dcl.spec.auto]/2
+//      deduces `void`, which used to be a bail — `__lambda_1::
+//      operator()` reached the IR with no return type, and every
+//      `std::function<void(…)>` invoker inherited it.
+//  (3) `invoke`'s receiver is a REFERENCE to the functor. The
+//      callable-object route only typed a `this` built from a
+//      STRUCT-typed receiver variable, so an `F&` fell into the
+//      untyped-`this` fallback and `(UnaryOp AddrOf (VarRef f))`
+//      carried no type.
+//
+// Root (2) landed separately as C6 family B (the [dcl.spec.auto]/8
+// void arm), so on THIS base the golden's discriminating line is root
+// (1)'s `(Returns (Bool))` on `__lambda_0::operator()` — the ONLY line
+// that is absent from the pre-patch dump; `(Returns (Void))` on
+// `__lambda_1::operator()` is family B's and is pinned here as the
+// negative control (the two arms share one walk now, and stamping void
+// over a body that DOES return would show up as that line moving).
+// Root (3) is not spellable here (the dump prints no operand types); it
+// is measured by `CPPLET_DBG_UNTYPED=1`, where this same input goes
+// 3 -> 0 NON-EXEMPT.
+enum class PId { Plus, Star };
+
+template <class F, class A>
+bool invoke(F& f, A& a) { return f(a); }
+
+int main() {
+    auto only_p = [](PId id) {
+        switch (id) {
+            case PId::Plus: return true;
+            default: return false;
+        }
+    };
+    int seen = 0;
+    auto noisy = [&seen](int v) { seen = v; };
+    bool past = false;
+    PId id = PId::Plus;
+    if (!(!past && only_p(id))) return 50;
+    if (!invoke(only_p, id)) return 51;
+    noisy(9);
+    if (seen != 9) return 52;
+    return 42;
+}
