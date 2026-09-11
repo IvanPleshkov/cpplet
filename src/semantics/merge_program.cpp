@@ -230,8 +230,33 @@ Entity classify(const Node& top, const std::string& path,
             break;
         }
         case NodeKind::ClassDecl: {
-            // A body-less head is a forward declaration — never merged.
-            if (!has_child_of_kind(*cur, NodeKind::ClassBody)) return e;
+            // A body-less head is a forward declaration. It can never
+            // CONFLICT (re-declaring a class is a no-op in C++), but it
+            // must still DEDUP: #1467 — every TU that includes the same
+            // header contributed its own `struct Node;` /
+            // `template<class,class> class basic_ostream;`, and
+            // `ir::Lowerer::collect_classes` builds one `ir::Class` per
+            // ClassDecl node, so N TUs sharing a header produced N
+            // extra `ir::Class`es for ONE program-wide entity. A
+            // reference typed by one of them bound to an object of
+            // another is "unrelated" to #1409's refusal — the IR is
+            // wrong, not the refusal. So a forward declaration goes in
+            // the OPAQUE bucket, keyed on its own full spelling: an
+            // exact duplicate an earlier TU already contributed is
+            // dropped, anything that spells differently stays, and
+            // nothing here ever diagnoses. The key tag is distinct from
+            // the definition's `class:`, so a TU holding the definition
+            // and another holding only the forward declaration keep
+            // both, exactly as a single TU would.
+            if (!has_child_of_kind(*cur, NodeKind::ClassBody)) {
+                e.bucket = Entity::Bucket::Opaque;
+                e.key = path;
+                e.key += "opaque-fwd-class:";
+                e.key += spell(top);
+                const Node* fname = child_at(*cur, 0);
+                if (fname) e.name = std::string(last_name_ref(*fname));
+                return e;
+            }
             const Node* name = child_at(*cur, 0);
             if (!name) return e;
             keyed("class:", spell(*name));

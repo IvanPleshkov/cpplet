@@ -1,0 +1,38 @@
+// #1467 — three TUs include one header that FORWARD-declares a class, a
+// class template and a polymorphic base before defining them. References
+// to those entities are bound across TU boundaries in both directions
+// (this TU builds, TU2 mutates, TU3 reads) and a class derived in TU2 is
+// dispatched virtually through a base reference read in TU3: with one
+// `ir::Class` per program-wide entity that all works; with one per TU the
+// binds are between "unrelated" classes.
+#include "aux_1467_fwd_decl_shared.h"
+
+void bump_node(FwdNode& n);
+void bump_box(FwdBox<int>& b);
+int read_node(FwdNode& n);
+int read_box(FwdBox<int>& b);
+int read_kind(FwdBase& b);
+FwdBase* make_derived();
+
+int main() {
+    FwdNode n;
+    n.n = 1;
+    bump_node(n);
+    if (n.n != 11) return 50;
+    if (read_node(n) != 11) return 51;
+
+    FwdBox<int> b;
+    b.v = 2;
+    bump_box(b);
+    if (b.v != 12) return 52;
+    if (read_box(b) != 12) return 53;
+
+    FwdBase base;
+    base.b = 3;
+    if (read_kind(base) != 1) return 54;
+
+    FwdBase* d = make_derived();
+    if (read_kind(*d) != 2) return 55;
+
+    return 42;
+}

@@ -1,0 +1,5 @@
+--program
+tests/unit/program/aux_1467_fwd_decl_tu2.cpp
+tests/unit/program/aux_1467_fwd_decl_tu3.cpp
+-I
+tests/unit/program
