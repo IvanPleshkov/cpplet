@@ -1,0 +1,24 @@
+// #1454 — the INSTANCE half of the fix: a function template called with
+// two classes that share a leaf name in two namespaces must file TWO
+// instances. Before the fix the second call bound the first instance
+// (`commit<a_logic::Match>`) and `commit<b_logic::Match>` was never
+// requested, so this golden pins the pair of `== Instance:` headers.
+//
+// The argument reaches the call as a BARE `NameRef Match` — the shape
+// `types_equal` compares equal — because `Box<Match>` is written INSIDE
+// each namespace.
+template <class T> struct Box { T val; T& get() { return val; } };
+namespace a_logic {
+struct Match { int v; };
+Box<Match> make() { Box<Match> b; b.val.v = 1; return b; }
+}
+namespace b_logic {
+struct Match { int v; };
+Box<Match> make() { Box<Match> b; b.val.v = 2; return b; }
+}
+template <class M> int commit(M& m) { return m.v; }
+int main() {
+    Box<a_logic::Match> a = a_logic::make();
+    Box<b_logic::Match> b = b_logic::make();
+    return commit(a.get()) + commit(b.get());
+}

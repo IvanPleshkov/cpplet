@@ -1,0 +1,136 @@
+// #1454 — two classes that share a LEAF name in two different
+// namespaces reaching ONE function template. `types_equal` is
+// structural (it reads `text`, never the pin), so the already
+// materialised `commit<a_logic::Match>` ranked kRankExact against a
+// `b_logic::Match` argument and swallowed the second call: the second
+// instance was never requested and the FIRST instance's body ran.
+//
+// The fields are deliberately SWAPPED between the two classes so a
+// wrong bind returns a wrong VALUE, not merely a wrong instance name:
+// `a_logic::Match` keeps `v` SECOND, `b_logic::Match` keeps it FIRST.
+//
+// The argument must reach the call as a BARE `NameRef Match` — that is
+// what makes the two spellings structurally identical — so every probe
+// goes through a class template whose `T&` accessor was substituted
+// from a request written INSIDE the namespace.
+//
+// 42 = every probe passed; 50.. = the numbered probe that failed.
+
+template <class T> struct Box { T val; T& get() { return val; } };
+
+namespace a_logic {
+struct Match { int pad; int v; };
+Box<Match> make(int x) { Box<Match> b; b.val.pad = 7; b.val.v = x; return b; }
+}
+namespace b_logic {
+struct Match { int v; int pad; };
+Box<Match> make(int x) { Box<Match> b; b.val.v = x + 100; b.val.pad = 9; return b; }
+}
+namespace c_logic {
+struct Match { int junk; int other; int v; };
+Box<Match> make(int x) { Box<Match> b; b.val.junk = 1; b.val.other = 2; b.val.v = x + 200; return b; }
+}
+
+template <class M> int commit(M& m) { return m.v; }
+template <class M> int commit_val(M m) { return m.v; }
+template <class M> int commit_ptr(M* m) { return m->v; }
+template <class M> int commit_cref(const M& m) { return m.v; }
+
+template <class M> struct Holder { M& m; int get() { return m.v; } };
+
+struct S {
+    template <class M> int commit(M& m) { return m.v + 1000; }
+};
+
+struct Match { int pad; int v; };
+namespace n_logic { struct Match { int v; int pad; }; }
+namespace k_logic { struct Tag { int v; int pad; };
+Box<Tag> make(int x) { Box<Tag> b; b.val.v = x + 100; b.val.pad = 3; return b; } }
+template <class T> struct GBox { T val; T& get() { return val; } };
+GBox<Match> gmake(int x) { GBox<Match> b; b.val.pad = 0; b.val.v = x; return b; }
+namespace n_logic { GBox<Match> gmake(int x) { GBox<Match> b; b.val.v = x + 100; b.val.pad = 0; return b; } }
+
+int main() {
+    // 1. the reported shape: the SAME function template, two namespaces
+    {
+        Box<a_logic::Match> a = a_logic::make(1);
+        Box<b_logic::Match> b = b_logic::make(1);
+        if (commit(a.get()) != 1) return 50;
+        if (commit(b.get()) != 101) return 51;
+    }
+    // 2. a THIRD namespace, same leaf again
+    {
+        Box<a_logic::Match> a = a_logic::make(2);
+        Box<b_logic::Match> b = b_logic::make(2);
+        Box<c_logic::Match> c = c_logic::make(2);
+        if (commit(a.get()) + commit(b.get()) + commit(c.get()) != 2 + 102 + 202) return 52;
+    }
+    // 3. by-VALUE parameter
+    {
+        Box<a_logic::Match> a = a_logic::make(3);
+        Box<b_logic::Match> b = b_logic::make(3);
+        if (commit_val(a.get()) != 3) return 53;
+        if (commit_val(b.get()) != 103) return 54;
+    }
+    // 4. POINTER parameter
+    {
+        Box<a_logic::Match> a = a_logic::make(4);
+        Box<b_logic::Match> b = b_logic::make(4);
+        if (commit_ptr(&a.get()) != 4) return 55;
+        if (commit_ptr(&b.get()) != 104) return 56;
+    }
+    // 5. CONST-REF parameter
+    {
+        Box<a_logic::Match> a = a_logic::make(5);
+        Box<b_logic::Match> b = b_logic::make(5);
+        if (commit_cref(a.get()) != 5) return 57;
+        if (commit_cref(b.get()) != 105) return 58;
+    }
+    // 6. a CLASS template with the same argument pair
+    {
+        Box<a_logic::Match> a = a_logic::make(6);
+        Box<b_logic::Match> b = b_logic::make(6);
+        Holder<a_logic::Match> ha{a.get()};
+        Holder<b_logic::Match> hb{b.get()};
+        if (ha.get() != 6) return 59;
+        if (hb.get() != 106) return 60;
+    }
+    // 7. a MEMBER function template
+    {
+        Box<a_logic::Match> a = a_logic::make(7);
+        Box<b_logic::Match> b = b_logic::make(7);
+        S s;
+        if (s.commit(a.get()) != 1007) return 61;
+        if (s.commit(b.get()) != 1107) return 62;
+    }
+    // 8. the NESTED same-leaf pair (`out_a::Inner::Match` vs
+    //    `out_b::Inner::Match`) is NOT covered here: a class-template
+    //    ARGUMENT naming a nested class spelled bare inside its own
+    //    namespace loses the NAMESPACE half of its qualification
+    //    (`NBox<Inner::Match>` — a decoy instance both namespaces
+    //    share), which is a KEY-SPELLING gap, not this one, and it
+    //    fails identically before and after this fix. Repro:
+    //    run/local/1454w/nested.in, reported with #1454.
+    // 9. the GLOBAL namespace's `Match` against a named one
+    {
+        GBox<Match> g = gmake(9);
+        GBox<n_logic::Match> n = n_logic::gmake(9);
+        if (commit(g.get()) != 9) return 65;
+        if (commit(n.get()) != 109) return 66;
+    }
+    // 10. a FUNCTION-LOCAL class against a namespace one of the same
+    //     leaf (#1367). The leaf is `Tag`, not `Match`: a function-local
+    //     class and a GLOBAL one of the same leaf still share ONE
+    //     registry key (the local's key is spelled bare, without its
+    //     function scope — repro run/local/1454w/local3.in), which is a
+    //     key-spelling gap reported separately with #1454.
+    {
+        Box<k_logic::Tag> k = k_logic::make(10);
+        if (commit(k.get()) != 110) return 67;
+        struct Tag { int v; };
+        Tag local;
+        local.v = 210;
+        if (commit(local) != 210) return 68;
+    }
+    return 42;
+}

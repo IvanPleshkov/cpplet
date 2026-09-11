@@ -1403,6 +1403,70 @@ bool same_canonical_type(const Node& a, const Node& b) {
     return true;
 }
 
+// #1454 — `types_equal` (deduce.cpp) is a STRUCTURAL comparison: it
+// reads `kind` / `text` / `punct_id` and NEVER the pin, so two classes
+// that share a LEAF name in two different namespaces — `a_logic::Match`
+// and `b_logic::Match`, both written bare inside their own namespace —
+// compare EQUAL. `conversion_rank`'s identity shortcut then handed a
+// parameter naming one of them kRankExact against an argument of the
+// other, and an already-materialised `commit<a_logic::Match>` (a
+// CONCRETE candidate, so it outranks the template it came from) swallowed
+// every later `commit(b_logic::Match&)` call: the second instance was
+// never requested and the wrong body ran (silently, when the two layouts
+// happen to agree — cpplet's own ten `*_logic::Match` structs).
+//
+// The fix is the rule `provably_different_canonical_type` (#1394)
+// already states for NAMED types: two types the registry-key contract
+// spells DIFFERENTLY are two types. It is not asked on every identity
+// hit, though — the two nodes are structurally identical by
+// construction here, so the only thing that can separate them is a
+// PIN, and `pins_disagree` is the cheap question that says whether it
+// is worth spelling at all.
+bool provably_different_canonical_type(const Node& a, const Node& b);
+
+bool pins_disagree(const Node& a, const Node& b) {
+    if (a.resolved_decl != b.resolved_decl) {
+        // Two Declarations for the same entity (a forward declaration
+        // and its definition) share an `ast_node` only sometimes; the
+        // speller is the authority, so merely ASK when the pins differ.
+        return true;
+    }
+    const std::size_t n = std::min(a.children.size(), b.children.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!a.children[i] || !b.children[i]) continue;
+        if (pins_disagree(*a.children[i], *b.children[i])) return true;
+    }
+    return false;
+}
+
+// "These two nodes are structurally equal — is that equality real?"
+// Answers false only when the canonical speller PROVES two types;
+// anything it cannot establish keeps the historical acceptance.
+bool structural_equality_is_type_identity(const Node& a, const Node& b) {
+    if (!pins_disagree(a, b)) return true;
+    // The caller has already established that the two nodes are
+    // structurally IDENTICAL, so `provably_different_canonical_type`'s
+    // named-type-shape gate is not what is needed here (the pair
+    // arrives wrapped — `b_logic::Match&` against `a_logic::Match&` —
+    // and that gate refuses a `ReferenceType` outright). The contract
+    // is the same one, asked of the WHOLE node: the registry key is
+    // the speller whose job is "two equivalent spellings produce
+    // identical output", so two spellings it produces that DIFFER are
+    // two types. Every refusal keeps the historical acceptance —
+    // a node the speller declines (an unstamped ReferenceType, #1227)
+    // and its two escape hatches included.
+    std::string sa;
+    if (!canonical::spell(a, sa) || sa.empty()) return true;
+    std::string sb;
+    if (!canonical::spell(b, sb) || sb.empty()) return true;
+    auto unspellable = [](const std::string& s) {
+        return s.find("<expr>") != std::string::npos
+               || s.find(canonical::kAliasDepthExceeded) != std::string::npos;
+    };
+    if (unspellable(sa) || unspellable(sb)) return true;
+    return sa == sb;
+}
+
 // #1394's resolver, used by the #1396 base walk below; defined after
 // `conversion_rank` because its TemplateId leg belongs with the other
 // registry probes.
@@ -1501,7 +1565,13 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         && param_type.kind == NodeKind::ReferenceType
         && param_type.punct_id == PunctuatorId::LogicalAnd;
     if (!rvalue_ref_param_vs_lvalue_arg) {
-        if (types_equal(arg_type, param_type)) return kRankExact;
+        // #1454 — structural equality is not type identity when the
+        // two spellings pin to different classes (same leaf name, two
+        // namespaces).
+        if (types_equal(arg_type, param_type)
+            && structural_equality_is_type_identity(arg_type, param_type)) {
+            return kRankExact;
+        }
         if (same_pinned_type(arg_type, param_type)) return kRankExact;
         // #1385 — one type, two spellings (see `same_canonical_type`).
         if (same_canonical_type(arg_type, param_type)) return kRankExact;
@@ -1517,7 +1587,9 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     const Node& a = strip_const(arg_type);
     const Node& p = strip_const(param_type);
     if ((&a != &arg_type || &p != &param_type)
-        && (types_equal(a, p) || same_pinned_type(a, p)
+        && ((types_equal(a, p)
+              && structural_equality_is_type_identity(a, p))   // #1454
+            || same_pinned_type(a, p)
             // #1385 — one type, two spellings (see
             // `same_canonical_type`). The qualification DIRECTION is
             // enforced by the reference branch's [dcl.init.ref]/5
@@ -1848,6 +1920,36 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         //     honouring the [class.pre]/3 injected class name.
         const Declaration* da = resolve_class_decl(a, st, scope);
         const Declaration* dp = resolve_class_decl(p, st, param_scope ? param_scope : scope);
+        // #1454 — the walk below answers by TEXT, from the CALLER's
+        // scope. For a bare `Match` substituted out of
+        // `optional<b_logic::Match>` (the argument node was written
+        // inside `namespace b_logic`) it answers with whatever `Match`
+        // is visible at the CALL SITE: nothing when the only `Match`es
+        // live in namespaces, but `::Match` FOR BOTH SIDES the moment a
+        // global `Match` exists — so `da == dp` fired and two unrelated
+        // classes became ONE type at kRankExact. That is how an
+        // already-materialised `commit<a_logic::Match>` swallowed every
+        // `commit(b_logic::Match&)` call (the second instance was never
+        // requested; silently, when the two layouts agree).
+        //
+        // The nodes' OWN pins are the resolver's answer, computed in the
+        // scope where each name was WRITTEN, so they VETO the walk when
+        // they name two different classes. Only a veto — the walk stays
+        // in charge otherwise, because the pins legitimately differ for
+        // ONE type (a forward declaration beside its definition;
+        // reflection's `info`, the shape this arm was written for), and
+        // an unpinned side (the CB-81 injected-class-name walk below)
+        // vetoes nothing. Two disagreeing pins are therefore not enough
+        // on their own: the veto also needs the registry-key speller to
+        // PROVE two types (#1394's `provably_different_canonical_type`),
+        // so a class reached through two Declarations of the SAME entity
+        // keeps its historical kRankExact.
+        const Declaration* pin_a = pinned_type_decl(a);
+        const Declaration* pin_p = pinned_type_decl(p);
+        const bool pins_veto =
+            pin_a && pin_p && pin_a->ast_node && pin_p->ast_node
+            && pin_a->ast_node != pin_p->ast_node
+            && provably_different_canonical_type(a, p);
         // CB-81 fallback: when one side is a `QualifiedName` whose
         // path contains a `TemplateId` component
         // (`outer<int>::iter`), `resolve_class_decl` can't walk it
@@ -1909,7 +2011,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (!dp && p.kind == NodeKind::NameRef && da_via_qmember) {
             dp = inject_lookup(p, param_scope ? param_scope : scope);
         }
-        if (da && dp && da->ast_node && da->ast_node == dp->ast_node) {
+        if (da && dp && da->ast_node && da->ast_node == dp->ast_node
+            && !pins_veto) {                                    // #1454
             // Same canonical class type reached via different spellings
             // (one side is `QualifiedName ns::A`, the other `NameRef A`,
             // or one comes from `resolve_qname_member`'s injected

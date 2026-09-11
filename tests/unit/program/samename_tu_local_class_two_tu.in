@@ -1,0 +1,21 @@
+// #1454 — the whole-program flavour of "same LEAF, two classes": each
+// TU has its own `ir::Ctrl` in an ANONYMOUS namespace, which the
+// ProgramMerger files as `$tu1::ir::Ctrl` / `$tu2::ir::Ctrl`. Both call
+// the same function template `take_tag`. Before the fix the ranker read
+// class identity structurally (`types_equal` compares `text`, never the
+// pin), the first instance ranked kRankExact against the OTHER TU's
+// class, the second instance was never requested, and the call lowered
+// to `Placeholder "cannot bind a reference to '$tu1::ir::Ctrl' to an
+// unrelated class value"` — the shape behind the `Ctrl` sites of
+// cpplet's own whole-program ladder.
+//
+// 42 = both TUs ran their own instance; 50/51 = the numbered failure.
+#include "aux_1454_samename_shared.h"
+int aux_tag();
+namespace ir { namespace { struct Ctrl { int tag; int pad; }; } }
+int main() {
+    ir::Ctrl c; c.tag = 2; c.pad = 9;
+    if (take_tag(c) != 2) return 50;      // this TU's own Ctrl
+    if (aux_tag() != 100) return 51;      // the other TU's Ctrl
+    return 42;
+}

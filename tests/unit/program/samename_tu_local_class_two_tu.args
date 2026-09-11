@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1454_samename_tu2.cpp
+-I
+tests/unit/program

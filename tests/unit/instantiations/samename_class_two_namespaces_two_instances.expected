@@ -1,0 +1,214 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef val dependent))
+        (FuncDef
+          (ReferenceType
+            (NameRef T dependent))
+          (NameRef get dependent)
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (NameRef val dependent)))))))
+  (NamespaceDecl
+    (NameRef a_logic)
+    (NamespaceBody
+      (ClassDecl struct
+        (NameRef Match)
+        (ClassBody struct
+          (VarDecl
+            (BuiltinType int)
+            (NameRef v))))
+      (FuncDef
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (NameRef Match -> Match@12:1)))
+        (NameRef make)
+        (ParamList)
+        (Block
+          (VarDecl
+            (TemplateId
+              (NameRef Box -> Box@10:20)
+              (TemplateArgList
+                (NameRef Match -> Match@12:1)))
+            (NameRef b))
+          (ExprStmt
+            (BinaryOp =
+              (MemberAccess .
+                (MemberAccess .
+                  (NameRef b -> b@13:21)
+                  (NameRef val))
+                (NameRef v))
+              (IntegerLit 1)))
+          (ReturnStmt
+            (NameRef b -> b@13:21))))))
+  (NamespaceDecl
+    (NameRef b_logic)
+    (NamespaceBody
+      (ClassDecl struct
+        (NameRef Match)
+        (ClassBody struct
+          (VarDecl
+            (BuiltinType int)
+            (NameRef v))))
+      (FuncDef
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (NameRef Match -> Match@16:1)))
+        (NameRef make)
+        (ParamList)
+        (Block
+          (VarDecl
+            (TemplateId
+              (NameRef Box -> Box@10:20)
+              (TemplateArgList
+                (NameRef Match -> Match@16:1)))
+            (NameRef b))
+          (ExprStmt
+            (BinaryOp =
+              (MemberAccess .
+                (MemberAccess .
+                  (NameRef b -> b@17:21)
+                  (NameRef val))
+                (NameRef v))
+              (IntegerLit 2)))
+          (ReturnStmt
+            (NameRef b -> b@17:21))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef M dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef commit)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (NameRef M dependent))
+          (NameRef m)))
+      (Block
+        (ReturnStmt
+          (MemberAccess .
+            (NameRef m -> m@19:31)
+            (NameRef v))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (QualifiedName -> Match@12:1
+              (NameRef a_logic -> a_logic@11:1)
+              (NameRef Match))))
+        (NameRef a)
+        (CallExpr -> make@13:1
+          (QualifiedName -> make@13:1
+            (NameRef a_logic -> a_logic@11:1)
+            (NameRef make -> make@13:1))
+          (ArgList)))
+      (VarDecl
+        (TemplateId
+          (NameRef Box -> Box@10:20)
+          (TemplateArgList
+            (QualifiedName -> Match@16:1
+              (NameRef b_logic -> b_logic@15:1)
+              (NameRef Match))))
+        (NameRef b)
+        (CallExpr -> make@17:1
+          (QualifiedName -> make@17:1
+            (NameRef b_logic -> b_logic@15:1)
+            (NameRef make -> make@17:1))
+          (ArgList)))
+      (ReturnStmt
+        (BinaryOp +
+          (CallExpr -> commit@19:20
+            (NameRef commit -> commit@19:20)
+            (ArgList
+              (CallExpr -> get@10:40
+                (MemberAccess .
+                  (NameRef a -> a@21:5)
+                  (NameRef get -> get@10:40))
+                (ArgList))))
+          (CallExpr -> commit@19:20
+            (NameRef commit -> commit@19:20)
+            (ArgList
+              (CallExpr -> get@10:40
+                (MemberAccess .
+                  (NameRef b -> b@22:5)
+                  (NameRef get -> get@10:40))
+                (ArgList)))))))))
+
+== Instance: Box<a_logic::Match> ==
+(ClassDecl struct
+  (NameRef Box<a_logic::Match>)
+  (ClassBody struct
+    (VarDecl
+      (NameRef Match -> Match@12:1)
+      (NameRef val))
+    (FuncDef
+      (ReferenceType
+        (NameRef Match -> Match@12:1))
+      (NameRef get)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (NameRef val -> val@10:33))))))
+
+== Instance: Box<b_logic::Match> ==
+(ClassDecl struct
+  (NameRef Box<b_logic::Match>)
+  (ClassBody struct
+    (VarDecl
+      (NameRef Match -> Match@16:1)
+      (NameRef val))
+    (FuncDef
+      (ReferenceType
+        (NameRef Match -> Match@16:1))
+      (NameRef get)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (NameRef val -> val@10:33))))))
+
+== Instance: commit<a_logic::Match> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef commit<a_logic::Match>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (NameRef Match -> Match@12:1))
+      (NameRef m)))
+  (Block
+    (ReturnStmt
+      (MemberAccess .
+        (NameRef m -> m@19:31)
+        (NameRef v)))))
+
+== Instance: commit<b_logic::Match> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef commit<b_logic::Match>)
+  (ParamList
+    (ParamDecl
+      (ReferenceType
+        (NameRef Match -> Match@16:1))
+      (NameRef m)))
+  (Block
+    (ReturnStmt
+      (MemberAccess .
+        (NameRef m -> m@19:31)
+        (NameRef v)))))
+
