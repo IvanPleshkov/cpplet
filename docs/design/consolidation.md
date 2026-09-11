@@ -169,6 +169,15 @@ references LOUD — five refusals on cpplet's own src/ in the whole program (the
 five functions named above; only `probe_construct`'s was visible to the
 thirteen single-TU judges of the (b)(c)(d) review).
 
+**At 22e923ad (2026-09-11, the day chain landed — server job 1050)**: unit **2481/0/4**;
+FULL std **901/0/2**; sweep **198/198**; `parser` **42** (354 s), `scopes` **42** (889 s);
+ladder **77 = 74 concrete + 3 dead** judged by function against 7fc1c79f's 105 = 102 + 3:
+ONE pre-existing non-lambda function gains — `DefaultRuntimeHost::fs_dir_open`, `std::move(it)`
+on an `it` that is `(Local it ?)` on BOTH ladders (typed single-TU: a cross-TU gap, #1498),
+bound silently before and refused loudly now — the same silent → loud conversion as C2 (b)'s
+five; closures 15 → 14 with no reason rising; 53 sites gone, 25 new, none in a function whose
+reason multiset grew. `[key-stat]` **277 / 277** (family A removed three decoys from keys.in).
+
 ## 5. Open residue
 
 - **C2 — closed as a design** (2026-09-11): the four declaration routes refuse an
