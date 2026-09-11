@@ -1,0 +1,230 @@
+# Consolidation — the milestone record
+
+Milestone #1 (https://github.com/IvanPleshkov/cpplet/milestone/1, opened
+2026-08-28; last steps landed in the 2026-09-08/09 night): four shared contracts
+that existed as N hand-written copies were each reduced to ONE implementation —
+**#1049** one canonical speller, **#1050** one ownership funnel, **#1051** loud
+untyped operands, **#1052** one predicate per named question. This is the
+permanent record — what it was (§1, §2), the landing rules it left behind (§3),
+the baselines it closed on (§4), what is still open (§5) — not a status page,
+and no journal.
+
+Where the rest lives: per-run narrative — `docs/self-interp-recon.md` §4 and the
+run memories; per-step landing evidence —
+[landing-log.md](consolidation/landing-log.md); the read-only family inventories
+(file:line evidence, migration tables) —
+[spellers.md](consolidation/spellers.md) ·
+[ownership.md](consolidation/ownership.md) ·
+[untyped.md](consolidation/untyped.md) · [dups.md](consolidation/dups.md) ·
+[instance-aliases.md](consolidation/instance-aliases.md); the tracker this file
+replaces, with its §0 journal and §3 step table (every step's commit, verdict,
+ladder delta) — `git show c970e31b:docs/design/consolidation-wave.md`.
+
+## 1. Why a wave, not another bug night
+
+Two night runs (2026-08-27, 08-28) closed 21 issues and filed 43 — three of them
+regressions we had introduced, the rest pre-existing bugs the adversarial
+reviews *found*. The count was not decay; the SHAPE was: every fix sat on one of
+a few shared contracts and touched one more copy of it.
+
+The four contracts as they were on 2026-08-28: **A** (#1049) "spell a type into
+the registry key" existed 4× (engine, overload's scope walk, deduce, five IR
+heads) + 6 inline `head + args` frames + 4 fill / 3 strip implementations; **B**
+(#1050) "put a class value into a slot" — the funnel existed but 12 of 24 routes
+bypassed it, with 5 classifiers and 5 lifetime mechanisms; **C** (#1051)
+semantics leaves `(Reference ?)` / null types and 51 class-deciding consumers
+folded "unknown" into "not a class"; **D** (#1052) 14 duplicated-predicate
+clusters, two of them provably DISAGREEING.
+
+Footprint when the wave opened (ladder at 9200749b): 911 Placeholders / 65 988
+IR functions / 608 functions with Placeholders.
+
+## 2. The four target designs, as landed
+
+**A — one speller.** One recursion, contracts as data: `canonical::spell(node,
+Contract, out, Pos)` in `src/semantics/canonical_name.cpp`, `Pos ∈ {Head, Arg,
+PathFirst, PathRest}` threaded by the recursion so "a leg that drops the
+qualification flag" (#1040, #1043) is unrepresentable. The three contracts that
+exist for a reason are presets, not code paths — `registry_key()` (type
+identity), `scope_walk_path()` (path components; cb105's class-scope alias
+literal rule), `as_registered()` (instance keys as filed); fill/strip are
+`Defaults::{Fill,Strip}`; the `bare head + args` frame is ONE
+`spell_template_id`. Where the six fill/strip copies did NOT agree, A4 recorded
+the disagreement as `Contract` data instead of reconciling it and A9 deleted
+those data on evidence; `src/semantics/key_id.{h,cpp}` interns keys and
+`CPPLET_DBG_KEYS=1` explains a miss by re-spelling under every other contract.
+Landed: A7 e8e05d5d · A1 43114f2c · A5 47d7c17f · A2 e3dc180e · A3 92273ed1 · A4
+057fa46a · A8 a1b3d581 b0104236 de53f74c 5be756ee d25c53e4 · A6 74fac384 (IR
+class names fully qualified, #1037) · A9 fd63b69e e7f5c41d, A9e 303581f0; later
+on the one engine: #1241p1 f7ccecd0 · #1306+#1307 47ae4195 · #1313 79a5cc7f ·
+#1227 6ac6b855 (`T&`/`T&&` keyed apart) · #1235 a0bc7d77 / #1238 9cc80686 ·
+#1350 / #1346 / #1347 (7f247f20).
+
+**B — one ownership funnel.** `own_into(raw, target, src, ConsumerKind,
+SlotPolicy, InitCategory, into) → OwnedValue` in `src/ir/lower_byval.cpp` is the
+only producer of a class value in a slot, and `OwnedValue` cannot be fabricated
+outside that file; per-consumer behaviour is an `OwnTraits` row (slice, peel
+order, bitwise materialise, NRVO, conditional elision), never a code path;
+`InitCategory` is [class.copy.elision]/3 computed ONCE at the consumer;
+`SlotPolicy` + `FullExprFrame` / `SpanFrame` replaced five lifetime mechanisms
+with one authority. `CPPLET_DBG_OWNERSHIP=1` states the invariant the code could
+not: *at most one owning copy between the source glvalue and the slot*, per
+consumer kind. Landed: B1 9fcb9917 (census) · B2 5e578a23 · B3 5ac461dd · B4
+1fedd245 (`ReturnValue bad 904 → 6`) · B5 d361c58a · B7 3b131f4a · B6 86e6a4ed +
+dbf5cac6 609d2789 6c189303 · B8 4df7cc34 and its remainder a77a9883 5a17608a
+(the door closed: `decay` refuses at 9 positions, `decline_unconstructible`
+retired) · B8 (d), #1173, #1184 · #1339 bce84095 · the deleted-special-member
+family #1337 #1338 #1147 #1370 #1384 (7f247f20).
+
+**C — loud untyped.** `ClassAnswer ∈ {No, Yes, Unknown}` replaces the `Class*`
+predicate that folded Unknown into No; `require_typed(node, TypePos, what, src)`
+in `src/ir/require_typed.h` is the one funnel at every type-deciding consumer
+and returns the #979-spelled Placeholder to emit; `pos_exempt` encodes the
+legitimate unknowns; `CPPLET_DBG_UNTYPED=1` counts what still gets through,
+exempt vs not. **The rule C5 paid for:** arm a consumer on the `Yes` half only —
+arming on `Unknown` turns producer debt into traps on valid programs, so such an
+arm is parked behind a named constant citing an issue (#1120). Landed: C0
+9fcb9917 · C1 44015e03 · C3 7b0c2f9b 19b0c2ad 50618593 · C5 ×4 16a6ff9a 32f621da
+bb1e4c27 88ac8318 · C2a census 84739f3c with the C2 type gaps ba612358 7530c0f3
+3594d894 aa048f52 · C4 = the dependent-declarations chain of
+`instance-aliases.md` (C-1a, C-2, C-1b, C-3b, C-3, C-4, C-5, C-5a 4e1df37e, C-5b
+4d7c248d, #991/#992 33e3467d 797d70b8,
+#1228 ffe84749), whose two ends are **#1192** f3379b91 (an unresolved name in
+a key is refused) and **#1201** f2ca3ff6 (SCOPE 2 of the #854 gate deleted, the
+gate ARMED as an internal-invariant assertion, `dependent` 0 by construction).
+
+**D — one predicate per question.** One header per phase for the named
+predicates (`ast_helpers.h`, `scope_predicates.h`, `rule_helpers.h`,
+`callable_select::ctor_has_runtime_body` as the one ctor-callability
+implementation, one `reject_if_untyped_by_address` for the funnel). Where two
+copies provably DISAGREED (`rhs_value_category` ×5 rows) the divergence is KEPT
+under a `DIVERGENCE kept` comment: reconciling it changes which `operator=` a
+real assignment picks — the fix is the `punct_id` landmine (stamp every
+`ReferenceType` builder, #1227), not either reader. Landed: D1 D2 D5 0fdfc632
+28860ad5 · D4 3c8201cb · D6 f46eea66 (7 copies, live bug #1017) · D8 de369f60 ·
+D7 55f4d255 (one `alias_decls_equivalent`, in C-5).
+
+## 3. The rules the wave left behind
+
+They govern every landing now, not just consolidation steps.
+
+1. **The per-function judge is the landing rule.** `tools/ladder-judge.py
+   BASE/ir.out NEW/ir.out` over the two whole-program ladders decides a key /
+   lookup / IR change: **no pre-existing function may GAIN a concrete
+   Placeholder**; closures are judged by their reason multiset (`__lambda_N`
+   renumbers when a decoy vanishes); every gain left is the patch's OWN code at
+   a NAMED pre-existing gap, written into the commit message. Origin: #1192's
+   first ladder fell by 52 with ten real regressions inside it — the total lies
+   in both directions, never land on it.
+2. **Two BINARIES on ONE corpus, and diff SITES, not counts** — a patch changes
+   the compiler *and* the corpus, so a count across two trees attributes nothing
+   (`docs/self-interp-recon.md` §3.3).
+3. **Silence is not validity.** Every `validate_*` pass is deliberately
+   one-sided and fires only on provably-pinned shapes, so the ABSENCE of a
+   diagnostic proves nothing about a program.
+4. **A widening change needs the sweep and the FULL std in its gate.** Unit and
+   full std both passed #1062; the full std caught what picked tests missed
+   three times in the wave. A sweep TIMEOUT is not a clean TU — re-run it alone
+   with `tools/self-interp-tu.sh`.
+5. **Both rungs run on every gate.** `tools/self-interp-rung.sh parser` and
+   `scopes` stay at 42 and never regress to an earlier mechanism; they caught
+   what suites, census and reviewers could not (#1381).
+6. **No crutches: a one-sided validator is not a fix.** #1394's round 1 was a
+   491-line validator pass, rejected without review; the root was one pin site
+   keeping the ordinary-lookup pin after the ranker had refused every candidate.
+   Fix the mechanism, at the contract.
+7. **A measurement bucket must read a FACT, not an absence.** #1398 (A)'s
+   `[temp.inst]/3-dead` bucket (`tools/placeholder-census.sh`,
+   `tools/ladder-judge.py`) separates REACHABLE debt from the never-called copy
+   members of move-only instances (bodies [temp.inst]/3 says C++ never
+   instantiates and cpplet builds eagerly) off the ` deleted` token dump.cpp
+   emits, with two vetoes for a class cpplet merely MIS-PICKS the copy for
+   (#1400). The ladder's headline from here on is `concrete`.
+8. **Read a delta by reason.** A rise in an EXISTING reason is a hold; a rise
+   only in the loud reasons (`argument has no type`, `no callable copy`) is the
+   intended silent→loud conversion.
+9. **Review + rungs, not the suites, is the gate** — every step's adversarial
+   review found a real gap the suites and the census could not see.
+
+## 4. Baselines at the milestone's close
+
+Two frozen measurements. The LIVE numbers are in `docs/self-interp-recon.md` §2.
+
+**At c7091e4c (2026-09-10, server jobs 950 / 960)** — the day the tracker closed:
+unit **2362/0/4**; FULL std **895/0/2** (skips: one pre-existing +
+`tests/std/vector/converting_elem_ownership.skip` = #1144); sweep **198/198**;
+ladder **292 = 179 concrete + 113 dead**, judged by function (0 pre-existing
+non-lambda functions gaining); rungs p1–p7 / `parser` / `scopes` = **42**;
+`[key-stat]` **280 / 280** on `run/local/consolidation/spellers-probes/keys.in`.
+The wave opened at 911 and passed 788 (09-03) → 725 (09-06) → 610 (09-07) → 324
+(09-08) → 254 (09-09) → 292 (09-10, the dead bucket first read).
+
+**At 7fc1c79f (2026-09-11, the night that closed C2 — server jobs 970 / 980 / 990 / 1020)**: unit **2419/0/4**; FULL std **896/0/2**; sweep **198/198**; ladder
+**105 = 102 concrete + 3 dead** judged by function against job 990's 156 = 153 + 3 (5 functions gaining, every one C2 stage (b)'s designed refusal `reference to a type that did not lower: <BuiltinType>&` at a former half-typed `(Reference ?)`: `ArrayTypeRule::apply`, `ArrayPointerDeclRule::apply`, `ArrayPointerParamRule::apply`, `move<auto&>`, `probe_construct` — 0 regressions; closures 69 → 15 with no reason rising);
+`parser` **42**, `scopes` **42**; `[key-stat]` **280 / 280**. The dead bucket
+went 113 → 3 when #1398 (B) stopped lowering the never-called copy members
+(`Module::dropped_functions`), and the reachable count 179 → 153 → 102
+as C2 gaps 4a–4i closed; C2 stages (b)(c)(d) then made the last half-typed
+references LOUD — five refusals on cpplet's own src/ in the whole program (the
+five functions named above; only `probe_construct`'s was visible to the
+thirteen single-TU judges of the (b)(c)(d) review).
+
+## 5. Open residue
+
+- **C2 — closed as a design** (2026-09-11): the four declaration routes refuse an
+  unlowered reference through one helper (`refuse_unlowered_reference`,
+  require_typed.{h,cpp}), `lower_type`'s Pointer / Reference arms return null,
+  the arena asserts; gaps 1–4i all landed (#1259, #1058+#1315, the ADL probe,
+  4a `tuple_element<…>::type&`, 4b const alias of a fundamental, 4c range-for
+  through an alias pointer, 4d inherited-member owner mapping, 4h `Alloc&` in a
+  member-template instance, 4g `auto` locals captured by reference, 4i an
+  alias-spelled base). What the refusal now makes LOUD is filed, not hidden:
+  #1451 (six reference-declaration shapes — an init-capture of a class-template
+  object, `decltype(x)&`, `T (&r)[2]` in the declarator, an NSDMI `int& r`, a
+  `const typename …&` parameter, a reference to a function), #1444 (three
+  `substitute_member_ret` residues), #1431 / #1432 (captures inside instances;
+  `decltype(captured)`), #1441 (`auto**` under a capture). A POINTER local whose
+  pointee did not lower is still silently untyped at the deref (a census gap,
+  not correctness — a pointer has an honest by-value image).
+- **C6 — open by design.** The untyped census as a pre-`lower_to_ir` check needs
+  its precondition, NON-EXEMPT = 0 on cpplet's own src/, which (b)(c)(d) did not
+  reach (35 NON-EXEMPT in lower_stmt.cpp). Arm it when the census reads 0.
+  **C5's parked arm — #1120** likewise waits on the producer debt.
+- **#1409 round 2 — parked, reviewed ACCEPT.** Its unrelated-class reference
+  refusal is right and fires on cpplet's own source: the chain carrying it
+  gained 95 sites in 23 functions (`$tu1::ir::Ctrl`, `Node`, `*_logic::Match`)
+  and the `scopes` rung trapped — every one a pre-existing SILENT wrong bind
+  where a function template or overload set called with same-LEAF classes from
+  different namespaces files or picks ONE instance (**#1454**, a 12-line repro).
+  #1454 cleared the rung (job 1040: `scopes` 42) but the ladder still gained 91
+  sites: under `--program` the SAME instance from two TUs is TWO `ir::Class`es
+  (`basic_ostream<char, …>` ×44, `Node`, `$tuN::ir::Ctrl`) — **#1467**, a merger
+  property no single-TU judge can see. #1409 lands when #1467 does.
+- **The same-leaf family** is the next structural item: #1454, #1424 (an
+  inherited member's owner matched by bare NAME — needs an instance → primary
+  `Declaration` back-pointer), #1450 (`inner::E : Base<double>` loses a method
+  when `outer::Base<double>` is also instantiated; plus a LAYOUT bug — a derived
+  member placed inside the base's array tail — check that one first), #1447's
+  and #1411's `home_scope` (the namespace of an `ir::Function`, the first step).
+- **#1368's deleted-operator report / #1380's re-arm / #1405** — unchanged: the
+  report re-lands only after #1405.
+- **STOPPED on evidence**, kept deliberately with the shape written down: A9's
+  `FillGap` and `TruncatedLeaf` (#1386), C-5's three alias reducers (#1193,
+  closed by C-5a), C-5b's sibling reducer (#1372); A9's data left are
+  `Fallback`, `FillHead`, `strip_filled_set`; **#1241 part 3** is its last open
+  part; **#1362's key half** (a `::std` head spelled like a global one merges
+  `::allocator<int>` with `std::allocator<int>`; the direction is spelling a
+  `::std` head WITH `std::` everywhere — a registry-wide key change; the
+  lower_type half landed).
+
+## 6. History
+
+Which run landed what, under which owner instruction, with which gates: one row
+per wave in `docs/self-interp-recon.md` §4, plus the session memories; per-step
+landing evidence in `consolidation/landing-log.md`; the retired tracker with its
+§0 journal and §3 step table under the commit named at the top of this file.
+
+Size: projected ≈ 130–150 agent-hours, actual five night runs and five day runs;
+A's LOC was a wash (A9's deletions are where the projected −900 would have come
+from), B strongly net negative (B4 −338 lines of table, B7 five mechanisms →
+one).

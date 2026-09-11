@@ -472,6 +472,11 @@ docs/pipeline-inventory.md.
 **docs/maps/*.md** — per-subsystem maps (entry points, data structures,
 landmines, debug recipe, hotspots with verified file:line). Read the map
 first; open sources only at the file:line the map points to.
+**docs/design/consolidation.md** — the consolidation milestone (one canonical
+speller #1049, one ownership funnel #1050, loud untyped #1051, one predicate
+per question #1052): what each contract is, the commits that landed it, the
+landing rules it left behind and what is still open; the four family
+inventories live under docs/design/consolidation/.
 **src/parser/README.md** (#323) is the parser's orientation layer — phase
 model, file layout, rule registration/priority, every trace knob, how to
 add a rule; docs/maps/parser.md stays the deep reference.

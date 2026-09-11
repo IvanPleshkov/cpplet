@@ -1,14 +1,17 @@
 # Consolidation wave — landing log (history, not a session-start doc)
 
-The per-step landing reports that used to sit inline in
-[consolidation-wave.md](../consolidation-wave.md) §3, moved here verbatim on
-2026-08-30 so the wave doc can stay a status page. Each paragraph is the
-evidence recorded AT LANDING (what moved, what was byte-identical, which
-reviewer probes bit); the step table in the wave doc points here by step
-name. Numbers quoted inside are as of the landing they describe — do not
-read them as current. The commit for each step is in the wave doc's table;
-the family reports (`ownership.md`, `spellers.md`, `untyped.md`, `dups.md`)
-carry the design-side detail under their Migration sections.
+The per-step landing reports that used to sit inline in the wave's tracker
+(`docs/design/consolidation-wave.md` §3), moved here verbatim on 2026-08-30 so
+that doc could stay a status page. Each paragraph is the evidence recorded AT
+LANDING (what moved, what was byte-identical, which reviewer probes bit).
+Numbers quoted inside are as of the landing they describe — do not read them
+as current. The milestone record, with the commit for each family and the
+landing rules the wave left behind, is
+[../consolidation.md](../consolidation.md); the tracker itself was retired
+into git at c970e31b and still holds the step-by-step table
+(`git show c970e31b:docs/design/consolidation-wave.md`). The family reports
+(`ownership.md`, `spellers.md`, `untyped.md`, `dups.md`) carry the design-side
+detail under their Migration sections.
 
 ## 3. Order and dependencies
 

@@ -1,7 +1,7 @@
 // require_typed.h — the ONE place that decides "this operand has no
 // usable type, and why", and the ONE three-valued answer to "is this
 // operand a class?".  Step C1 of the consolidation wave
-// (docs/design/consolidation-wave.md §2C, inventory and migration in
+// (docs/design/consolidation.md §2 C, inventory and migration in
 // docs/design/consolidation/untyped.md).
 //
 // Two things live here because they are two halves of the same
