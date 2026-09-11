@@ -1,0 +1,50 @@
+// `initializer_list<E>` must never be synthesised from an element type
+// that still spells `auto`.
+#include "initializer_list"
+#include "vector"
+
+template <class T> struct W { T v; };
+template <class T> W<T> mk(T x) { W<T> w; w.v = x; return w; }
+
+struct Node { int k; };
+
+int main() {
+  // (1) elements are `auto` locals deduced from a template call.
+  auto a = mk(1);
+  auto b = mk(2);
+  int s = 0;
+  for (auto* p : {&a, &b}) s += p->v;
+  if (s != 3) return 50;
+
+  // (2) the same with a const element pointer.
+  for (const auto* p : {&a, &b}) s += p->v;
+  if (s != 6) return 51;
+
+  // (3) elements are `auto` locals holding a class value.
+  auto v1 = std::vector<int>();
+  auto v2 = std::vector<int>();
+  v1.push_back(4);
+  v2.push_back(5);
+  int t = 0;
+  for (auto* pv : {&v1, &v2}) t += (*pv)[0];
+  if (t != 9) return 52;
+
+  // (4) plain list of literals still works.
+  int u = 0;
+  for (auto x : {1, 2, 3}) u += x;
+  if (u != 6) return 53;
+
+  // (5) a copy-list-init `auto` variable.
+  auto il = {7, 8};
+  int w = 0;
+  for (auto x : il) w += x;
+  if (w != 15) return 54;
+
+  // (6) the element type comes from a member call on an `auto` local.
+  auto n1 = mk(Node{1});
+  auto n2 = mk(Node{2});
+  int q = 0;
+  for (auto* pn : {&n1, &n2}) q += pn->v.k;
+  if (q != 3) return 55;
+  return 42;
+}

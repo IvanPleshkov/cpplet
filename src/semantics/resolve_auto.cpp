@@ -13,6 +13,7 @@
 #include "semantics/symbol_table.h"
 
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -420,6 +421,76 @@ bool wrapper_chain_has_pointer(const Node& t) {
     return false;
 }
 
+// The node directly under the FIRST `PointerType` of the anchor
+// chain — i.e. what the declaration spells on the `auto` anchor
+// ITSELF, below the `*`. `const auto*` yields the `QualifiedType
+// const` wrapping the anchor; `auto*` yields the anchor.
+const Node* anchor_chain_below_pointer(const Node& t) {
+    if (t.kind == NodeKind::PointerType) {
+        return t.children.empty() ? nullptr : t.children[0].get();
+    }
+    if ((t.kind == NodeKind::ReferenceType
+         || t.kind == NodeKind::QualifiedType)
+        && !t.children.empty()) {
+        return anchor_chain_below_pointer(*t.children[0]);
+    }
+    return nullptr;
+}
+
+// #1453 — [dcl.spec.auto.deduct]/(5.1)/[temp.deduct]: the cv the
+// DECLARATION spells on the anchor is MATCHED against the
+// initializer's, never added on top of it. P = `const auto*` against
+// A = `const V*` deduces `auto = V`, so the variable reads `const
+// V*`. The pointer arm below peels one `*` off A and spliced the
+// pointee `const V` straight into the anchor, yielding `const const
+// V*` — a shape no speller can spell. That cost a whole cluster one
+// phase later: `types_equal` says `const const V*` != `const V*`, so
+// the composite pointer type of `c ? get() : p` ([expr.cond]/7) came
+// back empty and `const auto* s = c ? get() : p;` stayed UNTYPED —
+// with it the range-for over `*s`, its `__it` / `__end` and the loop
+// body (eleven census sites in cpplet's own `probe_construct`).
+// Drop from the peeled pointee exactly the qualifiers the pattern
+// already spells, one occurrence each; a qualifier the pattern adds
+// but A does not have (`const auto* p = <V*>`) simply has nothing to
+// strip, which is the qualification conversion doing its job.
+NodePtr strip_pattern_cv(const Node* pattern_below_ptr, NodePtr inferred) {
+    bool want_const = false;
+    bool want_volatile = false;
+    for (const Node* p = pattern_below_ptr;
+         p && p->kind == NodeKind::QualifiedType && !p->children.empty();
+         p = p->children[0].get()) {
+        if (p->keyword_id == KeywordId::Const) want_const = true;
+        if (p->keyword_id == KeywordId::Volatile) want_volatile = true;
+    }
+    if (!want_const && !want_volatile) return inferred;
+    // Peel the inferred type's whole top-level cv chain, then rebuild
+    // it without the qualifiers the pattern spells — order-preserving,
+    // so `volatile const V` against `const auto*` keeps the
+    // `volatile`.
+    std::vector<NodePtr> cv;
+    while (inferred && inferred->kind == NodeKind::QualifiedType
+           && inferred->children.size() == 1) {
+        NodePtr inner = std::move(inferred->children[0]);
+        cv.push_back(std::move(inferred));
+        inferred = std::move(inner);
+    }
+    for (auto it = cv.rbegin(); it != cv.rend(); ++it) {
+        NodePtr& q = *it;
+        if (q->keyword_id == KeywordId::Const && want_const) {
+            want_const = false;
+            continue;
+        }
+        if (q->keyword_id == KeywordId::Volatile && want_volatile) {
+            want_volatile = false;
+            continue;
+        }
+        q->children[0] = std::move(inferred);
+        inferred = std::move(q);
+    }
+    return inferred;
+}
+
+
 // One `return <expr>;` found in a body, together with the scope its
 // operand must be inferred in. That scope is NOT always the body's — a
 // return nested in an inner block, in an `if` with an init-statement or
@@ -659,9 +730,27 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
         // one pointer layer from the initializer's inferred type
         // and splice the pointee into the auto slot. The user's
         // `*` (and any surrounding cv) stays on the declaration.
-        if (inferred->kind == NodeKind::PointerType
+        // #1453 — deduction against a `T*` pattern is BY VALUE, so
+        // the initializer's TOP-LEVEL reference and cv are dropped
+        // first ([temp.deduct.call]/2): `auto* p = *it;` where `*it`
+        // is `W* const` deduces `auto = W`. Without this the arm saw
+        // a `QualifiedType`, not a `PointerType`, and bailed — `p`
+        // kept its `auto*` slot and `p->v` lowered to a Placeholder.
+        // Only the TOP level goes: a `const` on the POINTEE (`auto*
+        // p = <const V*>` -> `auto = const V`) is part of A.
+        while (inferred
+               && (inferred->kind == NodeKind::ReferenceType
+                   || inferred->kind == NodeKind::QualifiedType)
+               && inferred->children.size() == 1) {
+            inferred = std::move(inferred->children[0]);
+        }
+        if (inferred && inferred->kind == NodeKind::PointerType
             && !inferred->children.empty()) {
             inferred = std::move(inferred->children[0]);
+            // #1453 — the cv the declaration spells BELOW the `*` is
+            // matched against A's, not stacked on top of it.
+            inferred = strip_pattern_cv(anchor_chain_below_pointer(type),
+                                        std::move(inferred));
         } else {
             // Initializer didn't yield a pointer type — leave the
             // declaration un-deduced so downstream lowering surfaces

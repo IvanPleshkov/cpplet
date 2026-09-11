@@ -1,0 +1,19 @@
+// #1453 — `infer_type` used to synthesise `initializer_list<auto*>` from
+// an element whose own `auto` was not deduced on that hop, and the
+// composite (no longer an `auto` anchor) was never re-asked: `__range`
+// had no class and `__it = __range.begin()` no type. The golden pins the
+// TYPED operands: `__range_1` is `initializer_list<W<int>*>`, `__it_1`
+// and `__end_1` are `W<int>* const*`, and the loop body reads through
+// them instead of a Placeholder.
+#include "initializer_list"
+
+template <class T> struct W { T v; };
+template <class T> W<T> mk(T x) { W<T> w; w.v = x; return w; }
+
+int sum() {
+  auto a = mk(1);
+  auto b = mk(2);
+  int s = 0;
+  for (auto* p : {&a, &b}) s += p->v;
+  return s;
+}

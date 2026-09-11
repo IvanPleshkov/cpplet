@@ -1,0 +1,36 @@
+// cv matching on an `auto*` anchor + a Tag<T> proof of the deduced type.
+template <class T> struct Tag { static int v() { return 0; } };
+struct V { int x; };
+template <> struct Tag<const V*> { static int v() { return 1; } };
+template <> struct Tag<V*> { static int v() { return 2; } };
+template <> struct Tag<V* const*> { static int v() { return 3; } };
+
+static V g{7};
+static const V* cget() { return &g; }
+static V* pget() { return &g; }
+
+int main() {
+  const auto* a = cget();        // const auto* <- const V*  => const V*
+  if (Tag<decltype(a)>::v() != 1) return 50;
+  auto* b = cget();              // auto*       <- const V*  => const V*
+  if (Tag<decltype(b)>::v() != 1) return 51;
+  const auto* c = pget();        // const auto* <- V*        => const V*
+  if (Tag<decltype(c)>::v() != 1) return 52;
+  auto* d = pget();              // auto*       <- V*        => V*
+  if (Tag<decltype(d)>::v() != 2) return 53;
+  V* const pc = &g;
+  auto* e = pc;                  // top-level const dropped  => V*
+  if (Tag<decltype(e)>::v() != 2) return 54;
+  V* const* ppc = &pc;
+  auto* f = ppc;                 // => V* const*
+  if (Tag<decltype(f)>::v() != 3) return 55;
+  if (a->x != 7) return 56;
+  if (d->x != 7) return 57;
+  // the shape the double `const` broke: a conditional over two
+  // `const V*` arms, one of them an `const auto*` variable.
+  int k = 1;
+  const auto* s = k ? cget() : a;
+  if (Tag<decltype(s)>::v() != 1) return 58;
+  if (s->x != 7) return 59;
+  return 42;
+}

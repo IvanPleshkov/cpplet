@@ -465,6 +465,22 @@ bool is_bare_auto_slot(const Node& n) {
         && n.keyword_id == KeywordId::Auto;
 }
 
+// #1453 — true when a type tree spells the `auto` placeholder
+// ANYWHERE inside it, wrappers and template arguments alike. Such a
+// tree is a NON-ANSWER, never a type: it means some entity the
+// inference read has not been deduced on this hop. `infer_type` must
+// not bake one into a COMPOSITE it synthesises (`initializer_list<E>`
+// below), because the composite is no longer an `auto` anchor and
+// resolve_auto.cpp's #577 refusal — which walks the anchor chain
+// only — can never see the placeholder again.
+bool type_spells_auto_placeholder(const Node& t) {
+    if (is_bare_auto_slot(t)) return true;
+    for (const auto& c : t.children) {
+        if (c && type_spells_auto_placeholder(*c)) return true;
+    }
+    return false;
+}
+
 // ---- #731 part 2: structural receiver -> instance matching ---------
 //
 // String-key reconstruction (spell_instance_key above, and
@@ -3324,6 +3340,24 @@ NodePtr infer_type(const Node& expr,
             if (!first) return nullptr;
             NodePtr elem_t = infer_type(*first, st, scope, registry);
             if (!elem_t) return nullptr;
+            // #1453 — the element type may still SPELL the `auto`
+            // placeholder: `&lhs_lv` where `auto lhs_lv = f();` has
+            // not been deduced on this hop infers `auto*`. #577's
+            // rule (resolve_auto.cpp) already refuses such a
+            // non-answer, but only along the ANCHOR chain
+            // (`contains_auto_anchor` walks Reference / Qualified /
+            // Pointer wrappers), and an `auto` buried in a
+            // TemplateArgList is not on it: the slot was stamped
+            // `initializer_list<auto*>`, which is no longer an
+            // anchor, so no later hop ever re-asked. `__range` then
+            // had no class, `__it = __range.begin()` no type, and
+            // `for (const IrNodePtr* side : {&lhs_lv, &rhs})` — the
+            // shape cpplet's own `lower_binary_op` writes twice —
+            // trapped at run time on `<untyped>.begin`. Refuse the
+            // synthesis instead: the slot keeps its `auto` anchor and
+            // the next `resolve_auto_types` hop asks again, by which
+            // time the element's own `auto` is deduced.
+            if (type_spells_auto_placeholder(*elem_t)) return nullptr;
             auto tid = std::make_unique<Node>();
             tid->kind = NodeKind::TemplateId;
             tid->start_loc = expr.start_loc;
