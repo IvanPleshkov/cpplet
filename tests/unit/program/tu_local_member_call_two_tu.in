@@ -1,0 +1,33 @@
+// --program, #1136: two TUs each declare `struct Tok` in the UNNAMED
+// namespace and call the SAME header function template on it. The two
+// instances `getval<$tu1::Tok>` / `getval<$tu2::Tok>` were minted
+// correctly, but `t.val()` inside BOTH bodies pinned the FIRST TU's
+// `Tok::val`: `resolve_member_call` fell back to a by-NAME lookup, and
+// an instance body's nodes carry the shared header's `tu_index`, so
+// #798's TU filter stood down and the merged bucket answered with
+// whichever `Tok` came first. TU 2 silently ran TU 1's body (exit 50),
+// or trapped in FieldAccess when the two layouts differ.
+// aux_tu_local_member_call_two_tu.cpp is TU 1; this .in is TU 2.
+#include "aux_tu_local_member_call_shared.h"
+
+namespace {
+struct Tok {
+    const char* s;
+    int z;
+    int val() { return z; }
+};
+}  // namespace
+
+int main() {
+    Tok t;
+    t.s = "a";
+    t.z = 3;
+    Box<Tok> b;
+    b.m.z = 7;
+    if (getval(t) != 3) return 50;     // this TU's two-member Tok
+    if (b.run() != 70) return 51;      // class-template instance, ditto
+    if (counted(t) != 103) return 52;  // this instance's own static
+    if (counted(t) != 203) return 53;
+    if (side() != 4) return 54;        // TU 1's one-member Tok
+    return 42;
+}

@@ -5809,7 +5809,27 @@ void resolve_member_call(SymbolTable& st,
                 }
                 if (s->kind != ScopeKind::Class) break;  // ns / global
             }
-            if (block_local && !pin->name.empty()) {
+            // #1136 — the SAME argument one scope kind out: a class
+            // that is TU-LOCAL (`namespace { struct Tok … };`, a
+            // file-scope `static` class) is reachable by its bare name
+            // only from its OWN translation unit, but the lookup below
+            // asks from `scope` with no TU context — inside a template
+            // INSTANCE body every node carries the PRIMARY's
+            // `tu_index` (the shared header's), so #798's filter stands
+            // down and the merged bucket answers with whichever TU's
+            // `Tok` came first. `getval<$tu2::Tok>`'s `t.val()`
+            // therefore pinned `$tu1::Tok::val` — the instance KEY and
+            // the lowered parameter type were already right, only the
+            // member pin was wrong — and TU 2 silently ran TU 1's body
+            // (exit 50, or a FieldAccess trap when the layouts differ).
+            // The receiver's type node carries the correct per-instance
+            // answer (substitute's [E1] policy carries a Type pin
+            // across the template boundary, and the dump proves it:
+            // `(NameRef Tok -> Tok@4:13)` in one instance, `@2:13` in
+            // the other), so identity beats the name here for exactly
+            // the reason it does for a block-local class.
+            const bool tu_local = pin->tu_local_index != 0;
+            if ((block_local || tu_local) && !pin->name.empty()) {
                 class_d = pin;
                 // The pseudo-destructor path below reads the class's
                 // own name out of `class_path` (`~S` and `S` share a
