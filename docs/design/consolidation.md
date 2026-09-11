@@ -186,9 +186,40 @@ thirteen single-TU judges of the (b)(c)(d) review).
   `decltype(captured)`), #1441 (`auto**` under a capture). A POINTER local whose
   pointee did not lower is still silently untyped at the deref (a census gap,
   not correctness — a pointer has an honest by-value image).
-- **C6 — open by design.** The untyped census as a pre-`lower_to_ir` check needs
-  its precondition, NON-EXEMPT = 0 on cpplet's own src/, which (b)(c)(d) did not
-  reach (35 NON-EXEMPT in lower_stmt.cpp). Arm it when the census reads 0.
+- **C6 — open, precondition re-measured (2026-09-11 day, no server).** The
+  untyped census as a pre-`lower_to_ir` check was said to need NON-EXEMPT = 0
+  on cpplet's own src/. The day chain `day-0911-chain` (17 reviewed commits
+  above 02526d88, unlanded — the next server session's one job) drove own-src
+  from **8033** (7fc1c79f) to **14** (6 of 198 TUs; the census run from
+  INSIDE the chain — its std/ and its src/ — `run/local/cw/census-one-chain.sh`)
+  through nine family fixes, each an Opus fixer + an adversarial reviewer, each
+  at the root: A (`view_interface<value_type>` filed as a decoy — 92 % of the
+  count), B (void for a returnless `auto` body), C+D (deduction guides with
+  template-id defaults), F+H (std/string `#include "cstdint"` — the whole
+  `char_traits` `int_type` family of the corpus; a `BuiltinType auto` anchor),
+  G (ternary composite pointer / alias-template arm), E (every nested `return`
+  read, the first TOP-LEVEL one the reference, agreement modulo the canonical
+  key — three review rounds), I (a call through a reference receiver / a
+  function-pointer object), J (`initializer_list<auto*>` refused; `const auto*`
+  matches cv), L+M (an immediately-invoked lambda pinned; a decl+decl twin
+  collapsed), R (a bound-less array global no longer dropped); plus #1472 (the
+  `(T)-1` cast parse, two review rounds). The 14 sites, every one with an
+  issue: #1476 (`auto& bg = *p.children[*it]` through a `reverse_iterator`, 6),
+  #1487 (an alias inside a function-type template argument, 3), #1493
+  (`std::visit`'s `decltype` operand, 2), #1495 (a local lambda's deduced
+  return over an enum ternary, 2), #1488 (a functional cast ignoring the
+  source class's conversion function, 1). **What the day changed about the
+  precondition:** the census over the TEST CORPUS with the same binary
+  (`run/local/cw/census-corpus.sh`) reads **33 of 903 std tests** (regex 1205
+  sites each — a `basic_string<…const_iterator::value_type…>` decoy instance;
+  format / print 168 — `string_view` arguments inside string members; memory /
+  ranges — `elements_view::iterator`, `take_view::size`) and **27 of 1673** unit
+  tree_interp tests (#1496, one root per family) — a hard check would refuse
+  those programs, so C6 needs the corpus at 0 as well, behind the FULL std
+  gate on the server; own-src 0 alone is not it. Arm it from there. Two
+  measurement traps of the day, both filed: a census run with the chain's
+  BINARY but main's `std/` reads main's headers (std/ is guest source) — run it
+  from inside the chain; a MISSING input file prints an empty census (#1486).
   **C5's parked arm — #1120** likewise waits on the producer debt.
 - **#1409 round 2 — parked, reviewed ACCEPT.** Its unrelated-class reference
   refusal is right and fires on cpplet's own source: the chain carrying it

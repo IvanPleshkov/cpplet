@@ -397,6 +397,17 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
 6. **Promote the census to a check** — once the non-exempt count is 0, run it
    before `lower_to_ir` (src/compiler.cpp:1177). The 13 `validate_*` passes
    all run in the PRE segment, BEFORE `resolve_auto`, so none can host it.
+   The precondition is 0 on cpplet's own src/ AND on the test corpus (unit
+   tree_interp + std, `run/local/cw/census-corpus.sh <binary> <out> <dirs…>`):
+   a check refuses every program with a site, and on 2026-09-11 the corpus
+   still had them (#1496) when own-src was at 14 (docs/design/consolidation.md
+   §5). Three reading rules learned that day: an untyped range-for `__it_N` /
+   `__end_N` says only "the RANGE has no type" — read the cluster HEAD
+   (`__range`, or the variable it reads), never the iterator (family J's brief
+   blamed #1453 for two unrelated roots); a MISSING input file prints an empty
+   census — confirm a 0 with a non-empty dump (#1486); and `std/` is guest
+   source read at run time, so a census of a chain binary must run with the
+   chain's `std/` (`-I` the worktree's own), never main's.
 
 ## Risk
 
