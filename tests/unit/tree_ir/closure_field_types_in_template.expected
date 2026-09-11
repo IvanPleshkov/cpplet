@@ -3,13 +3,13 @@
     (Field u ?)
     (Methods operator() __lambda_0 operator= operator= ~__lambda_0))
   (Class __lambda_1
-    (Field u (Reference ?))
+    (Field u ?)
     (Methods operator() __lambda_1 operator= operator= ~__lambda_1))
   (Class __lambda_2
     (Field c ?)
     (Methods operator() __lambda_2 operator= operator= ~__lambda_2))
   (Class __lambda_3
-    (Field c (Reference ?))
+    (Field c ?)
     (Methods operator() __lambda_3 operator= operator= ~__lambda_3))
   (Class T
     (Field p (Int 32 signed))
@@ -42,7 +42,7 @@
     (Body
       (Block
         (Return
-          (Placeholder "member-access on non-class type: (Reference ?).p" @16:30)))))
+          (Placeholder "member-access on non-class type: <untyped>.p" @16:30)))))
   (Function __lambda_2::operator()
     (Returns (Int 32 signed))
     (Param this (Pointer (Struct __lambda_2)))
@@ -56,7 +56,7 @@
     (Body
       (Block
         (Return
-          (Placeholder "member-access on non-class type: (Reference ?).k" @25:34)))))
+          (Placeholder "member-access on non-class type: <untyped>.k" @25:34)))))
   (Function main
     (Returns (Int 32 signed))
     (Local a (Struct T))

@@ -2,6 +2,8 @@
 
 #include "parser/ast.h"   // `Module::synth_ast_nodes` destroys `::Node`s
 
+#include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 // Phase 0: TypeArena methods are stubs that return canonical pointers
@@ -65,7 +67,22 @@ TypePtr TypeArena::pointer_to(TypePtr pointee) {
     // Counted per REQUEST, not per fresh type: the arena interns, so
     // one `(Pointer ?)` serves every later caller and a per-mint count
     // would read 1 for a TU with hundreds of half-typed operands.
-    if (!pointee) ++half_pointer_minted;
+    // #1283 C2 (d) — an ARMED assertion. `lower_type`'s `PointerType`
+    // arm returns an honest null for a pointee that did not lower
+    // (C2 (c)), so nothing left in the compiler has a reason to ask
+    // for `(Pointer ?)`; a request for one is an internal invariant
+    // violation, not a user error, and silently interning the half-type
+    // is what let a whole family of consumers read "unknown" as "not a
+    // class" for months. The counter stays so the C2a census row
+    // (`[untyped] arena half-types minted`) keeps printing — it now
+    // reads 0 by construction.
+    if (!pointee) {
+        ++half_pointer_minted;
+        std::fprintf(stderr, "TypeArena::pointer_to: null pointee — C2 "
+                             "(#1283) forbids the `(Pointer ?)` half-type; "
+                             "the caller must propagate the null\n");
+        std::abort();
+    }
     for (const auto& t : owned_) {
         if (t->kind == TypeKind::Pointer && t->pointee == pointee) {
             return t.get();
@@ -90,7 +107,14 @@ TypePtr TypeArena::reference_to(TypePtr pointee, RefKind rk) {
         pointee = pointee->pointee;
     }
     const bool want_rvalue = rk == RefKind::RValue;
-    if (!pointee) ++half_reference_minted;   // per request (see pointer_to)
+    // #1283 C2 (d) — armed, for the same reason as `pointer_to` above.
+    if (!pointee) {
+        ++half_reference_minted;             // per request (see pointer_to)
+        std::fprintf(stderr, "TypeArena::reference_to: null pointee — C2 "
+                             "(#1283) forbids the `(Reference ?)` half-type; "
+                             "the declaration must refuse instead\n");
+        std::abort();
+    }
     for (const auto& t : owned_) {
         if (t->kind == TypeKind::Reference && t->pointee == pointee
             && t->ref_is_rvalue == want_rvalue) {

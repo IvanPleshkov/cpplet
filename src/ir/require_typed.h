@@ -103,6 +103,50 @@ IrNodePtr reject_if_untyped_by_address(Lowerer& lo, const IrNode& val,
 // Per-position tally of `require_typed` firings (the census reads it).
 const std::size_t* require_typed_counts();
 
+// ---------------------------------------------------------------- C2 (b)
+// #1283 — "this DECLARATION is a REFERENCE", read off the AST.
+//
+// Before C2 a reference whose pointee did not lower still minted a
+// `(Reference ?)` half-type, and the four declaration routes — a
+// `VarDecl`'s initializer, a `Param`, a closure capture `Field` and a
+// `Returns` — read the reference bit off THAT type. With the half-type
+// gone (C2 (c): `lower_type`'s Pointer/Reference arms return an honest
+// null, like the Array arm always did) the type is null, and the bit
+// read off it answers "not a reference" — which silently turns a
+// reference BINDING into a by-value COPY (`AddrOf` becomes
+// `LValueToRValue`; #1283 measured one test go 42 -> 50 with no
+// message at all). A reference is BOUND or REFUSED, never copied: so
+// the bit comes from the declaration itself, and a declaration that is
+// a reference whose type did not lower becomes a Placeholder here,
+// loud at lowering and a trap with #980's backtrace if reached.
+
+// The declaration's `ReferenceType` node, or null when the declaration
+// is not a reference. Peels `QualifiedType` (cv) exactly as
+// `lower_type` does, so `const T& r` answers the same as `T& r`.
+const ::Node* declared_reference_type(const ::Node* type_ast);
+
+// The core. `declared_reference` is the bit (from a `ReferenceType`
+// node, or from a by-ref lambda capture's own marker, which has no
+// type node at all); `lowered` is what `lower_type` produced; `what`
+// names the reference in the reason text. Null means "carry on".
+IrNodePtr refuse_unlowered_reference(Lowerer& lo, bool declared_reference,
+                                     TypePtr lowered,
+                                     const std::string& what,
+                                     const ::Node& src);
+
+// The AST form: reads the bit off `type_ast`, spells `what` from it,
+// and EXEMPTS a type that still contains a dependent name — that is an
+// uninstantiated primary's body scan, where nothing is expected to
+// lower and a refusal would be pure noise (the same ground the
+// `CPPLET_DBG_UNTYPED` census calls `PrimaryBody`).
+IrNodePtr refuse_unlowered_reference_type(Lowerer& lo,
+                                          const ::Node* type_ast,
+                                          TypePtr lowered,
+                                          const ::Node& src);
+
+// How many declarations the two above refused (the census prints it).
+std::size_t unlowered_reference_refusals();
+
 // Three-valued class-ness. `No` = a KNOWN type that is not a class;
 // `Yes` = a class, `cls` non-null; `Unknown` = no usable type, so the
 // question was not answered at all. `cls` is null unless `Yes`.

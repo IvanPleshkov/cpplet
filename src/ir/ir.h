@@ -1060,6 +1060,15 @@ struct GlobalVar {
 struct Function {
     std::string_view name;
     TypePtr return_type = nullptr;
+    // #1283 C2 (b) — the AST node the declared return type was lowered
+    // FROM. `return_type` alone can no longer answer "is the return a
+    // reference?": since C2 a reference whose pointee did not lower is
+    // an honest null rather than a `(Reference ?)` half-type, and the
+    // return route read the bind-vs-copy bit off exactly that. Null for
+    // every synthesised function (constructors, destructors, the
+    // implicit closure members) — those have no declared return type
+    // node and never declare a reference return.
+    const ::Node* ret_type_ast = nullptr;
     std::vector<std::unique_ptr<Variable>> params;
     // All locals, including those declared mid-body. Allocated up-
     // front so `VarRef` can point at them stably. `VarDecl` IR nodes

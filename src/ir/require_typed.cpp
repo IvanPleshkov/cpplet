@@ -98,6 +98,59 @@ IrNodePtr reject_if_untyped_by_address(Lowerer& lo, const IrNode& val,
 
 const std::size_t* require_typed_counts() { return g_require_typed_ct; }
 
+// ---------------------------------------------------------------- C2 (b)
+// #1283 — the declaration routes' reference bit. See require_typed.h.
+namespace {
+std::size_t g_unlowered_ref_refusals = 0;
+}  // namespace
+
+const ::Node* declared_reference_type(const ::Node* type_ast) {
+    // `lower_type` peels `QualifiedType` before it ever looks at the
+    // kind, so `const T&` has to answer the same as `T&` here or the
+    // two would disagree about the very same declaration.
+    while (type_ast && type_ast->kind == NodeKind::QualifiedType) {
+        type_ast = type_ast->children.empty() ? nullptr
+                                              : type_ast->children[0].get();
+    }
+    return (type_ast && type_ast->kind == NodeKind::ReferenceType)
+               ? type_ast : nullptr;
+}
+
+IrNodePtr refuse_unlowered_reference(Lowerer& lo, bool declared_reference,
+                                     TypePtr lowered,
+                                     const std::string& what,
+                                     const ::Node& src) {
+    if (lowered || !declared_reference) return nullptr;
+    ++g_unlowered_ref_refusals;
+    return lo.placeholder(
+        src, "reference to a type that did not lower: " + what);
+}
+
+IrNodePtr refuse_unlowered_reference_type(Lowerer& lo,
+                                          const ::Node* type_ast,
+                                          TypePtr lowered,
+                                          const ::Node& src) {
+    if (lowered) return nullptr;
+    const ::Node* ref = declared_reference_type(type_ast);
+    if (!ref) return nullptr;
+    // An uninstantiated primary's body: `T&` is SUPPOSED not to lower
+    // there, and every such declaration would refuse. The same ground
+    // the census exempts as `PrimaryBody`, asked of the type node
+    // itself rather than of the whole enclosing function, so a
+    // concrete declaration that happens to sit inside a template body
+    // still refuses.
+    if (tree_has_dependent_name_ref(*ref)) return nullptr;
+    std::string what = (!ref->children.empty() && ref->children[0])
+                           ? spell_ast_expr(*ref->children[0])
+                           : std::string("?");
+    what += (ref->punct_id == PunctuatorId::LogicalAnd) ? "&&" : "&";
+    return refuse_unlowered_reference(lo, true, nullptr, what, src);
+}
+
+std::size_t unlowered_reference_refusals() {
+    return g_unlowered_ref_refusals;
+}
+
 ClassOf class_of_operand(const IrNode& expr) {
     if (!expr.type) return ClassOf{ClassAnswer::Unknown, nullptr};
     if (expr.type->kind == TypeKind::Struct) {

@@ -2,8 +2,8 @@
 // `passed_by_address` class must lower to a Placeholder, never to a bitwise
 // image (`LValueToRValue (VarRef r)`) of an object the caller still owns.
 //
-// `Bad<C>` is never defined, so `typename Bad<C>::type&` does not resolve and
-// `r` gets `(Reference ?)` — while its INITIALIZER is perfectly good, so the
+// `Bad<C>` is never defined, so `typename Bad<C>::type` does not resolve and
+// `r` gets NO TYPE — while its INITIALIZER is perfectly good, so the
 // declaration lowers and the call is reached at run time. Before the fix
 // `take(r)` handed the callee an image of `h.v`: two owners of one `Box`,
 // with no diagnostic anywhere (the #977 double free, the #1018 shape).
@@ -19,7 +19,7 @@ template <class T> struct Bad;
 
 template <class C>
 void run(C& c) {
-    typename Bad<C>::type& r = c;
+    typename Bad<C>::type r = c;
     take(r);
 }
 
@@ -28,3 +28,14 @@ int main() {
     run(h);
     return 42;
 }
+
+// #1283 C2 (b) — VEHICLE NOTE (appended at the END on purpose: this
+// golden pins a trap's line:col, so nothing above `main` may move).
+// `r` used to be declared a REFERENCE (`typename Bad<C>::type& r = c;`)
+// and relied on the `(Reference ?)` half-type. Since C2 a reference
+// whose type does not lower is REFUSED at the declaration — it is bound
+// or refused, never silently copied — which would trap one Placeholder
+// EARLIER and stop this test pinning its own funnel. Dropping the `&`
+// keeps the untyped operand and the exact trap this file is about; the
+// reference refusal has its own pins (tree_ir/unlowered_ref_param_refused
+// and the four tree_ir `*_untyped_*` goldens).

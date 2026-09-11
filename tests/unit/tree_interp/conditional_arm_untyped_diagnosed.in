@@ -4,8 +4,8 @@
 // the caller still owns — the same rule #1023 already enforces at a
 // by-value parameter and at an aggregate element.
 //
-// `Bad<C>` is never defined, so `typename Bad<C>::type&` does not resolve
-// and `r` gets `(Reference ?)` — while its INITIALIZER is perfectly good,
+// `Bad<C>` is never defined, so `typename Bad<C>::type` does not resolve
+// and `r` gets NO TYPE — while its INITIALIZER is perfectly good,
 // so the declaration lowers and the conditional is reached at run time.
 // Before the fix the arm's target type was taken from the arm's OWN
 // (missing) type, so `own_conditional_arm` returned at its first line and
@@ -27,7 +27,7 @@ template <class T> struct Bad;
 
 template <class C>
 Box pick(C& c, bool t) {
-    typename Bad<C>::type& r = c;
+    typename Bad<C>::type r = c;
     return t ? r : Box{};
 }
 
@@ -38,3 +38,14 @@ int main() {
     (void)b;
     return 42;
 }
+
+// #1283 C2 (b) — VEHICLE NOTE (appended at the END on purpose: this
+// golden pins a trap's line:col, so nothing above `main` may move).
+// `r` used to be declared a REFERENCE (`typename Bad<C>::type& r = c;`)
+// and relied on the `(Reference ?)` half-type. Since C2 a reference
+// whose type does not lower is REFUSED at the declaration — it is bound
+// or refused, never silently copied — which would trap one Placeholder
+// EARLIER and stop this test pinning its own funnel. Dropping the `&`
+// keeps the untyped operand and the exact trap this file is about; the
+// reference refusal has its own pins (tree_ir/unlowered_ref_param_refused
+// and the four tree_ir `*_untyped_*` goldens).

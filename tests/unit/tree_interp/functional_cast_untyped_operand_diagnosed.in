@@ -10,7 +10,7 @@
 // conversion leg needs a KNOWN class.
 //
 // Same `Bad<C>` shape as tree_interp/conditional_arm_untyped_diagnosed
-// (#1044): `r` gets `(Reference ?)` while its initializer is fine, so the
+// (#1044): `r` gets NO TYPE while its initializer is fine, so the
 // body runs. Measured on cpplet.prefix: rc 50 — `int(r)` handed back a value
 // that is not `s.a` and not a diagnostic. Ill-formed for clang too (undefined
 // template 'Bad<S>'; and `int(S)` has no conversion), so this pins the
@@ -25,7 +25,7 @@ template <class T> struct Bad;
 
 template <class C>
 int val(C& c) {
-    typename Bad<C>::type& r = c;
+    typename Bad<C>::type r = c;
     return int(r);
 }
 
@@ -37,3 +37,14 @@ int main() {
     if (n != 7) return 50;   // 50 — the flattened restamp, no diagnostic
     return 42;
 }
+
+// #1283 C2 (b) — VEHICLE NOTE (appended at the END on purpose: this
+// golden pins a trap's line:col, so nothing above `main` may move).
+// `r` used to be declared a REFERENCE (`typename Bad<C>::type& r = c;`)
+// and relied on the `(Reference ?)` half-type. Since C2 a reference
+// whose type does not lower is REFUSED at the declaration — it is bound
+// or refused, never silently copied — which would trap one Placeholder
+// EARLIER and stop this test pinning its own funnel. Dropping the `&`
+// keeps the untyped operand and the exact trap this file is about; the
+// reference refusal has its own pins (tree_ir/unlowered_ref_param_refused
+// and the four tree_ir `*_untyped_*` goldens).

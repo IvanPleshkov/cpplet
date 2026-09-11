@@ -898,6 +898,32 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         std::move(v),
                         own_field_type_at(out->children.size()), src);
                 };
+                // #1283 C2 (b) — the closure `Field` declaration route.
+                // A by-ref capture has no `ReferenceType` node of its
+                // own: `cap.is_pack` IS the `&` (the per-kind flag
+                // overload, CLAUDE.md), so that is where the bit comes
+                // from. When the field did not lower, the two by-ref
+                // arms below used to fall to `own_capture_value` — a
+                // by-VALUE copy into a field the lambda then writes
+                // through, so the enclosing variable never sees the
+                // write (#1283 measured `lambda_capture_nested_class_
+                // type_template` go 42 -> 50 with no message). Refuse
+                // instead. Exempt an uninstantiated primary's body,
+                // where nothing is expected to lower — the same ground
+                // the `CPPLET_DBG_UNTYPED` census calls `PrimaryBody`,
+                // computed once for the whole capture list.
+                const bool in_primary_body =
+                    current_fn_ && current_fn_->ast_back
+                    && tree_has_dependent_name_ref(*current_fn_->ast_back);
+                auto refuse_unlowered_capture =
+                    [&](const Node& cap_src) -> IrNodePtr {
+                    if (in_primary_body) return nullptr;
+                    return refuse_unlowered_reference(
+                        *this, /*declared_reference=*/true, nullptr,
+                        std::string("captured ")
+                            + std::string(spell_ast_expr(cap_src)) + "&",
+                        cap_src);
+                };
                 std::size_t filled = 0;
                 for (const auto& cap_ptr : cap_list->children) {
                     if (!cap_ptr) continue;
@@ -1105,6 +1131,19 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 ++filled;
                                 continue;
                             }
+                            // #1283 C2 (b) — see `refuse_unlowered_
+                            // capture`: a by-ref init-capture whose
+                            // field type did not lower is refused, not
+                            // copied.
+                            if (!ref_t) {
+                                if (IrNodePtr refusal =
+                                        refuse_unlowered_capture(cap_name)) {
+                                    out->children.push_back(
+                                        std::move(refusal));
+                                    ++filled;
+                                    continue;
+                                }
+                            }
                         }
                         // #1045 — the initialiser's own value category
                         // decides copy vs move vs elision.
@@ -1229,12 +1268,22 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 TypePtr ref_t =
                                     own_field_type_at(
                                         out->children.size());
+                                IrNodePtr unlowered =
+                                    ref_t ? nullptr
+                                          : refuse_unlowered_capture(
+                                                cap_name);
                                 if (ref_t
                                     && ref_t->kind
                                          == TypeKind::Reference) {
                                     out->children.push_back(
                                         bind_ref(std::move(vr),
                                                   ref_t, n));
+                                } else if (unlowered) {
+                                    // #1283 C2 (b) — a by-ref capture
+                                    // whose field type did not lower
+                                    // is refused, never copied.
+                                    out->children.push_back(
+                                        std::move(unlowered));
                                 } else {
                                     out->children.push_back(
                                         own_capture_value(std::move(vr),

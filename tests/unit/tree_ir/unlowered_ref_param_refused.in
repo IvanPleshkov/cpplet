@@ -1,0 +1,33 @@
+// #1283 C2 (b) — a reference PARAMETER whose pointee does not lower.
+//
+// `Bad<C>` is never defined, so `typename Bad<C>::type&` resolves to
+// nothing and, since C2 (c), lowers to an honest null instead of the old
+// `(Reference ?)` half-type. `pass_arg` reads the bind-vs-copy bit off
+// exactly that type, so the caller now hands the callee a bitwise IMAGE
+// of a `Box` it still owns — two owners of one object, silently (#977).
+//
+// The DECLARATION still knows: the `ParamDecl` carries the
+// `ReferenceType` node. So the body opens with the refusal Placeholder
+// and the first call traps loudly instead.
+
+struct Box {
+    int* p;
+    ~Box() {}
+};
+
+template <class T> struct Bad;
+
+template <class C>
+void take(typename Bad<C>::type& r) { (void)r; }
+
+template <class C>
+void run(C& c) {
+    take<C>(c);
+}
+
+int main() {
+    Box h;
+    h.p = 0;
+    run(h);
+    return 42;
+}

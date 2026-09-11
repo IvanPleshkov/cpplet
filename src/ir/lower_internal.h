@@ -489,6 +489,11 @@ class Lowerer {
     friend IrNodePtr reject_if_untyped_by_address(
         Lowerer& lo, const IrNode& val, TypePtr target, TypePos pos,
         std::string_view what, const Node& src);
+    // C2 (b) of #1283 — the declaration routes' refusal mints its
+    // Placeholder the same way, on the same terms.
+    friend IrNodePtr refuse_unlowered_reference(
+        Lowerer& lo, bool declared_reference, TypePtr lowered,
+        const std::string& what, const Node& src);
 
 public:
     Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg)

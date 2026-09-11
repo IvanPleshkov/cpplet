@@ -1,0 +1,36 @@
+// #1283 C2 (c) — a POINTER local whose pointee does not lower.
+//
+// The companion of unlowered_ref_param_refused.in on the other arm C2
+// nulls. What changes here is the TYPE: `(Local q ?)` instead of the
+// old `(Pointer ?)` half-type, which answered `ClassAnswer::Unknown` to
+// every consumer that asked "is this a class?" and was indistinguishable
+// from a real pointer to a real class.
+//
+// What does NOT change is the by-value path, deliberately: a pointer,
+// unlike a reference, has an honest by-value image (an address is an
+// address whatever it points at), so copying one is never the silent
+// bind-becomes-copy that (b) had to refuse at the four reference
+// declaration routes. The dereference below is therefore still an
+// untyped `UnaryOp Deref` and NOT a Placeholder — this golden pins that
+// gap so a later step that closes it has to move this file on purpose.
+
+struct Box {
+    int* p;
+    ~Box() {}
+};
+
+template <class T> struct Bad;
+
+template <class C>
+void run(C& c) {
+    typename Bad<C>::type* q = 0;
+    (void)c;
+    (void)(*q);
+}
+
+int main() {
+    Box h;
+    h.p = 0;
+    run(h);
+    return 42;
+}

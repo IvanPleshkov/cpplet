@@ -14,11 +14,12 @@
   (Function __lambda_0::operator()
     (Returns (Int 32 signed))
     (Param this (Pointer (Struct __lambda_0)))
-    (Param x (Reference ?))
+    (Param x ?)
     (Body
       (Block
+        (Placeholder "reference to a type that did not lower: S&" @8:17)
         (Return
-          (Placeholder "member-call on non-class type: (Reference ?).w" @8:32)))))
+          (Placeholder "member-call on non-class type: <untyped>.w" @8:32)))))
   (Function main
     (Returns (Int 32 signed))
     (Body

@@ -1,0 +1,55 @@
+(Module
+  (Class Box
+    (Field p (Pointer (Int 32 signed)))
+    (Methods ~Box))
+  (Class Bad<Box>
+    (Methods ~Bad<Box>))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block)))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local h (Struct Box))
+    (Body
+      (Block
+        (VarDecl h)
+        (ExprStmt
+          (Assign
+            (FieldAccess Box.p
+              (VarRef h))
+            (IntConst 0)))
+        (ExprStmt
+          (Call run<Box>
+            (UnaryOp AddrOf
+              (VarRef h))))
+        (Return
+          (IntConst 42))
+        (Cleanup
+          (ExprStmt
+            (Call ~Box
+              (UnaryOp AddrOf
+                (VarRef h))))))))
+  (Function run<Box>
+    (Returns (Void))
+    (Param c (Reference (Struct Box)))
+    (Local q ?)
+    (Body
+      (Block
+        (VarDecl q
+          (IntConst 0))
+        (ExprStmt
+          (LValueToRValue
+            (VarRef c)))
+        (ExprStmt
+          (LValueToRValue
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef q))))))))
+  (Function Bad<Box>::~Bad<Box>
+    (Returns (Void))
+    (Param this (Pointer (Struct Bad<Box>)))
+    (Body
+      (Block)))
+  (Entry main))

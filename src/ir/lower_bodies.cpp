@@ -318,6 +318,33 @@ void Lowerer::lower_bodies() {
                 body->children = std::move(merged);
             }
         }
+        // #1283 C2 (b) — the `Param` declaration route, refused at the
+        // FUNCTION rather than at each of `pass_arg`'s 29 call sites:
+        // the caller's argument slot only knows the param's TYPE, and
+        // since C2 a reference parameter whose pointee did not lower
+        // has no type at all — so `pass_arg` reads "not a reference"
+        // and hands the callee a bitwise IMAGE of an object the caller
+        // still owns (the #977 double free, silent). The declaration
+        // itself still knows: the `ReferenceType` node is right there
+        // on the `ParamDecl`. A body whose parameter cannot be bound
+        // cannot run correctly, so it opens with the refusal and traps
+        // with #980's backtrace at the first call instead. One is
+        // enough to be loud; a dependent parameter type in an
+        // uninstantiated primary is exempt inside the helper.
+        if (body && body->kind == IrKind::Block) {
+            for (const auto& pv : job.fn->params) {
+                if (!pv || pv->type || !pv->ast_back) continue;
+                if (pv->ast_back->kind != NodeKind::ParamDecl
+                    || pv->ast_back->children.empty()) continue;
+                IrNodePtr refusal = refuse_unlowered_reference_type(
+                    *this, pv->ast_back->children[0].get(), pv->type,
+                    *pv->ast_back);
+                if (!refusal) continue;
+                body->children.insert(body->children.begin(),
+                                      std::move(refusal));
+                break;
+            }
+        }
         job.fn->body = std::move(body);
     }
     bodies_lowered_upto_ = pending_bodies_.size();

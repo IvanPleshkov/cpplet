@@ -2451,6 +2451,16 @@ void Lowerer::verify_typed_operands() {
         std::fprintf(stderr, "[untyped] require_typed refused %-18s = %zu\n",
                      pos_name(static_cast<TypePos>(i)), rq[i]);
     }
+    // C2 (b): declarations the REFERENCE route refused — the other half
+    // of the same trade. Every one of these used to be a `(Reference ?)`
+    // half-type that silently became a by-value COPY, so this row and
+    // the `arena half-types minted` row below move together: what leaves
+    // one arrives in the other.
+    if (std::size_t ur = unlowered_reference_refusals()) {
+        std::fprintf(stderr,
+                     "[untyped] unlowered-reference declarations refused"
+                     " = %zu\n", ur);
+    }
     // C2: half-types the arena still mints for callers OTHER than
     // `lower_type`'s Pointer / Reference arms (those return an honest
     // null now). Non-zero rows name the producers left to retire.

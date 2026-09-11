@@ -44,12 +44,11 @@
     (Returns (Struct Box))
     (Param c (Reference (Struct Box)))
     (Param t (Bool))
-    (Local r (Reference ?))
+    (Local r ?)
     (Body
       (Block
         (VarDecl r
-          (UnaryOp AddrOf
-            (VarRef c)))
+          (Placeholder "reference to a type that did not lower: Bad<...>::type&" @24:14))
         (Return
           (Ternary
             (LValueToRValue

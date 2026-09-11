@@ -5,6 +5,14 @@
 // sibling was stored as an aliased image (this program returned 50).
 // The SIBLING of an untyped arm. `r` has no type; `other` is a perfectly
 // good Box lvalue. Selecting `other` must COPY it into the result object.
+//
+// #1283 C2 (b) — the vehicle used to declare `r` a REFERENCE
+// (`typename Bad<C>::type& r = c;`). A reference whose type does not
+// lower is now REFUSED at the declaration (it is bound or refused, never
+// silently copied), which would trap before the conditional is reached.
+// Dropping the `&` keeps exactly what this test pins — an untyped
+// conditional ARM next to a typed sibling, `require_typed refused
+// conditional-arm = 1` on both binaries — with no half-type minted.
 struct Box {
     int* p;
     Box() { p = new int(1); }
@@ -14,7 +22,7 @@ struct Box {
 template <class T> struct Bad;
 template <class C>
 Box pick(C& c, Box& other, bool t) {
-    typename Bad<C>::type& r = c;
+    typename Bad<C>::type r = c;
     return t ? r : other;
 }
 int main() {

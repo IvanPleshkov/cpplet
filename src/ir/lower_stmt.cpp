@@ -1829,6 +1829,21 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
     // the elided return object. Before B7 they sat in the enclosing
     // block's frame and died there — the same moment, one frame up.
     FullExprFrame frame(*this, FrameKind::FullExpr);
+    // #1283 C2 (b) — the `Returns` declaration route. `ret_is_ref`
+    // further down reads the bind-vs-copy bit off `return_type`; with
+    // C2's honest null a reference return whose pointee did not lower
+    // answers "not a reference" and the returned object is COPIED out
+    // of a function that promised to hand back a reference to it. The
+    // bit comes from the declared return type's AST node instead, and
+    // an unlowered reference return refuses here.
+    if (!n.children.empty() && n.children[0] && current_fn_) {
+        if (IrNodePtr refusal = refuse_unlowered_reference_type(
+                *this, current_fn_->ret_type_ast, current_fn_->return_type,
+                n)) {
+            out->children.push_back(std::move(refusal));
+            return out;
+        }
+    }
     if (!n.children.empty() && n.children[0]) {
         // Brace-elided return: `return {a, b};` against a function
         // returning a class type T is copy-list-initialisation of T
@@ -4449,7 +4464,20 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     }
     auto out = make_node(IrKind::VarDecl, n);
     out->var_ref = v_ptr;
-    if (n.children.size() >= 3 && n.children[2]) {
+    // #1283 C2 (b) — the first of the four DECLARATION routes. `is_ref`
+    // below reads "this is a reference" off `v_ptr->type`; with C2's
+    // honest null in place of the old `(Reference ?)` half-type that
+    // answers "no", and the initializer would be COPIED into a slot
+    // that is supposed to BIND (`AddrOf` -> `LValueToRValue`, silently).
+    // A reference is bound or refused: the bit comes from the declared
+    // type's AST node, and an unlowered one refuses here, before any of
+    // the conversion machinery below runs on a target type that does
+    // not exist.
+    IrNodePtr unlowered_ref = refuse_unlowered_reference_type(
+        *this, n.children[0].get(), v_ptr->type, n);
+    if (unlowered_ref) {
+        out->children.push_back(std::move(unlowered_ref));
+    } else if (n.children.size() >= 3 && n.children[2]) {
         // `std::initializer_list<T> il = {…}` — we have no
         // backing-storage synthesis at the IR level yet, so a
         // multi-element brace init would land as a placeholder.

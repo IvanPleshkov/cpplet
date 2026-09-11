@@ -32,13 +32,12 @@
   (Function run<Box>
     (Returns (Void))
     (Param c (Reference (Struct Box)))
-    (Local r (Reference ?))
+    (Local r ?)
     (Local w (Struct Wrap))
     (Body
       (Block
         (VarDecl r
-          (UnaryOp AddrOf
-            (VarRef c)))
+          (Placeholder "reference to a type that did not lower: Bad<...>::type&" @21:14))
         (Block
           (VarDecl w)
           (ExprStmt

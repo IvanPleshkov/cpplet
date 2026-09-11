@@ -2087,6 +2087,11 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     fn->constraint_satisfied = req_satisfied;
     fn->constraint_dependent = req_dependent;
     fn->return_type = lower_type(*fn_ast.children[0]);
+    // #1283 C2 (b) — keep the node the return type came from: the
+    // `Returns` declaration route reads "is this a reference?" off it,
+    // not off `return_type`, which is null for a reference whose
+    // pointee did not lower.
+    fn->ret_type_ast = fn_ast.children[0].get();
     fn->is_constexpr = mods.is_constexpr;
     fn->is_consteval = mods.is_consteval;
     fn->is_inline    = mods.is_inline;

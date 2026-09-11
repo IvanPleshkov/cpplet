@@ -364,10 +364,14 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 default:                 return nullptr;
             }
         }
-        case NodeKind::PointerType:
-            return t.children.empty()
-                ? nullptr
-                : a.pointer_to(lower_type(*t.children[0]));
+        case NodeKind::PointerType: {
+            // C2 (docs/design/consolidation/untyped.md): a pointee
+            // that did not lower is an honest null, never a `(Pointer
+            // ?)` half-type.
+            if (t.children.empty()) return nullptr;
+            TypePtr inner = lower_type(*t.children[0]);
+            return inner ? a.pointer_to(inner) : nullptr;
+        }
         case NodeKind::FunctionType: {
             // `R(Args...)` — mapped to a Function-kind type. The
             // typical containing shape is `Pointer(Function(...))`
@@ -425,12 +429,16 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // this is where it becomes part of the IR type's identity.
             // Every consumer that used to peek back at the ParamDecl
             // AST now reads the type instead.
-            return t.children.empty()
-                ? nullptr
-                : a.reference_to(lower_type(*t.children[0]),
-                                 t.punct_id == PunctuatorId::LogicalAnd
-                                     ? RefKind::RValue
-                                     : RefKind::LValue);
+            {
+                // C2: same rule as PointerType — no `(Reference ?)`.
+                if (t.children.empty()) return nullptr;
+                TypePtr inner = lower_type(*t.children[0]);
+                if (!inner) return nullptr;
+                return a.reference_to(inner,
+                                      t.punct_id == PunctuatorId::LogicalAnd
+                                          ? RefKind::RValue
+                                          : RefKind::LValue);
+            }
         case NodeKind::ArrayType: {
             if (t.children.size() < 2) return nullptr;
             TypePtr elem = lower_type(*t.children[0]);

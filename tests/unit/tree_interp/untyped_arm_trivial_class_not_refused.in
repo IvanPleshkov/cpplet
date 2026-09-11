@@ -8,9 +8,14 @@
 // with a Placeholder.
 //
 // Same untyped shape as the #1044 test: `Bad<C>` is never defined, so
-// `typename Bad<C>::type&` does not resolve and `r` gets `(Reference ?)`,
-// while its initializer is fine, so the declaration lowers and the
-// conditional is reached at run time. If a future step hoists the guard
+// `typename Bad<C>::type` does not resolve and `r` has NO type, while its
+// initializer is fine, so the declaration lowers and the conditional is
+// reached at run time. (Before #1283 C2 the vehicle spelled `r` a
+// REFERENCE and relied on the `(Reference ?)` half-type; a reference
+// whose type does not lower is now refused at the declaration, so the
+// `&` is gone and the arm is untyped by VALUE — the funnel's question,
+// "is this class passed by address?", is unchanged.) If a future step
+// hoists the guard
 // ahead of the by-address gate inside `own_into`, this program starts
 // failing with a `conditional operand of Plain: argument has no type (r)`
 // Placeholder trap (exit 1) instead of running.
@@ -23,7 +28,7 @@ template <class T> struct Bad;
 
 template <class C>
 Plain pick(C& c, bool t) {
-    typename Bad<C>::type& r = c;
+    typename Bad<C>::type r = c;
     return t ? r : Plain{7};
 }
 

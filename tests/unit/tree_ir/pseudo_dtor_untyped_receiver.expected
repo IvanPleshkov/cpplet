@@ -42,12 +42,11 @@
   (Function destroy<Box>
     (Returns (Void))
     (Param c (Reference (Struct Box)))
-    (Local r (Reference ?))
+    (Local r ?)
     (Body
       (Block
         (VarDecl r
-          (UnaryOp AddrOf
-            (VarRef c)))
+          (Placeholder "reference to a type that did not lower: Bad<...>::type&" @17:14))
         (ExprStmt
           (Placeholder "pseudo-destructor receiver: argument has no type (r.Box(...))" @18:5)))))
   (Function Bad<Box>::~Bad<Box>

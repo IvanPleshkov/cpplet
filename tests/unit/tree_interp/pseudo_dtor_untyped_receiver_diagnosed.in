@@ -8,8 +8,8 @@
 // since #979 ("member-call on non-class type"); this was the one exit that
 // swallowed the same evidence.
 //
-// `Bad<C>` is never defined, so `typename Bad<C>::type&` does not resolve and
-// `r` gets `(Reference ?)` while its initializer is fine, so the body is
+// `Bad<C>` is never defined, so `typename Bad<C>::type` does not resolve and
+// `r` gets NO TYPE while its initializer is fine, so the body is
 // reached at run time. Measured on cpplet.prefix: rc 50 — `v` was still 0,
 // i.e. `~Box` never ran. THIS program is not well-formed C++ either (clang:
 // implicit instantiation of undefined template 'Bad<Box>'), exactly as in
@@ -25,7 +25,7 @@ template <class T> struct Bad;
 
 template <class C>
 void destroy(C& c) {
-    typename Bad<C>::type& r = c;
+    typename Bad<C>::type r = c;
     r.~Box();
 }
 
@@ -37,3 +37,14 @@ int main() {
     if (v != 1) return 50;   // 50 — the destructor was silently skipped
     return 42;
 }
+
+// #1283 C2 (b) — VEHICLE NOTE (appended at the END on purpose: this
+// golden pins a trap's line:col, so nothing above `main` may move).
+// `r` used to be declared a REFERENCE (`typename Bad<C>::type& r = c;`)
+// and relied on the `(Reference ?)` half-type. Since C2 a reference
+// whose type does not lower is REFUSED at the declaration — it is bound
+// or refused, never silently copied — which would trap one Placeholder
+// EARLIER and stop this test pinning its own funnel. Dropping the `&`
+// keeps the untyped operand and the exact trap this file is about; the
+// reference refusal has its own pins (tree_ir/unlowered_ref_param_refused
+// and the four tree_ir `*_untyped_*` goldens).
