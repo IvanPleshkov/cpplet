@@ -1,0 +1,63 @@
+// #1411 — the out-of-line definition of a NAMESPACE-scope function
+// (`int ns::g(int) { … }`) reached `collect_one_function`'s out-of-line
+// MEMBER branch, found no Class for the qualifier, and was dropped from
+// the IR entirely: no Function, no body, no diagnostic. Every call
+// stayed pinned to the body-less declaration and trapped at run time
+// with "function 'g' has no body". All four shapes below traps before
+// the fix; the class-member one (check 4) is the control that must keep
+// working — its qualifier names a TYPE, not a namespace.
+namespace ns {
+int g(int);
+}
+
+int ns::g(int v) { return v + 1; }
+
+// A namespace REOPENED in a second block: with two declarations of `g`
+// the resolver pins neither the QualifiedName nor its `ns` component,
+// so the namespace-ness of the qualifier has to be re-derived by
+// lookup. This is the single-TU twin of the `--program` merge shape.
+namespace deep {
+namespace inner {
+int twice(int);
+}
+}
+namespace deep {
+namespace inner {
+int twice(int);
+}
+}
+
+int deep::inner::twice(int v) { return v * 2; }
+
+// An overload set declared in a namespace and defined out of line: the
+// two definitions must stay distinct functions.
+namespace ov {
+int pick(int);
+int pick(double);
+}
+
+int ov::pick(int v) { return v + 1; }
+int ov::pick(double) { return 20; }
+
+// Control — an out-of-line MEMBER of a class that itself lives in a
+// namespace. Its qualifier is a type, so it must keep taking the
+// class path unchanged.
+namespace cls {
+struct C {
+    int x;
+    int m();
+};
+}
+
+int cls::C::m() { return x; }
+
+int main() {
+    if (ns::g(41) != 42) return 50;              // 1. plain out-of-line def
+    if (deep::inner::twice(21) != 42) return 51; // 2. reopened namespace
+    if (ov::pick(41) != 42) return 52;           // 3. overload set, int arm
+    if (ov::pick(1.0) != 20) return 53;          // 4. overload set, double arm
+    cls::C c;
+    c.x = 42;
+    if (c.m() != 42) return 54;                  // 5. class member control
+    return 42;
+}

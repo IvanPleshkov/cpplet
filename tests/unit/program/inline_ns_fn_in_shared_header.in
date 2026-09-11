@@ -1,0 +1,15 @@
+// #1411 round 2 — TU 2; see aux_1411r2_inline_ns_hdr.cpp. On the base
+// binary the out-of-line `inline int ns::f(int)` was dropped from the
+// IR by the out-of-line MEMBER branch of `collect_one_function` and
+// every call trapped with "function 'f' has no body"; clang links and
+// runs this at 42.
+namespace ns { inline int f(int); }
+inline int ns::f(int v) { return v + 1; }
+
+int tu1();
+
+int main() {
+    if (ns::f(41) != 42) return 50;   // 1. this TU's call
+    if (tu1() != 42) return 51;       // 2. the other TU's call
+    return 42;
+}

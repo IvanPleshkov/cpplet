@@ -1,0 +1,23 @@
+// #1411 round 2 — [namespace.def]/8: a name declared in an INLINE
+// namespace is also a member of the ENCLOSING namespace, so a function
+// declared in `a::v1` may be defined as `int a::g(int) { … }`. Two
+// things have to line up for this to run: `collect_one_function` must
+// collect the out-of-line namespace definition at all (#1411 part 1 —
+// before it, the definition was dropped and the call trapped with
+// "function 'g' has no body"), and the entity identity this issue gave
+// `ir::Function` must read `a` and `a::v1` as ONE home namespace, or
+// the definition would be a second entity and the declaration would
+// stay body-less. clang accepts and exits 42.
+namespace a {
+inline namespace v1 {
+int g(int);
+}
+}
+
+int a::g(int v) { return v + 1; }
+
+int main() {
+    if (a::g(41) != 42) return 50;       // 1. through the enclosing ns
+    if (a::v1::g(41) != 42) return 51;   // 2. through the inline ns
+    return 42;
+}

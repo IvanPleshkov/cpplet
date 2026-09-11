@@ -1,0 +1,4 @@
+# #1411 round 2 — the aux TU precedes the .in file in argv, so it is
+# TU 1 and this test's .in is TU 2.
+--program
+tests/unit/program/aux_1411r2_inline_ns_hdr.cpp

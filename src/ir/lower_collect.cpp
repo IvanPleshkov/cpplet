@@ -1118,21 +1118,40 @@ const Node* Lowerer::find_classbody(const Node& cd) {
 
 void Lowerer::collect_functions(const Node& n) {
     switch (n.kind) {
-        case NodeKind::Root:
+        case NodeKind::Root: {
+            // #1411 — track WHICH namespace the walk is inside, so a
+            // free function collected here can record the scope its
+            // name lives in (`Function::home_scope`).
+            Scope* saved_ns = collect_ns_scope_;
+            collect_ns_scope_ = &st_.root();
+            for (const auto& c : n.children) {
+                if (c) collect_functions(*c);
+            }
+            collect_ns_scope_ = saved_ns;
+            return;
+        }
         case NodeKind::NamespaceBody:
             for (const auto& c : n.children) {
                 if (c) collect_functions(*c);
             }
             return;
-        case NodeKind::NamespaceDecl:
+        case NodeKind::NamespaceDecl: {
             // Anonymous namespaces keep the body at children[0] —
             // scan by kind (see collect_classes).
+            // #1411 — the namespace's own scope is keyed on the
+            // NamespaceDecl (see `collect_globals`'s note below); a
+            // namespace the symbol table doesn't know keeps the
+            // enclosing value rather than inventing one.
+            Scope* saved_ns = collect_ns_scope_;
+            if (Scope* s = st_.scope_for(&n)) collect_ns_scope_ = s;
             for (const auto& c : n.children) {
                 if (c && c->kind == NodeKind::NamespaceBody) {
                     collect_functions(*c);
                 }
             }
+            collect_ns_scope_ = saved_ns;
             return;
+        }
         case NodeKind::DeclModifierList:
             if (const Node* w = wrapped_decl(n)) {
                 DeclMods mods = collect_mods(n);
@@ -1450,11 +1469,99 @@ bool same_param_shapes(const Node* a, const Node* b) {
     return true;
 }
 
+// #1411 — is the qualifier of a QualifiedName declarator a NAMESPACE
+// rather than a class? `int ns::g(A& a) { … }` — the out-of-line
+// definition of a namespace-scope function — carries the same
+// `QualifiedName(ns, g)` shape an out-of-line MEMBER definition does,
+// and only the kind of the component before the leaf tells them apart.
+// The resolver usually pins that component (`--dump-resolved-ast` shows
+// `NameRef ns -> ns@1:1`), but not always: a namespace REOPENED in a
+// second block — the shape every `--program` merge of two TUs that both
+// include the declaring header produces — leaves the whole
+// `QualifiedName` unpinned, so the fallback re-derives the kind by
+// looking the qualifier path up. A qualifier that names a TYPE is never
+// reported as a namespace, so the out-of-line MEMBER path below keeps
+// every shape it had.
+// `home` is set to the namespace's own scope when it is known — that
+// is the entity's identity for `Function::home_scope`.
+bool qualifier_is_namespace(const Node& qname, SymbolTable& st,
+                            Scope* from, Scope** home) {
+    auto take_home = [&](const Declaration* d) {
+        if (home && d && d->introduced_scope) *home = d->introduced_scope;
+    };
+    if (qname.children.size() < 2) return false;
+    const Node* q = qname.children[qname.children.size() - 2].get();
+    if (!q || q->kind != NodeKind::NameRef) return false;
+    if (const Declaration* d = q->resolved_decl) {
+        if (d->kind == DeclKind::Namespace) { take_home(d); return true; }
+        if (d->kind == DeclKind::Type) return false;
+    }
+    LookupRequest req;
+    for (std::size_t i = 0; i + 1 < qname.children.size(); ++i) {
+        const Node* c = qname.children[i].get();
+        if (!c || c->kind != NodeKind::NameRef) return false;
+        req.path.push_back(c->text);
+    }
+    if (req.path.empty()) return false;
+    req.from_scope = from ? from : &st.root();
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any()) return false;
+    bool saw_namespace = false;
+    for (const Declaration* d : res.candidates) {
+        if (!d) continue;
+        if (d->kind == DeclKind::Type) return false;
+        if (d->kind == DeclKind::Namespace) {
+            saw_namespace = true;
+            take_home(d);
+        }
+    }
+    return saw_namespace;
+}
+
 }  // namespace
 
 void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::DeclMods mods) {
     if (fn_ast.children.size() < 3) return;
-    const Node& name_n = *fn_ast.children[1];
+    const Node* name_p = fn_ast.children[1].get();
+    if (!name_p) return;
+    // #1411 — an out-of-line definition of a NAMESPACE-scope function
+    // (`namespace ns { int g(A&); }` + `int ns::g(A& a) { … }`, the
+    // shape every `--program` link and every header/impl split writes)
+    // reaches here with a `QualifiedName` declarator whose qualifier is
+    // the NAMESPACE. The out-of-line branch below binds class members
+    // only: `class_for_qualifier` found no Class, and the branch's
+    // "couldn't bind" fall-through `return` dropped the definition from
+    // the IR ENTIRELY — no Function, no body, no diagnostic — so the
+    // call stayed pinned to the body-less declaration and the run died
+    // with "function 'g' has no body". Such a definition is nothing but
+    // an ordinary namespace-scope function definition written outside
+    // the namespace's braces: strip the qualifier and collect it
+    // exactly as an in-namespace `int g(A& a) { … }` is collected. The
+    // declaration's body-less Function and this one then sit side by
+    // side under the same name+signature, which is the shape
+    // `prefer_definition_over_declaration` (CB-167, bind_callsites.cpp)
+    // already resolves at every call site — including a call from
+    // ANOTHER TU under `--program`, whose own declaration is a third
+    // body-less twin.
+    // #1411 — set when the declarator below is an out-of-line
+    // NAMESPACE-scope definition: the entity's home is the namespace
+    // the qualifier NAMES, not the scope the definition is written in.
+    bool out_of_line_namespace_fn = false;
+    Scope* qualified_ns_scope = nullptr;
+    if (name_p->kind == NodeKind::QualifiedName
+        && !name_p->children.empty()
+        && name_p->children.back()
+        && (name_p->children.back()->kind == NodeKind::NameRef
+            || name_p->children.back()->kind == NodeKind::OperatorName)
+        && qualifier_is_namespace(*name_p, st_,
+                                  current_scope_ ? current_scope_
+                                                 : &st_.root(),
+                                  &qualified_ns_scope)) {
+        name_p = name_p->children.back().get();
+        out_of_line_namespace_fn = true;
+    }
+    const Node& name_n = *name_p;
     // #1053 — `T& C::operator=(const C&) = default;`. Unlike the ctor
     // and dtor forms, this one already FOLDS: `func-decl` claims it and
     // stamps `is_defaulted`, but it lands at namespace scope as a
@@ -1965,6 +2072,18 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
 
     auto fn = std::make_unique<Function>();
     fn->name = fn_name;
+    // #1411 — a FREE function's identity is its name PLUS the namespace
+    // that name lives in. For an out-of-line definition that is the
+    // namespace the qualifier named (the definition is written outside
+    // its braces); otherwise it is the namespace the collect walk is
+    // inside. Members leave it null: `owning_class` discriminates them
+    // already, and a function collected outside the namespace walk
+    // (a template instance, a synthesised member) leaves it null too,
+    // which every consumer reads as "not known".
+    if (!owning) {
+        fn->home_scope = out_of_line_namespace_fn ? qualified_ns_scope
+                                                  : collect_ns_scope_;
+    }
     fn->constraint_satisfied = req_satisfied;
     fn->constraint_dependent = req_dependent;
     fn->return_type = lower_type(*fn_ast.children[0]);

@@ -1,0 +1,5 @@
+# Extra args precede the .in file in argv, so aux_1411_free_fn_decl.cpp
+# is TU 1 (declarations + the calls) and this test's .in is TU 2 (the
+# definitions). #1411.
+--program
+tests/unit/program/aux_1411_free_fn_decl.cpp

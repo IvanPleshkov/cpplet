@@ -1,6 +1,7 @@
 #include "ir/lower_internal.h"
 
 #include "ir/arith_conv.h"
+#include "ir/callable_select.h"
 #include "semantics/canonical_name.h"
 
 // Expression lowering.
@@ -2398,7 +2399,14 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
         if (d->kind == DeclKind::Function && d->ast_node) {
             auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
             if (it != fn_ast_to_ir_.end()) {
-                Function* target = it->second;
+                // #1411 — the name may be pinned to the body-less
+                // DECLARATION while the definition lives further down
+                // the TU (or, under `--program`, in another TU). A
+                // direct call already redirects (CB-167); the decayed
+                // pointer must too, or the indirect call traps with
+                // "function 'f' has no body".
+                Function* target =
+                    prefer_definition_over_declaration(it->second);
                 auto out = make_node(IrKind::FuncAddr, n);
                 out->callee = target;
                 std::vector<TypePtr> param_types;
@@ -2447,6 +2455,80 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
     if (auto picked = select_overload_by_target(n, res.candidates)) {
         return picked;
     }
+    // #1411 — a function DECLARED and then DEFINED is ONE entity, but
+    // collection gives each spelling its own `ir::Function` (CB-167),
+    // so ordinary lookup hands back one candidate per DECLARATION and
+    // `resolved_decl` stays null because the resolver reads the set as
+    // ambiguous. Taking the name in expression position (`&fp`,
+    // `int (*p)() = fp;`) then reached the Placeholder below and
+    // trapped, while a direct CALL to the same name linked fine — the
+    // everyday two-TU shape under `--program`, where TU1's declaration
+    // and TU2's definition are two twins of one function.
+    //
+    // "One entity" is PROVED here, never guessed (round 1 of this fix
+    // was rejected for guessing): every candidate must be a function
+    // whose IR twin is `same_signature` — which since this issue
+    // compares the HOME NAMESPACE, so `a::g` and `b::g` are two
+    // entities — AND carry the same return type, which `same_signature`
+    // deliberately does not compare (it is not part of a C++
+    // signature), AND at most one of them may be a DEFINITION, because
+    // two bodies for one signature is an ODR violation, not an entity.
+    // Anything short of that keeps the pre-#1411 behaviour: the
+    // Placeholder below, i.e. a loud trap rather than a silent pick.
+    //
+    // This runs AFTER the [over.over] arm above on purpose: when the
+    // context supplies a target type, [over.over] is the standard's
+    // answer and it discriminates on the full function type (return
+    // type included), so `int (*p)(int) = &rt;` over `a::rt`/`b::rt`
+    // must reach it first.
+    if (res.candidates.size() > 1) {
+        Function* pick = nullptr;
+        bool one_entity = true;
+        bool saw_definition = false;
+        for (const Declaration* c : res.candidates) {
+            if (!c || c->kind != DeclKind::Function || !c->ast_node) {
+                one_entity = false;
+                break;
+            }
+            auto it = fn_ast_to_ir_.find(NodeKey{c->ast_node});
+            if (it == fn_ast_to_ir_.end() || !it->second) {
+                one_entity = false;
+                break;
+            }
+            Function* f = it->second;
+            if (f == pick) continue;
+            const bool is_def = callable_select::is_definition(*f);
+            if (!pick) {
+                pick = f;
+                saw_definition = is_def;
+                continue;
+            }
+            if (!callable_select::same_signature(*pick, *f)
+                || pick->return_type != f->return_type
+                || (is_def && saw_definition)) {
+                one_entity = false;
+                break;
+            }
+            if (is_def) {
+                pick = f;
+                saw_definition = true;
+            }
+        }
+        if (one_entity && pick) {
+            Function* target = prefer_definition_over_declaration(pick);
+            auto out = make_node(IrKind::FuncAddr, n);
+            out->callee = target;
+            std::vector<TypePtr> param_types;
+            param_types.reserve(target->params.size());
+            for (const auto& pv : target->params) {
+                if (pv) param_types.push_back(pv->type);
+            }
+            TypePtr fn_t = module_->types.function_of(
+                target->return_type, std::move(param_types));
+            out->type = module_->types.pointer_to(fn_t);
+            return out;
+        }
+    }
     // #979 — name the identifier and whether lookup found candidates
     // it couldn't pick between, or nothing at all, instead of a bare
     // bucket.
@@ -2471,6 +2553,7 @@ IrNodePtr Lowerer::select_overload_by_target(
     if (!want || want->kind != TypeKind::Function) return nullptr;
 
     Function* pick = nullptr;
+    bool saw_definition = false;
     for (const Declaration* d : cands) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
         auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
@@ -2490,12 +2573,44 @@ IrNodePtr Lowerer::select_overload_by_target(
         if (cand_t != want) continue;
         // Two DIFFERENT functions with the same signature means the
         // target doesn't disambiguate; leave the Placeholder in place
-        // rather than picking arbitrarily. (A redeclaration of the
-        // same function maps to the same `Function*` and is fine.)
-        if (pick && pick != cand) return nullptr;
+        // rather than picking arbitrarily.
+        //
+        // #1411 — the parenthesised claim this used to carry ("a
+        // redeclaration of the same function maps to the same
+        // `Function*`") is FALSE: a declaration and its definition
+        // collect into two Functions sharing one signature, which is
+        // exactly what CB-167's `prefer_definition_over_declaration`
+        // exists to reconcile. So `int ov(int); int ov(double);`
+        // followed by both definitions made `&ov` with a target type
+        // read as ambiguous — four candidates, two per signature — and
+        // trapped. Twins of ONE entity are not an ambiguity; keep the
+        // definition among them. Being twins is PROVED, not assumed:
+        // `same_signature` compares the home namespace (so a::g and
+        // b::g stay two entities), the `cand_t == want` test above has
+        // already pinned the return type, and two DEFINITIONS of one
+        // signature is an ODR violation rather than an entity — each
+        // of those refuses and leaves the Placeholder, which is what
+        // the pre-#1411 compiler did.
+        if (pick && pick != cand) {
+            if (!callable_select::same_signature(*pick, *cand)
+                || (saw_definition
+                    && callable_select::is_definition(*cand))) {
+                return nullptr;
+            }
+            if (callable_select::is_definition(*cand)) {
+                pick = cand;
+                saw_definition = true;
+            }
+            continue;
+        }
         pick = cand;
+        saw_definition = callable_select::is_definition(*cand);
     }
     if (!pick) return nullptr;
+    // The pick may still be the body-less declaration when the
+    // definition sits later in the TU (or in another TU under
+    // `--program`) — same redirect the direct-call path does.
+    pick = prefer_definition_over_declaration(pick);
 
     auto out = make_node(IrKind::FuncAddr, n);
     out->callee = pick;

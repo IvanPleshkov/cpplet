@@ -291,7 +291,8 @@ bool is_definition(const Function& fn);
 
 // Do these two Functions stand for the SAME function — i.e. are they
 // a declaration/definition pair (or two re-declarations) rather than
-// two overloads? Name + owning_class + ctor/dtor role + arity +
+// two overloads? Name + owning_class + home namespace scope (#1411,
+// when both sides know it) + ctor/dtor role + arity +
 // param-type identity (arena-interned TypePtrs compare by identity).
 // Used to reunite the IR Functions that one source function is split
 // across when it is declared once and defined again (#763, CB-167).

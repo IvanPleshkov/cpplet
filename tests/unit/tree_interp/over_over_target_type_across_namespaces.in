@@ -1,0 +1,30 @@
+// #1411 round 2 — [over.over] must run BEFORE any "these candidates are
+// one entity" collapse. Two functions of the SAME parameter list living
+// in DIFFERENT namespaces and differing only by RETURN type are two
+// entities, and the destination type is what picks between them
+// ([over.over]/1). Round 1 of #1411 collapsed the pair first, asking
+// only name + params, and `&rt` bound to whichever definition came
+// last. clang accepts this program with no diagnostic and exits 42.
+namespace a { int    rt(int v) { return v + 1; } }
+namespace b { double rt(int)   { return 7.0;  } }
+using a::rt;
+using b::rt;
+
+// The same two entities reached through a function-pointer VARIABLE
+// rather than a `&`-expression.
+namespace c { int    id(int v) { return v; } }
+namespace d { double id(int)   { return 9.5; } }
+using c::id;
+using d::id;
+
+int main() {
+    int (*pi)(int) = &rt;
+    if (pi(41) != 42) return 50;           // 1. must be a::rt
+    double (*pd)(int) = &rt;
+    if (pd(0) != 7.0) return 51;           // 2. must be b::rt
+    int (*qi)(int) = id;                   // no `&` — same [over.over]
+    if (qi(42) != 42) return 52;           // 3. must be c::id
+    double (*qd)(int) = id;
+    if (qd(0) != 9.5) return 53;           // 4. must be d::id
+    return 42;
+}

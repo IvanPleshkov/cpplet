@@ -1,0 +1,33 @@
+// #1411 — TU 2. Under `--program`, a free function DECLARED in TU 1 and
+// DEFINED here is the ordinary separate-compilation shape, and the call
+// in TU 1 must reach this body (clang links and runs it). The plain
+// unqualified form (check 1) already linked through CB-167's
+// `prefer_definition_over_declaration`; the NAMESPACE-scope one
+// (check 2) did not — `int ns::qualified(int) { … }` was dropped from
+// the IR entirely by the out-of-line MEMBER branch of
+// `collect_one_function`, so TU 1's call trapped with
+// "function 'qualified' has no body".
+struct A {
+    int x;
+};
+
+int g(A& a) { return a.x + 1; }
+
+namespace ns {
+int qualified(int);
+}
+
+int ns::qualified(int v) { return v + 22; }
+
+int tu1_calls_g();
+int tu1_calls_qualified();
+
+int main() {
+    A a;
+    a.x = 41;
+    if (g(a) != 42) return 50;             // 1. this TU's own call
+    if (tu1_calls_g() != 42) return 51;    // 2. TU 1's call, defined here
+    if (ns::qualified(20) != 42) return 52;      // 3. out-of-line ns def
+    if (tu1_calls_qualified() != 42) return 53;  // 4. TU 1's qualified call
+    return 42;
+}

@@ -1,0 +1,16 @@
+// #1411 round 2 — `&g` where two using-declarations bring two DIFFERENT
+// `int g()`s into one scope is ambiguous ([over.over]/1 finds no unique
+// match; clang: "address of overloaded function 'g' is ambiguous"). No
+// destination type can separate them — the two have the same type — so
+// cpplet must keep refusing to pick, which it does by leaving the
+// Placeholder in place and trapping. Round 1 of #1411 collapsed the
+// pair as "one entity" and silently bound `b::g`.
+namespace a { int g() { return 7; } }
+namespace b { int g() { return 8; } }
+using a::g;
+using b::g;
+int main() {
+    int (*p)() = &g;
+    if (p() != 7) return 50;
+    return 42;
+}

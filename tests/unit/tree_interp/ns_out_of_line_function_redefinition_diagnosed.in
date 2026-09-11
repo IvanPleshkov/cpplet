@@ -1,0 +1,12 @@
+// #1411 round 2 — two out-of-line definitions of ONE namespace-scope
+// function in one region is a redefinition ([basic.def.odr]/1; clang:
+// "redefinition of 'g'"). `validate_redefinitions` judged only a plain
+// NameRef declarator, so the IN-namespace spelling of this mistake was
+// diagnosed while the qualified one was accepted in silence — which
+// only became reachable once #1411 taught `collect_one_function` to
+// collect an out-of-line namespace definition at all. The qualified
+// path is now part of the pass's signature key.
+namespace ns { int g(int); }
+int ns::g(int v) { return v + 1; }
+int ns::g(int v) { return v + 100; }
+int main() { if (ns::g(41) != 42) return 50; return 42; }

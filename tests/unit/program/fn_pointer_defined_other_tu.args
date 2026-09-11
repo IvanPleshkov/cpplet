@@ -1,0 +1,4 @@
+# aux_1411_fn_pointer.cpp is TU 1 (declaration + `&fp`), this .in is
+# TU 2 (the definition). #1411.
+--program
+tests/unit/program/aux_1411_fn_pointer.cpp

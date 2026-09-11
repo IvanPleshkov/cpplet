@@ -14,6 +14,10 @@
 // Parser AST forward decl. IR nodes carry an optional back-pointer
 // for diagnostics; we never deref it from inside the IR layer itself.
 struct Node;
+// Semantic scope forward decl (semantics/scope.h). `Function` carries
+// one as an OPAQUE identity token for "which namespace does this free
+// function's name live in" (#1411); the IR layer never dereferences it.
+struct Scope;
 
 namespace ir {
 
@@ -1235,6 +1239,27 @@ struct Function {
     // (same position in the inherited vtable). Backends index
     // `dyn_class->vtable[slot]` for O(1) virtual dispatch.
     int vtable_slot = -1;
+    // #1411 — the NAMESPACE (or global) scope this FREE function's name
+    // lives in, as an opaque identity token. `Function::name` is the
+    // bare identifier: `a::g` and `b::g` both dump as `Function g` and
+    // both answer `same_signature`, so every "are these two Functions
+    // the SAME entity" question — `prefer_definition_over_declaration`
+    // (CB-167), the [over.over] ambiguity guard, the
+    // declaration/definition collapse in `lower_name_ref` — used to
+    // read two unrelated namespaces' functions as one, silently linking
+    // a call to `a::g()` to `b::g`'s body. A `Scope*` is the right
+    // token because scope identity survives what a string cannot: a
+    // namespace REOPENED in another block (or, under `--program`, in
+    // another TU) is ONE `Scope`, an unnamed namespace is one
+    // `anon_namespace_scope`, and an inline namespace is its own scope
+    // exactly as [namespace.def]/8 says.
+    //
+    // Null means "not known" and every consumer then falls back to the
+    // pre-#1411 name+signature identity, so nothing that never gets a
+    // scope (a synthesised function, a template instance collected
+    // outside the namespace walk) changes behaviour. Members leave it
+    // null on purpose: `owning_class` already discriminates them.
+    ::Scope* home_scope = nullptr;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
 };

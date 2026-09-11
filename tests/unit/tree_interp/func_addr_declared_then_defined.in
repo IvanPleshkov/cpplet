@@ -1,0 +1,39 @@
+// #1411 — a function DECLARED and then DEFINED is one entity, but
+// ordinary lookup hands back one candidate per DECLARATION, so taking
+// the name in expression position (`&fp`) read as "ambiguous or
+// unresolved name: fp (2 candidates)" and lowered to a Placeholder that
+// trapped at run time. A direct call to the same name always worked
+// (CB-167 redirects it to the definition); only the decayed pointer
+// did not. The [over.over] arm (checks 3 and 4) has the same defect:
+// with both arms of a real overload set declared AND defined, the
+// target type matched two Function objects per signature and the pick
+// refused as ambiguous.
+int fp(int);
+int fp(int);
+int fp(int v) { return v + 1; }
+
+int ov(int);
+int ov(double);
+int ov(int v) { return v + 1; }
+int ov(double) { return 20; }
+
+// Declared here, defined only at the bottom of the TU: the name is
+// pinned to a Function with no body at the point the pointer is taken.
+int later(int);
+
+int main() {
+    int (*p)(int) = &fp;
+    if (p(41) != 42) return 50;             // 1. address-of a redeclared fn
+    int (*p2)(int) = fp;
+    if (p2(1) != 2) return 51;              // 2. same without the `&`
+    int (*oi)(int) = &ov;
+    if (oi(41) != 42) return 52;            // 3. [over.over], int arm
+    int (*od)(double) = &ov;
+    if (od(1.0) != 20) return 53;           // 4. [over.over], double arm
+    int (*l)(int) = &later;
+    if (l(20) != 42) return 54;             // 5. definition later in the TU
+    if (fp(41) != 42) return 55;            // 6. the direct call still works
+    return 42;
+}
+
+int later(int v) { return v + 22; }

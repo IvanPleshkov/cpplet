@@ -1,0 +1,12 @@
+// #1411 round 2 — the address-of twin of
+// `call_undefined_fn_not_namespace_twin_diagnosed`: the decayed pointer
+// to a DECLARED-but-never-defined `::g` must not be redirected to an
+// unrelated `b::g` of the same signature. clang: link error. The trap
+// is the honest verdict.
+namespace b { int g() { return 7; } }
+int g();
+int main() {
+    int (*p)() = &g;
+    if (p() != 7) return 50;
+    return 42;
+}

@@ -616,12 +616,40 @@ struct Checker {
     static bool signature_key(const Node& fn, std::string& out) {
         const Node* name = child_at(fn, 1);
         const Node* params = child_at(fn, 2);
-        if (!name || name->kind != NodeKind::NameRef || name->text.empty()) {
+        if (!params || params->kind != NodeKind::ParamList) return false;
+        // #1411 — an OUT-OF-LINE definition (`int ns::g(int v) { … }`,
+        // `void C::m() { … }`) spells its declarator as a
+        // `QualifiedName`, which this pass used to refuse outright, so
+        // writing the same one TWICE in one region was accepted in
+        // silence while the in-namespace spelling of the same mistake
+        // was diagnosed. The qualified path is the key: every
+        // component must be a plain `NameRef` (a template-id or a
+        // decltype qualifier is not judged), and the trailing cv- /
+        // ref-qualifier joins the key because THOSE are what make
+        // `int C::get()` and `int C::get() const` two different
+        // members — the very reason the bare-NameRef arm below stays
+        // restricted to namespace scope.
+        if (name && name->kind == NodeKind::QualifiedName
+            && name->children.size() >= 2) {
+            out.clear();
+            for (const auto& c : name->children) {
+                if (!c || c->kind != NodeKind::NameRef || c->text.empty()) {
+                    return false;
+                }
+                if (!out.empty()) out += "::";
+                out.append(c->text.data(), c->text.size());
+            }
+            if (fn.keyword_id == KeywordId::Const) out += " const";
+            if (fn.punct_id == PunctuatorId::Amp) out += " &";
+            if (fn.punct_id == PunctuatorId::LogicalAnd) out += " &&";
+            out += "(";
+        } else if (name && name->kind == NodeKind::NameRef
+                   && !name->text.empty()) {
+            out = std::string(name->text);
+            out += "(";
+        } else {
             return false;
         }
-        if (!params || params->kind != NodeKind::ParamList) return false;
-        out = std::string(name->text);
-        out += "(";
         if (!is_void_param_list(*params)) {
             for (const auto& c : params->children) {
                 if (!c) return false;
@@ -717,6 +745,14 @@ struct Checker {
                 std::string key;
                 if (!signature_key(d, key)) continue;
                 const Node* name = child_at(d, 1);
+                // #1411 — a QualifiedName declarator carries no text of
+                // its own; the entity's name is its LAST component.
+                if (name && name->kind == NodeKind::QualifiedName
+                    && !name->children.empty()
+                    && name->children.back()) {
+                    name = name->children.back().get();
+                }
+                if (!name) continue;
                 if (!funcs.insert(tu_key(std::move(key), d)).second) {
                     diag.error(loc_of(d), "redefinition of '"
                                               + std::string(name->text)

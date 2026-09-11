@@ -4297,6 +4297,16 @@ private:
     Class*    current_class_ = nullptr;
     Variable* this_var_ = nullptr;
     Scope*    current_scope_ = nullptr;
+    // #1411 — the namespace scope the `collect_functions` walk is
+    // currently INSIDE, which is where the free functions it collects
+    // have their names. Unlike `current_scope_` (which the walk leaves
+    // wherever the last lookup put it, and which a body-LESS FuncDecl
+    // never updates at all) this one is maintained by the Root /
+    // NamespaceBody arms alone, so a namespace-scope declaration and
+    // its definition both get the namespace's identity. Null outside
+    // that walk — every other collect entry point (template instances,
+    // synthesised members) leaves `Function::home_scope` unknown.
+    Scope*    collect_ns_scope_ = nullptr;
     // #1089 — true while `bind_callsites_in_body` runs; a resolver
     // that would have to GUESS for lack of a body-block local's type
     // declines instead of memoising the guess (see the tie-break in

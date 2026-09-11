@@ -1,0 +1,35 @@
+// #1411 round 2 — control for the `validate_redefinitions` widening:
+// an out-of-line declarator is now judged, so the pass must keep the
+// cv-/ref-qualifier in its key. `int C::get()` and `int C::get() const`
+// are two distinct members ([over.load]/2) and must NOT be read as a
+// redefinition; nor may two SAME-name members of two DIFFERENT classes,
+// nor the same name in two different namespaces.
+struct C {
+    int v;
+    int get();
+    int get() const;
+};
+int C::get() { return v; }
+int C::get() const { return v + 1; }
+
+struct D {
+    int get() const;
+};
+int D::get() const { return 10; }
+
+namespace p { int h(int); }
+namespace q { int h(int); }
+int p::h(int x) { return x + 1; }
+int q::h(int x) { return x + 2; }
+
+int main() {
+    C c; c.v = 41;
+    const C& cc = c;
+    if (c.get() != 41) return 50;      // 1. non-const arm
+    if (cc.get() != 42) return 51;     // 2. const arm
+    D d;
+    if (d.get() != 10) return 52;      // 3. same member name, other class
+    if (p::h(41) != 42) return 53;     // 4. same fn name, other namespace
+    if (q::h(40) != 42) return 54;
+    return 42;
+}

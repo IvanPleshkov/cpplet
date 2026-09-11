@@ -1,6 +1,7 @@
 #include "ir/callable_select.h"
 
 #include "semantics/declaration.h"
+#include "semantics/scope.h"
 #include "semantics/value_category.h"
 
 #include <algorithm>
@@ -121,9 +122,39 @@ bool is_definition(const Function& fn) {
     }
 }
 
+// #1411 — do two `Function::home_scope` tokens denote the same
+// namespace? Pointer equality is the rule (a namespace REOPENED, in
+// another block or another TU, is ONE `Scope`), with one standard
+// exception: [namespace.def]/8 makes a name declared in an INLINE
+// namespace a member of the enclosing namespace as well, so
+// `namespace a { inline namespace v1 { int g(int); } }` is legally
+// defined as `int a::g(int) { … }` — the declaration's home is `v1`'s
+// scope and the definition's is `a`'s, and they are one entity. A null
+// on either side means "not known" and answers YES, which is what
+// keeps every pre-#1411 caller behaving exactly as it did.
+bool same_home_namespace(const Scope* a, const Scope* b) {
+    if (!a || !b || a == b) return true;
+    for (const Scope* s = a; s && s->is_inline_namespace; ) {
+        s = s->parent;
+        if (s == b) return true;
+    }
+    for (const Scope* s = b; s && s->is_inline_namespace; ) {
+        s = s->parent;
+        if (s == a) return true;
+    }
+    return false;
+}
+
 bool same_signature(const Function& a, const Function& b) {
     if (a.name != b.name) return false;
     if (a.owning_class != b.owning_class) return false;
+    // #1411 — `Function::name` is the BARE identifier, so `a::g` and
+    // `b::g` used to answer "same function" here and CB-167's
+    // definition/declaration reunion linked a never-defined `::g()` to
+    // an unrelated `b::g()`'s body. Two free functions whose home
+    // namespaces are both KNOWN and different are two entities. A null
+    // on either side is "not known" and keeps the pre-#1411 answer.
+    if (!same_home_namespace(a.home_scope, b.home_scope)) return false;
     if (a.is_constructor != b.is_constructor) return false;
     if (a.is_destructor != b.is_destructor) return false;
     if (a.params.size() != b.params.size()) return false;

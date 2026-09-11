@@ -1,0 +1,16 @@
+// #1411 round 2 — `::g` is DECLARED and never defined; an unrelated
+// `b::g` of the same signature exists. CB-167's
+// `prefer_definition_over_declaration` reunites a declaration with its
+// definition by name + parameter types, and `ir::Function::name` is the
+// BARE identifier — so `a::g` and `b::g` answered "same function" and
+// the call to the never-defined `::g` ran `b::g`'s body, returning 7.
+// clang refuses the program at link time ("undefined symbol: g()"), so
+// the honest verdict here is the trap, not a silent bind to a twin.
+// The fix is `Function::home_scope`: two free functions whose home
+// namespaces differ are two entities.
+namespace b { int g() { return 7; } }
+int g();
+int main() {
+    if (g() != 7) return 50;
+    return 42;
+}

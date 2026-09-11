@@ -1,0 +1,18 @@
+// #1411 — TU 2. `fp` is declared in both TUs and defined here; TU 1
+// takes its ADDRESS. Ordinary lookup hands the merged program one
+// candidate per declaration, so the function-to-pointer decay read as
+// ambiguous and trapped at run time, while a direct call to the same
+// name linked fine (CB-167). clang links and runs this at 42.
+int fp(int);
+
+int fp(int v) { return v + 1; }
+
+int tu1_takes_pointer();
+
+int main() {
+    if (tu1_takes_pointer() != 42) return 50;  // 1. pointer taken in TU 1
+    int (*p)(int) = &fp;
+    if (p(41) != 42) return 51;                // 2. pointer taken here
+    if (fp(41) != 42) return 52;               // 3. the direct call
+    return 42;
+}
