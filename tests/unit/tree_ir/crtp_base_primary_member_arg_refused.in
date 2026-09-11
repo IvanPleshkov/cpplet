@@ -1,0 +1,40 @@
+// C6 family A, the IR side of tree_interp/
+// crtp_base_in_template_primary_not_filed. The dump must show:
+//  * NO `view_iface<value_type>` class — the key naming a member of an
+//    uninstantiated primary is refused, so the decoy body (whose
+//    `derived()` returns a `value_type&` nothing lowers) is not built;
+//  * the ONE `view_iface<value_type>` that IS filed is `used<int>`'s,
+//    with a typed `derived()` returning `(Reference (Struct
+//    value_type))` and a `first()` that calls the instance's own
+//    `value()` — the same shape raised from inside an INSTANCE is the
+//    ordinary per-instance CRTP base and still files.
+// (The key spells the nested class by its BARE name, so before the
+// refusal the decoy and this instance were competing for one entry.)
+template<class D>
+struct view_iface {
+    D& derived() { return static_cast<D&>(*this); }
+    int first() { return derived().value(); }
+};
+
+template<class V>
+struct never_used {
+    struct value_type : view_iface<value_type> {
+        int i_ = 0;
+        explicit value_type(int i) : i_(i) {}
+        auto value() const { throw 0; }
+    };
+};
+
+template<class V>
+struct used {
+    struct value_type : view_iface<value_type> {
+        V v_;
+        explicit value_type(V v) : v_(v) {}
+        int value() const { return static_cast<int>(v_); }
+    };
+};
+
+int main() {
+    used<int>::value_type a(7);
+    return a.first();
+}

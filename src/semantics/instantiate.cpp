@@ -4483,6 +4483,103 @@ bool mapping_binds_unresolved_name(const SubstitutionMap& mapping,
     return false;
 }
 
+// C6 family A — the MIRROR of `request_needs_outer_instance` below,
+// asked about the ARGUMENT instead of the template. A type declared in
+// the body of a class-template PRIMARY (`chunk_view<V>::outer_iterator
+// ::value_type`, std/ranges:1126) is a MEMBER OF THE CURRENT
+// INSTANTIATION ([temp.dep.type]/1): it is a DIFFERENT class in every
+// specialization of the enclosing template, and outside one it names no
+// entity at all. Filing `view_interface<value_type>` therefore files a
+// key that (a) no use site can ever find — every real use spells the
+// class through its outer instance — and (b) COLLIDES: std/ranges has
+// two unrelated `value_type`s under `lazy_split_view` and `chunk_view`,
+// and both would land on that one key.
+//
+// This is the same decoy family #1201 retired at the request root, one
+// step further out: #1201 refuses a key holding an unbound template
+// PARAMETER, this refuses a key holding a type whose identity depends on
+// one. The scope walk is `request_needs_outer_instance`'s, verbatim: a
+// class scope directly under a TemplateParams wrapper is a primary, and
+// an INSTANCE's class scope (`is_specialization`) is fine — a base
+// `crtp_base<inner>` raised from inside `outer<int>` still files, which
+// is what makes the shape work at all.
+bool type_decl_is_member_of_primary_class_template(const Declaration& d) {
+    for (const Scope* s = d.owning_scope; s; s = s->parent) {
+        if (scope_pred::is_namespace_like(s)) return false;
+        if (!scope_pred::is_class(s)) continue;
+        if (s->owning_decl && s->owning_decl->is_specialization) return false;
+        if (s->parent && scope_pred::is_template_params(s->parent)) return true;
+    }
+    return false;
+}
+
+// Does this argument NAME such a type? Only a BARE NameRef counts, with
+// the same exemptions `args_are_concrete_at` measures for its own
+// unpinned-name rule: a QualifiedName component (`Outer<int>::Inner` —
+// the qualifier IS the outer identity, so the leaf pins to the primary's
+// member and means the right thing), a MemberAccess member slot and a
+// `decltype` operand are all positions phase 1 deliberately resolves
+// elsewhere or not at all.
+bool names_primary_member_type(const Node& n, bool qualified) {
+    if (n.kind == NodeKind::NameRef) {
+        if (qualified) return false;
+        const Declaration* d = n.resolved_decl;
+        if (!d) return false;
+        // A class name is normally pinned to its `DeclKind::Type`
+        // declaration. The ONE other pin that still means "this class"
+        // is #1192's: unqualified lookup of a class's own name from
+        // inside its body reaches the CONSTRUCTOR set first, so
+        // `struct value_type : view_interface<value_type>` pins the
+        // argument to the ctor. That pin is why only the ctor-carrying
+        // one of std/ranges' two `value_type`s was ever filed (the
+        // other left the name unresolved and #1192's rule refused it
+        // already) — reading it as the class is what makes this rule
+        // see the same set of arguments in both shapes.
+        //
+        // `DeclKind::Type` also covers a class-scope TYPEDEF / alias,
+        // and those must NOT be read as "a class of the current
+        // instantiation": `substitute`'s CB-75 rule deliberately drops
+        // an alias pin back onto the PRIMARY's class-body declaration
+        // (#1067), so inside `vector<int>` the argument of
+        // `reverse_iterator<iterator>` is still pinned at
+        // `vector<T>`'s `using iterator = pointer;` — a live instance
+        // this rule would otherwise refuse. Only a CLASS or an ENUM
+        // declared there is the entity this rule is about.
+        const bool names_a_class =
+            (d->kind == DeclKind::Type && d->ast_node
+             && (d->ast_node->kind == NodeKind::ClassDecl
+                 || d->ast_node->kind == NodeKind::EnumDecl))
+            || (d->kind == DeclKind::Function && d->ast_node
+                && d->ast_node->kind == NodeKind::CtorDef);
+        return names_a_class
+            && type_decl_is_member_of_primary_class_template(*d);
+    }
+    const bool q = qualified
+                || n.kind == NodeKind::QualifiedName
+                || n.kind == NodeKind::MemberAccess
+                || n.kind == NodeKind::DecltypeExpr;
+    for (const auto& c : n.children) {
+        if (c && names_primary_member_type(*c, q)) return true;
+    }
+    return false;
+}
+
+bool mapping_binds_primary_member_type(
+        const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping) {
+    for (const auto& kv : mapping) {
+        if (kv.second && names_primary_member_type(*kv.second, false)) {
+            return true;
+        }
+    }
+    for (const auto& kv : pack_mapping) {
+        for (const Node* elem : kv.second) {
+            if (elem && names_primary_member_type(*elem, false)) return true;
+        }
+    }
+    return false;
+}
+
 // F5 / C-4 rule (a). True when `template_decl` is declared inside the
 // body of a CLASS TEMPLATE (its enclosing class scope sits under a
 // template-parameter scope) and that enclosing class is a PRIMARY, not
@@ -4547,9 +4644,18 @@ Instance* materialize_one(const Node& template_decl,
     const bool reject_unresolved =
         !reject_dependent
         && mapping_binds_unresolved_name(mapping, pack_mapping);
+    // C6 family A — a key holding a type declared in a class-template
+    // PRIMARY body. SILENT like `reject_unresolved` and for the same
+    // reason: the name has no identity OF ITS OWN to file under, and the
+    // request is a scan artefact (the root scan queues a base-spec
+    // `view_interface<value_type>` it meets inside a primary), never a
+    // compiler invariant violation.
+    const bool reject_primary_member =
+        !reject_dependent && !reject_unresolved
+        && mapping_binds_primary_member_type(mapping, pack_mapping);
     // #1036 — the degenerate member of SCOPE 2, rejected too.
     const bool reject_identity =
-        !reject_dependent && !reject_unresolved
+        !reject_dependent && !reject_unresolved && !reject_primary_member
         && mapping_is_identity(mapping, pack_mapping);
     // C-4 rule (b) — a key is NEVER filed holding a NameRef that
     // denotes a per-instance OBJECT. [temp.type]/1 says two template-
@@ -4685,7 +4791,8 @@ Instance* materialize_one(const Node& template_decl,
         }
         return nullptr;
     }
-    if (reject_dependent || reject_identity || reject_unresolved) {
+    if (reject_dependent || reject_identity || reject_unresolved
+        || reject_primary_member) {
         std::string key;
         if (!spell_canonical(template_decl, mapping, st, pack_mapping, key)) {
             key = "<unspellable>";
@@ -4694,8 +4801,9 @@ Instance* materialize_one(const Node& template_decl,
             std::fprintf(stderr,
                           "[DBG-CHAIN] materialize_one reject %s %s\n",
                           reject_unresolved ? "unresolved-name"
+                              : (reject_primary_member ? "primary-member-arg"
                               : (reject_identity ? "identity-key"
-                                                 : "dependent-key"),
+                                                 : "dependent-key")),
                           key.c_str());
         }
         if (reject_dependent) {

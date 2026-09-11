@@ -1,0 +1,61 @@
+// C6 family A — a class declared in the body of a class-template
+// PRIMARY is a member of the current instantiation: it is a DIFFERENT
+// class in every specialization and names no entity outside one. So a
+// CRTP base raised from inside the primary (`struct value_type :
+// view_iface<value_type>`, the std/ranges `view_interface` shape) must
+// NOT be filed as an instance: its key `view_iface<value_type>` is one
+// no use site can find, and the two unrelated `value_type`s below
+// would COLLIDE on it — `never_used`'s `begin()` returns nothing at
+// all, so whichever body won the key made every `*xbegin(derived())`
+// in the program untyped.
+//
+// The same shape raised from inside an INSTANCE (`used<int>`) is the
+// ordinary per-instance CRTP base and must keep working, which is what
+// the run below proves.
+struct begin_fn {
+    template<class T> constexpr auto operator()(T&& t) const { return t.begin(); }
+};
+inline constexpr begin_fn xbegin{};
+
+template<class D>
+struct view_iface {
+    D& derived() { return static_cast<D&>(*this); }
+    int first() { return *xbegin(derived()); }
+};
+
+template<class V>
+struct never_used {
+    struct value_type : view_iface<value_type> {
+        int i_ = 0;
+        explicit value_type(int i) : i_(i) {}
+        auto begin() const { throw 0; }
+    };
+};
+
+template<class V>
+struct also_never_used {
+    struct value_type : view_iface<value_type> {
+        int j_ = 1;
+        explicit value_type(int j) : j_(j) {}
+        auto begin() const { throw 0; }
+    };
+};
+
+template<class V>
+struct used {
+    struct value_type : view_iface<value_type> {
+        V v_;
+        explicit value_type(V v) : v_(v) {}
+        const V* begin() const { return &v_; }
+    };
+    static value_type make(V v) { return value_type(v); }
+};
+
+int main() {
+    used<int>::value_type a = used<int>::make(7);
+    if (a.first() != 7) return 50;
+    used<char>::value_type b = used<char>::make('A');
+    if (b.first() != 65) return 51;
+    if (a.v_ != 7) return 52;
+    return 42;
+}

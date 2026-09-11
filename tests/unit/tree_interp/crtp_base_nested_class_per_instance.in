@@ -1,0 +1,36 @@
+template<class D>
+struct view_iface {
+    D& derived() { return static_cast<D&>(*this); }
+    int first() { return derived().value(); }
+};
+
+// non-template enclosing class: the nested class has an identity of its
+// own, so its CRTP base must still be filed.
+struct outer {
+    struct inner : view_iface<inner> {
+        int v_;
+        explicit inner(int v) : v_(v) {}
+        int value() const { return v_; }
+    };
+};
+
+// a template whose nested class is used through the INSTANCE by
+// qualification.
+template<class V>
+struct holder {
+    struct node : view_iface<node> {
+        V v_;
+        explicit node(V v) : v_(v) {}
+        int value() const { return static_cast<int>(v_); }
+    };
+};
+
+int main() {
+    outer::inner a(3);
+    if (a.first() != 3) return 50;
+    holder<int>::node b(4);
+    if (b.first() != 4) return 51;
+    holder<char>::node c('\5');
+    if (c.first() != 5) return 52;
+    return 42;
+}

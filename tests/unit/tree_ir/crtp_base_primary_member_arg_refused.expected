@@ -1,0 +1,108 @@
+(Module
+  (Class used<int>
+    (Methods ~used<int>))
+  (Class value_type
+    (Field view_iface<value_type> (Struct view_iface<value_type>))
+    (Field v_ (Int 32 signed))
+    (Methods derived first ~view_iface<value_type> value_type value ~value_type))
+  (Class view_iface<value_type>
+    (Methods derived first ~view_iface<value_type>))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Struct value_type))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Call value_type
+              (UnaryOp AddrOf
+                (VarRef a))
+              (IntConst 7))))
+        (Return
+          (Call first
+            (UnaryOp AddrOf
+              (VarRef a))))
+        (Cleanup
+          (ExprStmt
+            (Call ~value_type
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function value_type::value_type
+    (Returns (Void))
+    (Param this (Pointer (Struct value_type)))
+    (Param v (Int 32 signed))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (Try
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess value_type.v_
+                  (UnaryOp Deref
+                    (VarRef this)))
+                (LValueToRValue
+                  (VarRef v)))))
+          (Catch
+            (Block
+              (ExprStmt
+                (Call ~view_iface<value_type>
+                  (UnaryOp AddrOf
+                    (FieldAccess value_type.view_iface<value_type>
+                      (UnaryOp Deref
+                        (VarRef this))))))
+              (Throw)))))))
+  (Function value_type::value
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct value_type)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess value_type.v_
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function view_iface<value_type>::derived
+    (Returns (Reference (Struct value_type)))
+    (Param this (Pointer (Struct view_iface<value_type>)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef this))))))))
+  (Function view_iface<value_type>::first
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct view_iface<value_type>)))
+    (Body
+      (Block
+        (Return
+          (Call value
+            (UnaryOp AddrOf
+              (Call derived
+                (LValueToRValue
+                  (VarRef this)))))))))
+  (Function used<int>::~used<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct used<int>)))
+    (Body
+      (Block)))
+  (Function value_type::~value_type
+    (Returns (Void))
+    (Param this (Pointer (Struct value_type)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~view_iface<value_type>
+            (UnaryOp AddrOf
+              (FieldAccess value_type.view_iface<value_type>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function view_iface<value_type>::~view_iface<value_type>
+    (Returns (Void))
+    (Param this (Pointer (Struct view_iface<value_type>)))
+    (Body
+      (Block)))
+  (Entry main))
