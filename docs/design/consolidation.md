@@ -188,7 +188,7 @@ thirteen single-TU judges of the (b)(c)(d) review).
   not correctness — a pointer has an honest by-value image).
 - **C6 — open, precondition re-measured (2026-09-11 day, no server).** The
   untyped census as a pre-`lower_to_ir` check was said to need NON-EXEMPT = 0
-  on cpplet's own src/. The day chain `day-0911-chain` (22 reviewed commits
+  on cpplet's own src/. The day chain `day-0911-chain` (23 reviewed commits
   above 02526d88, unlanded — the next server session's one job) drove own-src
   from **8033** (7fc1c79f) to **12** (5 of 198 TUs; the census run from
   INSIDE the chain — its std/ and its src/ — `run/local/cw/census-one-chain.sh`)
@@ -205,8 +205,10 @@ thirteen single-TU judges of the (b)(c)(d) review).
   collapsed), R (a bound-less array global no longer dropped), K (a body-local alias
   NAME stamped into a deduced return slot — four review rounds), #1495 (an
   enum conditional's identity modulo spelling); plus #1472 (the `(T)-1` cast
-  parse, two rounds) and #1494 (its `*` / `&` sibling, two rounds). The 12
-  sites left, every one with an issue: #1476 (`auto& bg = *p.children[*it]` through a `reverse_iterator`, 6),
+  parse, two rounds), #1494 (its `*` / `&` sibling, two rounds) and #1481 (a
+  `decltype` template argument reduced at the instance mapping as the key
+  already was — an lvalue forwarded through `auto&&` picked the rvalue
+  overload). The 12 sites left, every one with an issue: #1476 (`auto& bg = *p.children[*it]` through a `reverse_iterator`, 6),
   #1487 (an alias inside a function-type template argument, 3), #1493
   (`std::visit`'s `decltype` operand, 2), #1488 (a functional cast ignoring the
   source class's conversion function, 1). **What the day changed about the
