@@ -1,0 +1,9 @@
+int main() {
+    int a = 9, n = 2;
+    int v = 21;
+    int* q = &v;
+    int r1 = ~(a) * n;
+    int r2 = *(q) * n;
+    int r3 = (a) * n;
+    return r1 + r2 + r3;
+}

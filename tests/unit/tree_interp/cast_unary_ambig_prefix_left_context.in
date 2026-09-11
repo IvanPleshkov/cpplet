@@ -1,0 +1,67 @@
+// #1494 — a PREFIX operator immediately LEFT of a `( name )` group binds
+// tighter than the `*` / `&` that `cast-unary-ambig`'s `*` / `&` arm would
+// claim, so the group is that operator's own operand and the arm must
+// refuse. Before the fix every check below was SILENTLY WRONG (`~(a)*n`
+// gave -19 for clang's -20) or TRAPPED (`*(q)*n`, `++(a)*n`, `--(a)*n`).
+// Every expected value is clang's. 42 = ran to the end and passed.
+
+template <class Q>
+int tilde_mul_dep(Q a) { int n = 2; return ~(a) * n; }
+
+typedef int T2;
+template <class Q> int cast_dep(Q* q) { return ~(T2)*q; }
+int idf(int x) { return x; }
+
+int main() {
+    int a = 9, n = 2, x = 7;
+    int v = 21;
+    int* q = &v;
+
+    // The F1 inversion itself: prefix `~` `!` `-` `*` `++` `--` to the left.
+    if (~(a) * n != -20) return 50;      // (~9) * 2, not ~((9) * 2)
+    if ((~(a) & n) != 2) return 51;        // (~9) & 2 == 2, not ~((9) & 2)
+    if ((-(a) & n) != 2) return 52;        // (-9) & 2 == 2, not -((9) & 2)
+    if (!(a) * n != 0) return 53;
+    if (*(q) * n != 42) return 54;       // the issue's own repro
+    if (-(a) * n != -18) return 55;
+    a = 9;
+    if (++(a) * n != 20) return 56;      // a becomes 10, then * 2
+    a = 9;
+    if (--(a) * n != 16) return 57;      // a becomes 8, then * 2
+
+    // The dependent spelling of the same shape, inside an instance.
+    if (tilde_mul_dep(9) != -20) return 58;
+
+    // Everything the arm must KEEP claiming — no left context, a BINARY
+    // operator to the left (which binds no tighter than `*` / `&`), a
+    // keyword, a `case` label.
+    a = 9;
+    if ((a) * n != 18) return 59;
+    if ((x & (a) * n) != 2) return 60;     // binary `&` is looser: x & (a*n)
+    x = 7;
+    if (x * (a) * n != 126) return 61;   // binary `*` re-associates equal
+    if (*(q) * n + *(q) * n != 84) return 62;
+
+    // The cast readings of the very same shapes still resolve to casts.
+    typedef int T;
+    if ((T) * q != 21) return 63;        // cast of a deref
+    if ((T) * q * 2 != 42) return 64;    // ((T)(*q)) * 2 — the F2 extent
+    if (x * (T) * q != 147) return 65;   // a cast after a BINARY `*`
+
+    // ROUND 2 — the CAST reading of the very same silhouette: a PREFIX
+    // operator LEFT of a group naming a TYPEDEF. The prefix kills only
+    // the VALUE alternative ([expr.cast]/4 leaves the cast's operand a
+    // cast-expression), so `~(T)*q` IS `~((T)(*q))`. A blanket refusal
+    // of the arm here trapped with `ambiguous or unresolved name: T`.
+    typedef unsigned U;
+    if (-(T) * q != -21) return 66;
+    if (~(T) * q != -22) return 67;
+    if (!(T) * q != 0) return 68;
+    if (idf(-(T) * q) != -21) return 69;       // inside a call argument
+    if ((int)(~(U) * q) != -22) return 70;     // inside another cast
+    if (-(int) * q != -21) return 71;          // the BUILTIN spelling
+    if (cast_dep(q) != -22) return 72;         // dependent, in an instance
+    if (sizeof(-(T) * q) != sizeof(int)) return 73;
+
+    return 42;
+}

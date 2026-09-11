@@ -257,6 +257,50 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     Scope* maybe = st.scope_for(&node);
     if (maybe) here = maybe;
 
+    // #1494 — the PREFIX-left rotation. `cast-unary-ambig`'s `*` / `&`
+    // arm matches `( Name ) * x` and cannot see the prefix operator
+    // immediately to the LEFT of the group, which sits outside its
+    // 3-slot window yet binds TIGHTER than the `*` / `&` it claims. Its
+    // CAST alternative is right as built (`~(T)*q` = `~((T)(*q))`,
+    // [expr.cast]/4 — the cast's operand is a cast-expression), but its
+    // VALUE alternative is not: `~(a)*n` is `(~a)*n`, never `~((a)*n)`
+    // (-20, not -19). So the rule stamps the `Ambiguous`
+    // `ambig_prefix_left` and the two readings are separated HERE,
+    // where the name lookup that picks one already happens: a value
+    // collapse is followed by the rotation the parser could not
+    // express — `UnaryOp(op, BinaryOp(x, ParenExpr(a), n))` becomes
+    // `BinaryOp(x, UnaryOp(op, ParenExpr(a)), n)`. A type collapse
+    // needs nothing: the prefix legitimately wraps the whole cast.
+    if (node.kind == NodeKind::UnaryOp && node.children.size() == 1
+        && node.children[0]
+        && node.children[0]->kind == NodeKind::Ambiguous
+        && node.children[0]->ambig_prefix_left) {
+        Node& amb = *node.children[0];
+        resolve_one(amb, here, st);
+        // The flag is consumed only by a COLLAPSE (round-2 review): an
+        // `Ambiguous` this round could not decide keeps it for the
+        // round that can, and falls through to the ordinary walk below
+        // (which re-dispatches nothing here — the branch needs the
+        // flag AND an Ambiguous child, and the generic path resolves
+        // the child without rotating).
+        if (amb.kind != NodeKind::Ambiguous) {
+            amb.ambig_prefix_left = false;
+            if (amb.kind == NodeKind::BinaryOp && amb.children.size() == 2
+                && amb.children[0] && amb.children[1]) {
+                NodePtr bin = std::move(node.children[0]);
+                NodePtr left = std::move(bin->children[0]);
+                auto un = std::make_unique<Node>();
+                copy_node_payload(*un, node, CopyResolvedDecl::Yes);
+                un->end_loc = left->end_loc;
+                un->children.push_back(std::move(left));
+                bin->children[0] = std::move(un);
+                collapse_to(node, std::move(bin));
+            }
+            walk(st, node, here);
+            return;
+        }
+    }
+
     if (node.kind == NodeKind::Ambiguous) {
         resolve_one(node, here, st);
         // After resolution, `node` may now be e.g. a BinaryOp containing

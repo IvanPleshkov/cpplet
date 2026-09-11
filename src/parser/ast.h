@@ -858,6 +858,19 @@ struct NodePayload {
     // It lives in the PAYLOAD because an instantiated template body is
     // a COPY of the primary's body and must keep asking for `::f`.
     bool is_global_qualified = false;
+    // #1494 — set on an `Ambiguous` the `cast-unary-ambig` rule built
+    // with a PREFIX operator immediately to its LEFT (`~(T)*q`,
+    // `-(a)*n`). The prefix binds TIGHTER than the `*` / `&` the rule
+    // claims, so only the CAST reading is valid as built
+    // (`~((T)(*q))`, [expr.cast]/4); the VALUE reading needs the
+    // prefix INSIDE the binary node (`(~a)*n`), which the rule cannot
+    // express because the operator sits outside its own match window.
+    // resolver.cpp's walk therefore ROTATES after a value collapse —
+    // `UnaryOp(op, BinaryOp(x, (a), n))` becomes
+    // `BinaryOp(x, UnaryOp(op, (a)), n)`. Payload, because an
+    // instantiated body is a COPY of a pattern that may still carry
+    // the unresolved ambiguity.
+    bool ambig_prefix_left = false;
     // Variadic-template marker: set on `TemplateTypeParam` /
     // `TemplateNonTypeParam` / `ParamDecl` when the source spelled it
     // as a parameter pack (`typename... Ts` / `Args... args`). The

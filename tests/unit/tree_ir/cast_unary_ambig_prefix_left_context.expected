@@ -1,0 +1,52 @@
+(Module
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Int 32 signed))
+    (Local n (Int 32 signed))
+    (Local v (Int 32 signed))
+    (Local q (Pointer (Int 32 signed)))
+    (Local r1 (Int 32 signed))
+    (Local r2 (Int 32 signed))
+    (Local r3 (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl a
+          (IntConst 9))
+        (VarDecl n
+          (IntConst 2))
+        (VarDecl v
+          (IntConst 21))
+        (VarDecl q
+          (UnaryOp AddrOf
+            (VarRef v)))
+        (VarDecl r1
+          (BinaryOp Mul
+            (UnaryOp BitNot
+              (LValueToRValue
+                (VarRef a)))
+            (LValueToRValue
+              (VarRef n))))
+        (VarDecl r2
+          (BinaryOp Mul
+            (LValueToRValue
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef q))))
+            (LValueToRValue
+              (VarRef n))))
+        (VarDecl r3
+          (BinaryOp Mul
+            (LValueToRValue
+              (VarRef a))
+            (LValueToRValue
+              (VarRef n))))
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (LValueToRValue
+                (VarRef r1))
+              (LValueToRValue
+                (VarRef r2)))
+            (LValueToRValue
+              (VarRef r3)))))))
+  (Entry main))
