@@ -188,9 +188,9 @@ thirteen single-TU judges of the (b)(c)(d) review).
   not correctness — a pointer has an honest by-value image).
 - **C6 — open, precondition re-measured (2026-09-11 day, no server).** The
   untyped census as a pre-`lower_to_ir` check was said to need NON-EXEMPT = 0
-  on cpplet's own src/. The day chain `day-0911-chain` (17 reviewed commits
+  on cpplet's own src/. The day chain `day-0911-chain` (22 reviewed commits
   above 02526d88, unlanded — the next server session's one job) drove own-src
-  from **8033** (7fc1c79f) to **14** (6 of 198 TUs; the census run from
+  from **8033** (7fc1c79f) to **12** (5 of 198 TUs; the census run from
   INSIDE the chain — its std/ and its src/ — `run/local/cw/census-one-chain.sh`)
   through nine family fixes, each an Opus fixer + an adversarial reviewer, each
   at the root: A (`view_interface<value_type>` filed as a decoy — 92 % of the
@@ -202,12 +202,13 @@ thirteen single-TU judges of the (b)(c)(d) review).
   key — three review rounds), I (a call through a reference receiver / a
   function-pointer object), J (`initializer_list<auto*>` refused; `const auto*`
   matches cv), L+M (an immediately-invoked lambda pinned; a decl+decl twin
-  collapsed), R (a bound-less array global no longer dropped); plus #1472 (the
-  `(T)-1` cast parse, two review rounds). The 14 sites, every one with an
-  issue: #1476 (`auto& bg = *p.children[*it]` through a `reverse_iterator`, 6),
+  collapsed), R (a bound-less array global no longer dropped), K (a body-local alias
+  NAME stamped into a deduced return slot — four review rounds), #1495 (an
+  enum conditional's identity modulo spelling); plus #1472 (the `(T)-1` cast
+  parse, two rounds) and #1494 (its `*` / `&` sibling, two rounds). The 12
+  sites left, every one with an issue: #1476 (`auto& bg = *p.children[*it]` through a `reverse_iterator`, 6),
   #1487 (an alias inside a function-type template argument, 3), #1493
-  (`std::visit`'s `decltype` operand, 2), #1495 (a local lambda's deduced
-  return over an enum ternary, 2), #1488 (a functional cast ignoring the
+  (`std::visit`'s `decltype` operand, 2), #1488 (a functional cast ignoring the
   source class's conversion function, 1). **What the day changed about the
   precondition:** the census over the TEST CORPUS with the same binary
   (`run/local/cw/census-corpus.sh`) reads **33 of 903 std tests** (regex 1205

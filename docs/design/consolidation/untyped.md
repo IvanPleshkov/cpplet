@@ -400,7 +400,7 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
    The precondition is 0 on cpplet's own src/ AND on the test corpus (unit
    tree_interp + std, `run/local/cw/census-corpus.sh <binary> <out> <dirs…>`):
    a check refuses every program with a site, and on 2026-09-11 the corpus
-   still had them (#1496) when own-src was at 14 (docs/design/consolidation.md
+   still had them (#1496) when own-src was at 12 (docs/design/consolidation.md
    §5). Three reading rules learned that day: an untyped range-for `__it_N` /
    `__end_N` says only "the RANGE has no type" — read the cluster HEAD
    (`__range`, or the variable it reads), never the iterator (family J's brief
