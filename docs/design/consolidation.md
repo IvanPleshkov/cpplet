@@ -232,6 +232,12 @@ reason multiset grew. `[key-stat]` **277 / 277** (family A removed three decoys 
   measurement traps of the day, both filed: a census run with the chain's
   BINARY but main's `std/` reads main's headers (std/ is guest source) — run it
   from inside the chain; a MISSING input file prints an empty census (#1486).
+  Until then **C6′, the ratchet** (2026-09-11 evening): `tools/untyped-ratchet.sh
+  [-j N] [binary]` runs the census over every src/ TU and FAILS when a TU's
+  NON-EXEMPT count rises above its pin in `tools/untyped-baseline.txt` (12 sites
+  in 5 TUs at the pin's birth; a TU absent from the file is pinned at 0), printing
+  the new sites — a landing gate that needs no corpus precondition; lowering a
+  pin is the fix wave's job, raising one is never done by the script.
   **C5's parked arm — #1120** likewise waits on the producer debt.
 - **#1409 round 2 — parked, reviewed ACCEPT.** Its unrelated-class reference
   refusal is right and fires on cpplet's own source: the chain carrying it

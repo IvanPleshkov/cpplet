@@ -74,6 +74,11 @@ self-interp fix is `tools/self-interp-tu.sh <tu>` — one TU in seconds,
 prints the Placeholder delta against the previous run of the same TU —
 and `tools/placeholder-census.sh <dump>` clusters any dump's sites by
 reason and by file so a wave is ordered by impact, not by first sighting.
+`tools/untyped-ratchet.sh [-j N] [binary]` is the C6′ gate of
+docs/design/consolidation.md §5: the `CPPLET_DBG_UNTYPED` census over every
+src/ TU against the per-TU pins in `tools/untyped-baseline.txt` — a TU above
+its pin FAILS with its new sites printed (≈5 min at `-j 4`; run it from the
+tree whose std/ and src/ the binary belongs to).
 All three report the #1179 PAIR — `placeholders=N concrete=A dependent=B`
 — from one code path (`placeholder-census.sh --counts`). Since **#1201**
 `dependent` reads **0 by construction** and the whole count is

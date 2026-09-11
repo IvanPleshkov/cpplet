@@ -1,0 +1,5 @@
+4 src/parser/rules/func_pointer.cpp
+2 src/parser/rules/array_type.cpp
+3 src/ir/lower_collect.cpp
+2 src/compiler.cpp
+1 src/preprocessor/preprocessor.cpp
