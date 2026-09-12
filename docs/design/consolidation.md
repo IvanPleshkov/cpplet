@@ -178,6 +178,18 @@ bound silently before and refused loudly now — the same silent → loud conver
 five; closures 15 → 14 with no reason rising; 53 sites gone, 25 new, none in a function whose
 reason multiset grew. `[key-stat]` **277 / 277** (family A removed three decoys from keys.in).
 
+**At 8126052d (2026-09-12, the evening chains of 09-11 landed — server jobs 1060 / 1080 /
+1100 / 1110)**: unit **2498/0/4**; FULL std **906/0/2**; sweep **198/198** (every load
+TIMEOUT re-run alone); `parser` **42**, `scopes` **42**; ladder **57 = 54 concrete + 3
+dead** judged by function against 22e923ad's 77: ONE pre-existing non-lambda function
+gains — `DefaultRuntimeHost::fs_dir_open`'s own single-TU Placeholder (`aggregate route …
+'directory_iterator'`, #1502) made reachable by #1498 — and five closure reasons rise, all
+#1158's own `emit_array_assign` lambdas calling the closure locals `array_elem_lvalue` /
+`slot_lvalue` / `find_own_assign` at the pre-existing closure-local call gap (#1487's
+family, the same shape job 1050 listed for `pick_effective` / `call_stmt`); 21 sites gone.
+The chains: #1467-half #1355 #1136 #1498 #1171 the C6′ ratchet #1059 #1158 #1008 #1098-pin
+#1500 #984 #1506. `tools/untyped-ratchet.sh` **12 = 12 OK** on the landed tree.
+
 ## 5. Open residue
 
 - **C2 — closed as a design** (2026-09-11): the four declaration routes refuse an
