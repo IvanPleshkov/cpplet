@@ -1,0 +1,12 @@
+struct Var { double d; int id; };
+int run(Var* p, int base) {
+    auto a = [&](Var* tv) -> int {
+        auto b = [=](int m) -> int {
+            auto c = [&](int k) { return tv->id + base + m + k; };
+            return c(1);
+        };
+        return b(10);
+    };
+    return a(p);
+}
+int main() { Var v{0.0, 3}; return run(&v, 100) == 114 ? 42 : 50; }

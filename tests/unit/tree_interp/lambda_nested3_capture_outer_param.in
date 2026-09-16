@@ -1,0 +1,14 @@
+struct Node { int kind; int extra; };
+struct Var { double d; int id; };
+int span(const Node& n) { return n.kind; }
+int run(const Node* anchor, Var* this_v) {
+    auto build = [&](Var* tv) -> int {
+        auto emit = [&](int fidx) -> int {
+            auto one = [&](int k) { return span(*anchor) + anchor->extra + tv->id + k; };
+            return one(fidx);
+        };
+        return emit(2);
+    };
+    return build(this_v);
+}
+int main() { Node nd{7, 1}; Var v1{0.0, 3}; return run(&nd, &v1) == 13 ? 42 : 50; }

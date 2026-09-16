@@ -9,8 +9,10 @@
 #include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <memory>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -1145,6 +1147,75 @@ void expand_default_captures(Node& le, Node& classbody,
                                std::move(this_field));
 }
 
+std::string_view capture_field_name(const Node& cap);
+
+// #1516 — put this LambdaExpr copy's CaptureList into the closure's
+// FIELD order.
+//
+// The field list is the layout every consumer reads POSITIONALLY:
+// lower_expr.cpp fills the closure `Construct`'s i-th child from the
+// i-th capture entry, and `resolve_captures_for_lambda` below pairs
+// capture N with field N. `lower_lambdas` leaves one LambdaExpr copy
+// per nesting level (the original in user code, plus one inside each
+// enclosing closure's `operator()`), each of which expands its own
+// default captures independently — and `find_outer_local` stops at the
+// enclosing lambda's function boundary, so a copy sees only the names
+// ITS scope reaches. With THREE nested `[&]`s the user-code copy of the
+// middle lambda saw only `tv` and built the fields `[tv, anchor]`,
+// while the live copy inside the outer closure saw both and listed
+// `[anchor, tv]`: field `tv` was then constructed from `anchor`'s value
+// and `tv->id` read a `Node` ("member is not a data field").
+//
+// Sorting each copy's list into field order makes the two agree by
+// construction, for every copy and every later extension of the field
+// list. Only the all-plain shape is touched: a pack capture owns N
+// fields and a non-NameRef name child owns none, so neither has a
+// single field index to sort on — one of those and the list is left
+// exactly as it was.
+void align_captures_to_fields(Node& le, const Node& classbody) {
+    if (le.children.empty() || !le.children[0]) return;
+    Node& caps = *le.children[0];
+    if (caps.kind != NodeKind::CaptureList) return;
+    if (caps.children.size() < 2) return;
+
+    std::unordered_map<std::string_view, std::size_t> field_index;
+    std::size_t idx = 0;
+    for (const auto& c : classbody.children) {
+        if (!c || c->kind != NodeKind::VarDecl) continue;
+        if (c->children.size() < 2 || !c->children[1]) continue;
+        const Node& nm = *c->children[1];
+        if (nm.kind != NodeKind::NameRef) continue;
+        field_index.emplace(nm.text, idx++);
+    }
+
+    std::vector<std::size_t> keys;
+    keys.reserve(caps.children.size());
+    std::unordered_set<std::size_t> seen_keys;
+    for (const auto& cap_ptr : caps.children) {
+        if (!cap_ptr) return;
+        const Node& cap = *cap_ptr;
+        if (cap.punct_id == PunctuatorId::Ellipsis) return;  // pack
+        std::string_view nm = capture_field_name(cap);
+        if (nm.empty()) return;
+        auto it = field_index.find(nm);
+        if (it == field_index.end()) return;
+        if (!seen_keys.insert(it->second).second) return;    // duplicate
+        keys.push_back(it->second);
+    }
+    if (std::is_sorted(keys.begin(), keys.end())) return;
+
+    std::vector<std::size_t> order(keys.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(),
+              [&](std::size_t a, std::size_t b) {
+                  return keys[a] < keys[b];
+              });
+    std::vector<NodePtr> sorted;
+    sorted.reserve(order.size());
+    for (std::size_t i : order) sorted.push_back(std::move(caps.children[i]));
+    caps.children = std::move(sorted);
+}
+
 // Resolve this lambda's default-capture markers (`[=]`, `[&]`) into
 // explicit capture entries + closure fields. Runs as its own pass
 // (see `bind_capture_types`) so that a lambda nested in another
@@ -1163,6 +1234,7 @@ void expand_for_lambda(Node& le, Node& root, Scope* enclosing,
 
     expand_default_captures(le, classbody, st.scope_for(closure),
                              enclosing, st);
+    align_captures_to_fields(le, classbody);
 }
 
 // Name of the closure field `lower_lambdas` synthesises for `cap`, or

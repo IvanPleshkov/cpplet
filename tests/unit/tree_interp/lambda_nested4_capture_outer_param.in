@@ -1,0 +1,17 @@
+struct Node { int kind; int extra; };
+struct Var { double d; int id; };
+int span(const Node& n) { return n.kind; }
+int run(const Node* anchor, Var* this_v) {
+    auto l1 = [&](Var* tv) -> int {
+        auto l2 = [&](int a) -> int {
+            auto l3 = [&](int b) -> int {
+                auto l4 = [&](int c) { return span(*anchor) + anchor->extra + tv->id + a + b + c; };
+                return l4(4);
+            };
+            return l3(3);
+        };
+        return l2(2);
+    };
+    return l1(this_v);
+}
+int main() { Node nd{7, 1}; Var v1{0.0, 3}; return run(&nd, &v1) == 20 ? 42 : 50; }

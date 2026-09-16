@@ -1,0 +1,40 @@
+// #1516 — three nested `[&]` closures inside a MEMBER function, five
+// captures: the innermost must read each captured name with its OWN
+// declared type, not the type/value of whichever capture happens to sit
+// at the same index in the closure class's field list.
+// 42 = ran to the end and every value matched; 50.. = a failed check.
+struct Node { int kind; int extra; };
+struct Fn { long a; long b; int tag; };
+struct Ty { char pad[3]; int width; };
+struct Var { double d; int id; };
+struct Lw {
+    int cur = 0;
+    int span(const Node& n) { return n.kind; }
+    int run(const Node* anchor, Fn* eop, Ty* elem, Var* this_v, Var* other_v) {
+        auto build = [&](Fn* owner, Var* tv, Var* ov) -> int {
+            int acc = owner->tag;
+            auto emit = [&](int fidx) -> int {
+                Ty* e = elem;
+                if (!e) return -1;
+                Fn* eo = eop;
+                auto one = [&](int d) {
+                    int s = span(*anchor);
+                    return s + (*anchor).kind + anchor->extra
+                           + eo->tag + e->width + tv->id + ov->id
+                           + d + fidx + cur;
+                };
+                return one(1);
+            };
+            return acc + emit(2);
+        };
+        return build(eop, this_v, other_v);
+    }
+};
+int main() {
+    Node nd{7, 1}; Fn fn{1, 2, 10}; Ty ty{{0, 0, 0}, 5}; Var v1{0.0, 3}, v2{0.0, 4};
+    Lw lw;
+    // 10 + (7 + 7 + 1 + 10 + 5 + 3 + 4 + 1 + 2 + 0) = 50
+    int r = lw.run(&nd, &fn, &ty, &v1, &v2);
+    if (r != 50) return 50;   // 1. a capture read another capture's slot
+    return 42;
+}
