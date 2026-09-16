@@ -1,0 +1,54 @@
+static int ncopy = 0;
+static int nmove = 0;
+struct C {
+    int v;
+    C() : v(0) {}
+    C(int x) : v(x) {}
+    C(const C& o) : v(o.v) {}
+    C(C&& o) : v(o.v) { o.v = 0; }
+    C& operator=(const C& o) { ncopy = ncopy + 1; v = o.v; return *this; }
+    C& operator=(C&& o) { nmove = nmove + 1; v = o.v; o.v = 0; return *this; }
+    C operator++() { v = v + 1; return C(v); }        // by value -> prvalue
+    C operator++(int) { C t(v); v = v + 1; return t; } // postfix by value
+    C&& operator+(const C& o) { v = v + o.v; return static_cast<C&&>(*this); }
+    C&& operator()() { return static_cast<C&&>(*this); }
+    C&& operator*() { return static_cast<C&&>(*this); }
+    C&& operator[](int) { return static_cast<C&&>(*this); }
+    C&& operator-() { return static_cast<C&&>(*this); }
+};
+struct L { C x; C& operator*() { return x; } };       // `C&` -> lvalue -> copy
+int main() {
+    C a; C b(4);
+    a = ++b;                       // 1 prvalue -> move
+    if (nmove != 1 || ncopy != 0) return 50;
+    C b2(7);
+    a = b2++;                      // 2 prvalue -> move
+    if (nmove != 2 || ncopy != 0) return 51;
+    C c1(1); C c2(2);
+    a = c1 + c2;                   // 3 xvalue -> move
+    if (nmove != 3 || ncopy != 0) return 52;
+    C f1(5);
+    a = f1();                      // 4 operator() -> xvalue -> move
+    if (nmove != 4 || ncopy != 0) return 53;
+    C s1(6);
+    a = *s1;                       // 5 operator* -> xvalue -> move
+    if (nmove != 5 || ncopy != 0) return 54;
+    C i1(8);
+    a = i1[0];                     // 6 operator[] -> xvalue -> move
+    if (nmove != 6 || ncopy != 0) return 55;
+    C n1(3);
+    a = -n1;                       // 7 operator- -> xvalue -> move
+    if (nmove != 7 || ncopy != 0) return 56;
+    C m1(11);
+    a = static_cast<C&&>(m1);      // 8 control
+    if (nmove != 8 || ncopy != 0) return 57;
+    L l; l.x = C(12);
+    if (nmove != 9 || ncopy != 0) return 58;
+    a = *l;                        // 9 `C&` -> LVALUE -> copy
+    if (ncopy != 1) return 59;
+    if (nmove != 9) return 60;
+    if (a.v != 12) return 61;
+    int y = 3; int z = ++y;        // builtin unaffected
+    if (z != 4) return 62;
+    return 42;
+}

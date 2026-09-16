@@ -349,6 +349,97 @@ inline bool is_const_qualified_expr_shape(const Node& e) {
 }
 
 
+// #1405 — an OPERATOR expression that overload resolution bound to a
+// user-defined `operatorX` is a FUNCTION CALL ([over.match.oper]/2),
+// so its value category is the call's ([expr.call]/1): an lvalue for a
+// `T&` return type, an xvalue for `T&&`, a prvalue otherwise. The
+// BUILT-IN operator's own category says nothing about it — built-in
+// prefix `++`, `*p` and `a[i]` are lvalues, but `C&& operator++()`
+// makes `++b` an XVALUE and `C operator++()` (std::atomic's signature)
+// makes it a prvalue. Reading such an operand as an lvalue is what
+// selected the DELETED copy assignment for `a = ++b;`.
+//
+// `Builtin` means "no user-defined operator is pinned here" — a
+// built-in `int` `++y`, an unresolved operand, and a return type that
+// is an UNSTAMPED ReferenceType (undefined per the CLAUDE.md landmine,
+// never defaulted) all answer it, and every caller then keeps exactly
+// its historical answer.
+enum class OpCallCategory { Builtin, LValue, XValue, PRValue };
+
+inline OpCallCategory operator_call_result_category(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::UnaryOp:
+        case NodeKind::PostfixUnaryOp:
+        case NodeKind::BinaryOp:
+        case NodeKind::SubscriptExpr:
+            break;
+        default:
+            return OpCallCategory::Builtin;
+    }
+    const Declaration* d = e.resolved_decl;
+    if (!d || d->kind != DeclKind::Function || !d->ast_node) {
+        return OpCallCategory::Builtin;
+    }
+    // Only an `operatorX` pin describes THIS expression's result; any
+    // other pin on an operator node is something else's bookkeeping.
+    if (d->name.rfind("operator", 0) != 0) return OpCallCategory::Builtin;
+    const Node* rt = func_return_slot(*d->ast_node);
+    // The return type is judged only when it can be PROVEN: a spelling
+    // that might still be an alias FOR a reference must answer
+    // `Builtin`, never `PRValue`. `std::vector<T>::operator[]` returns
+    // `reference`, i.e. `using reference = value_type&;` — a bare
+    // `NameRef`, not a `ReferenceType` — so reading an unfollowed name
+    // as a prvalue turns `v.push_back(v[0])` into a MOVE out of a live
+    // element. Alias hops (#1171, through the PINNED declaration) and
+    // `QualifiedType` wrappers are peeled first; the loop is bounded
+    // because a cyclic alias chain is ill-formed but must not hang a
+    // predicate this many phases call.
+    for (int hops = 0; rt && hops < 8; ++hops) {
+        if (rt->kind == NodeKind::ReferenceType) {
+            if (rt->punct_id == PunctuatorId::Amp) {
+                return OpCallCategory::LValue;
+            }
+            if (rt->punct_id == PunctuatorId::LogicalAnd) {
+                return OpCallCategory::XValue;
+            }
+            return OpCallCategory::Builtin;  // unstamped: undefined
+        }
+        if (rt->kind == NodeKind::QualifiedType && !rt->children.empty()) {
+            rt = rt->children[0].get();
+            continue;
+        }
+        const Node* next = alias_hop_through_pin(rt);
+        if (!next) break;
+        rt = next;
+    }
+    if (!rt) return OpCallCategory::Builtin;
+    switch (rt->kind) {
+        // Shapes that cannot themselves BE an alias: what is written is
+        // what the type is, and none of them is a reference.
+        case NodeKind::BuiltinType:
+        case NodeKind::PointerType:
+        case NodeKind::ArrayType:
+            return OpCallCategory::PRValue;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            // A name the resolver pinned to a TYPE that the alias hop
+            // above declined to follow is a class / enum / a built-in
+            // spelling — a real prvalue (`C operator++()`, and
+            // `std::atomic<T>`'s by-value `T operator++()`). An
+            // UNPINNED name, or one still dependent, is unknown.
+            const Declaration* td = rt->resolved_decl;
+            if (td && td->kind == DeclKind::Type && !td->is_dependent) {
+                return OpCallCategory::PRValue;
+            }
+            return OpCallCategory::Builtin;
+        }
+        default:
+            // `TemplateId`, `DeclType`, a still-dependent spelling: not
+            // provable here, so the caller keeps its historical answer.
+            return OpCallCategory::Builtin;
+    }
+}
+
 // True iff the expression `e` is an lvalue, judged syntactically.
 //
 // Named sources (NameRef, subscript, `*p`, prefix `++`/`--`, parens
@@ -361,6 +452,15 @@ inline bool is_const_qualified_expr_shape(const Node& e) {
 // else (literals, BinaryOp, prvalue calls) is a prvalue.
 inline bool is_lvalue_expr_shape(const Node& e,
                                  MemberProof proof = MemberProof::Unknown) {
+    // #1405 — a user-defined operator answers before the built-in
+    // shape rules below, because the call's return type, not the
+    // operator token, decides the category.
+    switch (operator_call_result_category(e)) {
+        case OpCallCategory::LValue:  return true;
+        case OpCallCategory::XValue:
+        case OpCallCategory::PRValue: return false;
+        case OpCallCategory::Builtin: break;
+    }
     switch (e.kind) {
         case NodeKind::NameRef:
         case NodeKind::QualifiedName:

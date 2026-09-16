@@ -1,0 +1,57 @@
+(Root
+  (ClassDecl struct
+    (NameRef C)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))
+      (FuncDecl
+        (ReferenceType
+          (NameRef C -> C@4:1))
+        (OperatorName operator=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef C -> C@4:1)))
+            (NameRef o))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef C -> C@4:1))
+        (OperatorName operator=)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (NameRef C -> C@4:1))
+            (NameRef o))))
+      (FuncDecl
+        (ReferenceType
+          (NameRef C -> C@4:1))
+        (OperatorName operator++)
+        (ParamList))
+      (FuncDecl
+        (ReferenceType
+          (NameRef C -> C@4:1))
+        (OperatorName operator--)
+        (ParamList))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (NameRef C -> C@4:1)
+        (NameRef a))
+      (ParamDecl
+        (NameRef C -> C@4:1)
+        (NameRef b)))
+    (Block
+      (ExprStmt
+        (BinaryOp = -> operator=@7:5
+          (NameRef a -> a@11:8)
+          (UnaryOp ++ -> operator++@8:5
+            (NameRef b -> b@11:13))))
+      (ExprStmt
+        (BinaryOp = -> operator=@6:5
+          (NameRef a -> a@11:8)
+          (UnaryOp -- -> operator--@9:5
+            (NameRef b -> b@11:13)))))))

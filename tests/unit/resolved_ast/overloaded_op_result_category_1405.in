@@ -1,0 +1,14 @@
+// #1405 — an overloaded `operator++` returning `C&&` makes `++b` an
+// XVALUE ([expr.call]/1), so `a = ++b;` must pin the MOVE assignment
+// `operator=(C&&)`, not the copy one. The golden shows the pin.
+struct C {
+    int v;
+    C& operator=(const C& o);
+    C& operator=(C&& o);
+    C&& operator++();
+    C& operator--();
+};
+void f(C a, C b) {
+    a = ++b;   // xvalue -> operator=(C&&)
+    a = --b;   // `C&` -> lvalue -> operator=(const C&)
+}

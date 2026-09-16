@@ -1,0 +1,46 @@
+static int ncopy = 0;
+static int nmove = 0;
+struct C {
+    int v;
+    C() : v(0) {}
+    C(int x) : v(x) {}
+    C(const C& o) : v(o.v) { ncopy = ncopy + 1; }
+    C(C&& o) : v(o.v) { nmove = nmove + 1; o.v = 0; }
+    C& operator=(const C& o) { ncopy = ncopy + 1; v = o.v; return *this; }
+    C& operator=(C&& o) { nmove = nmove + 1; v = o.v; o.v = 0; return *this; }
+};
+template <class T>
+struct Box {
+    T t;
+    Box() {}
+    Box(T x) : t(static_cast<T&&>(x)) {}
+    T&& operator++() { t.v = t.v + 1; return static_cast<T&&>(t); }
+};
+struct At {            // std::atomic-like: `T operator++()` BY VALUE
+    int v;
+    At() : v(0) {}
+    At(int x) : v(x) {}
+    int operator++() { v = v + 1; return v; }
+};
+int main() {
+    // template class whose operator++ returns T&&, instantiated at C
+    ncopy = 0; nmove = 0;
+    Box<C> bx; bx.t.v = 4;
+    C a;
+    a = ++bx;
+    if (nmove != 1) return 50;
+    if (ncopy != 0) return 51;
+    if (a.v != 5) return 52;
+    // atomic-like by-value operator++ on a builtin result
+    At at(7);
+    int r = ++at;
+    if (r != 8) return 53;
+    // COPY-INITIALISATION from an overloaded ++ returning T&&
+    ncopy = 0; nmove = 0;
+    Box<C> by; by.t.v = 10;
+    C d = ++by;
+    if (nmove != 1) return 54;
+    if (ncopy != 0) return 55;
+    if (d.v != 11) return 56;
+    return 42;
+}
