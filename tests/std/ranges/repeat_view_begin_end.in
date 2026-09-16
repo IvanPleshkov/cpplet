@@ -1,0 +1,9 @@
+#include <ranges>
+int main() {
+    auto v = std::views::repeat(7, 3);
+    auto b = std::ranges::begin(v);
+    auto e = std::ranges::end(v);
+    if (!(b != e)) return 50;
+    if (*b != 7) return 51;
+    return 42;
+}

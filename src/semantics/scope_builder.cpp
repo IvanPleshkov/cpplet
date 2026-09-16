@@ -269,6 +269,11 @@ Scope* out_of_line_owner_scope(SymbolTable& st, const Node& qn,
 // it doesn't add a fresh declaration to `parent`; it should bind to
 // the in-class declaration (deferred). We still walk the body so any
 // shape inside gets visited cleanly.
+// #1124 — defined below, next to the template-decl wiring that was
+// its only caller: a trailing requires-clause is a property of the
+// DECLARATOR, so it belongs to a non-template declaration too.
+const Node* trailing_requires_of(const Node& wrapped);
+
 void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     if (fd.children.size() < 2) return;
     const Node& name_node = *fd.children[1];
@@ -300,6 +305,17 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
                                             parent, &fd);
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
+    // #1124 — a NON-template function can carry a trailing
+    // requires-clause: it is what a constrained member of a class
+    // TEMPLATE turns into once the class is instantiated
+    // (`constexpr iterator end() const requires (!same_as<Bound,
+    // unreachable_sentinel_t>)` in `repeat_view`). Only the
+    // TemplateDecl path wired `constraint_expr`, so in the instance
+    // the clause was dropped on the floor: the constrained and the
+    // unconstrained `end()` became two indistinguishable
+    // user-written candidates, `pick_best` had no tie-break for
+    // them and the call resolved to NOTHING.
+    decl->constraint_expr = trailing_requires_of(fd);
     // C++26 reflection — Tier 5 modifier predicates read these:
     // method cv-qualifier (`void f() const`) is stored on the
     // FuncDef node's keyword_id slot; `final` rides on `is_final`.
@@ -372,6 +388,7 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
                                             parent, &fd);
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
+    decl->constraint_expr = trailing_requires_of(fd);   // #1124, as above
     if (fd.keyword_id == KeywordId::Const) {
         decl->is_const_method = true;
     }

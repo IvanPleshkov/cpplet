@@ -4020,6 +4020,29 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             c.storage = std::move(storage);
             survivors.push_back(std::move(c));
         } else {
+            // #1124 — [temp.constr.decl]/[over.match.viable]: a
+            // NON-template function may carry a requires-clause too
+            // (a member of a class template: `constexpr iterator
+            // end() const requires (!same_as<Bound, …>)`). In an
+            // INSTANCE that clause is already substituted, so it is
+            // concrete and decidable here; an unsatisfied one makes
+            // the candidate non-viable exactly as it does for a
+            // template. Without this the pair
+            // `end() requires C` / `end()` stayed two user-written
+            // survivors, the tier partition had no tie-break for
+            // them and the call resolved to NOTHING — every caller
+            // then lowered untyped (`__end_fn::operator()` returned
+            // a Placeholder, the repeat_view trap).
+            // A still-DEPENDENT clause (the primary's own body) is
+            // not decidable and is left alone: only the concrete
+            // spelling is judged, which keeps this one-sided.
+            if (d->constraint_expr
+                && !tree_has_dependent_name_ref(*d->constraint_expr)) {
+                ConstraintResult cr =
+                    evaluate_constraint(*d->constraint_expr, {}, {}, st,
+                                        scope);
+                if (!cr.satisfied) continue;
+            }
             std::vector<int> ranks;
             int r = rank_args_vec(*d, args, st, scope, &ranks,
                                    &cached_arg_types);
@@ -4126,6 +4149,41 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
 
     if (user_written.size() == 1) {
         return make_concrete(survivors[user_written.front()]);
+    }
+    if (user_written.size() > 1) {
+        // #1124 — the same constraint tie-break tier 5 already runs
+        // for templates, for NON-template candidates: two members of
+        // a class-template instance can have the identical signature
+        // and differ only in their (already substituted)
+        // requires-clause, and [temp.constr.order] makes the more
+        // constrained one the winner. Unconstrained candidates carry
+        // a null `constraint_expr`, which `is_more_constrained`
+        // reads as the empty atom set, so "constrained beats
+        // unconstrained" needs no special case. No unique dominator
+        // → fall through to the existing tiers, i.e. unchanged.
+        const SubstitutionMap kNoMap;
+        const SubstitutionPackMap kNoPacks;
+        std::size_t cwinner = SIZE_MAX;
+        for (std::size_t a : user_written) {
+            bool dominates_all_others = true;
+            for (std::size_t b : user_written) {
+                if (a == b) continue;
+                if (!is_more_constrained(survivors[a].decl->constraint_expr,
+                                         kNoMap, kNoPacks,
+                                         survivors[b].decl->constraint_expr,
+                                         kNoMap, kNoPacks, st, scope)) {
+                    dominates_all_others = false;
+                    break;
+                }
+            }
+            if (dominates_all_others) {
+                if (cwinner != SIZE_MAX) { cwinner = SIZE_MAX; break; }
+                cwinner = a;
+            }
+        }
+        if (cwinner != SIZE_MAX) {
+            return make_concrete(survivors[cwinner]);
+        }
     }
     if (user_written.empty() && specializations.size() == 1) {
         return make_concrete(survivors[specializations.front()]);

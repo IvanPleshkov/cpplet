@@ -1,0 +1,38 @@
+// (d) two same-signature member overloads, one with a trailing requires-clause:
+// [temp.constr.order] the CONSTRAINED one is more constrained and wins.
+template <class T> concept always = true;
+
+struct Sent { int s; };
+struct Iter { int i; };
+
+template <class Bound>
+struct RV {
+    int v;
+    constexpr Iter begin() const { return Iter{0}; }
+    constexpr Iter end() const requires (!always<Bound>) { return Iter{v}; }
+    constexpr Sent end() const { return Sent{v}; }
+};
+
+template <class Bound>
+struct RW {
+    int v;
+    constexpr Iter begin() const { return Iter{0}; }
+    constexpr Iter end() const requires (always<Bound>) { return Iter{v}; }
+    constexpr Sent end() const { return Sent{v}; }
+};
+
+struct EndFn {
+    template <class T>
+    constexpr auto operator()(T&& t) const { return t.end(); }
+};
+constexpr EndFn endf{};
+
+int main() {
+    RV<int> a{5};
+    auto x = endf(a);           // constraint FALSE -> unconstrained Sent
+    if (x.s != 5) return 50;
+    RW<int> b{7};
+    auto y = endf(b);           // constraint TRUE -> constrained Iter wins
+    if (y.i != 7) return 51;
+    return 42;
+}
