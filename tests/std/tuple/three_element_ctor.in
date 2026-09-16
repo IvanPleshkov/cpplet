@@ -1,0 +1,33 @@
+// #1505 regression pin: constructing a tuple with THREE OR MORE elements
+// drives `__tuple_detail::assign<Head, Tail...>::run` recursively, one
+// level per element. The issue reported a `call target unresolved:
+// __tuple_detail::assign<...>::run` trap for a three-element pack (two
+// elements and std::pair worked); it is fixed as of this pin.
+#include <tuple>
+#include <string>
+
+std::tuple<int, int, int> byval(std::tuple<int, int, int> p) { return p; }
+
+int main() {
+    // 1. the issue's own program: three elements, mixed, one class type
+    std::tuple<int, std::string, double> t{5, std::string("abc"), 1.5};
+    if (std::get<0>(t) != 5) return 50;
+    // 2. the last element of the three-element pack (deepest storage level)
+    if (std::get<2>(t) != 1.5) return 51;
+    // 3. three elements of one type
+    std::tuple<int, int, int> a{1, 2, 3};
+    if (std::get<1>(a) != 2) return 52;
+    // 4. FOUR elements — one recursion level deeper again
+    std::tuple<int, int, int, int> q{1, 2, 3, 4};
+    if (std::get<3>(q) != 4) return 53;
+    // 5. the same pack reached through make_tuple
+    auto m = std::make_tuple(1, 2, 3);
+    if (std::get<2>(m) != 3) return 54;
+    // 6. copy construction of a three-element tuple
+    std::tuple<int, int, int> c(a);
+    if (std::get<0>(c) != 1) return 55;
+    // 7. a three-element tuple as a by-value parameter and a return value
+    std::tuple<int, int, int> r = byval(a);
+    if (std::get<2>(r) != 3) return 56;
+    return 42;
+}

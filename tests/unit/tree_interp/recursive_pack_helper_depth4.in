@@ -1,0 +1,56 @@
+// #1505 (std-free mirror): a recursive CLASS template that peels one
+// element off its pack per level and calls the next level's STATIC
+// member from inside its own instantiated body — the shape of
+// std/tuple's `__tuple_detail::assign`. Pinned at depths 2, 3 and 4,
+// both through a wrapper class template (as std::tuple reaches it) and
+// directly, because the reported trap was "the instance is never bound"
+// for the THREE-element pack only.
+
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class Head, class... Tail>
+struct storage<Head, Tail...> {
+    Head head_{};
+    storage<Tail...> tail_{};
+};
+
+template<class... Ts> struct assign;
+template<> struct assign<> {
+    static void run(storage<>&) {}
+};
+template<class Head, class... Tail>
+struct assign<Head, Tail...> {
+    static void run(storage<Head, Tail...>& s, const Head& h, const Tail&... t) {
+        s.head_ = h;
+        assign<Tail...>::run(s.tail_, t...);
+    }
+};
+
+template<class... Types>
+struct tup {
+    storage<Types...> e_;
+    tup(const Types&... args) { assign<Types...>::run(e_, args...); }
+};
+
+int main() {
+    // 1. depth 2 through the wrapper
+    tup<int, char> t2(5, 'a');
+    if (t2.e_.tail_.head_ != 'a') return 50;
+
+    // 2. depth 3 through the wrapper — the issue's failing arity
+    tup<int, char, long> t3(5, 'a', 7L);
+    if (t3.e_.head_ != 5) return 51;
+    if (t3.e_.tail_.head_ != 'a') return 52;
+    if (t3.e_.tail_.tail_.head_ != 7L) return 53;
+
+    // 3. depth 4 through the wrapper
+    tup<int, char, long, short> t4(5, 'a', 7L, (short)9);
+    if (t4.e_.tail_.tail_.tail_.head_ != 9) return 54;
+
+    // 4. the same recursion entered directly, no wrapper class template
+    storage<int, char, long> s;
+    assign<int, char, long>::run(s, 1, 'b', 3L);
+    if (s.tail_.tail_.head_ != 3L) return 55;
+
+    return 42;
+}
