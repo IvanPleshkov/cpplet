@@ -1,0 +1,44 @@
+// #1319 companions: the same two-namespace twin-name shape in the variants the
+// issue names — the twin used only as a LOCAL inside the other's member, the
+// twins as two unrelated objects, a NON-template twin as a member, three
+// namespaces nested, and the twins at the SAME template argument.
+namespace a { template <class T> struct C { T v; int tag() const { return 1; } }; }
+namespace b {
+template <class T> struct C {
+    a::C<int> x;
+    int tag() const { return 2; }
+    int get() const { return x.v; }
+    int local_only() const { a::C<int> y; y.v = 9; return y.v + y.tag(); }
+};
+}
+namespace d { struct C { int v; }; }
+namespace e { template <class T> struct C { d::C x; int get() const { return x.v; } }; }
+namespace f { template <class T> struct C { b::C<int> y; int get() const { return y.get(); } }; }
+int main() {
+    // (1) the twin as a local inside the other twin's member
+    b::C<char> c;
+    c.x.v = 3;
+    if (c.local_only() != 10) return 50;
+    // (2) twins as two separate objects, no nesting
+    a::C<int> p;
+    b::C<char> q;
+    p.v = 40;
+    q.x.v = 2;
+    if (p.v + q.get() != 42) return 51;
+    if (p.tag() != 1) return 52;
+    if (q.tag() != 2) return 53;
+    // (3) a NON-template twin held by a template twin
+    e::C<char> nt;
+    nt.x.v = 11;
+    if (nt.get() != 11) return 54;
+    // (4) three namespaces nested
+    f::C<int> deep;
+    deep.y.x.v = 5;
+    if (deep.get() != 5) return 55;
+    // (5) the twins at the SAME template argument
+    b::C<int> same;
+    same.x.v = 6;
+    if (same.get() != 6) return 56;
+    if (same.tag() != 2) return 57;
+    return 42;
+}

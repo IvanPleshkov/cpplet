@@ -1,0 +1,23 @@
+// #1319: two class templates named `C` in two namespaces, one holding an
+// instance of the other as a member. Used to HANG --execute (> 400 s) while
+// --dump-tree-ir completed: the IR class names of the two instances collided,
+// so the interpreter's by-name class resolution cycled. Pins that the program
+// RUNS (a regression re-appears as the runner's timeout, exit 124).
+namespace a { template <class T> struct C { T v; }; }
+namespace b {
+template <class T> struct C {
+    a::C<int> x;
+    C* self() { return this; }
+    int get() { return x.v; }
+};
+}
+int main() {
+    b::C<char> c;
+    c.x.v = 42;
+    if (c.self() != &c) return 50;   // the twin's own `C*` is b::C<char>*
+    if (c.get() != 42) return 51;    // the member reads through a::C<int>
+    a::C<int> plain;
+    plain.v = 7;
+    if (plain.v != 7) return 52;     // the other twin is still its own class
+    return 42;
+}
