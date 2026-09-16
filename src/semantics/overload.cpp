@@ -5918,6 +5918,26 @@ void resolve_member_call(SymbolTable& st,
         class_req.path = class_path;
         class_req.from_scope = lookup_from;
         class_req.kind = LookupKind::Ordinary;
+        // #1325 — WHICH TU is asking. Same datum, same reason as
+        // #1312's `req.tu` in the lowerer's alias chase and
+        // `bind_lookup_request_from_node`'s pin: the unnamed
+        // namespaces of every TU of a `--program` build share ONE
+        // Scope (#763/#798), so two TUs that both write
+        // `namespace { using L = <TU-local class>; }` put both `L`s
+        // in one `find_direct` bucket, and with `req.tu` left at 0
+        // #798's TU-local filter stands down and the bucket answers
+        // with whichever registered FIRST. The receiver's own TYPE
+        // node carries the right answer (the field type of a class
+        // -template instance is a COPY of the template ARGUMENT
+        // written at the use site, so it keeps the USE site's TU —
+        // not the pattern's, which is what the `f` NameRef beside it
+        // carries). #1136's identity-beats-name arm above already
+        // covers the case where that node names the class DIRECTLY;
+        // an ALIAS in between has no `introduced_scope`, so it falls
+        // through to this by-name lookup, which is the one that has
+        // to be filtered. `decl_visible_in_tu` stands down whenever
+        // either side is 0, so single-TU runs are byte-identical.
+        class_req.tu = base_p->tu_index;
         LookupResult class_res = lookup(st, class_req);
         if (!class_res.found_any() || class_res.is_ambiguous) return;
         // Pick the first DeclKind::Type candidate. cpplet's `lookup`

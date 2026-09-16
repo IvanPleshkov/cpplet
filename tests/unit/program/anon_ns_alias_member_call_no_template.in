@@ -1,0 +1,17 @@
+// #1325 — the member-call half with NO template involved at all: two
+// TUs each declare, in an unnamed namespace, a same-named alias `L` to
+// a same-named TU-local class `S`. `s.get(10)` here must run THIS TU's
+// `S::get` (x + 2); the by-name class lookup behind the member-call
+// pin used to ask with no TU, so the shared unnamed-namespace bucket
+// answered with TU 1's `S` (exit 50). clang 42.
+namespace {
+struct S { int get(int x) { return x + 2; } };
+using L = S;
+}
+int run_a(int x);
+int main() {
+    L s;
+    if (s.get(10) != 12) return 50;
+    if (run_a(10) != 11) return 51;
+    return 42;
+}

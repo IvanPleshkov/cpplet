@@ -1,0 +1,23 @@
+// #1325 — `--program`: two TUs each declaring in an UNNAMED namespace a
+// same-named alias `L` to a TU-LOCAL NAMED class (`SA` in TU 1, `SB`
+// here) and instantiating one shared `Box<L>`. The two aliases name two
+// classes, so two instances must be filed: TU 1's `Box<L>` runs
+// `SA::get` (x + 1), this one's runs `SB::get` (x + 2). When the key was
+// spelled with the alias name, ONE instance was filed and this TU ran
+// TU 1's class (exit 50). clang 42.
+namespace {
+struct SB { int get(int x) { return x + 2; } };
+using L = SB;
+}
+template <class F>
+struct Box {
+    F f;
+    int run(int x) { return f.get(x); }
+};
+int run_a(int x);
+int main() {
+    Box<L> b;
+    if (b.run(10) != 12) return 50;
+    if (run_a(10) != 11) return 51;
+    return 42;
+}

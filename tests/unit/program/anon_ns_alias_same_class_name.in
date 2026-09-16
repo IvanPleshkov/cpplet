@@ -1,0 +1,22 @@
+// #1325 — like anon_ns_alias_named_class_same_name, but the TU-local
+// classes behind the two same-named aliases ALSO share their name
+// (`SA` here and in TU 1). The member call `f.get(x)` inside the
+// instantiated `Box` body used to be pinned by a by-name class lookup
+// with no asking TU, so the shared unnamed-namespace bucket answered
+// with TU 1's `SA` and this TU ran `x + 1` (exit 50). clang 42.
+namespace {
+struct SA { int get(int x) { return x + 2; } };
+using L = SA;
+}
+template <class F>
+struct Box {
+    F f;
+    int run(int x) { return f.get(x); }
+};
+int run_a(int x);
+int main() {
+    Box<L> b;
+    if (b.run(10) != 12) return 50;
+    if (run_a(10) != 11) return 51;
+    return 42;
+}

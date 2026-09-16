@@ -1,0 +1,3 @@
+# aux_1325_alias_no_template.cpp is TU 1, this test's .in is TU 2 (#1325).
+--program
+tests/unit/program/aux_1325_alias_no_template.cpp

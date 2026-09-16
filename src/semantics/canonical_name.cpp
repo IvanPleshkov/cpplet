@@ -734,6 +734,32 @@ const Node* peel_alias_target(const Node& head, bool* depth_exceeded) {
     while (cur
            && (cur->kind == NodeKind::NameRef
                || cur->kind == NodeKind::QualifiedName)) {
+        // #1325 — THE CHAIN'S TERMINAL IS A CLASS NAME. `using L = SA;`
+        // hands this loop a NameRef TARGET, and a NameRef target is
+        // never terminal below (it "keeps chasing"), so the next round
+        // asked `SA` for an alias target, found a ClassDecl, and fell
+        // out of `if (!tgt) return nullptr` — the WHOLE peel failed and
+        // every contract kept the alias spelling. The key of `Box<L>`
+        // was `Box<L>`, so `using L = S; using M = S;` filed TWO
+        // instances of ONE type in a single TU, and under `--program`
+        // two TUs whose unnamed-namespace `L`s name two DIFFERENT
+        // TU-local classes filed ONE (`$tuN::` lives on the class
+        // declaration, and no class reached the key at all — #1026).
+        // A non-class target already stopped here by node kind (`using
+        // MyInt = int;` is a BuiltinType, `std::string` a TemplateId);
+        // only the bare class NAME had no terminal arm. Narrow on
+        // purpose: a pinned Class/EnumDecl only, and only after at
+        // least one hop, so a head that is not an alias still declines
+        // exactly as before.
+        if (cur != &head && cur->kind == NodeKind::NameRef) {
+            if (const ::Declaration* td = head_decl(*cur)) {
+                if (td->ast_node
+                    && (td->ast_node->kind == NodeKind::ClassDecl
+                        || td->ast_node->kind == NodeKind::EnumDecl)) {
+                    return cur;
+                }
+            }
+        }
         // #1029 — a QUALIFIED alias spelling (`app::NP`) is stamped on
         // the QualifiedName node, not on its leaf; `head_decl` reads
         // whichever of the two the resolver filled in.
