@@ -125,6 +125,12 @@ an all-literal operand pair — no class reachable, builtin op right regardless.
 0. **Census only** — `verify_typed_operands()` beside `verify_by_value_args()`
    (lower_internal.h:332), env-gated `CPPLET_DBG_UNTYPED=1`, no behaviour
    change. Pins: unit unchanged. Baseline: the 4 probe TUs + a ladder.
+   **Reading a per-site line** (`[untyped] <fn> @L:C: <pos>: `<expr>` has
+   no type|a half type (node kind N)`): `N` is the operand's **`IrKind`**
+   (src/ir/ir.h), NOT the AST `NodeKind` — the census walks the lowered
+   Tree IR. The values that recur: 6 = `VarRef`, 11 = `Call`, 21 =
+   `LValueToRValue`, 22 = `BinaryOp`, 23 = `UnaryOp`, 25 = `Ternary`;
+   count from `IntConst` = 0 in the enum for any other (#1476 part 3).
 1. **Lift the funnel** — DONE (C1). `arg_type_unusable`/`untyped_arg_reason`
    left lower_byval.cpp's anonymous namespace for `src/ir/require_typed.{h,cpp}`
    as `type_unusable` / `untyped_reason` / `require_typed(lo, operand, pos,

@@ -1,0 +1,47 @@
+// #1476 — a member alias reached through a class-template head written
+// WITHOUT its trailing defaults (`traits<It>::reference`, `It = unsigned
+// long*`) where the primary's defaulted parameter is UNNAMED
+// (`template<class It, class = void>` — std::iterator_traits' shape).
+// The instance is filed as `traits<unsigned long int*, void>`; the
+// fill-defaults retry used to stop at the unnamed slot, so `*it` stayed
+// typed `traits<…>::reference`, `ns[*it]` was never bound to
+// `Vec::operator[]`, and the outer `*` fell back to a built-in deref.
+template<class It, class = void>
+struct traits {};
+template<class T>
+struct traits<T*> {
+    using reference = T&;
+};
+template<class It>
+struct rev {
+    It cur;
+    using reference = typename traits<It>::reference;
+    reference operator*() const { return *cur; }
+};
+struct N { int v; };
+struct P {
+    N* p;
+    N& operator*() const { return *p; }
+};
+struct Vec {
+    P data[4];
+    P& operator[](unsigned long n) { return data[n]; }
+    int operator[](int) { return -1; }
+};
+int main() {
+    N n0{3};
+    N n1{7};
+    Vec ns;
+    ns.data[0].p = &n0;
+    ns.data[1].p = &n1;
+    unsigned long z = 1;
+    rev<unsigned long*> it{&z};
+    auto& bg = *ns[*it];          // `auto&` deduces N&
+    if (bg.v != 7) return 50;
+    N& r = *ns[*it];               // the explicit type ran a built-in deref
+    if (r.v != 7) return 51;
+    if ((*ns[*it]).v != 7) return 52;
+    *it = 0;
+    if ((*ns[*it]).v != 3) return 53;
+    return 42;
+}

@@ -1,0 +1,35 @@
+// #1476 — `*it` of a `std::reverse_iterator` is typed through
+// `reference = typename iterator_traits<Iterator>::reference`, whose
+// primary is `template<class Iter, class = void>` (an UNNAMED defaulted
+// parameter). The instance is filed `iterator_traits<unsigned long*,
+// void>`; the lookup of the written `iterator_traits<unsigned long*>`
+// missed it, so `ns[*it]` stayed unbound and `auto& bg = *ns[*it];`
+// lowered half-typed (`reference to a type that did not lower`) — the
+// shape of cpplet's own src/parser/rules/array_type.cpp / func_pointer.cpp.
+#include <vector>
+#include <memory>
+struct N { int v; };
+int main() {
+    std::vector<std::unique_ptr<N>> ns;
+    ns.push_back(std::unique_ptr<N>(new N{3}));
+    ns.push_back(std::unique_ptr<N>(new N{5}));
+    std::vector<unsigned long> pos;
+    pos.push_back(0);
+    pos.push_back(1);
+    int sum = 0;
+    int first = -1;
+    for (auto it = pos.rbegin(); it != pos.rend(); ++it) {
+        auto& bg = *ns[*it];
+        if (first < 0) first = bg.v;
+        sum += bg.v;
+    }
+    if (sum != 8) return 50;      // both elements visited through `*ns[*it]`
+    if (first != 5) return 51;    // reverse order: pos[1] first
+    const std::vector<unsigned long>& cpos = pos;
+    for (auto it = cpos.rbegin(); it != cpos.rend(); ++it) {
+        N& r = *ns[*it];          // const_reverse_iterator, explicit type
+        sum += r.v;
+    }
+    if (sum != 16) return 52;
+    return 42;
+}

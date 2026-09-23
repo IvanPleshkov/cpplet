@@ -1202,6 +1202,28 @@ const Declaration* resolve_qname_member(const Node& qname,
                 take_instance(bare_canon);
             }
         }
+        // #1476 — the CB-135 receiver-key retry, missing at this one
+        // ladder. The instantiator files an instance under its
+        // DEFAULT-FILLED key (`build_mapping` completes the trailing
+        // args before registration), so a head written without them —
+        // `iterator_traits<Iter>::reference` in `reverse_iterator`'s
+        // body, substituted to `iterator_traits<unsigned long*>` while
+        // the instance is `iterator_traits<unsigned long*, void>` —
+        // spells a key no bucket holds. The member alias then never
+        // peels, `*it` stays typed `iterator_traits<…>::reference`,
+        // every overload set taking it ranks the argument
+        // incompatible, and `auto& bg = *ns[*it];` lowered half-typed.
+        // `resolve_class_decl_for_type` (deduce.cpp) and the CB-135
+        // outer-class walk already retry with the defaults completed;
+        // `scope_walk_fill()` keys the head bare, which is exactly how
+        // `take_instance`'s bucket is filed (the #535 case included).
+        if (!head_decl) {
+            std::string filled;
+            if (spell_tid_canonical_fill_defaults(head_last, filled)
+                && filled != canonical) {
+                take_instance(filled);
+            }
+        }
     } else if (head_last.kind == NodeKind::NameRef) {
         head_decl = head_last.resolved_decl;
         if (!head_decl) {
