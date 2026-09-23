@@ -1,0 +1,93 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef rr)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type dependent)
+          (NameRef T dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef rr -> rr@9:20)
+        (TemplateArgList
+          (ReferenceType
+            (NameRef T dependent))))
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type dependent)
+          (NameRef T dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (UsingAliasDecl
+      (NameRef rr_t -> rr_t@11:20)
+      (QualifiedName
+        (TemplateId
+          (NameRef rr -> rr@9:20)
+          (TemplateArgList
+            (NameRef T dependent)))
+        (NameRef type))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (ReferenceType
+        (TemplateId
+          (NameRef rr_t -> rr_t@11:20)
+          (TemplateArgList
+            (ReferenceType
+              (NameRef T dependent)))))
+      (NameRef mv)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (NameRef T dependent))
+          (NameRef t)))
+      (Block
+        (ReturnStmt
+          (NamedCast static_cast
+            (ReferenceType
+              (TemplateId
+                (NameRef rr_t -> rr_t@11:20)
+                (TemplateArgList
+                  (ReferenceType
+                    (NameRef T dependent)))))
+            (NameRef t -> t@12:34))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef fwd)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (CallExpr -> mv@12:20
+          (NameRef mv -> mv@12:20)
+          (ArgList
+            (NameRef x -> x@13:10))))))
+  (FuncDef
+    (ReferenceType
+      (BuiltinType int))
+    (NameRef fwd2)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (BuiltinType int))
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (CallExpr -> mv@12:20
+          (NameRef mv -> mv@12:20)
+          (ArgList
+            (NameRef x -> x@14:21)))))))

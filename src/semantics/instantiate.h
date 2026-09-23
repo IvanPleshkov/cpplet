@@ -239,6 +239,25 @@ void reduce_member_alias_args(Node& root, SymbolTable& st);
 // don't defeat structural matching downstream (#494).
 void reduce_alias_types_deep(NodePtr& n, SymbolTable& st);
 
+// #818 / #1122 / #1428 / #1052 — reduce every alias spelling inside a
+// type cpplet INFERRED (an instantiated return slot, a `decltype`
+// operand), in place, so it reads as the same type had it been
+// WRITTEN. The ONE walker for that question: `fold_intrinsics`'
+// `decltype` arguments, `resolve_var_decl`'s and `resolve_func_def`'s
+// deduced slots all call it (it used to be two anonymous-namespace
+// copies, intrinsics.cpp and resolve_auto.cpp, the second one grown a
+// member-alias arm the first never got).
+//
+// Children first. An alias-template TemplateId goes through
+// `try_reduce_alias_template_id`, a `Head<Concrete>::member`
+// QualifiedName through `reduce_member_alias_for_key`; both commit
+// only on a FULLY reduced shape, and a member-alias result whose leaf
+// cannot be spelled at the use site (a bare class-scope name) is
+// refused — so anything this cannot resolve is left byte-identical.
+// Unlike `reduce_alias_types_deep` above it never guesses: that one
+// takes a partially reduced qualified-name member too.
+void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st);
+
 // Pretty-print the registry: `== Instance: <name> ==` for successful
 // instances, then `== Pruned: <name> ==` blocks for those rejected
 // by SFINAE-shape detection. The pruned trees ARE printed so the

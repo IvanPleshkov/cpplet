@@ -1,0 +1,14 @@
+// #1052 (from the #1122 review): an `auto` / `decltype(auto)` RETURN
+// slot deduced from a call whose instantiated return type is spelled
+// through an alias template (`rr_t<int&>&&`, the shape of every
+// `std::move`) must be stamped REDUCED — `int` / `int&&` — exactly as
+// the var-decl leg stamps `auto v = mv(x);`. Before, both slots below
+// carried `(TemplateId rr_t<int&>)`; the var-decl leg re-reduced it
+// later, so the stale spelling was latent, and this golden is what
+// tells the two spellings apart.
+template <class T> struct rr { using type = T; };
+template <class T> struct rr<T&> { using type = T; };
+template <class T> using rr_t = typename rr<T>::type;
+template <class T> rr_t<T&>&& mv(T& t) { return static_cast<rr_t<T&>&&>(t); }
+auto fwd(int& x) { return mv(x); }
+decltype(auto) fwd2(int& x) { return mv(x); }

@@ -1,0 +1,41 @@
+// #1052: a cast whose target is `const T` with `T = C&` / `C&&` — a
+// cv-qualifier on a reference is ignored ([dcl.ref]/1), so the cast is
+// an lvalue / xvalue exactly as `static_cast<C&>` / `static_cast<C&&>`.
+// Substitution leaves the target as `QualifiedType(const,
+// ReferenceType)`, and the shared classifier (value_category.h) read it
+// through `is_lvalue_ref_type` without peeling the cv, so
+// `static_cast<const T>(src)` with `T = C&` was a PRVALUE and the
+// assignment MOVED out of a live object (check 50). clang/gcc: 42.
+struct C {
+    int last = 0;
+    C() = default;
+    C(const C&) {}
+    C& operator=(const C&) { last = 1; return *this; }
+    C& operator=(C&&) { last = 2; return *this; }
+};
+int take(const C&) { return 1; }
+int take(C&&) { return 2; }
+template <class T> int assign_via(C& src) {
+    C dst;
+    dst = static_cast<const T>(src);
+    return dst.last;
+}
+template <class T> int pass_via(C& src) { return take(static_cast<const T>(src)); }
+template <class T> int assign_cstyle(C& src) {
+    C dst;
+    dst = (T)src;
+    return dst.last;
+}
+int main() {
+    C s;
+    if (assign_via<C&>(s) != 1) return 50;     // lvalue -> copy
+    if (assign_via<C&&>(s) != 2) return 51;    // xvalue -> move
+    if (pass_via<C&>(s) != 1) return 52;
+    if (pass_via<C&&>(s) != 2) return 53;
+    if (assign_cstyle<C&>(s) != 1) return 54;
+    if (assign_cstyle<C&&>(s) != 2) return 55;
+    C d;
+    d = static_cast<C>(s);
+    if (d.last != 2) return 56;                // prvalue -> move
+    return 42;
+}

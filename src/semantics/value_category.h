@@ -465,8 +465,14 @@ inline bool is_lvalue_expr_shape(const Node& e,
         case NodeKind::NameRef:
         case NodeKind::QualifiedName:
         case NodeKind::SubscriptExpr:
-        case NodeKind::ThisExpr:
             return true;
+        case NodeKind::ThisExpr:
+            // #1052 — `this` is a PRVALUE ([expr.prim.this]/2): it names
+            // no object, so `f(this)` against `f(P const&)` / `f(P&&)`
+            // binds the rvalue overload and `g(this)` deduces `T = S*`,
+            // never `S*&`. (`*this` is the lvalue — the `UnaryOp *` arm
+            // below; `this->m` never reaches here, `->` answers first.)
+            return false;
         case NodeKind::MemberAccess:
             // [expr.ref]/6 — see the note above. `->`, an unstamped
             // `punct_id` (an unstamped node is UNDEFINED, not `.`), a
@@ -509,8 +515,24 @@ inline bool is_lvalue_expr_shape(const Node& e,
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:
             // Both node kinds keep the target type in `children[0]`.
-            return !e.children.empty()
-                && is_lvalue_ref_type(e.children[0].get());
+            //
+            // #1052 — a cv-qualifier on a REFERENCE target is ignored
+            // ([dcl.ref]/1: it can only arrive through a typedef or a
+            // template argument), so `static_cast<const T>(x)` with
+            // `T = C&` is an lvalue exactly like `static_cast<C&>(x)`.
+            // Substitution leaves that as `QualifiedType(const,
+            // ReferenceType)`, and the cast is read through the
+            // reference underneath — the peel bind_callsites.cpp's
+            // `rhs_value_category` used to carry privately.
+            if (e.children.empty()) return false;
+            {
+                const Node* t = e.children[0].get();
+                while (t && t->kind == NodeKind::QualifiedType
+                       && !t->children.empty()) {
+                    t = t->children[0].get();
+                }
+                return is_lvalue_ref_type(t);
+            }
         case NodeKind::TernaryExpr:
             // [expr.cond]/4 — a conditional whose two RESULT arms are
             // both lvalues of the same type is itself an lvalue; one

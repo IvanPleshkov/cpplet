@@ -214,114 +214,6 @@ NodePtr strip_top_reference(NodePtr t) {
     return t;
 }
 
-// True when a REDUCED type node cannot be spelled at the USE site.
-// The member-alias reducer below is shared with the registry-key
-// speller, which reads a key from INSIDE the instance: there a nested
-// class filed under its bare name (`Cont<int>::iterator` -> `It`) is a
-// perfectly good key. A deduced TYPE SLOT is read where the variable
-// is declared, and the qualification WAS the only spelling that
-// reached that name (#987 / #997 say the same from the lookup side) —
-// so a bare leaf that carries no pin, or one declared directly in a
-// CLASS scope, is refused and the alias spelling stands. Anything
-// else (a TemplateId, a builtin, a pointer to a namespace-scope
-// class — `allocator<T>::value_type -> T`, the shape this issue is
-// about) is adopted.
-bool reduced_leaf_is_unspellable(const Node& n) {
-    const Node* t = &n;
-    for (int peel = 0; t && peel < 8; ++peel) {
-        if (t->kind == NodeKind::ReferenceType
-            || t->kind == NodeKind::QualifiedType
-            || t->kind == NodeKind::PointerType) {
-            t = t->children.empty() ? nullptr : t->children[0].get();
-            continue;
-        }
-        break;
-    }
-    if (!t) return true;
-    if (t->kind != NodeKind::NameRef
-        && t->kind != NodeKind::QualifiedName) {
-        return false;
-    }
-    const Declaration* d = t->resolved_decl;
-    if (t->kind == NodeKind::QualifiedName && !d && !t->children.empty()
-        && t->children.back()) {
-        d = t->children.back()->resolved_decl;
-    }
-    if (!d) return true;
-    return d->owning_scope
-        && d->owning_scope->kind == ScopeKind::Class;
-}
-
-// #1122 — reduce every alias-template id inside a freshly INFERRED
-// type, in place, before the deduction rules below look at its shape.
-//
-// This is the declaration-side twin of #818's `reduce_alias_ids_in_type`
-// (intrinsics.cpp): a type cpplet INFERS from an instantiated return
-// slot still carries the alias spelling the template-argument path
-// would have reduced had the same type been WRITTEN. `std::move`'s
-// instantiated return type is `ReferenceType(&&) -> remove_reference_t<
-// vector<P>&>`, never `vector<P>&&`, so `auto local = std::move(v);`
-// stamped `remove_reference_t<vector<P>&>` on the local. That spelling
-// lowers fine (lower_type.cpp reduces it), but the SEMANTIC side never
-// re-asks: a later `auto it = local.begin();` — the shape
-// `desugar_range_for` synthesises for every `for (x : local)` — found
-// no class on the receiver and left `it` (and therefore the loop
-// variable) untyped, which is how `(Reference ?).first` reaches the
-// interpreter as a Placeholder.
-//
-// Two ordering facts matter. Children first, so a nested alias
-// argument is reduced before its parent is asked. And this runs BEFORE
-// `decay_auto_inference` / `strip_top_reference`, because the
-// reference the decay must strip can be *inside* the alias body
-// (`add_lvalue_reference_t<int>` -> `int&` -> `int`).
-//
-// `try_reduce_alias_template_id` commits only on a fully reduced shape
-// and returns null otherwise, so anything it cannot resolve is left
-// byte-identical — this never guesses.
-void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st, int depth) {
-    if (!slot || depth > 8) return;
-    for (auto& c : slot->children) {
-        reduce_inferred_alias_ids(c, st, depth + 1);
-    }
-    if (slot->kind == NodeKind::TemplateId) {
-        if (NodePtr reduced = try_reduce_alias_template_id(*slot, st)) {
-            slot = std::move(reduced);
-        }
-        return;
-    }
-    // #1428 — the MEMBER-alias half of the same hazard, and the one
-    // `desugar_range_for` walks into on every container: a type
-    // inferred from an instantiated return slot can be spelled
-    // through an UNRELATED class's member alias. `vector<T>::begin()`
-    // returns `iterator` = `pointer` =
-    // `allocator_traits<allocator<T>>::pointer` = `allocator<T>::
-    // value_type*`, so `const auto& m = *__it_K;` stamped
-    // `const allocator<unique_ptr<A, default_delete<A>>>::value_type&`
-    // on the loop variable. That spelling lowers fine (lower_type.cpp
-    // reduces it) but the SEMANTIC side never re-asks: `infer_type`
-    // has no route from a member-alias QualifiedName to the class it
-    // names, so `*m` came back UNTYPED, `rank_args_vec` skipped its
-    // conversion check for that argument (CB-30), and a call with
-    // several same-arity candidates fell to the by-name rescue's
-    // source order — `pick(const B&, int)` won over
-    // `pick(const A&, int)` for an `A`. Same contract as the
-    // alias-template arm above: `reduce_member_alias_for_key` refuses
-    // a dependent shape (that would be the primary's own body) and a
-    // partially reduced one, so anything it cannot resolve is left
-    // byte-identical and this never guesses.
-    //
-    // ONE extra guard on top of that (`reduced_leaf_is_unspellable`
-    // above): the reducer is shared with the registry-key speller,
-    // which may drop a qualification this slot still needs.
-    if (slot->kind == NodeKind::QualifiedName) {
-        if (NodePtr reduced = reduce_member_alias_for_key(*slot, st)) {
-            if (!reduced_leaf_is_unspellable(*reduced)) {
-                slot = std::move(reduced);
-            }
-        }
-    }
-}
-
 // Apply [dcl.spec.auto.deduct]/(5.1) deduction rules to a freshly-
 // inferred initializer type when the user wrote bare `auto` (no
 // reference / cv-qualifier wrappers around it). Strip top-level
@@ -697,7 +589,7 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     // #1122 — the inferred spelling may still name an alias template
     // (`remove_reference_t<vector<P>&>&&` from `std::move`). Reduce it
     // here, before the deduction rules read the shape.
-    reduce_inferred_alias_ids(inferred, st, 0);
+    reduce_inferred_alias_ids(inferred, st);
     // #577 — an inferred type that still contains an `auto` anchor is
     // a non-answer (e.g. the initializer calls a function whose own
     // return type hasn't been deduced yet). Splicing it would swap
@@ -1151,6 +1043,12 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
                         returns[ref].scope)) {
         return false;
     }
+    // #1052 (from the #1122 review) — the same alias reduction the
+    // var-decl leg applies to its inferred slot, before the decay reads
+    // the shape (the reference the decay strips can be INSIDE the alias
+    // body). Without it `auto f() { return std::move(v); }` stamped the
+    // alias-spelled `remove_reference_t<V&>` on the RETURN slot.
+    reduce_inferred_alias_ids(inferred, st);
     // #577 — same guard as resolve_var_decl: `return g();` where g's
     // own `auto` return isn't deduced yet infers to `auto` — splicing
     // that is a self-confirming no-op that keeps the fixpoint loop
@@ -1191,6 +1089,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
                             returns[i].scope)) {
             return false;
         }
+        reduce_inferred_alias_ids(other, st);
         if (!same_deduced_type(*inferred, *other)) return false;
     }
     // Same decay rule as for var-decl auto.

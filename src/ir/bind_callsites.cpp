@@ -236,12 +236,14 @@ std::string declarator_shape(const Node* t) {
 // [basic.lval] classifier (value_category.h) that deduction, overload
 // ranking, the ctor picker and the method re-pick scorer all read. What
 // stays local is the split the shared boolean cannot express — "rvalue"
-// (2) versus "can't tell" (0) — plus the shapes where the two
-// classifiers were measured to DISAGREE, which keep their local answer
-// on purpose (reconciling one changes which `operator=` overload wins,
-// so it is a behaviour change and its own issue). The full truth table,
-// agreements and divergences alike, is in
-// docs/design/consolidation/dups.md, row D8.
+// (2) versus "can't tell" (0) — and the `CallExpr` arm, which reads
+// `infer_type` because the callee pin may not exist yet. The three
+// DIVERGENCE rows D8 kept (prefix `++`/`--`, the cast target walk,
+// `ThisExpr` / C-style `CastExpr`) were retired by #1052 once #1227
+// had stamped every ReferenceType: the first was byte-identical, the
+// other two moved only to the clang answer after the SHARED predicate
+// learned the cv-on-reference peel and `this`-is-a-prvalue. The truth
+// table is in docs/design/consolidation/dups.md, row D8.
 int rhs_value_category(const Node& e, const Node* inferred_type) {
     const Node* x = &e;
     while (x && x->kind == NodeKind::ParenExpr && !x->children.empty()) {
@@ -272,42 +274,40 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
         case NodeKind::MemberAccess:
         case NodeKind::SubscriptExpr:
         case NodeKind::TernaryExpr:
+        // `this` is a prvalue ([expr.prim.this]/2) — the shared
+        // predicate's answer since #1052, which retired this site's
+        // "can't tell" for it (`h = this;` against `operator=(P const&)`
+        // / `operator=(P&&)` bound the lvalue overload; clang: `P&&`).
+        case NodeKind::ThisExpr:
             return value_category::is_lvalue_expr_shape(*x) ? 1 : 2;
         case NodeKind::UnaryOp:
-            // `*p` is an lvalue (the shared predicate's answer); the
-            // other unary shapes are left unknown rather than guessed.
-            // DIVERGENCE kept: the shared predicate also calls prefix
-            // `++`/`--` an lvalue, while this classifier answers 0
-            // there — promoting them to 1 would flip `s = ++t;` from
-            // "no target picked" to the copy-assignment overload.
-            if (x->punct_id == PunctuatorId::PlusPlus
-                || x->punct_id == PunctuatorId::MinusMinus) {
-                return 0;
-            }
+            // `*p` and a built-in prefix `++`/`--` are lvalues (the
+            // shared predicate's answer, #1405 included: an OVERLOADED
+            // prefix operator answers from its return type); the other
+            // unary shapes are left unknown rather than guessed.
+            //
+            // #1052 — the prefix `++`/`--` DIVERGENCE (this arm used to
+            // answer 0 there) is retired: every consumer reads 0 and 1
+            // alike for a non-call operand (`rhs_vc == 2 ? 2 : 1`; the
+            // #1380 recovery only rewrites a 0 for a CallExpr), so the
+            // switch was byte-identical on tree_interp / tree_ir /
+            // resolved_ast and std string / vector / memory / utility.
             return value_category::is_lvalue_expr_shape(*x) ? 1 : 0;
-        case NodeKind::NamedCast: {
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr:
             // `static_cast<T&&>(x)` is the canonical `std::move`
             // spelling — an xvalue. A cast to a non-reference type
-            // yields a prvalue; a cast to `T&` an lvalue.
+            // yields a prvalue; a cast to `T&` an lvalue. A C-style
+            // cast follows the same rule ([expr.cast]/1).
             //
-            // DIVERGENCE kept: the shared predicate reads the target
-            // type through `is_lvalue_ref_type`, which neither peels a
-            // leading QualifiedType nor treats an UNSTAMPED `punct_id`
-            // as `&` (CLAUDE.md: an unstamped ReferenceType is
-            // undefined, and this site's historical reading is "`&`
-            // unless explicitly `&&`"). Both shapes can reach here after
-            // substitution, so the local walk stays.
-            const Node* t = x->children.empty() ? nullptr
-                                                : x->children[0].get();
-            while (t && t->kind == NodeKind::QualifiedType
-                   && !t->children.empty()) {
-                t = t->children[0].get();
-            }
-            if (t && t->kind == NodeKind::ReferenceType) {
-                return t->punct_id == PunctuatorId::LogicalAnd ? 2 : 1;
-            }
-            return t ? 2 : 0;
-        }
+            // #1052 — the local target-type walk (and its DIVERGENCE
+            // note) is retired: the shared predicate now peels the
+            // cv-qualifier a substituted `static_cast<const T>` puts on
+            // a reference target, which was the one shape that walk
+            // saw and it did not, and an UNSTAMPED ReferenceType no
+            // longer reaches here (#1227 stamped every builder).
+            if (x->children.empty() || !x->children[0]) return 0;
+            return value_category::is_lvalue_expr_shape(*x) ? 1 : 2;
         case NodeKind::IntegerLit:
         case NodeKind::FloatLit:
         case NodeKind::CharLit:
@@ -329,9 +329,10 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
             return inferred_type->punct_id == PunctuatorId::LogicalAnd
                        ? 2 : 1;
         default:
-            // DIVERGENCE kept: `ThisExpr`, `CommaExpr` and a C-style
-            // `CastExpr` are shapes the shared predicate classifies and
-            // this one deliberately answers "can't tell" for.
+            // Every other shape is "can't tell". (#1052 retired the last
+            // DIVERGENCE row here: `ThisExpr` and the C-style `CastExpr`
+            // now take the shared predicate above, and `CommaExpr` is
+            // its right operand's answer at the top of this function.)
             return 0;
     }
 }

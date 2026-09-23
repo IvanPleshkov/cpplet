@@ -1,0 +1,35 @@
+// #1052: `this` is a PRVALUE ([expr.prim.this]/2). The shared syntactic
+// classifier (value_category.h `is_lvalue_expr_shape`) called it an
+// lvalue, so every reader of it bound the WRONG overload of a
+// `P const&` / `P&&` pair: overload ranking (`f(this)`), forwarding-
+// reference deduction (`g(this)` deduced `T = S*&`) and — through
+// bind_callsites.cpp's `rhs_value_category`, which answered "can't
+// tell" and so took the historical lvalue default — the assignment
+// operator picker (`h = this;`). clang/gcc: 42.
+struct S;
+using P = S*;
+int f(const P&) { return 1; }
+int f(P&&) { return 2; }
+template <class T> int g(T&&) { return __is_reference(T) ? 1 : 2; }
+struct H {
+    int which = 0;
+    H& operator=(const P&) { which = 1; return *this; }
+    H& operator=(P&&) { which = 2; return *this; }
+};
+struct S {
+    int by_overload() { return f(this); }
+    int by_deduction() { return g(this); }
+    int by_assignment() { H h; h = this; return h.which; }
+    int deref_is_lvalue();
+};
+int k(const S&) { return 1; }
+int k(S&&) { return 2; }
+int S::deref_is_lvalue() { return k(*this); }
+int main() {
+    S s;
+    if (s.by_overload() != 2) return 50;     // f(P&&)
+    if (s.by_deduction() != 2) return 51;    // T = S*, not S*&
+    if (s.by_assignment() != 2) return 52;   // operator=(P&&)
+    if (s.deref_is_lvalue() != 1) return 53; // `*this` stays an lvalue
+    return 42;
+}
