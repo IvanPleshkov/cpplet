@@ -190,6 +190,25 @@ family, the same shape job 1050 listed for `pick_effective` / `call_stmt`); 21 s
 The chains: #1467-half #1355 #1136 #1498 #1171 the C6′ ratchet #1059 #1158 #1008 #1098-pin
 #1500 #984 #1506. `tools/untyped-ratchet.sh` **12 = 12 OK** on the landed tree.
 
+**At 36c0d9cc (2026-09-23, the 09-16 no-server wave landed — server job 1120)**: unit
+**2512/0/4**; FULL std **908/0/2**; sweep **198/198** (no TIMEOUT); `parser` **42** (262 s),
+`scopes` **42** (634 s); ladder **47 = 44 concrete + 3 dead** judged by function against
+8126052d's 57: 0 pre-existing non-lambda functions gaining, 15 sites gone (#1516: the
+`emit_array_assign` / `one` closures of lower_collect.cpp read their captures — the `Node`
+half of #1467's job-1070 gains), closures' reason multiset 19 → 9; the ONE gain is #1516's
+own `std::sort` comparator `return keys[a] < keys[b];` (bind_capture_types.cpp:1211, five
+`unsupported statement kind` sites) at the pre-existing parser gap **#1528** (a bare-name
+subscript after the token `<` folds as an ArrayType declarator — reproduces on main in a
+plain function), named in its commit. The chain (6 commits above 986b78eb, every fix an
+Opus fixer + adversarial reviewer on LOCAL gates first): #1319-pin #1505-pin #1124 (a
+non-template function's trailing requires-clause never stored) #1405 (an overloaded
+operator's call category) #1325 (`peel_alias_target`'s bare-class terminal + the
+`resolve_member_call` LookupRequest `.tu` — a key-spelling change) #1516.
+`tools/untyped-ratchet.sh` **11 = 11 OK** (lower_collect.cpp re-pinned 3 → 2 by #1516).
+#1513 (the `move<value_type>` decoy key) was REJECTED by the ratchet after two accepted
+review rounds (94 untyped reads in compiler.cpp's `timed` instances — invisible to the
+Placeholder judge) and parked; #1523 parked.
+
 ## 5. Open residue
 
 - **C2 — closed as a design** (2026-09-11): the four declaration routes refuse an
