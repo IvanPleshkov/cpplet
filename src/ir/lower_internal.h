@@ -140,6 +140,18 @@ bool class_has_declared_ctor(const Class* c);
 // element) — see the definition in lower_class_init.cpp.
 bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list);
 
+// #1488 — may the direct-initialisation whose argument holder is
+// `holder` (`T(e)` / `T t(e)`: an ArgList / ParenExpr; `T{e}` /
+// `T t{e}`: an InitList) reach `T`'s copy/move constructor through the
+// operand's conversion function (`convert_via_source_conversion_fn`)?
+// Parentheses: yes — [dcl.init]/17.6.2 enumerates the constructors
+// first and P0960's aggregate reading applies only when none is
+// viable. Braces: only when `T` is provably NOT an aggregate, because
+// for an aggregate `T{e}` is [dcl.init.list]/3.4 aggregate
+// initialisation — `e` initialises the first member and `e`'s
+// `operator T()` is never asked.
+bool direct_init_reaches_conversion_fn(const Class* cls, const Node& holder);
+
 // #680 / #702 — does this default-member-initializer expression read
 // the object under construction (`this`, or a name bound to a
 // non-static data member)? Such an initializer has to be evaluated at
@@ -2808,8 +2820,12 @@ private:
     // (`SlotPolicy::FullExpr`), not a field that adopts it. The
     // consumer takes it as built (`release`), so it stays the prvalue
     // shape `elide_prvalue_into` can retarget at the consumer's slot.
+    // `cat` (#1223 r2): the source's category when `src` is NOT the
+    // expression `val` was lowered from — a reference-returning
+    // conversion function's result, whose category is the function's.
     IrNodePtr own_class_prvalue(IrNodePtr val, TypePtr target,
-                                const Node& src);
+                                const Node& src,
+                                InitCategory cat = InitCategory::AsWritten);
     // #1173 — the DISCARDED-value entry, for [expr.context]/2 +
     // [class.temporary]/4: an expression whose value is discarded and
     // which is a class PRVALUE materialises a temporary, and that
@@ -3318,6 +3334,29 @@ private:
                               const Node* arg_ast = nullptr,
                               InitCategory cat = InitCategory::AsWritten);
 
+    // #1488 — the SOURCE side of a class-to-class initialisation: a
+    // conversion function of `arg`'s class whose return type IS
+    // `class_t`'s class ([over.match.copy]/1.2, and [over.match.ctor]
+    // through the copy/move constructor's reference parameter in
+    // direct-initialisation). The one authority for "the operand's own
+    // `operator T()` makes the object", shared by the #1500 leg of
+    // `convert_arg_via_ctor` and the two direct-init constructor routes
+    // (`build_class_init_prvalue`'s `T(e)` / `T{e}`,
+    // `build_class_ctor_call_block`'s `T t(e)` / `T t{e}`), each asking
+    // only once its own constructor selection found NOTHING — so a
+    // viable constructor keeps the call. Declines for a non-class
+    // source, the target's own class and a target that is a BASE of the
+    // source ([class.conv.fct]/1: a conversion function is never used
+    // to convert to a base; to a DERIVED class it is). `operand` is the
+    // source expression's AST, read for the implicit object's
+    // constness (#1488 r2). Emission and the [over.match.conv]/1
+    // explicit filter are `apply_user_conversion`'s; `init_ctx` is the
+    // site's. On a decline `arg` is handed back unchanged.
+    bool convert_via_source_conversion_fn(IrNodePtr& arg, TypePtr class_t,
+                                          const Node& src,
+                                          ConvInit init_ctx,
+                                          const Node* operand = nullptr);
+
     // Append the ctor's trailing default arguments to a hand-built
     // ctor `Call` / `New` that supplied only `supplied` of them
     // (`supplied` counts USER params, so the IL-ctor builders pass 1
@@ -3789,20 +3828,44 @@ private:
         return true;
     }
 
+    // #1223 r3 / #1488 r2 — is conversion function `m` VIABLE on a
+    // source object of this constness? Its implicit object parameter
+    // is `cv S&` with the member's own cv ([over.match.funcs]/4), and
+    // a `const S` glvalue cannot bind `S&` ([over.match.funcs]/5 has
+    // no exception for a conversion function), so a NON-const
+    // `operator T()` is no candidate for a const source at all
+    // ([over.match.conv]/1, [over.match.copy]/1, [over.match.ref]/1).
+    // `src_const` is `ast_receiver_is_const` of the operand, read ONCE
+    // by `apply_user_conversion` — the one producer of every candidate
+    // set below — and it is conservative (unknown → non-const), so a
+    // miss keeps the pre-r3 accepting behaviour, never rejects.
+    static bool viable_on_object(const Function* m, bool src_const) {
+        return !src_const || m->is_const_method;
+    }
+
     // `cls`'s conversion operator producing exactly `dst`, or null.
     // `allow_explicit == false` restricts the search to the candidate
     // set of an IMPLICIT conversion ([over.match.conv]/1) — see #656.
+    // `src_const`: see `viable_on_object`.
     static Function* find_scalar_conversion_op(Class* cls, TypePtr dst,
-                                               bool allow_explicit = true) {
+                                               bool allow_explicit = true,
+                                               bool src_const = false) {
         if (!cls || !is_scalar_kind(dst)) return nullptr;
+        // Among viable members yielding `dst`, the implicit object
+        // decides as in `pick_by_implicit_object` ([over.ics.rank]/
+        // 3.2.6: a non-const source prefers the non-const member);
+        // declaration order breaks what is left.
+        Function* first = nullptr;
         for (Function* m : cls->methods) {
             if (!m || m->owning_class != cls) continue;
             if (!is_conversion_op(m)) continue;
+            if (!viable_on_object(m, src_const)) continue;
             if (!allow_explicit && m->is_explicit) continue;
             if (!same_scalar_type(m->return_type, dst)) continue;
-            return m;
+            if (m->is_const_method == src_const) return m;
+            if (!first) first = m;
         }
-        return nullptr;
+        return first;
     }
 
     // #619 — [over.match.oper]/2: when a BUILT-IN operator gets a
@@ -3830,16 +3893,18 @@ private:
     // `convert_class_operands_for_builtin` documents it.
     static TypePtr pick_builtin_operand_conversion(
             Class* cls, TypePtr other, bool allow_explicit = true,
-            Function** blocked = nullptr) {
+            Function** blocked = nullptr, bool src_const = false) {
         if (!cls) return nullptr;
         if (is_scalar_kind(other)
-            && find_scalar_conversion_op(cls, other, allow_explicit)) {
+            && find_scalar_conversion_op(cls, other, allow_explicit,
+                                         src_const)) {
             return other;
         }
         TypePtr only = nullptr;
         for (Function* m : cls->methods) {
             if (!m || m->owning_class != cls) continue;
             if (!is_conversion_op(m)) continue;
+            if (!viable_on_object(m, src_const)) continue;
             if (!is_scalar_kind(m->return_type)) continue;
             if (!allow_explicit && m->is_explicit) {
                 if (blocked && !*blocked) *blocked = m;
@@ -3881,9 +3946,62 @@ private:
     // `contextual_to_bool`, and `switch (s)` through
     // `contextual_to_integral`, neither of which calls this helper —
     // so `explicit operator bool` keeps working at every one of them.
+    // Does a conversion function's return type YIELD class `dst_cls`
+    // ([over.match.copy]/1.2 / [over.match.ref]/1.1): `dst_cls` itself
+    // or a reference (`&` or `&&`, any cv — cv is not part of the IR
+    // type) to it.
+    static bool returns_class_or_ref_to(const TypePtr& rt,
+                                        const Class* dst_cls) {
+        if (!rt) return false;
+        TypePtr t = rt;
+        if (t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+        return t->kind == TypeKind::Struct && t->class_def == dst_cls;
+    }
+
+    // `operand` (#1223 r2): the SOURCE expression's AST when `src` is
+    // not it (a VarDecl passes its declarator), read for the implicit
+    // object's constness when several conversion functions yield a
+    // class destination.
+    // #1223 r2 — among conversion functions that all yield the
+    // destination, [over.match.best] decides on the IMPLICIT OBJECT
+    // parameter: a non-const source binds `S&` better than `const S&`
+    // ([over.ics.rank]/3.2.6), so it prefers the non-const member.
+    // Declaration order breaks what is left (the pre-#1223 pick).
+    // #1223 r3 / #1488 r2 — `cands` holds only the VIABLE members
+    // (`viable_on_object` filtered them at the producer), so for a
+    // const source every one is `const` and no pick here can hand a
+    // const object to a non-const member.
+    static Function* pick_by_implicit_object(
+            const std::vector<Function*>& cands, bool src_const) {
+        if (cands.empty()) return nullptr;
+        for (Function* m : cands) {
+            if (m->is_const_method == src_const) return m;
+        }
+        return cands.front();
+    }
+
+    // #1223 r3 / #1488 r2 — the LOUD half of `viable_on_object`: a
+    // conversion to `what` found no candidate, and the only reason is
+    // that the source is const while `blocked` is not a const member.
+    // That program is ill-formed ([over.match.funcs]/5); returning the
+    // operand unchanged would leave a bitwise image of the source in a
+    // `what` slot (or bind the reference to the source itself).
+    void report_cv_blocked_conversion(const Node& src, const Class* cls,
+                                      const Function* blocked) {
+        if (!blocked || deleted_call_reported_.count(NodeKey{&src})) return;
+        deleted_call_reported_.insert(NodeKey{&src});
+        std::string msg = "no viable conversion from a const '";
+        msg.append(cls->name.data(), cls->name.size());
+        msg += "': conversion function '";
+        msg.append(blocked->name.data(), blocked->name.size());
+        msg += "' is not const-qualified";
+        report_lowering_error(diag_loc(src), std::move(msg));
+    }
+
     IrNodePtr apply_user_conversion(IrNodePtr expr, TypePtr dst,
                                     const Node& src,
-                                    ConvInit init_ctx = ConvInit::Copy) {
+                                    ConvInit init_ctx = ConvInit::Copy,
+                                    const Node* operand = nullptr) {
         if (!expr || !expr->type || !dst) return expr;
         // A `const F&` parameter reaches here typed `Reference(Struct)`;
         // the referent's class owns the conversion operator and `AddrOf`
@@ -3897,9 +4015,26 @@ private:
         if (self->kind != TypeKind::Struct || !self->class_def) return expr;
         Class* cls = self->class_def;
         const bool allow_explicit = init_ctx == ConvInit::Direct;
+        // #1223 r3 / #1488 r2 — the implicit object's constness, read
+        // ONCE here for every candidate set below (`viable_on_object`).
+        const bool src_const =
+            ast_receiver_is_const(operand ? *operand : src);
+        // The first conversion function skipped ONLY for constness —
+        // what `report_cv_blocked_conversion` names.
+        auto cv_blocked_where = [&](auto&& yields) -> Function* {
+            if (!src_const) return nullptr;
+            for (Function* m : cls->methods) {
+                if (!m || m->owning_class != cls) continue;
+                if (!is_conversion_op(m) || m->is_const_method) continue;
+                if (!allow_explicit && m->is_explicit) continue;
+                if (yields(m)) return m;
+            }
+            return nullptr;
+        };
         Function* op_fn = nullptr;
         if (is_scalar_kind(dst)) {
-            op_fn = find_scalar_conversion_op(cls, dst, allow_explicit);
+            op_fn = find_scalar_conversion_op(cls, dst, allow_explicit,
+                                              src_const);
             // #783 — a conversion-operator TEMPLATE has no concrete
             // method until it is instantiated for this target.
             if (!op_fn) {
@@ -3908,6 +4043,9 @@ private:
                 // the same candidate-set rule; the instance carries the
                 // `explicit` of the template it came from.
                 if (op_fn && !allow_explicit && op_fn->is_explicit) {
+                    op_fn = nullptr;
+                }
+                if (op_fn && !viable_on_object(op_fn, src_const)) {
                     op_fn = nullptr;
                 }
             }
@@ -3960,13 +4098,15 @@ private:
                     ? nullptr
                     : pick_builtin_operand_conversion(cls, dst,
                                                       /*allow_explicit=*/false,
-                                                      &blocked);
+                                                      &blocked, src_const);
                 if (via) {
                     op_fn = (is_arithmetic_kind(dst) && is_arithmetic_kind(via))
                         ? find_scalar_conversion_op(cls, via,
-                                                    /*allow_explicit=*/false)
+                                                    /*allow_explicit=*/false,
+                                                    src_const)
                         : find_scalar_conversion_op(cls, dst,
-                                                    /*allow_explicit=*/true);
+                                                    /*allow_explicit=*/true,
+                                                    src_const);
                 }
                 if (!op_fn) {
                     // `pick_builtin_operand_conversion` returns null with
@@ -3983,6 +4123,7 @@ private:
                     for (Function* m : cls->methods) {
                         if (!m || m->owning_class != cls) continue;
                         if (!is_conversion_op(m)) continue;
+                        if (!viable_on_object(m, src_const)) continue;
                         if (m->is_explicit) continue;
                         if (!is_scalar_kind(m->return_type)) continue;
                         has_non_explicit_scalar_op = true;
@@ -3990,7 +4131,8 @@ private:
                     }
                     if (has_non_explicit_scalar_op) {
                         op_fn = find_scalar_conversion_op(cls, dst,
-                                                          /*allow_explicit=*/true);
+                                                          /*allow_explicit=*/true,
+                                                          src_const);
                         // No operator to `dst` itself: take the first
                         // non-explicit ARITHMETIC operator and let the
                         // standard conversion follow — a plausible value
@@ -4000,11 +4142,19 @@ private:
                             for (Function* m : cls->methods) {
                                 if (!m || m->owning_class != cls) continue;
                                 if (!is_conversion_op(m) || m->is_explicit) continue;
+                                if (!viable_on_object(m, src_const)) continue;
                                 if (!is_arithmetic_kind(m->return_type)) continue;
                                 op_fn = m;
                                 break;
                             }
                         }
+                    }
+                }
+                if (!op_fn && !from_failed_builtin_op) {
+                    if (Function* cvb = cv_blocked_where([&](Function* m) {
+                            return is_scalar_kind(m->return_type); })) {
+                        report_cv_blocked_conversion(src, cls, cvb);
+                        return expr;
                     }
                 }
                 if (!op_fn) {
@@ -4023,6 +4173,17 @@ private:
                     return expr;
                 }
             }
+            // The DIRECT-init half of the loud cv refusal above (a
+            // named / functional cast, a contextual conversion): no
+            // constructor can rescue a scalar destination either.
+            if (!op_fn && expr->kind != IrKind::BinaryOp
+                && expr->kind != IrKind::UnaryOp) {
+                if (Function* cvb = cv_blocked_where([&](Function* m) {
+                        return is_scalar_kind(m->return_type); })) {
+                    report_cv_blocked_conversion(src, cls, cvb);
+                    return expr;
+                }
+            }
         } else if (dst->kind == TypeKind::Struct && dst->class_def
                    && dst->class_def != cls) {
             // Same class is a plain copy; base/derived slicing and
@@ -4035,6 +4196,7 @@ private:
             // ratio<86400, 1>>>` — so matching `"operator " +
             // dst_cls->name` silently missed every alias-spelled
             // conversion (all of chrono's calendar → sys_days ones).
+            std::vector<Function*> yielding;
             for (Function* m : cls->methods) {
                 if (!m || m->owning_class != cls) continue;
                 if (!is_conversion_op(m)) continue;
@@ -4048,9 +4210,89 @@ private:
                 // the diagnosis (#1062's `blocked_explicit`), so
                 // reporting here would reject valid programs.
                 if (!allow_explicit && m->is_explicit) continue;
-                if (m->return_type->kind != TypeKind::Struct
-                    || m->return_type->class_def != dst_cls) continue;
-                op_fn = m; break;
+                // #1223 r2 — a conversion function returning a
+                // REFERENCE to the destination class (`operator const
+                // W&() const`, `operator W&()`, `operator W&&()`) is a
+                // candidate too ([over.match.copy]/1.2: "those that
+                // yield type T or a reference to T"). The call is then
+                // a GLVALUE of `dst` — typed `Reference(Struct dst)` —
+                // and every consumer copies / moves FROM it the way it
+                // does from any other reference-typed class
+                // expression (`pass_arg`, `own_into`), or binds a
+                // reference straight to it ([dcl.init.ref]/5.1.2).
+                // Skipping it left the SOURCE's bitwise image in a
+                // `dst` slot, silently.
+                if (!returns_class_or_ref_to(m->return_type, dst_cls))
+                    continue;
+                // #1488 r2 — a non-const member is no candidate for a
+                // const source. Blocking is SILENT here for the same
+                // reason as the explicit filter above: every caller
+                // runs the constructor / aggregate direction next
+                // (`const Str s; Agg c(s);` is P0960 aggregate init
+                // once `Str::operator Agg()` is out), and that path
+                // owns the diagnosis.
+                if (!viable_on_object(m, src_const)) continue;
+                yielding.push_back(m);
+            }
+            op_fn = pick_by_implicit_object(yielding, src_const);
+        } else if (dst->kind == TypeKind::Reference && dst->pointee
+                   && dst->pointee->kind == TypeKind::Struct
+                   && dst->pointee->class_def
+                   && dst->pointee->class_def != cls) {
+            // #1223 r2 — [dcl.init.ref]/5.1.2 / 5.3.2: a reference to a
+            // class the source is not reference-compatible with binds
+            // DIRECTLY to the glvalue a conversion function returns
+            // ([over.match.ref]/1.1: `operator W&` for an lvalue
+            // reference; `operator W&&` for an rvalue reference or a
+            // const lvalue one). Before this the reference bound to
+            // the SOURCE object itself (`W& r = s;` aliased `s` as a
+            // `W`). A derived-to-base binding is not a conversion
+            // (the source IS reference-compatible) and stays with the
+            // caller. A by-value `operator W()` would need a
+            // materialised, lifetime-extended temporary — not this
+            // arm; it keeps the pre-#1223 behaviour.
+            Class* dst_cls = dst->pointee->class_def;
+            std::vector<std::size_t> base_path;
+            bool base_ambiguous = false;
+            if (path_to_subobject(cls, dst_cls, base_path, base_ambiguous)) {
+                return expr;
+            }
+            std::vector<Function*> same_kind, other_kind;
+            for (Function* m : cls->methods) {
+                if (!m || m->owning_class != cls) continue;
+                if (!is_conversion_op(m)) continue;
+                if (!allow_explicit && m->is_explicit) continue;
+                const TypePtr& rt = m->return_type;
+                if (!rt || rt->kind != TypeKind::Reference
+                    || !returns_class_or_ref_to(rt, dst_cls)) continue;
+                if (!viable_on_object(m, src_const)) continue;
+                // cv is not part of the IR type, so a `W&` destination
+                // cannot tell `operator const W&` from `operator W&`:
+                // one-sided in the ACCEPTING direction (only an
+                // ill-formed program can tell the difference).
+                if (dst->ref_is_rvalue == rt->ref_is_rvalue) {
+                    same_kind.push_back(m);
+                } else if (!dst->ref_is_rvalue) {
+                    other_kind.push_back(m);
+                }
+            }
+            op_fn = pick_by_implicit_object(same_kind, src_const);
+            if (!op_fn) op_fn = pick_by_implicit_object(other_kind, src_const);
+            if (!op_fn) {
+                // #1223 r3 — `const S s; W& r = s;` with only a
+                // non-const `operator W&()`: nothing else can bind the
+                // reference (the source is not reference-compatible
+                // with `W`), so the refusal is the program's, and LOUD
+                // — before r3 the reference silently bound to `s`.
+                if (Function* cvb = cv_blocked_where([&](Function* m) {
+                        const TypePtr& rt = m->return_type;
+                        return rt && rt->kind == TypeKind::Reference
+                            && returns_class_or_ref_to(rt, dst_cls)
+                            && (dst->ref_is_rvalue == rt->ref_is_rvalue
+                                || !dst->ref_is_rvalue); })) {
+                    report_cv_blocked_conversion(src, cls, cvb);
+                }
+                return expr;
             }
         }
         if (!op_fn) return expr;
@@ -4064,6 +4306,28 @@ private:
         call->callee = op_fn;
         call->type = op_fn->return_type;
         call->children.push_back(std::move(this_addr));
+        // #1223 r2 — a class VALUE destination reached through a
+        // reference-returning conversion function: the conversion's
+        // result is a GLVALUE of `dst`, and the destination object is
+        // copy- or move-initialised FROM it ([over.match.copy]/1.2,
+        // then [dcl.init]/16.6.2). Build that object here, through the
+        // funnel, so every consumer receives the same class PRVALUE a
+        // by-value `operator W()` hands it — and never a `to_rvalue`
+        // image of the reference. The category is the conversion
+        // function's, not the source expression's (`src` names the
+        // SOURCE object, whose own category is irrelevant once the
+        // conversion ran): a non-const `W&&` return is an xvalue and
+        // moves, `W&` / `const W&` / `const W&&` are copied from.
+        if (dst->kind == TypeKind::Struct
+            && op_fn->return_type->kind == TypeKind::Reference) {
+            const bool moves =
+                op_fn->return_type->ref_is_rvalue
+                && !value_category::is_const_qualified_type(
+                       op_fn->ret_type_ast);
+            return own_class_prvalue(std::move(call), dst, src,
+                                     moves ? InitCategory::Rvalue
+                                           : InitCategory::Lvalue);
+        }
         return call;
     }
 

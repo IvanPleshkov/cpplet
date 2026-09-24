@@ -1,0 +1,41 @@
+// #1488 — the direct-init conversion-function leg outside a function
+// body: namespace-scope initializers and default member initializers.
+struct V {
+    int n;
+    V() : n(0) {}
+    V(int a, int) : n(a) {}
+};
+struct Str {
+    int n;
+    operator V() const { return V(n, 1); }
+};
+struct Agg;
+struct S2 {
+    int n;
+    operator Agg() const;
+};
+struct Agg { S2 x; int tag; };
+S2::operator Agg() const { return Agg{S2{n + 100}, 7}; }
+
+Str s0{4};
+S2 t0{3};
+V g = V(s0);                 // lvalue operand, functional cast
+V g2 = V(Str{5});            // prvalue operand
+V g3{s0};                    // brace, non-aggregate target
+Agg ga{t0};                  // brace, AGGREGATE target: ga.x = t0
+struct H {
+    V m = V(s0);
+    V k{Str{6}};
+    Agg a{t0};
+};
+int main() {
+    if (g.n != 4) return 50;
+    if (g2.n != 5) return 51;
+    if (g3.n != 4) return 52;
+    if (ga.x.n != 3 || ga.tag != 0) return 53;
+    H x;
+    if (x.m.n != 4) return 54;
+    if (x.k.n != 6) return 55;
+    if (x.a.x.n != 3 || x.a.tag != 0) return 56;
+    return 42;
+}

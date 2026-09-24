@@ -1,0 +1,19 @@
+// #1223 r3 / #1488 r2 — ILL-FORMED: a const source whose class has
+// only NON-const conversion functions. No candidate is viable
+// ([over.match.funcs]/5), and nothing else can convert the operand (the
+// destination is a scalar / a reference to an unrelated class), so the
+// program is rejected LOUDLY. Before this the scalar slot received the
+// non-const member's result and `W& r = cs;` bound the reference to
+// `cs` itself — both silently.
+struct W { int v; };
+struct S {
+    W w{42};
+    operator W&() { return w; }
+    operator int() { return 7; }
+};
+int main() {
+    const S cs;
+    W& r = cs;
+    int i = cs;
+    return r.v + i;
+}

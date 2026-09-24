@@ -5,7 +5,8 @@
       (AccessSpec public)
       (FuncDecl const
         (BuiltinType int)
-        (OperatorName operator int)
+        (OperatorName operator
+          (BuiltinType int))
         (ParamList))))
   (FuncDecl
     (BuiltinType int)

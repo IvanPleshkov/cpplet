@@ -74,13 +74,15 @@
               (TemplateArgList
                 (BuiltinType int)))))
         (OperatorName operator
-          (QualifiedType const
-            (TemplateId
-              (NameRef W)
-              (TemplateArgList
-                (BuiltinType int)))))
+          (ReferenceType
+            (QualifiedType const
+              (TemplateId
+                (NameRef W)
+                (TemplateArgList
+                  (BuiltinType int))))))
         (ParamList))
       (FuncDecl const
         (BuiltinType int)
-        (OperatorName operator int)
+        (OperatorName operator
+          (BuiltinType int))
         (ParamList)))))

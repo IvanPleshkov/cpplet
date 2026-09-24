@@ -20,7 +20,8 @@
           (TokenKw constexpr)
           (FuncDef const
             (NameRef T dependent)
-            (OperatorName operator T)
+            (OperatorName operator
+              (NameRef T dependent))
             (ParamList)
             (Block
               (ReturnStmt
@@ -107,7 +108,8 @@
       (TokenKw constexpr)
       (FuncDef const
         (BuiltinType bool)
-        (OperatorName operator T)
+        (OperatorName operator
+          (BuiltinType bool))
         (ParamList)
         (Block
           (ReturnStmt
@@ -128,7 +130,8 @@
       (TokenKw constexpr)
       (FuncDef const
         (BuiltinType bool)
-        (OperatorName operator T)
+        (OperatorName operator
+          (BuiltinType bool))
         (ParamList)
         (Block
           (ReturnStmt

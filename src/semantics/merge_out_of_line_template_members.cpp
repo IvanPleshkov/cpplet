@@ -428,19 +428,14 @@ Node* find_class_spec_body(ChildList& decls, const Node& want) {
 
 // The in-class declarator `decl` names the same member as the
 // out-of-line definition's declarator `def`. An ordinary member is a
-// `NameRef` compared by text; an operator is an `OperatorName`, whose
-// identity is `punct_id` except for the two spellings that carry it
-// elsewhere — a literal operator in `ud_suffix`, a conversion operator
-// in `keyword_id` / `text`.
+// `NameRef` compared by text; an operator is an `OperatorName`, asked
+// through THE shared predicate (`same_operator_name`, parser/ast.h —
+// #1223 r2: `lower_collect` answered the same question with a second
+// one of its own).
 bool same_member_name(const Node& decl, const Node& def) {
     if (decl.kind != def.kind) return false;
     if (def.kind == NodeKind::NameRef) return decl.text == def.text;
-    if (def.kind != NodeKind::OperatorName) return false;
-    if (decl.punct_id != def.punct_id) return false;
-    if (def.punct_id != PunctuatorId::Invalid) return true;
-    return decl.ud_suffix == def.ud_suffix
-        && decl.keyword_id == def.keyword_id
-        && decl.text == def.text;
+    return same_operator_name(decl, def);
 }
 
 // The bodiless `FuncDecl` in `body` that the out-of-line definition of

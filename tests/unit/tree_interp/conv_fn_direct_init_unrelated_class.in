@@ -1,0 +1,89 @@
+// #1488 probes: direct-initialisation of a class from an operand of an
+// UNRELATED class whose only route is the operand's `operator T()`.
+struct V {
+    int n;
+    int tag;
+    V() : n(0), tag(0) {}
+    V(int a, int t) : n(a), tag(t) {}
+};
+struct Str {
+    int n;
+    operator V() const { return V(n, 1); }
+};
+// Both: a converting ctor of the TARGET and a conversion function of
+// the source — direct-init picks the exact converting ctor.
+struct Both;
+struct W {
+    int n;
+    int tag;
+    W(int a, int t) : n(a), tag(t) {}
+    W(const Both& b);
+};
+struct Both {
+    int n;
+    operator W() const { return W(n, 1); }
+};
+W::W(const Both& b) : n(b.n), tag(2) {}
+// An explicit conversion function is a candidate in direct-init.
+struct Ex {
+    int n;
+    explicit operator V() const { return V(n, 3); }
+};
+// A target with a user destructor (synthesized copy ctor) and one with
+// a defaulted copy ctor.
+struct D {
+    int n;
+    D(int a) : n(a) {}
+    D(const D&) = default;
+    ~D() {}
+};
+struct ToD {
+    int n;
+    operator D() const { return D(n + 100); }
+};
+struct Holder { Str s; Ex e; ToD d; };
+Holder g;
+Holder& top() { return g; }
+struct P {
+    Holder h;
+    Holder& self();
+    int run();
+};
+Holder& P::self() { return h; }
+int P::run() {
+    h.s.n = 9;
+    V v = V(self().s);                     // 50
+    if (v.n != 9 || v.tag != 1) return 50;
+    return 0;
+}
+int main() {
+    g.s.n = 4; g.e.n = 5; g.d.n = 6;
+    V a = V(top().s);                      // functional cast of a member
+    if (a.n != 4 || a.tag != 1) return 51;
+    V b(top().s);                          // paren var-decl
+    if (b.n != 4 || b.tag != 1) return 52;
+    V c{top().s};                          // brace var-decl
+    if (c.n != 4 || c.tag != 1) return 53;
+    V d = V{top().s};                      // brace prvalue
+    if (d.n != 4 || d.tag != 1) return 54;
+    V e = static_cast<V>(top().s);         // static_cast
+    if (e.n != 4 || e.tag != 1) return 55;
+    Both bo{7};
+    W w = W(bo);                           // converting ctor wins
+    if (w.n != 7 || w.tag != 2) return 56;
+    W w2(bo);
+    if (w2.n != 7 || w2.tag != 2) return 57;
+    V x = V(top().e);                      // explicit operator, direct-init
+    if (x.n != 5 || x.tag != 3) return 58;
+    V y(top().e);
+    if (y.n != 5 || y.tag != 3) return 59;
+    V z = static_cast<V>(top().e);
+    if (z.n != 5 || z.tag != 3) return 60;
+    D dd = D(top().d);                     // target with a copy ctor
+    if (dd.n != 106) return 61;
+    D de(top().d);
+    if (de.n != 106) return 62;
+    P p;
+    if (int r = p.run()) return r;
+    return 42;
+}

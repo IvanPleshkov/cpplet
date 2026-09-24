@@ -2182,6 +2182,15 @@ void scan_for_requests(const Node& n,
 std::string spell_operator_name(const Node& op) {
     if (op.keyword_id == KeywordId::New) return "operator new";
     if (op.keyword_id == KeywordId::Delete) return "operator delete";
+    // #1223 r2 — a conversion-function TEMPLATE is named by its target,
+    // through THE conversion-name speller: `template<class U> operator
+    // U()` and `template<class U> operator U*()` are two templates, and
+    // the bare `operator` this used to fall through to (no punct_id)
+    // filed both instances for `int` under ONE key `operator<int>`.
+    if (const Node* cv = conv_target_of_operator_name(op)) {
+        std::string conv = "operator ";
+        if (spell_conversion_target(*cv, conv)) return conv;
+    }
     std::string out = "operator";
     switch (op.punct_id) {
         case PunctuatorId::LeftParen:   return out + "()";

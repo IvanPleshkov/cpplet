@@ -1,0 +1,34 @@
+// #1488 — `std::string_view(top().path)` (cpplet's own preprocessor.cpp:1722):
+// a functional cast from a std::string member of an object returned by
+// reference from an out-of-line member. No string_view ctor claimed it,
+// and the aggregate route refused; basic_string::operator basic_string_view()
+// is the conversion that builds it. 42 = ran and passed; 50 = wrong size.
+#include <string>
+#include <string_view>
+#include <vector>
+#include <memory>
+class P {
+public:
+    struct Source {
+        std::string path;
+        std::unique_ptr<std::string> sp;
+        std::size_t position = 0;
+        long line_offset = 0;
+        std::string_view file_override;
+    };
+    std::vector<Source> st;
+    Source& top();
+    const Source& top() const;
+    int run();
+};
+P::Source& P::top() { return st.back(); }
+const P::Source& P::top() const { return st.back(); }
+int P::run() {
+    st.push_back(Source{"abc"});
+    const std::string_view name = top().file_override.empty()
+        ? std::string_view(top().path)
+        : top().file_override;
+    if (name.size() != 3) return 50;
+    return 42;
+}
+int main() { P p; return p.run(); }

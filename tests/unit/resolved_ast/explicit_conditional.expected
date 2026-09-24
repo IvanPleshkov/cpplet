@@ -9,7 +9,8 @@
           (BoolLit true))
         (FuncDecl const
           (BuiltinType int)
-          (OperatorName operator int)
+          (OperatorName operator
+            (BuiltinType int))
           (ParamList)))))
   (ClassDecl class
     (NameRef ExplicitFalse)
@@ -21,7 +22,8 @@
           (BoolLit false))
         (FuncDecl const
           (BuiltinType int)
-          (OperatorName operator int)
+          (OperatorName operator
+            (BuiltinType int))
           (ParamList)))))
   (FuncDecl
     (BuiltinType int)

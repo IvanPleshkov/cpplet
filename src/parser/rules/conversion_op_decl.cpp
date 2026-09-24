@@ -31,17 +31,9 @@ const Node* folded_conv_op_name(const Node& n) {
 
 // `[OperatorName(<type>), ParenGroup-empty, [const]?, ;]` inside a
 // ClassBody → conversion-operator declaration. Synthesises the
-// implicit return type from the OperatorName's keyword_id +
-// type_modifiers and emits a standard `FuncDecl` so the
+// implicit return type from the OperatorName's one child (the
+// conversion-type-id) and emits a standard `FuncDecl` so the
 // scope-builder / overload pass treat it uniformly.
-//
-// Only fires when the OperatorName names a BuiltinType keyword
-// (Int / Bool / Char / Float / Double / Void / Auto). Conversion to
-// user-typed targets (e.g. `operator MyClass()`) requires a NameRef
-// argument and is out of scope here; the existing operator-name
-// rule already accepts only TokenPunct / ParenGroup-empty /
-// BracketGroup-empty / new / delete / BuiltinType, so a user-typed
-// target wouldn't fold into OperatorName in the first place.
 //
 // The OUT-OF-LINE definition `S::operator int() { … }` reaches the rule
 // as one already-folded sibling instead: a conversion operator has no
@@ -82,23 +74,13 @@ public:
                        : out_of_line     ? qualified_conv_op_name(*head)
                                          : head;
         if (!op || op->kind != NodeKind::OperatorName) return {};
-        // Conversion-operator forms recognised here:
-        //   - builtin target  → keyword_id is a primary type kw
-        //   - user-typed target → text is the type's name
-        const bool builtin_form =
-            op->keyword_id != KeywordId::Invalid
-            && op->keyword_id != KeywordId::New
-            && op->keyword_id != KeywordId::Delete
-            && op->punct_id == PunctuatorId::Invalid;
-        const bool user_form =
-            !op->text.empty()
-            && op->punct_id == PunctuatorId::Invalid
-            && op->keyword_id == KeywordId::Invalid;
-        //   - cv-qualified target → the whole type node rides as the
-        //     OperatorName's one child (#814), because a `QualifiedType`
-        //     wrapper cannot be flattened into keyword_id / text.
+        // A conversion-function-id: the whole conversion-type-id rides
+        // as the OperatorName's one child — builtin, named, cv-qualified,
+        // template-id or qualified (#814 / #1217 / #1223 r2: ONE
+        // encoding, so this rule no longer reads a flat `keyword_id` /
+        // `text` form).
         const Node* cv_target = conv_target_of_operator_name(*op);
-        if (!builtin_form && !user_form && !cv_target) return {};
+        if (!cv_target) return {};
         // CB-196 — pointer / reference target. The operator-name
         // rule absorbs only the bare type-name (BuiltinType /
         // NameRef), so `operator T*()`, `operator T&()`,
@@ -169,24 +151,13 @@ public:
         // claiming it would swallow a genuine qualified call statement.
         if (out_of_line && !is_def) return {};
 
-        // Synthesise the implicit return-type: a `BuiltinType` for
-        // builtin targets, or a `NameRef` for user-typed targets.
-        NodePtr ret;
-        if (cv_target) {
-            // #814 — the cv-qualified target is already a complete type
-            // subtree. COPY rather than move: the OperatorName goes on
-            // to become the FuncDecl / FuncDef's name slot, and both
-            // `scope_builder` (symbol key) and `lower_collect` (IR
-            // handle) spell the name from that surviving child.
-            ret = deep_copy(*cv_target);
-        } else if (builtin_form) {
-            ret = fresh(NodeKind::BuiltinType, *op, *op);
-            ret->keyword_id = op->keyword_id;
-            ret->type_modifiers = op->type_modifiers;
-        } else {
-            ret = fresh(NodeKind::NameRef, *op, *op);
-            ret->text = op->text;
-        }
+        // Synthesise the implicit return type from the target. It is
+        // already a complete type subtree; COPY rather than move: the
+        // OperatorName goes on to become the FuncDecl / FuncDef's name
+        // slot, and both `scope_builder` (symbol key) and
+        // `lower_collect` (IR handle) spell the name from that
+        // surviving child.
+        NodePtr ret = deep_copy(*cv_target);
         // CB-196 — wrap the base return type with PointerType /
         // ReferenceType layers in declaration order (innermost
         // first). `operator T**()` → `PointerType(PointerType(T))`.
@@ -202,6 +173,21 @@ public:
             }
             wrapped->children.push_back(std::move(ret));
             ret = std::move(wrapped);
+        }
+        // #1223 — the declarator is part of the conversion-type-id
+        // ([class.conv.fct]/1): `operator W&` and `operator W` are two
+        // DIFFERENT conversion functions a class may declare side by
+        // side. Before this the `*` / `&` / `&&` lived on the return
+        // type only, so both spelled `operator W` and filed as ONE
+        // overload set under one key. Re-ride the WHOLE target as the
+        // OperatorName's one child — the #814 encoding, which every
+        // name consumer already reads through `conv_target_of_operator_
+        // name` + `spell_conversion_target`. The node lives in `p`
+        // (inline, or the leaf of the out-of-line QualifiedName).
+        if (!wraps.empty()) {
+            Node* mop = const_cast<Node*>(op);
+            mop->children.clear();
+            mop->children.push_back(deep_copy(*ret));
         }
 
         const NodeKind out_kind = is_def

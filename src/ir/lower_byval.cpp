@@ -1537,10 +1537,10 @@ IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
 // as it always did: the site's contract is "hand back a prvalue", and
 // `release` is the one accessor that does not decay.
 IrNodePtr Lowerer::own_class_prvalue(IrNodePtr val, TypePtr target,
-                                     const Node& src) {
+                                     const Node& src, InitCategory cat) {
     OwnedValue owned = own_into(std::move(val), target, src,
                                 ConsumerKind::AggregateElement,
-                                SlotPolicy::FullExpr);
+                                SlotPolicy::FullExpr, cat);
     const bool declined = owned.decision() == OwnDecision::Declined;
     IrNodePtr out = owned.release();
     if (declined) return to_rvalue(std::move(out));

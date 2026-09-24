@@ -1,0 +1,92 @@
+// #1223 r2 — a conversion function returning a REFERENCE to the
+// destination class is a user conversion to that class
+// ([over.match.copy]/1.2, [over.match.ref]/1.1): copy-initialising a
+// `W` (object, by-value parameter, return value) calls it and copies
+// THROUGH the returned reference, and a `W&` / `const W&` / `W&&`
+// binds directly to the returned glvalue ([dcl.init.ref]/5.1.2).
+// Each source puts a `pad` field first so a bitwise image of the
+// source read as a `W` shows up as 7, never as the right value.
+struct W { int v; };
+struct C {                       // counts copies of the destination
+    int v;
+    static int copies;
+    C(int x) : v(x) {}
+    C(const C& o) : v(o.v) { ++copies; }
+};
+int C::copies = 0;
+struct M {                       // move-only destination
+    int v;
+    M(int x) : v(x) {}
+    M(const M&) = delete;
+    M(M&& o) : v(o.v) { o.v = -1; }
+};
+struct SC { int pad = 7; W w{42}; operator const W&() const { return w; } };
+struct SN { int pad = 7; W w{43}; operator W&() { return w; } };
+struct SR { int pad = 7; W w{44}; operator W&&() { return static_cast<W&&>(w); } };
+struct SK { int pad = 7; C c{45}; operator const C&() const { return c; } };
+struct SM { int pad = 7; M m{46}; operator M&&() { return static_cast<M&&>(m); } };
+struct SP {                      // two conversions yield W: the implicit
+    int pad = 7;                 // object decides ([over.ics.rank]/3.2.6)
+    W w{47};
+    operator const W&() const { return w; }
+    operator W() { return W{48}; }
+};
+int f(long) { return 60; }
+int f(W x) { return x.v; }
+int g(W x) { return x.v; }
+W ret(const SC& s) { return s; }
+int take(M m) { return m.v; }
+int cref(const W& x) { return x.v; }
+const W* lref(W& x) { return &x; }
+int main() {
+    SC a;
+    SN b;
+    SR c;
+    // 1. overload set f(long)/f(W): only f(W) is viable via the conversion.
+    if (f(a) != 42) return 50;
+    if (f(b) != 43) return 51;
+    // 2. single candidate by-value parameter.
+    if (g(a) != 42) return 52;
+    if (g(c) != 44) return 53;
+    // 3. copy-initialised object.
+    W w1 = a;
+    if (w1.v != 42) return 54;
+    W w2 = b;
+    if (w2.v != 43) return 55;
+    // 4. reference binding binds to the returned glvalue itself.
+    W& r1 = b;
+    if (&r1 != &b.w) return 56;
+    r1.v = 9;
+    if (b.w.v != 9) return 57;
+    const W& r2 = a;
+    if (&r2 != &a.w) return 58;
+    W&& r3 = c;
+    if (&r3 != &c.w) return 59;
+    // 5. return statement.
+    W w3 = ret(a);
+    if (w3.v != 42) return 60;
+    // 6. copies go through the class's copy constructor.
+    SK k;
+    C c1 = k;
+    if (c1.v != 45 || C::copies != 1) return 61;
+    // 7. a move-only destination is MOVE-constructed through `operator M&&`.
+    SM m;
+    M m1 = m;
+    if (m1.v != 46 || m.m.v != -1) return 62;
+    SM m2;
+    if (take(m2) != 46 || m2.m.v != -1) return 63;
+    // 8. a reference PARAMETER binds to the returned glvalue too.
+    if (cref(a) != 42) return 64;
+    if (lref(b) != &b.w) return 65;
+    // 9. a non-const source prefers the non-const `operator W()`, a
+    //    const one can call only `operator const W&() const`.
+    SP sp;
+    W w4 = sp;
+    if (w4.v != 48) return 66;
+    const SP csp;
+    W w5 = csp;
+    if (w5.v != 47) return 67;
+    const W& r4 = csp;
+    if (&r4 != &csp.w) return 68;
+    return 42;
+}

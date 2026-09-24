@@ -1,0 +1,29 @@
+// #1223 — the `*` / `&` / `&&` of a conversion-type-id is part of the
+// conversion function's NAME ([class.conv.fct]/1). It used to live on
+// the FuncDecl's return type only, so `operator W*()` filed as
+// `operator W` — the key a by-VALUE `operator W()` owns — and the
+// overload ranker's by-name probe (`user_defined_conversion`) found it
+// for a parameter of type `W`: `f(W)` looked viable, tied with the
+// genuinely viable `f(T)` (through `T(const S&)`), and won by order.
+struct W { int v; };
+struct S;
+struct T { int v; T(const S&); };
+
+struct S {
+    W w{7};
+    operator W*() { return &w; }       // yields W*, never W
+};
+
+T::T(const S&) : v(42) {}
+
+int f(W) { return 50; }                // 50: not viable, nothing turns S into W
+int f(T t) { return t.v; }
+
+int main() {
+    S s;
+    int r = f(s);
+    if (r != 42) return r == 50 ? 50 : 51;   // 51: some other wrong value
+    W* wp = s;
+    if (wp->v != 7) return 52;         // 52: the pointer conversion itself
+    return 42;
+}

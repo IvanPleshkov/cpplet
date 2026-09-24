@@ -1528,6 +1528,40 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             // through that class's own ctor, and the argument loop
             // below runs the conversion for real.
             bool needs_conversion = pick.needs_conversion;
+            // #1488 — no constructor of `T` accepts the operand, so
+            // what [over.match.ctor] has left for `T(e)` / `T{e}` with
+            // an operand of an UNRELATED class is `T`'s copy/move
+            // constructor bound through the operand's own conversion
+            // function `operator T()` (a user-defined conversion
+            // sequence into its reference parameter, the copy elided —
+            // so the object IS that operator's prvalue, which is also
+            // how clang builds it). This builder had no such leg: the
+            // operand fell to the aggregate route below, which refuses a
+            // class with constructors ("no constructor claimed it") —
+            // `std::string_view(top().path)` in cpplet's own
+            // preprocessor.cpp. Direct-initialisation, so an `explicit`
+            // conversion function is a candidate ([over.match.conv]/1).
+            // Asked only where the selector found NOTHING, so a
+            // constructor that accepts the operand keeps the call; and
+            // never for braces on an aggregate, where `T{e}` initialises
+            // the first member ([dcl.init.list]/3.4).
+            //
+            // Not gated on `current_fn_`: unlike the ctor arm below it
+            // mints no FullExpr local (the operand is at most
+            // materialised by `apply_user_conversion`, as it already is
+            // for `V g = s;`), so a default member initializer and a
+            // namespace-scope initializer take it too — without it the
+            // `!current_fn_` route below reaches the same refusal.
+            if (!ctor && !pick.blocked_explicit
+                && arg_irs.size() == 1
+                && direct_init_reaches_conversion_fn(cls_type->class_def,
+                                                     args)
+                && convert_via_source_conversion_fn(
+                       arg_irs[0], cls_type, n, ConvInit::Direct,
+                       args.children.size() == 1 ? args.children[0].get()
+                                                 : nullptr)) {
+                return std::move(arg_irs[0]);
+            }
             // #1278 — the DELETED best match, ahead of the body gate
             // below: `= delete` makes a body-less `CtorDecl`, which
             // that gate swallows as "not callable", so this builder
@@ -4272,6 +4306,49 @@ static bool ctor_decl_is_explicit(const Function* f) {
     return false;
 }
 
+// #1488 — see lower_internal.h. Hoisted out of the #1500 leg below so
+// the direct-init constructor routes ask the SAME question instead of
+// growing a copy of it.
+bool Lowerer::convert_via_source_conversion_fn(IrNodePtr& arg,
+                                               TypePtr class_t,
+                                               const Node& src,
+                                               ConvInit init_ctx,
+                                               const Node* operand) {
+    if (!arg || !arg->type || !class_t) return false;
+    if (class_t->kind != TypeKind::Struct || !class_t->class_def) return false;
+    TypePtr src_t = arg->type;
+    if (src_t->kind == TypeKind::Reference) src_t = src_t->pointee;
+    if (!src_t || src_t->kind != TypeKind::Struct || !src_t->class_def
+        || src_t->class_def == class_t->class_def) {
+        return false;
+    }
+    {
+        // [class.conv.fct]/1: a conversion function is never used to
+        // convert to (a reference to) the SAME class or a BASE of it —
+        // that is a derived-to-base copy, not this leg. A conversion to
+        // a DERIVED class is allowed (`B::operator D()` for `D : B`),
+        // so only the one direction declines (#1488 r2, probe z: the
+        // second, reversed early-out used to bar `D d(b);` / `D(b)`).
+        std::vector<std::size_t> path;
+        bool ambig = false;
+        if (path_to_subobject(src_t->class_def, class_t->class_def, path,
+                              ambig)
+            || ambig) return false;
+    }
+    IrNodePtr conv = apply_user_conversion(std::move(arg), class_t, src,
+                                           init_ctx, operand);
+    // #1223 r2 — a reference-returning conversion (`operator const
+    // T&()`) comes back as the `T` object the funnel copy-constructed
+    // from the returned glvalue — a `Construct`, not the `Call`. The
+    // source is a DIFFERENT class, so a result typed `T` can only be
+    // the conversion's.
+    const bool converted =
+        conv && conv->type && conv->type->kind == TypeKind::Struct
+        && conv->type->class_def == class_t->class_def;
+    arg = std::move(conv);
+    return converted;
+}
+
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
                                    ConvInit init_ctx, const Node* arg_ast,
@@ -4532,23 +4609,18 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // here rather than a hard-coded `Direct`, so an `explicit
         // operator Box()` is no candidate in copy-initialisation and
         // the template is crowned again, as clang does.
-        if (!ref_type) {
-            TypePtr src_cls_t = probe_t->kind == TypeKind::Reference
-                                    ? probe_t->pointee : probe_t;
-            if (src_cls_t && src_cls_t->kind == TypeKind::Struct
-                && src_cls_t->class_def
-                && src_cls_t->class_def != class_t->class_def) {
-                IrNodePtr conv = apply_user_conversion(std::move(arg),
-                                                       class_t, src,
-                                                       init_ctx);
-                const bool converted =
-                    conv && conv->kind == IrKind::Call && conv->callee
-                    && conv->type
-                    && conv->type->kind == TypeKind::Struct
-                    && conv->type->class_def == class_t->class_def;
-                arg = std::move(conv);
-                if (converted) return true;
-            }
+        //
+        // #1488 — the question itself lives in
+        // `convert_via_source_conversion_fn`, shared with the direct-init
+        // constructor routes. The base/derived gate it adds is already
+        // true here (the class arm above returned false for a related
+        // pair), so nothing about this leg's verdict moves. `deduce_src`
+        // is the operand AST whose constness picks among several
+        // yielding conversion functions (#1223 r2).
+        if (!ref_type
+            && convert_via_source_conversion_fn(arg, class_t, src,
+                                                init_ctx, &deduce_src)) {
+            return true;
         }
         const CtorTmplConvKey key{class_t->class_def, probe_t};
         if (!ctor_tmpl_conv_misses_.count(key)) {
@@ -5135,6 +5207,16 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // a converted temp needs lifetime handling `bind_ref`
         // doesn't do yet.
         if (!ref_type && pt) {
+            lowered = apply_user_conversion(std::move(lowered), pt, *a);
+        } else if (ref_type && pt && pt->pointee
+                   && pt->pointee->kind == TypeKind::Struct) {
+            // #1223 r2 — ... except where no temporary is involved: a
+            // reference to an unrelated class binds DIRECTLY to the
+            // glvalue a reference-returning conversion function yields
+            // ([dcl.init.ref]/5.1.2), which is the only conversion
+            // `apply_user_conversion`'s reference arm performs. Left
+            // alone, `f(s)` with `f(const W&)` and `S::operator const
+            // W&()` bound the parameter to `s` itself, read as a `W`.
             lowered = apply_user_conversion(std::move(lowered), pt, *a);
         }
         // #267 — the mirror direction: a non-class argument at a

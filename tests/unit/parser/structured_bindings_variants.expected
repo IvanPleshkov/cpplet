@@ -368,7 +368,8 @@
               (TokenKw constexpr)
               (FuncDef const
                 (NameRef value_type)
-                (OperatorName operator value_type)
+                (OperatorName operator
+                  (NameRef value_type))
                 (ParamList)
                 (Block
                   (ReturnStmt
@@ -6436,7 +6437,8 @@
             (TokenKw constexpr)
             (FuncDef const
               (NameRef partial_ordering)
-              (OperatorName operator partial_ordering)
+              (OperatorName operator
+                (NameRef partial_ordering))
               (ParamList)
               (Block
                 (IfStmt
@@ -6760,7 +6762,8 @@
             (TokenKw constexpr)
             (FuncDef const
               (NameRef partial_ordering)
-              (OperatorName operator partial_ordering)
+              (OperatorName operator
+                (NameRef partial_ordering))
               (ParamList)
               (Block
                 (IfStmt
@@ -6787,7 +6790,8 @@
             (TokenKw constexpr)
             (FuncDef const
               (NameRef weak_ordering)
-              (OperatorName operator weak_ordering)
+              (OperatorName operator
+                (NameRef weak_ordering))
               (ParamList)
               (Block
                 (IfStmt

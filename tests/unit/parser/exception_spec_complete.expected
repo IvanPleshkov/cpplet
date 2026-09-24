@@ -46,11 +46,13 @@
         (NameRef S))
       (FuncDecl const
         (BuiltinType int)
-        (OperatorName operator int)
+        (OperatorName operator
+          (BuiltinType int))
         (ParamList))
       (FuncDecl const
         (BuiltinType bool)
-        (OperatorName operator bool)
+        (OperatorName operator
+          (BuiltinType bool))
         (ParamList))))
   (OutOfLineDtorDef
     (NameRef S)

@@ -8,19 +8,23 @@
       (AccessSpec public)
       (FuncDecl const
         (BuiltinType int)
-        (OperatorName operator int)
+        (OperatorName operator
+          (BuiltinType int))
         (ParamList))
       (FuncDecl const
         (BuiltinType unsigned long long int)
-        (OperatorName operator unsigned long long int)
+        (OperatorName operator
+          (BuiltinType unsigned long long int))
         (ParamList))
       (FuncDecl const
         (BuiltinType double)
-        (OperatorName operator double)
+        (OperatorName operator
+          (BuiltinType double))
         (ParamList))
       (FuncDecl const
         (NameRef Other)
-        (OperatorName operator Other)
+        (OperatorName operator
+          (NameRef Other))
         (ParamList))))
   (FuncDecl
     (BuiltinType int)

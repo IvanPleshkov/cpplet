@@ -4,17 +4,20 @@
     (ClassBody struct
       (FuncDecl const
         (BuiltinType int)
-        (OperatorName operator int)
+        (OperatorName operator
+          (BuiltinType int))
         (ParamList))
       (FuncDecl const
         (BuiltinType bool)
-        (OperatorName operator bool)
+        (OperatorName operator
+          (BuiltinType bool))
         (ParamList))
       (DeclModifierList
         (TokenKw explicit)
         (FuncDecl const
           (BuiltinType double)
-          (OperatorName operator double)
+          (OperatorName operator
+            (BuiltinType double))
           (ParamList)))
       (FuncDecl const
         (BuiltinType int)

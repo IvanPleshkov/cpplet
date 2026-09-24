@@ -1,0 +1,21 @@
+// #1488 r2 — [class.conv.fct]/1 bars a conversion function only to the
+// SAME class or a BASE; `B::operator D()` for `D : B` is allowed, and in
+// direct-initialisation `D d(b);` / `D(b)` it is what [over.match.ctor]
+// leaves (D's copy ctor bound through it). The direct-init leg declined
+// every related pair, so both fell to a wrong constructor route.
+struct D;
+struct B { int n = 2; operator D() const; };
+struct D : B { int k; D(int x) : k(x) {} D(const D& o) : B(o), k(o.k) {} };
+B::operator D() const { return D(n + 20); }
+int take(D d) { return d.k; }
+int main() {
+    B b;
+    if (take(b) != 22) return 50;              // 50: argument
+    D d1 = b;
+    if (d1.k != 22) return 51;                 // 51: copy-init
+    D d2(b);
+    if (d2.k != 22) return 52;                 // 52: direct-init VarDecl
+    if (D(b).k != 22) return 53;               // 53: functional cast
+    if (static_cast<D>(b).k != 22) return 54;  // 54: named cast
+    return 42;
+}

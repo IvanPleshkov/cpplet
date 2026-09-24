@@ -25,15 +25,17 @@
             (NameRef i))))
       (FuncDecl const
         (BuiltinType int)
-        (OperatorName operator int)
+        (OperatorName operator
+          (BuiltinType int))
         (ParamList))
       (FuncDecl const
         (PointerType
           (QualifiedType const
             (BuiltinType char)))
         (OperatorName operator
-          (QualifiedType const
-            (BuiltinType char)))
+          (PointerType
+            (QualifiedType const
+              (BuiltinType char))))
         (ParamList))
       (FuncDecl
         (PointerType

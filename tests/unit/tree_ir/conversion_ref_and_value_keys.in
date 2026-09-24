@@ -1,0 +1,15 @@
+// #1223 — `operator W&` and `operator W` are two different conversion
+// functions ([class.conv.fct]/1: the declarator is part of the
+// conversion-type-id). Before #1223 the `&` / `*` lived on the return
+// type only: the first two below were both named — and filed in the
+// class scope as ONE overload set — `operator W`, and the third
+// `operator const W` (the Methods line read `operator W operator W
+// operator const W`).
+struct W { int v; };
+struct S {
+    W w{10};
+    operator W&() { return w; }
+    operator W() const { return W{20}; }
+    operator const W*() const { return &w; }
+};
+int main() { return 0; }

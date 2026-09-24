@@ -1,15 +1,15 @@
 (Module
   (Class B
-    (Methods ~B operator int))
+    (Methods ~B operator long int))
   (Class D
     (Field B (Struct B))
-    (Methods ~B operator int operator int ~D))
+    (Methods ~B operator long int operator int ~D))
   (Function B::~B
     (Returns (Void))
     (Param this (Pointer (Struct B)))
     (Body
       (Block)))
-  (Function B::operator int
+  (Function B::operator long int
     (Returns (Int 64 signed))
     (Param this (Pointer (Struct B)))
     (Body

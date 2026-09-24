@@ -1,0 +1,21 @@
+// #1223 r2 — conversion functions whose builtin targets differ only in
+// their type modifiers (`int` / `unsigned long` / `short`)
+// are DIFFERENT functions ([class.conv.fct]/1): each must keep its own
+// name, so every conversion below reaches its own body. (Before, the IR
+// handle dropped the modifiers and filed `operator int` twice; the
+// names themselves are pinned by tree_ir/conversion_builtin_modifier_names.)
+struct S {
+    operator int() const { return 7; }
+    operator unsigned long() const { return 42; }
+    operator short() const { return 3; }
+};
+int main() {
+    S s;
+    unsigned long u = s;
+    if (u != 42) return 50;
+    int i = s;
+    if (i != 7) return 51;
+    short sh = s;
+    if (sh != 3) return 52;
+    return 42;
+}

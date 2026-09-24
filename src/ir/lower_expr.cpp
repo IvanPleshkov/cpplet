@@ -662,31 +662,26 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 && inner_struct_t->class_def
                 && is_scalar_kind(target_type)) {
                 Class* cls = inner_struct_t->class_def;
-                Function* op_fn =
-                    find_scalar_conversion_op(cls, target_type);
-                if (op_fn) {
-                    TypePtr this_t = module_->types.pointer_to(
-                        module_->types.struct_of(cls));
+                if (find_scalar_conversion_op(cls, target_type)) {
                     // Re-lower the operand as an LVALUE (not the
                     // to_rvalue'd `inner`) so the receiver is the
-                    // referent itself: `materialize_if_class_prvalue`
-                    // makes a prvalue addressable and leaves an lvalue
-                    // / reference alone, then `AddrOf` yields the
-                    // `this` pointer (the tree-interp auto-derefs a
-                    // reference operand to its referent). Mirrors
-                    // `lower_overloaded_bin_op`'s receiver handling.
-                    IrNodePtr recv = materialize_if_class_prvalue(
-                        lower_expr(*n.children[1]), n);
+                    // referent itself (the tree-interp auto-derefs a
+                    // reference operand to its referent).
+                    // #1223 r3 / #1488 r2 — the pick and the emission
+                    // are `apply_user_conversion`'s, the one producer
+                    // of a conversion candidate set: this site used to
+                    // build the `Call` by hand around the first
+                    // declared member, so a const operand ran a
+                    // NON-const `operator int()` ([over.match.funcs]/5)
+                    // and `const S&` picked by declaration order. A
+                    // cast is direct-initialisation, so `explicit`
+                    // members are candidates.
+                    IrNodePtr recv = lower_expr(*n.children[1]);
                     if (!recv) return placeholder(n, "cast: operand didn't lower");
-                    auto this_addr = make_node(IrKind::UnaryOp, n);
-                    this_addr->un_op = UnOp::AddrOf;
-                    this_addr->type = this_t;
-                    this_addr->children.push_back(std::move(recv));
-                    auto call = make_node(IrKind::Call, n);
-                    call->callee = op_fn;
-                    call->type = op_fn->return_type;
-                    call->children.push_back(std::move(this_addr));
-                    return call;
+                    return apply_user_conversion(std::move(recv),
+                                                 target_type, n,
+                                                 ConvInit::Direct,
+                                                 n.children[1].get());
                 }
             }
             // #494 — a CLASS target. `static_cast<C>(x)` / `(C)x`
@@ -722,7 +717,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // conversion function IS a candidate.
                 IrNodePtr conv =
                     apply_user_conversion(std::move(subject), target_type, n,
-                                          ConvInit::Direct);
+                                          ConvInit::Direct,
+                                          n.children[1].get());
                 // The helper returns its argument untouched when no
                 // operator matched; it fired iff the result now names
                 // the target class.

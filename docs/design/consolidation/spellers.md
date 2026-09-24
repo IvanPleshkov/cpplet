@@ -31,6 +31,15 @@ Class: (a) registry key · (b) lookup key · (c) scope-walk path component ·
 | consumers: `instantiate.cpp:3527 :3528 :3547 :4055(add) :4520` + `overload.cpp:4911 :4919 :5282 :5304 :5530 :5537 :5565 :5950 :5966` | b | 14 `registry.find*` + 1 `add`, all on `by_name_` (`instantiate.h:109`) | each is a string probe with 1–3 fallback spellings |
 | consumers: `deduce.cpp:996 :1004 :3023 :3113 :3188 :3230 :3265 :3302 :3690 :3694` | b | symbol-table probes; **7 distinct `InstanceKeyStyle` combinations** | the retry ladder IS the drift compensator. Separately, 12 linear scans of `module_->classes` in `src/ir/` — **no string→Class index exists** (`class_ast_to_ir_` is `Node*`-keyed), so the IR never calls `registry.find`: it re-derives the key and scans |
 
+Exempt by design (#1223): the conversion-function NAME speller
+`spell_conversion_target` (parser/ast.cpp) — the one speller of the one
+encoding (target = the OperatorName's child), called by scope_builder,
+lower_collect, `same_operator_name`, instantiate's `spell_operator_name`
+and overload's `user_defined_conversion`. It spells SOURCE text, not a
+`canonical::spell` preset: scope_builder files the key before any name
+resolves, and the engine refuses unresolved names since #1192. Limit: a
+by-name probe misses an alias-spelled target (`using A = W; f(A)`).
+
 Adjacent, deliberately NOT in the family: `specialize.cpp:554`
 `reduce_arg_once` (structural node matcher — mirrors the engine's reductions but
 spells nothing, so a spec/key disagreement is silent) and `merge_program.cpp:26`

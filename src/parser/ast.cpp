@@ -633,11 +633,6 @@ void dump(const Node& n, std::ostream& out, int indent) {
                 if (n.punct_id == PunctuatorId::LeftBracket) {
                     out << "[]";
                 }
-            } else if (!n.text.empty()
-                        && n.punct_id == PunctuatorId::Invalid
-                        && n.ud_suffix.empty()) {
-                // User-typed conversion (`operator MyClass`).
-                out << " operator " << n.text;
             } else if (!n.ud_suffix.empty()
                         && n.punct_id == PunctuatorId::Invalid) {
                 // User-defined literal (`operator""_kg`).
@@ -734,9 +729,9 @@ void print_ast(const Node& node, std::ostream& out) {
 
 const Node* conv_target_of_operator_name(const Node& op) {
     if (op.kind != NodeKind::OperatorName) return nullptr;
-    // Every OTHER conversion spelling flattens into these fields, so
-    // requiring them all empty is what keeps this from claiming an
-    // `operator+` / `operator new` / `operator""_kg` / `operator int`.
+    // Every NON-conversion operator name keeps its identity in these
+    // fields, so requiring them all empty is what keeps this from
+    // claiming an `operator+` / `operator new` / `operator""_kg`.
     if (op.punct_id != PunctuatorId::Invalid) return nullptr;
     if (op.keyword_id != KeywordId::Invalid) return nullptr;
     if (!op.text.empty() || !op.ud_suffix.empty()) return nullptr;
@@ -748,11 +743,45 @@ const Node* conv_target_of_operator_name(const Node& op) {
     // itself end in one (`operator std::string`, `operator
     // ns::W<int>`). Dropping their tail into `text` is what left the
     // conversion filed under a bare head and never matched.
+    // #1223 added the ptr-operator wrappers: `conversion-op-decl`
+    // re-rides the WHOLE conversion-type-id (`W&`, `const char*`,
+    // `T**`) here once it has absorbed the declarator, so the key
+    // carries the `&` that tells `operator W&` from `operator W`.
+    // #1223 r2 — and the two BARE targets, which the operator-name
+    // rule used to flatten into `keyword_id` + `type_modifiers`
+    // (`operator unsigned long`) and `text` (`operator MyClass`):
+    // they ride as the child too now, so every conversion name has
+    // ONE encoding and `spell_conversion_target` is its one speller.
     if (!t) return nullptr;
-    if (t->kind != NodeKind::QualifiedType
+    if (t->kind != NodeKind::BuiltinType
+        && t->kind != NodeKind::NameRef
+        && t->kind != NodeKind::QualifiedType
         && t->kind != NodeKind::TemplateId
-        && t->kind != NodeKind::QualifiedName) return nullptr;
+        && t->kind != NodeKind::QualifiedName
+        && t->kind != NodeKind::PointerType
+        && t->kind != NodeKind::ReferenceType
+        && t->kind != NodeKind::DecltypeExpr) return nullptr;
     return t;
+}
+
+bool same_operator_name(const Node& a, const Node& b) {
+    if (a.kind != NodeKind::OperatorName
+        || b.kind != NodeKind::OperatorName) return false;
+    if (a.punct_id != b.punct_id) return false;
+    const Node* ca = conv_target_of_operator_name(a);
+    const Node* cb = conv_target_of_operator_name(b);
+    if (ca || cb) {
+        // A conversion function's identity IS its spelled name — the
+        // very string `scope_builder` files it under — so the question
+        // "same member?" is asked through the same speller.
+        if (!ca || !cb) return false;
+        std::string sa, sb;
+        return spell_conversion_target(*ca, sa)
+            && spell_conversion_target(*cb, sb) && sa == sb;
+    }
+    // `operator new` / `operator delete[]` (keyword + punct) and the
+    // literal operators (`ud_suffix`).
+    return a.keyword_id == b.keyword_id && a.ud_suffix == b.ud_suffix;
 }
 
 bool spell_conversion_target(const Node& target, std::string& out) {
@@ -775,14 +804,16 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     // have. Both recurse through THIS function, so the symbol-table
     // key (`scope_builder`) and the IR handle (`lower_collect`) keep
     // sharing one speller no matter how deep the target nests.
-    // NOT shared yet: overload.cpp's `conversion_op_name` spells the
-    // same name by hand and answers `{}` for a TemplateId — no
-    // behavioural cost measured today (the IR-side user-conversion
-    // step is return-type keyed, #494/#1150), and the retirement is
-    // #1223, together with the `operator W&` / `operator W` key
-    // collision (the `&` lives on the return type, not here) and the
-    // non-type-argument target `operator W<3>` that this speller does
-    // not yet match.
+    // #1223 — overload.cpp's `user_defined_conversion`, the only other
+    // reader of a conversion-function NAME, asks THIS speller too; its
+    // hand-rolled `conversion_op_name` (which answered `{}` for a
+    // TemplateId, cv-qualified, pointer and reference target) is gone.
+    // The Pointer / Reference arms below are reached since #1223: the
+    // `*` / `&` / `&&` of `operator W&()` used to live on the FuncDecl's
+    // return type only, and `conversion-op-decl` now also rides them on
+    // the OperatorName's child, so `operator W&` and `operator W` stop
+    // sharing one key ([class.conv.fct]/1 — the declarator is part of
+    // the conversion-type-id).
     if (t->kind == NodeKind::QualifiedName) {
         if (t->children.empty()) return false;
         for (std::size_t i = 0; i < t->children.size(); ++i) {
@@ -825,11 +856,54 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         else return false;
         return true;
     }
-    // A non-type template argument (`operator W<3>`): the literal's
-    // own spelling is its identity.
+    // #1223 — a NON-TYPE template argument (`operator W<3>`). An
+    // `IntegerLit` carries no `text` at all (the leaf rule copies
+    // `int_value` only), so the pre-#1223 arm here — which spelled
+    // `text` and refused it empty — could never answer, and the
+    // parser's `spellable_conversion_target` probe declined the whole
+    // conversion. Spell the VALUE, the way the canonical engine spells
+    // these literals in an argument position (canonical_name.cpp:
+    // `IntegerLit` → `int_value`, `CharLit` → its first byte's value,
+    // `BoolLit` → `true` / `false`), so `W<3>` / `W<'A'>` / `W<true>`
+    // read the same here as in a registry key.
     if (t->kind == NodeKind::IntegerLit) {
-        if (t->text.empty()) return false;
-        out.append(t->text.data(), t->text.size());
+        out += std::to_string(t->int_value);
+        return true;
+    }
+    if (t->kind == NodeKind::CharLit) {
+        out += std::to_string(t->text.empty()
+                                  ? 0
+                                  : static_cast<int>(
+                                        static_cast<unsigned char>(
+                                            t->text[0])));
+        return true;
+    }
+    if (t->kind == NodeKind::BoolLit) {
+        out += (t->keyword_id == KeywordId::True || t->int_value != 0)
+                   ? "true" : "false";
+        return true;
+    }
+    // #1223 r3 — a DEDUCED conversion-type-id ([class.conv.fct]/8:
+    // `operator auto()`, `operator decltype(auto)()`). The NAME is the
+    // placeholder as written, not the type it deduces to: the
+    // conversion-function-id of `operator auto() { return 1; }` is
+    // `operator auto`, and it is spelled at scope-build time, before
+    // any body is deduced — so the symbol-table key (`scope_builder`)
+    // and the IR handle (`lower_collect`) agree because both spell the
+    // SAME node through this function, and the deduced type lives
+    // where every conversion is matched: `Function::return_type`
+    // (`apply_user_conversion` selects by return type, never by name).
+    // Before r2 lower_collect spelled the RETURN type's `auto` keyword
+    // (its local `spell_builtin` had the arm); r2 routed every target
+    // here, and the missing arm DROPPED the function from the class.
+    if (t->kind == NodeKind::DecltypeExpr) {
+        if (t->children.size() != 1 || !t->children[0]) return false;
+        const Node& in = *t->children[0];
+        if (in.kind != NodeKind::BuiltinType
+            || in.keyword_id != KeywordId::Auto || in.type_modifiers != 0) {
+            return false;
+        }
+        out += "decltype(auto)";
         return true;
     }
     if (t->kind != NodeKind::BuiltinType) return false;
@@ -853,6 +927,11 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         case KeywordId::Char8T:   out += "char8_t"; return true;
         case KeywordId::Char16T:  out += "char16_t"; return true;
         case KeywordId::Char32T:  out += "char32_t"; return true;
+        case KeywordId::Auto:
+            // #1223 r3 — see the DecltypeExpr arm above.
+            if (m != 0) return false;
+            out += "auto";
+            return true;
         default: break;
     }
     // A bare `const unsigned*` / `const long*` spells its modifiers

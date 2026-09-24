@@ -1,0 +1,58 @@
+(Module
+  (Class W
+    (Field v (Int 32 signed))
+    (Methods ~W))
+  (Class S
+    (Field w (Struct W))
+    (Methods operator W& operator W operator const W* ~S))
+  (Function S::operator W&
+    (Returns (Reference (Struct W)))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (FieldAccess S.w
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function S::operator W
+    (Returns (Struct W))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block
+        (Return
+          (Construct W
+            (IntConst 20))))))
+  (Function S::operator const W*
+    (Returns (Pointer (Struct W)))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (FieldAccess S.w
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (Function W::~W
+    (Returns (Void))
+    (Param this (Pointer (Struct W)))
+    (Body
+      (Block)))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~W
+            (UnaryOp AddrOf
+              (FieldAccess S.w
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Entry main))

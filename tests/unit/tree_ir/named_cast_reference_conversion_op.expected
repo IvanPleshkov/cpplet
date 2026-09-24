@@ -1,7 +1,7 @@
 (Module
   (Class W
     (Field p (Pointer (Int 32 signed)))
-    (Methods operator int ~W))
+    (Methods operator int& ~W))
   (Class B
     (Field b (Int 32 signed))
     (Methods ~B))
@@ -9,7 +9,7 @@
     (Field B (Struct B))
     (Field d (Int 32 signed))
     (Methods ~B ~D))
-  (Function W::operator int
+  (Function W::operator int&
     (Returns (Reference (Int 32 signed)))
     (Param this (Pointer (Struct W)))
     (Body
@@ -27,7 +27,7 @@
     (Body
       (Block
         (Return
-          (Call operator int
+          (Call operator int&
             (UnaryOp AddrOf
               (VarRef w)))))))
   (Function slice

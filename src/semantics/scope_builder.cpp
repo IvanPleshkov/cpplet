@@ -10,6 +10,8 @@
 #include "semantics/symbol_table.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 
 namespace {
 
@@ -31,46 +33,23 @@ std::string_view operator_name_text(const Node& n, SymbolTable& st) {
         if (!spell_conversion_target(*cv, name)) return {};
         return st.intern(name);
     }
-    // Conversion operators with builtin-type targets.
-    if (n.keyword_id != KeywordId::Invalid
-        && n.punct_id == PunctuatorId::Invalid) {
-        if (n.type_modifiers == 0) {
-            switch (n.keyword_id) {
-                case KeywordId::Int:    return "operator int";
-                case KeywordId::Bool:   return "operator bool";
-                case KeywordId::Char:   return "operator char";
-                case KeywordId::Float:  return "operator float";
-                case KeywordId::Double: return "operator double";
-                case KeywordId::Void:   return "operator void";
-                default: break;
-            }
-        }
-        // Composite primitive type — intern the full spelling.
-        std::string name = "operator ";
-        const std::uint8_t m = n.type_modifiers;
-        if (m & kTypeModUnsigned) name += "unsigned ";
-        else if (m & kTypeModSigned) name += "signed ";
-        if (m & kTypeModShort) name += "short ";
-        if (m & kTypeModLongLong) name += "long long ";
-        else if (m & kTypeModLong) name += "long ";
-        switch (n.keyword_id) {
-            case KeywordId::Int:    name += "int"; break;
-            case KeywordId::Bool:   name += "bool"; break;
-            case KeywordId::Char:   name += "char"; break;
-            case KeywordId::Float:  name += "float"; break;
-            case KeywordId::Double: name += "double"; break;
-            case KeywordId::Void:   name += "void"; break;
-            default: break;
-        }
-        return st.intern(name);
-    }
-    // User-typed conversion operator (`operator MyClass`): text
-    // holds the type's name.
-    if (!n.text.empty() && n.punct_id == PunctuatorId::Invalid
-        && n.ud_suffix.empty()) {
-        std::string name = "operator ";
-        name.append(n.text.data(), n.text.size());
-        return st.intern(name);
+    // #1223 r2 — the flat conversion encoding (`keyword_id` +
+    // `type_modifiers` for `operator unsigned long`, `text` for
+    // `operator MyClass`) is gone: the operator-name rule rides EVERY
+    // conversion target as the child above, and this function used to
+    // keep a hand-rolled twin of `spell_conversion_target` for the flat
+    // form (lower_collect kept a second one, which dropped the
+    // modifiers). A flat conversion OperatorName reaching here is an
+    // internal-invariant break — some producer re-grew the old
+    // encoding — and is loud rather than silently spelled a third way.
+    if (n.punct_id == PunctuatorId::Invalid && n.ud_suffix.empty()
+        && (n.keyword_id != KeywordId::Invalid || !n.text.empty())) {
+        std::fprintf(stderr,
+                     "cpplet: internal error: flat conversion-function "
+                     "name encoding at %zu:%zu (#1223: the target must ride "
+                     "as the OperatorName's child)\n",
+                     n.start_loc.line, n.start_loc.column);
+        std::abort();
     }
     // User-defined literal operator (`operator""_kg`): ud_suffix is
     // the marker set by the parser rule.

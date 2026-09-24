@@ -521,6 +521,18 @@ bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list) {
     return live > 0;
 }
 
+// #1488 — see lower_internal.h. A stamped verdict past `Aggregate` is
+// a proof (leg 1 `DeclaredCtor`, or a later leg); verdict 0 (unstamped)
+// is not, so an unstamped class keeps the aggregate reading of braces.
+bool direct_init_reaches_conversion_fn(const Class* cls, const Node& holder) {
+    if (!cls) return false;
+    if (holder.kind != NodeKind::InitList) return true;
+    return class_has_declared_ctor(cls)
+        || cls->aggregate_verdict
+               > static_cast<signed char>(
+                     semantics::AggregateVerdict::Aggregate);
+}
+
 // #882 — the ONE ctor a brace list of `argc` elements must run when
 // type-based overload resolution could not pick one, or null when the
 // answer is not forced. Deliberately narrow, because its whole job is
@@ -2675,9 +2687,20 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         // (`operator T()` parses as `(FuncDef (NameRef T)
         // (OperatorName operator T) …)`), else the name's own text.
         std::string_view conv_target;
-        if (!nm.children.empty() && nm.children[0]
-            && nm.children[0]->kind == NodeKind::NameRef) {
-            conv_target = nm.children[0]->text;
+        // #1223 — `operator U&()` / `operator U*()` ride the WHOLE
+        // conversion-type-id as the child now (the declarator is part
+        // of the name); the head it is spelled from is still `U`, the
+        // text the flat encoding used to carry.
+        const Node* conv_child =
+            nm.children.empty() ? nullptr : nm.children[0].get();
+        while (conv_child
+               && (conv_child->kind == NodeKind::ReferenceType
+                   || conv_child->kind == NodeKind::PointerType)
+               && conv_child->children.size() == 1) {
+            conv_child = conv_child->children[0].get();
+        }
+        if (conv_child && conv_child->kind == NodeKind::NameRef) {
+            conv_target = conv_child->text;
         } else if (w->children[0]
                    && w->children[0]->kind == NodeKind::NameRef) {
             conv_target = w->children[0]->text;
@@ -3604,6 +3627,37 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // bare-init path (a raw operand in a class slot).
     if (!ctor && blocked_explicit) {
         report_blocked_explicit_init(var_decl_ast, cls);
+    }
+    // #1488 — the declaration twin of `build_class_init_prvalue`'s leg:
+    // `T t(e)` / `T t{e}` with `e` of an UNRELATED class and no
+    // constructor of `T` accepting it is `T`'s copy/move constructor
+    // bound through `e`'s own `operator T()` ([over.match.ctor], the
+    // result elided into `t`). Returning null here sent it to the
+    // caller's aggregate fallback, which wrote `e` POSITIONALLY into
+    // `t`'s first field and ran (`V a(s);` beside `Str::operator V()`:
+    // `a.p` held the `Str`, `a.n` stayed 0 — silent). The converted
+    // prvalue goes through the declared-object funnel exactly like the
+    // generic `T t = e;` tail (lower_stmt.cpp), so it is elided into
+    // `t` and marked constructed.
+    if (!ctor && !blocked_explicit && arg_irs.size() == 1 && arg_irs[0]
+        && arg_asts.size() == 1 && arg_asts[0]
+        && direct_init_reaches_conversion_fn(cls, args_holder)
+        && convert_via_source_conversion_fn(arg_irs[0], v_ptr->type,
+                                            var_decl_ast, init_ctx,
+                                            arg_asts[0])) {
+        auto blk = make_node(IrKind::Block, var_decl_ast);
+        auto vd = make_node(IrKind::VarDecl, var_decl_ast);
+        vd->var_ref = v_ptr;
+        OwnedValue owned = own_declared_object(std::move(arg_irs[0]), v_ptr,
+                                               *arg_asts[0]);
+        if (owned.decision() == OwnDecision::Constructed
+            || owned.decision() == OwnDecision::Elided) {
+            mark_ctor_progress(*vd, v_ptr, 0);
+        }
+        vd->children.push_back(to_rvalue(owned.release()));
+        blk->children.push_back(std::move(vd));
+        spec_args.commit();
+        return blk;
     }
     if (!ctor) return nullptr;
     // C8 / P2573 — picking a deleted ctor (e.g. `S b = a;` where

@@ -1185,26 +1185,46 @@ const Node* template_wrapped_decl(const Node& template_decl);
 // (semantics/constraint.h) and there is only one of those.
 const Node* template_head_constraint(const Node& template_decl);
 
-// #814 — is `op` (an `OperatorName`) a conversion operator whose target
-// type is cv-QUALIFIED (`operator const char*`, `operator volatile
-// int*`)? The flat `keyword_id` / `text` encoding the other conversion
-// spellings use cannot express a `QualifiedType` wrapper, so
-// `operator-name` carries the whole target type as the OperatorName's
-// ONE child instead. This is the ONLY spelling that gives an
-// OperatorName a child, which is exactly what makes it recognisable.
+// Is `op` (an `OperatorName`) a conversion-function-id, and if so its
+// conversion-type-id. Since #1223 r2 there is ONE encoding for every
+// conversion target: the whole type rides as the OperatorName's ONE
+// child — a bare builtin (`operator unsigned long`) or name (`operator
+// W`), cv-qualified (#814), a template-id or qualified name (#1217),
+// or, once `conversion-op-decl` has absorbed the declarator, the
+// ptr-operator wrappers (`operator W&`, #1223). The flat `keyword_id` /
+// `type_modifiers` / `text` encoding the two bare forms used is gone;
+// `keyword_id` is left to `operator new` / `delete` / `co_await`,
+// `punct_id` to the punctuator operators, `ud_suffix` to literals.
 const Node* conv_target_of_operator_name(const Node& op);
+
+// Do two `OperatorName`s name the same operator? A conversion function
+// is compared by its spelled name (`spell_conversion_target`, the key
+// `scope_builder` files it under); every other operator by its
+// identity fields. THE predicate for "does this out-of-line definition
+// name that declaration" — `merge_out_of_line_template_members` and
+// `lower_collect` both ask it (#1223 r2: they used to keep one each).
+bool same_operator_name(const Node& a, const Node& b);
 
 // #814 — append the source spelling of a conversion operator's target
 // type to `out`: cv-qualifiers in declaration order, then the builtin
 // or user-defined base (`const char`, `volatile unsigned long`,
-// `const MyClass`). Pointer / reference wrappers are NOT spelled — the
-// pre-existing convention names `operator char*()` "operator char", and
-// this keeps the cv form beside it rather than inventing a second
-// scheme. Returns false for a shape it cannot spell, in which case
-// `out` is left unusable and the caller must give up.
+// `const MyClass`), template-ids and qualified names (#1217), and —
+// since #1223 — the ptr-operator declarators (`operator W&` is
+// `operator W&`, no longer `operator W`: [class.conv.fct]/1 makes the
+// reference part of the conversion-type-id) and non-type arguments by
+// value (`operator W<3>`). Returns false for a shape it cannot spell,
+// in which case `out` is left unusable and the caller must give up.
 //
-// THE spelling of a cv-qualified conversion target — `scope_builder`
-// (symbol-table key) and `lower_collect` (IR dispatch handle) must both
-// call THIS, or the two keys drift apart and the callsite stops finding
-// the function. Never re-spell it locally.
+// THE spelling of a conversion-function NAME, for EVERY encoding there
+// is (the one child of `conv_target_of_operator_name`) — `scope_builder`
+// (symbol-table key), `lower_collect` (IR dispatch handle),
+// `same_operator_name`, instantiate.cpp's instance head
+// (`spell_operator_name`) and overload.cpp's `user_defined_conversion`
+// (the by-name probe of a source class's conversion functions) all call
+// THIS, or the keys drift apart and the callsite stops finding the
+// function. Never re-spell it locally. It is a SOURCE-spelling contract on purpose and
+// not a `canonical::spell` preset: `scope_builder` files the key before
+// any name is resolved, so every engine contract (alias peel, the
+// owner-class / namespace prefix of `spell_owner_class_prefix`) would
+// spell the same node differently there and at `lower_collect` time.
 bool spell_conversion_target(const Node& target, std::string& out);

@@ -1,0 +1,2 @@
+<unknown>:16:5: error: no viable conversion from a const 'S': conversion function 'operator W&' is not const-qualified
+<unknown>:17:5: error: no viable conversion from a const 'S': conversion function 'operator int' is not const-qualified

@@ -1332,29 +1332,10 @@ const Node* declarator_name_of(const Function& f) {
     return a->children[1].get();
 }
 
-// Two `OperatorName` nodes name the same operator. `punct_id` decides
-// for every punctuator operator; it is Invalid for the two spellings
-// that carry their identity elsewhere — a literal operator
-// (`operator""_kg`) in `ud_suffix`, a conversion operator
-// (`operator bool`) in `keyword_id` / `text`.
+// (#1223 r2: "do two `OperatorName`s name the same operator" is the
+// shared `same_operator_name`, parser/ast.h — one predicate with
+// merge_out_of_line_template_members' `same_member_name`.)
 bool same_type_shape(const Node* a, const Node* b);
-
-bool same_operator_name(const Node& a, const Node& b) {
-    if (a.kind != NodeKind::OperatorName
-        || b.kind != NodeKind::OperatorName) return false;
-    if (a.punct_id != b.punct_id) return false;
-    if (a.punct_id != PunctuatorId::Invalid) return true;
-    // #814 — a cv-qualified conversion target lives in the child, and
-    // leaves every identity FIELD blank. Without this, `operator const
-    // char*` and `operator const int*` would compare equal and an
-    // out-of-line definition could bind to the wrong declaration.
-    const Node* ca = conv_target_of_operator_name(a);
-    const Node* cb = conv_target_of_operator_name(b);
-    if (ca || cb) return ca && cb && same_type_shape(ca, cb);
-    return a.ud_suffix == b.ud_suffix
-        && a.keyword_id == b.keyword_id
-        && a.text == b.text;
-}
 
 // Structural equality of two type subtrees by SOURCE shape — kind,
 // identity fields, children. Deliberately spelling-based: it only
@@ -1884,72 +1865,49 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                                 name_n.ud_suffix.size());
                     break;
                 }
-                // #814 — cv-qualified conversion target (`operator
-                // const char*`). Its return type is a PointerType, so
-                // NONE of the spellings below fire, `ok` stays false
-                // and the `return` drops the whole conversion function
-                // from the IR — the same silent-disappearance trap
-                // #498 hit. Spell it from the OperatorName's child
-                // through the SHARED speller, which is exactly what
+                // A conversion function. Its name is the OperatorName's
+                // one child spelled through the SHARED speller — what
                 // `scope_builder` keys the symbol table on, so the IR
-                // handle and the source key agree by construction.
+                // handle and the source key agree by construction
+                // (#814 / #498: a target none of the old local arms
+                // could spell dropped the whole function from the IR).
+                // #1223 r2 — that child is the ONLY encoding now: the
+                // flat `keyword_id` / `text` form, and with it the
+                // local `spell_builtin` twin that dropped the type
+                // modifiers (`operator int` + `operator unsigned long`
+                // collected as two methods named `operator int`), is
+                // gone. An instance's `operator T()` spells `operator
+                // int` from the name itself, because the child is
+                // substituted with the rest of the member — the reason
+                // this arm used to read the RETURN type (CB-101 /
+                // CB-54) instead.
+                // #1223 r3 — a refusal is LOUD: every conversion
+                // function's name comes through this one line now, and
+                // a silent `return;` here dropped the WHOLE member from
+                // the class (`operator auto()` in r2: the source's
+                // bitwise image then landed in the destination slot).
+                // `scope_builder` refuses the same node through the
+                // same speller, so this is the one place both are seen.
                 if (const Node* cv =
                         conv_target_of_operator_name(name_n)) {
                     buf += " ";
-                    if (!spell_conversion_target(*cv, buf)) return;
+                    if (!spell_conversion_target(*cv, buf)) {
+                        std::string msg =
+                            "unsupported conversion-type-id: the "
+                            "conversion function";
+                        if (owning) {
+                            msg += " of '";
+                            msg.append(owning->name.data(),
+                                       owning->name.size());
+                            msg += "'";
+                        }
+                        msg += " cannot be named, so it is not collected";
+                        diag_.error(diag_loc(name_n), std::move(msg));
+                        return;
+                    }
                     break;
                 }
-                // Conversion operator — `operator bool() const`,
-                // `operator int()`, `operator MyClass()`, …
-                // Synthesised by `conversion-op-decl` with a
-                // typed return and an `OperatorName` carrying the
-                // target's keyword_id (builtin) or text (user).
-                // After template instantiation `operator T()`
-                // becomes `operator int()` BUT the OperatorName's
-                // text stays "T" — substitute only walks NameRef
-                // shapes. Pull the spelling from the FuncDef's
-                // RETURN type so the post-substitute spelling
-                // reflects the concrete target. CB-101 / CB-54.
-                const Node* ret_ty = fn_ast.children.empty()
-                    ? nullptr : fn_ast.children[0].get();
-                auto spell_builtin = [&](KeywordId kw) -> bool {
-                    switch (kw) {
-                        case KeywordId::Bool:      buf += "bool"; return true;
-                        case KeywordId::Char:      buf += "char"; return true;
-                        case KeywordId::Int:       buf += "int"; return true;
-                        case KeywordId::Long:      buf += "long"; return true;
-                        case KeywordId::Short:     buf += "short"; return true;
-                        case KeywordId::Float:     buf += "float"; return true;
-                        case KeywordId::Double:    buf += "double"; return true;
-                        case KeywordId::Void:      buf += "void"; return true;
-                        case KeywordId::Auto:      buf += "auto"; return true;
-                        case KeywordId::Signed:    buf += "signed"; return true;
-                        case KeywordId::Unsigned:  buf += "unsigned"; return true;
-                        case KeywordId::WCharT:    buf += "wchar_t"; return true;
-                        case KeywordId::Char8T:    buf += "char8_t"; return true;
-                        case KeywordId::Char16T:   buf += "char16_t"; return true;
-                        case KeywordId::Char32T:   buf += "char32_t"; return true;
-                        default: return false;
-                    }
-                };
-                bool ok = false;
-                buf += " ";
-                if (ret_ty && ret_ty->kind == NodeKind::BuiltinType) {
-                    ok = spell_builtin(ret_ty->keyword_id);
-                } else if (ret_ty && ret_ty->kind == NodeKind::NameRef
-                           && !ret_ty->text.empty()) {
-                    buf.append(ret_ty->text.data(),
-                                ret_ty->text.size());
-                    ok = true;
-                } else if (name_n.keyword_id != KeywordId::Invalid) {
-                    ok = spell_builtin(name_n.keyword_id);
-                } else if (!name_n.text.empty()) {
-                    buf.append(name_n.text.data(),
-                                name_n.text.size());
-                    ok = true;
-                }
-                if (!ok) return;
-                break;
+                return;
         }
         fn_name = st_.intern(buf);
     } else {
@@ -2970,6 +2928,23 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     // through to the aggregate path with a raw operand in a class slot.
     if (!ctor && pick.blocked_explicit) {
         report_blocked_explicit_init(site, cls);
+    }
+    // #1488 — the function-less twin of the in-body direct-init leg
+    // (`build_class_ctor_call_block` / `build_class_init_prvalue`): no
+    // constructor accepts a single operand of an UNRELATED class, so
+    // `T`'s copy/move constructor through the operand's `operator T()`
+    // is what is left ([over.match.ctor]). `struct H { V k{Str{6}}; };`
+    // and `V g{s};` reached the aggregate refusal ("no constructor
+    // claimed it"). `site` is the initialiser as written (an InitList
+    // for braces), which is what the aggregate gate reads. Direct-init
+    // only: the copy-init forms (`V g = s;`, `V m = s;`) are not
+    // widened here.
+    if (!ctor && !pick.blocked_explicit && init_ctx == ConvInit::Direct
+        && arg_irs.size() == 1 && arg_irs[0]
+        && direct_init_reaches_conversion_fn(cls, site)
+        && convert_via_source_conversion_fn(arg_irs[0], type, site,
+                                            ConvInit::Direct, args[0])) {
+        return std::move(arg_irs[0]);
     }
     // A body is the callability signal (#466): user `CtorDef`s,
     // filled `= default`s and synthesized implicit ctors all carry

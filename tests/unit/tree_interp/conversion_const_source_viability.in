@@ -1,0 +1,48 @@
+// #1488 r2 / #1223 r3 — a conversion function's IMPLICIT OBJECT
+// parameter has the member's cv ([over.match.funcs]/4): a NON-const
+// `operator T()` is not viable for a CONST source ([over.match.funcs]/5,
+// [over.match.conv]/1). Before this the candidate filters checked only
+// `explicit`, so a const source ran the non-const member — and on the
+// direct-init routes that PRE-EMPTED the P0960 aggregate init below.
+struct Agg;
+struct Str { int n; operator Agg(); };
+struct Agg { Str x; int tag; };
+Str::operator Agg() { return Agg{Str{n + 100}, 7}; }
+
+struct W { int v; };
+struct Both {
+    int n = 1;
+    operator W() { return W{10 + n}; }
+    operator W() const { return W{20 + n}; }
+    operator int() { return 30; }
+    operator int() const { return 40; }
+};
+
+int take_w(W w) { return w.v; }
+int take_i(int i) { return i; }
+
+int main() {
+    const Str s{3};
+    Agg c(s);                                 // P0960: c.x = s
+    if (c.x.n != 3 || c.tag != 0) return 50;  // 50: VarDecl direct-init
+    if (Agg(s).x.n != 3) return 51;           // 51: functional cast
+    Str m{4};
+    Agg d(m);                                 // non-const: the conversion
+    if (d.x.n != 104 || d.tag != 7) return 52;  // 52
+
+    const Both cb;
+    Both nb;
+    W w1 = cb;
+    if (w1.v != 21) return 53;                // 53: const -> const member
+    W w2 = nb;
+    if (w2.v != 11) return 54;                // 54: non-const prefers non-const
+    if (take_w(cb) != 21) return 55;          // 55: argument, const source
+    int i1 = cb;
+    if (i1 != 40) return 56;                  // 56: scalar arm, const source
+    int i2 = nb;
+    if (i2 != 30) return 57;                  // 57: scalar arm, non-const
+    if (take_i(cb) != 40) return 58;          // 58: scalar argument
+    const Both& rb = nb;
+    if (static_cast<int>(rb) != 40) return 59;  // 59: const& source
+    return 42;
+}

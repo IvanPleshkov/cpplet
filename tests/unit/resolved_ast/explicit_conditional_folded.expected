@@ -13,7 +13,8 @@
             (IntegerLit 2)))
         (FuncDecl const
           (BuiltinType int)
-          (OperatorName operator int)
+          (OperatorName operator
+            (BuiltinType int))
           (ParamList)))))
   (ClassDecl class
     (NameRef B)
@@ -29,7 +30,8 @@
             (IntegerLit 5)))
         (FuncDecl const
           (BuiltinType int)
-          (OperatorName operator int)
+          (OperatorName operator
+            (BuiltinType int))
           (ParamList)))))
   (FuncDecl
     (BuiltinType int)

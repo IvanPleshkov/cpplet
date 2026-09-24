@@ -1,7 +1,7 @@
 (Module
   (Class D
     (Field v (Int 32 signed))
-    (Methods ~D operator int operator int))
+    (Methods ~D operator int operator unsigned int))
   (Function D::~D
     (Returns (Void))
     (Param this (Pointer (Struct D)))
@@ -17,7 +17,7 @@
             (FieldAccess D.v
               (UnaryOp Deref
                 (VarRef this))))))))
-  (Function D::operator int
+  (Function D::operator unsigned int
     (Returns (Int 32 unsigned))
     (Param this (Pointer (Struct D)))
     (Body

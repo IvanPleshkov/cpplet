@@ -563,6 +563,14 @@ public:
         if (i > 0) {
             const Node* before = peek(p, i, -1);
             if (is_kw(before, KeywordId::Requires)) unambig_leading = true;
+            // #1223 — `operator W<3>()` / `operator W<N>()`: a name
+            // right after `operator` is a conversion-type-id
+            // ([class.conv.fct]/1), a TYPE, so its `<` can only open a
+            // template-argument list. A type argument (`operator
+            // W<int>`) already folded through `has_unambig_type`; a
+            // non-type one had no signal and `template-id-ambig` (which
+            // declines at the same pin) read `W<3>()` as a call.
+            if (is_kw(before, KeywordId::Operator)) unambig_leading = true;
             // `!P<T>` — boolean negation cannot apply to a
             // comparison-chain `P < T > foo` either, so the
             // template-id reading is unambiguous.

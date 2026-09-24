@@ -1,0 +1,48 @@
+// #1223 r3 — a DEDUCED conversion-type-id ([class.conv.fct]/8):
+// `operator auto()` / `operator decltype(auto)()`. Round 2 of #1223
+// routed every conversion name through the shared speller, which had no
+// `auto` arm, and the collector DROPPED the whole member (the source's
+// bitwise image then landed in the destination); `decltype(auto)` never
+// folded into a conversion function at all.
+struct A {
+    int v = 42;
+    operator auto() const { return v; }
+};
+
+template <class T> struct Box {
+    T t;
+    operator auto() const { return t + 1; }
+};
+
+struct D {
+    int v = 7;
+    operator decltype(auto)() const { return v; }
+};
+
+// Deduces a CLASS type: the class-arm destination is matched by the
+// deduced return type, not by the `operator auto` name.
+struct P { int a; int b; };
+struct Q {
+    int n = 3;
+    operator auto() const { return P{n, n * 2}; }
+};
+
+int pick(int x) { return x; }
+long widen(long x) { return x; }
+
+int main() {
+    A a;
+    int x = a;
+    if (x != 42) return 50;                 // 50: plain class, copy-init
+    Box<int> b{41};
+    if (pick(b) != 42) return 51;           // 51: class template, argument
+    D d;
+    int y = d;
+    if (y != 7) return 52;                  // 52: decltype(auto)
+    Q q;
+    P p = q;
+    if (p.a != 3 || p.b != 6) return 53;    // 53: deduced class target
+    if (widen(a) != 42) return 54;          // 54: auto -> int -> long
+    if (static_cast<int>(b) != 42) return 55;  // 55: named cast
+    return 42;
+}

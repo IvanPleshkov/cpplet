@@ -1,0 +1,27 @@
+// #1488 aggregate guard: braces on an AGGREGATE target are aggregate
+// initialisation ([dcl.init.list]/3.4) — the element initialises the
+// first member even when its class has `operator Agg()`; parentheses
+// are [dcl.init]/17.6.2: constructors first, so the copy ctor through
+// the conversion function wins over P0960's aggregate reading.
+struct Agg;
+struct Str {
+    int n;
+    operator Agg() const;
+};
+struct Agg {
+    Str x;
+    int tag;
+};
+Str::operator Agg() const { return Agg{Str{n + 100}, 7}; }
+int main() {
+    Str s{3};
+    Agg a{s};                       // aggregate: a.x = s, tag = 0
+    if (a.x.n != 3 || a.tag != 0) return 50;
+    Agg b = Agg{s};
+    if (b.x.n != 3 || b.tag != 0) return 51;
+    Agg c(s);                       // ctor first: copy ctor via operator Agg
+    if (c.x.n != 103 || c.tag != 7) return 52;
+    Agg d = Agg(s);
+    if (d.x.n != 103 || d.tag != 7) return 53;
+    return 42;
+}

@@ -1,0 +1,38 @@
+// #1223 — a conversion function whose conversion-type-id is a template-id
+// with a NON-TYPE argument. `operator W<3>()` was read as the call
+// `W<3>()` by `template-id-ambig` (no conversion function at all), and
+// the one conversion-name speller refused the `IntegerLit` (it carries no
+// text), so `W<3> r = s;` copied the bitwise image of `s` (39).
+template <int N> struct W { int v; };
+template <bool B> struct F { int v; };
+template <char C> struct K { int v; };
+
+struct S {
+    int x = 39;
+    operator W<3>() const { return W<3>{x + 3}; }
+};
+
+struct T {
+    operator F<true>() const { return F<true>{7}; }
+    operator K<'A'>() const { return K<'A'>{8}; }
+};
+
+template <int N> struct U {
+    int x = 39;
+    operator W<N>() const { return W<N>{x + N}; }
+};
+
+int main() {
+    S s;
+    W<3> r = s;
+    if (r.v != 42) return 50;          // 50: literal argument
+    U<3> u;
+    W<3> q = u;
+    if (q.v != 42) return 51;          // 51: dependent argument `W<N>`
+    T t;
+    F<true> f = t;
+    if (f.v != 7) return 52;           // 52: bool argument
+    K<'A'> k = t;
+    if (k.v != 8) return 53;           // 53: char argument
+    return 42;
+}

@@ -814,47 +814,43 @@ bool is_concrete_referent(const Node& t) {
            && x->resolved_decl && x->resolved_decl->kind == DeclKind::Type;
 }
 
-// Build the canonical name `operator <target-type>` for looking up
-// a class's conversion operator. Returns empty if the target type
-// has a shape we can't spell (pointer-to-class, ref, …) — that's
-// fine, we just don't model that conversion.
-std::string_view conversion_op_name(const Node& target, SymbolTable& st) {
-    if (target.kind == NodeKind::BuiltinType) {
-        if (target.type_modifiers == 0) {
-            switch (target.keyword_id) {
-                case KeywordId::Int:    return "operator int";
-                case KeywordId::Bool:   return "operator bool";
-                case KeywordId::Char:   return "operator char";
-                case KeywordId::Float:  return "operator float";
-                case KeywordId::Double: return "operator double";
-                case KeywordId::Void:   return "operator void";
-                default: break;
+// #1223 — does the source class `cls_scope` declare a NON-explicit
+// conversion function that YIELDS `target` ([over.match.copy]/1.2,
+// [over.match.conv]/1: one returning "reference to cv X" yields X)?
+// Asked BY NAME, and every name is spelled by the ONE conversion-name
+// speller `spell_conversion_target` (ast.cpp), the same one
+// `scope_builder` files the key under. This used to be a hand-rolled
+// `conversion_op_name` that answered `{}` for every target but a bare
+// NameRef / BuiltinType (a TemplateId, a pointer target was never
+// probed), and it found `operator W&` only because that function used
+// to FILE under `operator W` — the key collision #1223 removed. Now
+// that the key carries the declarator, the reference / const forms that
+// yield the same `target` are probed explicitly. The `const ` prefix is
+// not tried on a POINTER target: `const char*` names a different
+// pointer type, not a const-qualified `char*`.
+bool class_converts_to_by_name(const Scope& cls_scope, const Node& target,
+                               SymbolTable& st) {
+    std::string spelled;
+    if (!spell_conversion_target(target, spelled)) return false;
+    static const char* const kForms[][2] = {
+        {"", ""}, {"", "&"}, {"", "&&"},
+        {"const ", ""}, {"const ", "&"}, {"const ", "&&"},
+    };
+    for (const auto& form : kForms) {
+        if (form[0][0] && target.kind == NodeKind::PointerType) continue;
+        std::string name = "operator ";
+        name += form[0];
+        name += spelled;
+        name += form[1];
+        if (const auto* hit = cls_scope.find_direct(st.intern(name))) {
+            for (const Declaration* d : *hit) {
+                if (d->kind != DeclKind::Function) continue;
+                if (d->is_explicit) continue;
+                return true;
             }
         }
-        std::string name = "operator ";
-        const std::uint8_t m = target.type_modifiers;
-        if (m & kTypeModUnsigned) name += "unsigned ";
-        else if (m & kTypeModSigned) name += "signed ";
-        if (m & kTypeModShort) name += "short ";
-        if (m & kTypeModLongLong) name += "long long ";
-        else if (m & kTypeModLong) name += "long ";
-        switch (target.keyword_id) {
-            case KeywordId::Int:    name += "int"; break;
-            case KeywordId::Bool:   name += "bool"; break;
-            case KeywordId::Char:   name += "char"; break;
-            case KeywordId::Float:  name += "float"; break;
-            case KeywordId::Double: name += "double"; break;
-            case KeywordId::Void:   name += "void"; break;
-            default: return {};
-        }
-        return st.intern(name);
     }
-    if (target.kind == NodeKind::NameRef) {
-        std::string name = "operator ";
-        name.append(target.text.data(), target.text.size());
-        return st.intern(name);
-    }
-    return {};
+    return false;
 }
 
 // Forward decl: `conversion_rank` has two trailing flags —
@@ -967,16 +963,9 @@ int user_defined_conversion(const Node& arg_type,
             && res.candidates.size() == 1) {
             const Declaration* cls = res.candidates.front();
             if (cls->kind == DeclKind::Type && cls->introduced_scope) {
-                auto op_name = conversion_op_name(strip_const(param_type), st);
-                if (!op_name.empty()) {
-                    if (const auto* hit =
-                            cls->introduced_scope->find_direct(op_name)) {
-                        for (const Declaration* d : *hit) {
-                            if (d->kind != DeclKind::Function) continue;
-                            if (d->is_explicit) continue;
-                            return kRankUserConversion;
-                        }
-                    }
+                if (class_converts_to_by_name(*cls->introduced_scope,
+                                              strip_const(param_type), st)) {
+                    return kRankUserConversion;
                 }
             }
         }

@@ -35,6 +35,16 @@ public:
         if (nm->kind != NodeKind::NameRef
             && nm->kind != NodeKind::QualifiedName) return {};
         if (!is_punct(lt, PunctuatorId::Less)) return {};
+        // #1223 — right after `operator` the name is a CONVERSION-TYPE-
+        // ID ([class.conv.fct]/1), never an expression: `operator
+        // W<3>()` / `operator W<N>()` is the declarator of a conversion
+        // function, and folding `W<3>()` into a call here left the
+        // whole member as raw ClassBody tokens (no conversion function
+        // at all; `W<3> r = s;` read the bitwise image of `s`). Decline
+        // so `template-id-typed` folds the bare TemplateId and
+        // `operator-name` claims it — the path a TYPE argument
+        // (`operator W<int>()`, #1217) already takes.
+        if (is_kw(peek_prev_alive(p, i), KeywordId::Operator)) return {};
         // Single simple-expression arg — the multi-arg / unambig-
         // type cases are handled by `template-id-typed`. Accept a
         // bare NameRef (`f<a>(b)`) or a bare literal

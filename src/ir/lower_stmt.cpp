@@ -1970,6 +1970,26 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 expr = apply_user_conversion(std::move(expr), ret_t, operand);
             }
         }
+        // #1223 r2 — the CLASS destination of the same copy-
+        // initialisation: `W f(const S& s) { return s; }` with
+        // `S::operator W()` / `operator const W&()`. The var-decl
+        // (`W w = s;`) and by-value argument (`g(s)`) routes run the
+        // conversion function first and the converting-ctor route
+        // after; this one ran only the ctor route, which declines an
+        // unrelated class with no converting ctor, so the source's
+        // bitwise image became the return object. Same order here; a
+        // reference-returning conversion comes back as the `W` object
+        // the funnel copied from the returned glvalue, and the return
+        // tail below elides that prvalue into the return object.
+        if (ret_t && ret_t->kind == TypeKind::Struct && ret_t->class_def
+            && expr && expr->type) {
+            TypePtr et = expr->type;
+            if (et->kind == TypeKind::Reference) et = et->pointee;
+            if (et && et->kind == TypeKind::Struct && et->class_def
+                && et->class_def != ret_t->class_def) {
+                expr = apply_user_conversion(std::move(expr), ret_t, operand);
+            }
+        }
         // `a <=> b` on arithmetic operands lowers to a plain int
         // (-1 / 0 / 1) — cpplet doesn't model the ordering classes in
         // the IR. That value reads fine against `< 0` / `== 0`, but a
@@ -4590,7 +4610,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                  || init_kind == NodeKind::InitList)
                     ? ConvInit::Direct : ConvInit::Copy;
             init = apply_user_conversion(std::move(init),
-                                         v_ptr->type, n, vd_ctx);
+                                         v_ptr->type, n, vd_ctx,
+                                         n.children[2].get());
             const bool is_ref = v_ptr->type
                 && v_ptr->type->kind == TypeKind::Reference;
             // #649 — copy-init from a class PRVALUE of an unrelated
