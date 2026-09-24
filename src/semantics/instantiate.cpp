@@ -137,6 +137,45 @@ bool has_dependent(const Node& subtree) {
     return false;
 }
 
+// #1496 family 2 — "is this argument, bound to a TYPE parameter, the
+// injected-class-name of a class template seen from inside that
+// template's own definition?" [temp.local]/1: a class template's name
+// used WITHOUT an argument list is the template itself only as the
+// argument of a template TEMPLATE parameter; everywhere else it is the
+// injected-class-name and means the CURRENT specialisation —
+// `basic_format_context<Out, CharT>` inside `basic_format_context`'s
+// own body. Nowhere else is a bare class-template name a well-formed
+// TYPE argument (a template argument is never a CTAD placeholder), so
+// the pin alone decides: a `Type` Declaration that `is_template` (the
+// primary or a partial specialisation — both carry their own
+// parameters, so the current specialisation is DEPENDENT) at a type
+// parameter's slot is that current specialisation. An instance body
+// never reaches here with the bare name: `materialize_one`'s
+// `InjectedClassNameMap` rewrites it into the synth TemplateId
+// (`Ctx<void*, int>`) before any scan sees it. Binding it as it stands
+// filed `Arg<Ctx>` under a key naming no specialisation at all, and
+// that decoy's body spelled `typename Ctx::char_type` as the primary's
+// unbound alias — `basic_format_arg<basic_format_context>` →
+// `basic_format_parse_context<basic_format_context::char_type>` →
+// `basic_string_view<basic_format_context::char_type, …>`, the 168
+// untyped operands per <format> TU. A full explicit specialisation's
+// Declaration does not `is_template`, so its concrete injected name is
+// left alone. (A bare ALIAS-template name is no type argument either.)
+bool is_dependent_injected_class_name_arg(const Node& param,
+                                          const Node* arg) {
+    if (param.kind != NodeKind::TemplateTypeParam || !arg) return false;
+    const Declaration* d = nullptr;
+    if (arg->kind == NodeKind::NameRef) {
+        d = arg->resolved_decl;
+    } else if (arg->kind == NodeKind::QualifiedName
+               && !arg->children.empty() && arg->children.back()
+               && arg->children.back()->kind == NodeKind::NameRef) {
+        d = arg->resolved_decl ? arg->resolved_decl
+                               : arg->children.back()->resolved_decl;
+    }
+    return d && d->kind == DeclKind::Type && d->is_template;
+}
+
 // True when every leaf NameRef in `subtree` resolves to a CONCRETE
 // (non-`TemplateParam`) Declaration. Unlike `has_dependent`'s cached
 // flag (which `substitute` inherits verbatim from the dependent
@@ -276,6 +315,44 @@ bool args_are_concrete_at(const Node& subtree,
         if (subtree.children.empty() || !subtree.children[0]) return true;
         return args_are_concrete_at(*subtree.children[0],
                                     unresolved_is_concrete, unpinned_ok);
+    }
+    // #1496 — the injected-class-name one level down: `View<Arg<Ctx>>`
+    // in `Ctx`'s own body binds `Arg`'s TYPE parameter to the current
+    // (dependent) specialisation, so the WHOLE argument is dependent even
+    // though every leaf is pinned. `build_mapping` refuses the top level
+    // (it pairs the parameter with the argument); a nested TemplateId is
+    // paired here, through the head's own parameter list, so a mapping
+    // that CONTAINS one — a root-scan `View<Arg<Ctx>>`, a deduced
+    // `T = Arg<Ctx>` — reads dependent in THE predicate too.
+    if (subtree.kind == NodeKind::TemplateId && subtree.children.size() >= 2
+        && subtree.children[0] && subtree.children[1]
+        && subtree.children[1]->kind == NodeKind::TemplateArgList) {
+        const Node& head = *subtree.children[0];
+        const Declaration* hd = head.resolved_decl;
+        if (!hd && head.kind == NodeKind::QualifiedName
+            && !head.children.empty() && head.children.back()) {
+            hd = head.children.back()->resolved_decl;
+        }
+        const Node* td = hd ? hd->template_decl_node : nullptr;
+        if (td && !td->children.empty() && td->children[0]
+            && td->children[0]->kind == NodeKind::TemplateParamList) {
+            const auto& params = td->children[0]->children;
+            const auto& targs = subtree.children[1]->children;
+            std::size_t pack_at = params.size();
+            for (std::size_t k = 0; k < params.size(); ++k) {
+                if (params[k] && params[k]->is_pack) { pack_at = k; break; }
+            }
+            for (std::size_t i = 0; i < targs.size(); ++i) {
+                // From the pack on, every argument binds to the pack.
+                const std::size_t pi = i < pack_at ? i : pack_at;
+                if (pi >= params.size()) break;
+                const Node* p = params[pi].get();
+                if (p && is_dependent_injected_class_name_arg(
+                             *p, targs[i].get())) {
+                    return false;
+                }
+            }
+        }
     }
     for (const auto& c : subtree.children) {
         if (c && !args_are_concrete_at(*c, unresolved_is_concrete,
@@ -1256,7 +1333,17 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         (pack_idx == SIZE_MAX)
             ? std::min(head_count, args.children.size())
             : head_count;
+    // #1496 — decided here, answered at the very end: the default
+    // fill below still runs (its in-place append to the use site is
+    // what every later scan of this TemplateId relies on, CB-120), but
+    // no caller gets a mapping that binds the current, still-dependent
+    // specialisation under its bare name.
+    bool binds_dependent_injected_name = false;
     for (std::size_t i = 0; i < bound_head; ++i) {
+        if (is_dependent_injected_class_name_arg(*params.children[i],
+                                                 args.children[i].get())) {
+            binds_dependent_injected_name = true;
+        }
         const Node* name_node = template_param_name_node(*params.children[i]);
         if (!name_node) {
             // CB-183 — Unnamed primary param
@@ -1389,6 +1476,11 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
                 template_param_name_node(*params.children[pack_idx + 1 + k]);
             if (!name_node) continue;
             if (name_node->kind != NodeKind::NameRef) return false;
+            if (is_dependent_injected_class_name_arg(
+                    *params.children[pack_idx + 1 + k],
+                    args.children[tail_arg_base + k].get())) {
+                binds_dependent_injected_name = true;
+            }
             out[name_node->text] = args.children[tail_arg_base + k].get();
         }
     }
@@ -1400,10 +1492,14 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         const std::size_t pack_end =
             args.children.size() - tail_count;
         for (std::size_t i = head_count; i < pack_end; ++i) {
+            if (is_dependent_injected_class_name_arg(
+                    *params.children[pack_idx], args.children[i].get())) {
+                binds_dependent_injected_name = true;
+            }
             pack_list.push_back(args.children[i].get());
         }
     }
-    return true;
+    return !binds_dependent_injected_name;
 }
 
 // One pending request: which TemplateDecl to expand, which TemplateId

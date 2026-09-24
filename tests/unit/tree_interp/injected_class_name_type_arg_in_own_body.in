@@ -1,0 +1,41 @@
+// #1496 family 2 — the injected-class-name of a class template, used
+// as a TYPE template argument inside the template's own body
+// (`Arg<Ctx>` in `Ctx<O, CharT>`), names the CURRENT specialisation
+// ([temp.local]/1) and is dependent there. It used to file an
+// instance `Arg<Ctx>` whose `typename C::char_type` was the primary's
+// unbound alias, and the unevaluable static_assert in that decoy body
+// rejected this valid program.
+template<class C> struct View {
+    const C* p; unsigned long n;
+    View(const C* p_, unsigned long n_) : p(p_), n(n_) {}
+    unsigned long size() const { return n; }
+};
+template<class Ctx> struct Arg {
+    using char_type = typename Ctx::char_type;
+    static_assert(sizeof(char_type) == 4, "Arg<Ctx> filed for a non-specialisation");
+    static constexpr bool ok = sizeof(char_type) == 4;
+    unsigned long width(const char_type* s, unsigned long n) const {
+        View<char_type> v(s, n);
+        return v.size() * sizeof(char_type);
+    }
+};
+// The same name one level down: `Holder<Arg<Ctx>>` binds `Arg`'s type
+// parameter to the current specialisation, so the whole argument is
+// dependent too.
+template<class T> struct Holder {
+    static_assert(T::ok, "Holder<Arg<Ctx>> filed for a non-specialisation");
+    T* p;
+};
+template<class O, class CharT> struct Ctx {
+    using char_type = CharT;
+    Arg<Ctx> arg() const { return Arg<Ctx>{}; }
+    Holder<Arg<Ctx>> holder() const { return Holder<Arg<Ctx>>{nullptr}; }
+};
+int main() {
+    Ctx<void*, int> c;
+    Arg<Ctx<void*, int>> a = c.arg();
+    const int txt[3] = {1, 2, 3};
+    if (a.width(txt, 3) != 12) return 50;   // 50: the real instance runs
+    if (c.holder().p != nullptr) return 51;  // 51: the nested real instance
+    return 42;
+}
