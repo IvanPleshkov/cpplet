@@ -314,7 +314,9 @@ operand reaching a type-deciding consumer with no type or a half type
 exempt (an uninstantiated-primary body scan — the STORED #1179
 dependent-key stamp it used to be ORed with went with #1201, which made
 that bucket empty by construction / under a Placeholder / discarded
-value) vs NON-EXEMPT, which is the debt of docs/design/consolidation/untyped.md;
+value / `after-error` — the site's TU already holds a lowering-time error in
+the Diagnostics sink, so a rejected program's sites are not C6 debt and the
+strict knob never stacks a second error on a lowering-time first one — a failing `static_assert` is checked AFTER the census, so its error and the knob's can appear together) vs NON-EXEMPT, which is the debt of docs/design/consolidation/untyped.md;
 a per-site line's `(node kind N)` is the operand's **IR** `IrKind` (ir.h —
 6 VarRef, 11 Call, 21 LValueToRValue, 22 BinaryOp, 23 UnaryOp, 25 Ternary),
 not the AST `NodeKind`;

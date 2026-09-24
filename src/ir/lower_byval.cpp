@@ -2368,13 +2368,29 @@ constexpr std::size_t kPosCount = static_cast<std::size_t>(TypePos::Count);
 
 // Why an untyped operand is not (yet) a defect. Mirrors the
 // `pos_exempt` list of docs/design/consolidation/untyped.md.
-enum class Exempt { No, PrimaryBody, UnderPlaceholder, Discarded, Count };
+//
+// `AfterError`: the site's TU already ENDS IN AN ERROR — the one
+// Diagnostics sink holds an Error/Fatal at census time (a lowering-time
+// diagnostic such as #666's pack-length mismatch; the fold wave's
+// consteval errors before `lower_to_ir#2`). The C6 rule is "a VALID
+// program has no untyped operand": a rejected program legitimately has
+// them, and the first error is the real one, so an armed knob must not
+// stack a second error on it. It is the LAST reason tried — a site
+// another reason already exempts stays in that bucket — so it only ever
+// takes sites from the NON-EXEMPT count. The strict knob's own sites
+// are NOT in the sink at census time (they live on the Module until the
+// driver reports the final one), so a TU whose only error would be the
+// knob's is unchanged.
+enum class Exempt {
+    No, PrimaryBody, UnderPlaceholder, Discarded, AfterError, Count
+};
 
 const char* exempt_name(Exempt e) {
     switch (e) {
         case Exempt::PrimaryBody:      return "uninstantiated-primary body";
         case Exempt::UnderPlaceholder: return "under a Placeholder";
         case Exempt::Discarded:        return "discarded value";
+        case Exempt::AfterError:       return "after-error";
         default:                       return "-";
     }
 }
@@ -2403,6 +2419,19 @@ struct TypedVerifier {
     // — there is no second classifier to drift from the census.
     std::vector<Module::UntypedSite>* strict = nullptr;
     bool print_sites = true;        // CPPLET_DBG_UNTYPED's site listing
+    // The `after-error` question, answered once from the sink before the
+    // walk: `error_any_tu` when an error with no TU (a single-TU run,
+    // or an emitter that does not know its TU) is pending — then every
+    // site qualifies; otherwise only a site whose own `tu_index` is in
+    // `error_tus` (`--program`: an error in TU 1 never exempts TU 2).
+    bool error_any_tu = false;
+    std::vector<std::uint32_t> error_tus;
+
+    bool after_error(const IrNode& n) const {
+        if (error_any_tu) return true;
+        for (std::uint32_t t : error_tus) if (t == n.tu_index) return true;
+        return false;
+    }
     std::size_t null_ct[kPosCount] = {};
     std::size_t half_ct[kPosCount] = {};
     std::size_t bad_ct[kPosCount] = {};
@@ -2426,6 +2455,7 @@ struct TypedVerifier {
         if (u == Untyped::Ok) return;
         const std::size_t p = static_cast<std::size_t>(pos);
         if (u == Untyped::Null) ++null_ct[p]; else ++half_ct[p];
+        if (why == Exempt::No && after_error(child)) why = Exempt::AfterError;
         if (why != Exempt::No) {
             ++exempt_ct[static_cast<std::size_t>(why)];
             return;
@@ -2572,6 +2602,14 @@ void Lowerer::verify_typed_operands() {
     TypedVerifier v;
     if (strict) v.strict = &module_->strict_untyped_sites;
     v.print_sites = on;
+    for (const Diagnostic& d : diag_.entries()) {
+        if (d.severity != DiagnosticSeverity::Error
+            && d.severity != DiagnosticSeverity::Fatal) {
+            continue;
+        }
+        if (d.location.tu_index == 0) v.error_any_tu = true;
+        else v.error_tus.push_back(d.location.tu_index);
+    }
     for (const auto& fn : module_->functions) {
         if (!fn || !fn->body) continue;
         v.fn = fn.get();

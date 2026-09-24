@@ -721,9 +721,6 @@ public:
                                                // by-address class
                                                // argument is an address
                                                // (lower_byval.cpp).
-        verify_typed_operands();               // CPPLET_DBG_UNTYPED=1 —
-                                               // the untyped-operand
-                                               // census (lower_byval.cpp).
         // Static asserts last: their conditions may reference
         // functions / classes the earlier phases just populated.
         collect_static_asserts(root, &st_.root());
@@ -747,6 +744,12 @@ public:
         }
         // Needs `module_->entry` — see `report_lowering_error`.
         flush_deferred_deleted_diags();
+        // CPPLET_DBG_UNTYPED=1 — the untyped-operand census
+        // (lower_byval.cpp). LAST, after every lowering-time error this
+        // lowering can raise (the deferred deleted-use ones included):
+        // a site in a TU whose sink already holds an error is exempt
+        // (`after-error`), so the census has to see the final sink.
+        verify_typed_operands();
         return std::move(module_);
     }
 
@@ -4577,6 +4580,7 @@ private:
         DiagnosticLocation loc;
         loc.line = n.start_loc.line;
         loc.column = n.start_loc.column;
+        loc.tu_index = n.tu_index;
         return loc;
     }
 

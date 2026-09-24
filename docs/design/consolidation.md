@@ -289,6 +289,33 @@ Placeholder judge) and parked; #1523 parked.
   gate asks "is this program untyped-clean" as an exit status. No test pins it:
   neither `.args` nor any runner carries an environment, and a runner knob for
   one test is the switch #901 forbids — the ratchet stays the gate.
+  **A TU that already ends in an error (c6knob2): its sites are `after-error`,
+  exempt.** The C6 rule is "a VALID program has no untyped operand"; a program
+  the one Diagnostics sink has already rejected legitimately has them, and the
+  first error is the real one — so when the sink holds an Error/Fatal at census
+  time, a site that no other reason exempts lands in the fourth bucket
+  `exempt (after-error)` (printed like the others; the census still prints, the
+  counts stay visible) and the knob never stacks a second error on it. Only a
+  LOWERING-time error — or, on the fold-wave path to `lower_to_ir#2`, one from `enforce_consteval_calls` / `instantiate_all#2` / `resolve_overloads#2` — can be pending there (GATE 2 stops an earlier one before
+  `lower_to_ir`), so the census call moved to the very end of `lower()`, after
+  `flush_deferred_deleted_diags` — the #666 pack-length error of an instance
+  body is deferred and flushed there, and the old position saw an empty sink
+  (tests/unit/tree_interp/pack_length_mismatch_diagnosed: 16 NON-EXEMPT →
+  `after-error` 16; STRICT prints its two real errors instead of 2 + 16). The
+  knob's OWN sites are not in the sink at census time (they live on the
+  Module), so a TU whose only error would be the knob's is unchanged. The sink
+  is PER PROGRAM under `--program` (one merged Root, one pipeline), so the
+  question is asked per TU: `DiagnosticLocation::tu_index` (stamped by the
+  lowerer's `diag_loc` from `NodePayload::tu_index`) names the TU of a
+  lowering error, and a site is `after-error` only when an error of ITS
+  `IrNode::tu_index` is pending — an error in TU 1 never exempts TU 2; an error
+  with no TU (single-TU runs, emitters that build a location by hand, the fold
+  wave's consteval errors) exempts every site. A trap at RUN time is not an
+  error pending at census time: the three `*_diagnosed` tests that reject by a
+  Placeholder trap (`addr_of_two_using_decls_ambiguous_diagnosed`,
+  `conditional_arm_untyped_diagnosed`, `return_untyped_ret_type_class_diagnosed`,
+  1 site each) stay NON-EXEMPT, and STRICT turns each into ONE compile-time error
+  — the first error, the knob doing its job, not a second one.
   **C5's parked arm — #1120** likewise waits on the producer debt.
 - **#1409 round 2 — parked, reviewed ACCEPT.** Its unrelated-class reference
   refusal is right and fires on cpplet's own source: the chain carrying it

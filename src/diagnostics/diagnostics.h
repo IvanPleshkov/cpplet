@@ -36,6 +36,13 @@ struct DiagnosticLocation {
     std::string file;
     std::uint32_t line = 0;
     std::uint32_t column = 0;
+    // Which translation unit `line`/`column` count in under `--program`
+    // (1-based, `NodePayload::tu_index`); 0 = single-TU run or an emitter
+    // that does not know its TU. Never rendered and never compared by
+    // `has_error_at` — its one reader is the untyped census's
+    // `after-error` exemption (lower_byval.cpp `verify_typed_operands`),
+    // which must not let an error in TU 1 exempt TU 2's sites.
+    std::uint32_t tu_index = 0;
 };
 
 struct Diagnostic {
