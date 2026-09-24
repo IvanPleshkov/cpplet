@@ -1,0 +1,12 @@
+// An init-capture lambda that is never called: its closure field must
+// still be typed (the capture-init mirror used to run only after an
+// overload pass that made progress).
+int main() {
+    int a = 1;
+    long b = 2;
+    auto by_value = [v = a + 10]() { return v; };
+    auto by_ref = [&y = b]() { return y; };
+    if (sizeof(by_value) != sizeof(int)) return 50;
+    if (sizeof(by_ref) != sizeof(long*)) return 51;
+    return 42;
+}

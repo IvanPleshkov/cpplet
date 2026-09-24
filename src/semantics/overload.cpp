@@ -3389,7 +3389,23 @@ int rank_template_candidate(const Declaration& cand,
                 filled = explicit_template_args->children.size();
                 break;
             }
-            out_mapping[name_node->text] = &arg;
+            // An explicit `decltype(expr)` argument is bound as the
+            // type it DENOTES — the type the key and the instance body
+            // already use (`reduce_decltype_template_arg`). Ranked
+            // as the raw DecltypeExpr, `fw<decltype(x)>(x)` against
+            // `template<class T> T&& fw(T&)` saw the parameter
+            // `decltype(x)&`, which no argument type matches, so the
+            // candidate was dropped: the call stayed unpinned, its
+            // type unknown, and an enclosing `f(fw<decltype(x)>(x))`
+            // picked `f(int&&)` for an lvalue — silently.
+            const Node* bound = &arg;
+            if (arg.kind == NodeKind::DecltypeExpr) {
+                if (NodePtr r = reduce_decltype_template_arg(arg, st)) {
+                    out_storage.push_back(std::move(r));
+                    bound = out_storage.back().get();
+                }
+            }
+            out_mapping[name_node->text] = bound;
             ++filled;
         }
     }

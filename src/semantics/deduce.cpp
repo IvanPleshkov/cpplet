@@ -903,11 +903,107 @@ const Node* strip_wrappers_and_aliases(const Node* t, SymbolTable& st,
     return t;
 }
 
+// A class NESTED in a class-template SPECIALIZATION, written through
+// it: `W<int>::Ctx`, `ns::W<int>::In::Deep` ([temp.mem.class]: each
+// specialization has its own member class, whose members are spelled
+// in its own arguments). The QualifiedName's pin, when there is one,
+// lands on the PRIMARY's nested class — a member of the pattern, not of
+// `W<int>` — so the class the name denotes is found by resolving the
+// LAST TemplateId component to its instance (the one
+// `resolve_class_decl_for_type` ladder) and walking the remaining
+// NameRef components through the instance's own member scopes. Every
+// component before the TemplateId must be a plain NameRef (a namespace
+// or class path, looked up from `scope`); a dependent, missing or
+// non-class step answers null — the caller keeps whatever it had.
+const Declaration* instance_nested_class_decl(
+        const Node& qn, SymbolTable& st, const Scope* scope,
+        const InstanceRegistry* registry) {
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
+        return nullptr;
+    }
+    std::size_t tid = qn.children.size();
+    for (std::size_t i = 0; i < qn.children.size(); ++i) {
+        const Node* c = qn.children[i].get();
+        if (!c) return nullptr;
+        if (c->kind == NodeKind::TemplateId) {
+            tid = i;
+        } else if (c->kind != NodeKind::NameRef) {
+            return nullptr;
+        }
+    }
+    if (tid == qn.children.size() || tid + 1 == qn.children.size()) {
+        return nullptr;
+    }
+    // The scope the specialization is named from: the path written
+    // before the TemplateId (`ns::W<int>::Ctx` as three components) or
+    // the qualifier of its head (`ns::W<int>` as one TemplateId whose
+    // head is `ns::W`) — the instance is filed where its primary is.
+    std::vector<std::string_view> prefix;
+    for (std::size_t i = 0; i < tid; ++i) {
+        prefix.push_back(qn.children[i]->text);
+    }
+    const Node& tid_node = *qn.children[tid];
+    if (!tid_node.children.empty() && tid_node.children[0]
+        && tid_node.children[0]->kind == NodeKind::QualifiedName) {
+        const Node& head = *tid_node.children[0];
+        for (std::size_t i = 0; i + 1 < head.children.size(); ++i) {
+            if (!head.children[i]
+                || head.children[i]->kind != NodeKind::NameRef) {
+                return nullptr;
+            }
+            prefix.push_back(head.children[i]->text);
+        }
+    }
+    const Scope* from = scope;
+    if (!prefix.empty()) {
+        LookupRequest r;
+        r.path = prefix;
+        r.from_scope = const_cast<Scope*>(scope);
+        r.kind = LookupKind::Ordinary;
+        apply_global_qualifier(st, tid > 0 ? qn : tid_node, r);
+        LookupResult res = lookup(st, r);
+        if (!res.found_any() || res.is_ambiguous) return nullptr;
+        from = nullptr;
+        for (const Declaration* d : res.candidates) {
+            if (d && d->introduced_scope) {
+                from = d->introduced_scope;
+                break;
+            }
+        }
+        if (!from) return nullptr;
+    }
+    const Declaration* cls = resolve_class_decl_for_type(
+        qn.children[tid].get(), st, from, registry);
+    if (!cls || cls->is_template || !cls->introduced_scope) return nullptr;
+    for (std::size_t i = tid + 1; i < qn.children.size(); ++i) {
+        const auto* hit =
+            cls->introduced_scope->find_direct(qn.children[i]->text);
+        if (!hit) return nullptr;
+        const Declaration* next = nullptr;
+        for (const Declaration* d : *hit) {
+            if (d && d->kind == DeclKind::Type && !d->is_template
+                && d->introduced_scope) {
+                next = d;
+                break;
+            }
+        }
+        if (!next) return nullptr;
+        cls = next;
+    }
+    return cls;
+}
+
 const Declaration* resolve_class_decl_for_type(
         const Node* t, SymbolTable& st, const Scope* scope,
         const InstanceRegistry* registry) {
     t = strip_wrappers_and_aliases(t, st, scope, registry);
     if (!t) return nullptr;
+    if (t->kind == NodeKind::QualifiedName) {
+        if (const Declaration* d =
+                instance_nested_class_decl(*t, st, scope, registry)) {
+            return d;
+        }
+    }
     if (t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName) {
         if (t->resolved_decl && t->resolved_decl->kind == DeclKind::Type
             && t->resolved_decl->introduced_scope) {
@@ -4301,6 +4397,7 @@ NodePtr infer_type(const Node& expr,
             // route the lookup through it.
             std::string tid_canonical;
             std::vector<std::string_view> qualified_path;
+            const Declaration* nested_in_instance = nullptr;
             if (base->kind == NodeKind::TemplateId) {
                 // Recursive spelling so nested-TemplateId args
                 // (`outer<int, myalloc<int>>`) canonicalise to the
@@ -4349,7 +4446,14 @@ NodePtr infer_type(const Node& expr,
                     }
                     qualified_path.push_back(c->text);
                 }
-                if (qualified_path.empty()) return nullptr;
+                // A class nested in a class-template specialization
+                // (`W<int>::Ctx c; c.k`) is resolved through the
+                // instance, never through the pattern's nested class.
+                if (qualified_path.empty()) {
+                    nested_in_instance = instance_nested_class_decl(
+                        *base, st, scope, registry);
+                    if (!nested_in_instance) return nullptr;
+                }
             } else if (base->kind != NodeKind::NameRef) {
                 return nullptr;
             }
@@ -4483,6 +4587,10 @@ NodePtr infer_type(const Node& expr,
                         res_pinned = true;
                     }
                 }
+            }
+            if (nested_in_instance) {
+                res.candidates.push_back(nested_in_instance);
+                res_pinned = true;
             }
             if (!res_pinned) res = try_lookup(unqualified);
             if ((!res.found_any() || res.is_ambiguous)

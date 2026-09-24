@@ -1,0 +1,30 @@
+// An explicit `decltype(x)` template argument is ranked as the type it
+// denotes: `fw<decltype(x)>(x)` against `template<class T> T&& fw(T&)`
+// has the parameter `int&` for an lvalue `x` declared `int&`, so the
+// call is viable and returns `int&` ([dcl.ref]/6), and the enclosing
+// `f(...)` must pick the LVALUE overload.
+template <class T> T&& fw(T& t) { return static_cast<T&&>(t); }
+int f(int&)  { return 1; }
+int f(int&&) { return 2; }
+
+template <class U> int h(U&& x) { return f(fw<decltype(x)>(x)); }
+
+struct S { long m; };
+template <class V> long get(V& t) { return t.m; }
+
+int main() {
+    int v = 0;
+    if (h(v) != 1) return 50;
+    if (h(1) != 2) return 51;
+    auto fwd   = [](auto&& x) { return f(fw<decltype(x)>(x)); };
+    auto outer = [&](auto&& x) { return fwd(fw<decltype(x)>(x)); };
+    if (fwd(v) != 1) return 52;
+    if (fwd(3) != 2) return 53;
+    if (outer(v) != 1) return 54;
+    if (outer(1) != 2) return 55;
+    S s{7};
+    S& r = s;
+    if (get<decltype(r)>(r) != 7) return 56;
+    if (get<decltype(s)>(s) != 7) return 57;
+    return 42;
+}

@@ -479,6 +479,7 @@ void collect_escaped_aliases(const std::vector<BlockFrame>& frames,
 
     // Worklist: an alias target may name another escaped-block alias
     // (`using A = ns::SC; using B = A;`), so taking one can want more.
+    std::vector<const Node*> picked;
     for (std::size_t i = 0; i < wanted.size(); ++i) {
         std::string_view nm = wanted[i];
         if (has_name(taken, nm)) continue;
@@ -491,7 +492,7 @@ void collect_escaped_aliases(const std::vector<BlockFrame>& frames,
             continue;
         }
         taken.push_back(nm);
-        out.push_back(deep_copy(*found));
+        picked.push_back(found);
         // Pull the chain in: a dependency that is itself an escaped
         // alias is found on a later turn of this same loop, and has
         // already been proven copyable by the recursion above.
@@ -500,6 +501,26 @@ void collect_escaped_aliases(const std::vector<BlockFrame>& frames,
             scan_target(*target, tn);
             for (std::string_view t : tn.heads) add_name(wanted, t);
             for (std::string_view t : tn.bare) add_name(wanted, t);
+        }
+    }
+    // Emit in SOURCE order, not worklist order: the worklist finds a
+    // chain's dependency AFTER its dependent (`B` is wanted by the body,
+    // `A` only by `B`'s target), and the copies are re-declared at the
+    // head of the body in `out`'s order — so `using B = A;` landed
+    // before `using A = ns::SC;` — a body whose `B` names an alias
+    // declared AFTER it, readable only through a pin left from the
+    // original block and wrong for any reader that re-looks it up. The source
+    // order is the one where every alias follows what it names: the
+    // escaped blocks outermost first, each top to bottom.
+    for (const BlockFrame& f : frames) {
+        for (const auto& stmt : f.blk->children) {
+            if (!stmt) continue;
+            for (const Node* p : picked) {
+                if (p == stmt.get()) {
+                    out.push_back(deep_copy(*stmt));
+                    break;
+                }
+            }
         }
     }
 }

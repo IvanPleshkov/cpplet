@@ -332,6 +332,16 @@ void print_instances(const InstanceRegistry& registry, std::ostream& out);
 bool request_key_is_dependent(const SubstitutionMap& mapping,
                               const SubstitutionPackMap& pack_mapping);
 
+// The type an explicit `decltype(expr)` TEMPLATE ARGUMENT denotes, as
+// the registry key and the instance body read it (#1481 / #1203 — ONE
+// authority, `infer_decltype_type`): `f<decltype(x)>(x)` with `x`
+// declared `int&` is `f<int&>`. Null when the operand is dependent,
+// untyped or unspellable — the caller keeps the DecltypeExpr as
+// written. Used by overload ranking so a candidate is ranked with the
+// same parameter types its instance will be built with.
+NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st);
+
+
 // On-demand materialisation of a single template instance from a
 // known (TemplateDecl, SubstitutionMap). Returns the concrete
 // Declaration registered in the symbol table, or nullptr if

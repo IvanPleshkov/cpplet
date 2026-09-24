@@ -1,0 +1,43 @@
+// A member of a class NESTED in a class-template specialization, read
+// through a receiver written `W<long>::Ctx`: the member's type is the
+// SPECIALIZATION's (`long`), never the pattern's (`T`).
+namespace ns {
+template <class T>
+struct W {
+    struct Ctx { T k; struct In { T d; } in; };
+};
+}
+using ns::W;
+
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+int pick(char) { return 3; }
+
+auto get(W<long>::Ctx& x) { return x.k; }
+template <class U> auto tget(U& x) { return x.k; }
+
+template <class X> int generic_over_nested() {
+    typename W<X>::Ctx c{5, {6}};
+    auto f = [](auto& x) { return x.k * 4; };
+    return pick(f(c));
+}
+
+int main() {
+    W<long>::Ctx c{5, {6}};
+    ns::W<char>::Ctx d{'a', {'b'}};
+    ns::W<long>::Ctx::In e{7};
+    auto v = c.k;
+    if (pick(v) != 2) return 50;
+    if (pick(get(c)) != 2) return 51;
+    if (pick(tget(c)) != 2) return 52;
+    auto w = d.k;
+    if (pick(w) != 3) return 53;
+    auto z = d.in.d;
+    if (pick(z) != 3) return 54;
+    auto y = e.d;
+    if (pick(y) != 2) return 55;
+    if (sizeof(v) != sizeof(long)) return 56;
+    if (generic_over_nested<long>() != 2) return 57;
+    if (v + get(c) + y != 17) return 58;
+    return 42;
+}

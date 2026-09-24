@@ -1104,9 +1104,17 @@ int Compiler::run_pipeline(Stage stop) {
             const std::string cap_name =
                 "resolve_capture_auto_types#hop" + std::to_string(hop);
             STEP(ro_name.c_str(), progress = resolve_overloads(st, registry, diagnostics_, *root));
-            if (!progress) break;
+            // The mirror runs after the FIRST resolve pass whether or
+            // not that pass pinned anything new: the capture inits it
+            // copies were pinned by the pre-loop passes, so a program
+            // whose hop 0 makes no progress (an init-capture lambda
+            // that is never called, `auto l = [v = a + 10]{ return v; };`)
+            // still needs its closure field typed — breaking first left
+            // the field `auto`, its init unpinned and `operator()`'s
+            // `auto` return undeducible (an untyped `return v`).
             if (hop == 0)
                 STEP("sync_closure_init_resolutions", sync_closure_init_resolutions(st, *root));
+            if (!progress) break;
             STEP(auto_name.c_str(), resolve_auto_types_with_instances(st, *root, registry));
             // #1283 C2 gap 4g — the pre-loop run above bailed on every
             // capture whose outer `auto` local is deduced only once

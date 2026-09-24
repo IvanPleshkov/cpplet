@@ -138,7 +138,13 @@ bool spell_type_canonical_with_defaults(const Node& n, std::string& out) {
 // (where `using T = std::allocator_traits<std::allocator<int>>;`)
 // terminate after resolving `T` because the alias has no child
 // scope to step into.
+Scope* alias_target_scope_hop(const Declaration* d, int hops);
+
 Scope* alias_target_scope(const Declaration* d) {
+    return alias_target_scope_hop(d, 0);
+}
+
+Scope* alias_target_scope_hop(const Declaration* d, int hops) {
     if (!d || !d->ast_node) return nullptr;
     const Node& a = *d->ast_node;
     const Node* target = nullptr;
@@ -379,6 +385,24 @@ Scope* alias_target_scope(const Declaration* d) {
             }
         }
     }
+    // An alias OF AN ALIAS (`using A = ns::SC; using B = A; B::now()`,
+    // [dcl.typedef]/2: `B` names the same type `A` does): the pinned
+    // target is itself an alias Declaration with no scope of its own, so
+    // chase it the same way. A cyclic chain is ill-formed; the bound
+    // only keeps a malformed tree from recursing forever.
+    if (!tgt_decl->introduced_scope && !tgt_decl->is_dependent
+        && tgt_decl != d && hops < 16) {
+        return alias_target_scope_hop(tgt_decl, hops + 1);
+    }
+    // A chased hop answers only with the class the chain DENOTES. The
+    // one-hop fallback above hands back a class TEMPLATE's own scope
+    // when the specialization's instance is not found (an unspellable
+    // or not-yet-filed key, `R<g(P1::num, P2::num), 3>` reached through
+    // an instance's member alias) — the pattern's members, not the
+    // specialization's. At the first hop that is the pre-existing
+    // answer the callers are built around; one alias further it would
+    // replace their own (correct) resolution of the chain, so refuse.
+    if (hops > 0 && tgt_decl->is_template) return nullptr;
     return tgt_decl->introduced_scope;
 }
 

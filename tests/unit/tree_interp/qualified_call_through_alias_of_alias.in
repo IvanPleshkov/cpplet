@@ -1,0 +1,34 @@
+// A qualified name whose head is an alias OF AN ALIAS: `B` names the
+// same type `A` does ([dcl.typedef]/2), so `B::now()` is `ns::SC::now()`.
+namespace ns {
+struct SC {
+    static long now() { return 3; }
+    static int twice(int v) { return 2 * v; }
+};
+}
+using GA = ns::SC;
+using GB = GA;
+typedef GB GC;
+
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+
+auto g() { return GB::now(); }
+
+int in_block() {
+    using A = ns::SC;
+    using B = A;
+    auto f = [&] { return B::now(); };
+    return pick(f());
+}
+
+int main() {
+    if (GB::now() != 3) return 50;
+    if (pick(GB::now()) != 2) return 51;
+    if (pick(g()) != 2) return 52;
+    if (sizeof(g()) != sizeof(long)) return 53;
+    if (GC::twice(4) != 8) return 54;
+    if (pick(GC::now()) != 2) return 55;
+    if (in_block() != 2) return 56;
+    return 42;
+}

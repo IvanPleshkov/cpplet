@@ -183,6 +183,48 @@ bool is_dependent_injected_class_name_arg(const Node& param,
     return d && d->kind == DeclKind::Type && d->is_template;
 }
 
+// True when `t` still contains the bare `auto` placeholder anywhere
+// (`auto`, `auto&&`, `const auto&`, `decltype(auto)`).
+bool type_contains_auto_placeholder(const Node& t) {
+    if (ast_helpers::is_auto_builtin(t)) return true;
+    for (const auto& c : t.children) {
+        if (c && type_contains_auto_placeholder(*c)) return true;
+    }
+    return false;
+}
+
+// `decltype(x)` whose `x` is declared with a type that still contains
+// the `auto` placeholder has no type to denote yet: the id-expression is
+// type-dependent ([temp.dep.expr]/3 — "a placeholder type"). The two
+// shapes that reach a request with it: a generic lambda's parameter
+// read in the ORIGINAL LambdaExpr body (`[](auto&& x){ … forward<
+// decltype(x)>(x) … }` — that body is the pattern; the closure's
+// `operator()` template carries its own invented parameter), and an
+// `auto` local before `resolve_auto_types` spliced its deduced type.
+// Neither is a type any more than the bare `auto` rule below admits,
+// and the key speller spells the declared placeholder verbatim
+// (`forward<auto&&>`, a decoy whose body cannot lower).
+bool decltype_of_placeholder_typed_name(const Node& dt) {
+    if (dt.kind != NodeKind::DecltypeExpr || dt.children.size() != 1
+        || !dt.children[0]) {
+        return false;
+    }
+    const Node& e = *dt.children[0];
+    if (e.kind != NodeKind::NameRef || !e.resolved_decl) return false;
+    const Declaration* d = e.resolved_decl;
+    if (d->kind != DeclKind::Variable) return false;
+    if (d->synthesized_type) {
+        return type_contains_auto_placeholder(*d->synthesized_type);
+    }
+    if (!d->ast_node
+        || (d->ast_node->kind != NodeKind::ParamDecl
+            && d->ast_node->kind != NodeKind::VarDecl)
+        || d->ast_node->children.empty() || !d->ast_node->children[0]) {
+        return false;
+    }
+    return type_contains_auto_placeholder(*d->ast_node->children[0]);
+}
+
 // True when every leaf NameRef in `subtree` resolves to a CONCRETE
 // (non-`TemplateParam`) Declaration. Unlike `has_dependent`'s cached
 // flag (which `substitute` inherits verbatim from the dependent
@@ -209,6 +251,7 @@ bool is_dependent_injected_class_name_arg(const Node& param,
 bool args_are_concrete_at(const Node& subtree,
                           bool unresolved_is_concrete = true,
                           bool unpinned_ok = false) {
+    if (decltype_of_placeholder_typed_name(subtree)) return false;
     // A `BuiltinType auto` anchor is a PLACEHOLDER, not a type: it has
     // no identity until `resolve_auto_types` replaces it with the
     // deduced one ([dcl.spec.auto]/1 — a placeholder "is replaced" by
@@ -3961,6 +4004,14 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
     if (!canonical::spell(*ty, probe) || probe.empty()) return nullptr;
     return ty;
 }
+
+}  // namespace
+
+NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st) {
+    return try_reduce_decltype_arg(a, st);
+}
+
+namespace {
 
 // #1027 — a PLAIN (non-template) type alias whose target is a
 // class-template TemplateId (`using NP = std::unique_ptr<N>;`).
