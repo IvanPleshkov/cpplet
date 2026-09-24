@@ -1600,6 +1600,70 @@ const Node* pinned_tu_local_template(const Node& tid, std::string_view nm) {
     return d->template_decl_node;
 }
 
+// #1493 part 3 — the NAMESPACE-scope class template a TemplateId head
+// is pinned to, when the bare-name pick (`templates`, or #357's
+// `pick_namespaced_template`) named a template of the same leaf name
+// declared in a DIFFERENT namespace. #357's index only lists templates
+// WITH a body, so a body-less primary completed by partial
+// specializations (`namespace __t { template <class T> struct storage;
+// template <class T> struct storage<T*> { … }; }` next to the same pair
+// in `__v` — std/tuple's and std/variant's `storage<Head, Tail...>`)
+// never made the name "ambiguous", and every `__v::storage<int*>` was
+// materialised from whichever namespace was collected FIRST, although
+// the resolver had already pinned the head to `__v`'s primary. The pin
+// is the declaration's identity; follow it. The same bare-name pick
+// also handed a namespace-scope class template's request to a
+// same-named CLASS-MEMBER function template collected first
+// (`vector::assign` shadowing <tuple>'s `__tuple_detail::assign<>`).
+//
+// Gated on a real mismatch of the OWNING scope, so a TU whose pick
+// already names the pinned template — every unambiguous TU, and a
+// forward declaration with its body-bearing redeclaration in the same
+// namespace (CB-48 / CB-119: `templates` prefers the one with the body)
+// — keys byte-identically. Within the pinned namespace the same
+// preference applies: a body-bearing redeclaration beats the pinned
+// forward, exactly as `collect_templates` chooses.
+const Node* pinned_namespace_template(const Node& tid, std::string_view nm,
+                                       const Node* chosen,
+                                       const SymbolTable& st) {
+    if (!chosen || tid.children.empty() || !tid.children[0]) return nullptr;
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName
+        && !head.children.empty() && head.children.back()) {
+        d = head.children.back()->resolved_decl;
+    }
+    // Inside a user-written (partial) specialization's body the head
+    // names the injected-class-name — the SPEC's own Declaration
+    // (`template <class H, class... T> struct A<H, T...> { … A<T...> … }`);
+    // the template it instantiates is the spec's primary.
+    if (d && d->specialization_of) d = d->specialization_of;
+    if (!d || d->is_specialization) return nullptr;
+    if (!d->is_template || !d->template_decl_node) return nullptr;
+    if (d->template_decl_node == chosen) return nullptr;
+    const Scope* own = d->owning_scope;
+    if (!own || own->kind != ScopeKind::Namespace) return nullptr;
+    const Node* w = template_wrapped_decl(*d->template_decl_node);
+    if (!w || w->kind != NodeKind::ClassDecl) return nullptr;
+    if (template_decl_name(*w) != nm) return nullptr;
+    const Declaration* cur = st.primary_for_template_decl(chosen);
+    if (!cur || cur->owning_scope == own) return nullptr;
+    if (!class_template_has_body(*w)) {
+        if (const auto* siblings = own->find_direct(d->name)) {
+            for (const Declaration* sib : *siblings) {
+                if (!sib || sib == d || sib->is_specialization) continue;
+                if (!sib->is_template || !sib->template_decl_node) continue;
+                const Node* sw = template_wrapped_decl(*sib->template_decl_node);
+                if (sw && sw->kind == NodeKind::ClassDecl
+                    && class_template_has_body(*sw)) {
+                    return sib->template_decl_node;
+                }
+            }
+        }
+    }
+    return d->template_decl_node;
+}
+
 // #992 — a FUNCTION template's explicit template-argument list is a
 // PREFIX, not the whole list: [temp.arg.explicit]/3 leaves every
 // parameter the list does not reach to deduction from the call's
@@ -1915,6 +1979,12 @@ void scan_for_requests(const Node& n,
                 // both the namespace picker and the class-owner pin.
                 if (const Node* tu_own = pinned_tu_local_template(n, nm)) {
                     chosen = tu_own;
+                }
+                // #1493 part 3 — a NAMESPACE-scope twin the #357 index
+                // cannot see (a body-less primary): the head's pin decides.
+                if (const Node* ns_own =
+                        pinned_namespace_template(n, nm, chosen, st)) {
+                    chosen = ns_own;
                 }
                 // #742: `templates` holds ONE declaration per bare
                 // name, so for an overloaded FUNCTION template this
@@ -3081,6 +3151,18 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
     // `ReferenceType` with no `punct_id` at all.
     NodePtr ty = infer_decltype_type(a, st, nullptr);
     if (!ty || spells_placeholder(*ty)) return nullptr;
+    // #1493 — a TYPE-dependent operand ([temp.dep.expr]/3: an
+    // id-expression whose declared type names a template parameter,
+    // `decltype(value)` for `const U& value`) carries no
+    // `is_dependent` flag of its own — the flag marks names that
+    // bind to a parameter, not names whose TYPE does — so
+    // `has_dependent(a)` above passes it, and in the PRIMARY's body
+    // the answer is `const U&`. Keying that files a decoy
+    // (`rr<const U&>`) that the primary's `rr<decltype(value)>::type`
+    // then resolves against, and its member reads the unbound `U`
+    // in every instance. Same refusal as the operand check: the
+    // instance re-reduces `decltype(value)` with its own parameter.
+    if (has_dependent(*ty)) return nullptr;
     // Only accept a replacement the speller can actually render;
     // otherwise the key would degrade to `<expr>` anyway and we would
     // have paid for the inference for nothing.

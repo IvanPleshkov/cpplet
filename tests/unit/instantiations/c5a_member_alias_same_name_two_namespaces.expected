@@ -288,6 +288,44 @@
                 (BuiltinType char)))))
         (NameRef pointer)))))
 
+== Instance: a::Tr<b::Alloc<char>> ==
+(ClassDecl struct
+  (NameRef a::Tr<b::Alloc<char>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@27:32)
+      (QualifiedName
+        (TemplateId
+          (QualifiedName -> Mid@23:20
+            (NameRef b -> b@20:1)
+            (NameRef Mid))
+          (TemplateArgList
+            (TemplateId
+              (QualifiedName -> Alloc@21:20
+                (NameRef b -> b@20:1)
+                (NameRef Alloc))
+              (TemplateArgList
+                (BuiltinType char)))))
+        (NameRef pointer)))))
+
+== Instance: b::Mid<b::Alloc<char>> ==
+(ClassDecl struct
+  (NameRef b::Mid<b::Alloc<char>>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef pointer -> pointer@23:33)
+      (QualifiedName
+        (TemplateId
+          (NameRef Tr -> Tr@22:20)
+          (TemplateArgList
+            (TemplateId
+              (QualifiedName -> Alloc@21:20
+                (NameRef b -> b@20:1)
+                (NameRef Alloc))
+              (TemplateArgList
+                (BuiltinType char)))))
+        (NameRef pointer)))))
+
 == Instance: b::Tr<b::Alloc<char>> ==
 (ClassDecl struct
   (NameRef b::Tr<b::Alloc<char>>)

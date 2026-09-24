@@ -1,0 +1,35 @@
+// #1493 part 3 — same-named class templates in sibling namespaces, BODY-LESS
+// primary + partial specialization: the use must instantiate its OWN
+// namespace's template (the head's resolved pin), never the first collected.
+// #1493 part 3 — the variadic std shape: body-less variadic primary,
+// explicit empty spec, partial spec <Head, Tail...> recursing unqualified.
+namespace q {
+namespace __t {
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class Head, class... Tail>
+struct storage<Head, Tail...> {
+    Head first_;
+    storage<Tail...> rest_{};
+};
+}
+namespace __v {
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class Head, class... Tail>
+struct storage<Head, Tail...> {
+    Head head_;
+    storage<Tail...> tail_{};
+    int depth() const { return 1 + sizeof...(Tail); }
+};
+}
+}
+int main() {
+    q::__v::storage<int, long> s;
+    s.head_ = 3;
+    s.tail_.head_ = 4;
+    if (s.head_ + s.tail_.head_ != 7) return 50;  // 50: wrong fields
+    if (s.depth() != 2) return 51;                // 51: wrong body
+    if (s.tail_.depth() != 1) return 52;          // 52: inner wrong body
+    return 42;
+}

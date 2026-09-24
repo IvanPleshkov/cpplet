@@ -1,0 +1,18 @@
+// #1493 part 3 — the instantiation scanner keyed templates by BARE name, so
+// a CLASS-member function template `A` collected first shadowed the
+// namespace-scope class template `n::A` a TemplateId head is pinned to:
+// `n::A<>` never instantiated and `n::A<>::run()` lowered to a Placeholder.
+// (std: `vector::assign` shadowing <tuple>'s `__tuple_detail::assign<>`.)
+struct V { template<class I> void A(I) {} };
+namespace n {
+template<class... Ts> struct A;
+template<> struct A<> { static int run() { return 1; } };
+template<class H, class... T> struct A<H, T...> {
+    static int run() { return 10 + A<T...>::run(); }
+};
+}
+int main() {
+    if (n::A<>::run() != 1) return 50;          // 50: empty explicit spec
+    if (n::A<int, long>::run() != 21) return 51; // 51: partial spec recursion
+    return 42;
+}

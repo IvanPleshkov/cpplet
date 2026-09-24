@@ -2412,6 +2412,16 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                      || dn.kind == NodeKind::FieldDecl)
                     && !dn.children.empty()
                     && dn.children[0]) {
+                    // #1493 — a declared type that still names an
+                    // unbound template parameter (`decltype(value)`
+                    // for `const U& value`, read in the PRIMARY's
+                    // body) is TYPE-dependent: it has no identity
+                    // yet, and spelling it keyed the decoy
+                    // `rr<const U&>`.
+                    if (subtree_has_unbound_template_param(
+                            *dn.children[0])) {
+                        return false;
+                    }
                     return spell_impl(*dn.children[0], out, c, pos);
                 }
             }

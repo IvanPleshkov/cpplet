@@ -15,11 +15,11 @@
 // CPPLET_DBG_KEYS=1); the key then keeps the alias spelling, which is
 // a lost reduction, never a wrong type.
 //
-// NOT part of this fix, and visible in the golden: only ONE
-// `Tr<char>` instance is filed for the two namespaces' primaries —
-// the CLASS instance key drops the enclosing namespace of the primary
-// itself (#989 qualified template ARGUMENTS, not heads). Do not bless
-// that away as intended; it is a separate pre-existing bug.
+// Since #1493 part 3 the golden also shows ONE `Tr<char>` instance PER
+// namespace (`a::Tr<char>` and `b::Tr<char>`): the instantiation scanner
+// used to pick the template by BARE name, so the unqualified `Tr<char>`
+// in `b` was materialised from `a`'s primary and `b::Tr<char>` was never
+// filed; it now follows the head's pin.
 template <class T> struct Box { T v; };
 
 namespace a {

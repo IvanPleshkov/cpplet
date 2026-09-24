@@ -164,3 +164,13 @@
         (NameRef p))
       (NameRef v))))
 
+== Instance: b::Tr<char> ==
+(ClassDecl struct
+  (NameRef b::Tr<char>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef p -> p@31:32)
+      (PointerType
+        (PointerType
+          (BuiltinType char))))))
+

@@ -1,3 +1,2 @@
 2 src/ir/lower_collect.cpp
-2 src/compiler.cpp
 1 src/preprocessor/preprocessor.cpp

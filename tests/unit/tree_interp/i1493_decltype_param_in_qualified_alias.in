@@ -1,0 +1,31 @@
+// #1493 — `typename rr<decltype(value)>::type` in a function template's
+// body, where `value` is a parameter of DEPENDENT type (`const U&`).
+// `decltype(value)` is type-dependent ([temp.dep.expr]/3) though no
+// flag marks it: the primary's body spelled it from the parameter's
+// declared type and filed a decoy `rr<const U&>`, whose `type` then
+// answered the unbound `U` in every instance — `__is_same(T, int)`
+// was left unresolved and the program trapped. clang: 42.
+template<class X> struct rr { using type = X; };
+template<class X> struct rr<const X&> { using type = X; };
+
+template<class U> int f(const U& value) {
+    using T = typename rr<decltype(value)>::type;
+    if constexpr (__is_same(T, U)) return 42; else return 50;  // 50: T != U
+}
+
+template<class U> int g(U& value) {
+    using R = typename rr<decltype(value)>::type;              // U& -> primary: U&
+    R r = value;
+    r = 8;
+    return value == 8 ? 42 : 51;                               // 51: R not a reference
+}
+
+int main() {
+    if (f(5) != 42) return 52;           // 52: int instance
+    if (f('c') != 42) return 53;         // 53: char instance
+    double d = 1.5;
+    if (f(d) != 42) return 54;           // 54: double instance
+    int seven = 7;
+    if (g(seven) != 42) return 55;       // 55: non-const reference arm
+    return 42;
+}

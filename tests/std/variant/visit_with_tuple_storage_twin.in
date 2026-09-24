@@ -1,0 +1,11 @@
+// #1493 part 3 — <tuple> and <variant> each define a body-less
+// std::__X_detail::storage<Head, Tail...>; with BOTH included std::visit must
+// still instantiate <variant>'s storage (it trapped on <tuple>'s).
+#include <tuple>
+#include <variant>
+int main() {
+    std::variant<int, long> v = 7;
+    int r = std::visit([](auto x) { return static_cast<int>(x) + 1; }, v);
+    if (r != 8) return 50;
+    return 42;
+}

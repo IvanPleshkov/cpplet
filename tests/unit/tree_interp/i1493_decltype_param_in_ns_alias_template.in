@@ -1,0 +1,43 @@
+// #1493 — `s::decay_t<decltype(value)>` (a NAMESPACE-qualified alias
+// template over a type-dependent `decltype`) as a body-local alias of a
+// function template and of a generic lambda — the shape of every
+// `std::visit` visitor that dispatches on
+// `using T = std::decay_t<decltype(value)>; if constexpr (is_same …)`.
+// `fold_variable_templates` folded the PRIMARY's alias target to
+// `decay<const U>::type` (the primary's own parameter baked in, the
+// `s::` head dropped), so no instance reached `s::decay<const int>`
+// again: `__is_same(T, …)` stayed unresolved and the program trapped.
+// clang: 42.
+namespace s {
+template<class X> struct decay { using type = X; };
+template<class X> struct decay<X&> { using type = typename decay<X>::type; };
+template<class X> struct decay<const X> { using type = typename decay<X>::type; };
+template<class X> using decay_t = typename decay<X>::type;
+}
+
+struct IV { int magnitude; };
+
+template<class U> int f(const U& value) {
+    using T = s::decay_t<decltype(value)>;
+    if constexpr (__is_same(T, U)) return 42; else return 50;   // 50: T != U
+}
+
+int main() {
+    if (f(5) != 42) return 51;             // 51: int instance
+    if (f(IV{3}) != 42) return 52;         // 52: class instance
+    int acc = 0;
+    auto l = [&acc](const auto& value) {
+        using T = s::decay_t<decltype(value)>;
+        if constexpr (__is_same(T, int)) {
+            acc += value;
+        } else if constexpr (__is_same(T, IV)) {
+            acc += value.magnitude;        // ill-formed for int: must be discarded
+        } else {
+            acc += 1000;
+        }
+    };
+    l(30);
+    l(IV{12});
+    if (acc != 42) return 53;              // 53: wrong arm taken
+    return 42;
+}

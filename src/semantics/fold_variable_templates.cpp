@@ -1298,6 +1298,33 @@ const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps) {
 // alias body for any later use-site fold.
 bool any_dependent_name_ref(const Node& n) {
     if (n.kind == NodeKind::NameRef && n.is_dependent) return true;
+    // #1493 — `decltype(value)` for `const U& value` is TYPE-dependent
+    // ([temp.dep.expr]/3) while no NameRef under it carries the flag:
+    // `value` names a variable, not a parameter. Its declared type is
+    // what depends, so read it. Without this `s::decay_t<decltype(
+    // value)>` in a primary body folded to `decay<const U>::type`
+    // (the PRIMARY parameter's type baked in, the head's namespace
+    // dropped), and no instance of the enclosing template could
+    // reach `decay<const int>`'s `type` through it again.
+    if (n.kind == NodeKind::DecltypeExpr && !n.children.empty()
+        && n.children[0]) {
+        const Node* inner = n.children[0].get();
+        while (inner->kind == NodeKind::ParenExpr
+               && !inner->children.empty() && inner->children[0]) {
+            inner = inner->children[0].get();
+        }
+        const Declaration* d = inner->kind == NodeKind::NameRef
+            ? inner->resolved_decl : nullptr;
+        if (d && d->kind == DeclKind::Variable && d->ast_node
+            && (d->ast_node->kind == NodeKind::VarDecl
+                 || d->ast_node->kind == NodeKind::ParamDecl
+                 || d->ast_node->kind == NodeKind::FieldDecl)
+            && !d->ast_node->children.empty()
+            && d->ast_node->children[0]
+            && any_dependent_name_ref(*d->ast_node->children[0])) {
+            return true;
+        }
+    }
     for (const auto& c : n.children) {
         if (c && any_dependent_name_ref(*c)) return true;
     }

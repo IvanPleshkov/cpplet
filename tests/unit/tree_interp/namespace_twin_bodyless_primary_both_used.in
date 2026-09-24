@@ -1,0 +1,20 @@
+// #1493 part 3 — same-named class templates in sibling namespaces, BODY-LESS
+// primary + partial specialization: the use must instantiate its OWN
+// namespace's template (the head's resolved pin), never the first collected.
+// both twins used in one TU: two distinct instances
+namespace q {
+namespace __t { template<class T> struct storage; template<class T> struct storage<T*> { T* p; int tag() { return 1; } }; }
+namespace __v { template<class T> struct storage; template<class T> struct storage<T*> { T* h; int tag() { return 2; } }; }
+}
+int main() {
+  int x = 5, y = 6;
+  q::__v::storage<int*> s;
+  q::__t::storage<int*> t;
+  s.h = &x;
+  t.p = &y;
+  if (*s.h != 5) return 50;
+  if (*t.p != 6) return 51;
+  if (s.tag() != 2) return 52;
+  if (t.tag() != 1) return 53;
+  return 42;
+}
