@@ -1,0 +1,44 @@
+(Root
+  (FuncDef
+    (BuiltinType void)
+    (NameRef sort_by)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef order))
+      (ParamDecl
+        (PointerType
+          (QualifiedType const
+            (BuiltinType int)))
+        (NameRef keys)))
+    (Block
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef cmp)
+        (LambdaExpr
+          (CaptureList &)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef a))
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef b)))
+          (Block
+            (ReturnStmt
+              (BinaryOp <
+                (SubscriptExpr
+                  (NameRef keys)
+                  (NameRef a))
+                (SubscriptExpr
+                  (NameRef keys)
+                  (NameRef b)))))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (BinaryOp <
+          (IntegerLit 0)
+          (SubscriptExpr
+            (NameRef keys)
+            (IntegerLit 1)))))))

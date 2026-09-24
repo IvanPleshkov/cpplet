@@ -1,0 +1,6 @@
+// #1528 — `keys[b]` after `<` is a SubscriptExpr, not an ArrayType;
+// the return statement folds to one BinaryOp `<`.
+void sort_by(int* order, const int* keys) {
+    auto cmp = [&](int a, int b) { return keys[a] < keys[b]; };
+    int x = 0 < keys[1];
+}

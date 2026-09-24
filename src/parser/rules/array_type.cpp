@@ -10,6 +10,47 @@ using namespace rules;
 
 namespace {
 
+// #1528 — can the anonymous `Name [..]…` slot starting at `i` be a
+// template ARGUMENT of the `<` at raw index `lt_idx`? The only evidence
+// the anon form has in a template-arg slot is that `<`, and a `<` is
+// just as often a comparison (`return k[a] < k[b];`, `a < k[b]`), so
+// the escape must hold the grammar to BOTH ends of the argument:
+//   * [temp.names]/3 — the `<` opens a template-argument-list only
+//     after a template NAME. The head in front of it must be a name
+//     shape (`angle::kHeadTemplateIdLeading`, the same mask W1 uses);
+//     a `]` / `)` / literal there (`k[a] <`) is a comparison.
+//   * [temp.names]/1 — a template-argument ends at the list's closing
+//     `>` / `>>` or at the `,` before the next argument; `;` / `=` /
+//     `)` after the brackets cannot close a template-arg list. A `,`
+//     only counts when the `<` is actually closed before the statement
+//     ends (`bool r = a < k[b], s = 0;` has no `>` at all).
+// Anything else leaves the brackets to subscript-expr.
+bool anon_slot_is_template_arg(const Node& p, std::size_t i,
+                               std::size_t lt_idx, int first_bg_off) {
+    const Node* head = peek(p, lt_idx, -1);
+    if (!angle::head_matches(head, angle::kHeadTemplateIdLeading)) return false;
+    std::size_t last = static_cast<std::size_t>(-1);
+    for (int off = first_bg_off; ; ++off) {
+        const std::size_t at = index_alive_offset(p, i, off);
+        if (at == static_cast<std::size_t>(-1)) break;
+        if (p.children[at]->kind != NodeKind::BracketGroup) break;
+        last = at;
+    }
+    if (last == static_cast<std::size_t>(-1)) return false;
+    const Node* term = peek(p, last, 1);
+    if (!term || term->kind != NodeKind::TokenPunct) return false;
+    switch (term->punct_id) {
+        case PunctuatorId::Greater:
+        case PunctuatorId::RightShift:
+            return true;
+        case PunctuatorId::Comma:
+            return angle::match_forward(p, lt_idx,
+                                        angle::kFwdBinaryOpArgList).matched;
+        default:
+            return false;
+    }
+}
+
 // `[Type, NameRef, BracketGroup+, term]` — collect all trailing
 // BracketGroups and wrap the Type from the rightmost dimension
 // inward. `int matrix[3][4]` becomes `ArrayType(ArrayType(int, 4), 3)`
@@ -98,7 +139,13 @@ public:
                   // `unique_ptr<T[], Deleter>` partial spec failing
                   // to register when preceding decls in std/memory
                   // perturb the rule firing order.
-                  || p.kind == NodeKind::Block));
+                  || p.kind == NodeKind::Block))
+            // #1528 — a `<` in front of the name is evidence only when
+            // the template-arg reading closes; `return k[a] < k[b];`
+            // in a function-body Block has a `]` head and a `;` after.
+            && anon
+            && anon_slot_is_template_arg(p, i, index_alive_offset(p, i, -1),
+                                         /*first_bg_off=*/1);
         if (anon && t->kind == NodeKind::NameRef
             && p.kind != NodeKind::TemplateArgList
             && !prev_is_template_lt) {
@@ -140,11 +187,17 @@ public:
         // folds the RHS and using-alias rebuilds the ArrayType from it
         // (the SubscriptExpr branch in rules/using_alias.cpp).
         if (anon && t->kind == NodeKind::QualifiedName) {
+            // #1528 — the unfolded `<` W5 finds is held to the same
+            // template-argument reading as `prev_is_template_lt`:
+            // `bool r = a < ns::k[0];` has a `<` to its left too.
+            const angle::Enclosing enc = angle::find_enclosing_angle(
+                p, i, angle::kBackPointerTypeInTemplate);
             const bool in_template_args =
                 p.kind == NodeKind::TemplateArgList
                 || prev_is_template_lt
-                || angle::find_enclosing_angle(
-                       p, i, angle::kBackPointerTypeInTemplate).found;
+                || (enc.found
+                    && anon_slot_is_template_arg(p, i, enc.lt_idx,
+                                                 /*first_bg_off=*/1));
             const bool decl_context_paren =
                 p.kind == NodeKind::ParenGroup && p.is_pack;
             if (!in_template_args && !decl_context_paren) anon = false;

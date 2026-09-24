@@ -1,0 +1,28 @@
+// #1528 — the other side of the `array-type` `<` escape: a template
+// argument that IS an anonymous array type with a class-NAME element
+// (`W<P[2]>`, a partial specialization `Id<T[N]>`) must still fold,
+// at namespace scope and in a function body, and a subscript
+// EXPRESSION as a non-type template argument (`I<arr[1]>`) must not.
+template <class T> struct W { T v; };
+template <class T> struct Id { static const int value = 0; };
+template <class T, int N> struct Id<T[N]> { static const int value = N; };
+template <class T> int f(int x) { return x + sizeof(T); }
+template <int N> struct I { static const int value = N; };
+constexpr int arr[3] = {4, 5, 6};
+struct P { int x; };
+W<P[2]> g2;
+using U = W<P[4]>;
+int main() {
+    if (f<int[3]>(1) != 1 + 3 * (int)sizeof(int)) return 50;
+    W<P[2]> wp;
+    if (sizeof(wp) != 2 * sizeof(P)) return 51;
+    if (Id<int[7]>::value != 7) return 52;
+    if (sizeof(int[4]) != 4 * sizeof(int)) return 53;
+    if (I<arr[1]>::value != 5) return 54;
+    if (sizeof(g2) != 2 * sizeof(P)) return 55;
+    U u;
+    if (sizeof(u) != 4 * sizeof(P)) return 56;
+    using V = Id<P[6]>;
+    if (V::value != 6) return 57;
+    return 42;
+}
