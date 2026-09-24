@@ -1,0 +1,106 @@
+// chr round 3 (#1361 family) — [basic.scope.pdecl] across the closure
+// edge of a PER-INSTANCE closure, capture-less route. A lambda in a
+// template body is in the scope it is written in, so a name its body
+// uses means what it means AT THE LAMBDA: a block declaration written
+// AFTER the lambda (a later local class, enumerator or type alias) is
+// not visible, a local in a NESTED block never is, and an EARLIER local
+// class still wins over the global. The instance resolver pinned the
+// body's `Node` to the LATER local class (it resolves the inline
+// LambdaExpr through plain parents, with no position test), and the
+// per-instance closure's copied body lowered that pin: 50 silently
+// (lookup.h `LambdaEdgeWalk::pin_declared_after`, instantiate.cpp
+// `clone_body_scopes`). Clang: 42.
+struct Node { int v = 7; };
+struct Other { int v = 900; };
+
+// 50: global Node vs a LATER local class Node.
+template <class T> struct A {
+    int run(T t) {
+        auto l = [](T x) { Node n; return n.v + (int)x; };
+        struct Node { int v = 900; };
+        Node q; (void)q;
+        return l(t);
+    }
+};
+
+// 51: member type B::Inner vs a LATER local class Inner (no global).
+template <class T> struct B {
+    struct Inner { int v = 7; };
+    int run(T t) {
+        auto l = [](T x) { Inner n; return n.v + (int)x; };
+        int r = l(t);
+        struct Inner { int v = 900; };
+        Inner q; return r + (q.v == 900 ? 0 : 1000);
+    }
+};
+
+// 52: member enumerator vs a LATER local enumerator.
+template <class T> struct C {
+    enum { K = 7 };
+    int run(T t) {
+        auto l = [](T x) { return K + (int)x; };
+        int r = l(t);
+        enum { K = 900 };
+        return r + (K == 900 ? 0 : 1000);
+    }
+};
+
+// 53: global Node vs a LATER local type alias Node.
+template <class T> struct D {
+    int run(T t) {
+        auto l = [](T x) { Node n; return n.v + (int)x; };
+        using Node = Other;
+        Node q; (void)q;
+        return l(t);
+    }
+};
+
+// 54: a local Node in a NESTED block after the lambda.
+template <class T> struct E {
+    int run(T t) {
+        auto l = [](T x) { Node n; return n.v + (int)x; };
+        int r = l(t);
+        { struct Node { int v = 900; }; Node q; r += (q.v == 900 ? 0 : 1000); }
+        return r;
+    }
+};
+
+// 55: an EARLIER local class wins over the global.
+template <class T> struct F {
+    int run(T t) {
+        struct Node { int v = 7; };
+        auto l = [](T x) { Node n; return n.v + (int)x; };
+        return l(t);
+    }
+};
+
+// 56: global variable v vs a LATER local v (the pin the instance
+// resolver gave this `v` named the later local; round 2 trapped loudly).
+int v = 1;
+template <class T> struct G {
+    int run(T t) {
+        auto l = [](T x) { return v + (int)x; };
+        int v = 800; (void)v;
+        return l(t);
+    }
+};
+
+// 57: a function template, two instances.
+template <class T> int h(T t) {
+    auto l = [](T x) { Node n; return n.v + (int)x; };
+    struct Node { int v = 900; };
+    Node q; (void)q;
+    return l(t);
+}
+
+int main() {
+    if (A<int>().run(1) != 8) return 50;
+    if (B<int>().run(1) != 8) return 51;
+    if (C<int>().run(1) != 8) return 52;
+    if (D<int>().run(1) != 8) return 53;
+    if (E<int>().run(1) != 8) return 54;
+    if (F<int>().run(1) != 8) return 55;
+    if (G<int>().run(1) != 2) return 56;
+    if (h(1) != 8 || h(2L) != 9) return 57;
+    return 42;
+}

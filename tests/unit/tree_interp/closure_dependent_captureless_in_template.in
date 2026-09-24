@@ -1,0 +1,87 @@
+// A CAPTURE-LESS lambda whose signature or body depends on the
+// enclosing template needs its own closure class per instance: the ONE
+// closure `lower_lambdas` builds from the primary is parked at namespace
+// scope, where `T`, the injected-class-name `Ctx` and the template's
+// members do not exist (the closure-hoist root, c6f2rv-y / -y2 / -z).
+// 42 = every check passed; 50+ numbers the failing check.
+template <class C> struct Arg {
+    int k = 21;
+    int n() const { return k; }
+    int size() const { return (int)sizeof(C); }
+};
+
+template <class T> struct Ctx {
+    T v{};
+    static int twice(int x) { return 2 * x; }
+    // (1) y-shape: the injected-class-name as a template argument, in a
+    // parameter and in a body local.
+    int lam() const {
+        auto l = [](Arg<Ctx> y) { return y.n(); };
+        auto m = []() { Arg<Ctx> z; return z.n(); };
+        return l(Arg<Ctx>{}) + m();
+    }
+    // (2) z-shape: T and Ctx<T> in body locals.
+    int lamz() const {
+        auto m = []() { Arg<T> z; Arg<Ctx<T>> w; return z.n() + w.n(); };
+        return m();
+    }
+    // (5) the result depends on T: two instances, two answers.
+    int sz() const {
+        auto m = []() { Arg<T> z; return z.size(); };
+        return m();
+    }
+    // (6) a nested lambda inside the dependent lambda.
+    int nested() const {
+        auto outer = []() {
+            auto inner = [](int x) { Arg<T> a; return a.n() + x; };
+            return inner(1);
+        };
+        return outer();
+    }
+    // (7) a static member of the class template, called from the body.
+    int stat() const {
+        auto m = [](int x) { return twice(x); };
+        return m(21);
+    }
+    // (8) an explicit return type naming T.
+    long ret() const {
+        auto m = []() -> T { return T(7); };
+        return (long)sizeof(m());
+    }
+    // (4) INDEPENDENT of T: keeps the one shared primary closure.
+    int indep() const {
+        auto m = [](int a, int b) { return a * b; };
+        return m(6, 7);
+    }
+    // (10) in a default member initializer.
+    int nsdmi = []() { Arg<Ctx> z; return z.n() + 1; }();
+    // (9) in a constructor body.
+    int from_ctor = 0;
+    Ctx() {
+        auto m = []() { Arg<T> z; return z.n(); };
+        from_ctor = m();
+    }
+};
+
+template <class T> int f() {
+    auto m = []() { Arg<T> z; return z.n(); };
+    return m();
+}
+
+int main() {
+    Ctx<int> c;
+    Ctx<char> d;
+    if (c.lam() != 42) return 50;                 // (1)
+    if (c.lamz() != 42) return 51;                // (2)
+    if (f<int>() + f<double>() != 42) return 52;  // (3) function template
+    if (c.indep() != 42) return 53;               // (4)
+    if (c.sz() != 4) return 54;                   // (5) int
+    if (d.sz() != 1) return 55;                   // (5) char
+    if (c.nested() != 22) return 56;              // (6)
+    if (c.stat() != 42) return 57;                // (7)
+    if (c.ret() != (long)sizeof(int)) return 58;  // (8)
+    if (d.ret() != (long)sizeof(char)) return 59; // (8)
+    if (c.from_ctor != 21) return 60;             // (9)
+    if (c.nsdmi + d.nsdmi != 44) return 61;       // (10)
+    return 42;
+}

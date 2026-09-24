@@ -1,0 +1,4 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "member-call on non-class type: <untyped>.n" (at 15:46)
+  #0 operator() (owner=__lambda_0) called from 16:16
+  #1 run (owner=Ctx<int>) called from 19:33
+  #2 main called from <entry>

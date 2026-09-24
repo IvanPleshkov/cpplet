@@ -1,0 +1,14 @@
+// A NON-static data member named from a capture-less lambda is
+// ill-formed (no `this` is captured; clang: "'this' cannot be implicitly
+// captured in this context"). cpplet has no diagnostic for it yet, so the
+// contract pinned here is only that it stays LOUD: the name is found
+// through the closure's edge into the instance (`S<int>::m`), the
+// closure has no `this` to read it through, and lowering refuses it (a
+// trap at the use). Main bound the GLOBAL `m` silently (exit 50). Never
+// "fix" this golden into a value.
+int m = 7;
+template <class T> struct S {
+  int m = sizeof(T);
+  int run() { auto l = [] { return m; }; return l(); }
+};
+int main() { S<int> a; return a.run() == 4 ? 42 : 50; }

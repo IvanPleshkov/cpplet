@@ -1,0 +1,57 @@
+// [expr.prim.lambda.closure]/2 + [basic.lookup.unqual]: a lambda body is
+// in the scope the lambda is WRITTEN in. Inside a class-template member,
+// an unqualified name the body does not declare continues outward
+// through the INSTANCE (its blocks, its class), then the namespace — so
+// a member that shadows a same-named global is the member. The
+// per-instance closure (`__lambda_N_M`) used to be parked at namespace
+// scope with no edge back into the instance, and the name silently bound
+// the GLOBAL (the capture route on main; the capture-less route after
+// round 1 of the closure-hoist fix). Now the closure's class scope
+// carries `Scope::lambda_enclosing` into the instance (the #1397 edge the
+// primary closure already had), and lower_type's class walk follows the
+// same edge (`unqualified_next_scope`, scope.h).
+int val() { return 1; }
+int pick(long) { return 99; }
+struct Node { int k = 1; };
+int K = 5;
+struct T { static int now() { return 99; } };
+
+template <class U> struct S {
+  static int val() { return sizeof(U) * 10; }
+  static int pick(U) { return (int)sizeof(U); }
+  struct Node { int k = sizeof(U) + 100; };
+  enum { K = 3 };
+  int run(int which) {
+    int z = 0;
+    switch (which) {
+      case 0: { auto l = [] { return val(); }; return l(); }         // static member fn
+      case 1: { auto l = [](U u) { return pick(u); }; return l(U{}); } // dependent arg
+      case 2: { auto l = [] { Node n; return n.k; }; return l(); }    // member type
+      case 3: { auto l = [] { return K + (int)sizeof(U); }; return l(); } // enumerator
+      case 4: { auto l = [z] { return val() + z; }; return l(); }     // capture route
+      case 5: { auto l = [z] { return K + z; }; return l(); }         // capture route
+    }
+    return -1;
+  }
+};
+
+// a class LOCAL to a function template shadowing a global class
+template <class U> int g() {
+  struct T { static int now() { return (int)sizeof(U); } };
+  auto f = [] { return T::now(); };
+  return f();
+}
+
+int main() {
+  S<long> a; S<char> b;
+  if (a.run(0) != 80 || b.run(0) != 10) return 50;
+  if (a.run(1) != 8 || b.run(1) != 1) return 51;
+  if (a.run(2) != 108 || b.run(2) != 101) return 52;
+  if (a.run(3) != 11 || b.run(3) != 4) return 53;
+  if (a.run(4) != 80 || b.run(4) != 10) return 54;
+  if (a.run(5) != 3 || b.run(5) != 3) return 55;
+  if (g<long>() != 8 || g<char>() != 1) return 56;
+  // the globals are still the globals outside the template
+  if (val() + pick(0L) + Node{}.k + K + T::now() != 1 + 99 + 1 + 5 + 99) return 57;
+  return 42;
+}

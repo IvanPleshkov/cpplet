@@ -1,0 +1,83 @@
+// chr round 3 (#1361 family) — the capture route of
+// closure_instance_later_local_hidden.in: a CAPTURING lambda in a
+// template body, whose per-instance closure copies the instance
+// LambdaExpr's body with the instance resolver's pins. A block
+// declaration written AFTER the lambda is not visible from its body
+// ([basic.scope.pdecl]); a NESTED block's never is; an EARLIER local
+// class wins over the global. Main: 1 (loud) or 50; clang: 42.
+// Not pinned here (pre-existing, same on main): an IMPLICIT capture
+// ([=]) of a name whose only enclosing declaration is written after the
+// lambda captures the later local (run/local/chr2rv-q.in, f5.in).
+struct Node { int v = 7; };
+struct Other { int v = 900; };
+
+// 50: global Node vs a LATER local class Node, by-copy capture.
+template <class T> struct A {
+    int run(T t) {
+        auto l = [t] { Node n; return n.v + (int)t; };
+        struct Node { int v = 900; };
+        Node q; (void)q;
+        return l();
+    }
+};
+
+// 51: member type vs a LATER local class of the same name.
+template <class T> struct B {
+    struct Inner { int v = 7; };
+    int run(T t) {
+        auto l = [t] { Inner n; return n.v + (int)t; };
+        int r = l();
+        struct Inner { int v = 900; };
+        Inner q; return r + (q.v == 900 ? 0 : 1000);
+    }
+};
+
+// 52: member enumerator vs a LATER local enumerator, by-ref capture.
+template <class T> struct C {
+    enum { K = 7 };
+    int run(T t) {
+        auto l = [&t] { return K + (int)t; };
+        int r = l();
+        enum { K = 900 };
+        return r + (K == 900 ? 0 : 1000);
+    }
+};
+
+// 53: global Node vs a LATER local type alias Node.
+template <class T> struct D {
+    int run(T t) {
+        auto l = [t] { Node n; return n.v + (int)t; };
+        using Node = Other;
+        Node q; (void)q;
+        return l();
+    }
+};
+
+// 54: a local Node in a NESTED block after the lambda, [=].
+template <class T> struct E {
+    int run(T t) {
+        auto l = [=] { Node n; return n.v + (int)t; };
+        int r = l();
+        { struct Node { int v = 900; }; Node q; r += (q.v == 900 ? 0 : 1000); }
+        return r;
+    }
+};
+
+// 55: an EARLIER local class wins over the global.
+template <class T> struct F {
+    int run(T t) {
+        struct Node { int v = 7; };
+        auto l = [t] { Node n; return n.v + (int)t; };
+        return l();
+    }
+};
+
+int main() {
+    if (A<int>().run(1) != 8) return 50;
+    if (B<int>().run(1) != 8) return 51;
+    if (C<int>().run(1) != 8) return 52;
+    if (D<int>().run(1) != 8) return 53;
+    if (E<int>().run(1) != 8) return 54;
+    if (F<int>().run(1) != 8) return 55;
+    return 42;
+}

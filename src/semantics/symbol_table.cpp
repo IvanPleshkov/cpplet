@@ -88,6 +88,34 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
     return raw;
 }
 
+Scope* SymbolTable::clone_scope(const Scope& src, Scope* parent,
+                                const Node* ast_node) {
+    auto s = std::make_unique<Scope>(src);
+    s->parent = parent;
+    s->ast_node = ast_node;
+    s->children.clear();
+    s->by_name.clear();
+    Scope* raw = s.get();
+    if (parent) parent->children.push_back(raw);
+    scopes_.push_back(std::move(s));
+    return raw;
+}
+
+Declaration* SymbolTable::clone_declaration(const Declaration& src,
+                                            Scope* owning_scope,
+                                            const Node* ast_node) {
+    auto d = std::make_unique<Declaration>(src);
+    d->owning_scope = owning_scope;
+    d->ast_node = ast_node;
+    d->creation_order = next_creation_order_++;
+    Declaration* raw = d.get();
+    if (owning_scope) {
+        owning_scope->by_name[raw->name].push_back(raw);
+    }
+    decls_.push_back(std::move(d));
+    return raw;
+}
+
 void SymbolTable::bind_node_scope(const Node* ast_node, Scope* scope) {
     node_to_scope_[NodeKey{ast_node}] = scope;
 }

@@ -69,6 +69,70 @@ void collect_class_base_members(const Declaration* cls,
                                 std::vector<Declaration*>& out,
                                 bool& ambiguous);
 
+// #1397 — THE crossing rule of the `Scope::lambda_enclosing` edge, in
+// ONE place. A closure class is parked at namespace scope (its `parent`)
+// but its `operator()` body is lexically inside the scope the lambda was
+// WRITTEN in ([expr.prim.lambda.closure]/2 + [basic.lookup.unqual]), so
+// an unqualified walk leaves a closure's class scope through that edge
+// (the primary closure: scope_builder; the per-instance closure of a
+// template instance: instantiate.cpp `synthesize_for_lambda`). The edge
+// carries THREE rules and a walker that crosses it must apply all three,
+// which is why the hop is not available without them:
+//   1. template stop — past the edge a scope inside a TEMPLATE is
+//      skipped: a hoisted primary closure is one class outside the
+//      template, never re-substituted (`scope_inside_template`, C-2);
+//   2. capture filter — in a block / function scope past the edge, an
+//      automatic local or a parameter is not reachable: only a capture
+//      FIELD (one scope earlier, in the closure class) can name it;
+//   3. [basic.scope.pdecl] — in the same scopes, a declaration written
+//      AFTER the lambda is not visible (a block's `by_name` holds every
+//      name the block EVER declares, with no position in it).
+// Its users are every by-name walker that crosses the edge: lookup.cpp
+// `walk_chain` (every kind of name) and lower_type.cpp
+// `resolve_class_decl` (the class-type walk, which must skip NON-type
+// hits and coalesce forward/defining declarations, so it cannot simply
+// take `walk_chain`'s first bucket) — plus instantiate.cpp
+// `clone_body_scopes`, which checks a pin it did not make
+// (`pin_declared_after`). One object per walk:
+//
+//     LambdaEdgeWalk edge;
+//     for (const Scope* s = from; s; s = edge.next(s)) {
+//         if (edge.skips(s)) continue;
+//         … a Declaration d found in s is invisible iff edge.hides(s, d)
+//     }
+class LambdaEdgeWalk {
+public:
+    // The scope an unqualified lookup consults after `s`: its parent,
+    // or — for a closure's class scope — the scope the lambda was
+    // written in. Crossing records the lambda's position; innermost
+    // crossing wins (a nested closure's lambda sits inside the outer
+    // one's body, so its position is the tighter bound on both blocks).
+    const Scope* next(const Scope* s);
+    // Rule 1: the whole scope is skipped.
+    bool skips(const Scope* s) const;
+    // Rules 2 and 3 apply in `s` at all (a fast path: false means no
+    // declaration found in `s` is hidden).
+    bool filters(const Scope* s) const;
+    // Rules 2 and 3 for one declaration found in `s`.
+    bool hides(const Scope* s, const Declaration* d) const;
+    // Rule 3 for a PIN made without this walk: true when walking from
+    // `from` crosses an edge, then reaches `d`'s own scope, and `d` is a
+    // block / function declaration written AFTER that lambda. The
+    // instance resolver resolves an inline LambdaExpr's body through
+    // plain parents (no edge), so the per-instance closure's copied body
+    // can carry a pin to a LATER local (`[]{ Node n; }; struct Node {…};`
+    // pinned `Node` to the later class). Rule 2 is deliberately not
+    // asked: a pin to a CAPTURED entity names the right entity
+    // ([expr.prim.lambda.capture]/11 — the capture machinery maps it to
+    // the member); a pin to a later declaration names a different one.
+    // Consumes the walk (use a fresh object).
+    bool pin_declared_after(const Scope* from, const Declaration* d);
+
+private:
+    bool crossed_ = false;
+    SourceLocation at_{};
+};
+
 // #1242 — [basic.lookup.qual]/1: a name introduced by a LEADING `::`
 // is looked up in the GLOBAL namespace and nowhere else. The parser's
 // `global-qualifier` rule strips the token and stamps

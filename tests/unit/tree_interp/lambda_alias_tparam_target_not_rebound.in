@@ -9,10 +9,11 @@
 // both the copied and the uncopied form merely trap, so the wrong answer
 // only appears exactly when nothing would reveal it.
 //
-// Pins the LOUD failure — Placeholder trap, exit 1 — so that a future
-// change which silently answers 99 FAILS here. Re-bless to exit 0 when
-// the sibling hole (alias targets naming template parameters) is really
-// fixed; never delete.
+// Pinned the LOUD failure (Placeholder trap, exit 1) until the
+// closure-hoist root: a lambda naming a declaration of its enclosing
+// template (here the local alias `Clock`) now gets a per-instance closure
+// whose body keeps the INSTANCE's pins, so the answer is the correct 3
+// (clang: 3). It must NEVER be 99; never delete.
 
 namespace ns {
 struct SC {

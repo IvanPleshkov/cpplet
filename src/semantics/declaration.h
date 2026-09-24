@@ -29,6 +29,42 @@ enum class DeclKind {
     Enumerator,
 };
 
+// An owning Node pointer that DEEP-COPIES when the owner is copied — the
+// one member type that keeps `Declaration`'s implicit copy complete.
+// `std::unique_ptr` is move-only, so a Declaration holding one had no copy
+// at all, and the one site that needed to duplicate a Declaration (the
+// per-instance closure body, `clone_body_scopes` in instantiate.cpp) copied
+// a HAND-PICKED field list and silently dropped the rest (`enumerator_value`:
+// a local unscoped enum read 0 in every instance lambda). With this type the
+// copy is `= default` and complete by construction, exactly as
+// `copy_node_payload` is for Node (#472): a field added to Declaration is
+// copied without anyone having to remember it. Same interface as
+// `std::unique_ptr<Node>` (get / bool / reset / `->` / move-assign from a
+// NodePtr), so no consumer changes.
+struct OwnedNode : std::unique_ptr<Node> {
+    OwnedNode() = default;
+    OwnedNode(std::unique_ptr<Node>&& p) noexcept   // NOLINT: implicit
+        : std::unique_ptr<Node>(std::move(p)) {}
+    OwnedNode(const OwnedNode& o) {
+        if (o) reset(deep_copy(*o).release());
+    }
+    OwnedNode(OwnedNode&&) noexcept = default;
+    OwnedNode& operator=(const OwnedNode& o) {
+        if (this == &o) return *this;
+        if (o) {
+            reset(deep_copy(*o).release());
+        } else {
+            reset();
+        }
+        return *this;
+    }
+    OwnedNode& operator=(OwnedNode&&) noexcept = default;
+    OwnedNode& operator=(std::unique_ptr<Node>&& p) noexcept {
+        reset(p.release());
+        return *this;
+    }
+};
+
 // Canonical record of "what was declared, where, of what kind." The fields
 // at the top are the active step-6 surface; the placeholder block at the
 // bottom holds the hooks for modules and templates that we want
@@ -216,7 +252,7 @@ struct Declaration {
     // bindings, etc.), this owns a synthesised Type subtree. When
     // set, `type_slot_of` returns it in preference to the ast_node
     // path. The Declaration owns this storage.
-    std::unique_ptr<Node> synthesized_type;
+    OwnedNode synthesized_type;
 
     // C++20 concepts: the constraint expression attached to a
     // templated declaration. Source-side this is the contents of a
@@ -236,7 +272,7 @@ struct Declaration {
     // parameters synthesise `C<T>` per param and `&&` them with any
     // existing trailing `requires` clause. `constraint_expr` points
     // into here when set.
-    std::unique_ptr<Node> synthesized_constraint;
+    OwnedNode synthesized_constraint;
 
     // Direct base classes for `DeclKind::Type` records that represent
     // class / struct declarations with a `: base, base, ...` clause.
@@ -276,8 +312,64 @@ struct Declaration {
     // coroutine function. Owned NodePtr (typically a NameRef /
     // QualifiedName / TemplateId). Null when `is_coroutine` is false
     // or resolution failed (the resolver leaves a diagnostic).
-    std::unique_ptr<Node> promise_type_node;
+    OwnedNode promise_type_node;
 };
+
+// The LINK half of the copy contract (the `OwnedNode` comment above): a
+// copied Declaration still points where its source pointed, and a caller
+// that duplicates a whole region — a body's Scopes, Declarations and AST
+// together (`SymbolTable::clone_declaration`, `clone_body_scopes`) — must
+// move every link that points INTO that region onto its twin. This is the
+// one list of those links. `node` / `scope` map a pointer into the
+// region to its copy and return any other pointer unchanged; `decl` maps
+// a Declaration of the region to its twin and answers null for any other
+// (the link is then kept as it is). The
+// identity fields (`owning_scope`, `ast_node`, `creation_order`) are the
+// cloner's, not this function's. A pointer into the Declaration's OWN
+// owned subtree (`constraint_expr` into `synthesized_constraint`) is
+// re-seated onto the copy's subtree.
+template <class NodeMap, class DeclMap, class ScopeMap>
+void remap_declaration_links(Declaration& d, const Declaration& src,
+                             NodeMap&& node, DeclMap&& decl,
+                             ScopeMap&& scope) {
+    // A field added to Declaration changes this size: if it is a
+    // pointer (Node / Declaration / Scope, or a container of them), map
+    // it below; either way update the number. The copy itself is
+    // already complete (`= default`); only the links need this list.
+    // A HOST-toolchain layout check (clang / gcc, LP64 — libc++ and
+    // libstdc++ agree on every member type here): cpplet compiling its
+    // own src/ lays the struct out over its own std/, so the number
+    // means nothing there and the check is compiled out.
+#if defined(__clang__) || defined(__GNUC__)
+    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 392,
+                  "Declaration changed: map its new link fields in "
+                  "remap_declaration_links, then update this size");
+#endif
+    d.introduced_scope = scope(src.introduced_scope);
+    d.contract_post_scope = scope(src.contract_post_scope);
+    for (auto& p : d.annotations) p = node(p);
+    for (auto& p : d.contract_clauses) p = node(p);
+    d.enum_decl_node = node(src.enum_decl_node);
+    if (Declaration* t = decl(src.enum_type_decl)) d.enum_type_decl = t;
+    d.template_decl_node = node(src.template_decl_node);
+    if (Declaration* t = decl(src.specialization_of)) {
+        d.specialization_of = t;
+    }
+    d.specialization_args = node(src.specialization_args);
+    if (src.constraint_expr
+        && src.constraint_expr == src.synthesized_constraint.get()) {
+        d.constraint_expr = d.synthesized_constraint.get();
+    } else {
+        d.constraint_expr = node(src.constraint_expr);
+    }
+    for (auto& p : d.bases) {
+        if (Declaration* t = decl(p)) p = t;
+    }
+    for (auto& p : d.hidden_friends) {
+        if (Declaration* t = decl(p)) p = t;
+    }
+    for (auto& p : d.deduction_guides) p = node(p);
+}
 
 const char* decl_kind_name(DeclKind kind);
 

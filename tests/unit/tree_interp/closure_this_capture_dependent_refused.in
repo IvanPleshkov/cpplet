@@ -1,0 +1,19 @@
+// #870's refusal, pinned as it stands: a lambda that captures `this`
+// AND names `this` in its body keeps the PRIMARY closure inside a
+// class-template instance (the per-instance closure has no `__this`
+// field and its body never went through bind_capture_types'
+// BodyRewriter, so `this` there would denote the CLOSURE). Its body
+// also names `Arg<T>`, which the primary closure — parked at namespace
+// scope — cannot type: the result is a LOUD trap, never a silently
+// wrong value. clang: 42. When the per-instance body rewrite exists
+// this golden flips to a plain 42.
+template <class C> struct Arg { int k = 21; int n() const { return k; } };
+template <class T> struct Ctx {
+    int base = 21;
+    int get() const { return base; }
+    int run() const {
+        auto m = [this]() { Arg<T> z; return z.n() + this->get(); };
+        return m();
+    }
+};
+int main() { Ctx<int> c; return c.run(); }

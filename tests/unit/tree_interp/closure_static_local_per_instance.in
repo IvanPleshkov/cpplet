@@ -1,0 +1,24 @@
+// A `static` local of a lambda inside a template is per SPECIALIZATION:
+// the lambda is a different closure type in `S<int>` and `S<char>`
+// ([expr.prim.lambda.closure]/1, [temp.inst]), so each has its own
+// `operator()` and its own static — even when the body names nothing
+// of the template. The ONE primary closure shared one counter across
+// instances (clang 42, main 50). `lambda_declares_static_local`
+// (instantiate.cpp) gives such a lambda its per-instance closure.
+template <class T> struct S {
+  int bump() { auto l = [] { static int n = 0; return ++n; }; return l(); }
+};
+template <class T> int tick() {
+  auto l = [] { static int c = 100; return ++c; };
+  return l();
+}
+int main() {
+  S<int> a; S<char> b;
+  a.bump(); a.bump(); b.bump();
+  if (a.bump() != 3) return 50;          // S<int>'s counter alone
+  if (b.bump() != 2) return 51;          // S<char>'s counter alone
+  tick<int>(); tick<int>();
+  if (tick<int>() != 103) return 52;
+  if (tick<long>() != 101) return 53;    // a function-template twin
+  return 42;
+}

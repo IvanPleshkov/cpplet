@@ -136,6 +136,33 @@ struct Scope {
         std::string_view name) const;
 };
 
+// The LINK half of the Scope copy contract — the twin of
+// `remap_declaration_links` (declaration.h). `SymbolTable::clone_scope`
+// copies the WHOLE struct (every flag, the module, the TU stamp) and
+// resets its identity (`parent`, `ast_node`, `children`, `by_name`);
+// what is left pointing at the source's world are these links, which a
+// region copy moves onto their twins. `scope` maps a pointer into the
+// copied region to its copy and returns any other pointer unchanged;
+// `decl` answers a region Declaration's twin, null for any other.
+template <class DeclMap, class ScopeMap>
+void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
+                       ScopeMap&& scope) {
+    // A field added to Scope changes this size (the one member whose size
+    // is library-dependent is subtracted): if it is a link, map it below.
+    // Host-toolchain only, as in `remap_declaration_links`.
+#if defined(__clang__) || defined(__GNUC__)
+    static_assert(sizeof(void*) != 8
+                      || sizeof(Scope) - sizeof(decltype(Scope::by_name))
+                             == 168,
+                  "Scope changed: map its new link fields in "
+                  "remap_scope_links, then update this size");
+#endif
+    if (Declaration* t = decl(src.owning_decl)) s.owning_decl = t;
+    for (auto& p : s.using_directives) p = scope(p);
+    s.anon_namespace_scope = scope(src.anon_namespace_scope);
+    s.lambda_enclosing = scope(src.lambda_enclosing);
+}
+
 const char* scope_kind_name(ScopeKind kind);
 
 // C-2 (docs/design/consolidation/instance-aliases.md) — true when `s`
@@ -151,3 +178,10 @@ inline bool scope_inside_template(const Scope* s) {
     }
     return false;
 }
+
+// The hop an UNQUALIFIED lookup takes after a scope (the `lambda_enclosing`
+// edge of a closure class, else `parent`) is NOT offered here on its own:
+// the edge carries three rules (template stop, capture filter,
+// declared-after) and a walker that took the hop without them answered
+// a LATER local class (round 2 of the #1361 family). The hop and its
+// rules are one object, lookup.h `LambdaEdgeWalk`.

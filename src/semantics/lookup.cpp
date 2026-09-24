@@ -770,46 +770,24 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                                             bool& ambiguous_out,
                                             WalkScratch& scratch,
                                             std::uint32_t tu) {
-    // #1397 — true once the walk has crossed a `lambda_enclosing` edge,
-    // i.e. it is now looking at scopes the closure class was HOISTED OUT
-    // OF. A block / function scope found from here on is filtered by
-    // `crossing_needs_capture`; every other scope kind is untouched.
-    bool crossed_lambda = false;
-    SourceLocation lambda_at{};
-    auto next_scope = [&crossed_lambda, &lambda_at](const Scope* s)
-        -> const Scope* {
-        if (s->lambda_enclosing) {
-            crossed_lambda = true;
-            // The closure class scope's node is the synthesized
-            // ClassDecl, stamped with the LambdaExpr's own start.
-            // Innermost crossing wins: a nested closure's lambda sits
-            // inside the outer one's body, so its position is the
-            // tighter bound on both blocks.
-            if (s->ast_node) lambda_at = s->ast_node->start_loc;
-            return s->lambda_enclosing;
-        }
-        return s->parent;
-    };
-    for (const Scope* s = from; s != nullptr; s = next_scope(s)) {
+    // #1397 — the `lambda_enclosing` edge and its three rules (template
+    // stop, capture filter, declared-after) are ONE object shared with
+    // every other by-name walker that crosses it (lookup.h
+    // `LambdaEdgeWalk`). A declaration made inside a TEMPLATE means
+    // something different in every instance, and a hoisted closure is
+    // ONE class living outside the template, never re-substituted — so
+    // without the stop tests/unit/tree_interp/lambda_alias_tparam_target
+    // _not_rebound.in pinned the PRIMARY's `using Clock = T;` and
+    // answered the global `::T` (99) instead of the template argument.
+    LambdaEdgeWalk edge;
+    for (const Scope* s = from; s != nullptr; s = edge.next(s)) {
         const auto* direct = s->find_direct(name);
-        // #1397 — a declaration made inside a TEMPLATE means something
-        // different in every instance, and a hoisted closure is ONE
-        // class living outside the template, never re-substituted. So
-        // the edge stops at the template boundary and the walk resumes
-        // at the enclosing namespace, exactly as before. Without this,
-        // tests/unit/tree_interp/lambda_alias_tparam_target_not_rebound
-        // .in pinned the PRIMARY's `using Clock = T;` and answered the
-        // global `::T` (99) instead of the template argument (3) — a
-        // silent wrong answer where the loud Placeholder used to be.
-        // `scope_inside_template` is C-2's predicate, the same question
-        // `substitute` asks before carrying a pin across that boundary.
-        if (crossed_lambda && scope_inside_template(s)) continue;
-        const bool cap_filter = crossed_lambda && capture_filtered(s);
+        if (edge.skips(s)) continue;
+        const bool cap_filter = edge.filters(s);
         if (cap_filter && direct) {
             bool any_hidden = false;
             for (Declaration* d : *direct) {
-                if (crossing_needs_capture(d)
-                    || declared_after(d, lambda_at)) {
+                if (edge.hides(s, d)) {
                     any_hidden = true;
                     break;
                 }
@@ -817,10 +795,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             if (any_hidden) {
                 scratch.nocap.clear();
                 for (Declaration* d : *direct) {
-                    if (!crossing_needs_capture(d)
-                        && !declared_after(d, lambda_at)) {
-                        scratch.nocap.push_back(d);
-                    }
+                    if (!edge.hides(s, d)) scratch.nocap.push_back(d);
                 }
                 direct = scratch.nocap.empty() ? nullptr
                                                : &scratch.nocap;
@@ -966,13 +941,10 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // name that would need a capture is not reachable either.
         scratch.uni.erase(
             std::remove_if(scratch.uni.begin(), scratch.uni.end(),
-                           [tu, cap_filter, &lambda_at](Declaration* d) {
+                           [tu, cap_filter, &edge, s](Declaration* d) {
                                return is_invisible_dtor_entry(d)
                                       || !visible_in_tu(d, tu)
-                                      || (cap_filter
-                                          && (crossing_needs_capture(d)
-                                              || declared_after(d,
-                                                                lambda_at)));
+                                      || (cap_filter && edge.hides(s, d));
                            }),
             scratch.uni.end());
         if (!scratch.uni.empty()) return &scratch.uni;
@@ -981,6 +953,47 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 }
 
 }  // namespace
+
+// #1397 — the crossing rule of the `lambda_enclosing` edge (lookup.h).
+// The three filters are the file-local predicates above
+// (`crossing_needs_capture`, `capture_filtered`, `declared_after`) and
+// C-2's `scope_inside_template`; this object is the only thing that
+// combines them, for `walk_chain` and for lower_type.cpp's class walk.
+const Scope* LambdaEdgeWalk::next(const Scope* s) {
+    if (s->lambda_enclosing) {
+        crossed_ = true;
+        // The closure class scope's node is the synthesized ClassDecl,
+        // stamped with the LambdaExpr's own start (the primary closure
+        // in lower_lambdas, the per-instance one in instantiate.cpp
+        // `synthesize_for_lambda`).
+        if (s->ast_node) at_ = s->ast_node->start_loc;
+        return s->lambda_enclosing;
+    }
+    return s->parent;
+}
+
+bool LambdaEdgeWalk::skips(const Scope* s) const {
+    return crossed_ && scope_inside_template(s);
+}
+
+bool LambdaEdgeWalk::filters(const Scope* s) const {
+    return crossed_ && capture_filtered(s);
+}
+
+bool LambdaEdgeWalk::hides(const Scope* s, const Declaration* d) const {
+    if (!filters(s)) return false;
+    return crossing_needs_capture(d) || declared_after(d, at_);
+}
+
+bool LambdaEdgeWalk::pin_declared_after(const Scope* from,
+                                        const Declaration* d) {
+    if (!d || !d->owning_scope) return false;
+    for (const Scope* s = from; s != nullptr; s = next(s)) {
+        if (s != d->owning_scope) continue;
+        return filters(s) && declared_after(d, at_);
+    }
+    return false;
+}
 
 // Public thin wrapper over the file-local `collect_from_bases`, for a
 // caller that already holds the class `Declaration` and so never needs

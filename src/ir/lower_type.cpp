@@ -2726,8 +2726,24 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
     if (name.kind == NodeKind::NameRef) {
         const std::string_view nm = name.text;
         const Declaration* walk_hit = nullptr;
+        // The walk follows unqualified lookup's chain, closure edge
+        // included: a lambda body naming `Node` inside `S<long>::run`
+        // means `S<long>::Node`, not a same-named global the closure's
+        // namespace-scope `parent` reaches first. The edge's three rules
+        // — template stop, capture filter, and a declaration written
+        // AFTER the lambda being invisible — are lookup's own
+        // (`LambdaEdgeWalk`, lookup.h), shared with `walk_chain`: without
+        // the third, `[]{ Node n; }` followed by a local `struct Node`
+        // took the LATER local class. This walk cannot just ask
+        // `walk_chain` for the name: it skips NON-type hits (a ctor
+        // registered under its class's name, a same-named variable) and
+        // coalesces a forward declaration with its definition
+        // (`pick_best_class`), where lookup stops at the first bucket.
+        LambdaEdgeWalk edge;
+        std::vector<Declaration*> visible;
         for (const Scope* s = current_scope_ ? current_scope_ : &st_.root();
-             s; s = s->parent) {
+             s; s = edge.next(s)) {
+            if (edge.skips(s)) continue;
             // The injected-class-name is a member of the class
             // ([class.pre]/2) and is checked BEFORE the by-name bucket:
             // a class may not declare a member with its own name, so
@@ -2743,6 +2759,13 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
             }
             const auto* hit = s->find_direct(nm);
             if (!hit) continue;
+            if (edge.filters(s)) {
+                visible.clear();
+                for (Declaration* d : *hit) {
+                    if (!edge.hides(s, d)) visible.push_back(d);
+                }
+                hit = &visible;
+            }
             if (const Declaration* d = pick_best_class(*hit, asking_tu)) {
                 walk_hit = d;
                 break;

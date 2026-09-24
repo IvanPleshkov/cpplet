@@ -30,6 +30,21 @@ public:
                                   DeclKind kind,
                                   Scope* owning_scope,
                                   const Node* ast_node);
+    // A region copy's duplicates (the per-instance closure body,
+    // instantiate.cpp `clone_body_scopes`): the WHOLE struct is copied —
+    // complete by construction, never a field list — and only the
+    // identity is new: `parent` / `owning_scope`, `ast_node`, a fresh
+    // `creation_order`, empty `children` / `by_name` on a scope, and the
+    // Declaration filed in its owning scope's bucket as
+    // `make_declaration` files it. The source's LINKS still point into
+    // the source region; the caller moves them with
+    // `remap_scope_links` / `remap_declaration_links` once every twin
+    // exists.
+    Scope* clone_scope(const Scope& src, Scope* parent,
+                       const Node* ast_node);
+    Declaration* clone_declaration(const Declaration& src,
+                                   Scope* owning_scope,
+                                   const Node* ast_node);
 
     // Index that lets the resolver navigate "this scope-introducing AST
     // node corresponds to that Scope". Used to keep the resolver's

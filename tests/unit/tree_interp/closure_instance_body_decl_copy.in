@@ -1,0 +1,68 @@
+// The per-instance closure's `operator()` body is a COPY of the instance
+// lambda's body, and its Scopes / Declarations are copies too
+// (instantiate.cpp `clone_body_scopes`). Round 1 of the closure-hoist
+// fix copied a Declaration by a hand-picked field list and dropped
+// `enumerator_value`: an unscoped enum local to ANY instance lambda read
+// 0 (clang 42, main 42, round 1 50 silently). Every Declaration and
+// Scope is now copied WHOLE (`SymbolTable::clone_declaration` /
+// `clone_scope`) and only its links are remapped. Each check below reads
+// one thing scope_builder stored on a body-local Declaration or Scope.
+namespace ns { int h() { return 7; } }
+template <int N> struct Box { static int get() { return N; } };
+
+template <class T> struct S {
+  int enums() {
+    // 50: unscoped enumerator value in a capture-less DEPENDENT lambda
+    auto a = [](T x) { enum E { e1 = 2, e2 }; return (int)x + e2; };
+    // 51: enum class enumerator
+    auto b = [](T x) { enum class C { p = 3, q = 9 }; return (int)x + (int)C::q; };
+    // 52: a local enumerator as a TEMPLATE ARGUMENT
+    auto c = [] { enum { v = 5 }; return Box<v>::get() + (int)sizeof(T); };
+    // 53: capture route, local enum TYPE used to declare a local
+    int base = 1;
+    auto d = [base] { enum K { k0 = 10, k1 }; K kk = k1; return (int)kk + base; };
+    if (a(T(4)) != 7) return 50;
+    if (b(T(2)) != 11) return 51;
+    if (c() != 5 + (int)sizeof(T)) return 52;
+    if (d() != 12) return 53;
+    return 0;
+  }
+  int scopes() {
+    // 54: a using-directive inside the lambda body (a Scope field)
+    auto a = [] { using namespace ns; return h() + (int)sizeof(T); };
+    // 55: a local class with a STATIC member function and a const method
+    auto b = [](T x) {
+      struct L { static int s() { return 2; } int c() const { return 3; } };
+      L l; return L::s() + l.c() + (int)x;
+    };
+    if (a() != 7 + (int)sizeof(T)) return 54;
+    if (b(T(1)) != 6) return 55;
+    return 0;
+  }
+  int out_of_line();
+};
+
+// 56: an out-of-line member definition, capturing lambda, local enum
+template <class T> int S<T>::out_of_line() {
+  int b = 0;
+  auto l = [b] { enum { q = 5 }; return q + b + (int)sizeof(T); };
+  return l();
+}
+
+// 57: a function template, capture route (the review's k2)
+template <class T> int f(T t) {
+  auto l = [t] { enum { q = 5 }; return q + (int)t; };
+  return l();
+}
+
+int main() {
+  S<int> si; S<char> sc;
+  if (int r = si.enums()) return r;
+  if (int r = sc.enums()) return r;
+  if (int r = si.scopes()) return r;
+  if (int r = sc.scopes()) return r;
+  if (si.out_of_line() != 9) return 56;
+  if (sc.out_of_line() != 6) return 56;
+  if (f(37) != 42) return 57;
+  return 42;
+}

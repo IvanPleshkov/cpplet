@@ -3651,6 +3651,345 @@ bool params_name_function_local_class(const Node& le) {
     return found;
 }
 
+// The closure-hoist root (#1431 / #1432 / #1404 family, run/local
+// c6f2rv-*) — does a CAPTURE-LESS lambda of this instance need its
+// own closure class? The question is one of DEPENDENCE, not of
+// capture shape. `lower_lambdas` runs before `instantiate_all`, so
+// every lambda owns exactly ONE closure `__lambda_N`, built from the
+// PRIMARY template's text and parked at namespace scope — outside the
+// TemplateDecl, where the enclosing template's parameters, its
+// injected-class-name and its members do not exist. That closure is
+// a faithful stand-in for every specialization's closure exactly when
+// the lambda names NOTHING that belongs to the enclosing template: a
+// body `Arg<T> z;` (T unresolvable at namespace scope), `Arg<Ctx>`
+// (the injected-class-name means `Ctx<int>` in the instance and the
+// bare class template at namespace scope — a decoy instance keyed on
+// the primary's name), a member type / static member / local class of
+// the template (a different entity per specialization, #1367) — each
+// of those is a different closure per instance ([temp.inst]: the
+// lambda's type is instantiated with its enclosing specialization),
+// and the shared primary closure cannot carry more than one.
+//
+// The answer is read from the PRIMARY LambdaExpr, the one inside
+// `pattern` (the TemplateDecl this instance was substituted from),
+// found by the closure tag `lower_lambdas` wrote into `text` —
+// substitution copies the tag verbatim and nothing renames it before
+// this pass. The primary is the only copy where the question still
+// has its answer: in the instance the names are already concrete,
+// and the closure's own copy was resolved at namespace scope. A
+// lambda depends on the enclosing template when any NameRef in its
+// signature or body (nested lambdas included — an inner lambda runs
+// from the outer's `operator()`, so the outer must be per-instance
+// for the inner's per-instance closure to be reachable at all)
+//   (1) is `is_dependent` (a template parameter of any enclosing
+//       template, or a name found only through one), or
+//   (2) resolves to a declaration whose AST node lies inside
+//       `pattern` but outside the lambda itself — the template's
+//       injected-class-name, its members, its parameters' scope, a
+//       class or alias local to its body, or
+//   (3) is not pinned at all, in a lookup position, and spells a name
+//       the template declares in a scope ENCLOSING the lambda
+//       (`collect_enclosing_template_names`) — the primary left it
+//       unresolved (an NSDMI initializer of a class template with a
+//       user-declared constructor), the instance will not.
+// A lambda that names only its own parameters/locals, namespace-scope
+// entities and builtins keeps the ONE shared closure (no per-instance
+// copies — the independent case stays one class, by design).
+//
+// Why not (b) "every LambdaExpr of an instance gets its own closure":
+// the per-instance synthesis is a SUBSET of `build_closure_class` —
+// it does not rebuild an explicit template-parameter list, a
+// `static` call operator or an explicit object parameter — so routing
+// every independent lambda through it would regress shapes the
+// primary closure runs correctly today (std/ is full of capture-less
+// `[](auto&&…)` / `[]<class U>` lambdas inside templates), and it
+// multiplies closure classes by the instance count for no gain.
+const Node* find_primary_lambda(const Node& pattern,
+                                 std::string_view tag) {
+    if (pattern.kind == NodeKind::LambdaExpr && pattern.text == tag) {
+        return &pattern;
+    }
+    for (const auto& c : pattern.children) {
+        if (!c) continue;
+        if (const Node* hit = find_primary_lambda(*c, tag)) return hit;
+    }
+    return nullptr;
+}
+
+void collect_subtree_nodes(const Node& n,
+                           std::unordered_set<const Node*>& out) {
+    out.insert(&n);
+    for (const auto& c : n.children) {
+        if (c) collect_subtree_nodes(*c, out);
+    }
+}
+
+// The capability limits of `synthesize_for_lambda` (see above): a
+// lambda it cannot rebuild keeps the primary closure — unchanged
+// behaviour, not a silent new one.
+bool synthesis_can_rebuild(const Node& le) {
+    if (le.keyword_id == KeywordId::Static) return false;
+    for (const auto& c : le.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::TemplateParamList) return false;
+        if (c->kind == NodeKind::ParamList) {
+            if (!c->children.empty() && c->children.front()
+                && c->children.front()->kind == NodeKind::ParamDecl
+                && c->children.front()->keyword_id == KeywordId::This) {
+                return false;
+            }
+            break;
+        }
+    }
+    return true;
+}
+
+// The names the enclosing template declares in the scopes that ENCLOSE
+// the lambda (the ancestors of `primary_le` inside `pattern` that own a
+// Scope: template-parameter scope, class scope, function and block
+// scopes), plus the name of every enclosing class — its
+// injected-class-name.
+void collect_enclosing_template_names(
+        SymbolTable& st, const Node& pattern, const Node& primary_le,
+        std::unordered_set<std::string_view>& out) {
+    std::vector<const Node*> path;
+    std::function<bool(const Node&)> find = [&](const Node& n) -> bool {
+        if (&n == &primary_le) return true;
+        path.push_back(&n);
+        for (const auto& c : n.children) {
+            if (c && find(*c)) return true;
+        }
+        path.pop_back();
+        return false;
+    };
+    if (!find(pattern)) return;
+    for (const Node* a : path) {
+        if (Scope* s = st.scope_for(a); s && s->ast_node == a) {
+            for (const auto& kv : s->by_name) out.insert(kv.first);
+        }
+        if (a->kind == NodeKind::ClassDecl && !a->children.empty()
+            && a->children[0]
+            && a->children[0]->kind == NodeKind::NameRef) {
+            out.insert(a->children[0]->text);
+        }
+    }
+}
+
+bool lambda_depends_on_enclosing_template(
+        const Node& primary_le,
+        const std::unordered_set<const Node*>& pattern_nodes,
+        const std::unordered_set<std::string_view>& enclosing_names) {
+    std::unordered_set<const Node*> own;
+    collect_subtree_nodes(primary_le, own);
+    bool found = false;
+    // `lookup_position` is false for a slot resolved against something
+    // other than the enclosing scopes: the member name of a member
+    // access, a non-first component of a qualified name.
+    std::function<void(const Node&, bool)> scan =
+        [&](const Node& n, bool lookup_position) {
+        if (found) return;
+        if (n.kind == NodeKind::NameRef) {
+            if (n.is_dependent) { found = true; return; }
+            const Declaration* d = n.resolved_decl;
+            if (d && d->ast_node && pattern_nodes.count(d->ast_node)
+                && !own.count(d->ast_node)) {
+                found = true;
+                return;
+            }
+            // (3) Not pinned at all, yet the enclosing template
+            // declares the name around the lambda: an NSDMI of a class
+            // template with a user-declared constructor leaves its
+            // initializer unresolved in the primary (`Arg<Ctx>` there
+            // is a bare `NameRef Ctx`), and the instance resolves it
+            // to the specialization.
+            if (!d && lookup_position && enclosing_names.count(n.text)) {
+                found = true;
+                return;
+            }
+        }
+        const bool member_access = n.kind == NodeKind::MemberAccess;
+        const bool qualified = n.kind == NodeKind::QualifiedName;
+        // A declarator's own name is a DEFINING position, not a use.
+        const bool declares = n.kind == NodeKind::VarDecl
+            || n.kind == NodeKind::ParamDecl;
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            if (!n.children[i]) continue;
+            bool lp = true;
+            if (member_access && i == 1) lp = false;
+            if (qualified && i > 0) lp = false;
+            if (declares && i == 1) lp = false;
+            scan(*n.children[i], lp);
+        }
+    };
+    for (const auto& c : primary_le.children) {
+        if (!c || c->kind == NodeKind::CaptureList) continue;
+        scan(*c, true);
+    }
+    return found;
+}
+
+// A `static` / `thread_local` local of the lambda body (nested lambdas
+// included) is an entity of the closure's `operator()`, and a lambda
+// inside a template is a DIFFERENT closure type in every specialization
+// ([temp.inst] — the lambda is instantiated with its enclosing
+// specialization, [expr.prim.lambda.closure]/1 a unique type each), so
+// each instance owns its own static even when nothing in the body names
+// the template. The ONE primary closure would share one counter across
+// `S<int>` and `S<char>`. Read from the primary's own scopes
+// (scope_builder's `is_static_local`), not from the modifier spelling.
+bool lambda_declares_static_local(SymbolTable& st, const Node& primary_le) {
+    bool found = false;
+    std::function<void(const Node&)> walk = [&](const Node& n) {
+        if (found) return;
+        if (Scope* s = st.scope_for(&n); s && s->ast_node == &n) {
+            for (const auto& kv : s->by_name) {
+                for (const Declaration* d : kv.second) {
+                    if (d && d->is_static_local) { found = true; return; }
+                }
+            }
+        }
+        for (const auto& c : n.children) {
+            if (c) walk(*c);
+        }
+    };
+    walk(primary_le);
+    return found;
+}
+
+// The per-instance `operator()` body is a DEEP COPY of the instance
+// LambdaExpr's body, and a deep copy keeps every `resolved_decl` —
+// so a NameRef naming a local of the lambda body (`Arg<T> z; z.n()`)
+// still pointed at the Declaration of the ORIGINAL body's VarDecl,
+// a node that is not in this function. The lowerer binds a local by
+// its Declaration's AST node, found no slot for it in `operator()`,
+// and lowered every use to `<untyped>` / "ambiguous or unresolved
+// name: z" — for EVERY per-instance closure, capturing ones
+// included (CB-189(c) never had a body local that was used).
+// The copy needs what scope_builder gives any function body: one
+// Scope per scope-introducing node, re-parented onto the copy, and
+// one Declaration per name declared there, over the COPY's node;
+// then every pin into the original body is moved onto its twin.
+// Structure is identical by construction (deep_copy), so the walk
+// pairs nodes by position.
+// The Scopes and Declarations are copied WHOLE (`SymbolTable::
+// clone_scope` / `clone_declaration`: the struct's own copy, complete by
+// construction — round 1 copied a hand-picked field list and dropped
+// `enumerator_value`, so `enum { q = 5 }; return q;` read 0 in every
+// instance lambda), then every LINK into the original body — a node, a
+// Declaration or a Scope of the region — is moved onto its twin by the
+// struct's own list (`remap_scope_links` / `remap_declaration_links`,
+// next to each struct, pinned by a sizeof check so a new field cannot be
+// forgotten). A link OUT of the region (an enclosing class, a namespace
+// Declaration) is kept.
+void clone_body_scopes(SymbolTable& st, const Node& orig, Node& copy,
+                       Scope* outer) {
+    std::unordered_map<const Node*, Node*> node_map;
+    std::function<void(const Node&, Node&)> pair =
+        [&](const Node& o, Node& c) {
+        node_map[&o] = &c;
+        const std::size_t k = std::min(o.children.size(),
+                                       c.children.size());
+        for (std::size_t i = 0; i < k; ++i) {
+            if (o.children[i] && c.children[i]) {
+                pair(*o.children[i], *c.children[i]);
+            }
+        }
+    };
+    pair(orig, copy);
+    std::unordered_map<const Scope*, Scope*> scope_map;
+    std::unordered_map<const Declaration*, Declaration*> decl_map;
+    std::vector<std::pair<const Scope*, Scope*>> order;
+    // Pre-order, so a parent scope is cloned before its children.
+    std::function<void(const Node&)> clone_scopes = [&](const Node& o) {
+        Scope* s = st.scope_for(&o);
+        if (s && s->ast_node == &o && !scope_map.count(s)) {
+            auto pit = scope_map.find(s->parent);
+            Scope* parent = pit != scope_map.end() ? pit->second : outer;
+            Node* c = node_map[&o];
+            Scope* ns = st.clone_scope(*s, parent, c);
+            st.bind_node_scope(c, ns);
+            scope_map[s] = ns;
+            order.push_back({s, ns});
+        }
+        for (const auto& ch : o.children) {
+            if (ch) clone_scopes(*ch);
+        }
+    };
+    clone_scopes(orig);
+    std::vector<std::pair<const Declaration*, Declaration*>> decl_order;
+    for (auto& [os, ns] : order) {
+        for (const auto& [nm, decls] : os->by_name) {
+            for (const Declaration* d : decls) {
+                if (!d || !d->ast_node) continue;
+                auto nit = node_map.find(d->ast_node);
+                if (nit == node_map.end()) continue;
+                Declaration* nd =
+                    st.clone_declaration(*d, ns, nit->second);
+                decl_map[d] = nd;
+                decl_order.push_back({d, nd});
+            }
+        }
+    }
+    auto map_node = [&](const Node* n) -> const Node* {
+        auto it = node_map.find(n);
+        return it != node_map.end() ? it->second : n;
+    };
+    // A region Declaration's twin, null for any other (the link stays).
+    auto twin_decl = [&](const Declaration* d) -> Declaration* {
+        auto it = decl_map.find(d);
+        return it != decl_map.end() ? it->second : nullptr;
+    };
+    auto map_scope = [&](Scope* s) -> Scope* {
+        auto it = scope_map.find(s);
+        return it != scope_map.end() ? it->second : s;
+    };
+    for (auto& [os, ns] : order) {
+        remap_scope_links(*ns, *os, twin_decl, map_scope);
+    }
+    for (auto& [od, nd] : decl_order) {
+        remap_declaration_links(*nd, *od, map_node, twin_decl,
+                                map_scope);
+    }
+    // Every pin into the region moves onto its twin. A pin OUT of the
+    // region was made by the instance resolver on the INLINE LambdaExpr,
+    // whose body it resolved through plain parents — no closure edge, so
+    // no [basic.scope.pdecl] on the instance's blocks: `[]{ Node n; };
+    // struct Node {…};` pinned `Node` to the LATER local class, and this
+    // copy is what lowers (the primary closure, which main lowered, was
+    // resolved through the edge and was right). Such a pin is re-derived
+    // by lookup itself from the copy's own scope, i.e. across the edge
+    // with all its rules (`LambdaEdgeWalk`, lookup.h): one candidate is
+    // the answer, anything else leaves the name unpinned for the later
+    // rounds rather than naming a declaration the lambda cannot see.
+    std::function<void(Node&, Scope*)> repin = [&](Node& n, Scope* cur) {
+        if (Scope* own = st.scope_for(&n)) {
+            if (own->ast_node == &n) cur = own;
+        }
+        if (n.resolved_decl) {
+            auto it = decl_map.find(n.resolved_decl);
+            if (it != decl_map.end()) {
+                n.resolved_decl = it->second;
+            } else if (n.kind == NodeKind::NameRef && cur) {
+                LambdaEdgeWalk edge;
+                if (edge.pin_declared_after(cur, n.resolved_decl)) {
+                    LookupRequest req;
+                    req.path.push_back(n.text);
+                    req.from_scope = cur;
+                    req.tu = n.tu_index;
+                    LookupResult r = lookup(st, req);
+                    n.resolved_decl = r.candidates.size() == 1
+                                          ? r.candidates.front()
+                                          : nullptr;
+                }
+            }
+        }
+        for (auto& ch : n.children) {
+            if (ch) repin(*ch, cur);
+        }
+    };
+    repin(copy, outer);
+}
+
 // Synthesize a per-instance closure class for one pack-capture
 // LambdaExpr. The instance tree already has the substituted body
 // (the `(xs + ...)` fold is expanded; `xs` names point at outer
@@ -3661,6 +4000,26 @@ bool params_name_function_local_class(const Node& le) {
 // accesses uniformly.
 //
 // Returns true when the LambdaExpr was rewritten, false otherwise.
+// The innermost scope of `root` (an instance tree) that encloses `le`:
+// the nearest proper ancestor of the LambdaExpr that owns a bound Scope.
+// Null when none is bound (the edge is then simply absent).
+Scope* instance_enclosing_scope(SymbolTable& st, const Node& root,
+                                const Node& le) {
+    Scope* found = nullptr;
+    std::function<bool(const Node&, Scope*)> walk =
+        [&](const Node& n, Scope* inner) -> bool {
+        if (&n == &le) { found = inner; return true; }
+        Scope* s = st.scope_for(&n);
+        if (s && s->ast_node == &n) inner = s;
+        for (const auto& c : n.children) {
+            if (c && walk(*c, inner)) return true;
+        }
+        return false;
+    };
+    walk(root, nullptr);
+    return found;
+}
+
 bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                               int& fresh_id,
                               bool sig_needs_instance = false) {
@@ -3803,6 +4162,22 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                                          &st.root(),
                                          class_decl.get());
     st.bind_node_scope(class_decl.get(), class_scope);
+    // [expr.prim.lambda.closure]/2 + [basic.lookup.unqual]: the lambda
+    // body is in the scope the lambda was WRITTEN in — here, inside THIS
+    // instance (the member function of `S<int>`, the body of `f<int>`),
+    // so an unqualified name the body does not declare continues outward
+    // from there: the instance's blocks, its class (a static member, a
+    // member type, an enumerator shadowing a same-named global), then
+    // the namespace. The class is registered at namespace scope (its
+    // `parent`), exactly like the primary closure `lower_lambdas` parks
+    // there, and the primary gets the same edge from scope_builder
+    // (#1397, `Scope::lambda_enclosing`); lookup crosses it with the
+    // capture filter — an automatic local or parameter that would need a
+    // capture stays unreachable (the field, one scope earlier, is what a
+    // capture names), and a declaration written after the lambda is not
+    // seen. Without the edge the walk went body → closure → namespace,
+    // and a member that shadows a global silently bound the GLOBAL.
+    class_scope->lambda_enclosing = instance_enclosing_scope(st, root, le);
 
     // One VarDecl field per capture entry, named identically. Type
     // slot is a deep-copy of the source param's declared type.
@@ -4081,9 +4456,11 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // Block so the source AST keeps its arity, but lowering reads
     // the closure class's operator() body anyway.
     NodePtr op_body;
+    const Node* orig_body = nullptr;
     if (!le.children.empty() && le.children.back()
         && le.children.back()->kind == NodeKind::Block) {
-        op_body = deep_copy(*le.children.back());
+        orig_body = le.children.back().get();
+        op_body = deep_copy(*orig_body);
     }
     if (!op_body) return false;
 
@@ -4144,11 +4521,31 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                                               // by default (no `mutable`).
     op_fd->start_loc = le.start_loc;
     op_fd->end_loc = le.end_loc;
-    auto ret_t = std::make_unique<Node>();
-    ret_t->kind = NodeKind::BuiltinType;
-    ret_t->keyword_id = KeywordId::Auto;
-    ret_t->start_loc = le.start_loc;
-    ret_t->end_loc = le.end_loc;
+    // The explicit return type (`[]() -> long`) rides along, as in
+    // build_closure_class (lower_lambdas.cpp `inspect_lambda`: the
+    // node between the ParamList and the body). It used to be
+    // dropped for `auto`, so `[t]() -> long { return t; }` in a
+    // template instance returned `int`.
+    const Node* explicit_ret = nullptr;
+    for (std::size_t i = 1; i + 1 < le.children.size(); ++i) {
+        if (le.children[i]
+            && le.children[i]->kind == NodeKind::ParamList) {
+            if (i + 2 < le.children.size() && le.children[i + 1]) {
+                explicit_ret = le.children[i + 1].get();
+            }
+            break;
+        }
+    }
+    NodePtr ret_t;
+    if (explicit_ret) {
+        ret_t = deep_copy(*explicit_ret);
+    } else {
+        ret_t = std::make_unique<Node>();
+        ret_t->kind = NodeKind::BuiltinType;
+        ret_t->keyword_id = KeywordId::Auto;
+        ret_t->start_loc = le.start_loc;
+        ret_t->end_loc = le.end_loc;
+    }
     op_fd->children.push_back(std::move(ret_t));
     auto op_name = std::make_unique<Node>();
     op_name->kind = NodeKind::OperatorName;
@@ -4221,9 +4618,20 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             && op_fd_for_decl->children.back()->kind
                  == NodeKind::Block) {
             Node* block = op_fd_for_decl->children.back().get();
-            Scope* block_scope = st.make_scope(ScopeKind::Block,
-                                                 fn_scope, block);
-            st.bind_node_scope(block, block_scope);
+            // The body's locals get Declarations over the COPY
+            // (`clone_body_scopes`). Only where the copy is still
+            // node-for-node the original: the pack-init route above
+            // re-substituted the body and changed its shape.
+            Scope* orig_scope = orig_body ? st.scope_for(orig_body)
+                                          : nullptr;
+            if (orig_scope && orig_scope->ast_node == orig_body
+                && pack_init_field_name.empty()) {
+                clone_body_scopes(st, *orig_body, *block, fn_scope);
+            } else {
+                Scope* block_scope = st.make_scope(ScopeKind::Block,
+                                                     fn_scope, block);
+                st.bind_node_scope(block, block_scope);
+            }
         }
         // #570 — register the copied params as Variable declarations
         // in fn_scope (what scope_builder does for normal methods),
@@ -4298,8 +4706,19 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
 // instead of `__lambda_0_0...`, breaking N-processes bit-identity.
 int g_pack_closure_fresh_id = 0;
 
-void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
+void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
+                                      const Node* pattern) {
     int& fresh_id = g_pack_closure_fresh_id;
+    // The pattern's node set, built on the first capture-less
+    // candidate only (most instances have none) — the dependence
+    // detector's "declared inside the enclosing template" test.
+    std::unordered_set<const Node*> pattern_nodes;
+    bool pattern_nodes_built = false;
+    // Nesting depth of TemplateDecls strictly INSIDE this instance
+    // (a member template of a class instance): a lambda there is
+    // still in a dependent context and gets its per-instance closure
+    // when THAT template is instantiated, with its own pattern.
+    int inner_template_depth = 0;
     // Walk a copy-list of pointers — `synthesize_for_lambda` adds
     // ClassDecls to `root.children`, and mutating during iteration
     // is unsafe. We scan first into `pending`, then process.
@@ -4308,6 +4727,9 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
     struct Pending { Node* le; bool sig_only; };
     std::vector<Pending> pending;
     std::function<void(Node&)> visit = [&](Node& n) {
+        // Pushed AFTER the children are visited (post-order), below.
+        bool push_self = false;
+        bool self_sig_only = false;
         if (n.kind == NodeKind::LambdaExpr) {
             if (!n.children.empty()
                 && n.children[0]
@@ -4473,14 +4895,57 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
                     has_pack_shape = true;
                     sig_only = true;
                 }
+                // The closure-hoist root — a capture-less lambda
+                // whose signature or body DEPENDS on the enclosing
+                // template (`lambda_depends_on_enclosing_template`).
+                // Same literal-empty-capture-list gate as #1390, for
+                // the same reason: #870's refusal needs a `this`
+                // capture and is never undone here.
+                if (!has_pack_shape && pattern
+                    && inner_template_depth == 0
+                    && n.children[0]->children.empty()
+                    && !n.text.empty()
+                    && synthesis_can_rebuild(n)) {
+                    if (const Node* primary =
+                            find_primary_lambda(*pattern, n.text)) {
+                        if (!pattern_nodes_built) {
+                            collect_subtree_nodes(*pattern,
+                                                  pattern_nodes);
+                            pattern_nodes_built = true;
+                        }
+                        std::unordered_set<std::string_view> names;
+                        collect_enclosing_template_names(
+                            st, *pattern, *primary, names);
+                        if (lambda_depends_on_enclosing_template(
+                                *primary, pattern_nodes, names)
+                            || lambda_declares_static_local(st,
+                                                            *primary)) {
+                            has_pack_shape = true;
+                            sig_only = true;
+                        }
+                    }
+                }
                 if (has_pack_shape) {
-                    pending.push_back({&n, sig_only});
+                    push_self = true;
+                    self_sig_only = sig_only;
                 }
             }
         }
+        const bool inner_td =
+            n.kind == NodeKind::TemplateDecl && &n != &root;
+        if (inner_td) ++inner_template_depth;
         for (auto& c : n.children) {
             if (c) visit(*c);
         }
+        if (inner_td) --inner_template_depth;
+        // POST-order — a nested lambda before the one enclosing it (the
+        // order `lower_lambdas` tags them in, for the same reason),
+        // siblings in source order: `synthesize_for_lambda` DEEP-COPIES
+        // the lambda's body into the new `operator()`, so an enclosing
+        // lambda processed first would copy the nested LambdaExpr still
+        // tagged with the primary closure, and the nested per-instance
+        // closure would be built for the dead original body instead.
+        if (push_self) pending.push_back({&n, self_sig_only});
     };
     visit(root);
     for (const Pending& pend : pending) {
@@ -6188,7 +6653,15 @@ Instance* materialize_one(const Node& template_decl,
     // now synthesize a per-instance closure class with N concrete
     // fields, repoint the body's NameRefs at those fields, and
     // retag the LambdaExpr.
-    synthesize_pack_capture_closures(st, *inst->tree);
+    // The pattern the dependence detector reads is the one this
+    // instance was SUBSTITUTED FROM: the primary's TemplateDecl, or —
+    // when a partial specialisation matched — the spec's own body
+    // (`body_source`), whose lambdas `lower_lambdas` tagged separately.
+    // Reading the primary there found no lambda with the spec's tag, and
+    // a dependent lambda in a partial-spec member kept the primary
+    // closure (`sizeof: type unresolved`).
+    synthesize_pack_capture_closures(
+        st, *inst->tree, spec_match.spec ? body_source : &template_decl);
 
     return inst;
 }

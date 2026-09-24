@@ -1,0 +1,47 @@
+// The per-instance closure (`synthesize_for_lambda`) DEEP-COPIES the
+// lambda body into its `operator()`; the copy's locals must be declared
+// over the COPY, or every use of a body local lowers to
+// "ambiguous or unresolved name" / `<untyped>` — capturing lambdas
+// included. And its explicit return type must ride along.
+// 42 = every check passed; 50+ numbers the failing check.
+template <class C> struct Arg {
+    int k = 21;
+    int n() const { return k; }
+};
+struct P { int k = 20; int n() const { return k; } };
+
+template <class T> int scalar_local(T t) {
+    auto g = [t]() { int z = t; P p; return z + p.n(); };
+    return g();
+}
+template <class T> int dependent_local(T t) {
+    auto g = [t]() { Arg<T> z; return z.n() + t; };
+    return g();
+}
+template <class T> int nested_block(T t) {
+    auto g = [&t]() {
+        int acc = 0;
+        for (int i = 0; i < 3; ++i) { int step = t; acc += step; }
+        { Arg<T> inner; acc += inner.n(); }
+        return acc;
+    };
+    return g();
+}
+template <class T> long explicit_ret(T t) {
+    auto h = [t]() -> long { return t; };
+    return (long)sizeof(h());
+}
+template <class T> int generic_capture(T t) {
+    auto g = [t](auto x) { auto s = t + x; return s; };
+    return g(1);
+}
+
+int main() {
+    if (scalar_local(22) != 42) return 50;
+    if (dependent_local(21) != 42) return 51;
+    if (dependent_local('\1') != 22) return 52;
+    if (nested_block(7) != 42) return 53;
+    if (explicit_ret(1) != (long)sizeof(long)) return 54;
+    if (generic_capture(41) != 42) return 55;
+    return 42;
+}
