@@ -1,0 +1,36 @@
+// #1487 — `std::function<R(std::size_t)>` with an ALIAS parameter (and
+// a class-template return) parsed as a CallExpr, so no
+// `function<…>` instance was filed and the variable was untyped; the
+// shape of `std::function<IrNodePtr(std::size_t)> forward` in cpplet's
+// own src/ir/lower_collect.cpp.
+#include <functional>
+#include <memory>
+#include <cstddef>
+#include <string>
+
+struct Nd { int v; };
+using Sz = unsigned long;
+namespace q { using sz = decltype(sizeof(0)); }
+
+int main() {
+    std::function<std::unique_ptr<Nd>(std::size_t)> g;
+    if (g) return 50;                                     // 50: empty
+    g = [](std::size_t n) { return std::make_unique<Nd>(Nd{ static_cast<int>(n) }); };
+    if (!g) return 51;                                    // 51: assigned
+    std::unique_ptr<Nd> p = g(40);
+    if (!p || p->v != 40) return 52;                      // 52: call result
+    std::function<std::unique_ptr<Nd>(Sz)> h = g;
+    if (h(41)->v != 41) return 53;                        // 53: user alias
+    std::function<Sz(q::sz)> twice = [](q::sz n) { return n * 2; };
+    if (twice(21) != 42) return 54;                       // 54: alias return
+    std::function<std::unique_ptr<Nd>(std::size_t)>* fp = &g;
+    if ((*fp)(2)->v != 2) return 55;                      // 55: address-of
+    // An alias NAME mixed with a declarator-built type (#1487 r2).
+    // (A KEYWORD head, `std::function<void(Sz, const std::string&)>`,
+    // is a separate parser gap — the list never becomes a ParamList.)
+    Sz seen = 0;
+    std::function<Sz(Sz, const std::string&)> put =
+        [&seen](Sz k, const std::string& s) { return seen = k + s.size(); };
+    if (put(40, "ab") != 42 || seen != 42) return 56;     // 56: mixed list
+    return 42;
+}

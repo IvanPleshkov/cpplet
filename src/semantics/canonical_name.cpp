@@ -2371,12 +2371,33 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // for function-pointer template args (`Holder<int(*)(int)>`
             // keys against `Holder<int(int)*>` consistently).
             // CB-129.
+            //
+            // #1487 — the return type and every parameter type are
+            // ARGUMENT-like positions of the type identity: they go
+            // through the same CB-212 / #1313 reduction a template
+            // argument does (`spell_arg_via_hook`), so an alias that
+            // only the ENVIRONMENT can reduce (`std::size_t` =
+            // `decltype(sizeof(0))`, an alias-template
+            // specialization) spells the same identity it spells as a
+            // class-template argument.
             if (n.children.empty()) return false;
-            if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            if (!spell_arg_via_hook(*n.children[0], out, c, pos)) return false;
             out += '(';
             if (n.children.size() >= 2 && n.children[1]
                 && n.children[1]->kind == NodeKind::ParamList) {
                 const Node& params = *n.children[1];
+                // [dcl.fct]/4 — a SOLE unnamed `void` parameter is the
+                // empty list: `R(void)` and `R()` are ONE type (#1487
+                // r2), so they spell one key.
+                const Node* p0 = params.children.size() == 1
+                    ? params.children[0].get() : nullptr;
+                if (p0 && p0->kind == NodeKind::ParamDecl
+                    && p0->children.size() == 1 && p0->children[0]
+                    && p0->children[0]->kind == NodeKind::BuiltinType
+                    && p0->children[0]->keyword_id == KeywordId::Void) {
+                    out += ')';
+                    return true;
+                }
                 bool first = true;
                 for (const auto& pc : params.children) {
                     if (!pc) continue;
@@ -2384,7 +2405,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     if (pc->children.empty() || !pc->children[0]) continue;
                     if (!first) out += ", ";
                     first = false;
-                    if (!spell_impl(*pc->children[0], out, c, pos)) {
+                    if (!spell_arg_via_hook(*pc->children[0], out, c, pos)) {
                         return false;
                     }
                 }

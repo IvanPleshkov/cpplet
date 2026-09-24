@@ -186,6 +186,42 @@ void resolve_one(Node& amb, Scope* current, const SymbolTable& st) {
     // Unknown Ambiguous shape — leave alone.
 }
 
+// Does `n` — a bare / qualified name or a template-id — name a TYPE
+// from `current`? The one datum both readings of the slot hinge on.
+bool names_type_only(const Node& n, Scope* current, const SymbolTable& st) {
+    if (n.kind != NodeKind::NameRef
+        && n.kind != NodeKind::QualifiedName
+        && n.kind != NodeKind::TemplateId) return false;
+    auto path = path_of(n);
+    if (path.empty()) return false;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = n.tu_index;   // #798: the argument is this TU's text
+    apply_global_qualifier(st, n, req);   // #1253
+    LookupResult res = lookup(st, req);
+    return res.found_any() && !res.is_ambiguous && res.is_type_only();
+}
+
+// #1487 r2 — a TYPE NODE the parser already built (`Sz*`, `const Sz&`,
+// `int`, `Sz[3]`, `R(*)(A)`, `decltype(e)`) cannot be an expression at
+// all, so as an operand of `R(…)` it is type evidence with no lookup
+// needed: `std::function<void(Sz, const std::string&)>` mixes an alias
+// NAME with a declarator-built type, and a list the parser left as an
+// `ArgList` holding a `ReferenceType` has no call reading to protect.
+bool is_type_node(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::BuiltinType:   case NodeKind::PointerType:
+        case NodeKind::MemberPointerType: case NodeKind::ReferenceType:
+        case NodeKind::ArrayType:     case NodeKind::QualifiedType:
+        case NodeKind::FunctionType:  case NodeKind::DecltypeExpr:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // #1311 — [temp.arg]/3: "In a template-argument, an ambiguity between
 // a type-id and an expression is resolved to a type-id, regardless of
 // the form of the corresponding template-parameter."
@@ -214,6 +250,20 @@ void resolve_one(Node& amb, Scope* current, const SymbolTable& st) {
 // parameter's own form is. Head names a function (`Buf<compute()>`, the
 // NTTP shape guard (d) exists to protect) → `is_type_only()` is false
 // and the call reading stands untouched.
+//
+// #1487 — the same slot with a NON-empty list whose every element is a
+// bare NAME: `std::function<IrNodePtr(std::size_t)>`, `W<Nd(Sz)>`. The
+// strict composer declines a sole NameRef / QualifiedName on purpose
+// (guard (e), func_pointer.cpp: `f(m < a, fn(x) > b)` is the same three
+// slots), and `func-call` then claims `R(Name)` in the main fixpoint —
+// so only a parameter spelled by a keyword (`(unsigned long)`) or a
+// declarator (`(T*)`) ever folded, and an ALIAS parameter (`size_t`, a
+// user `using Sz = …`) left an expression in a TYPE slot: no key, no
+// instance, an untyped local. The rule is the niladic one's: with a
+// TYPE head, `R(A…)` can be an expression only as a functional cast,
+// whose operands are values; when every operand names a TYPE too, the
+// type-id is the only reading (and the one [temp.arg]/3 picks). One
+// VALUE operand (`Buf<T(n)>`, a functional-cast NTTP) keeps the call.
 bool try_functype_template_arg(Node& call, Scope* current,
                                const SymbolTable& st) {
     if (call.kind != NodeKind::CallExpr) return false;
@@ -222,32 +272,34 @@ bool try_functype_template_arg(Node& call, Scope* current,
     Node* args = call.children[1].get();
     if (!head || !args) return false;
     if (args->kind != NodeKind::ArgList) return false;
-    // Only the niladic form is ambiguous at all — anything with an
-    // argument already reads as a parameter list to the parser.
-    for (const auto& c : args->children) if (c) return false;
-    if (head->kind != NodeKind::NameRef
-        && head->kind != NodeKind::QualifiedName
-        && head->kind != NodeKind::TemplateId) return false;
-
-    auto path = path_of(*head);
-    if (path.empty()) return false;
-
-    LookupRequest req;
-    req.path = std::move(path);
-    req.from_scope = current;
-    req.kind = LookupKind::Ordinary;
-    req.tu = call.tu_index;   // #798: the argument is this TU's text
-    apply_global_qualifier(st, *head, req);   // #1253
-    LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous || !res.is_type_only()) {
-        return false;
+    if (!names_type_only(*head, current, st)) return false;
+    // Every operand must provably be a type too (#1487): a type NODE
+    // by its kind, a name by one lookup; a null slot is a dead child
+    // and carries nothing.
+    for (const auto& c : args->children) {
+        if (c && !is_type_node(*c) && !names_type_only(*c, current, st)) {
+            return false;
+        }
     }
 
-    // `CallExpr(Type, ArgList())` -> `FunctionType(Type, ParamList())`.
-    // Both slots keep their node identity; only the two kinds change,
-    // so nothing that already points into the subtree is invalidated.
+    // `CallExpr(Type, ArgList(A…))` -> `FunctionType(Type,
+    // ParamList(ParamDecl(A)…))` — the shape `build_function_type`
+    // gives an unnamed parameter. The head, the list and every operand
+    // keep their node identity (each operand moves, unchanged, into its
+    // own fresh ParamDecl), so nothing that already points into the
+    // subtree is invalidated.
     call.kind = NodeKind::FunctionType;
     args->kind = NodeKind::ParamList;
+    for (auto& c : args->children) {
+        if (!c) continue;
+        auto pd = std::make_unique<Node>();
+        pd->kind = NodeKind::ParamDecl;
+        pd->start_loc = c->start_loc;
+        pd->end_loc = c->end_loc;
+        pd->tu_index = c->tu_index;
+        pd->children.push_back(std::move(c));
+        c = std::move(pd);
+    }
     return true;
 }
 

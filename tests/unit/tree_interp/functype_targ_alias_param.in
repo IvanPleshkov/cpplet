@@ -1,0 +1,74 @@
+// #1487 — a FUNCTION TYPE in a template-argument slot whose parameters
+// (and return) are spelled by bare ALIAS names: `W<Nd(Sz)>` parsed as a
+// CallExpr (a functional cast of `Sz` to `Nd`) and stayed one, so no
+// key, no instance and an untyped variable. [temp.arg]/3: with every
+// name a TYPE the type-id is the only reading.
+template<class T> struct W { static int n; int x = 7; };
+template<class T> int W<T>::n = 0;
+struct Nd { int v; };
+namespace q { using ul = unsigned long; using sz = decltype(sizeof(0)); }
+using Sz = unsigned long;
+template<class T> struct P { T* p = nullptr; };
+
+template<class F> struct Fn;
+template<class R, class A> struct Fn<R(A)> {
+    R call(A a) { R r{ static_cast<int>(a * 2) }; return r; }
+};
+
+template<int N> struct I { static constexpr int v = N; };
+using Int = int;
+constexpr int three = 3;
+
+int main() {
+    W<P<Nd>(Sz)> a;
+    W<Nd(Sz)> b;
+    W<Sz(Sz)> c;
+    W<q::ul(q::ul)> d;
+    if (a.x + b.x + c.x + d.x != 28) return 50;
+    // Two aliases and the keyword spelling name ONE type, so ONE
+    // instance and ONE static.
+    W<void(Sz)>::n += 1;
+    W<void(q::ul)>::n += 1;
+    W<void(unsigned long)>::n += 1;
+    W<void(q::sz)>::n += 1;
+    if (W<void(unsigned long)>::n != 4) return 51;
+    // The return position too.
+    W<Sz(int)>::n += 5;
+    if (W<unsigned long(int)>::n != 5) return 52;
+    // A partial specialization over `R(A)` sees the alias parameter.
+    Fn<Nd(Sz)> f;
+    if (f.call(21).v != 42) return 53;
+    // A VALUE operand keeps the functional-cast reading (an NTTP).
+    if (I<Int(three)>::v != 3) return 54;
+    // Member-function-pointer and pointer-to-function shapes.
+    W<int (Nd::*)(Sz)> m;
+    W<void (*)(q::ul)> pf;
+    if (m.x + pf.x != 14) return 55;
+    // Only ALIAS spellings, every one of them the ambiguous `Name(Name)`
+    // shape: still ONE instance.
+    W<Nd(Sz)>::n += 1;
+    W<Nd(q::ul)>::n += 1;
+    W<Nd(q::sz)>::n += 1;
+    if (W<Nd(Sz)>::n != 3) return 56;
+    // An alias NAME mixed with a type NODE the parser built (#1487 r2):
+    // a pointer, a reference, a cv-qualified reference, a keyword type —
+    // each spelled two ways, ONE instance each.
+    W<Nd(Sz, Sz*)>::n += 1;
+    W<Nd(unsigned long, unsigned long*)>::n += 1;
+    W<Nd(Sz, const Sz&)>::n += 1;
+    W<Nd(const Sz&, Sz)>::n += 1;
+    W<Nd(Sz*, Sz)>::n += 1;
+    W<Nd(Sz, int)>::n += 1;
+    W<Nd(int, Sz)>::n += 1;
+    if (W<Nd(Sz, Sz*)>::n != 2) return 57;
+    if (W<Nd(unsigned long, const unsigned long&)>::n != 1) return 58;
+    if (W<Nd(const unsigned long&, q::ul)>::n != 1) return 59;
+    if (W<Nd(q::ul*, q::sz)>::n + W<Nd(q::sz, int)>::n + W<Nd(int, q::ul)>::n != 3)
+        return 60;
+    // [dcl.fct]/4: `(void)` IS the empty parameter list — one type.
+    W<Nd(void)>::n += 16;
+    if (W<Nd()>::n != 16) return 61;
+    W<int(void)>::n += 1;
+    if (W<int()>::n != 1) return 62;
+    return 42;
+}

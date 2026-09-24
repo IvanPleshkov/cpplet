@@ -1,0 +1,10 @@
+// #1487 — `W<R(A)>` / `W<R(Sz)>` inside TEMPLATES: the dependent
+// `Name(Name)` template argument parsed as a CallExpr too, so the
+// instance's body named no class (`qualified-name: unresolved`).
+template<class T> struct W { static int n; };
+template<class T> int W<T>::n = 0;
+struct Nd { int v; };
+using Sz = unsigned long;
+template<class R, class A> int bump() { return ++W<R(A)>::n; }
+template<class R> struct H { int go() { return ++W<R(Sz)>::n; } };
+int main() { bump<Nd, Sz>(); bump<Nd, unsigned long>(); H<Nd> h; h.go(); return W<Nd(unsigned long)>::n == 3 ? 42 : 50; }
