@@ -5208,6 +5208,33 @@ void note_unviable_call(const Node& callee,
     g_unviable_calls.push_back(std::move(rec));
 }
 
+// c6f7 — an alias is not a type ([dcl.typedef]/2): an object declared
+// through a type ALIAS (`using M = E<unsigned>; M m; m()` — every
+// `std::minstd_rand` / `std::mt19937` engine of <random>) has the class
+// the alias names, and [over.call.object]/1 looks for `operator()` in
+// THAT class. The object-call collector and its instance twin below
+// both read the variable's declared type slot, found `TypeAlias` there
+// instead of a class and declined — the call was never dispatched, and
+// `auto v = m();` stayed `auto`. Peeled with the one alias chase
+// `infer_type` uses (the pin first, then lookup from the scope the
+// variable was declared in), then the reference / cv wrappers the
+// alias itself may carry, the same way the callers peel the slot.
+static const Node* peel_object_type_alias(const Node* t, SymbolTable& st,
+                                          const Declaration& d,
+                                          const Scope* scope,
+                                          const InstanceRegistry* registry) {
+    if (!t) return t;
+    const Scope* from = d.owning_scope ? d.owning_scope : scope;
+    const Node* un = peel_type_alias_chain(t, st, from, registry);
+    if (!un || un == t) return t;
+    while (un && (un->kind == NodeKind::ReferenceType
+                  || un->kind == NodeKind::QualifiedType)
+           && !un->children.empty()) {
+        un = un->children[0].get();
+    }
+    return un ? un : t;
+}
+
 // c6f4b — [over.call.object]/1: the `operator()` overloads a call
 // THROUGH the variable `d` (an object of class type — a lambda, a
 // function object, a CPO / niebloid like `ranges::begin`) considers.
@@ -5240,6 +5267,7 @@ bool collect_object_call_operators(SymbolTable& st,
         t = t->children[0].get();
     }
     if (!t) return false;
+    t = peel_object_type_alias(t, st, d, scope, nullptr);
     // The type slot may be a bare `NameRef` (`Less cmp`) OR a
     // class-template instance `TemplateId(Cls, args)` (`Less
     // <int> cmp` or a deduced `Less<T>` inside a function
@@ -5467,6 +5495,7 @@ const Declaration* object_call_outer_class_instance(
            && !rt->children.empty()) {
         rt = rt->children[0].get();
     }
+    rt = peel_object_type_alias(rt, st, d, nullptr, &registry);
     // For `std::Cls<...>`, the type slot is a `QualifiedName`
     // wrapping the TemplateId at its leaf. Peel to the leaf so
     // the canonical lookup hits the registry the same way as
@@ -7465,6 +7494,17 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
     // instance. Without this the ctor template of a CLASS TEMPLATE was
     // never instantiated and its body ran with the dependent `T` still
     // in place.
+    // c6f7 — an alias is not a type ([dcl.typedef]/2): `std::string
+    // s(b, e);` names `basic_string<char>` through `using string =
+    // …`, and the TemplateId route above is the one that reaches the
+    // materialised instance. Peeled with the alias chase `infer_type`
+    // uses; a non-alias is returned unchanged.
+    if (type_n->kind != NodeKind::TemplateId) {
+        if (const Node* un =
+                peel_type_alias_chain(type_n, st, scope, &registry)) {
+            if (un->kind == NodeKind::TemplateId) type_n = un;
+        }
+    }
     const Declaration* cls_decl =
         type_n->kind == NodeKind::TemplateId
             ? resolve_templateid_instance(*type_n)
@@ -7539,12 +7579,38 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
             }
         }
         if (!wrapped) continue;
-        // Conservative: only when the ctor's explicit-param arity
-        // matches the call's arg count exactly. Avoids fighting
-        // defaulted/variadic shapes here — the IR picker handles
-        // those at the real call site; this hook only needs to seed
-        // the registry so the body-scan runs.
-        if (ctor_arity(*wrapped) != args.size()) continue;
+        // Conservative: only when the call's arg count fits the
+        // ctor's explicit-param arity. Avoids fighting variadic shapes
+        // here — the IR picker handles those at the real call site;
+        // this hook only needs to seed the registry so the body-scan
+        // runs.
+        //
+        // c6f7 — a TRAILING DEFAULTED parameter is part of that
+        // arity window ([dcl.fct.default]/1: the call may omit it), so
+        // the std container shape `template<class It> C(It first, It
+        // last, const Alloc& a = Alloc())` called as `C c(b, e)` is
+        // seeded like the exact-arity one. It used to be skipped, the
+        // ctor instance was first materialised by the IR layer's lazy
+        // `try_instantiate_ctor_template` — after the last
+        // `resolve_auto_types` — and every `auto it = first;` in its
+        // body stayed `auto`. The defaulted slots take no part in
+        // deduction ([temp.deduct.call]/1 deduces from the ARGUMENTS
+        // given), which is what `deduce_template_args` below sees.
+        const std::size_t full_arity = ctor_arity(*wrapped);
+        if (full_arity == SIZE_MAX) continue;
+        std::size_t min_arity = full_arity;
+        {
+            const Node& pl = *wrapped->children[1];
+            for (std::size_t i = pl.children.size(); i-- > 0;) {
+                const Node* p = pl.children[i].get();
+                if (!p || p->kind != NodeKind::ParamDecl) continue;
+                const bool defaulted =
+                    p->children.size() >= 3 && p->children[2];
+                if (!defaulted || p->is_pack) break;
+                --min_arity;
+            }
+        }
+        if (args.size() < min_arity || args.size() > full_arity) continue;
 
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
@@ -7552,6 +7618,58 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
         if (!deduce_template_args(*member, arg_list, st, scope,
                                    mapping, pack_mapping, storage)) {
             continue;
+        }
+        // c6f7 r2 — [class.copy.ctor]/5: "A member function template is
+        // never instantiated to produce such a constructor signature" —
+        // a first parameter of type cv X, by VALUE, with every other
+        // parameter defaulted. `template<class F> function(F)` with
+        // `F = function<…>` deduced from a copy `H h(other);` (an
+        // alias-typed `std::function`, reached since the alias peel
+        // above) is that signature: the copy ctor is the one called
+        // ([over.match.best]/2.4 prefers the non-template anyway), and
+        // seeding it filed a DEAD `__fn_holder<R, function<…>, Args…>`
+        // class the program never constructs. The deduced binding is
+        // read through the same alias chase and cv peel the caller
+        // uses; a reference-typed binding (a forwarding `U&&` deduced
+        // `X&`) is a different signature and is NOT skipped.
+        if (args.size() == 1 && wrapped->children.size() >= 2
+            && wrapped->children[1]) {
+            const Node* first = nullptr;
+            for (const auto& pc : wrapped->children[1]->children) {
+                if (pc && pc->kind == NodeKind::ParamDecl) {
+                    first = pc.get();
+                    break;
+                }
+            }
+            const Node* pt = first && !first->children.empty()
+                                 ? first->children[0].get()
+                                 : nullptr;
+            while (pt && pt->kind == NodeKind::QualifiedType
+                   && !pt->children.empty()) {
+                pt = pt->children[0].get();
+            }
+            const Node* bound = nullptr;
+            if (pt && pt->kind == NodeKind::NameRef && !first->is_pack) {
+                auto it = mapping.find(pt->text);
+                if (it != mapping.end()) bound = it->second;
+            }
+            if (bound) {
+                if (const Node* un = peel_type_alias_chain(
+                        bound, st, scope, &registry)) {
+                    bound = un;
+                }
+                while (bound && bound->kind == NodeKind::QualifiedType
+                       && !bound->children.empty()) {
+                    bound = bound->children[0].get();
+                }
+            }
+            if (bound && bound->kind != NodeKind::ReferenceType) {
+                const Declaration* bound_cls =
+                    bound->kind == NodeKind::TemplateId
+                        ? resolve_templateid_instance(*bound)
+                        : resolve_class_decl(*bound, st, scope);
+                if (bound_cls == cls_decl) continue;
+            }
         }
         // #1201 — a request root: only ask for what can be filed.
         if (request_key_is_dependent(mapping, pack_mapping)) return;

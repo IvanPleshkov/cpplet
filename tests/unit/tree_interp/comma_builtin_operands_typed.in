@@ -1,0 +1,13 @@
+// a comma of two built-ins is typed as the right operand ([expr.comma]/1)
+int k = 5;
+auto f() { return k, 42L; }
+int main() {
+    long a = 1;
+    decltype(a, 1) r = k;         // int (prvalue right operand)
+    r = 7;
+    auto v = f();
+    if (sizeof(v) != sizeof(long)) return 50;
+    if (r != 7) return 51;
+    if (k != 5) return 52;
+    return 42;
+}

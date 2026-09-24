@@ -3789,6 +3789,8 @@ bool reduced_leaf_is_unspellable(const Node& n) {
 // `try_reduce_alias_template_id` commits only on a fully reduced shape
 // and returns null otherwise, so anything it cannot resolve is left
 // byte-identical — this never guesses.
+NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st);
+
 void reduce_inferred_alias_ids_walk(NodePtr& slot, SymbolTable& st, int depth) {
     if (!slot || depth > 8) return;
     for (auto& c : slot->children) {
@@ -3814,6 +3816,31 @@ void reduce_inferred_alias_ids_walk(NodePtr& slot, SymbolTable& st, int depth) {
         if (!args_are_concrete(*slot)) return;
         if (NodePtr reduced = try_reduce_alias_template_id(*slot, st)) {
             slot = std::move(reduced);
+            // c6f7 — an alias template whose type-id is a `decltype`
+            // (`iter_reference_t<I> = decltype(*declval<I&>())`)
+            // reduces to that DecltypeExpr, which is not a type shape
+            // the deduction rules can read: `auto c = r;` over an
+            // `r` declared `iter_reference_t<long*>` saw no top-level
+            // reference to decay and spliced the spelling verbatim,
+            // so `c` lowered as a `long&` BOUND to `r`'s referent
+            // instead of a copy ([dcl.spec.auto.deduct]). Answer the
+            // type it denotes through the key hook's own decltype
+            // reducer (the one `infer_decltype_type` authority, with
+            // its dependent / unspellable refusals).
+            if (slot->kind == NodeKind::DecltypeExpr) {
+                if (NodePtr denoted = try_reduce_decltype_arg(*slot, st)) {
+                    slot = std::move(denoted);
+                }
+            }
+        }
+        return;
+    }
+    // c6f7 — the same for a DecltypeExpr that ARRIVES already reduced
+    // (`infer_type` of a name declared `ref_t<long*>` hands back the
+    // alias's `decltype(...)` type-id).
+    if (slot->kind == NodeKind::DecltypeExpr) {
+        if (NodePtr denoted = try_reduce_decltype_arg(*slot, st)) {
+            slot = std::move(denoted);
         }
         return;
     }

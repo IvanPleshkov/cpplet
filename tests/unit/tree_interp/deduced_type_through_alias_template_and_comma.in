@@ -1,0 +1,58 @@
+// c6f7 — four `infer_type` shapes that answered NOTHING, so the `auto`
+// / `decltype` they typed stayed untyped and overload resolution on
+// the result guessed (the first-declared `which(int)`):
+//  1. `*e` where `e`'s type is spelled through an ALIAS TEMPLATE —
+//     `decltype(*declval<I&>())` with `declval` returning
+//     `add_rvalue_reference_t<T>` (std/type_traits; the body of
+//     `iter_reference_t`);
+//  2. an arithmetic operand whose type is a member alias of an ALIAS
+//     TEMPLATE (`using Idx = cond_t<long>;`, std/ranges repeat_view);
+//  3. the comma operator ([expr.comma]/1: the right operand's type) —
+//     `-> decltype(t.mem(), 1L)` expression SFINAE, `return p, q;`;
+//  4. a functional cast spelled `decltype(e)(x)` ([expr.type.conv]);
+// and `auto c = r;` over a name DECLARED through a decltype-bodied
+// alias (1) or a `decltype` (4) deduces the type it denotes, decayed —
+// not the verbatim `decltype(...)` spelling (which bound `c` as a
+// reference to `r`'s referent).
+template<class T> struct arr { using type = T&&; };
+template<class T> using arr_t = typename arr<T>::type;
+template<class T> arr_t<T> dv() noexcept;
+template<class I> using ref_t = decltype(*dv<I&>());
+
+template<class T> struct cond { using type = T; };
+template<class T> using cond_t = typename cond<T>::type;
+struct Ix {
+    using Idx = cond_t<long>;
+    Idx cur;
+};
+
+struct HasMem { long mem() { return 7; } };
+template<class T> auto probe(T t, int) -> decltype(t.mem(), 1L) { return t.mem(); }
+template<class T> int probe(T, ...) { return -1; }
+
+auto last(long p, long q) { return p, q; }
+
+// Declared first so a guessing (untyped) pick lands on it.
+int which(int) { return 2; }
+int which(double) { return 3; }
+int which(long) { return 1; }
+
+int main() {
+    long x = 5;
+    ref_t<long*> r = x;                          // 1
+    auto c = r;
+    if (c != 5 || which(c) != 1) return 50;
+    c = 9;                                       // a copy, not a reference
+    if (x != 5) return 55;
+    Ix a{3}, b{4};
+    auto s = a.cur + b.cur;                      // 2
+    if (s != 7 || which(s) != 1) return 51;
+    auto p = probe(HasMem{}, 0);                 // 3
+    if (p != 7 || which(p) != 1) return 52;
+    auto q = last(1, 9);
+    if (q != 9 || which(q) != 1) return 53;
+    decltype(decltype(x)(x) + x) d = 6;          // 4
+    auto d2 = d;
+    if (d2 != 6 || which(d2) != 1) return 54;
+    return 42;
+}

@@ -9,6 +9,14 @@ class SymbolTable;
 struct Declaration;
 struct Node;
 
+// c6f4b3 (R4c, #1619) — the ONE hop backstop for a chain of alias /
+// member-alias / alias-template reductions of a single type argument
+// (rationale and the measured depth at its use in specialize.cpp's
+// `reduce_arg_once`). A backstop, not a policy: the alias graph is
+// acyclic and a legitimate chain ends by itself; every loop that walks
+// such a chain uses this constant rather than a private budget.
+inline constexpr int kArgReductionBackstop = 16;
+
 // Result of specialisation selection. `spec` is the picked
 // Declaration (explicit or partial spec). For explicit specs,
 // `spec_mapping` is empty — the spec body is already concrete.

@@ -1,0 +1,11 @@
+// a comma with a CLASS left operand and a user operator, — the built-in
+// reading is NOT the answer ([over.match.oper]/1)
+struct Q { int v; };
+struct R { long w; };
+R operator,(Q q, long x) { return R{q.v + x}; }
+template<class T> int which(T) { return 1; }
+int which(R) { return 42; }
+int main() {
+    auto z = (Q{40}, 2L);
+    return which(z);
+}

@@ -13,6 +13,7 @@
 #include "semantics/overload.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
+#include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
@@ -318,6 +319,26 @@ void peel_arith_operand_type(NodePtr& t, const Node& loc_src) {
     if (!v) return;
     if (v != t.get()) t = deep_copy(*v);
     if (is_sizeof_decltype(*t)) t = make_size_t_builtin(loc_src);
+}
+
+// c6f7 — the alias-TEMPLATE half of the operand normaliser above, which
+// needs the SymbolTable `peel_arith_operand_type` does not have. Hoisted
+// from `infer_type`'s conditional-operator arm (where it reduced
+// `remove_reference_t<unique_ptr<…>&>` to the class it names) so the
+// BinaryOp ladder runs the SAME reduction on its operands:
+// `try_reduce_alias_template_id` is the reduction the registry key and
+// `lower_type` already run, bounded at 8 hops, re-peeled after each hop
+// because the alias target may itself be a reference / cv-qualified /
+// another alias.
+void reduce_arith_alias_template_ids(NodePtr& ty, SymbolTable& st,
+                                     const Node& loc_src) {
+    for (int i = 0; i < 8; ++i) {
+        if (!ty || ty->kind != NodeKind::TemplateId) break;
+        NodePtr reduced = try_reduce_alias_template_id(*ty, st);
+        if (!reduced) break;
+        ty = std::move(reduced);
+        peel_arith_operand_type(ty, loc_src);
+    }
 }
 
 // ---- the [expr.arith.conv] ladder, shared by every operator that
@@ -2854,6 +2875,49 @@ NodePtr infer_type(const Node& expr,
                             return subst;
                         }
                     }
+                    // c6f7 — the same substitution for a call THROUGH
+                    // AN OBJECT ([over.call.object]) that the resolver
+                    // already pinned to a class template's `operator()`
+                    // (`g()` with `g` an `E<unsigned>&`). The receiver
+                    // is the object the callee NAMES, but the
+                    // resolver's callable-object arm re-pins a bare
+                    // NameRef callee to the operator (the lowerer's
+                    // fn_ast_to_ir_ lookup reads it there), so the
+                    // Variable is recovered by the same ordinary lookup
+                    // of the written name that produced the resolver's
+                    // candidate set; a QualifiedName callee keeps the
+                    // Variable on its leaf (CB-102). Only an object
+                    // call qualifies: the callee's name is not the
+                    // operator's own.
+                    if (ret && c6f4b_any_dependent(*ret)
+                        && expr.kind == NodeKind::CallExpr
+                        && !expr.children.empty() && expr.children[0]
+                        && callee_decl->name == "operator()") {
+                        const Node& cn = *expr.children[0];
+                        const Declaration* obj = nullptr;
+                        if (cn.kind == NodeKind::NameRef
+                            && cn.text != callee_decl->name) {
+                            obj = lookup_single_decl(cn.text, st, scope,
+                                                     &cn);
+                        } else if (cn.kind == NodeKind::QualifiedName
+                                   && !cn.children.empty()
+                                   && cn.children.back()) {
+                            obj = cn.children.back()->resolved_decl;
+                        }
+                        if (obj && obj->kind == DeclKind::Variable) {
+                            Node recv;
+                            recv.kind = NodeKind::NameRef;
+                            recv.text = obj->name;
+                            recv.resolved_decl = obj;
+                            recv.start_loc = cn.start_loc;
+                            recv.end_loc = cn.end_loc;
+                            if (NodePtr subst = substitute_member_ret(
+                                    *callee_decl, recv, *ret, st, scope,
+                                    registry)) {
+                                return subst;
+                            }
+                        }
+                    }
                     return ret;
                 }
             }
@@ -3085,6 +3149,23 @@ NodePtr infer_type(const Node& expr,
                         || args.kind == NodeKind::ArgList)) {
                     return deep_copy(*expr.children[0]);
                 }
+                // c6f7 — a functional cast whose destination is spelled
+                // `decltype(e)` (#697: `decltype(a)(a)`), a
+                // simple-type-specifier like any other
+                // ([expr.type.conv]/1, [dcl.type.simple]): the result
+                // type is the type the specifier DENOTES, answered by
+                // the one decltype authority. Returning the
+                // `DecltypeExpr` node itself would be no answer — an
+                // enclosing `decltype(decltype(a)(a) + a)` needs the
+                // arithmetic type — so the leg above cannot take it.
+                if (callee_n.kind == NodeKind::DecltypeExpr
+                    && (args.kind == NodeKind::InitList
+                        || args.kind == NodeKind::ArgList)) {
+                    if (NodePtr denoted = infer_decltype_type(
+                            callee_n, st, scope, registry)) {
+                        return denoted;
+                    }
+                }
             }
             // #1051 C6 family I — a call THROUGH an OBJECT of
             // function-pointer (or function-reference) type. The
@@ -3282,6 +3363,32 @@ NodePtr infer_type(const Node& expr,
                                 };
                             NodePtr ret = infer_type(repinned, st, scope,
                                                      registry);
+                            // c6f7 — a NON-template `operator()` of a
+                            // class TEMPLATE (`template<class T> struct
+                            // E { T operator()(); }`, `e()` with `e`
+                            // an `E<unsigned>`) is picked from the
+                            // PRIMARY's class scope (the collector's
+                            // own note: the primary defines the
+                            // methods), so its declared return still
+                            // spells the primary's `T`. The member-call
+                            // spelling `e.operator()()` is answered
+                            // through CB-72's `substitute_member_ret`
+                            // from the receiver's TemplateId; the
+                            // object-call spelling has the SAME
+                            // receiver — the object itself, `callee_n`
+                            // (pinned to the Variable here) — and goes
+                            // through the same substitution, instead
+                            // of reaching `auto v = e();` as a
+                            // dependent non-answer. A member template
+                            // winner never gets here dependent: it is
+                            // answered by its filed instance above.
+                            if (ret && open_slot(*ret)) {
+                                if (NodePtr subst = substitute_member_ret(
+                                        *op, callee_n, *ret, st, scope,
+                                        registry)) {
+                                    ret = std::move(subst);
+                                }
+                            }
                             if (ret && !open_slot(*ret)) {
                                 if (memo_ok) {
                                     c6f4b_object_call_memo(st)
@@ -3376,6 +3483,41 @@ NodePtr infer_type(const Node& expr,
                 // the call site needs the deref's value type to
                 // deduce the predicate's template parameter.
                 if (expr.punct_id == PunctuatorId::Star) {
+                    // c6f7 — an ALIAS-TEMPLATE spelling of the operand
+                    // type is not a type either ([temp.alias]/2): a
+                    // function template declared `add_rvalue_reference_t
+                    // <T> declval()` (std/type_traits) answers its call
+                    // with the substituted `add_rvalue_reference_t<int*&>`,
+                    // and `peel_alias_by_name` below chases NAME aliases
+                    // only — so `decltype(*declval<int*&>())`, the body of
+                    // `iter_reference_t` and through it of every
+                    // `range_reference_t<V> operator*()` of <ranges>,
+                    // found no pointer and came back untyped. Reduced
+                    // through the engine's two reducers (the pair the
+                    // member-access receiver leg uses), bounded by the
+                    // shared `kArgReductionBackstop` (specialize.h,
+                    // #1619); a dependent or non-total reduction
+                    // answers null and `o` is left as it was.
+                    // Applied again below the reference / cv wrappers the
+                    // peel strips (`declval<iterator_t<V>&>()` answers
+                    // `iterator_t<V>&`); `reduced` owns every hop.
+                    std::vector<NodePtr> reduced;
+                    const auto reduce_alias_ids =
+                        [&](const Node* t) -> const Node* {
+                            for (int hop = 0;
+                                 hop < kArgReductionBackstop && t; ++hop) {
+                                NodePtr r;
+                                if (t->kind == NodeKind::QualifiedName) {
+                                    r = reduce_member_alias_for_key(*t, st);
+                                } else if (t->kind == NodeKind::TemplateId) {
+                                    r = try_reduce_alias_template_id(*t, st);
+                                }
+                                if (!r) break;
+                                reduced.push_back(std::move(r));
+                                t = reduced.back().get();
+                            }
+                            return t;
+                        };
                     // Peel using-alias / typedef chains first, for the
                     // same reason the BinaryOp ladder below does: a
                     // container's `iterator` member alias hides the
@@ -3383,9 +3525,11 @@ NodePtr infer_type(const Node& expr,
                     // `auto& x = *c.begin();` never deduces (the `auto`
                     // slot stays open and the member access on `x`
                     // lowers to Placeholder). #532.
-                    const Node* d =
-                        peel_alias_by_name(o.get(), st, scope, registry);
-                    if (!d) d = o.get();
+                    const Node* d = reduce_alias_ids(o.get());
+                    if (const Node* u =
+                            peel_alias_by_name(d, st, scope, registry)) {
+                        d = u;
+                    }
                     // A reference/cv wrapper hides the pointer the same
                     // way an alias does: `for (auto& p : v)` types `p`
                     // as ReferenceType(PointerType(T)), and deref acts
@@ -3399,7 +3543,7 @@ NodePtr infer_type(const Node& expr,
                     while (d->kind == NodeKind::ReferenceType
                            || d->kind == NodeKind::QualifiedType) {
                         if (d->children.empty() || !d->children[0]) break;
-                        d = d->children[0].get();
+                        d = reduce_alias_ids(d->children[0].get());
                         if (const Node* u = peel_alias_by_name(
                                 d, st, scope, registry)) {
                             d = u;
@@ -3499,6 +3643,18 @@ NodePtr infer_type(const Node& expr,
                 // `unsigned long` in the same step — #864.
                 peel_arith_operand_type(l, expr);
                 peel_arith_operand_type(r, expr);
+                // c6f7 — and through an ALIAS-TEMPLATE spelling, as the
+                // conditional operator's arms already are (#1398's
+                // `reduce_alias_template_ids`, hoisted to one helper):
+                // a member alias `using Idx = conditional_t<…, ptrdiff_t,
+                // Bound>;` (std/ranges repeat_view's iterator) peels to
+                // the TemplateId `conditional_t<…>`, which has no
+                // arithmetic rank, so `x.cur <=> y.cur` — the whole body
+                // of the iterator's `friend auto operator<=>` — typed as
+                // nothing and the friend's `auto` return was never
+                // deduced.
+                reduce_arith_alias_template_ids(l, st, expr);
+                reduce_arith_alias_template_ids(r, st, expr);
                 // Pointer arithmetic — `p + i`, `p - i`, `p - q`:
                 //   ptr + int      → ptr
                 //   int + ptr      → ptr
@@ -3549,6 +3705,40 @@ NodePtr infer_type(const Node& expr,
                 return usual_arith_result_type(*l, *r, expr);
             }
             return nullptr;
+        }
+        case NodeKind::CommaExpr: {
+            // c6f7 — [expr.comma]/1: "The type and value of the result
+            // are the type and value of the right operand; the result
+            // is of the same value category as its right operand". No
+            // arm answered it, so every `decltype(e1, e2)` — the
+            // expression-SFINAE idiom `-> decltype(t.mem(), int())` —
+            // denoted nothing and the instance lost its return type,
+            // and `return p, q;` left a deduced `auto` return open.
+            // Same answer as the lowerer's CommaExpr arm, whose
+            // ExprBlock takes the last operand's type (lower_expr.cpp);
+            // a user `operator,` is not dispatched by either.
+            //
+            // [over.match.oper]/1: an operand of CLASS or ENUMERATION
+            // type makes a user `operator,` a candidate, and then the
+            // built-in reading above is not the answer. Neither the
+            // resolver nor the lowerer dispatches one yet, so the arm
+            // answers only when BOTH operands are provably of a type no
+            // `operator,` can take — a built-in or a pointer, seen
+            // through references, cv and aliases — and otherwise
+            // declines (untyped stays loud; an unknown operand type is
+            // not a proof).
+            if (expr.children.size() < 2) return nullptr;
+            for (const auto& op : expr.children) {
+                if (!op) return nullptr;
+                NodePtr ot = infer_type(*op, st, scope, registry);
+                peel_arith_operand_type(ot, expr);
+                reduce_arith_alias_template_ids(ot, st, expr);
+                if (!ot || (ot->kind != NodeKind::BuiltinType
+                            && ot->kind != NodeKind::PointerType)) {
+                    return nullptr;
+                }
+            }
+            return infer_type(*expr.children.back(), st, scope, registry);
         }
         case NodeKind::TernaryExpr: {
             // #898 — [expr.cond]: the conditional operator has a type
@@ -3640,17 +3830,8 @@ NodePtr infer_type(const Node& expr,
             // (instantiate.cpp), bounded at 8 hops; re-peel afterwards
             // because the alias target may itself be a reference /
             // cv-qualified / another alias.
-            const auto reduce_alias_template_ids = [&st, &expr](NodePtr& ty) {
-                for (int i = 0; i < 8; ++i) {
-                    if (!ty || ty->kind != NodeKind::TemplateId) break;
-                    NodePtr reduced = try_reduce_alias_template_id(*ty, st);
-                    if (!reduced) break;
-                    ty = std::move(reduced);
-                    peel_arith_operand_type(ty, expr);
-                }
-            };
-            reduce_alias_template_ids(t);
-            reduce_alias_template_ids(e);
+            reduce_arith_alias_template_ids(t, st, expr);
+            reduce_arith_alias_template_ids(e, st, expr);
             t = peel_prvalue(std::move(t));
             e = peel_prvalue(std::move(e));
             if (!t || !e) return nullptr;

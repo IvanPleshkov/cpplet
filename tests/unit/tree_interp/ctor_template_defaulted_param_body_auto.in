@@ -1,0 +1,41 @@
+// c6f7 — a constructor TEMPLATE with a trailing DEFAULTED parameter
+// (the std container shape `template<class It> C(It first, It last,
+// const Alloc& a = Alloc())`) called with the default omitted, directly
+// and through a type ALIAS (`std::string s(b, e);`). The semantic seed
+// (`maybe_instantiate_template_ctor`) accepted only an EXACT arity and
+// a TemplateId-spelled type, so this ctor instance was first
+// materialised by the IR layer — after the last `auto` deduction — and
+// `auto it = first;` in its body stayed untyped (7 NON-EXEMPT census
+// sites on the prefix). The exit code does not discriminate — the IR
+// layer's own late pick of `which(*it)` lands right — so the
+// `CPPLET_DBG_UNTYPED` census (0 sites) is this test's pin.
+struct Alloc { int tag = 0; };
+
+// Declared first so a guessing (untyped) pick lands on it.
+int which(int) { return 2; }
+int which(char) { return 1; }
+
+template <class T, class A = Alloc> struct W {
+    int n = 0;
+    int kinds = 0;
+    A al;
+    template <class It>
+    W(It first, It last, const A& a = A()) : al(a) {
+        for (auto it = first; it != last; ++it) {
+            n += *it;
+            kinds += which(*it);
+        }
+    }
+};
+using WC = W<char>;
+
+int main() {
+    char b[3] = {1, 2, 3};
+    W<char> w(b, b + 3);
+    if (w.n != 6) return 50;
+    if (w.kinds != 3) return 51;
+    WC v(b, b + 2);
+    if (v.n != 3) return 52;
+    if (v.kinds != 2) return 53;
+    return 42;
+}

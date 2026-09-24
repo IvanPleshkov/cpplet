@@ -68,7 +68,8 @@ const bool g_dbg_spec = std::getenv("CPPLET_DBG_SFINAE") != nullptr;
 // over a vector went untyped (take_drop_view 53, pipe_syntax 30,
 // reverse_view 14 census sites), while one hop fewer (`int* begin()`)
 // matched. A cut is reported under CPPLET_DBG_SFINAE only (without the knob it is as silent as the old 4-hop cut was — making it loud is a follow-up).
-constexpr int kArgReductionBackstop = 16;
+// The constant itself lives in specialize.h (`kArgReductionBackstop`),
+// so every reduction chain of the same kind shares the ONE backstop.
 
 void note_arg_reduction_cut(const char* where) {
     if (g_dbg_spec) {

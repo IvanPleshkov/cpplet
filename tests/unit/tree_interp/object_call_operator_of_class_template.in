@@ -1,0 +1,40 @@
+// c6f7 — `auto v = g();` where `g` is an object of a CLASS-TEMPLATE
+// type whose NON-template `operator()` returns the class's `T`
+// ([over.call.object]). The call is picked from the PRIMARY's class
+// scope, so its declared return still spells `T`; the object-call
+// spelling now goes through the same receiver substitution as the
+// member-call spelling `g.operator()()`. Also: an object declared
+// through a type ALIAS (`using M = E<...>; M m; m()` — every <random>
+// engine) is dispatched to the class the alias names. Before: `v`
+// stayed `auto` (untyped) and overload resolution on it guessed.
+template<class T, unsigned A>
+struct E {
+    T s;
+    explicit E(T v) : s(v) {}
+    T operator()() { s = s * A + 1u; return s; }
+};
+namespace ns { using M = E<unsigned long, 3u>; }
+
+// Declared first so a guessing (untyped) pick lands on it.
+int which(int) { return 2; }
+int which(double) { return 3; }
+int which(unsigned long) { return 1; }
+
+template<class G> int draw(G& g) {
+    auto v = g();              // in an instance body
+    return which(v);
+}
+
+int main() {
+    E<unsigned long, 3u> e(1);
+    auto a = e();               // plain object call
+    if (a != 4u) return 50;
+    if (which(a) != 1) return 51;
+    E<unsigned long, 3u> e2(1);
+    if (draw(e2) != 1) return 52;
+    ns::M m(1);                 // through an alias
+    auto b = m();
+    if (b != 4u) return 53;
+    if (which(b) != 1) return 54;
+    return 42;
+}
