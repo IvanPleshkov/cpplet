@@ -1,0 +1,43 @@
+// #1496 family 3 — hidden friends of a class template that was
+// FORWARD-DECLARED before its definition (std/ranges'
+// `template<class D> class range_adaptor_closure;` … definition with
+// `template<class R> friend constexpr auto operator|(R&& r, const D&)`).
+// While the definition's body is visited, its class scope still hangs
+// under the FORWARD declaration's template-parameter scope, and the
+// scope builder registered each friend THERE: the friend never reached
+// the class's hidden-friend list (so ADL could not find it), and a
+// friend TEMPLATE's own parameter scope was never spliced over its
+// function scope, so every `R` in its signature and body resolved past
+// the template parameter to the user's global `struct R` below.
+template<class T> struct Box {
+    T t;
+    int get() const { return t.v; }
+};
+
+template<class D> class Base;   // the forward declaration is the trigger
+
+template<class D> class Base {
+public:
+    // 50/51: a friend TEMPLATE whose parameter is named like a global class
+    template<class R>
+    friend constexpr int operator|(R&& r, const D&) {
+        Box<R> b{static_cast<R&&>(r)};
+        return b.get() + static_cast<int>(sizeof(R));
+    }
+    // 52: a plain hidden friend, reachable only through ADL
+    friend int tag(const Base&) { return 7; }
+};
+
+struct Tag : Base<Tag> {};
+
+struct R { char c[9]; };        // must NOT be the friend's `R`
+struct Q { int v; };
+
+int main() {
+    Tag t;
+    int got = Q{30} | t;         // 30 + sizeof(Q)
+    if (got != 30 + static_cast<int>(sizeof(Q))) return 50;
+    if (sizeof(R) == sizeof(Q)) return 51;
+    if (tag(t) != 7) return 52;
+    return 42;
+}

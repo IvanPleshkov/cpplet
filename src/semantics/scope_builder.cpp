@@ -1404,6 +1404,83 @@ void register_structured_binding(SymbolTable& st, const Node& sbd,
     type_structured_binding_names_impl(sbd, st, parent, nullptr);
 }
 
+// #1496 family 3 — the scope a class BODY is lexically enclosed by,
+// i.e. the scope that owns the class's own Declaration. While a body is
+// being visited that is `class_scope->parent` in every case but one:
+// the forward -> definition upgrade of a class TEMPLATE
+// (`template<class D> class C;` … `template<class D> class C { … };`).
+// There the class scope is the FORWARD declaration's, already spliced
+// under the forward's TemplateParams scope, and the definition's own
+// TemplateDecl handler re-parents it only AFTER the body visit — so a
+// body-time `parent` is a TemplateParams scope, never the scope the
+// class is declared in. Template-parameter scopes never own a class, a
+// friend or a namespace member, so skipping them yields the enclosing
+// scope in both shapes.
+Scope* class_body_enclosing_scope(Scope* class_scope) {
+    Scope* s = class_scope ? class_scope->parent : nullptr;
+    while (s && s->kind == ScopeKind::TemplateParams && s->parent) {
+        s = s->parent;
+    }
+    return s;
+}
+
+// [temp.friend]/1, [temp.inst]/3 — a friend FUNCTION declared (not
+// defined) in the body of a class TEMPLATE is a templated entity, not
+// a function: `template<class T> class W { friend int peek(const W&); };`
+// declares nothing callable until a specialization is instantiated,
+// and then `W<int>`'s instantiated friend declares `peek(const W<int>&)`
+// — the SAME function a namespace-scope `int peek(const W<int>&) {…}`
+// defines ([basic.def]/1, [class.friend]/6). The DeclModifierList
+// friend arm registered the PATTERN's declaration in the enclosing
+// namespace exactly as it does a non-template class's, so every
+// overload set for `peek` held a bodyless `peek(const W&)` whose `W`
+// is the pattern's injected-class-name next to the definition: the two
+// tie, the call is left unpinned (`call target unresolved: peek` when
+// only ADL can reach the definition — a call from outside the
+// namespace — and silent luck through the lowering's by-name fallback
+// otherwise). The instance's own friend redeclaration, which the
+// instantiator registers from the instantiated body, is the real
+// namespace member and collapses onto the definition through
+// `drop_forward_redeclarations`. So the pattern's declaration leaves
+// `by_name`, exactly as an inline (hidden) friend's does; it stays on
+// the class's `hidden_friends` for ADL on a still-dependent argument
+// (adl.cpp's CB-211 fallback) and in `decls_`. Nested (member) classes
+// of the pattern are templated too; a member class TEMPLATE runs this
+// from its own TemplateDecl.
+void retire_pattern_friend_declarations(Declaration* cls) {
+    if (!cls) return;
+    for (Declaration* fd : cls->hidden_friends) {
+        if (!fd || !fd->ast_node || !fd->owning_scope) continue;
+        const NodeKind k = fd->ast_node->kind;
+        if (k != NodeKind::FuncDecl && k != NodeKind::FuncDef) continue;
+        auto it = fd->owning_scope->by_name.find(fd->name);
+        if (it == fd->owning_scope->by_name.end()) continue;
+        auto& v = it->second;
+        v.erase(std::remove(v.begin(), v.end(), fd), v.end());
+    }
+    Scope* cs = cls->introduced_scope;
+    if (cs && cs->kind == ScopeKind::TemplateParams) {
+        Scope* ci = nullptr;
+        for (Scope* ch : cs->children) {
+            if (ch && ch->kind == ScopeKind::Class && ch->owning_decl == cls) {
+                ci = ch;
+                break;
+            }
+        }
+        cs = ci;
+    }
+    if (!cs || cs->kind != ScopeKind::Class) return;
+    for (auto& [_, decls] : cs->by_name) {
+        for (Declaration* m : decls) {
+            if (!m || m == cls || m->kind != DeclKind::Type) continue;
+            if (m->is_template || !m->introduced_scope) continue;
+            if (m->introduced_scope->kind != ScopeKind::Class
+                || m->introduced_scope->parent != cs) continue;
+            retire_pattern_friend_declarations(m);
+        }
+    }
+}
+
 // Forward decl so register_template_decl can dispatch back into the
 // general visitor for the wrapped declaration.
 void visit(SymbolTable& st, const Node& node, Scope* current);
@@ -1991,6 +2068,9 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     }
     if (!d) return;
     d->is_template = true;
+    if (inner_decl.kind == NodeKind::ClassDecl) {
+        retire_pattern_friend_declarations(d);
+    }
     // Redeclaration: merge default-arg subtrees from the prior
     // TemplateDecl into this one. Common pattern:
     //   template<class Rep, class P = ratio<1>> class duration;
@@ -2472,10 +2552,24 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     || inner.kind == NodeKind::FuncDecl);
             const bool inline_friend = reroute_friend
                 && inner.kind == NodeKind::FuncDef;
+            // The scope that owns the class's Declaration — NOT
+            // `current->parent`, which is a TemplateParams scope while
+            // the body of a forward-declared class template is visited
+            // (see `class_body_enclosing_scope`). Registering there put
+            // the friend in the forward's parameter scope, the class
+            // Declaration search below missed, the friend never reached
+            // `hidden_friends`, and the TemplateDecl handler could not
+            // splice the friend TEMPLATE's own parameter scope over its
+            // function scope: every `R` in `template<class R> friend
+            // auto operator|(R&& r, …)` of std/ranges'
+            // `range_adaptor_closure` resolved past its own template
+            // parameter to a user's global `R` (#1496 family 3).
+            Scope* const class_enclosing =
+                reroute_friend ? class_body_enclosing_scope(current) : nullptr;
             if (reroute_friend) {
                 // Skip the class scope: register at the enclosing
                 // namespace / global scope instead.
-                visit_target = current->parent;
+                visit_target = class_enclosing;
             }
             // `friend class X;` / `friend struct X;` — an elaborated-type-
             // specifier friend declaration ([class.friend]/3,
@@ -2533,7 +2627,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 if (!found) {
                     LookupRequest req;
                     req.path.push_back(fname);
-                    req.from_scope = current->parent;
+                    req.from_scope = class_body_enclosing_scope(current);
                     req.kind = LookupKind::TypeOnly;
                     req.tu = inner.tu_index;
                     // #1253: `friend class ::X;` names the global X.
@@ -2609,7 +2703,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 // associated class.
                 Declaration* class_decl = nullptr;
                 if (current->ast_node) {
-                    for (auto& [_, decls] : current->parent->by_name) {
+                    for (auto& [_, decls] : class_enclosing->by_name) {
                         for (Declaration* d : decls) {
                             if (d->ast_node == current->ast_node
                                 && d->kind == DeclKind::Type) {

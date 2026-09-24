@@ -1,0 +1,57 @@
+// [temp.friend]/1, [class.friend]/6: a friend function DECLARED (not
+// defined) in a class template is a templated entity. `W<int>`'s
+// instantiated friend declares `peek(const W<int>&)` — the SAME function
+// the namespace-scope definition defines. The PATTERN's own declaration
+// (`peek(const W&)` with the injected-class-name) must not stand in the
+// overload set next to the definition: the two tied and the call was left
+// unpinned (`call target unresolved: peek` whenever only ADL reaches the
+// namespace — a call from outside it).
+namespace n {
+// 1. plain: declared friend + later namespace definition, ADL from main.
+template<class T> class W {
+  T p;
+  friend int peek(const W& w);
+public:
+  W(T t) : p(t) {}
+  int twice() const { return peek(*this) * 2; }   // 5. call from a member
+};
+int peek(const W<int>& w) { return w.p + 1; }
+int peek(const W<long>& w) { return (int)w.p + 2; }  // 3. a second instance
+
+// 2. forward-declared template + a forward of the function BEFORE the class.
+template<class T> class V;
+int look(const V<int>& v);
+template<class T> class V {
+  T p;
+  friend int look(const V<T>& v);   // different spelling of the same type
+public:
+  V(T t) : p(t) {}
+};
+int look(const V<int>& v) { return v.p + 3; }
+
+// 4. a friend TEMPLATE declared only, defined at namespace scope.
+template<class T> class X {
+  T p;
+  template<class U> friend int g(const X<U>& x, int k);
+public:
+  X(T t) : p(t) {}
+};
+template<class U> int g(const X<U>& x, int k) { return x.p + k; }
+}
+
+// 6. two-phase: the call is dependent, ADL at instantiation.
+template<class A> int call(const A& a) { return peek(a); }
+
+int main() {
+  n::W<int> a(20);
+  n::W<long> b(30);
+  n::V<int> v(10);
+  n::X<int> x(5);
+  if (peek(a) != 21) return 50;    // 1
+  if (peek(b) != 32) return 51;    // 3
+  if (look(v) != 13) return 52;    // 2
+  if (g(x, 4) != 9) return 53;     // 4
+  if (a.twice() != 42) return 54;  // 5
+  if (call(a) != 21) return 55;    // 6
+  return 42;
+}
