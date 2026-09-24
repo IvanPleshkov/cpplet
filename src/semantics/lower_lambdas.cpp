@@ -602,16 +602,8 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     // TemplateDecl so the existing template machinery handles
     // deduction at the call site. The original LambdaExpr's
     // TemplateParamList is deep-copied so the AST stays consistent.
-    NodePtr op_node = std::move(fd);
-    if (parts.tparams) {
-        auto td = std::make_unique<Node>();
-        td->kind = NodeKind::TemplateDecl;
-        td->start_loc = le.start_loc;
-        td->end_loc = le.end_loc;
-        td->children.push_back(deep_copy(*parts.tparams));
-        td->children.push_back(std::move(op_node));
-        op_node = std::move(td);
-    }
+    NodePtr op_node =
+        wrap_call_operator_template(std::move(fd), parts.tparams, le);
     // C++23 `static` call operator (P1169): wrap (the possibly-
     // template-wrapped) operator() in a DeclModifierList carrying
     // `static` so scope-builder registers it as a static member.
@@ -855,4 +847,16 @@ void lower_lambdas(SymbolTable& st, Node& root) {
         }
         body->children.insert(body->children.begin(), std::move(cd));
     }
+}
+
+NodePtr wrap_call_operator_template(NodePtr op, const Node* tparams,
+                                    const Node& le) {
+    if (!tparams) return op;
+    auto td = std::make_unique<Node>();
+    td->kind = NodeKind::TemplateDecl;
+    td->start_loc = le.start_loc;
+    td->end_loc = le.end_loc;
+    td->children.push_back(deep_copy(*tparams));
+    td->children.push_back(std::move(op));
+    return td;
 }

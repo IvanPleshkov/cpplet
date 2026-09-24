@@ -1298,6 +1298,8 @@ private:
     std::int64_t sizeof_of_type(TypePtr t) const;
 
     TypePtr lower_type(const Node& t);
+    // An enumerator value's IR type (its enum's storage; lower_expr.cpp).
+    TypePtr enumerator_type(const Declaration& d);
     TypePtr lower_type_impl(const Node& t);
     // The IR type of a DECLARATOR whose type node is an `ArrayType`
     // with NO bound child — `int a[] = {…}`, `char s[] = "hi"`,

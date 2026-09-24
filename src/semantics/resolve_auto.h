@@ -66,3 +66,14 @@ int resolve_auto_types(SymbolTable& st, Node& root);
 class InstanceRegistry;
 int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
                                        InstanceRegistry& registry);
+
+// The same walk over the instance trees of registry entries
+// `[from, end)` only — the completion step for instances born AFTER
+// run_pipeline's auto fixpoint (ir/lower_class_init.cpp
+// `instantiate_member_template_late`, #1606 R1: a per-instance closure
+// synthesized into a constructor-template instance at lowering time kept
+// its `operator()`'s `auto` return, so every call of it was untyped).
+// Entries appended while it walks are walked too.
+int resolve_auto_types_in_registry_tail(SymbolTable& st,
+                                        InstanceRegistry& registry,
+                                        std::size_t from);

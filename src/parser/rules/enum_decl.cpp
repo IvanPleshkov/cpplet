@@ -104,6 +104,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         if (scoped) rep->keyword_id = KeywordId::Class;
         rep->children.push_back(std::move(p.children[name_idx]));
         if (under_idx != SIZE_MAX) {
+            rep->int_value = 1;   // has an enum-base (ast.h EnumDecl)
             rep->children.push_back(std::move(p.children[under_idx]));
         }
         return Match{std::move(rep), cur + 1 - i, nullptr};
@@ -170,6 +171,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         rep->children.push_back(std::move(nm));
     }
     if (under_idx != SIZE_MAX) {
+        rep->int_value = 1;   // has an enum-base (ast.h EnumDecl)
         rep->children.push_back(std::move(p.children[under_idx]));
     }
 

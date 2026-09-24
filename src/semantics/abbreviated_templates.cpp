@@ -233,6 +233,42 @@ void extend_template_decl(Node& td,
     }
 }
 
+// One declaration's step: a FuncDef / FuncDecl with auto params in
+// `slot` is wrapped (the slot then owns the new TemplateDecl); a
+// TemplateDecl whose wrapped function has auto params is extended.
+// True when the declaration changed.
+bool abbreviate_slot(NodePtr& slot, SynthNamePool& pool) {
+    if (!slot) return false;
+    Node& child = *slot;
+    if (child.kind == NodeKind::FuncDef
+        || child.kind == NodeKind::FuncDecl) {
+        AbbrevHarvest h = harvest_auto_params(child, pool);
+        if (h.new_type_params.empty()) return false;
+        NodePtr requires_clause = h.extra_constraint
+            ? make_requires_clause(std::move(h.extra_constraint))
+            : nullptr;
+        slot = wrap_in_template_decl(std::move(slot),
+                                     std::move(h.new_type_params),
+                                     std::move(requires_clause));
+        return true;
+    }
+    if (child.kind == NodeKind::TemplateDecl
+        && child.children.size() >= 2) {
+        // The wrapped decl is the last child (handles optional
+        // RequiresClause in the middle).
+        Node& wrapped = *child.children.back();
+        if (wrapped.kind == NodeKind::FuncDef
+            || wrapped.kind == NodeKind::FuncDecl) {
+            AbbrevHarvest h = harvest_auto_params(wrapped, pool);
+            if (h.new_type_params.empty()) return false;
+            extend_template_decl(child, std::move(h.new_type_params),
+                                 std::move(h.extra_constraint));
+            return true;
+        }
+    }
+    return false;
+}
+
 // Walk the parent node, mutating its children in place. For each
 // FuncDef / FuncDecl with auto params, wrap it; for each
 // TemplateDecl with an auto-param wrapped decl, extend it. Recurses
@@ -240,34 +276,7 @@ void extend_template_decl(Node& td,
 // handled.
 void walk(Node& parent, SynthNamePool& pool) {
     for (std::size_t i = 0; i < parent.children.size(); ++i) {
-        Node& child = *parent.children[i];
-        if (child.kind == NodeKind::FuncDef
-            || child.kind == NodeKind::FuncDecl) {
-            AbbrevHarvest h = harvest_auto_params(child, pool);
-            if (!h.new_type_params.empty()) {
-                NodePtr requires_clause = h.extra_constraint
-                    ? make_requires_clause(std::move(h.extra_constraint))
-                    : nullptr;
-                parent.children[i] = wrap_in_template_decl(
-                    std::move(parent.children[i]),
-                    std::move(h.new_type_params),
-                    std::move(requires_clause));
-            }
-        } else if (child.kind == NodeKind::TemplateDecl
-                    && child.children.size() >= 2) {
-            // The wrapped decl is the last child (handles optional
-            // RequiresClause in the middle).
-            Node& wrapped = *child.children.back();
-            if (wrapped.kind == NodeKind::FuncDef
-                || wrapped.kind == NodeKind::FuncDecl) {
-                AbbrevHarvest h = harvest_auto_params(wrapped, pool);
-                if (!h.new_type_params.empty()) {
-                    extend_template_decl(child,
-                                          std::move(h.new_type_params),
-                                          std::move(h.extra_constraint));
-                }
-            }
-        }
+        abbreviate_slot(parent.children[i], pool);
         walk(*parent.children[i], pool);
     }
 }
@@ -277,4 +286,9 @@ void walk(Node& parent, SynthNamePool& pool) {
 void abbreviate_function_templates(SymbolTable& st, Node& root) {
     SynthNamePool pool{st};
     walk(root, pool);
+}
+
+bool abbreviate_function_template(SymbolTable& st, NodePtr& decl) {
+    SynthNamePool pool{st};
+    return abbreviate_slot(decl, pool);
 }

@@ -246,7 +246,13 @@ enum class NodeKind {
                    // [ParamDecl, Block] (typed handler).
     ThrowExpr,     // `throw [expr]?`. Single optional Expr child; empty = rethrow.
     EnumDecl,      // `enum [class] [Name] { Enumerator, … } ;`. keyword_id=Class for scoped, Invalid for unscoped.
-                   // Children = ([NameRef]?, Enumerator…).
+                   // Children = ([NameRef name]?, [enum-base type]?, Enumerator…);
+                   // `int_value` = 1 when the specifier carries an enum-base
+                   // (`: type`) — the ONLY way to tell `enum : u64 {…}` (base,
+                   // no name) from `enum E {…}` (name, no base): both have ONE
+                   // NameRef before the enumerators. Read the slots through
+                   // `enum_decl_parts` (semantics/ast_helpers.h), never by kind.
+                   // Set by rules/enum_decl.cpp, the one EnumDecl builder.
     Enumerator,    // `Name [= Expr]` inside EnumDecl. Children = (NameRef, [Expr]?).
 
     // Templates (slice 1 — parser-only).

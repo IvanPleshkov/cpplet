@@ -1187,3 +1187,15 @@ int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
     }
     return changed;
 }
+
+int resolve_auto_types_in_registry_tail(SymbolTable& st,
+                                        InstanceRegistry& registry,
+                                        std::size_t from) {
+    int changed = 0;
+    for (std::size_t i = from; i < registry.entries().size(); ++i) {
+        const auto& inst = registry.entries()[i];
+        if (!inst || inst->pruned || !inst->tree) continue;
+        changed += walk(*inst->tree, st, &st.root(), &registry);
+    }
+    return changed;
+}

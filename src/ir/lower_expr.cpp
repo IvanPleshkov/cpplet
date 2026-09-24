@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include "semantics/fold_constants.h"
 
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
@@ -56,6 +57,29 @@ static std::uint8_t const_int_bits(std::int64_t value, bool is_unsigned) {
     }
     return (value >= -std::int64_t{2147483648}
              && value <= std::int64_t{2147483647}) ? 32 : 64;
+}
+
+// The IR type of an ENUMERATOR used as a value. The IR has no enum
+// kind, so an enumerator is an IntConst typed as its enum's STORAGE
+// (`semantics::enum_underlying_type` — the one answer lower_type's
+// enum arm and deduce.cpp's [conv.prom] promotion also read): `UA` of
+// `enum UL : unsigned long` is an `unsigned long`, so `sizeof(UA + 1)`
+// is 8 and `UA * 2` stays unsigned; `enum : u64 { K = 5 }` makes `K` a
+// u64. A storage NARROWER than int keeps the width-fit int: every
+// arithmetic use promotes it to `int` anyway ([conv.prom]), and a
+// narrow IntConst would change what every such use lowers to. No
+// answer (values that do not fold) keeps the width-fit int (#442).
+TypePtr Lowerer::enumerator_type(const Declaration& d) {
+    TypePtr fit = module_->types.int_t(
+        const_int_bits(d.enumerator_value, false), true);
+    if (!d.enum_decl_node) return fit;
+    NodePtr storage;
+    const Node* under =
+        semantics::enum_underlying_type(*d.enum_decl_node, storage);
+    if (!under) return fit;
+    TypePtr ut = lower_type(*under);
+    if (!ut || ut->kind != TypeKind::Int || ut->int_.bits < 32) return fit;
+    return ut;
 }
 
 // A literal with a `ud_suffix` is a *call* to the matching literal
@@ -2365,8 +2389,7 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
             // value at registration time.
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = d->enumerator_value;
-            out->type = module_->types.int_t(
-                const_int_bits(d->enumerator_value, false), true);
+            out->type = enumerator_type(*d);
             return out;
         }
         if (d->kind == DeclKind::Variable) {
@@ -2937,8 +2960,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     if (d->kind == DeclKind::Enumerator) {
         auto out = make_node(IrKind::IntConst, n);
         out->int_value = d->enumerator_value;
-        out->type = module_->types.int_t(
-            const_int_bits(d->enumerator_value, false), true);
+        out->type = enumerator_type(*d);
         return out;
     }
     // Constexpr / const variable with a simple literal

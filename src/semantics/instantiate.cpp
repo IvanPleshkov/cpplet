@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "diagnostics/diagnostics.h"
+#include "semantics/abbreviated_templates.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/bind_capture_types.h"
 #include "semantics/canonical_name.h"
@@ -17,6 +18,7 @@
 #include "semantics/fold_variable_templates.h"
 #include "semantics/intrinsics.h"
 #include "semantics/lookup.h"
+#include "semantics/lower_lambdas.h"
 #include "semantics/merge_out_of_line_template_members.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/resolver.h"
@@ -4390,12 +4392,13 @@ bool params_name_function_local_class(const Node& le) {
 //
 // Why not (b) "every LambdaExpr of an instance gets its own closure":
 // the per-instance synthesis is a SUBSET of `build_closure_class` —
-// it does not rebuild an explicit template-parameter list, a
-// `static` call operator or an explicit object parameter — so routing
-// every independent lambda through it would regress shapes the
-// primary closure runs correctly today (std/ is full of capture-less
-// `[](auto&&…)` / `[]<class U>` lambdas inside templates), and it
-// multiplies closure classes by the instance count for no gain.
+// it does not rebuild a `static` call operator or an explicit object
+// parameter (a generic `operator()` it does rebuild since #1606: the
+// written template-parameter list and the `auto` parameters take the
+// primary's member-template shape) — so routing every independent
+// lambda through it would regress shapes the primary closure runs
+// correctly today, and it multiplies closure classes by the instance
+// count for no gain.
 const Node* find_primary_lambda(const Node& pattern,
                                  std::string_view tag) {
     if (pattern.kind == NodeKind::LambdaExpr && pattern.text == tag) {
@@ -4418,12 +4421,18 @@ void collect_subtree_nodes(const Node& n,
 
 // The capability limits of `synthesize_for_lambda` (see above): a
 // lambda it cannot rebuild keeps the primary closure — unchanged
-// behaviour, not a silent new one.
+// behaviour, not a silent new one. Still refused: a P1169 `static`
+// call operator (the copy has no `DeclModifierList(static)` wrap, so
+// it would become a non-static member called without an object) and
+// a P0847 explicit object parameter (the copy does not strip `this
+// auto&& self` into the body's `self` VarDecl the way
+// `build_closure_class` does). An explicit template-parameter list
+// (`[]<class U>`) is no longer refused (#1606): the copy wraps its
+// `operator()` through the same `wrap_call_operator_template`.
 bool synthesis_can_rebuild(const Node& le) {
     if (le.keyword_id == KeywordId::Static) return false;
     for (const auto& c : le.children) {
         if (!c) continue;
-        if (c->kind == NodeKind::TemplateParamList) return false;
         if (c->kind == NodeKind::ParamList) {
             if (!c->children.empty() && c->children.front()
                 && c->children.front()->kind == NodeKind::ParamDecl
@@ -4710,6 +4719,120 @@ Scope* instance_enclosing_scope(SymbolTable& st, const Node& root,
     };
     walk(root, nullptr);
     return found;
+}
+
+// The member-template `operator()` of a per-instance closure: the
+// scope builder has just built the copy's own scopes and Declarations
+// (`register_declaration`), but the body — deep-copied out of the
+// instance's LambdaExpr — still pins the INSTANCE's body locals and the
+// lambda's own parameters there. Pair the two bodies node by node
+// (structure is identical by construction, as in `clone_body_scopes`)
+// and move every pin to a declaration of the ORIGINAL region onto the
+// declaration the builder made for the twin node under the same name.
+// A pin to a parameter of the same name that is not the copy's own is
+// moved onto the copy's. A pin out of the region (a closure field, an
+// enclosing instance member, a namespace entity) is left alone.
+void repin_copied_body(SymbolTable& st, const Node& orig_body,
+                       Node& op_fd) {
+    if (op_fd.children.size() < 4 || !op_fd.children.back()) return;
+    Node& copy_body = *op_fd.children.back();
+    std::unordered_map<const Node*, Node*> node_map;
+    std::function<void(const Node&, Node&)> pair =
+        [&](const Node& o, Node& c) {
+        node_map[&o] = &c;
+        const std::size_t k = std::min(o.children.size(),
+                                       c.children.size());
+        for (std::size_t i = 0; i < k; ++i) {
+            if (o.children[i] && c.children[i]) {
+                pair(*o.children[i], *c.children[i]);
+            }
+        }
+    };
+    pair(orig_body, copy_body);
+    std::unordered_map<const Declaration*, Declaration*> decl_map;
+    auto twin_in = [&](const Scope* os, Scope* ns) {
+        for (const auto& [nm, decls] : os->by_name) {
+            for (const Declaration* d : decls) {
+                if (!d || !d->ast_node) continue;
+                auto nit = node_map.find(d->ast_node);
+                if (nit == node_map.end()) continue;
+                auto cit = ns->by_name.find(nm);
+                if (cit == ns->by_name.end()) continue;
+                for (Declaration* nd : cit->second) {
+                    if (nd && nd->ast_node == nit->second) {
+                        decl_map[d] = nd;
+                        break;
+                    }
+                }
+            }
+        }
+    };
+    std::function<void(const Node&)> scopes = [&](const Node& o) {
+        const Scope* os = st.scope_for(&o);
+        auto nit = node_map.find(&o);
+        if (os && os->ast_node == &o && nit != node_map.end()) {
+            Scope* ns = st.scope_for(nit->second);
+            if (ns && ns->ast_node == nit->second) twin_in(os, ns);
+        }
+        for (const auto& ch : o.children) {
+            if (ch) scopes(*ch);
+        }
+    };
+    scopes(orig_body);
+    std::unordered_map<std::string_view, Declaration*> params;
+    if (Scope* fs = st.scope_for(&op_fd);
+        fs && op_fd.children[2]
+        && op_fd.children[2]->kind == NodeKind::ParamList) {
+        for (const auto& pd : op_fd.children[2]->children) {
+            if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+            if (pd->children.size() < 2 || !pd->children[1]) continue;
+            auto it = fs->by_name.find(pd->children[1]->text);
+            if (it == fs->by_name.end()) continue;
+            for (Declaration* d : it->second) {
+                if (d && d->ast_node == pd.get()) {
+                    params[pd->children[1]->text] = d;
+                }
+            }
+        }
+    }
+    // A pin OUT of the region that the lambda cannot see — reached
+    // across the closure edge, declared AFTER the lambda — is
+    // re-derived by lookup from the copy's own scope, exactly as
+    // `clone_body_scopes` does for the non-template copy (the instance
+    // resolver pinned the inline body through plain parents).
+    std::function<void(Node&, Scope*)> repin = [&](Node& n, Scope* cur) {
+        if (Scope* own = st.scope_for(&n)) {
+            if (own->ast_node == &n) cur = own;
+        }
+        if (n.resolved_decl) {
+            auto it = decl_map.find(n.resolved_decl);
+            if (it != decl_map.end()) {
+                n.resolved_decl = it->second;
+            } else if (n.kind == NodeKind::NameRef) {
+                const Declaration* d = n.resolved_decl;
+                auto pit = params.find(n.text);
+                LambdaEdgeWalk edge;
+                if (pit != params.end() && d != pit->second
+                    && d->kind == DeclKind::Variable && d->ast_node
+                    && d->ast_node->kind == NodeKind::ParamDecl) {
+                    n.resolved_decl = pit->second;
+                } else if (cur && edge.pin_declared_after(cur, d)) {
+                    LookupRequest req;
+                    req.path.push_back(n.text);
+                    req.from_scope = cur;
+                    req.tu = n.tu_index;
+                    LookupResult r = lookup(st, req);
+                    n.resolved_decl = r.candidates.size() == 1
+                                          ? r.candidates.front()
+                                          : nullptr;
+                }
+            }
+        }
+        for (auto& ch : n.children) {
+            if (ch) repin(*ch, cur);
+        }
+    };
+    repin(copy_body, st.scope_for(&op_fd));
 }
 
 bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
@@ -5267,7 +5390,30 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     }
     op_fd->children.push_back(std::move(pl));
     op_fd->children.push_back(std::move(op_body));
-    body->children.push_back(std::move(op_fd));
+    // [expr.prim.lambda.closure]/4 — a GENERIC lambda's call operator is
+    // a member TEMPLATE: `[]<class U>(U u)` over its written list, and
+    // every `auto` parameter adds an invented template parameter. The
+    // primary closure gets that shape from `build_closure_class` and the
+    // `abbreviate_function_templates` pass; this copy is built after the
+    // pass ran, so it takes the same two steps here — the SAME wrap and
+    // the pass's own per-declaration step. Before this the copied
+    // `auto y` stayed a plain `auto` parameter of a non-template
+    // `operator()`: `(Param y ?)`, every read of `y` untyped (#1606 R2).
+    // Only the enclosing template's parameters are substituted in the
+    // copy; the operator's own parameters stay dependent, so each CALL
+    // instantiates it like any member template.
+    const Node* le_tparams = nullptr;
+    for (const auto& c : le.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::TemplateParamList) le_tparams = c.get();
+        if (c->kind == NodeKind::ParamList) break;
+    }
+    NodePtr op_node =
+        wrap_call_operator_template(std::move(op_fd), le_tparams, le);
+    abbreviate_function_template(st, op_node);
+    Node* op_template =
+        op_node->kind == NodeKind::TemplateDecl ? op_node.get() : nullptr;
+    body->children.push_back(std::move(op_node));
 
     // Grab the operator() pointer BEFORE moving `body` into the
     // class decl — `body` is invalidated by the move.
@@ -5275,6 +5421,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     for (auto& c : body->children) {
         if (c && c->kind == NodeKind::FuncDef) op_fd_for_decl = c.get();
     }
+    if (op_template) op_fd_for_decl = op_template->children.back().get();
 
     class_decl->children.push_back(std::move(body));
 
@@ -5287,12 +5434,23 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     cls_decl_obj->introduced_scope = class_scope;
     class_scope->owning_decl = cls_decl_obj;
 
+    // A member-template `operator()` is registered by the scope
+    // builder's own TemplateDecl handler — template-parameter scope,
+    // the function Declaration, its parameters and the body's scopes —
+    // exactly what a template written in source gets; the body's pins
+    // into the instance's copy of the lambda body then move onto the
+    // copy's twins (`repin_copied_body`).
+    if (op_template) {
+        register_declaration(st, *op_template, class_scope);
+        if (orig_body && pack_init_field_name.empty()) {
+            repin_copied_body(st, *orig_body, *op_fd_for_decl);
+        }
+    } else if (op_fd_for_decl) {
     // Register an operator() Declaration in the class scope. The
     // body uses unqualified `f(...)` which resolves to `f`'s class
     // `operator()` via the callable-object dispatch — that path
     // walks the closure's class scope, so the method has to be
     // registered there for IR lookup.
-    if (op_fd_for_decl) {
         st.make_declaration(st.intern("operator()"),
                              DeclKind::Function,
                              class_scope, op_fd_for_decl);

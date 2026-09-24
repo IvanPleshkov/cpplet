@@ -3,8 +3,8 @@
 // lowered code constructs it: a pattern body, so NO `Class __lambda_1`
 // and no `__lambda_1::operator()`. `ind`'s `__lambda_2` is the one
 // shared closure both instances call: lowered once. `tpl`'s
-// `[]<class U>` lambda `__lambda_0` cannot be rebuilt per instance
-// (`synthesis_can_rebuild`), so its primary stays live — and loud.
+// `[]<class U>` lambda `__lambda_0` is rebuilt per instance since #1606
+// (member-template operator()), so its primary is dropped too (84).
 template <class C> struct Arg { int k = 20; int n() const { return k; } };
 template <class T> int f() {
     auto tpl = []<class U>(U u) { Arg<T> z; return z.n() + (int)u; };

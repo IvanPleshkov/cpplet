@@ -29,6 +29,20 @@ namespace semantics {
 //     original spelling.
 NodePtr try_fold_constant(const Node& expr);
 
+// The integral type an ENUMERATION is stored as and — when unscoped —
+// integrally promotes to ([conv.prom]/3-4): the written enum-base for
+// an enum with a fixed underlying type (returned AS WRITTEN — an alias
+// `: u64` / `: std::size_t` is reduced by the caller's own type reader,
+// the same hop every other type reader takes); `int` for a scoped enum
+// with no enum-base; otherwise the first of int / unsigned / long that
+// holds every enumerator value, synthesised into `storage`. Null when
+// `ed` is not an EnumDecl or an enumerator value does not fold (the
+// caller must not guess). The ONE answer to "what integral type is
+// this enum": the IR's storage (lower_type.cpp) and the deduction
+// side's promotion (deduce.cpp) both ask it. The slot layout is read
+// through `ast_helpers::enum_decl_parts`.
+const Node* enum_underlying_type(const Node& ed, NodePtr& storage);
+
 // C++20 conditional `explicit(cond)`: `arg` is the parenthesised
 // condition node the parser parks right after the `explicit` keyword
 // inside a DeclModifierList. Returns true only when the condition

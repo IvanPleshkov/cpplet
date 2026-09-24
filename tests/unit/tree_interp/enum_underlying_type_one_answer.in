@@ -1,0 +1,63 @@
+// c6f6 r2 — ONE answer to "what integral type is this enum"
+// (semantics::enum_underlying_type, fold_constants.h): the IR's storage
+// (lower_type.cpp), an enumerator value's IR type (lower_expr.cpp) and the
+// [conv.prom]/3-4 promotion in deduction (deduce.cpp) all read it. A fixed
+// type spelled through an ALIAS (`: u64`, `: my::uint64_t`, `: size_t`) is
+// that type — the old readers skipped every NameRef as if it were the enum's
+// name and fell back to int; with NO fixed type it is the first of int /
+// unsigned / long that holds every enumerator value; `: char` / `: bool` /
+// `: short` promote to int; an unnamed `enum : u64 {…}` is not a type named
+// `u64` (the parser's EnumDecl now marks its enum-base, ast.h).
+namespace my { typedef unsigned long uint64_t; }
+typedef decltype(sizeof(0)) size_t;
+using u64 = unsigned long long;
+enum A64 : u64 { X64 = 0x100000000ULL };
+enum AU : my::uint64_t { XU = 1 };
+enum AS : size_t { XS = 1 };
+enum AC : char { XC = 1 };
+enum AB : bool { XB0, XB1 };
+enum ASh : short { XSh = 2 };
+enum Big { BIG = 0x100000000, BIGB = 1 };
+enum Neg { NA = -0x100000000L, NB = 1 };
+enum UInt { UI = 0x80000000 };          // fits unsigned int, not int
+enum : u64 { ANON64 = 5 };              // unnamed, alias base
+enum { ANONI = 3 };                     // unnamed, no base
+enum Fwd : long;
+enum Fwd : long { FW = 7 };
+enum class SC : u64 { S1 = 1 };
+enum class SI { S2 = 2 };
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+int pick(unsigned) { return 3; }
+int pick(unsigned long) { return 4; }
+int pick(unsigned long long) { return 5; }
+template <class T> int tk(T) { return sizeof(T); }
+auto g1() { return X64 + 1; }
+auto g2() { return BIG + 1; }
+int main() {
+  if (sizeof(X64 + 1) != 8) return 50;                 // 50: alias base promotes as u64
+  if (tk(X64 * 2) != 8) return 51;                     // 51: template sizeof(T)
+  if (sizeof(A64) != 8) return 52;                     // 52: IR storage via alias
+  if (sizeof(XU + 1) != 8) return 53;                  // 53: my::uint64_t base
+  if (sizeof(XS + 1) != 8) return 54;                  // 54: size_t base
+  if (sizeof(XC + 1) != sizeof(int)) return 55;        // 55: char base -> int
+  if (sizeof(XB1 + 1) != sizeof(int)) return 56;       // 56: bool base -> int
+  if (sizeof(XSh + 1) != sizeof(int)) return 57;       // 57: short base -> int
+  if (pick(BIG + 1) != 2) return 58;                   // 58: wide enum -> long
+  if (pick(NA + 1) != 2) return 59;                    // 59: negative wide -> long
+  if (pick(UI + 0) != 3) return 60;                    // 60: fits unsigned -> unsigned
+  if (sizeof(Big) != 8) return 61;                     // 61: wide enum storage
+  if (sizeof(UInt) != 4) return 62;                    // 62: unsigned storage
+  if (sizeof(ANON64 + 1) != 8) return 63;              // 63: unnamed alias base
+  if (pick(ANONI + 1) != 1) return 64;                 // 64: unnamed no base -> int
+  if (pick(FW + 1) != 2) return 65;                    // 65: forward-declared : long
+  if (sizeof(SC) != 8) return 66;                      // 66: enum class alias base storage
+  if (sizeof(SI) != 4) return 67;                      // 67: enum class default int
+  if (g1() != 0x100000001ULL) return 68;               // 68: auto return alias base
+  if (g2() != 0x100000001L) return 69;                 // 69: auto return wide enum
+  if (sizeof(g1()) != 8 || sizeof(g2()) != 8) return 70;  // 70
+  A64 v = X64;
+  if (sizeof(v) != 8) return 71;                       // 71: object storage
+  if (v != 0x100000000ULL) return 72;                  // 72: value kept
+  return 42;
+}

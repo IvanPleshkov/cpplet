@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 struct Node;
 class SymbolTable;
 
@@ -26,3 +28,15 @@ class SymbolTable;
 // building machinery sees the rewritten AST and treats the function
 // as an ordinary template.
 void abbreviate_function_templates(SymbolTable& st, Node& root);
+
+// The pass's step for ONE declaration, for a function built after the
+// pass ran: instantiate.cpp's per-instance closure (`synthesize_for_
+// lambda`) copies a generic lambda's `auto` parameters out of the
+// instance and must give its `operator()` the member-template shape the
+// primary closure got from this pass. `decl` holds a FuncDef / FuncDecl
+// (wrapped in a fresh TemplateDecl; `decl` then owns it) or a
+// TemplateDecl (its parameter list extended). The synthetic names are
+// fresh per call (`__auto_0`, …): they only have to be unique within
+// the one function's template-parameter scope. True when it changed.
+bool abbreviate_function_template(SymbolTable& st,
+                                  std::unique_ptr<Node>& decl);

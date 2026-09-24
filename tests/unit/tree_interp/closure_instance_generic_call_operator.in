@@ -1,0 +1,32 @@
+// #1606 R2 — a generic CAPTURING lambda inside a template instance: the
+// per-instance closure's operator() must be a member template, so each
+// call instantiates it with its own argument type.
+template <class T> int f(T k) {
+  auto l = [k](auto y) { return y + k; };
+  int a = l(2);                 // int + T
+  double b = l(0.5);            // double + T
+  if (sizeof(l(2)) != sizeof(2 + k)) return -1;   // the call's own type
+  return a + (int)(b * 2);
+}
+template <class T> struct S {
+  T k;
+  int two(int a, long b) {
+    int kk = (int)k;
+    auto l = [kk](auto x, auto y) { return x + y + kk; };   // two auto params
+    return (int)l(a, b) + (int)sizeof(l(a, b));
+  }
+  template <class U> long both(U u) {
+    auto l = [u](auto y) { T t = 1; U v = u; return t + v + y; };  // names T and U
+    return (long)l(3);
+  }
+};
+int main() {
+  if (f(1) != 3 + 3) return 50;       // 50: int instance
+  if (f(2L) != 4 + 5) return 51;      // 51: long instance
+  S<int> s{7};
+  if (s.two(1, 2L) != 10 + 8) return 52;  // 52: two auto params (long result)
+  if (s.both(5) != 9) return 53;          // 53: T and U in the body
+  S<char> c{1};
+  if (c.both(10L) != 14) return 54;       // 54: second instance
+  return 42;
+}

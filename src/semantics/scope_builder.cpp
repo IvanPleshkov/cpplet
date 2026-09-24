@@ -2933,13 +2933,17 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // declaration in the current scope. Enumerators live in
             // the enclosing scope for unscoped enums, and in a fresh
             // scope under the enum name for `enum class`.
-            const Node* enum_name = nullptr;
-            std::size_t first_enumerator = 0;
-            if (!node.children.empty()
-                && node.children[0]->kind == NodeKind::NameRef) {
-                enum_name = node.children[0].get();
-                first_enumerator = 1;
-            }
+            // The name slot through the one layout reader: `enum : u64
+            // {…}` has a NameRef in slot 0 that is its BASE, not a name
+            // (ast.h EnumDecl) — reading "children[0] NameRef = name"
+            // registered that enum as a type named `u64`.
+            const ast_helpers::EnumDeclParts parts =
+                ast_helpers::enum_decl_parts(node);
+            const Node* enum_name = (parts.name
+                                     && parts.name->kind == NodeKind::NameRef)
+                                        ? parts.name
+                                        : nullptr;
+            const std::size_t first_enumerator = parts.first_enumerator;
             Scope* enumerator_scope = current;
             // Both flavours get an `introduced_scope` so that qualified
             // lookup has somewhere to descend for `E::A`; the C++11

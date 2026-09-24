@@ -1,6 +1,7 @@
 #include "semantics/resolver.h"
 
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
@@ -464,7 +465,12 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
 
-    const bool defining = is_defining_name_slot(parent_kind, index_in_parent);
+    bool defining = is_defining_name_slot(parent_kind, index_in_parent);
+    // EnumDecl slot 0 is the NAME only when the enum is named: in
+    // `enum : u64 {…}` it is the enum-base, a use (ast.h EnumDecl).
+    if (defining && parent_kind == NodeKind::EnumDecl && parent_node) {
+        defining = ast_helpers::enum_decl_parts(*parent_node).name == &node;
+    }
     // Two of the slots `is_defining_name_slot` reports are not declaration
     // names at all: a QualifiedName's non-head component and a
     // MemberAccess's member name are USES, resolved against the scope the

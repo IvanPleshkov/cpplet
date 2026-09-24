@@ -1,0 +1,28 @@
+// #1606 R1 — a per-instance closure synthesized into a CONSTRUCTOR-
+// template instance at LOWERING time (`instantiate_member_template_late`)
+// never had its `operator()`'s `auto` return deduced: that late path
+// gave its instances overload resolution but not `auto` deduction, so
+// every call of the closure was untyped.
+struct Runner {
+    long result;
+    int width;
+    template <class F, class... Args>
+    Runner(F f, Args... args) {
+        auto closure = [f, args...]() { return f(args...); };
+        auto* heap = new decltype(closure)(closure);
+        result = (*heap)();
+        width = (int)sizeof((*heap)());
+        delete heap;
+    }
+};
+long add(long a, int b) { return a + b; }
+int mul(int a, int b) { return a * b; }
+int main() {
+    Runner r(add, 40L, 2);
+    if (r.result != 42) return 50;                      // 50: long result
+    if (r.width != (int)sizeof(long)) return 51;        // 51: deduced long
+    Runner q(mul, 6, 7);
+    if (q.result != 42) return 52;                      // 52: int result
+    if (q.width != (int)sizeof(int)) return 53;         // 53: deduced int
+    return 42;
+}

@@ -198,4 +198,37 @@ inline const Node* template_param_default(const Node& p) {
     return child_at(p, slot);
 }
 
+// ---- EnumDecl slots (the ONE reader of the enum-specifier's layout) ----
+//
+// rules/enum_decl.cpp builds `EnumDecl` children as
+//   [NameRef name]? [enum-base type]? Enumerator…
+// with `int_value` = 1 when the enum-base is present (ast.h). The
+// NAME and the BASE cannot be told apart by node kind: `enum E {…}`
+// and `enum : u64 {…}` both put one NameRef before the enumerators.
+// Readers that skipped "every NameRef as the name" dropped an alias
+// base (`enum A64 : u64` stored and promoted as `int`); readers that
+// took "children[0] NameRef = the name" registered `enum : u64 {…}`
+// as a type NAMED `u64`.
+struct EnumDeclParts {
+    const Node* name = nullptr;      // null for an unnamed enum
+    const Node* base = nullptr;      // null when no enum-base is written
+    std::size_t first_enumerator = 0;  // index of the first non-head child
+};
+
+inline EnumDeclParts enum_decl_parts(const Node& ed) {
+    EnumDeclParts out;
+    if (ed.kind != NodeKind::EnumDecl) return out;
+    std::size_t heads = 0;
+    while (heads < ed.children.size() && ed.children[heads]
+           && ed.children[heads]->kind != NodeKind::Enumerator) {
+        ++heads;
+    }
+    const bool has_base = ed.int_value != 0;
+    std::size_t i = 0;
+    if (heads > (has_base ? 1u : 0u)) out.name = ed.children[i++].get();
+    if (has_base && i < heads) out.base = ed.children[i++].get();
+    out.first_enumerator = heads;
+    return out;
+}
+
 }  // namespace ast_helpers

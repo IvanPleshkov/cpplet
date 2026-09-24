@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/instantiate.h"
@@ -11,6 +12,7 @@
 #include "semantics/value_category.h"
 
 #include <cstdint>
+#include <limits>
 #include <exception>
 #include <memory>
 #include <string>
@@ -522,6 +524,84 @@ NodePtr try_fold_constant(const Node& expr) {
     if (v.kind == FoldedValue::Int)  return make_int_lit(v.int_val, expr);
     if (v.kind == FoldedValue::Bool) return make_bool_lit(v.bool_val, expr);
     return nullptr;
+}
+
+const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
+    if (ed.kind != NodeKind::EnumDecl) return nullptr;
+    const ast_helpers::EnumDeclParts parts = ast_helpers::enum_decl_parts(ed);
+    if (parts.base) return parts.base;   // [dcl.enum]/5: the fixed type
+    auto builtin = [&](bool is_unsigned, std::uint8_t width_mod) {
+        auto t = std::make_unique<Node>();
+        t->kind = NodeKind::BuiltinType;
+        t->keyword_id = KeywordId::Int;
+        t->start_loc = ed.start_loc;
+        t->end_loc = ed.end_loc;
+        t->type_modifiers = static_cast<std::uint8_t>(
+            width_mod | (is_unsigned ? kTypeModUnsigned : 0));
+        storage = std::move(t);
+        return storage.get();
+    };
+    // [dcl.enum]/5: a SCOPED enum with no enum-base has the fixed
+    // underlying type `int`.
+    if (ed.keyword_id == KeywordId::Class
+        || ed.keyword_id == KeywordId::Struct) {
+        return builtin(false, 0);
+    }
+    // No fixed type: [dcl.enum]/7 leaves the type implementation-
+    // defined but it must represent every enumerator value, and
+    // [conv.prom]/3 promotes to the FIRST of int, unsigned int, long,
+    // unsigned long, long long, unsigned long long that represents all
+    // the values of the enumeration — the choice clang also makes for
+    // the storage, so one answer serves both. Testing the enumerator
+    // min / max against each type's range is the same test as the
+    // [dcl.enum]/8 value range: every candidate's range is a full
+    // bit-width range. A value that does not fold is NOT guessed.
+    std::int64_t lo = 0, hi = 0;
+    bool any = false;
+    std::int64_t running = 0;
+    // `running` is the implicit value of the NEXT enumerator (the previous
+    // one + 1, [dcl.enum]/2). When the previous value is INT64_MAX that
+    // successor is not representable here — an implicit follower is then
+    // refused (no guess) instead of overflowing the compiler's own
+    // arithmetic (review note of the 2026-09-24 landing).
+    bool next_unrepresentable = false;
+    for (std::size_t k = parts.first_enumerator; k < ed.children.size();
+         ++k) {
+        const Node* e = ed.children[k].get();
+        if (!e || e->kind != NodeKind::Enumerator) continue;
+        std::int64_t v = running;
+        if (!(e->children.size() >= 2 && e->children[1])
+            && next_unrepresentable) {
+            return nullptr;
+        }
+        if (e->children.size() >= 2 && e->children[1]) {
+            // A literal above INT64_MAX (`0xFFFFFFFFFFFFFFFF`) is stored
+            // wrapped negative (ast.cpp): its value is not representable
+            // here, so refuse rather than read it as -1.
+            if (e->children[1]->kind == NodeKind::IntegerLit
+                && e->children[1]->int_value < 0) {
+                return nullptr;
+            }
+            const FoldedValue f = eval(*e->children[1]);
+            if (f.kind == FoldedValue::Int)       v = f.int_val;
+            else if (f.kind == FoldedValue::Bool) v = f.bool_val ? 1 : 0;
+            else return nullptr;
+        }
+        next_unrepresentable = (v == std::numeric_limits<std::int64_t>::max());
+        if (!next_unrepresentable) running = v + 1;
+        if (!any || v < lo) lo = v;
+        if (!any || v > hi) hi = v;
+        any = true;
+    }
+    // An empty enumerator list: [dcl.enum]/8 — values as if a single
+    // enumerator 0; `int` holds it.
+    constexpr std::int64_t kI32Min = -2147483647LL - 1;
+    constexpr std::int64_t kI32Max = 2147483647LL;
+    constexpr std::int64_t kU32Max = 4294967295LL;
+    if (lo >= kI32Min && hi <= kI32Max) return builtin(false, 0);
+    if (lo >= 0 && hi <= kU32Max) return builtin(true, 0);
+    // `long` is 64-bit here (sizeof_of_type): every int64 value fits.
+    return builtin(false, kTypeModLong);
 }
 
 bool explicit_condition_is_false(const Node& arg) {

@@ -1,6 +1,7 @@
 #include <functional>
 
 #include "ir/lower_internal.h"
+#include "semantics/fold_constants.h"
 #include "semantics/value_category.h"
 
 // Type lowering — converts AST type-spec nodes into ir::Type
@@ -1728,16 +1729,20 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     edecl = t.children.back()->resolved_decl;
                 }
                 if (edecl) {
-                    const Node& ed = *edecl->ast_node;
-                    const Node* under = nullptr;
-                    for (const auto& c : ed.children) {
-                        if (!c) continue;
-                        if (c->kind == NodeKind::NameRef) continue;
-                        if (c->kind == NodeKind::Enumerator) break;
-                        under = c.get();
-                        break;
-                    }
-                    if (under) {
+                    // The ONE answer to "what integral type is this
+                    // enum" (fold_constants.h): the written enum-base
+                    // (an alias `: u64` lowers through lower_type's own
+                    // alias chase — the old loop here skipped every
+                    // NameRef as if it were the enum's NAME and stored
+                    // `enum A64 : u64` as int32), or for no fixed type
+                    // the first of int / unsigned / long holding every
+                    // enumerator value. deduce.cpp's [conv.prom]
+                    // promotion asks the same helper. When the values
+                    // do not fold there is no answer, and the IR keeps
+                    // its pre-existing `int` storage (CB-132).
+                    NodePtr storage;
+                    if (const Node* under = semantics::enum_underlying_type(
+                            *edecl->ast_node, storage)) {
                         if (TypePtr ut = lower_type(*under)) return ut;
                     }
                     return a.int_t(32, true);

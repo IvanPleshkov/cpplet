@@ -1,0 +1,25 @@
+// #1606 R2 review shapes: a generic capturing per-instance closure must
+// see the instance's names through the closure edge with its rules —
+// not a local declared AFTER the lambda, but the enclosing class's
+// members, a block local of its own body, and its own parameters.
+struct Node { int k = 1; };
+int K = 5;
+template <class U> struct S {
+  static int val() { return (int)sizeof(U) * 10; }
+  enum { E = 3 };
+  int run() {
+    int z = 0;
+    auto l = [z](auto y) { Node n; return n.k + z + (int)y; };   // global Node
+    int r = l(0);
+    struct Node { int k = 100; };                                 // later local
+    auto m = [z](auto y) { int q = y * 2; { int q = 1; y += q; } return q + y + E + val() + z; };
+    return r * 1000 + m(2);
+  }
+};
+int main() {
+  S<int> s;
+  if (s.run() != 1000 + 4 + 3 + 3 + 40) return 50;   // 50: S<int>
+  S<char> c;
+  if (c.run() != 1000 + 4 + 3 + 3 + 10) return 51;   // 51: S<char>
+  return 42;
+}

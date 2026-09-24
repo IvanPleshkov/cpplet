@@ -2,6 +2,7 @@
 
 #include "semantics/adl.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/fold_constants.h"
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
@@ -435,6 +436,72 @@ NodePtr usual_arith_result_type(const Node& l, const Node& r,
                      || (rr == result_rank && arith_stays_unsigned(r));
     if (result_rank < 3) result_rank = 3;   // promote to int
     return make_canonical_arith(result_rank, loc_src, lr > rr ? l : r, uns);
+}
+
+// [expr.arith.conv]/1 + [conv.prom]/3-4 — an operand of UNSCOPED
+// enumeration type undergoes the integral promotions before the usual
+// arithmetic conversions run. `arith_rank_of` knows only BuiltinTypes,
+// so before this every `K + 2` over an enumerator came back UNTYPED —
+// and with it the `auto` return of any function or lambda returning one
+// (#1606: `[] { return K + z; }` inside a class, template or not). The
+// promoted type is the enum's underlying type as `enum_underlying_type`
+// (fold_constants.h) answers it — the SAME answer the IR stores the
+// enum as (lower_type.cpp): the written enum-base (an alias base peeled
+// by `peel_arith_operand_type`, so `: u64` is `unsigned long long` and
+// `: short` then promotes to `int` in the ladder), or for no fixed type
+// the first of int / unsigned / long holding every value; an enum whose
+// values do not fold stays UNTYPED (loud), never a guessed `int`. An
+// ENUMERATOR of an unnamed enum has no type `infer_type` can spell at
+// all (`type_slot_of_enumerator` needs the enum's name), so the operand
+// EXPRESSION is read too: a name pinned to an enumerator names its
+// EnumDecl. A scoped enum (`enum class`) does not promote — its
+// arithmetic is ill-formed — and keeps the ladder's null.
+//
+// `t` is the operand's inferred type (possibly null), `e` the operand.
+void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
+                                   const Node& loc_src) {
+    auto enum_of_type = [](const Node* n) -> const Node* {
+        if (!n) return nullptr;
+        const Declaration* d = n->resolved_decl;
+        if (!d && n->kind == NodeKind::QualifiedName
+            && !n->children.empty() && n->children.back()) {
+            d = n->children.back()->resolved_decl;
+        }
+        if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
+            return d->ast_node;
+        }
+        return nullptr;
+    };
+    const Node* ed = t ? enum_of_type(t.get()) : nullptr;
+    if (!ed && (e.kind == NodeKind::NameRef
+                || e.kind == NodeKind::QualifiedName)) {
+        const Declaration* d = e.resolved_decl;
+        if (!d && e.kind == NodeKind::QualifiedName
+            && !e.children.empty() && e.children.back()) {
+            d = e.children.back()->resolved_decl;
+        }
+        if (d && d->kind == DeclKind::Enumerator && d->enum_decl_node
+            && d->enum_decl_node->kind == NodeKind::EnumDecl) {
+            // Only when the type is missing or IS that enum: a pin to
+            // an enumerator whose inferred type is something else is
+            // not this rule's to override.
+            if (!t || enum_of_type(t.get()) == d->enum_decl_node) {
+                ed = d->enum_decl_node;
+            }
+        }
+    }
+    if (!ed) return;
+    if (ed->keyword_id == KeywordId::Class
+        || ed->keyword_id == KeywordId::Struct) {
+        return;
+    }
+    NodePtr storage;
+    const Node* under = semantics::enum_underlying_type(*ed, storage);
+    if (!under) return;   // values do not fold: no guess, the ladder declines
+    NodePtr u = deep_copy(*under);
+    peel_arith_operand_type(u, loc_src);
+    if (!u || arith_rank_of(*u) < 0) return;
+    t = std::move(u);
 }
 
 // For a Declaration that's a Variable / Parameter / Field, the AST
@@ -3418,6 +3485,8 @@ NodePtr infer_type(const Node& expr,
                 }
                 NodePtr l = infer_type(*expr.children[0], st, scope, registry);
                 NodePtr r = infer_type(*expr.children[1], st, scope, registry);
+                promote_unscoped_enum_operand(l, *expr.children[0], expr);
+                promote_unscoped_enum_operand(r, *expr.children[1], expr);
                 if (!l || !r) return nullptr;
                 // Peel using-alias / typedef chains so the pointer-
                 // arithmetic and rank ladders below see the concrete

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 struct Node;
 class SymbolTable;
 
@@ -39,3 +41,18 @@ class SymbolTable;
 // before `build_scopes`, so the scope builder picks the closure class
 // up as an ordinary type.
 void lower_lambdas(SymbolTable& st, Node& root);
+
+// The call operator of a lambda with an explicit template-parameter
+// list (`[]<class U>(U u)`) is a member TEMPLATE of the closure
+// ([expr.prim.lambda.closure]/4): wrap the synthesised `operator()` in
+// a TemplateDecl over a deep copy of `tparams`; a null `tparams` hands
+// `op` back unchanged. ONE shape for both closure builders — the
+// primary closure (`build_closure_class` here) and the per-instance
+// closure of a lambda inside a template instance (instantiate.cpp
+// `synthesize_for_lambda`). `auto` parameters are not this helper's:
+// they become template parameters through
+// `abbreviate_function_templates` (the pass, for the primary) /
+// `abbreviate_function_template` (one declaration, for the copy).
+std::unique_ptr<Node> wrap_call_operator_template(std::unique_ptr<Node> op,
+                                                  const Node* tparams,
+                                                  const Node& le);

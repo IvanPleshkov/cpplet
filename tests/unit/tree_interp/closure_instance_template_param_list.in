@@ -1,0 +1,23 @@
+// #1606 chr-g2 — a capture-less `[]<class U>` lambda whose body depends
+// on the enclosing template: its per-instance closure's operator() must
+// keep the written template-parameter list.
+template <class T> struct S {
+  static long scale() { return (long)sizeof(T); }
+  long run() {
+    auto l = []<class U>(U u) { return (long)u * scale() + (long)sizeof(T); };
+    return l(3) + l(2.0);
+  }
+};
+template <class T> long g(T t) {
+  auto l = []<class U>(U u, auto w) { T x = (T)u; return x + w; };
+  return (long)l(1, t) + (long)sizeof(l(1, t));
+}
+int main() {
+  S<int> a;
+  if (a.run() != 12 + 4 + 8 + 4) return 50;   // 50: S<int>
+  S<char> b;
+  if (b.run() != 3 + 1 + 2 + 1) return 51;    // 51: S<char>
+  if (g(2) != 3 + 4) return 52;               // 52: g<int>
+  if (g(2.5) != 3 + 8) return 53;             // 53: g<double> (3.5 -> 3)
+  return 42;
+}

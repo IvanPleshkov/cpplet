@@ -4,6 +4,7 @@
 #include "semantics/value_category.h"
 #include "semantics/instantiate.h"
 #include "semantics/constraint.h"
+#include "semantics/resolve_auto.h"
 #include <algorithm>
 #include <functional>
 #include <cstdio>
@@ -2422,6 +2423,18 @@ Function* Lowerer::instantiate_member_template_late(
         const std::size_t before_resolve = reg_.entries().size();
         resolve_overloads_in_new_instances(st_, reg_, diag_,
                                             walked_upto);
+        // #1606 R1 — the third completion step the phase-time path
+        // gives every instance: `auto` deduction (run_pipeline's
+        // `resolve_auto_types*` hops walk the whole registry; these
+        // instances were born after them). Over the WHOLE late tail
+        // every round, not just the new part: a deduction reads the
+        // pins the resolve half just made, and one that could not be
+        // made last round can be now; a deduced slot has no `auto`
+        // anchor left, so re-walking one is a no-op. Without it the
+        // per-instance closure synthesized into a constructor-template
+        // instance kept its `operator()`'s `auto` return and every
+        // call of it (`(*heap)()`) was untyped.
+        resolve_auto_types_in_registry_tail(st_, reg_, pre_inst_entries);
         const std::size_t after_resolve = reg_.entries().size();
         // The walk's own index loop ran to the registry's end, so
         // everything below `after_resolve` is resolved; the next
