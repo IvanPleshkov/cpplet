@@ -1,0 +1,16 @@
+// A TRUE ambiguity: CT<char,int> matches both partial specialisations and
+// neither is more specialised. The standard says the use is ILL-FORMED
+// ([temp.spec.partial.match]/1.3; clang: "ambiguous partial
+// specializations"). cpplet does NOT diagnose it yet and silently uses the
+// PRIMARY — this test pins that CURRENT answer (#1598). The day #1598 arms
+// the diagnostic (at the [temp.inst] points only), this test flips to a
+// rejection DELIBERATELY: replace it with a `_diagnosed` test then.
+template<class T, class U> struct CT { static constexpr int v = 1; };
+template<class A> struct CT<A, int> { static constexpr int v = 2; };
+template<class B> struct CT<char, B> { static constexpr int v = 3; };
+int main() {
+    if (CT<char, int>::v != 1) return 50;   // 50: not the primary (#1598 armed?)
+    if (CT<long, int>::v != 2) return 51;   // 51: unambiguous spec 1 lost
+    if (CT<char, long>::v != 3) return 52;  // 52: unambiguous spec 2 lost
+    return 42;
+}

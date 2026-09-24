@@ -1,0 +1,44 @@
+// #1496 (c6f1p) — a template TYPE-parameter default written with the
+// `typename` disambiguator (`class C = typename X<B>::value_type`) must
+// parse as a template head in every position; before, the head stayed
+// loose tokens and the entity was registered as a NON-template.
+template<class It> struct traits { using value_type = It; using type = long; };
+template<class T> struct outer { template<class U> struct in { using type = U; }; };
+
+// namespace scope, chained into a later default
+template<class It, class C = typename traits<It>::value_type, class D = C>
+struct RI { C p; D q; };
+
+// class-scope member template
+struct Host {
+    template<class It, class C = typename traits<It>::value_type>
+    struct M { C v; };
+};
+
+// function template
+template<class It, class C = typename traits<It>::value_type>
+int width(It) { return sizeof(C); }
+
+// `typename X<B>::template Y<C>`
+template<class B, class C = typename outer<B>::template in<char>::type>
+struct TT { C c; };
+
+// a NON-type parameter's expression default still parses
+template<class B, int N = sizeof(typename traits<B>::type)>
+struct NT { int n() { return N; } };
+
+int main() {
+    RI<long> a; a.p = 7; a.q = 8;
+    RI<char> b; b.p = 3;
+    if (sizeof(a.p) != sizeof(long)) return 50;   // 50: default from traits
+    if (sizeof(b.p) != 1) return 51;              // 51: per-argument default
+    if (sizeof(a.q) != sizeof(long)) return 52;   // 52: D = C chains
+    Host::M<short> m; m.v = 2;
+    if (sizeof(m.v) != sizeof(short)) return 53;  // 53: member template
+    if (width(1.0) != sizeof(double)) return 54;  // 54: function template
+    TT<int> t; t.c = 'x';
+    if (sizeof(t.c) != 1) return 55;              // 55: ::template Y<C>
+    NT<int> k;
+    if (k.n() != sizeof(long)) return 56;         // 56: NTTP expression default
+    return 42;
+}

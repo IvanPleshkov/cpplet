@@ -1,0 +1,13 @@
+// pack in a FUNCTION template partial ordering: f(P<Bs...>) vs f(P<A, A>)
+template<class... Ts> struct P {};
+template<class... Bs> int f(P<Bs...>) { return 3; }
+template<class A> int f(P<A, A>) { return 4; }
+template<class A, class... Bs> int g(P<A, Bs...>) { return 3; }
+template<class... Bs> int g(P<Bs...>) { return 5; }
+int main() {
+  if (f(P<int, int>{}) != 4) return 50;
+  if (f(P<int, long>{}) != 3) return 51;
+  if (g(P<int, long>{}) != 3) return 52;
+  if (g(P<>{}) != 5) return 53;
+  return 42;
+}

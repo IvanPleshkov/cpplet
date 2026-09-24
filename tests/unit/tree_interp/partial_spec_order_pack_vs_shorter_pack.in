@@ -1,0 +1,17 @@
+// pack spec vs a SHORTER pack spec, nested and top level
+template<class... Ts> struct P {};
+template<class T> struct X {};
+template<class T> struct CT { static constexpr int v = 1; };
+template<class A, class... Bs> struct CT<X<P<A, Bs...>>> { static constexpr int v = 3; };
+template<class... Bs> struct CT<X<P<Bs...>>> { static constexpr int v = 4; };
+template<class... Ts> struct Q { static constexpr int v = 1; };
+template<class A, class... Bs> struct Q<A, Bs...> { static constexpr int v = 3; };
+template<class A, class B, class... Bs> struct Q<A, B, Bs...> { static constexpr int v = 5; };
+int main() {
+  if (CT<X<P<int, long>>>::v != 3) return 50 + CT<X<P<int, long>>>::v;
+  if (CT<X<P<int>>>::v != 3) return 55 + CT<X<P<int>>>::v;
+  if (CT<X<P<>>>::v != 4) return 60 + CT<X<P<>>>::v;
+  if (Q<int, long>::v != 5) return 70 + Q<int, long>::v;
+  if (Q<int>::v != 3) return 80 + Q<int>::v;
+  return 42;
+}

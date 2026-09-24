@@ -1310,6 +1310,51 @@ bool fold_template_arg_constants_with_backend(Node& n,
 
 namespace {
 
+bool fold_instance_args_rec(Node& n, ir::Module& module,
+                                 ir::Backend& backend,
+                                 InstanceRegistry& registry) {
+    bool changed = false;
+    if (n.kind == NodeKind::TemplateArgList) {
+        for (auto& slot : n.children) {
+            if (!slot || is_literal(*slot)) {
+                continue;
+            }
+            Diagnostics unused;
+            if (NodePtr folded =
+                    try_fold_via_backend(*slot, module, backend, unused)) {
+                registry.retire(std::move(slot));
+                slot = std::move(folded);
+                changed = true;
+            }
+        }
+    }
+    for (auto& c : n.children) {
+        if (c && fold_instance_args_rec(*c, module, backend, registry)) {
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+}  // namespace
+
+bool fold_instance_template_args_with_backend(InstanceRegistry& registry,
+                                                   ir::Module& module,
+                                                   ir::Backend& backend) {
+    bool any = false;
+    for (const auto& inst : registry.entries()) {
+        if (!inst || inst->pruned || !inst->tree) continue;
+        if (fold_instance_args_rec(*inst->tree, module, backend,
+                                        registry)) {
+            inst->scan_done = false;
+            any = true;
+        }
+    }
+    return any;
+}
+
+namespace {
+
 // Recursive consteval calls inside a consteval function's body are
 // legitimate — the recursion bottoms out when the outer call gets
 // folded with a concrete argument. Skip walking into the bodies of

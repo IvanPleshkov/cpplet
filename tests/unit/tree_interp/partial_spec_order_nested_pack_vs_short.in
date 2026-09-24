@@ -1,0 +1,7 @@
+// pack at the bottom, one level: D<A, B = P<A,A>>
+template<class... Ts> struct P {};
+template<class A, class B = P<A, A>> struct D {};
+template<class T> struct CT { static constexpr int v = 1; };
+template<class A, class... Bs> struct CT<D<A, P<Bs...>>> { static constexpr int v = 3; };
+template<class A> struct CT<D<A>> { static constexpr int v = 4; };
+int main() { return CT<D<char>>::v == 4 ? 42 : 50 + CT<D<char>>::v; }

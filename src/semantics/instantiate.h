@@ -120,8 +120,17 @@ public:
     // never registered cannot create one.
     const KeyInterner& keys() const { return keys_; }
 
+    // c6f1p r2 — a node a later pass cut OUT of an instance tree (the
+    // backend NTTP fold replaces a template argument with its literal)
+    // stays alive here for the rest of the compilation unit: views and
+    // pointers into instance trees are handed out freely (NameRef text,
+    // deduction mappings, IR nodes of the module lowered before the
+    // fold), and "the registry keeps its trees valid" is the contract.
+    void retire(NodePtr n) { retired_.push_back(std::move(n)); }
+
 private:
     std::vector<std::unique_ptr<Instance>> entries_;
+    std::vector<NodePtr> retired_;
     KeyInterner keys_;
     std::unordered_map<std::string_view, Instance*> by_name_;
     // Per-template-decl name buckets. Each template_decl maps to

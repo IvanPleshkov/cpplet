@@ -1,0 +1,72 @@
+// c6f1p round 4 — partial ordering ([temp.spec.partial.order]) and
+// matching ([temp.spec.partial.match]) compare a pattern whose NESTED
+// template-id is written short against its template's defaults as the
+// COMPLETED list ([temp.arg]/9): `D<A>` IS `D<A, int>`. The ordering
+// used to see `D<A, B>` vs `D<A>` (different lengths, "neither is more
+// specialised") and fell back to the PRIMARY silently; a short pattern
+// against an argument written in full missed outright.
+template<class A, class B = int> struct D {};
+template<class T> struct X {};
+template<class A, class B = int, class... R> struct P {};
+template<class T, class U = D<T>> struct W {};
+
+// Generic spec + a short spec at depth 1 (under a pointer).
+template<class T> struct C1 { static constexpr int v = 1; };
+template<class A, class B> struct C1<D<A, B>*> { static constexpr int v = 2; };
+template<class A> struct C1<D<A>*> { static constexpr int v = 4; };
+
+// The same one level further in, through a defaulted parameter of W.
+template<class T> struct C2 { static constexpr int v = 1; };
+template<class A, class B> struct C2<W<A, B>> { static constexpr int v = 2; };
+template<class A> struct C2<W<D<A>>> { static constexpr int v = 4; };
+
+// A short pattern alone, against an argument written in full.
+template<class T> struct C3 { static constexpr int v = 1; };
+template<class A> struct C3<D<A>*> { static constexpr int v = 5; };
+
+// Two specs that differ only in the DEFAULTED nested position.
+template<class T> struct C4 { static constexpr int v = 1; };
+template<class A> struct C4<D<A, int>*> { static constexpr int v = 2; };
+template<class A> struct C4<D<A, long>*> { static constexpr int v = 3; };
+
+// Three levels of nesting.
+template<class T> struct C5 { static constexpr int v = 1; };
+template<class A, class B> struct C5<X<X<D<A, B>>>> { static constexpr int v = 2; };
+template<class A> struct C5<X<X<D<A>>>> { static constexpr int v = 4; };
+
+// A pack after the defaulted parameter: nothing is completed.
+template<class T> struct C6 { static constexpr int v = 1; };
+template<class A> struct C6<P<A>*> { static constexpr int v = 4; };
+template<class A, class B> struct C6<P<A, B>*> { static constexpr int v = 2; };
+
+// A nested default that SPELLS the short spec's parameter name by
+// coincidence: `D7<Pn>` is `D7<Pn, ::Pn>`, and the ordering must not
+// read the default's `Pn` as the spec's parameter.
+struct Pn {};
+template<class A, class B = Pn> struct D7 {};
+template<class X> struct C7 { static constexpr int v = 1; };
+template<class A, class B> struct C7<D7<A, B>*> { static constexpr int v = 2; };
+template<class Pn> struct C7<D7<Pn>*> { static constexpr int v = 4; };
+
+int main() {
+    if (C1<D<char>*>::v != 4) return 50;        // short arg: the short spec wins
+    if (C1<D<char, int>*>::v != 4) return 51;   // full arg: the same type
+    if (C1<D<char, long>*>::v != 2) return 52;  // non-default: generic only
+    if (C2<W<D<char>>>::v != 4) return 53;
+    if (C2<W<char>>::v != 2) return 54;         // W<char, D<char>>: generic
+    if (C2<W<char, long>>::v != 2) return 55;
+    if (C3<D<char, int>*>::v != 5) return 56;
+    if (C3<D<char>*>::v != 5) return 57;
+    if (C3<D<char, long>*>::v != 1) return 58;  // negative: the primary
+    if (C4<D<char>*>::v != 2) return 59;
+    if (C4<D<char, long>*>::v != 3) return 60;
+    if (C4<D<char, char>*>::v != 1) return 61;
+    if (C5<X<X<D<char>>>>::v != 4) return 62;
+    if (C5<X<X<D<char, int>>>>::v != 4) return 63;
+    if (C5<X<X<D<char, long>>>>::v != 2) return 64;
+    if (C6<P<char>*>::v != 4) return 65;
+    if (C6<P<char, long>*>::v != 2) return 66;
+    if (C7<D7<char>*>::v != 4) return 67;
+    if (C7<D7<char, int>*>::v != 2) return 68;
+    return 42;
+}

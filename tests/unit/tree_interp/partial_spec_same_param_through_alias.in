@@ -1,0 +1,37 @@
+// c6f1p3 — a partial specialization that names one parameter in two
+// positions (`CR<R, R>`) matches when the two arguments are the same TYPE
+// spelled differently ([temp.deduct.type]/2): an alias and its target, or
+// a class's member alias and a namespace-scope alias of the same type.
+// The matcher bound `R` to the first spelling and compared the second
+// against it by structure, so `CR<i64, long long>` took the primary
+// (and std's `common_type<int64_t, long long>` the generic
+// `common_type<T, U>`). Returns 42; failing checks from 50 upward.
+using i64 = long long;
+template<class R1, class R2> struct CR { using type = int; };
+template<class R> struct CR<R, R> { using type = R; };
+struct Clk { using rep = i64; };
+
+// Type identity through overload resolution (exact match only).
+constexpr int k(long long) { return 2; }
+constexpr int k(int) { return 1; }
+
+template<class R, class P> struct D { R r; };
+template<class A, class B> struct CT;
+template<class R1, class P1, class R2, class P2>
+struct CT<D<R1, P1>, D<R2, P2>> { using type = D<typename CR<R1, R2>::type, P1>; };
+struct Clk2 { using rep = i64; using duration = D<rep, int>; };
+
+int main() {
+    // 50..53: the four spellings of one type pair.
+    if (k(typename CR<i64, long long>::type{}) != 2) return 50;
+    if (k(typename CR<Clk::rep, i64>::type{}) != 2) return 51;
+    if (k(typename CR<Clk::rep, long long>::type{}) != 2) return 52;
+    if (k(typename CR<long long, i64>::type{}) != 2) return 53;
+    // 54: genuinely different types still take the primary.
+    if (k(typename CR<long long, char>::type{}) != 1) return 54;
+    // 55: the same match reached through another partial spec's body.
+    typename CT<Clk2::duration, D<i64, int>>::type d{};
+    if (k(d.r) != 2) return 55;
+    if (sizeof(d.r) != sizeof(long long)) return 56;
+    return 42;
+}

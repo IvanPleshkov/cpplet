@@ -26,6 +26,14 @@ struct SpecMatch {
     // materialisation.
     SubstitutionPackMap spec_pack_mapping;
     std::vector<NodePtr> mapping_storage;
+    // Two or more partial specialisations matched and none is more
+    // specialised than all the others ([temp.spec.partial.match]/1.3:
+    // the use is ambiguous, ill-formed). `spec` stays null and every
+    // caller still uses the PRIMARY, silently (materialize_one prints a
+    // CPPLET_DBG_CHAIN line); the diagnostic is #1598, which needs the
+    // [temp.inst] consumer points and the alias-spelled ordering misses
+    // closed first — until then "none dominates" is not proof.
+    bool ambiguous = false;
 };
 
 // Specialisation selection — given a primary template Declaration

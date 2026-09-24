@@ -31,11 +31,12 @@ struct duration_values {
 
 // https://en.cppreference.com/w/cpp/chrono/duration
 //
-// cpplet's `duration` covers the same-`Period` arithmetic path and
-// the standard-conformant `duration_cast`. Cross-`Period` arithmetic
-// (`hours{1} + seconds{30}`) requires a `common_type<duration, duration>`
-// specialisation that computes `ratio<gcd(num1, num2), lcm(den1, den2)>`;
-// pending — see plan/std/chrono.md if added.
+// cpplet's `duration` covers the same-`Period` arithmetic path, the
+// standard-conformant `duration_cast`, and cross-`Period` arithmetic and
+// comparisons (`hours{1} + seconds{30}`) through the
+// `common_type<duration, duration>` specialization below
+// ([time.traits.specializations]/1). The converting constructor
+// `duration(const duration<Rep2, Period2>&)` is not declared yet.
 template<class Rep, class Period = ratio<1>>
 class duration {
     Rep rep_;
@@ -73,8 +74,8 @@ public:
 
 // https://en.cppreference.com/w/cpp/chrono/duration/operator_arith4
 //
-// Same-`Period` arithmetic only (see notes on `class duration`).
-// Cross-`Period` overloads remain `throw 0;`.
+// Same-`Period` arithmetic; the cross-`Period` overloads are defined
+// after `common_type<duration, duration>` below.
 template<class Rep, class Period>
 constexpr duration<Rep, Period>
 operator+(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
@@ -116,8 +117,8 @@ operator%(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
     return duration<Rep, Period>(a.count() % b.count());
 }
 
-// Cross-`Period` overloads omitted — pending `common_type<duration,
-// duration>` machinery.
+// Cross-`Period` overloads: after `common_type<duration, duration>`
+// below.
 
 template<class Rep, class Period>
 constexpr bool operator==(const duration<Rep, Period>& a, const duration<Rep, Period>& b) {
@@ -145,8 +146,8 @@ constexpr bool operator!=(const duration<Rep, Period>& a, const duration<Rep, Pe
 }
 
 // https://en.cppreference.com/w/cpp/chrono/time_point/operator_arith4
-// Same-`Duration` arithmetic only (mirrors the duration class's
-// same-`Period` story). Cross-`Period` overloads remain `throw 0;`.
+// Same-`Duration` arithmetic; the cross-`Duration` overloads are
+// defined after `class time_point` below.
 template<class Clock, class Duration>
 constexpr time_point<Clock, Duration>
 operator+(const time_point<Clock, Duration>& tp, const Duration& d) {
@@ -191,19 +192,8 @@ template<class Clock, class Duration>
 constexpr bool operator!=(const time_point<Clock, Duration>& a, const time_point<Clock, Duration>& b) {
     return a.time_since_epoch() != b.time_since_epoch();
 }
-// Cross-`Duration` overloads (different periods) remain `throw 0;`.
-template<class Clock, class Duration1, class Rep2, class Period2>
-constexpr time_point<Clock, common_type_t<Duration1, duration<Rep2, Period2>>>
-operator+(const time_point<Clock, Duration1>&, const duration<Rep2, Period2>&) { throw 0; }
-template<class Rep1, class Period1, class Clock, class Duration2>
-constexpr time_point<Clock, common_type_t<duration<Rep1, Period1>, Duration2>>
-operator+(const duration<Rep1, Period1>&, const time_point<Clock, Duration2>&) { throw 0; }
-template<class Clock, class Duration1, class Rep2, class Period2>
-constexpr time_point<Clock, common_type_t<Duration1, duration<Rep2, Period2>>>
-operator-(const time_point<Clock, Duration1>&, const duration<Rep2, Period2>&) { throw 0; }
-template<class Clock, class Duration1, class Duration2>
-constexpr common_type_t<Duration1, Duration2>
-operator-(const time_point<Clock, Duration1>&, const time_point<Clock, Duration2>&) { throw 0; }
+// Cross-`Duration` overloads (different periods), [time.point.nonmember]:
+// defined after `class time_point` below, in the common duration.
 template<class Clock, class Duration1, class Duration2>
 constexpr auto operator<=>(const time_point<Clock, Duration1>&, const time_point<Clock, Duration2>&) { throw 0; }
 
@@ -239,6 +229,156 @@ constexpr long long __chrono_gcd(long long a, long long b) {
     if (a == 0) return 1;
     return a;
 }
+
+// [time.traits.specializations]/1 — the common period of two durations
+// is `ratio<gcd(P1::num, P2::num), lcm(P1::den, P2::den)>`.
+//
+// #1596: a constexpr function call or an instance static member
+// (`__ratio_gcd(P1::num, P2::num)`) as a template argument inside an
+// instantiated body is not evaluated in wave 1 — the key, the alias
+// and the callee are pinned through the unevaluated call. So the period
+// is computed by TEMPLATE METAFUNCTIONS instead: each ratio's own
+// arguments are reached by pattern matching (`ratio<N, D>`, no
+// evaluation at all) and the gcd by recursion over literal NTTP
+// arithmetic. Revert to the constexpr form above when #1596 closes.
+}  // namespace std::chrono
+
+namespace std {
+// The helpers live in namespace `std`, beside the `common_type`
+// specializations that name them unqualified.
+// `__chrono_gcd_t<A, B>::type` is `__chrono_ic<gcd(A, B)>` (Euclid; the
+// periods are positive, [time.duration]/2). The value rides in a one-
+// parameter tag rather than `integral_constant<intmax_t, V>` because a
+// partial-specialization PATTERN over `integral_constant<intmax_t, G>`
+// misses its argument when the argument spells the type through the
+// same alias (#1597 — a compiler bug; revert `__chrono_ic` to
+// `integral_constant<intmax_t, G>` when #1597 closes).
+template<intmax_t V> struct __chrono_ic {};
+template<intmax_t A, intmax_t B>
+struct __chrono_gcd_t { using type = typename __chrono_gcd_t<B, A % B>::type; };
+template<intmax_t A>
+struct __chrono_gcd_t<A, 0> { using type = __chrono_ic<A>; };
+// `ratio<N, D>` in lowest terms ([ratio.ratio]/2: the `num` / `den` the
+// standard formula reads), given `G` = gcd(N, D).
+template<intmax_t N, intmax_t D, class G> struct __chrono_ratio_reduce_by;
+template<intmax_t N, intmax_t D, intmax_t G>
+struct __chrono_ratio_reduce_by<N, D, __chrono_ic<G>> {
+    using type = ratio<N / G, D / G>;
+};
+template<class P> struct __chrono_ratio_reduced;
+template<intmax_t N, intmax_t D>
+struct __chrono_ratio_reduced<ratio<N, D>> {
+    using type = typename __chrono_ratio_reduce_by<N, D, typename __chrono_gcd_t<N, D>::type>::type;
+};
+// `ratio<GN, (D1 / GD) * D2>` for GN = gcd(N1, N2), GD = gcd(D1, D2):
+// the lcm of the denominators. Already in lowest terms (a prime of the
+// lcm divides D1 or D2, hence not N1 or N2, hence not GN).
+template<class GN, class GD, intmax_t D1, intmax_t D2> struct __chrono_period_from;
+template<intmax_t GN, intmax_t GD, intmax_t D1, intmax_t D2>
+struct __chrono_period_from<__chrono_ic<GN>, __chrono_ic<GD>, D1, D2> {
+    using type = ratio<GN, (D1 / GD) * D2>;
+};
+template<class R1, class R2> struct __chrono_common_period_reduced;
+template<intmax_t N1, intmax_t D1, intmax_t N2, intmax_t D2>
+struct __chrono_common_period_reduced<ratio<N1, D1>, ratio<N2, D2>> {
+    using type = typename __chrono_period_from<typename __chrono_gcd_t<N1, N2>::type,
+                                               typename __chrono_gcd_t<D1, D2>::type,
+                                               D1, D2>::type;
+};
+// `common_type_t<Rep1, Rep2>`, written through a member alias (not the
+// alias template) and with the one-type case spelled out: for a rep
+// (arithmetic, never cv or a reference) `common_type<R, R>` is
+// `decay_t<R>` = `R`.
+template<class R1, class R2>
+struct __chrono_common_rep { using type = typename common_type<R1, R2>::type; };
+template<class R>
+struct __chrono_common_rep<R, R> { using type = R; };
+template<class P1, class P2>
+struct __chrono_common_period {
+    using type = typename __chrono_common_period_reduced<
+        typename __chrono_ratio_reduced<P1>::type,
+        typename __chrono_ratio_reduced<P2>::type>::type;
+};
+
+
+// https://en.cppreference.com/w/cpp/chrono/duration/common_type
+// [time.traits.specializations]/1 — `common_type_t<Rep1, Rep2>` ticks of
+// the common period.
+template<class Rep1, class Period1, class Rep2, class Period2>
+struct common_type<chrono::duration<Rep1, Period1>, chrono::duration<Rep2, Period2>> {
+    using type = chrono::duration<typename __chrono_common_rep<Rep1, Rep2>::type,
+                                  typename __chrono_common_period<Period1, Period2>::type>;
+};
+// The same formula for ONE duration type: <type_traits>' `common_type<T,
+// T>` and the pair above both match `common_type<D, D>` and neither is
+// more specialized; this one is more specialized than both.
+template<class Rep, class Period>
+struct common_type<chrono::duration<Rep, Period>, chrono::duration<Rep, Period>> {
+    using type = chrono::duration<typename __chrono_common_rep<Rep, Rep>::type,
+                                  typename __chrono_common_period<Period, Period>::type>;
+};
+}  // namespace std
+
+namespace std::chrono {
+
+// The value of `d` in the common duration `CD` (whose period divides
+// `Period` exactly, so the factor is an integer), computed in `CD::rep`
+// ([time.duration.nonmember]/1: `CD(lhs).count()` — the converting
+// constructor, which cpplet's `duration` does not declare yet).
+template<class CD, class Rep, class Period>
+constexpr CD __chrono_to_common(const duration<Rep, Period>& d) {
+    using CR = typename CD::rep;
+    using CP = typename CD::period;
+    long long num = Period::num * CP::den;
+    long long den = Period::den * CP::num;
+    long long g = __chrono_gcd(num, den);
+    return CD(CR(d.count()) * CR(num / g) / CR(den / g));
+}
+
+// https://en.cppreference.com/w/cpp/chrono/duration/operator_arith4
+// [time.duration.nonmember] — cross-`Period` arithmetic and comparisons,
+// in the common duration (the same-`Period` overloads above stay the
+// more specialized match for one period).
+template<class Rep1, class Period1, class Rep2, class Period2>
+constexpr common_type_t<duration<Rep1, Period1>, duration<Rep2, Period2>>
+operator+(const duration<Rep1, Period1>& a, const duration<Rep2, Period2>& b) {
+    using CD = common_type_t<duration<Rep1, Period1>, duration<Rep2, Period2>>;
+    return CD(__chrono_to_common<CD>(a).count() + __chrono_to_common<CD>(b).count());
+}
+template<class Rep1, class Period1, class Rep2, class Period2>
+constexpr common_type_t<duration<Rep1, Period1>, duration<Rep2, Period2>>
+operator-(const duration<Rep1, Period1>& a, const duration<Rep2, Period2>& b) {
+    using CD = common_type_t<duration<Rep1, Period1>, duration<Rep2, Period2>>;
+    return CD(__chrono_to_common<CD>(a).count() - __chrono_to_common<CD>(b).count());
+}
+// https://en.cppreference.com/w/cpp/chrono/duration/operator_cmp
+template<class Rep1, class Period1, class Rep2, class Period2>
+constexpr bool operator==(const duration<Rep1, Period1>& a, const duration<Rep2, Period2>& b) {
+    using CD = common_type_t<duration<Rep1, Period1>, duration<Rep2, Period2>>;
+    return __chrono_to_common<CD>(a).count() == __chrono_to_common<CD>(b).count();
+}
+template<class Rep1, class Period1, class Rep2, class Period2>
+constexpr bool operator!=(const duration<Rep1, Period1>& a, const duration<Rep2, Period2>& b) {
+    return !(a == b);
+}
+template<class Rep1, class Period1, class Rep2, class Period2>
+constexpr bool operator<(const duration<Rep1, Period1>& a, const duration<Rep2, Period2>& b) {
+    using CD = common_type_t<duration<Rep1, Period1>, duration<Rep2, Period2>>;
+    return __chrono_to_common<CD>(a).count() < __chrono_to_common<CD>(b).count();
+}
+template<class Rep1, class Period1, class Rep2, class Period2>
+constexpr bool operator>(const duration<Rep1, Period1>& a, const duration<Rep2, Period2>& b) {
+    return b < a;
+}
+template<class Rep1, class Period1, class Rep2, class Period2>
+constexpr bool operator<=(const duration<Rep1, Period1>& a, const duration<Rep2, Period2>& b) {
+    return !(b < a);
+}
+template<class Rep1, class Period1, class Rep2, class Period2>
+constexpr bool operator>=(const duration<Rep1, Period1>& a, const duration<Rep2, Period2>& b) {
+    return !(a < b);
+}
+
 template<class ToDuration, class Rep, class Period>
 constexpr ToDuration duration_cast(const duration<Rep, Period>& d) {
     using ToRep = typename ToDuration::rep;
@@ -341,6 +481,49 @@ public:
 template<class ToDuration, class Clock, class Duration>
 constexpr time_point<Clock, ToDuration> time_point_cast(const time_point<Clock, Duration>& tp) {
     return time_point<Clock, ToDuration>(duration_cast<ToDuration>(tp.time_since_epoch()));
+}
+
+}  // namespace std::chrono
+
+namespace std {
+// [time.traits.specializations]/2 — two time_points of one clock.
+template<class Clock, class Duration1, class Duration2>
+struct common_type<chrono::time_point<Clock, Duration1>, chrono::time_point<Clock, Duration2>> {
+    using type = chrono::time_point<Clock, common_type_t<Duration1, Duration2>>;
+};
+template<class Clock, class Duration>
+struct common_type<chrono::time_point<Clock, Duration>, chrono::time_point<Clock, Duration>> {
+    using type = chrono::time_point<Clock, common_type_t<Duration, Duration>>;
+};
+}  // namespace std
+
+namespace std::chrono {
+
+// https://en.cppreference.com/w/cpp/chrono/time_point/operator_arith2
+// [time.point.nonmember]/1–4 — cross-`Duration` time_point arithmetic,
+// in the common duration CD (the same-`Duration` overloads above stay
+// the more specialized match for one duration).
+template<class Clock, class Duration1, class Rep2, class Period2>
+constexpr time_point<Clock, common_type_t<Duration1, duration<Rep2, Period2>>>
+operator+(const time_point<Clock, Duration1>& pt, const duration<Rep2, Period2>& d) {
+    using CD = common_type_t<Duration1, duration<Rep2, Period2>>;
+    return time_point<Clock, CD>(pt.time_since_epoch() + d);
+}
+template<class Rep1, class Period1, class Clock, class Duration2>
+constexpr time_point<Clock, common_type_t<duration<Rep1, Period1>, Duration2>>
+operator+(const duration<Rep1, Period1>& d, const time_point<Clock, Duration2>& pt) {
+    return pt + d;
+}
+template<class Clock, class Duration1, class Rep2, class Period2>
+constexpr time_point<Clock, common_type_t<Duration1, duration<Rep2, Period2>>>
+operator-(const time_point<Clock, Duration1>& pt, const duration<Rep2, Period2>& d) {
+    using CD = common_type_t<Duration1, duration<Rep2, Period2>>;
+    return time_point<Clock, CD>(pt.time_since_epoch() - d);
+}
+template<class Clock, class Duration1, class Duration2>
+constexpr common_type_t<Duration1, Duration2>
+operator-(const time_point<Clock, Duration1>& a, const time_point<Clock, Duration2>& b) {
+    return a.time_since_epoch() - b.time_since_epoch();
 }
 
 // https://en.cppreference.com/w/cpp/chrono/system_clock

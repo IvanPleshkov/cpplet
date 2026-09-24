@@ -1,0 +1,51 @@
+// #1496 (c6f1p) — `class D = typename C::dur` filled for a NON-template
+// class C must key the SAME instance as the argument written out:
+// `TP<Clk>` IS `TP<Clk, long>` (one type, one static). Before, the
+// filled default was keyed `TP<Clk, Clk::dur>` — no leg reduced a
+// member alias of a non-template class — and the two were two types
+// (std/chrono's `time_point<system_clock>` vs `time_point<system_clock,
+// nanoseconds>`).
+struct Clk { using dur = long; using d2 = dur; };
+namespace ns { struct Clk2 { using dur = short; }; }
+struct Outer { struct In { using dur = char; }; };
+using Alias = Clk;
+using I64 = long long;
+struct Base { using dur = I64; };
+struct Derived : Base {};                        // inherited member alias
+struct Clk3 { using dur = Derived::dur; };       // alias of a member alias
+struct Tag {};
+struct Clk4 { using dur = Tag; };                // class-typed member alias
+
+template<class C, class D = typename C::dur> struct TP {
+    D v;
+    static int& n() { static int k = 0; return k; }
+};
+template<class C, class D = typename C::d2> struct TQ {
+    D v;
+    static int& n() { static int k = 0; return k; }
+};
+
+int main() {
+    TP<Clk> a; a.v = 5;
+    if (sizeof(a.v) != sizeof(long)) return 50;      // 50: D = long
+    TP<Clk>::n() = 7;
+    if (TP<Clk, long>::n() != 7) return 51;          // 51: one type
+    if (TP<Clk, Clk::dur>::n() != 7) return 52;      // 52: written member alias
+    TQ<Clk>::n() = 9;
+    if (TQ<Clk, long>::n() != 9) return 53;          // 53: two-deep chain
+    if (TP<Alias>::n() != 7) return 54;              // 54: Alias IS Clk
+    TP<Alias, long>::n() = 4;
+    if (TP<Clk>::n() != 4) return 55;                // 55: head through an alias
+    TP<ns::Clk2>::n() = 3;
+    if (TP<ns::Clk2, short>::n() != 3) return 56;    // 56: namespace-qualified
+    TP<Outer::In>::n() = 2;
+    if (TP<Outer::In, char>::n() != 2) return 57;    // 57: nested class
+    if (TP<Clk>::n() != 4) return 58;                // 58
+    TP<Derived>::n() = 1;
+    if (TP<Derived, long long>::n() != 1) return 59; // 59: inherited alias
+    TP<Clk3>::n() = 5;
+    if (TP<Clk3, I64>::n() != 5) return 60;          // 60: alias chain via a class
+    TP<Clk4>::n() = 6;
+    if (TP<Clk4, Tag>::n() != 6) return 61;          // 61: class-typed member
+    return 42;
+}

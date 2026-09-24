@@ -1,0 +1,62 @@
+// c6f1p round 4 — a member alias reached through an ALIAS of its class
+// (`K::dur`, `using K = Clk;`) names the SAME type as through the class
+// itself (`Clk::dur`) and as the target written out (`Clk::In`), so
+// every template-id built from them is ONE specialization with ONE
+// static ([dcl.typedef]/2, [temp.type]/1). The key used to reduce the
+// direct head only and filed the alias-headed spelling as a second
+// instance.
+struct Clk { struct In { long l; }; using dur = In; using rep = long; };
+using K = Clk;
+using K2 = K;
+typedef Clk KT;
+namespace ns { using K = ::Clk; struct Q { using dur = Clk::In; }; using QA = Q; }
+namespace ns { typedef Clk KT; namespace in { using K2 = K; } }
+template<class C, class D = typename C::dur> struct TD { static int m; };
+template<class C, class D> int TD<C, D>::m = 0;
+
+template<class C> struct H { static int n; };
+template<class C> int H<C>::n = 0;
+
+template<class C, class D = typename C::rep> struct TP { static int m; };
+template<class C, class D> int TP<C, D>::m = 0;
+
+template<class T> struct Vec { using value_type = T; };
+using V = Vec<int>;
+template<class C> struct G { static int g; };
+template<class C> int G<C>::g = 0;
+
+// A DEPENDENT alias head inside a template stays dependent until use.
+template<class T> struct Dep {
+    using A = T;
+    static int get() { return H<typename A::dur>::n; }
+};
+
+int main() {
+    H<Clk::dur>::n = 5;
+    if (H<K::dur>::n != 5) return 50;
+    if (H<K2::dur>::n != 5) return 51;
+    if (H<KT::dur>::n != 5) return 52;
+    if (H<ns::K::dur>::n != 5) return 53;
+    if (H<Clk::In>::n != 5) return 54;
+    if (H<ns::QA::dur>::n != 5) return 55;
+    H<K::rep>::n = 7;
+    if (H<long>::n != 7) return 56;
+    if (H<Clk::rep>::n != 7) return 57;
+    TP<Clk>::m = 3;
+    if (TP<K>::m != 3) return 58;
+    if (TP<Clk, long>::m != 3) return 59;
+    if (TP<K2, K::rep>::m != 3) return 60;
+    G<Vec<int>::value_type>::g = 9;
+    if (G<V::value_type>::g != 9) return 61;
+    if (G<int>::g != 9) return 62;
+    if (Dep<K>::get() != 5) return 63;
+    if (Dep<ns::K>::get() != 5) return 64;
+    // A namespace-qualified alias head spliced in WHOLE by the default.
+    TD<Clk>::m = 6;
+    if (TD<ns::K>::m != 6) return 65;
+    if (TD<ns::KT>::m != 6) return 66;
+    if (TD<ns::in::K2>::m != 6) return 67;
+    if (TD<Clk, Clk::In>::m != 6) return 68;
+    if (TP<ns::in::K2>::m != 3) return 69;
+    return 42;
+}

@@ -1,0 +1,13 @@
+// pack in a default tail vs a spec binding the pack position: tuple-like default
+template<class... Ts> struct P {};
+template<class T, class U = P<T, int>> struct W {};
+template<class T> struct CT { static constexpr int v = 1; };
+template<class A, class... Bs> struct CT<W<A, P<A, Bs...>>> { static constexpr int v = 3; };
+template<class A> struct CT<W<A>> { static constexpr int v = 4; };
+template<class A> struct CT<W<A, P<A, long>>> { static constexpr int v = 5; };
+int main() {
+  if (CT<W<char>>::v != 4) return 50 + CT<W<char>>::v;
+  if (CT<W<char, P<char, long>>>::v != 5) return 55;
+  if (CT<W<char, P<char, long, int>>>::v != 3) return 56;
+  return 42;
+}

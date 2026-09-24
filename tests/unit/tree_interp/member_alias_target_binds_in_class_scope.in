@@ -1,0 +1,63 @@
+// c6f1p-k2 — a member alias's target is looked up in ITS class's scope
+// ([basic.lookup.unqual]/8), also when the alias is reached from
+// outside through `Head::member` (a default template argument, a
+// written argument). The reduction that carries the target out of the
+// class must not re-bind its names at the use site: every check below
+// pairs a class-scope entity with a same-named namespace-scope twin of
+// a DIFFERENT size or value, so a re-bound name reads the twin.
+// Not pinned here (pre-existing on main, no default argument needed):
+// a member class template with a namespace-scope twin (`H<Mtpl::M<int>>`
+// lowers the GLOBAL `M<int>`), the lowering's own alias peel
+// (`Nest::dur x;` outside any template is the GLOBAL `In`), and an array
+// bound `sizeof(s)` over a class static. The member-template check below
+// uses a twin-free name.
+char f();
+char s;
+struct In { char c; };
+template<class T> struct M { char c; };
+template<int N> struct R { char a[N]; };
+enum { k = 1 };
+
+template<class C, class D = typename C::dur> struct TP { D v; };
+template<class C, class D = C::dur> struct TQ {   // C++20 typename-less
+    D v;
+    static int& n() { static int c = 0; return c; }
+};
+template<class D> struct H { static int& n() { static int c = 0; return c; } };
+
+struct Call { static long f(); using dur = decltype(f()); };
+struct Stat { static long s; using dur = decltype(s); };
+struct Enm { enum { k = 7 }; using dur = R<k>; };
+struct Nest { struct In { long l; }; using dur = In; };
+struct Mtpl { template<class T> struct M2 { long l; }; using dur = M2<int>; };
+struct Base { static long f(); };
+struct Derv : Base { using dur = decltype(f()); };
+struct Chain { static long f(); using d0 = decltype(f()); using dur = d0; };
+namespace ns {
+char g();
+struct Clk { static long g(); using dur = decltype(g()); };
+}
+template<class T> struct CT { static long f(); using dur = decltype(f()); };
+template<class T> struct CD { static T f(); using dur = decltype(f()); };
+
+int main() {
+    if (sizeof(TP<Call>().v) != sizeof(long)) return 50;      // static member fn
+    if (sizeof(TQ<Call>().v) != sizeof(long)) return 51;      // typename-less form
+    if (sizeof(TP<Stat>().v) != sizeof(long)) return 52;      // static data member
+    if (sizeof(TP<Enm>().v) != 7) return 54;                  // member enumerator NTTP
+    if (sizeof(TP<Nest>().v) != sizeof(long)) return 55;      // nested class
+    if (sizeof(TP<Mtpl>().v) != sizeof(long)) return 56;      // member template
+    if (sizeof(TP<Derv>().v) != sizeof(long)) return 57;      // inherited member
+    if (sizeof(TP<Chain>().v) != sizeof(long)) return 58;     // alias of an alias
+    if (sizeof(TP<ns::Clk>().v) != sizeof(long)) return 59;   // namespace twin
+    if (sizeof(TP<CT<int>>().v) != sizeof(long)) return 60;   // class-template head
+    if (sizeof(TP<CD<long>>().v) != sizeof(long)) return 61;  // dependent return
+    // One type, one instance: the default and the spelled-out argument.
+    TQ<Call>::n() = 3;
+    if (TQ<Call, long>::n() != 3) return 62;
+    H<long>::n() = 4;
+    if (H<Call::dur>::n() != 4) return 63;
+    if (H<ns::Clk::dur>::n() != 4) return 64;
+    if (H<CT<int>::dur>::n() != 4) return 65;
+    return 42;
+}

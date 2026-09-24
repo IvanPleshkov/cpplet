@@ -41,6 +41,10 @@
 // namespace can reach it via `::try_reduce_alias_template_id`.
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
 NodePtr try_reduce_alias_nameref_arg(const Node& a, SymbolTable& st);
+// object_class.cpp: the scope holding a class's members — a class
+// TEMPLATE's Declaration introduces its parameter scope, the members
+// live one level in (c6f1p-k2 reads it in the member-alias reducer).
+const Scope* class_scope_of(const Declaration& cls);
 
 namespace {
 
@@ -959,222 +963,314 @@ void reduce_member_alias_args_walk(Node& n, SymbolTable& st,
     if (sa) reduce_template_args_of(n, st);
 }
 
-NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
-    if (qname.kind != NodeKind::QualifiedName) return nullptr;
-    if (qname.children.size() < 2) return nullptr;
-    // C-5a (#1193) — the cycle cut, and the ONLY one this expansion
-    // has (canonical_name.h `MemberExpansionGuard`). Both routes back
-    // here close at this line: the tail recursion at the bottom of
-    // this function, and a key spelling that peels through the
-    // engine's instance-member leg and asks again. Keyed on the
-    // IDENTITY of `Head::member` — the head template's Declaration,
-    // the shape of its arguments, the member name — because every turn
-    // hands back a fresh tree, because the arguments are what tells a
-    // 12-deep chain from a cycle, and because two same-named heads in
-    // two namespaces must not share one expansion. Answering nullptr
-    // leaves the key on the alias-vocabulary spelling, which is what
-    // it was before C-5a.
-    canonical::MemberExpansionGuard cycle_guard(qname);
-    if (cycle_guard.cycle()) return nullptr;
-    const Node* head_p = qname.children[qname.children.size() - 2].get();
-    const Node& leaf = *qname.children.back();
-    // A NameRef head naming a plain (non-template) alias whose chain
-    // lands on a TemplateId — `milliseconds::rep` where
-    // `using milliseconds = duration<long long, milli>;` — is the
-    // same shape one peel away. Bounded like every alias walk here.
-    for (int hop = 0;
-         hop < 4 && head_p && head_p->kind == NodeKind::NameRef; ++hop) {
-        const Declaration* hd = head_p->resolved_decl;
-        // Namespace-qualified spellings (`std::chrono::milliseconds::
-        // rep`) leave the middle components unpinned — the resolver
-        // only pins the QN head and the whole-chain leaf. Re-derive
-        // the head's Declaration by walking the qualifier path.
-        //
-        // #1496 r2 — the walk STARTS WHERE THE FIRST COMPONENT'S PIN
-        // lives, never at the global scope. `a::string::value_type`
-        // written inside `namespace b { namespace a { … } }` names
-        // `b::a::string`, and the resolver already said so on the
-        // first component (`NameRef a -> a@…` = `b::a`); walking the
-        // written path from the root found the GLOBAL `::a` whenever
-        // one existed and keyed `Box<a::string::value_type>` as the
-        // other namespace's type (merged with it). Looking the first
-        // name up again from the scope that OWNS its pinned
-        // Declaration lands on that same Declaration by construction,
-        // and every later component is the qualified step `lookup`
-        // already performs. A `::`-qualified path starts at the root
-        // by definition (the flag, not the pin: the resolver pins
-        // `::a`'s first component through the enclosing scope chain).
-        // No pin and no `::` means the writing scope is unknown here,
-        // so the path is NOT re-derived — the key stays on its alias
-        // spelling, which is what it was before C-5a.
-        if (!hd && head_p == qname.children[qname.children.size() - 2].get()
-            && qname.children.size() >= 3) {
-            const Node* first = qname.children[0].get();
-            Scope* start = nullptr;
-            if (qname.is_global_qualified) {
-                start = &st.root();
-            } else if (first && first->resolved_decl) {
-                start = first->resolved_decl->owning_scope;
+// c6f1p — a Declaration naming a class whose member aliases are
+// CONCRETE as written: a non-template class that is not nested in a
+// template (a class template's member class, a local class of a
+// function template) and not a specialization. Anything else declines
+// here, which is what every leg did before.
+bool names_plain_class(const Declaration& d) {
+    if (!d.ast_node || d.ast_node->kind != NodeKind::ClassDecl) return false;
+    if (d.is_template || d.template_decl_node || d.specialization_of) {
+        return false;
+    }
+    for (const Scope* s = d.owning_scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams
+            || s->kind == ScopeKind::Function
+            || s->kind == ScopeKind::Block) {
+            return false;
+        }
+        if (s->kind == ScopeKind::Class) {
+            const Declaration* od = s->owning_decl;
+            if (!od || od->is_template || od->template_decl_node
+                || od->specialization_of) {
+                return false;
             }
-            LookupRequest req;
-            req.tu = qname.tu_index;
-            bool path_ok = start != nullptr;
-            for (std::size_t i = 0; i + 1 < qname.children.size(); ++i) {
-                const Node* c = qname.children[i].get();
-                if (!c || c->kind != NodeKind::NameRef) {
-                    path_ok = false;
-                    break;
+        }
+    }
+    return true;
+}
+
+// c6f1p-k2 — does the class `cls` itself, or one of its bases, declare
+// `name` ([class.member.lookup]: the class's own members first, hiding
+// the inherited ones)? Any member counts — a static data member, a
+// static member function or member function template, an enumerator
+// of an unscoped member enum, a nested class or enum, a member alias,
+// a member class template — because a name the target's own class
+// declares is bound THERE, and a use site outside the class reaches it
+// only qualified. `Ambiguous` = two base paths contribute different
+// declarations; the class's own name (its constructors, the
+// injected-class-name) is never a member here.
+enum class ClassMember { No, Yes, Ambiguous };
+ClassMember class_declares_member(const Declaration& cls,
+                                  std::string_view name,
+                                  std::vector<const Declaration*>* found =
+                                      nullptr) {
+    if (name == cls.name) return ClassMember::No;
+    const Scope* cs = class_scope_of(cls);
+    if (!cs) return ClassMember::No;
+    if (const auto* own = cs->find_direct(name)) {
+        if (found) found->assign(own->begin(), own->end());
+        return own->empty() ? ClassMember::No : ClassMember::Yes;
+    }
+    std::vector<Declaration*> inherited;
+    bool ambiguous = false;
+    collect_class_base_members(&cls, name, inherited, ambiguous);
+    if (ambiguous) return ClassMember::Ambiguous;
+    if (found) found->assign(inherited.begin(), inherited.end());
+    return inherited.empty() ? ClassMember::No : ClassMember::Yes;
+}
+
+// c6f1p-k2 — a member alias's target is written in its class's scope
+// ([basic.lookup.unqual]/8: a name used in a member declaration is
+// looked up in the class, its bases, then the enclosing scopes), but
+// `reduce_member_in_class_body` carries it OUT of the class, to where
+// `Head::member` was written. Every later resolution of it — the
+// resolver's pass over the site, overload resolution of a call in a
+// `decltype`, the key speller's `decltype` fold, the lowering of a
+// nested class's name — looks from THERE: `char f(); struct Clk {
+// static long f(); using dur = decltype(f()); };` reduced `TP<Clk>`'s
+// default `Clk::dur` to `decltype(f())` and the call bound the GLOBAL
+// `f` (`TP<Clk, char>`); with no global twin it bound nothing at all;
+// `using dur = In;` over a nested `In` lowered as a namespace-scope
+// `In`. The class-scope binding is spelled into the tree the one way
+// that survives every scope: every name the class (or a base)
+// declares is qualified by the HEAD the reduction came through
+// (`Clk::f()`, `CT<int>::f()`, `Nest::In` — the head is written at the
+// use site, so it names the same class there, and a template head's
+// qualified lookup finds the INSTANCE's member). The membership test
+// is lookup's own (the class scope, then its bases —
+// `class_declares_member`), not the node's pin: inside a template no
+// pin survives `substitute` for a member, and a plain class's pin is
+// only a hint the call's overload resolution re-derives at the new
+// site. A name the class does not declare (a namespace-scope entity, a
+// template parameter, a lambda's local) is left alone — found from the
+// enclosing scopes, as before. Runs AFTER `fold_decltypes_in_class_
+// scope`, so a `decltype` it could answer is already a type.
+// Refuses (the caller declines, leaving `Head::member` unreduced —
+// the pre-c6f1p key) when a class-scope name cannot be carried that
+// way: two base paths contribute it, or it is a member of an
+// ENCLOSING class (`struct O { static const int s = 1; struct I {
+// using t = R<s>; }; };` — `I::s` would not name it).
+bool rehome_class_member_names(
+        NodePtr& root, const Node& qname, const Declaration& cls,
+        const std::unordered_set<std::string_view>& own_names) {
+    if (!root) return false;
+    if (qname.children.size() < 2) return false;
+    // The head components of `qname` (all but its last): the prefix a
+    // re-homed name is qualified by.
+    const std::size_t head_n = qname.children.size() - 1;
+    const bool plain = names_plain_class(cls);
+    auto qualify = [&](NodePtr leaf, const Declaration* pin) -> NodePtr {
+        auto qn = std::make_unique<Node>();
+        qn->kind = NodeKind::QualifiedName;
+        qn->start_loc = leaf->start_loc;
+        qn->end_loc = leaf->end_loc;
+        qn->is_global_qualified = qname.is_global_qualified;
+        for (std::size_t i = 0; i < head_n; ++i) {
+            if (!qname.children[i]) return nullptr;
+            qn->children.push_back(deep_copy(*qname.children[i]));
+        }
+        // c6f1p round 4 — the re-homed name carries the pin its WRITTEN
+        // twin gets from the resolver: a QualifiedName is stamped on the
+        // node itself with the Declaration the whole path names. Without
+        // it a head reached through a namespace-scope ALIAS (`ns::K::dur`
+        // over `namespace ns { using K = ::Clk; }`) re-homed `In` as
+        // `ns::K::In` with its middle component unpinned, and the key
+        // spelled that path literally — `H<ns::K::In>` next to
+        // `H<Clk::In>`, two instances of one type. Only for a plain
+        // class: a template's member pins do not survive `substitute`,
+        // and the instance's member is found by the head's lookup. A
+        // TYPE only: a function member's call is re-resolved by overload
+        // resolution at the new site, which a node pin would pre-empt.
+        // (`pin` is the name's own pin, read before the walk clears
+        // it from the leaf.)
+        if (plain && pin
+            && (pin->kind == DeclKind::Type
+                || pin->kind == DeclKind::TypeAlias)) {
+            qn->resolved_decl = pin;
+        }
+        qn->children.push_back(std::move(leaf));
+        return qn;
+    };
+    // Is this NameRef a class-scope name the walk must re-home?
+    // 1 = yes, 0 = leave it, -1 = it cannot be carried (refuse).
+    // Is this NameRef a class-scope name the walk must re-home?
+    // 1 = yes, 0 = leave it, -1 = it cannot be carried (refuse).
+    // The tree is the target AFTER `substitute`: besides the class's
+    // own names it holds the head's ARGUMENTS, spliced in whole — a
+    // use-site `value_type` inside `vector<value_type>` is NOT
+    // vector's member of that name, and re-homing it would recurse
+    // (`vector<value_type>::value_type` → `T` → `value_type` → …).
+    // So a PINNED name is judged by its pin's identity, and an
+    // unpinned one only when the class's own written target spells
+    // it (`own_names`).
+    auto verdict = [&](const Node& nr) -> int {
+        if (nr.kind != NodeKind::NameRef || nr.text.empty()) return 0;
+        const Declaration* pin = nr.resolved_decl;
+        // A pin to something that is not a class member at all (a
+        // template parameter, a local, a namespace member) is what
+        // lookup from inside the class found first; leave it.
+        if (pin && pin->owning_scope
+            && pin->owning_scope->kind != ScopeKind::Class) {
+            return 0;
+        }
+        if (!pin && !own_names.count(nr.text)) return 0;
+        std::vector<const Declaration*> found;
+        switch (class_declares_member(cls, nr.text, &found)) {
+            case ClassMember::Ambiguous: return -1;
+            case ClassMember::Yes:
+                if (!pin) return 1;
+                for (const Declaration* d : found) {
+                    if (d == pin) return 1;
                 }
-                req.path.push_back(c->text);
+                break;
+            case ClassMember::No: break;
+        }
+        if (!pin) return 0;
+        // Pinned to a member of a class that is neither `cls` nor one
+        // of its bases. An ENCLOSING class's member (`Head::` would not
+        // name it) refuses; any other class's member came in with an
+        // argument and stays as it is.
+        for (const Scope* sc = cls.owning_scope; sc; sc = sc->parent) {
+            if (sc == pin->owning_scope) return -1;
+        }
+        return 0;
+    };
+    bool ok = true;
+    std::function<void(Node&)> walk = [&](Node& p) {
+        for (std::size_t i = 0; i < p.children.size() && ok; ++i) {
+            Node* c = p.children[i].get();
+            if (!c) continue;
+            // Names that are not looked up where they stand: a member
+            // after `.` / `->`, a non-first component of a qualified
+            // name, a declarator's own name.
+            const bool not_a_lookup =
+                (p.kind == NodeKind::MemberAccess && i >= 1)
+                || (p.kind == NodeKind::QualifiedName && i >= 1)
+                || ((p.kind == NodeKind::ParamDecl
+                     || p.kind == NodeKind::VarDecl
+                     || p.kind == NodeKind::FieldDecl)
+                    && i >= 1);
+            if (not_a_lookup) {
+                if (c->kind != NodeKind::NameRef) walk(*c);
+                continue;
             }
-            if (path_ok && !req.path.empty()) {
-                req.from_scope = start;
-                req.kind = LookupKind::Ordinary;
-                LookupResult res = lookup(st, req);
-                if (res.found_any() && !res.is_ambiguous) {
-                    for (const Declaration* d : res.candidates) {
-                        if (d && (d->kind == DeclKind::TypeAlias
-                                  || d->kind == DeclKind::Type)) {
-                            hd = d;
-                            break;
-                        }
+            // A template-id (`M<int>`, `mem_tmpl<int>(…)`) is walked
+            // like any node: its NAME is child 0 and is qualified in
+            // place (`Mtpl::M<int>` is TemplateId(QualifiedName(Mtpl,
+            // M), args) — the shape the parser gives a written one),
+            // its arguments are looked up where they stand.
+            if (c->kind != NodeKind::NameRef) {
+                walk(*c);
+                continue;
+            }
+            const int v = verdict(*c);
+            if (v < 0) {
+                ok = false;
+                return;
+            }
+            if (v == 0) continue;
+            // The name keeps no pin: qualified lookup from the head
+            // re-derives it (inside a template the pin, if any, names
+            // the PRIMARY's member).
+            const Declaration* const was_pinned = c->resolved_decl;
+            c->resolved_decl = nullptr;
+            c->is_dependent = false;
+            if (p.kind == NodeKind::QualifiedName && i == 0) {
+                // The FIRST component of a qualified name (`In::x`):
+                // the head is spliced in front of it, one path.
+                std::vector<NodePtr> front;
+                for (std::size_t h = 0; h < head_n; ++h) {
+                    if (!qname.children[h]) {
+                        ok = false;
+                        return;
                     }
+                    front.push_back(deep_copy(*qname.children[h]));
                 }
+                p.children.insert(p.children.begin(),
+                                  std::make_move_iterator(front.begin()),
+                                  std::make_move_iterator(front.end()));
+                if (qname.is_global_qualified) p.is_global_qualified = true;
+                // Every later component is a member name, not a lookup.
+                return;
             }
+            NodePtr q = qualify(std::move(p.children[i]), was_pinned);
+            if (!q) {
+                ok = false;
+                return;
+            }
+            p.children[i] = std::move(q);
         }
-        if (!hd || !hd->ast_node) break;
-        const Node& had = *hd->ast_node;
-        const Node* tgt = nullptr;
-        if (had.kind == NodeKind::UsingAliasDecl
-            && had.children.size() >= 2) {
-            tgt = had.children[1].get();
-        } else if (had.kind == NodeKind::TypedefDecl
-                   && had.children.size() >= 2) {
-            tgt = had.children[0].get();
-        }
-        if (!tgt) break;
-        head_p = tgt;
-    }
-    // #1496 — the head may name an ALIAS TEMPLATE specialization:
-    // `pmr::string::const_iterator` over `using string =
-    // basic_string<char>;` where THAT `basic_string` is `pmr`'s
-    // `template<class C, class T = char_traits<C>> using basic_string
-    // = std::basic_string<C, T, polymorphic_allocator<C>>`. The member
-    // lives in the CLASS the alias template names, with the alias
-    // template's own arguments substituted — the primary lookup below
-    // reads an alias template as "no class" and gave up, so std/regex's
-    // `pmr::smatch` keyed `match_results<basic_string<…>::
-    // const_iterator, …>` (a decoy of `match_results<const char*, …>`)
-    // and every member of the `basic_string<…::const_iterator::
-    // value_type, …>` it spells lowered untyped. Reduce the head
-    // through the one alias-template reducer first; the tree is owned
-    // here for the rest of this reduction.
-    NodePtr reduced_head;
-    if (head_p && head_p->kind == NodeKind::TemplateId
-        && template_id_names_alias_template(*head_p)) {
-        reduced_head = try_reduce_alias_template_id(*head_p, st);
-        if (!reduced_head) return nullptr;
-        head_p = reduced_head.get();
-    }
-    if (!head_p) return nullptr;
-    const Node& head = *head_p;
-    if (head.kind != NodeKind::TemplateId
-        || leaf.kind != NodeKind::NameRef) {
-        return nullptr;
-    }
-    if (head.children.empty()) return nullptr;
-    // Resolve the head's primary class template Declaration.
-    const Node& tid_head = *head.children[0];
-    const Declaration* primary = nullptr;
-    if (tid_head.kind == NodeKind::NameRef) {
-        primary = tid_head.resolved_decl;
-    } else if (tid_head.kind == NodeKind::QualifiedName
-                && !tid_head.children.empty()
-                && tid_head.children.back()) {
-        // A namespace-qualified template name
-        // (`__detail::alloc_pointer<A>`) is pinned on the
-        // QualifiedName NODE, not on its trailing NameRef — the
-        // resolver resolves the whole path at once. Reading only
-        // the leaf left `typename allocator_traits<A>::pointer`
-        // stuck one hop short of its underlying type.
-        // `tree_is_fully_reduced` already reads it this way.
-        primary = tid_head.resolved_decl;
-        if (!primary) primary = tid_head.children.back()->resolved_decl;
-    }
-    if (!primary || !primary->ast_node) return nullptr;
-    if (primary->ast_node->kind != NodeKind::ClassDecl) return nullptr;
-    if (primary->specialization_of) {
-        primary = primary->specialization_of;
-        if (!primary || !primary->ast_node
-            || primary->ast_node->kind != NodeKind::ClassDecl) {
-            return nullptr;
-        }
-    }
-    // Build requested-args view from the TemplateId.
-    std::vector<const Node*> requested_args;
-    if (head.children.size() >= 2 && head.children[1]
-        && head.children[1]->kind == NodeKind::TemplateArgList) {
-        for (const auto& c : head.children[1]->children) {
-            requested_args.push_back(c.get());
-        }
-    }
-    // Pick spec (or fall back to primary).
-    const Node* body_class = primary->ast_node;
-    SubstitutionMap mapping;
-    // #615: the spec's pack bindings must ride along — dropping them
-    // leaves any `Ts...` in the alias RHS unexpanded (an EMPTY pack
-    // then never erases its PackExpansion), and the reduced type
-    // (`List<int, Ts...>`) is not identity-equal to its spelled form
-    // (`List<int>`), so `Same<A, A>`-style partial specs can't match.
-    SubstitutionPackMap pack_mapping;
-    // CB-212 / heap-use-after-free fix: `SpecMatch::spec_mapping`
-    // holds raw `const Node*`s into trees that `SpecMatch::
-    // mapping_storage` deep-owns. Move the storage out into a
-    // call-scoped lifetime — without this, `sm`'s destructor at
-    // the end of the if-block frees the storage and leaves
-    // `mapping`'s values dangling, which `substitute` below
-    // dereferences. ASan reports the use-after-free directly;
-    // the non-deterministic SEGVs in CB-212's Phase 3 wiring
-    // (rare ~15% failure rate, dependent on allocator reuse)
-    // trace back here.
-    std::vector<NodePtr> mapping_storage;
-    if (!st.specializations_of(primary).empty()) {
-        SpecMatch sm = select_specialization(st, *primary, requested_args);
-        if (sm.spec && sm.spec->ast_node
-            && sm.spec->ast_node->kind == NodeKind::ClassDecl) {
-            body_class = sm.spec->ast_node;
-            mapping = std::move(sm.spec_mapping);
-            pack_mapping = std::move(sm.spec_pack_mapping);
-            mapping_storage = std::move(sm.mapping_storage);
-        }
-    }
-    // No spec match → bind from primary's params.
-    if (mapping.empty() && primary->template_decl_node) {
-        const Node* tdecl = primary->template_decl_node;
-        if (tdecl->kind == NodeKind::TemplateDecl
-            && tdecl->children.size() >= 2
-            && tdecl->children[0]) {
-            const Node& params = *tdecl->children[0];
-            if (params.kind == NodeKind::TemplateParamList) {
-                for (std::size_t k = 0;
-                     k < params.children.size()
-                        && k < requested_args.size(); ++k) {
-                    const Node& p = *params.children[k];
-                    const Node* pname = nullptr;
-                    if (p.kind == NodeKind::TemplateTypeParam
-                        && !p.children.empty()
-                        && p.children[0]->kind == NodeKind::NameRef) {
-                        pname = p.children[0].get();
-                    } else if (p.kind == NodeKind::TemplateNonTypeParam
-                                && p.children.size() >= 2
-                                && p.children[1]->kind == NodeKind::NameRef) {
-                        pname = p.children[1].get();
-                    }
-                    if (pname) mapping[pname->text] = requested_args[k];
+    };
+    // The target itself may BE the name (`using dur = In;`): walk it
+    // as the one child of a neutral holder, so the root is qualified
+    // by the same rule as every name inside it.
+    Node holder;
+    holder.kind = NodeKind::TemplateArgList;
+    holder.children.push_back(std::move(root));
+    walk(holder);
+    root = std::move(holder.children[0]);
+    return ok;
+}
+
+// c6f1p-k2 — the `decltype` half of carrying a member alias's target
+// out of its class: `decltype(f())` asks for the type of an
+// expression that only has its meaning in the class's scope, so it is
+// answered THERE, by the one authority for "what type does this
+// `decltype` denote" (deduce.cpp `infer_decltype_type`, #1203 — the
+// same call the key speller's hook makes, `try_reduce_decltype_arg`,
+// only with the class's own scope instead of none). What it cannot
+// answer — a dependent operand, a placeholder, a type still naming a
+// template parameter, a shape no contract spells — stays a
+// `decltype`, and `rehome_class_member_names` still qualifies its
+// class-scope names, so a later answer is looked up from the right
+// class too.
+void fold_decltypes_in_class_scope(NodePtr& slot, SymbolTable& st,
+                                   const Scope* scope) {
+    if (!slot) return;
+    Node& n = *slot;
+    if (n.kind == NodeKind::DecltypeExpr && !has_dependent(n)) {
+        if (NodePtr ty = infer_decltype_type(n, st, scope)) {
+            std::function<bool(const Node&)> has_auto =
+                [&](const Node& t) -> bool {
+                if (t.kind == NodeKind::BuiltinType
+                    && t.keyword_id == KeywordId::Auto) {
+                    return true;
                 }
+                for (const auto& c : t.children) {
+                    if (c && has_auto(*c)) return true;
+                }
+                return false;
+            };
+            std::string probe;
+            if (!has_auto(*ty) && !has_dependent(*ty)
+                && canonical::spell(*ty, probe) && !probe.empty()) {
+                ty->start_loc = n.start_loc;
+                ty->end_loc = n.end_loc;
+                slot = std::move(ty);
+                return;
             }
         }
     }
+    for (auto& c : n.children) fold_decltypes_in_class_scope(c, st, scope);
+}
+
+// c6f1p — the MEMBER half of `Head::member`: find `leaf` among
+// `body_class`'s member aliases (or on a base, substituted), substitute
+// its target with the head's `mapping`, chase a bare member-alias chain
+// and reduce the result again. Shared by the two head shapes
+// `try_reduce_qname_member` accepts — a class TEMPLATE-ID (the mapping
+// binds the primary's or the selected partial specialization's
+// parameters) and a NON-template class NAME (`Clk::dur`; the mapping is
+// empty) — so both reduce through the one body walk.
+NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
+                                    const Declaration* body_decl,
+                                    bool plain_body,
+                                    const SubstitutionMap& mapping,
+                                    const SubstitutionPackMap& pack_mapping,
+                                    SymbolTable& st) {
+    if (!body_decl || !body_decl->ast_node) return nullptr;
+    const Node* body_class = body_decl->ast_node;
     // Find the named member alias in body_class's ClassBody.
     const Node* class_body = nullptr;
     for (const auto& c : body_class->children) {
@@ -1245,7 +1341,48 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         }
         return nullptr;
     }
-    SubstitutionResult sr = substitute(*alias_target, mapping, pack_mapping);
+    // c6f1p-k2 — the target is carried OUT of the class: it is
+    // spliced where `Head::member` was written (a default template
+    // argument, a key, a use site), so every name in it that the
+    // class's own scope bound must still mean that entity there. Three
+    // steps: (1) copy — a plain class's target is concrete as written,
+    // so it is COPIED with its pins (`substitute`'s [E1] policy would
+    // drop a Function's), a template's is substituted with the head's
+    // mapping as before; (2) every `decltype` the class's own scope
+    // can answer becomes that type (`fold_decltypes_in_class_scope`);
+    // (3) every remaining name the class declares is qualified by the
+    // head (`rehome_class_member_names`), judged against the names the
+    // class's WRITTEN target spells (`own_names`) so that a spliced-in
+    // argument is never taken for a member. A target that cannot be
+    // carried declines the whole reduction (the pre-c6f1p key).
+    auto copy_target = [&](const Node& t) -> SubstitutionResult {
+        SubstitutionResult r;
+        if (plain_body) {
+            r.tree = deep_copy(t);
+        } else {
+            r = substitute(t, mapping, pack_mapping);
+            if (!r.ok || !r.tree) return r;
+        }
+        fold_decltypes_in_class_scope(r.tree, st,
+                                      class_scope_of(*body_decl));
+        std::unordered_set<std::string_view> own_names;
+        std::function<void(const Node&)> names = [&](const Node& x) {
+            if (x.kind == NodeKind::NameRef && !x.text.empty()) {
+                own_names.insert(x.text);
+            }
+            for (const auto& ch : x.children) {
+                if (ch) names(*ch);
+            }
+        };
+        names(t);
+        if (!rehome_class_member_names(r.tree, qname, *body_decl,
+                                       own_names)) {
+            r.ok = false;
+            r.tree.reset();
+        }
+        return r;
+    };
+    SubstitutionResult sr = copy_target(*alias_target);
     if (!sr.ok || !sr.tree) return nullptr;
     sr.tree->start_loc = qname.start_loc;
     sr.tree->end_loc = qname.end_loc;
@@ -1265,7 +1402,7 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     for (int hop = 0; hop < 4 && sr.tree->kind == NodeKind::NameRef; ++hop) {
         const Node* next = find_member_alias(sr.tree->text);
         if (!next) break;
-        SubstitutionResult sr2 = substitute(*next, mapping, pack_mapping);
+        SubstitutionResult sr2 = copy_target(*next);
         if (!sr2.ok || !sr2.tree) break;
         sr2.tree->start_loc = qname.start_loc;
         sr2.tree->end_loc = qname.end_loc;
@@ -1278,6 +1415,345 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         return again;
     }
     return std::move(sr.tree);
+}
+
+NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
+    if (qname.kind != NodeKind::QualifiedName) return nullptr;
+    if (qname.children.size() < 2) return nullptr;
+    // C-5a (#1193) — the cycle cut, and the ONLY one this expansion
+    // has (canonical_name.h `MemberExpansionGuard`). Both routes back
+    // here close at this line: the tail recursion at the bottom of
+    // this function, and a key spelling that peels through the
+    // engine's instance-member leg and asks again. Keyed on the
+    // IDENTITY of `Head::member` — the head template's Declaration,
+    // the shape of its arguments, the member name — because every turn
+    // hands back a fresh tree, because the arguments are what tells a
+    // 12-deep chain from a cycle, and because two same-named heads in
+    // two namespaces must not share one expansion. Answering nullptr
+    // leaves the key on the alias-vocabulary spelling, which is what
+    // it was before C-5a.
+    canonical::MemberExpansionGuard cycle_guard(qname);
+    if (cycle_guard.cycle()) return nullptr;
+    const Node* head_p = qname.children[qname.children.size() - 2].get();
+    const Node& leaf = *qname.children.back();
+    // A NameRef head naming a plain (non-template) alias whose chain
+    // lands on a TemplateId — `milliseconds::rep` where
+    // `using milliseconds = duration<long long, milli>;` — is the
+    // same shape one peel away. Bounded like every alias walk here.
+    const Declaration* plain_class = nullptr;
+    // c6f1p — a QUALIFIED head (`ns::Clk2::dur`, which is what
+    // `typename C::dur` becomes for `C = ns::Clk2`: the substituted
+    // argument is spliced in whole) carries its pin on the
+    // QualifiedName NODE, the leaf NameRef left unstamped — the same
+    // reading `tree_is_fully_reduced` and the TemplateId arm below use.
+    // Round 4: the class it NAMES decides, through any number of alias
+    // hops (`C = ns::K` over `namespace ns { using K = ::Clk; }`) — the
+    // hops are the engine's own `peel_alias_target`, so this is the
+    // head `instance_member_alias_target` sent here, not a second
+    // alias walker's opinion of it.
+    auto qualified_head_class = [](const Node* h) -> const Declaration* {
+        if (!h || h->kind != NodeKind::QualifiedName || h->children.empty()
+            || !h->children.back()
+            || h->children.back()->kind != NodeKind::NameRef) {
+            return nullptr;
+        }
+        auto pin_of = [](const Node& n) -> const Declaration* {
+            if (n.kind == NodeKind::NameRef) return n.resolved_decl;
+            if (n.kind != NodeKind::QualifiedName) return nullptr;
+            if (n.resolved_decl) return n.resolved_decl;
+            return (!n.children.empty() && n.children.back())
+                       ? n.children.back()->resolved_decl
+                       : nullptr;
+        };
+        auto is_class = [](const Declaration* d) {
+            return d && d->ast_node
+                   && d->ast_node->kind == NodeKind::ClassDecl;
+        };
+        const Declaration* qd = pin_of(*h);
+        if (is_class(qd)) return qd;
+        if (!qd) return nullptr;
+        const Node* peeled = canonical::peel_alias_target(*h);
+        if (!peeled) return nullptr;
+        const Declaration* pd = pin_of(*peeled);
+        return is_class(pd) ? pd : nullptr;
+    };
+    plain_class = qualified_head_class(head_p);
+    for (int hop = 0;
+         hop < 4 && head_p && head_p->kind == NodeKind::NameRef; ++hop) {
+        const Declaration* hd = head_p->resolved_decl;
+        // Namespace-qualified spellings (`std::chrono::milliseconds::
+        // rep`) leave the middle components unpinned — the resolver
+        // only pins the QN head and the whole-chain leaf. Re-derive
+        // the head's Declaration by walking the qualifier path.
+        //
+        // #1496 r2 — the walk STARTS WHERE THE FIRST COMPONENT'S PIN
+        // lives, never at the global scope. `a::string::value_type`
+        // written inside `namespace b { namespace a { … } }` names
+        // `b::a::string`, and the resolver already said so on the
+        // first component (`NameRef a -> a@…` = `b::a`); walking the
+        // written path from the root found the GLOBAL `::a` whenever
+        // one existed and keyed `Box<a::string::value_type>` as the
+        // other namespace's type (merged with it). Looking the first
+        // name up again from the scope that OWNS its pinned
+        // Declaration lands on that same Declaration by construction,
+        // and every later component is the qualified step `lookup`
+        // already performs. A `::`-qualified path starts at the root
+        // by definition (the flag, not the pin: the resolver pins
+        // `::a`'s first component through the enclosing scope chain).
+        // No pin and no `::` means the writing scope is unknown here,
+        // so the path is NOT re-derived — the key stays on its alias
+        // spelling, which is what it was before C-5a.
+        if (!hd && head_p == qname.children[qname.children.size() - 2].get()
+            && qname.children.size() >= 3) {
+            const Node* first = qname.children[0].get();
+            Scope* start = nullptr;
+            if (qname.is_global_qualified) {
+                start = &st.root();
+            } else if (first && first->resolved_decl) {
+                start = first->resolved_decl->owning_scope;
+            }
+            LookupRequest req;
+            req.tu = qname.tu_index;
+            bool path_ok = start != nullptr;
+            for (std::size_t i = 0; i + 1 < qname.children.size(); ++i) {
+                const Node* c = qname.children[i].get();
+                if (!c || c->kind != NodeKind::NameRef) {
+                    path_ok = false;
+                    break;
+                }
+                req.path.push_back(c->text);
+            }
+            if (path_ok && !req.path.empty()) {
+                req.from_scope = start;
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st, req);
+                if (res.found_any() && !res.is_ambiguous) {
+                    for (const Declaration* d : res.candidates) {
+                        if (d && (d->kind == DeclKind::TypeAlias
+                                  || d->kind == DeclKind::Type)) {
+                            hd = d;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!hd || !hd->ast_node) break;
+        const Node& had = *hd->ast_node;
+        const Node* tgt = nullptr;
+        if (had.kind == NodeKind::UsingAliasDecl
+            && had.children.size() >= 2) {
+            tgt = had.children[1].get();
+        } else if (had.kind == NodeKind::TypedefDecl
+                   && had.children.size() >= 2) {
+            tgt = had.children[0].get();
+        }
+        if (!tgt) {
+            // c6f1p — the chain ends on a CLASS name: `Clk::dur`, or
+            // `C::dur` once `typename C::dur` (a default template
+            // argument) is substituted with a non-template `C`.
+            if (had.kind == NodeKind::ClassDecl) plain_class = hd;
+            break;
+        }
+        head_p = tgt;
+    }
+    // c6f1p round 4 — a chain that leaves the NameRef hops on a
+    // QUALIFIED class name (`using K2 = ns::K;`, `using K = ::Clk;`).
+    // Only a class this leg can reduce: any other QualifiedName head
+    // keeps going to the arms below exactly as before.
+    if (!plain_class && head_p && head_p->kind == NodeKind::QualifiedName) {
+        const Declaration* qc = qualified_head_class(head_p);
+        if (qc && names_plain_class(*qc)) plain_class = qc;
+    }
+    // c6f1p — a head naming a NON-template class reduces through that
+    // class's own member aliases, with nothing to substitute. Before
+    // this every leg declined it (the engine's `instance_member_alias_
+    // target` asks for a TemplateId head), so `time_point<Clock,
+    // Duration = typename Clock::duration>` filled for `system_clock`
+    // was keyed `time_point<system_clock, system_clock::duration>` — a
+    // DECOY beside the `time_point<system_clock, nanoseconds>` the
+    // source spells — and `TP<Clk>` / `TP<Clk, long>` were two types.
+    if (plain_class && head_p
+        && (head_p->kind == NodeKind::NameRef
+            || head_p->kind == NodeKind::QualifiedName)) {
+        if (!names_plain_class(*plain_class)
+            || leaf.kind != NodeKind::NameRef) {
+            return nullptr;
+        }
+        return reduce_member_in_class_body(qname, leaf, plain_class,
+                                           /*plain_body=*/true,
+                                           SubstitutionMap{},
+                                           SubstitutionPackMap{}, st);
+    }
+    // #1496 — the head may name an ALIAS TEMPLATE specialization:
+    // `pmr::string::const_iterator` over `using string =
+    // basic_string<char>;` where THAT `basic_string` is `pmr`'s
+    // `template<class C, class T = char_traits<C>> using basic_string
+    // = std::basic_string<C, T, polymorphic_allocator<C>>`. The member
+    // lives in the CLASS the alias template names, with the alias
+    // template's own arguments substituted — the primary lookup below
+    // reads an alias template as "no class" and gave up, so std/regex's
+    // `pmr::smatch` keyed `match_results<basic_string<…>::
+    // const_iterator, …>` (a decoy of `match_results<const char*, …>`)
+    // and every member of the `basic_string<…::const_iterator::
+    // value_type, …>` it spells lowered untyped. Reduce the head
+    // through the one alias-template reducer first; the tree is owned
+    // here for the rest of this reduction.
+    NodePtr reduced_head;
+    if (head_p && head_p->kind == NodeKind::TemplateId
+        && template_id_names_alias_template(*head_p)) {
+        reduced_head = try_reduce_alias_template_id(*head_p, st);
+        if (!reduced_head) return nullptr;
+        head_p = reduced_head.get();
+    }
+    if (!head_p) return nullptr;
+    const Node& head = *head_p;
+    if (head.kind != NodeKind::TemplateId
+        || leaf.kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    if (head.children.empty()) return nullptr;
+    // Resolve the head's primary class template Declaration.
+    const Node& tid_head = *head.children[0];
+    const Declaration* primary = nullptr;
+    if (tid_head.kind == NodeKind::NameRef) {
+        primary = tid_head.resolved_decl;
+    } else if (tid_head.kind == NodeKind::QualifiedName
+                && !tid_head.children.empty()
+                && tid_head.children.back()) {
+        // A namespace-qualified template name
+        // (`__detail::alloc_pointer<A>`) is pinned on the
+        // QualifiedName NODE, not on its trailing NameRef — the
+        // resolver resolves the whole path at once. Reading only
+        // the leaf left `typename allocator_traits<A>::pointer`
+        // stuck one hop short of its underlying type.
+        // `tree_is_fully_reduced` already reads it this way.
+        primary = tid_head.resolved_decl;
+        if (!primary) primary = tid_head.children.back()->resolved_decl;
+    }
+    if (!primary || !primary->ast_node) return nullptr;
+    if (primary->ast_node->kind != NodeKind::ClassDecl) return nullptr;
+    if (primary->specialization_of) {
+        primary = primary->specialization_of;
+        if (!primary || !primary->ast_node
+            || primary->ast_node->kind != NodeKind::ClassDecl) {
+            return nullptr;
+        }
+    }
+    // Build requested-args view from the TemplateId.
+    //
+    // c6f1p3 — a non-type template argument is matched by its VALUE
+    // ([temp.arg.nontype]/1, [temp.spec.partial.match]/2), also when it
+    // sits INSIDE a type argument. A head this reduction substituted
+    // carries it as written: `ratio<N / G, D / G>` reduced for
+    // `N = D = G = 1` hands back `ratio<1 / 1, 1 / 1>`, and a partial
+    // specialization `X<ratio<N1, D1>>` cannot deduce `N1` from `1 / 1`
+    // — the spec was missed, the primary (declared only) had no body,
+    // and the key kept the alias spelling. `select_specialization`
+    // folds a TOP-level argument (`reduce_arg_once`); a NESTED one is
+    // folded here, on a copy, by the pipeline's own template-argument
+    // folder (`fold_template_arg_constants`: literals and operators on
+    // them only — a dependent or non-constant argument stays as
+    // written). The materialising path already sees `ratio<1, 1>`
+    // (the pass runs over every instance body); this is the reduction
+    // agreeing with it.
+    std::vector<const Node*> requested_args;
+    NodePtr folded_arg_list;
+    if (head.children.size() >= 2 && head.children[1]
+        && head.children[1]->kind == NodeKind::TemplateArgList) {
+        const Node* arg_list = head.children[1].get();
+        std::function<bool(const Node&)> has_nested_expr =
+            [&](const Node& x) -> bool {
+            if (x.kind == NodeKind::TemplateArgList) {
+                for (const auto& a : x.children) {
+                    if (a && (a->kind == NodeKind::BinaryOp
+                              || a->kind == NodeKind::UnaryOp
+                              || a->kind == NodeKind::ParenExpr
+                              || a->kind == NodeKind::TernaryExpr
+                              || a->kind == NodeKind::QualifiedName)) {
+                        return true;
+                    }
+                }
+            }
+            for (const auto& ch : x.children) {
+                if (ch && has_nested_expr(*ch)) return true;
+            }
+            return false;
+        };
+        if (has_nested_expr(*arg_list) && args_are_concrete(head)) {
+            // A `Head::member` argument (`X<typename R<ratio<1>>::type>`)
+            // is matched by the TYPE it names, exactly as the key
+            // speller spells it: reduce it first, with this same
+            // reduction, then fold what the reduction substituted.
+            folded_arg_list = deep_copy(*arg_list);
+            reduce_typename_member_aliases(*folded_arg_list, st);
+            semantics::fold_template_arg_constants(*folded_arg_list);
+            arg_list = folded_arg_list.get();
+        }
+        for (const auto& c : arg_list->children) {
+            requested_args.push_back(c.get());
+        }
+    }
+    // Pick spec (or fall back to primary).
+    const Declaration* body_decl = primary;
+    SubstitutionMap mapping;
+    // #615: the spec's pack bindings must ride along — dropping them
+    // leaves any `Ts...` in the alias RHS unexpanded (an EMPTY pack
+    // then never erases its PackExpansion), and the reduced type
+    // (`List<int, Ts...>`) is not identity-equal to its spelled form
+    // (`List<int>`), so `Same<A, A>`-style partial specs can't match.
+    SubstitutionPackMap pack_mapping;
+    // CB-212 / heap-use-after-free fix: `SpecMatch::spec_mapping`
+    // holds raw `const Node*`s into trees that `SpecMatch::
+    // mapping_storage` deep-owns. Move the storage out into a
+    // call-scoped lifetime — without this, `sm`'s destructor at
+    // the end of the if-block frees the storage and leaves
+    // `mapping`'s values dangling, which `substitute` below
+    // dereferences. ASan reports the use-after-free directly;
+    // the non-deterministic SEGVs in CB-212's Phase 3 wiring
+    // (rare ~15% failure rate, dependent on allocator reuse)
+    // trace back here.
+    std::vector<NodePtr> mapping_storage;
+    if (!st.specializations_of(primary).empty()) {
+        SpecMatch sm = select_specialization(st, *primary, requested_args);
+        if (sm.spec && sm.spec->ast_node
+            && sm.spec->ast_node->kind == NodeKind::ClassDecl) {
+            body_decl = sm.spec;
+            mapping = std::move(sm.spec_mapping);
+            pack_mapping = std::move(sm.spec_pack_mapping);
+            mapping_storage = std::move(sm.mapping_storage);
+        }
+    }
+    // No spec match → bind from primary's params.
+    if (mapping.empty() && primary->template_decl_node) {
+        const Node* tdecl = primary->template_decl_node;
+        if (tdecl->kind == NodeKind::TemplateDecl
+            && tdecl->children.size() >= 2
+            && tdecl->children[0]) {
+            const Node& params = *tdecl->children[0];
+            if (params.kind == NodeKind::TemplateParamList) {
+                for (std::size_t k = 0;
+                     k < params.children.size()
+                        && k < requested_args.size(); ++k) {
+                    const Node& p = *params.children[k];
+                    const Node* pname = nullptr;
+                    if (p.kind == NodeKind::TemplateTypeParam
+                        && !p.children.empty()
+                        && p.children[0]->kind == NodeKind::NameRef) {
+                        pname = p.children[0].get();
+                    } else if (p.kind == NodeKind::TemplateNonTypeParam
+                                && p.children.size() >= 2
+                                && p.children[1]->kind == NodeKind::NameRef) {
+                        pname = p.children[1].get();
+                    }
+                    if (pname) mapping[pname->text] = requested_args[k];
+                }
+            }
+        }
+    }
+    return reduce_member_in_class_body(qname, leaf, body_decl,
+                                       /*plain_body=*/false, mapping,
+                                       pack_mapping, st);
 }
 
 bool build_mapping(const Node& template_decl, const Node& template_id,
@@ -6084,6 +6560,22 @@ Instance* materialize_one(const Node& template_decl,
             }
         }
         spec_match = select_specialization(st, *primary, requested_args);
+        if (spec_match.ambiguous && std::getenv("CPPLET_DBG_CHAIN")) {
+            // [temp.spec.partial.match]/1.3 makes this use ill-formed
+            // when the class is implicitly instantiated; cpplet still
+            // uses the PRIMARY, silently, as before — arming the
+            // diagnostic needs the [temp.inst] consumer points and the
+            // alias-spelled ordering misses first (#1598).
+            std::string key;
+            if (!spell_canonical(template_decl, mapping, st, pack_mapping,
+                                 key)) {
+                key = "<unspellable>";
+            }
+            std::fprintf(stderr,
+                         "[DBG-CHAIN] ambiguous partial specializations of"
+                         " %s (primary used, #1598)\n",
+                         key.c_str());
+        }
         if (spec_match.spec) {
             body_source = spec_match.spec->ast_node;
             effective_mapping = std::move(spec_match.spec_mapping);

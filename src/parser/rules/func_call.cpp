@@ -100,19 +100,52 @@ public:
             // `(...)` is misclassified as a stray ParenExpr / ctor
             // declarator), blocking `<ratio>`-style gcd-based static
             // normalization.
+            //
+            // c6f1p r2 — a `,` ends the init slot (`int a = 1, f(int);`
+            // declares a member function after it) only at template-
+            // angle depth 0. A comma separating TEMPLATE ARGUMENTS
+            // (`using t = R<3, g(1, 2)>;`, `static constexpr auto v =
+            // W<int, f(2)>::value;`) is still inside the init: the
+            // walk back counts closed `>` / `>>` and treats an
+            // UNCLOSED `<` as the argument list the pending comma(s)
+            // belong to. Before, the call in any NON-first template
+            // argument stayed a bare NameRef + ParenGroup and the
+            // whole template-id never folded (std/chrono's
+            // `ratio<gcd(…), lcm(…)>` in a class body). The same
+            // unclosed `<` also admits a call with NO `=` before it —
+            // a member declaration's type (`W<int, R<h(2)>> m;`): a
+            // `Name(…)` inside a template argument list is never a
+            // declarator.
             bool in_class_init = false;
             if (p.kind == NodeKind::ClassBody) {
+                int angle = 0;
+                bool comma_pending = false;
                 for (std::size_t k = i; k > 0; --k) {
                     const Node* prev = peek(p, k, -1);
                     if (!prev) continue;
                     if (is_punct(prev, PunctuatorId::Assign)) {
-                        in_class_init = true; break;
+                        in_class_init = in_class_init || !comma_pending;
+                        break;
                     }
                     if (is_punct(prev, PunctuatorId::Semicolon)
                         || is_punct(prev, PunctuatorId::LeftBrace)
-                        || is_punct(prev, PunctuatorId::RightBrace)
-                        || is_punct(prev, PunctuatorId::Comma)) {
+                        || is_punct(prev, PunctuatorId::RightBrace)) {
                         break;
+                    }
+                    if (is_punct(prev, PunctuatorId::Greater)) {
+                        ++angle;
+                    } else if (is_punct(prev, PunctuatorId::RightShift)) {
+                        angle += 2;
+                    } else if (is_punct(prev, PunctuatorId::Less)) {
+                        if (angle > 0) {
+                            --angle;
+                        } else {
+                            comma_pending = false;
+                            in_class_init = true;  // inside template args
+                        }
+                    } else if (is_punct(prev, PunctuatorId::Comma)
+                               && angle == 0) {
+                        comma_pending = true;
                     }
                 }
             }

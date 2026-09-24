@@ -1,0 +1,13 @@
+// two levels deep: W's default D<T> -> D's default E<A> -> E's default int
+template<class X, class Y = int> struct E {};
+template<class A, class B = E<A>> struct D {};
+template<class T, class U = D<T>> struct W {};
+template<class T> struct CT { static constexpr int v = 1; };
+template<class A> struct CT<W<A, D<A, E<A, int>>>> { static constexpr int v = 3; };
+template<class A> struct CT<W<D<A>>> { static constexpr int v = 4; };
+int main() {
+  if (CT<W<D<char>>>::v != 4) return 50;                                  // 50
+  if (CT<W<long>>::v != 3) return 51;                                     // 51
+  if (CT<W<D<char, E<char, int>>, D<D<char, E<char, int>>, E<D<char, E<char, int>>, int>>>>::v != 4) return 52; // 52 written in full
+  return 42;
+}

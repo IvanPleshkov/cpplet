@@ -1312,6 +1312,8 @@ int Compiler::run_pipeline(Stage stop) {
     bool any_folded = false;
     timed("fold_template_arg_constants_with_backend", [&] {
         any_folded = semantics::fold_template_arg_constants_with_backend(*root, *module, backend, diagnostics_);
+        if (semantics::fold_instance_template_args_with_backend(registry, *module, backend))
+            any_folded = true;
     });
     timed("enforce_consteval_calls", [&] {
         any_folded = semantics::enforce_consteval_calls(*root, *module, backend, diagnostics_) || any_folded;

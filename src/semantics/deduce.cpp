@@ -5101,6 +5101,19 @@ bool deduce_pattern(const Node& pattern,
     const Node& arg = (strict_partial_spec || !pattern_is_structural)
                           ? arg_in
                           : *unwrap_alias(&arg_in);
+    // [temp.deduct.type]/9, partial-ordering leg: an argument that was
+    // originally a pack expansion (`Bs...` of `P<Bs...>`, reached as
+    // one slot of an argument list) is matched only by a pack
+    // expansion. A non-pack pattern slot — a bare `A` included — fails
+    // instead of binding `A` to the whole expansion, which would make
+    // `P<A>` "absorb" `P<Bs...>` and tie a pack specialisation with a
+    // strictly more specialised one. The pack side itself is consumed
+    // by the TemplateId / FunctionType pack arms below, never here.
+    if (strict_partial_spec
+        && arg.kind == NodeKind::PackExpansion
+        && pattern.kind != NodeKind::PackExpansion) {
+        return false;
+    }
     // Bare-T: pattern is a NameRef whose text names a template type-
     // parameter. Record (or consistency-check) against `arg`.
     if (pattern.kind == NodeKind::NameRef
@@ -6689,6 +6702,17 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
     }
     SubstitutionMap throwaway_mapping;
     std::vector<NodePtr> throwaway_storage;
+    // A NESTED trailing pack (`D<A, P<Bs...>>` against `D<A, P<A, A>>`)
+    // absorbs the rest of its argument list ([temp.deduct.type]/9) —
+    // `deduce_pattern`'s TemplateId / FunctionType pack arms do exactly
+    // that, but only when handed a pack map to fill. Without one the
+    // arm was skipped, the arity check refused `P<Bs...>` vs `P<A, A>`,
+    // the pair came out mutually non-absorbing and a program with an
+    // unambiguously best partial specialisation got the PRIMARY
+    // (c6f1p r6). Shared across the fixed positions like
+    // `throwaway_mapping`, so a pack named twice must bind the same
+    // list both times (CB-223's consistency check).
+    SubstitutionPackMap throwaway_packs;
     for (std::size_t i = 0; i < b_fixed; ++i) {
         // Pass `strict_partial_spec=true`: partial ordering per
         // [temp.func.order]/4 treats template params from A as
@@ -6767,7 +6791,9 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
                              b_type_params, throwaway_mapping,
                              throwaway_storage,
                              /*arg_is_lvalue=*/false,
-                             /*strict_partial_spec=*/true)) {
+                             /*strict_partial_spec=*/true,
+                             /*under_reference=*/false,
+                             &throwaway_packs)) {
             return false;
         }
     }
@@ -6808,10 +6834,12 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
         if (!a_elem) return false;
         SubstitutionMap elem_mapping;
         std::vector<NodePtr> elem_storage;
+        SubstitutionPackMap elem_packs;
         return deduce_pattern(b_elem, *a_elem, b_type_params,
                               elem_mapping, elem_storage,
                               /*arg_is_lvalue=*/false,
-                              /*strict_partial_spec=*/true);
+                              /*strict_partial_spec=*/true,
+                              /*under_reference=*/false, &elem_packs);
     };
     for (std::size_t i = b_fixed; i < a_fixed; ++i) {
         if (!elem_matches(a_param_types[i])) return false;
@@ -6853,7 +6881,11 @@ bool patterns_more_specialized(
     const std::unordered_set<std::string_view>& a_type_params,
     const std::vector<const Node*>& b_args,
     const std::unordered_set<std::string_view>& b_type_params) {
-    if (a_args.size() != b_args.size()) return false;
+    // No arity guard: `patterns_match` refuses unequal lists itself
+    // unless a trailing pack absorbs the surplus, and that is exactly
+    // the case the guard used to lose — `Q<A, B, Bs...>` vs
+    // `Q<A, Bs...>` (3 vs 2 written arguments) came out unordered and
+    // the pair's query got the primary.
     const bool b_absorbs_a = patterns_match(a_args, b_args, b_type_params);
     const bool a_absorbs_b = patterns_match(b_args, a_args, a_type_params);
     return b_absorbs_a && !a_absorbs_b;

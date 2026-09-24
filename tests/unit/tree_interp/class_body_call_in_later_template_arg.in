@@ -1,0 +1,33 @@
+// c6f1p r2 — inside a CLASS body, a function call written in a
+// NON-first template argument (`using t = R<3, g(1, 2)>;`) must fold.
+// func-call's class-body guard walked back from the call looking for
+// the init's `=` and gave up at the first `,` — which is right for a
+// declarator list (`int a = 1, f(int);` declares a member function)
+// but not for a comma between TEMPLATE ARGUMENTS, so the template-id
+// never folded and the alias was lost. Namespace scope was unaffected.
+template<long A, long B = 1> struct R {
+  static constexpr long a = A;
+  static constexpr long b = B;
+};
+template<class X, class Y> struct W { using y = Y; };
+constexpr long g(long a, long b) { return a + b; }
+constexpr long h(long a) { return a * 10; }
+
+// (Each alias has its OWN name: two classes with a same-named member
+// alias `t` read the FIRST one's through `V2::t::b` — a separate,
+// pre-existing bug, run/local/c6f1p2-twin2.in.)
+struct V1 { using t1 = R<3, g(1, 2)>; };         // two-arg call, 2nd arg
+struct V2 { using t2 = R<3, h(4)>; };            // one-arg call, 2nd arg
+struct V3 { using t3 = W<int, R<g(1, 2)>>; };    // call nested in 2nd arg
+struct V4 { using t4 = W<int, R<5, h(1)> >; };   // nested, `> >`
+struct V6 { W<int, R<h(2)>> m; };                // member declaration
+
+int main() {
+  if (V1::t1::b != 3) return 50;
+  if (V2::t2::b != 40) return 51;
+  if (V3::t3::y::a != 3) return 52;
+  if (V4::t4::y::b != 10) return 53;
+  V6 x;
+  (void)x.m;
+  return 42;
+}

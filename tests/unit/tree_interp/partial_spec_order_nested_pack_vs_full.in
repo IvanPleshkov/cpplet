@@ -1,0 +1,7 @@
+// pack spec vs FULL-written spec, no defaults involved in ordering
+template<class... Ts> struct P {};
+template<class A, class B = P<A, A>> struct D {};
+template<class T> struct CT { static constexpr int v = 1; };
+template<class A, class... Bs> struct CT<D<A, P<Bs...>>> { static constexpr int v = 3; };
+template<class A> struct CT<D<A, P<A, A>>> { static constexpr int v = 4; };
+int main() { return CT<D<char>>::v == 4 ? 42 : 50 + CT<D<char>>::v; }

@@ -598,8 +598,56 @@ public:
                     || kw->keyword_id == KeywordId::ConstCast
                     || kw->keyword_id == KeywordId::ReinterpretCast);
         }();
+        // #1496 — the DEFAULT of a template type-parameter, in the
+        // still-unfolded head:
+        //   template<class It, class C = typename traits<It>::value_type>
+        // After a `=` inside `template < … >` the keyword can only be
+        // the disambiguator ([temp.res]/5): a template-PARAMETER
+        // `typename` follows `<` or `,`, never `=`. No context above
+        // matched (the parent is a decl scope and there is no
+        // enclosing template-id `<`), so the keyword stayed a loose
+        // `TokenKw`, `template-param-list` never folded, and the class
+        // was registered as a NON-template: std/regex's
+        // `regex_iterator` / `regex_token_iterator` were lowered as
+        // one untyped primary for every `BidirIt`. Recognised by the
+        // exact back-context `[class|typename, NameRef, =]` and a walk
+        // back (depth-aware) to the head's own `<`, which must follow
+        // the `template` keyword.
+        const bool in_template_param_default = [&]() -> bool {
+            if (i < 3) return false;
+            if (!is_punct(peek(p, i, -1), PunctuatorId::Assign)) return false;
+            const Node* nm = peek(p, i, -2);
+            const Node* ck = peek(p, i, -3);
+            if (!nm || nm->kind != NodeKind::NameRef) return false;
+            if (!is_kw(ck, KeywordId::Class)
+                && !is_kw(ck, KeywordId::Typename)) {
+                return false;
+            }
+            int depth = 0;
+            for (long k = static_cast<long>(i) - 4; k >= 0; --k) {
+                const Node* prev = peek(p, static_cast<std::size_t>(k));
+                if (!prev) continue;
+                if (is_punct(prev, PunctuatorId::Greater)) { ++depth; continue; }
+                if (is_punct(prev, PunctuatorId::RightShift)) { depth += 2; continue; }
+                if (is_punct(prev, PunctuatorId::Less)) {
+                    if (depth > 0) { --depth; continue; }
+                    long j = k - 1;
+                    while (j >= 0 && !peek(p, static_cast<std::size_t>(j))) --j;
+                    return j >= 0
+                        && is_kw(peek(p, static_cast<std::size_t>(j)),
+                                 KeywordId::Template);
+                }
+                if (is_punct(prev, PunctuatorId::Semicolon)
+                    || is_punct(prev, PunctuatorId::LeftBrace)
+                    || is_punct(prev, PunctuatorId::RightBrace)) {
+                    return false;
+                }
+            }
+            return false;
+        }();
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
+            && !in_template_param_default
             && p.kind != NodeKind::ArgList
             && p.kind != NodeKind::TemplateArgList
             && !in_block_var_decl

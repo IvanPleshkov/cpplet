@@ -1,0 +1,18 @@
+// c6f1p round 5: a DEFAULT tail that is itself a short template-id.
+// W's `U = D<T>` fills `D<D<A>>` for the spec `CT<W<D<A>>>`, and that tail
+// is short again (D's `B = int`); ordering and matching must complete it
+// ([temp.arg]/9), or the two specs tie and the PRIMARY is picked silently.
+template<class A, class B = int> struct D {};
+template<class T, class U = D<T>> struct W {};
+template<class T> struct CT { static constexpr int v = 1; };
+template<class A> struct CT<W<A, D<A, int>>> { static constexpr int v = 3; };
+template<class A> struct CT<W<D<A>>> { static constexpr int v = 4; };
+int main() {
+  if (CT<W<D<char>>>::v != 4) return 50;                            // 50: ordering, 4 beats 3
+  if (CT<W<D<char, int>, D<D<char, int>, int>>>::v != 4) return 51; // 51: written in full
+  if (CT<W<long>>::v != 3) return 52;                               // 52: only 3 matches
+  if (CT<W<D<char>, D<D<char, int>, long>>>::v != 1) return 53;     // 53: non-default tail
+  if (CT<W<D<char>, D<char>>>::v != 1) return 54;                   // 54
+  if (CT<W<long, D<long, long>>>::v != 1) return 55;                // 55
+  return 42;
+}

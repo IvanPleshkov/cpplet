@@ -1,0 +1,53 @@
+// c6f1p r2 — a partial specialisation must be selected when an
+// argument of the request is a template-id written SHORT, relying on
+// its template's DEFAULT arguments ([temp.arg]/9: `D<long>` IS
+// `D<long, char>`). cpplet matched the written list and missed on the
+// arity, so the generic specialisation was instantiated instead
+// (std/chrono: `common_type<nanoseconds, seconds>` with `seconds` =
+// `duration<int64_t>`).
+template<class...> struct CT { static constexpr int v = 1; };
+template<class T, class U> struct CT<T, U> { static constexpr int v = 2; };
+
+template<class R, class P = char> struct D {};
+template<class R1, class P1, class R2, class P2>
+struct CT<D<R1, P1>, D<R2, P2>> { static constexpr int v = 10 + sizeof(P2); };
+
+// Several defaults, one naming an EARLIER parameter.
+template<class A, class B = short, class C = A*> struct E {};
+template<class A, class B, class C>
+struct CT<E<A, B, C>> { static constexpr int v = 20 + sizeof(B) + sizeof(C); };
+
+// A pattern that spells a default with a CONCRETE type: only an
+// argument whose (completed) list has exactly that type matches.
+template<class T> struct K { static constexpr int v = 1; };
+template<class R> struct K<D<R, char>> { static constexpr int v = 30; };
+
+// Depth: the short template-id is nested inside another argument.
+template<class T> struct Box {};
+template<class T> struct N { static constexpr int v = 1; };
+template<class R, class P> struct N<Box<D<R, P>>> { static constexpr int v = 40 + sizeof(P); };
+
+int main() {
+  // 50: default in the LAST position of the second argument.
+  if (CT<D<long, int>, D<long>>::v != 10 + (int)sizeof(char)) return 50;
+  // 51: default in the first argument.
+  if (CT<D<int>, D<long, short>>::v != 10 + (int)sizeof(short)) return 51;
+  // 52: both arguments short.
+  if (CT<D<int>, D<long>>::v != 11) return 52;
+  // 53: nothing defaulted still matches (no regression).
+  if (CT<D<int, int>, D<long, int>>::v != 10 + (int)sizeof(int)) return 53;
+  // 54: two defaults, the second one naming the first parameter.
+  if (CT<E<long>>::v != 20 + (int)sizeof(short) + (int)sizeof(long*)) return 54;
+  // 55: the middle written, the last defaulted from A.
+  if (CT<E<char, int>>::v != 20 + (int)sizeof(int) + (int)sizeof(char*)) return 55;
+  // 56: default completes to the spec's concrete `char` -> match.
+  if (K<D<int>>::v != 30) return 56;
+  // 57: NEGATIVE — an explicitly written NON-default argument must not
+  //     match the spec that spells the default.
+  if (K<D<int, int>>::v != 1) return 57;
+  // 58: short template-id nested inside another argument.
+  if (N<Box<D<int>>>::v != 40 + (int)sizeof(char)) return 58;
+  // 59: two-argument request that is not a D at all keeps the generic.
+  if (CT<int, long>::v != 2) return 59;
+  return 42;
+}

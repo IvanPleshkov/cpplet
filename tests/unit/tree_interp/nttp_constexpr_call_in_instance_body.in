@@ -1,0 +1,44 @@
+// c6f1p r2 — a constexpr FUNCTION CALL as a non-type template argument
+// inside a class template's body (a member alias, or a partial
+// specialisation's body) must be folded per instance. The call is
+// dependent in the pattern and concrete only in the instance's
+// substituted copy; the backend NTTP fold walked the root AST only, so
+// the instance's `R<g(2, 5), 3>` kept an unspellable key and every name
+// reached through the member alias was unresolved (std/chrono's
+// `common_type<duration, duration>` period is exactly this shape).
+template<long A, long B> struct R {
+  static constexpr long a = A;
+  static constexpr long b = B;
+};
+constexpr long g(long a, long b) { return a * b; }
+template<long N> struct P { static constexpr long num = N; };
+
+// Dependent call, two static-member arguments.
+template<class P1, class P2> struct CT { using t = R<g(P1::num, P2::num), 3>; };
+// Non-dependent call inside a class template body.
+template<class P1> struct CN { using t = R<g(2, 5), 7>; };
+// A static member in the second argument next to the call. (A call
+// in a NON-first argument does not parse in a class body yet — the
+// parser gap of run/local/c6f1p-pg4.in — so it is not pinned here.)
+template<class P1> struct CS { using t = R<g(P1::num, 4), P1::num>; };
+// A partial specialisation's body.
+template<class X, class Y> struct PS { using t = R<0, 0>; };
+template<long M, long K> struct PS<P<M>, P<K>> { using t = R<g(M, K), K>; };
+
+int main() {
+  using X = CT<P<2>, P<5>>::t;
+  if (X::a != 10) return 50;          // 50: dependent call folded
+  if (X::b != 3) return 51;           // 51: literal sibling kept
+  using Y = CN<P<1>>::t;
+  if (Y::a != 10) return 52;          // 52: non-dependent call in a template body
+  if (Y::b != 7) return 53;
+  using Z = CS<P<3>>::t;
+  if (Z::a != 12) return 54;          // 54: call next to a static member
+  if (Z::b != 3) return 55;           // 55: static member argument
+  X x;
+  if (x.a != 10) return 56;           // 56: through an object
+  using W = PS<P<6>, P<7>>::t;
+  if (W::a != 42) return 57;          // 57: partial specialisation body
+  if (W::b != 7) return 58;
+  return 42;
+}

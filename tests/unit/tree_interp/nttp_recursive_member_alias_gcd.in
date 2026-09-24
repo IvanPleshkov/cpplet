@@ -1,0 +1,31 @@
+// c6f1p3 — a member alias that recurses into ITS OWN template over
+// literal NTTP arithmetic (Euclid's gcd, the C++03 metafunction std/chrono
+// uses for the common period while #1596 is open) reduces to the partial
+// specialization it ends at. The #1212 cycle guard keyed a folded literal
+// by its (empty) text, so `GT<18, 12>` and `GT<12, 18>` looked like ONE
+// expansion and the second step was reported as a cyclic member alias.
+// Returns 42; each failing check has its own code from 50 upward.
+template<long V> struct IC { static constexpr long value = V; };
+template<long A, long B> struct GT { using type = typename GT<B, A % B>::type; };
+template<long A> struct GT<A, 0> { using type = IC<A>; };
+
+// Type identity through overload resolution (exact match only).
+constexpr int k(IC<6>) { return 6; }
+constexpr int k(IC<7>) { return 7; }
+constexpr int k(IC<1>) { return 1; }
+
+template<long A, long B> struct Holder { using g = typename GT<A, B>::type; };
+
+int main() {
+    // 50: one step to the specialization.
+    if (k(typename GT<14, 7>::type{}) != 7) return 50;
+    // 51: several steps (12,18) -> (18,12) -> (12,6) -> (6,0).
+    if (k(typename GT<12, 18>::type{}) != 6) return 51;
+    // 52: the specialization directly.
+    if (k(typename GT<7, 0>::type{}) != 7) return 52;
+    // 53: coprime, through a class template's member alias.
+    if (k(typename Holder<35, 64>::g{}) != 1) return 53;
+    // 54: the value read back.
+    if (GT<12, 18>::type::value != 6) return 54;
+    return 42;
+}

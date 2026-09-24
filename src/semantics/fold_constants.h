@@ -114,6 +114,26 @@ bool fold_template_arg_constants_with_backend(Node& root,
                                                ir::Backend& backend,
                                                Diagnostics& diag);
 
+// c6f1p r2 — the same backend fold over every INSTANCE tree. A template
+// argument that is dependent in the pattern — a constexpr CALL
+// (`using t = ratio<__ratio_gcd(P1::num, P2::num), 3>;` in a class
+// template body or a partial specialisation's body) or a static member
+// expression (`R<P1::num * P2::num, 3>`) — is concrete only in the
+// instance's substituted copy, which lives in the registry, so the root
+// walk above never saw it: the key stayed unspellable (or spelled the
+// expression) and every name reached through the member alias was
+// unresolved. A folded instance is marked for a re-scan (`scan_done =
+// false`) so the caller's `instantiate_all#2` requests the now-literal
+// template-ids; the replaced argument nodes are retired into the
+// registry, never freed. No diagnostic is emitted here (an eagerly
+// materialised instance body is not necessarily odr-used,
+// [temp.inst]/3). Still NOT covered: an alias template's expansion
+// (instantiate_all's transient storage), and every consumer that ran in
+// wave 1 on the unfolded argument. True iff any argument was replaced.
+bool fold_instance_template_args_with_backend(InstanceRegistry& registry,
+                                                   ir::Module& module,
+                                                   ir::Backend& backend);
+
 // Phase N v4 — `consteval` enforcement. Walks the AST and for every
 // CallExpr whose callee resolves to a `consteval` function:
 //   * If foldable via the backend → replaces the CallExpr in its

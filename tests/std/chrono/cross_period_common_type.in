@@ -1,0 +1,114 @@
+// Cross-period duration / time_point arithmetic through
+// `common_type<duration, duration>` ([time.traits.specializations]/1,
+// [time.duration.nonmember], [time.point.nonmember]). Returns 42 on
+// success; each failing check has its own code from 50 upward.
+
+#include <chrono>
+#include <limits>
+#include <ratio>
+#include <type_traits>
+
+using namespace std::chrono;
+
+// Type identity through overload resolution: one exact-match overload
+// per result type (`duration` / `time_point` have no implicit
+// conversion between these specializations, so no other overload is
+// viable). `std::is_same_v` over these results is a separate compiler
+// gap (see the c6f1p3 report); these checks pin the TYPE the
+// arithmetic returns, which is what the arithmetic has to get right.
+constexpr int kind(milliseconds) { return 1; }
+constexpr int kind(seconds) { return 2; }
+constexpr int kind(minutes) { return 3; }
+constexpr int kind(duration<double>) { return 4; }
+constexpr int kind(hours) { return 8; }
+constexpr int tp_full(time_point<system_clock, system_clock::duration>) { return 1; }
+constexpr int tp_default(time_point<system_clock>) { return 1; }
+constexpr int dur_parts(duration<system_clock::rep, system_clock::period>) { return 1; }
+
+int main() {
+    // 50/51: seconds + milliseconds -> milliseconds, 1 s + 500 ms = 1500 ms.
+    auto a = seconds(1) + milliseconds(500);
+    if (kind(a) != kind(milliseconds{})) return 50;
+    if (a.count() != 1500) return 51;
+
+    // 52..54: time_point<system_clock, seconds> + milliseconds ->
+    // time_point<system_clock, milliseconds> (its duration is the
+    // common duration; the time_point's own spelling is checked by
+    // sizeof and count — see the c6f1p3 report for the key drift).
+    time_point<system_clock, seconds> t0(seconds(2));
+    auto t1 = t0 + milliseconds(250);
+    if (kind(t1.time_since_epoch()) != kind(milliseconds{})) return 52;
+    if (sizeof(t1) != sizeof(milliseconds)) return 53;
+    if (t1.time_since_epoch().count() != 2250) return 54;
+
+    // 55/56: duration + time_point.
+    auto t1b = milliseconds(250) + t0;
+    if (kind(t1b.time_since_epoch()) != kind(milliseconds{})) return 55;
+    if (t1b.time_since_epoch().count() != 2250) return 56;
+
+    // 57/58: time_point - duration.
+    auto t2 = t0 - milliseconds(500);
+    if (kind(t2.time_since_epoch()) != kind(milliseconds{})) return 57;
+    if (t2.time_since_epoch().count() != 1500) return 58;
+
+    // 59/60: time_point - time_point across durations.
+    auto d = t1 - t0;
+    if (kind(d) != kind(milliseconds{})) return 59;
+    if (d.count() != 250) return 60;
+
+    // 61/62: minutes - seconds -> seconds.
+    auto m = minutes(2) - seconds(30);
+    if (kind(m) != kind(seconds{})) return 61;
+    if (m.count() != 90) return 62;
+
+    // 63/64: hours + minutes -> minutes.
+    auto hm = hours(1) + minutes(30);
+    if (kind(hm) != kind(minutes{})) return 63;
+    if (hm.count() != 90) return 64;
+
+    // 65/66: a floating rep: common_type_t<double, int64_t> = double.
+    auto f = duration<double>(1.5) + seconds(2);
+    if (kind(f) != kind(duration<double>{})) return 65;
+    if (f.count() != 3.5) return 66;
+
+    // 67/68: period ratio<1,3> + ratio<1,5> -> ratio<1,15>.
+    auto r = duration<long, std::ratio<1, 3>>(1) + duration<long, std::ratio<1, 5>>(1);
+    using R = decltype(r);
+    if (R::period::num != 1 || R::period::den != 15 || sizeof(R::rep) != sizeof(long)) return 67;
+    if (r.count() != 8) return 68;
+
+    // 69/70: duration_cast round trip.
+    auto ms = duration_cast<milliseconds>(seconds(3));
+    if (ms.count() != 3000) return 69;
+    if (duration_cast<seconds>(ms).count() != 3) return 70;
+
+    // 71: abs.
+    if (abs(seconds(-4)).count() != 4) return 71;
+
+    // 72..75: comparisons across periods.
+    if (!(seconds(1) == milliseconds(1000))) return 72;
+    if (!(seconds(1) < milliseconds(1001))) return 73;
+    if (!(minutes(1) > seconds(59))) return 74;
+    if (!(seconds(1) != milliseconds(999))) return 75;
+
+    // 76..78: system_clock::time_point is time_point<system_clock,
+    // system_clock::duration> is time_point<system_clock>.
+    // (Pinned by overload resolution: each call only resolves when the
+    // two spellings name ONE specialization.)
+    if (tp_full(system_clock::time_point{}) != 1) return 76;
+    if (tp_default(system_clock::time_point{}) != 1) return 77;
+    if (dur_parts(system_clock::duration{}) != 1) return 78;
+
+    // 79/80: duration_values.
+    if (duration_values<int>::zero() != 0) return 79;
+    if (duration_values<int>::max() != std::numeric_limits<int>::max()) return 80;
+
+    // 81/82: common_type_t directly, cross and same.
+    if (kind(std::common_type_t<seconds, milliseconds>(0)) != kind(milliseconds{})) return 81;
+    if (kind(std::common_type_t<seconds, seconds>(0)) != kind(seconds{})) return 82;
+
+    // 83: the common period of two periods whose numerators differ.
+    if (kind(std::common_type_t<minutes, hours>(0)) != kind(minutes{})) return 83;
+
+    return 42;
+}

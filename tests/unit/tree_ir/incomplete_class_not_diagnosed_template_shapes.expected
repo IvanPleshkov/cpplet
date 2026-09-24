@@ -1,8 +1,9 @@
 (Module
-  (Class ch::time_point
-    (Methods ~time_point))
   (Class ch::clk
     (Methods ~clk))
+  (Class ch::time_point<ch::clk, int>
+    (Field d (Int 32 signed))
+    (Methods ch::time_point<ch::clk, int> ~ch::time_point<ch::clk, int>))
   (Class W<int>
     (Methods ~W<int>))
   (Class In
@@ -10,33 +11,52 @@
   (Function main
     (Returns (Int 32 signed))
     (Local i (Struct In))
-    (Local t (Struct ch::time_point))
+    (Local t (Struct ch::time_point<ch::clk, int>))
     (Body
       (Block
         (VarDecl i
           (IntConst 42))
-        (VarDecl t)
+        (Block
+          (VarDecl t)
+          (ExprStmt
+            (Call ch::time_point<ch::clk, int>
+              (UnaryOp AddrOf
+                (VarRef t)))))
         (Return
           (BinaryOp Add
-            (Placeholder "member is not a data field" @19:12)
-            (Placeholder "member is not a data field" @19:18)))
+            (Placeholder "member is not a data field" @21:12)
+            (LValueToRValue
+              (FieldAccess ch::time_point<ch::clk, int>.d
+                (VarRef t)))))
         (Cleanup
           (ExprStmt
-            (Call ~time_point
+            (Call ~ch::time_point<ch::clk, int>
               (UnaryOp AddrOf
                 (VarRef t))))
           (ExprStmt
             (Call ~In
               (UnaryOp AddrOf
                 (VarRef i))))))))
-  (Function ch::time_point::~time_point
+  (Function ch::time_point<ch::clk, int>::ch::time_point<ch::clk, int>
     (Returns (Void))
-    (Param this (Pointer (Struct ch::time_point)))
+    (Param this (Pointer (Struct ch::time_point<ch::clk, int>)))
+    (Local __most_derived (Bool))
     (Body
-      (Block)))
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess ch::time_point<ch::clk, int>.d
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 0))))))
   (Function ch::clk::~clk
     (Returns (Void))
     (Param this (Pointer (Struct ch::clk)))
+    (Body
+      (Block)))
+  (Function ch::time_point<ch::clk, int>::~ch::time_point<ch::clk, int>
+    (Returns (Void))
+    (Param this (Pointer (Struct ch::time_point<ch::clk, int>)))
     (Body
       (Block)))
   (Function W<int>::~W<int>

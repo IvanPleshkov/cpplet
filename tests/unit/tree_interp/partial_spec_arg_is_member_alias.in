@@ -1,0 +1,59 @@
+// c6f1p3 — a partial specialization is matched against the TYPE a
+// `Head<…>::member` argument names, and against the VALUE of a non-type
+// argument written as arithmetic inside a type argument
+// ([temp.spec.partial.match]/2, [temp.arg.nontype]/1). The member-alias
+// reduction handed the specialization matcher such arguments as written
+// (`cp_reduced<typename reduced<ratio<1>>::type, …>`, `ratio<1 / 1, …>`),
+// so `cp_reduced<ratio<N1, D1>, ratio<N2, D2>>` never matched there and
+// the member kept its alias spelling: a DECOY registry key next to the
+// real `Box<ratio<1, 1000>>`. std/chrono's common period (#1596's
+// metafunction form) is exactly this chain. Returns 42; failing checks
+// from 50 upward.
+typedef long long imax;
+template<imax N, imax D = 1> struct ratio { static constexpr imax num = N, den = D; };
+template<imax V> struct ic {};
+template<imax A, imax B> struct gcd_t { using type = typename gcd_t<B, A % B>::type; };
+template<imax A> struct gcd_t<A, 0> { using type = ic<A>; };
+template<imax N, imax D, class G> struct reduce_by;
+template<imax N, imax D, imax G> struct reduce_by<N, D, ic<G>> { using type = ratio<N / G, D / G>; };
+template<class P> struct reduced;
+template<imax N, imax D> struct reduced<ratio<N, D>> {
+    using type = typename reduce_by<N, D, typename gcd_t<N, D>::type>::type;
+};
+template<class GN, class GD, imax D1, imax D2> struct period_from;
+template<imax GN, imax GD, imax D1, imax D2> struct period_from<ic<GN>, ic<GD>, D1, D2> {
+    using type = ratio<GN, (D1 / GD) * D2>;
+};
+template<class R1, class R2> struct cp_reduced;
+template<imax N1, imax D1, imax N2, imax D2> struct cp_reduced<ratio<N1, D1>, ratio<N2, D2>> {
+    using type = typename period_from<typename gcd_t<N1, N2>::type,
+                                      typename gcd_t<D1, D2>::type, D1, D2>::type;
+};
+template<class P1, class P2> struct cp {
+    using type = typename cp_reduced<typename reduced<P1>::type, typename reduced<P2>::type>::type;
+};
+
+// Type identity through a registry KEY: `Box<X>` is one instance per type
+// and the call resolves only when the argument IS that instance.
+template<class T> struct Box { int v; };
+constexpr int kb(Box<ratio<1, 1000>>) { return 1; }
+constexpr int kb(Box<ratio<60, 1>>) { return 2; }
+constexpr int kb(Box<ratio<1, 15>>) { return 3; }
+constexpr int kb(Box<ratio<1, 2>>) { return 4; }
+
+int main() {
+    // 50: a reduced ratio (gcd through the recursive member alias).
+    if (kb(Box<typename reduced<ratio<2, 4>>::type>{}) != 4) return 50;
+    // 51..53: the common period through two member-alias arguments.
+    if (kb(Box<typename cp<ratio<1>, ratio<1, 1000>>::type>{}) != 1) return 51;
+    if (kb(Box<typename cp<ratio<60>, ratio<3600>>::type>{}) != 2) return 52;
+    if (kb(Box<typename cp<ratio<1, 3>, ratio<1, 5>>::type>{}) != 3) return 53;
+    // 54: one member-alias argument written directly.
+    if (kb(Box<typename cp_reduced<typename reduced<ratio<1>>::type, ratio<1, 1000>>::type>{}) != 1) return 54;
+    // 55: an arithmetic NTTP inside a type argument.
+    if (kb(Box<typename cp_reduced<ratio<1, 1 / 1>, ratio<1, 1000>>::type>{}) != 1) return 55;
+    // 56: the values read back.
+    using C = typename cp<ratio<1, 3>, ratio<1, 5>>::type;
+    if (C::num != 1 || C::den != 15) return 56;
+    return 42;
+}

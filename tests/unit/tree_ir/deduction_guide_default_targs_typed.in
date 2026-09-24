@@ -18,9 +18,9 @@
 // CONCRETE ones, whose parameters carry real types —
 // `(Param x (Reference (Int 32 signed)))` and
 // `(Param p (Pointer (Int 32 signed)))` — and no member anywhere
-// lowers to a Placeholder. The `IntIter::value_type` inside the keys is
-// the #405 as-registered spelling of the CONCRETE deduced `int` (an
-// instance key keeps alias NAMES); what the decoy looked like instead
+// lowers to a Placeholder. The keys spell the CONCRETE deduced `int`:
+// until c6f1p they read `IntIter::value_type` (no leg reduced a member
+// alias of a NON-template class); what the decoy looked like instead
 // was `It::value_type`, naming the GUIDE's own parameter.
 template<class T> struct Cmp {
     bool operator()(const T& x, const T& y) const { return x < y; }

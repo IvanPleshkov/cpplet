@@ -1,0 +1,11 @@
+// three levels deep, pack at the bottom
+template<class... Ts> struct P {};
+template<class A, class B = P<A, A>> struct D {};
+template<class T, class U = D<T>> struct E {};
+template<class T, class U = E<T>> struct F {};
+template<class T> struct CT { static constexpr int v = 1; };
+template<class A, class... Bs> struct CT<F<A, E<A, D<A, P<Bs...>>>>> { static constexpr int v = 3; };
+template<class A> struct CT<F<A>> { static constexpr int v = 4; };
+template<class T> struct H { static int n; };
+template<class T> int H<T>::n = 0;
+int main() { return CT<F<char>>::v == 4 ? 42 : 50 + CT<F<char>>::v; }

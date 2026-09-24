@@ -494,6 +494,18 @@ void append_member_shape(const Node& n, std::string& out) {
     out += std::to_string(static_cast<int>(n.kind));
     out += ':';
     out += n.text;
+    // c6f1p3 — a literal's VALUE is its identity: the folder builds an
+    // `IntegerLit` / `BoolLit` with `int_value` set and `text` EMPTY
+    // (fold_constants.cpp `make_int_lit`), so two folded non-type
+    // arguments keyed alike whatever their values, and a legitimate
+    // recursion over literal NTTP arithmetic (`using type = typename
+    // GT<B, A % B>::type;` — Euclid's gcd, whose heads are `GT<12, 18>`,
+    // `GT<18, 12>`, `GT<12, 6>`, …) was reported as a cyclic member
+    // alias (#1212) at its second step.
+    if (n.kind == NodeKind::IntegerLit || n.kind == NodeKind::BoolLit) {
+        out += '#';
+        out += std::to_string(n.int_value);
+    }
     out += '(';
     for (const auto& c : n.children) {
         if (c) append_member_shape(*c, out);
@@ -691,6 +703,33 @@ bool append_member_expansion_key(const Node& qname, std::string& out) {
 // program it only describes (#1040). Round 1's second callback looked
 // a materialised instance up and answered 0 of 61 063 leg calls; it is
 // deleted, so the engine now has no registry-facing door at all.
+// c6f1p round 4 — does `head` NAME a class, directly or through any
+// number of alias / typedef hops? The hops are `peel_alias_target`'s
+// own (its #1325 terminal arm stops on the pinned class NAME a chain
+// like `using K = Clk;` ends on; a QualifiedName terminal such as
+// `using K = ::Clk;` is returned as is), so there is no second alias
+// walker here. A class TEMPLATE-ID terminal (`using V = Vec<int>;`) is
+// not a class NAME and keeps the TemplateId path below.
+bool head_names_class(const Node& head) {
+    auto is_class = [](const ::Declaration* d) {
+        return d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl;
+    };
+    if (is_class(head_decl(head))) return true;
+    // A QUALIFIED head pinned to the class on the node itself: read the
+    // pin directly — `head_decl`'s widening stops at `::std` scope
+    // (`std::chrono::system_clock::duration` spliced in whole), and a
+    // CLASS pin there is exactly the direct case.
+    if (head.kind == NodeKind::QualifiedName && is_class(head.resolved_decl)) {
+        return true;
+    }
+    const Node* peeled = peel_alias_target(head);
+    if (!peeled || (peeled->kind != NodeKind::NameRef
+                    && peeled->kind != NodeKind::QualifiedName)) {
+        return false;
+    }
+    return is_class(head_decl(*peeled));
+}
+
 const Node* instance_member_alias_target(const Node& qn) {
     InstanceLookupState& env = instance_lookup();
     if (!env.reduce) return nullptr;
@@ -702,6 +741,30 @@ const Node* instance_member_alias_target(const Node& qn) {
         return nullptr;
     }
     const Node* headn = qn.children[qn.children.size() - 2].get();
+    // c6f1p — a head that names a CLASS is the `Class::member` shape
+    // with nothing to substitute: `Clk::dur`, or `system_clock::
+    // duration` filled into `time_point<Clock, Duration = typename
+    // Clock::duration>`. It is the class the head NAMES that decides,
+    // not the spelling (round 4): `K::dur` over `using K = Clk;` (or
+    // `typedef Clk K;`, `using K2 = K;`, `ns::K`) is the same member
+    // through the same class, so it takes the same leg — before, only
+    // a head pinned DIRECTLY to the class reduced, and `H<Clk::dur>` /
+    // `H<K::dur>` were filed as two instances of one type. A QUALIFIED
+    // head (`ns::Clk2::dur`) carries its pin on the QualifiedName node
+    // itself; `head_decl` reads either. The environment declines for a
+    // class template, a class nested in one, or a local class — the
+    // member alias there is not concrete as written — and the caller
+    // refuses a result that still carries an unbound parameter, as for
+    // every other head.
+    // (A QualifiedName head whose last component is a TemplateId —
+    // `__detail::alloc_pointer<A>` — is the TemplateId shape below,
+    // with its dependence check; only a NAME ends here.)
+    if (headn && headn->kind == NodeKind::QualifiedName
+        && !headn->children.empty() && headn->children.back()
+        && headn->children.back()->kind == NodeKind::NameRef
+        && head_names_class(*headn)) {
+        return env.reduce(env.ctx, qn);
+    }
     // A namespace-qualified head (`__detail::alloc_pointer<A>::type`)
     // hangs its TemplateId off a QualifiedName component; the
     // TemplateId is what names the instance.
@@ -738,6 +801,12 @@ const Node* instance_member_alias_target(const Node& qn) {
     if (headn && headn->kind == NodeKind::NameRef && !head_decl(*headn)
         && qn.children.size() >= 3
         && headn == qn.children[qn.children.size() - 2].get()) {
+        return env.reduce(env.ctx, qn);
+    }
+    // c6f1p — the leaf of a namespace-qualified head, pinned to (an
+    // alias of) a class: the same leg as above.
+    if (headn && headn->kind == NodeKind::NameRef
+        && head_names_class(*headn)) {
         return env.reduce(env.ctx, qn);
     }
     if (headn && headn->kind == NodeKind::NameRef) {

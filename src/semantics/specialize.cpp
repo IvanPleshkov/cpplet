@@ -4,9 +4,14 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <functional>
+#include <string>
+#include <unordered_map>
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/default_args.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
@@ -510,6 +515,186 @@ NodePtr strip_default_filled_args(const Node& arg) {
 }
 
 
+// c6f1p — the other direction of #1030: a TemplateId written SHORT,
+// relying on its template's defaults (`CT<D<long, int>, D<long>>`, or
+// std/chrono's `seconds` = `duration<int64_t>` against
+// `common_type<duration<R1, P1>, duration<R2, P2>>`). [temp.arg]/9: a
+// template-id's argument list IS completed from its template's
+// defaults, so `D<long>` and `D<long, char>` are one type and a
+// pattern that spells every parameter must match either. The
+// instantiator performs that completion on a use site only when THAT
+// TemplateId is itself requested (instantiate.cpp `build_mapping`
+// appends the filled args in place); a TemplateId sitting inside the
+// argument list of the template being SELECTED is not requested yet,
+// so the matcher saw the written, short list and deduction missed on
+// the pure ARITY mismatch — the generic spec was instantiated instead.
+//
+// A NODE reduction like the other `reduce_arg_once` legs, on a copy
+// (the use site is never mutated here): every short TemplateId in the
+// arg — at ANY depth, like #1030's strip — gets its missing tail from
+// the primary's parameter list, each default substituted with the
+// bindings of the parameters before it ([temp.param]/15) through the
+// ONE default-arg core (`fill_default_arg`, default_args.h), read with
+// the ONE default reader (`template_param_default`). A TemplateId
+// whose completion is not possible — an unpinned head, a head that is
+// not a class template, a pack anywhere in the parameter list or the
+// written list, a missing parameter with no default — is left exactly
+// as written. Additive: `match_at` tries the direct match first, so a
+// pattern that itself spells only the prefix (`Trait<Box<T>>`) keeps
+// matching the unfilled arg.
+const Declaration* class_template_primary_of(const Node& head) {
+    const Declaration* prim = head.resolved_decl;
+    if (!prim && head.kind == NodeKind::QualifiedName
+        && !head.children.empty() && head.children.back()) {
+        prim = head.children.back()->resolved_decl;
+    }
+    if (prim && prim->specialization_of) prim = prim->specialization_of;
+    if (!prim || !prim->ast_node || !prim->template_decl_node
+        || prim->ast_node->kind != NodeKind::ClassDecl) {
+        return nullptr;
+    }
+    return prim;
+}
+
+bool mentions_any_name(const Node& n,
+                       const std::unordered_set<std::string_view>& names);
+bool has_short_arg_list(const Node& n);
+
+// Completes THIS TemplateId's own list (children are handled by the
+// caller's walk). True when it appended anything.
+//
+// `opaque` (c6f1p round 4) is set when the TemplateId sits in a
+// partial specialisation's PATTERN: the names there that the matcher
+// DEDUCES (the spec's own type parameters) are matched by spelling,
+// so a default that mentions one of them by coincidence — not as a
+// parameter of THIS template, which the substitution replaces with
+// the written argument — would be read as the spec's parameter. Such
+// a default stops the completion, exactly as `completed_spec_args`
+// stops its top-level one.
+bool fill_short_arg_lists_rec(
+    Node& n, const std::unordered_set<std::string_view>* opaque,
+    int depth = 0);
+
+// c6f1p round 5 — a filled default is an argument like any written
+// one, and [temp.arg]/9 completes it too: `U = D<T>` fills `D<X>`, which
+// is short again. The tail is completed by the SAME recursion before it
+// is bound (a later default may name it: `V = E<U>`), so completion is a
+// fixpoint at every depth, not one post-order pass over the written
+// children. `depth` counts nested default expansions; a chain deeper
+// than the guard is refused (the list is left as written), which is
+// where a default naming its own template (`template<class T, class U>
+// struct W; template<class T, class U = W<T>> struct W`) would
+// otherwise recurse forever.
+constexpr int kMaxDefaultTailDepth = 32;
+
+bool fill_short_arg_list(Node& tid,
+                         const std::unordered_set<std::string_view>* opaque,
+                         int depth) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return false;
+    }
+    const Declaration* prim = class_template_primary_of(*tid.children[0]);
+    if (!prim) return false;
+    const Node& td = *prim->template_decl_node;
+    if (td.children.empty() || !td.children[0]
+        || td.children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    const auto& params = td.children[0]->children;
+    auto& list = tid.children[1]->children;
+    const std::size_t n_written = list.size();
+    if (n_written >= params.size()) return false;
+    for (const auto& p : params) {
+        if (!p || p->is_pack) return false;
+    }
+    std::unordered_set<std::string_view> foreign;
+    if (opaque && !opaque->empty()) {
+        foreign = *opaque;
+        for (const auto& p : params) {
+            if (const Node* pn = ast_helpers::template_param_name_node(*p)) {
+                foreign.erase(pn->text);
+            }
+        }
+    }
+    SubstitutionMap bindings;
+    for (std::size_t k = 0; k < n_written; ++k) {
+        if (!list[k] || list[k]->kind == NodeKind::PackExpansion) {
+            return false;
+        }
+        const Node* pn = ast_helpers::template_param_name_node(*params[k]);
+        if (pn) bindings[pn->text] = list[k].get();
+    }
+    std::vector<NodePtr> tail;
+    for (std::size_t i = n_written; i < params.size(); ++i) {
+        const Node* defv = ast_helpers::template_param_default(*params[i]);
+        if (!defv) return false;
+        if (!foreign.empty() && mentions_any_name(*defv, foreign)) {
+            return false;
+        }
+        NodePtr filled = fill_default_arg(*defv, bindings, nullptr, tid);
+        if (!filled) return false;
+        if (has_short_arg_list(*filled)) {
+            if (depth >= kMaxDefaultTailDepth) return false;
+            fill_short_arg_lists_rec(*filled, opaque, depth + 1);
+        }
+        if (const Node* pn =
+                ast_helpers::template_param_name_node(*params[i])) {
+            bindings[pn->text] = filled.get();
+        }
+        tail.push_back(std::move(filled));
+    }
+    for (auto& t : tail) list.push_back(std::move(t));
+    return true;
+}
+
+bool fill_short_arg_lists_rec(
+    Node& n, const std::unordered_set<std::string_view>* opaque,
+    int depth) {
+    bool changed = false;
+    for (auto& c : n.children) {
+        if (c && fill_short_arg_lists_rec(*c, opaque, depth)) changed = true;
+    }
+    if (fill_short_arg_list(n, opaque, depth)) changed = true;
+    return changed;
+}
+
+// Cheap pre-test: is there any TemplateId written shorter than its
+// primary's parameter list? Most args have none, and the leg runs for
+// every arg whose direct match failed.
+bool has_short_arg_list(const Node& n) {
+    for (const auto& c : n.children) {
+        if (c && has_short_arg_list(*c)) return true;
+    }
+    if (n.kind != NodeKind::TemplateId || n.children.size() < 2
+        || !n.children[0] || !n.children[1]
+        || n.children[1]->kind != NodeKind::TemplateArgList) {
+        return false;
+    }
+    const Declaration* prim = class_template_primary_of(*n.children[0]);
+    if (!prim) return false;
+    const Node& td = *prim->template_decl_node;
+    if (td.children.empty() || !td.children[0]
+        || td.children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    return n.children[1]->children.size() < td.children[0]->children.size();
+}
+
+// nullptr when no TemplateId in `arg` could be completed. `opaque`:
+// see `fill_short_arg_list` (null for a requested ARGUMENT, the
+// spec's type parameters for a PATTERN).
+NodePtr fill_defaulted_args(
+    const Node& arg,
+    const std::unordered_set<std::string_view>* opaque = nullptr) {
+    if (!has_short_arg_list(arg)) return nullptr;
+    NodePtr copy = deep_copy(arg);
+    if (!copy) return nullptr;
+    if (!fill_short_arg_lists_rec(*copy, opaque)) return nullptr;
+    return copy;
+}
+
 // Does any NameRef (or TemplateId head) under `n` spell one of
 // `names`? Used to refuse completing a spec's argument list with a
 // primary default that is not self-contained — see
@@ -602,22 +787,96 @@ std::vector<const Node*> completed_spec_args(const Declaration& primary,
     return args;
 }
 
-bool try_match_spec(SymbolTable& st,
-                    const Declaration& primary,
-                    const Declaration& spec,
-                    const std::vector<const Node*>& requested_args,
-                    SpecMatch& out) {
-    if (!spec.specialization_args) return false;
-    const Node& spec_args = *spec.specialization_args;
-    if (spec_args.kind != NodeKind::TemplateArgList) return false;
-    auto spec_tp = spec_type_params(spec);
+// c6f1p round 4 — the spec's pattern list with its NESTED short
+// template-ids completed too. [temp.arg]/9 completes EVERY template-id
+// from its template's defaults, not only the specialisation's own
+// list: in `template<class A> struct CT<D<A>*>` over `template<class A,
+// class B = int> struct D`, the pattern IS `D<A, int>*`. The top level
+// is `completed_spec_args`; each argument is then completed at every
+// depth by the SAME filler the requested-argument leg of
+// `try_match_spec` uses (`fill_defaulted_args` → `fill_default_arg` /
+// `template_param_default`), so the pattern side and the argument side
+// are completed by one rule. Both consumers need it:
+//  * ORDERING — `patterns_more_specialized` compares `D<A, B>` with
+//    `D<A>` as two lists of different length and answers false both
+//    ways, so once the argument leg let the generic spec match a
+//    short argument too, the two specs tied and the PRIMARY was picked
+//    silently (`CT<std::vector<T, A>>` + `CT<std::vector<T>>`);
+//  * MATCHING — a short pattern against an argument written in FULL
+//    (`CT<D<A>*>` vs `CT<D<char, int>*>`) missed on the arity alone.
+// `storage` owns the completed copies; it stays empty (and the list is
+// `completed_spec_args`'s own) when nothing nested was completable.
+std::vector<const Node*> completed_spec_patterns(
+        const Declaration& primary, const Declaration& spec,
+        std::size_t limit, std::vector<NodePtr>& storage) {
+    std::vector<const Node*> args = completed_spec_args(primary, spec, limit);
+    const std::unordered_set<std::string_view> opaque = spec_type_params(spec);
+    for (const Node*& a : args) {
+        if (!a || a->kind == NodeKind::PackExpansion) continue;
+        if (NodePtr filled = fill_defaulted_args(*a, &opaque)) {
+            a = filled.get();
+            storage.push_back(std::move(filled));
+        }
+    }
+    return args;
+}
 
-    // The spec's argument list as the standard sees it: written args
-    // plus the primary's defaults (#1280). Identical to
-    // `spec_args.children` whenever nothing is completable, and the
-    // SAME list `select_specialization` orders on.
-    const std::vector<const Node*> args =
-        completed_spec_args(primary, spec, requested_args.size());
+// The ORDERING form of `completed_spec_patterns`. Ordering compares two
+// PATTERNS with each other, and `patterns_more_specialized` tells a
+// deducible parameter from any other name by SPELLING — so a nested
+// default that merely spells one of the spec's parameter names (`struct
+// T {}; template<class A, class B = T> struct D;` under `template<class
+// T> struct CT<D<T>*>`) would be read as that parameter, which is why the
+// matching form refuses such a completion. Here the refusal is not
+// needed: the spec's parameters are first renamed, consistently in every
+// spec, to names no source can spell (`\x01` + the name; the same map
+// for every spec, so two specs relate exactly as their written patterns
+// did — alpha-equivalence), and the completion then runs with nothing to
+// capture. A refused completion would tie `D<T>` against `D<A, B>` on
+// the length alone and pick the PRIMARY. `names` owns the renamed
+// spellings, `tp_out` receives the renamed parameter set.
+std::vector<const Node*> ordering_patterns(
+        const Declaration& primary, const Declaration& spec,
+        std::size_t limit, std::vector<NodePtr>& storage,
+        std::deque<std::string>& names,
+        std::unordered_set<std::string_view>& tp_out) {
+    std::vector<const Node*> args = completed_spec_args(primary, spec, limit);
+    std::unordered_map<std::string_view, std::string_view> renamed;
+    for (std::string_view n : spec_type_params(spec)) {
+        names.push_back(std::string("\x01") + std::string(n));
+        renamed[n] = names.back();
+        tp_out.insert(names.back());
+    }
+    std::function<void(Node&)> rename = [&](Node& n) {
+        if ((n.kind == NodeKind::NameRef || n.kind == NodeKind::TemplateId)
+            && !n.text.empty()) {
+            auto it = renamed.find(n.text);
+            if (it != renamed.end()) n.text = it->second;
+        }
+        for (auto& c : n.children) {
+            if (c) rename(*c);
+        }
+    };
+    for (const Node*& a : args) {
+        if (!a) continue;
+        NodePtr copy = deep_copy(*a);
+        if (!copy) continue;  // a non-null node always copies
+        rename(*copy);
+        if (copy->kind != NodeKind::PackExpansion) {
+            fill_short_arg_lists_rec(*copy, nullptr);
+        }
+        a = copy.get();
+        storage.push_back(std::move(copy));
+    }
+    return args;
+}
+
+bool try_match_spec_list(SymbolTable& st,
+                         const Declaration& spec,
+                         const std::vector<const Node*>& args,
+                         const std::vector<const Node*>& requested_args,
+                         SpecMatch& out) {
+    auto spec_tp = spec_type_params(spec);
 
     // Locate at most one PackExpansion in spec args.
     std::size_t pack_pos = SIZE_MAX;
@@ -812,6 +1071,13 @@ bool try_match_spec(SymbolTable& st,
             out.mapping_storage.push_back(std::move(stripped));
             return raw;
         }
+        // c6f1p — and the reverse: complete an argument written short
+        // from its template's defaults. See `fill_defaulted_args`.
+        if (NodePtr filled = fill_defaulted_args(a)) {
+            const Node* raw = filled.get();
+            out.mapping_storage.push_back(std::move(filled));
+            return raw;
+        }
         return nullptr;
     };
     auto match_once = [&](const Node& pattern, const Node& arg) -> bool {
@@ -851,6 +1117,33 @@ bool try_match_spec(SymbolTable& st,
             if (!reduced || reduced == cur) break;
             cur = reduced;
             if (match_once(pattern, *cur)) return true;
+        }
+        // c6f1p3 — a parameter deduced from TWO positions (`X<R, R>`)
+        // must get the same TYPE from both ([temp.deduct.type]/2), not
+        // the same spelling: the first position binds `R` to the arg as
+        // written (`i64`, `Clk::rep`), and the second arrived as `long
+        // long` — the retry above reduces only the NEW arg, never the
+        // one already bound, so `CR<i64, long long>` missed `CR<R, R>`
+        // (and `common_type<int64_t, long long>` fell to the generic
+        // `common_type<T, U>`). Compare both through the same alias
+        // peel the retry uses.
+        if (!spec_tp.empty() && pattern.kind == NodeKind::NameRef) {
+            auto it = out.spec_mapping.find(pattern.text);
+            if (it != out.spec_mapping.end() && it->second) {
+                auto peel_all = [&](const Node* n) -> const Node* {
+                    for (int hop = 0; hop < 8 && n; ++hop) {
+                        const Node* t = peel_alias_once(*n);
+                        if (!t || t == n) break;
+                        n = t;
+                    }
+                    return n;
+                };
+                const Node* bound = peel_all(it->second);
+                const Node* given = peel_all(&arg);
+                if (bound && given && types_equal(*bound, *given)) {
+                    return true;
+                }
+            }
         }
         return false;
     };
@@ -1051,6 +1344,41 @@ bool try_match_spec(SymbolTable& st,
     return true;
 }
 
+// The spec's list as the standard sees it: written args plus the
+// primary's defaults (#1280), and — when that misses — with every
+// nested short template-id completed as well (`completed_spec_patterns`,
+// c6f1p round 4). Written first, so the completion only ever turns a
+// NON-match into a match: a pattern that is itself spelled short keeps
+// matching an argument spelled the same way even where the completion
+// is refused (a pack, an unpinned head, a missing default).
+bool try_match_spec(SymbolTable& st,
+                    const Declaration& primary,
+                    const Declaration& spec,
+                    const std::vector<const Node*>& requested_args,
+                    SpecMatch& out) {
+    if (!spec.specialization_args) return false;
+    if (spec.specialization_args->kind != NodeKind::TemplateArgList) {
+        return false;
+    }
+    if (try_match_spec_list(
+            st, spec,
+            completed_spec_args(primary, spec, requested_args.size()),
+            requested_args, out)) {
+        return true;
+    }
+    std::vector<NodePtr> storage;
+    const std::vector<const Node*> full = completed_spec_patterns(
+        primary, spec, requested_args.size(), storage);
+    if (storage.empty()) return false;
+    SpecMatch retry;
+    if (!try_match_spec_list(st, spec, full, requested_args, retry)) {
+        return false;
+    }
+    for (NodePtr& n : storage) retry.mapping_storage.push_back(std::move(n));
+    out = std::move(retry);
+    return true;
+}
+
 }  // namespace
 
 SpecMatch select_specialization(SymbolTable& st,
@@ -1097,11 +1425,15 @@ SpecMatch select_specialization(SymbolTable& st,
     // best specialisation ([temp.spec.partial.order]).
     std::vector<std::vector<const Node*>> spec_args_cache(matches.size());
     std::vector<std::unordered_set<std::string_view>> spec_tp_cache(matches.size());
+    // c6f1p round 4 — and completed at every DEPTH, by the one filler
+    // the match uses (`ordering_patterns`): `D<A>` IS `D<A, int>`.
+    std::vector<NodePtr> pattern_storage;
+    std::deque<std::string> renamed_params;
     for (std::size_t i = 0; i < matches.size(); ++i) {
         spec_args_cache[i] =
-            completed_spec_args(primary, *matches[i].spec,
-                                requested_args.size());
-        spec_tp_cache[i] = spec_type_params(*matches[i].spec);
+            ordering_patterns(primary, *matches[i].spec,
+                              requested_args.size(), pattern_storage,
+                              renamed_params, spec_tp_cache[i]);
     }
 
     std::size_t winner = SIZE_MAX;
@@ -1117,12 +1449,18 @@ SpecMatch select_specialization(SymbolTable& st,
         }
         if (dominates_all) {
             if (winner != SIZE_MAX) {
-                return none;
+                SpecMatch amb;
+                amb.ambiguous = true;
+                return amb;
             }
             winner = i;
         }
     }
-    if (winner == SIZE_MAX) return none;
+    if (winner == SIZE_MAX) {
+        SpecMatch amb;
+        amb.ambiguous = true;
+        return amb;
+    }
     SpecMatch out;
     out.spec = matches[winner].spec;
     out.spec_mapping = std::move(matches[winner].match.spec_mapping);

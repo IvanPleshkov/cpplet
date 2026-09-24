@@ -4,8 +4,10 @@
 // template, and its instance Class is bare-named `In`); (2) a class-scope
 // alias through a defaulted template argument resolving to the PRIMARY
 // (std/chrono's `clock::time_point`). Both are valid C++ (clang 42); cpplet
-// lowers them with pre-existing Placeholders, which this golden shows —
-// what it must never show is an `incomplete type` error line.
+// lowers (1) with a pre-existing Placeholder, which this golden shows —
+// what it must never show is an `incomplete type` error line. (2) lowers
+// clean since c6f1p: the `typename C::duration` default parses and
+// `clk::duration` reduces, so `t` is `ch::time_point<ch::clk, int>`.
 template<class T> struct W { struct In; };
 template<class T> struct W<T>::In { T x; In(T a) : x(a) {} };
 namespace ch {
