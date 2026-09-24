@@ -47,6 +47,15 @@ struct Instance {
     // stays in the registry for visibility but doesn't participate in
     // lookup or further instantiation.
     bool pruned = false;
+    // c6f5 — this instance belongs to a SUPERSEDED pattern closure
+    // (`Declaration::superseded_pattern_closure`): a member of it
+    // (`__lambda_N::operator()<int>`) or an instance whose key names
+    // it (`dispatch<__lambda_N>`, `Box<__lambda_N>`) — filed from the
+    // pattern's own resolution before any instance existed, so dead
+    // with the closure. Stamped only by
+    // `mark_superseded_pattern_closures`; the lowerer skips it like a
+    // pattern.
+    bool superseded_closure_decoy = false;
     // True once `instantiate_all` has scanned this instance's body for
     // nested TemplateId requests. Guards against re-scanning the same
     // tree on every cache hit — instances whose body still contains
@@ -226,6 +235,25 @@ int instantiate_all(SymbolTable& st,
 // compilations of one multi-input process stay bit-identical to N
 // separate processes and hold no pointers into a freed AST.
 void reset_instantiation_process_state();
+
+// c6f5 — stamp `Declaration::superseded_pattern_closure` on every
+// primary closure `__lambda_N` (hoisted from a lambda inside a template
+// pattern) that an instance replaced with a per-instance closure and
+// that no lowered code still constructs. Called right before each
+// `ir::lower_to_ir`; idempotent.
+// Also stamps `Instance::superseded_closure_decoy` on every instance
+// that belongs to such a closure.
+void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
+                                      const InstanceRegistry& registry);
+// The instance half alone, from the stamps already on the closures:
+// re-run by the lowerer after a LATE drain (lower_class_init.cpp) so
+// an instance minted during lowering is judged by the same rule.
+// It CLOSES the dead set (c6f5 r2): a closure constructed only inside
+// a decoy's tree (`root` and the non-decoy instances never build it)
+// is stamped superseded too, and so is every instance keyed on it,
+// to a fixpoint. A null `root` stamps the instance half only.
+void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
+                                     const InstanceRegistry& registry);
 
 // Reduce `Tmpl<ConcreteArgs>::member_alias` shapes sitting in
 // TEMPLATE-ARGUMENT position anywhere under `root` to their

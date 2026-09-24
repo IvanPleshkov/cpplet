@@ -1,8 +1,8 @@
 // A capture-less lambda whose body names the enclosing template's
 // parameter gets one closure per instance (`__lambda_0_0` for f<int>,
 // `__lambda_0_1` for f<char>), each with a typed local `z` whose use
-// resolves (no Placeholder). The primary `__lambda_0` stays behind,
-// never called: its body still cannot type `Arg<T>` at namespace scope.
+// resolves (no Placeholder). The primary `__lambda_0` is a pattern
+// body every instance superseded (c6f5): no ir::Class, not lowered.
 template <class C> struct Arg { int k = 21; int n() const { return k; } };
 template <class T> int f() {
     auto m = []() { Arg<T> z; return z.n(); };

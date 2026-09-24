@@ -85,6 +85,10 @@ void Lowerer::collect_classes(const Node& n) {
                            ? nullptr : name_p->children.back().get();
             }
             if (!name_p || name_p->kind != NodeKind::NameRef) return;
+            // c6f5 — a superseded pattern closure is a pattern body:
+            // like a primary under its TemplateDecl it gets no
+            // ir::Class, so no member of it is collected or lowered.
+            if (is_superseded_pattern_closure(n)) return;
             const Node& name_n = *name_p;
             auto cls = std::make_unique<Class>();
             cls->name = name_n.text;

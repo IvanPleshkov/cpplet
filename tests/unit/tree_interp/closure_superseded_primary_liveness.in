@@ -1,0 +1,42 @@
+// c6f5 — a primary closure `__lambda_N` is dropped from lowering only
+// when every instance replaced it with its own `__lambda_N_M` AND no
+// lowered code still constructs it. Each shape below keeps the primary
+// LIVE through a different route; a wrongly dropped closure traps.
+// 42 = every check passed; 50+ numbers the failing check.
+template <class C> struct Arg { int k = 20; int n() const { return k; } };
+
+// 50: an INDEPENDENT lambda keeps the ONE shared closure, called from
+// two instances.
+template <class T> int independent(T t) {
+    auto g = [](int x) { return x + 1; };
+    return g((int)t);
+}
+// 51: an independent capture-less OUTER lambda (shared closure) whose
+// body holds a CAPTURING inner lambda: the instance gets a per-instance
+// inner closure, but the outer's shared closure body still constructs
+// the primary inner one — which therefore stays live.
+template <class T> int nested(T t) {
+    auto outer = []() {
+        int v = 20;
+        auto inner = [v]() { return v + 1; };
+        return inner();
+    };
+    return outer() + (int)sizeof(T) - (int)sizeof(T);
+}
+// 52: a dependent lambda (per-instance closures) next to an independent
+// one in the same template.
+template <class T> int mixed(T t) {
+    auto dep = []() { Arg<T> z; return z.n(); };
+    auto ind = []() { return 1; };
+    return dep() + ind() + (int)t;
+}
+
+int main() {
+    if (independent(41) != 42) return 50;
+    if (independent('\x29') != 42) return 50;
+    if (nested(1) != 21) return 51;
+    if (nested('a') != 21) return 51;
+    if (mixed(21) != 42) return 52;
+    if (mixed('\x15') != 42) return 52;
+    return 42;
+}

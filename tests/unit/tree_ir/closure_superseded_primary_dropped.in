@@ -1,0 +1,15 @@
+// c6f5 — which primary closures reach the IR. `dep`'s `__lambda_1` is
+// replaced in both instances by `__lambda_1_0` / `__lambda_1_1` and no
+// lowered code constructs it: a pattern body, so NO `Class __lambda_1`
+// and no `__lambda_1::operator()`. `ind`'s `__lambda_2` is the one
+// shared closure both instances call: lowered once. `tpl`'s
+// `[]<class U>` lambda `__lambda_0` cannot be rebuilt per instance
+// (`synthesis_can_rebuild`), so its primary stays live — and loud.
+template <class C> struct Arg { int k = 20; int n() const { return k; } };
+template <class T> int f() {
+    auto tpl = []<class U>(U u) { Arg<T> z; return z.n() + (int)u; };
+    auto dep = []() { Arg<T> z; return z.n(); };
+    auto ind = []() { return 1; };
+    return dep() + ind() + tpl(1);
+}
+int main() { return f<int>() + f<char>(); }

@@ -22,6 +22,10 @@ class SymbolTable;
 // handle from the initializer.
 void bind_capture_types(SymbolTable& st, Node& root);
 
+// True for a hoisted closure ClassDecl (`__lambda_N` from
+// `lower_lambdas`, `__lambda_N_M` from the per-instance synthesis).
+bool is_closure_class_decl(const Node& cls);
+
 // Sync resolved_decl pins from each LambdaExpr's CaptureList init
 // expressions onto the matching closure-class field's init slot. The
 // closure class lives at root (hoisted by `lower_lambdas`), so its

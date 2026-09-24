@@ -1,6 +1,4 @@
 (Module
-  (Class __lambda_0
-    (Methods operator() ~__lambda_0))
   (Class __lambda_0_0
     (Methods operator() ~__lambda_0_0))
   (Class __lambda_0_1
@@ -11,14 +9,6 @@
   (Class Arg<char>
     (Field k (Int 32 signed))
     (Methods n ~Arg<char>))
-  (Function __lambda_0::operator()
-    (Param this (Pointer (Struct __lambda_0)))
-    (Local z ?)
-    (Body
-      (Block
-        (VarDecl z)
-        (Return
-          (Placeholder "member-call on non-class type: <untyped>.n" @8:38)))))
   (Function main
     (Returns (Int 32 signed))
     (Body
@@ -111,11 +101,6 @@
             (FieldAccess Arg<char>.k
               (UnaryOp Deref
                 (VarRef this))))))))
-  (Function __lambda_0::~__lambda_0
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_0)))
-    (Body
-      (Block)))
   (Function __lambda_0_0::~__lambda_0_0
     (Returns (Void))
     (Param this (Pointer (Struct __lambda_0_0)))

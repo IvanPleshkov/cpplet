@@ -1,0 +1,75 @@
+// c6f5 r2 — the decoy set of superseded pattern closures is CLOSED.
+// `W<T>::go*()`'s own resolution (the pattern's, before any instance
+// existed) files `dispatch<__lambda_P>` keyed on the primary closure
+// that every `W<X>` instance replaced: a decoy. Its instantiation
+// already synthesized its OWN per-instance closure for `cl`, and an
+// instance keyed on THAT closure (`entry<…>`, `stage2<…>`) is as dead
+// as the decoy — the lowerer must skip it, not lower it untyped. Each
+// shape also runs the live instances, which must stay correct.
+// 42 = every check passed; 50+ numbers the failing check.
+template <class C> int entry(void* a) {
+    C* p = static_cast<C*>(a);
+    C c = *p;
+    return c();
+}
+
+// 50/51: two levels — the decoy's closure reaches `entry<>` through a
+// function pointer.
+template <class F> int dispatch(F f) {
+    auto cl = [f]() { return f(3); };
+    int (*ep)(void*) = &entry<decltype(cl)>;
+    return ep(&cl);
+}
+// 52/53: the same with a direct call.
+template <class F> int dispatch_direct(F f) {
+    auto cl = [f]() { return f(3); };
+    return entry<decltype(cl)>(&cl);
+}
+// 54/55: three levels — the decoy's closure is passed to another
+// template whose instance builds a third closure.
+template <class G> int stage2(G g) {
+    auto c3 = [g]() { return g() + 1; };
+    int (*ep)(void*) = &entry<decltype(c3)>;
+    return ep(&c3);
+}
+template <class F> int dispatch_deep(F f) {
+    auto cl = [f]() { return f(3); };
+    return stage2(cl);
+}
+// 56/57: an INDEPENDENT lambda of the pattern keeps ONE shared closure,
+// constructed by the decoy AND by the live instances: it stays live,
+// and so does `apply<>` keyed on it.
+template <class K> int apply(K k) { return k(1); }
+template <class F> int dispatch_shared(F f) {
+    auto ind = [](int v) { return v + 10; };
+    auto cl = [f]() { return f(3); };
+    int (*ep)(void*) = &entry<decltype(cl)>;
+    return ep(&cl) + apply(ind);
+}
+
+template <class T> struct W {
+    int go() { return dispatch([](int x) { return x + (int)sizeof(T); }); }
+    int go_direct() {
+        return dispatch_direct([](int x) { return x + (int)sizeof(T); });
+    }
+    int go_deep() {
+        return dispatch_deep([](int x) { return x + (int)sizeof(T); });
+    }
+    int go_shared() {
+        return dispatch_shared([](int x) { return x + (int)sizeof(T); });
+    }
+};
+
+int main() {
+    W<int> a;
+    W<long> b;
+    if (a.go() != 7) return 50;
+    if (b.go() != 11) return 51;
+    if (a.go_direct() != 7) return 52;
+    if (b.go_direct() != 11) return 53;
+    if (a.go_deep() != 8) return 54;
+    if (b.go_deep() != 12) return 55;
+    if (a.go_shared() != 18) return 56;
+    if (b.go_shared() != 22) return 57;
+    return 42;
+}

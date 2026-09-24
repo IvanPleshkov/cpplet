@@ -798,8 +798,11 @@ void collect_body_names(const Node& n,
     }
 }
 
+}  // namespace
+
 // True for a hoisted closure class (`__lambda_N`) — an enclosing
-// lambda's frame rather than a user class.
+// lambda's frame rather than a user class. Exported (bind_capture_types.h)
+// for `mark_superseded_pattern_closures` (instantiate.cpp, c6f5).
 bool is_closure_class_decl(const Node& cls) {
     if (cls.kind != NodeKind::ClassDecl || cls.children.empty()
         || !cls.children[0]) {
@@ -809,6 +812,8 @@ bool is_closure_class_decl(const Node& cls) {
     return nm.kind == NodeKind::NameRef
         && nm.text.rfind("__lambda_", 0) == 0;
 }
+
+namespace {
 
 bool is_closure_class_scope(const Scope* s) {
     return scope_pred::is_class(s) && s->ast_node

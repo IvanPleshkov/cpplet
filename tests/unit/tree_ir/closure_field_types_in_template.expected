@@ -1,16 +1,4 @@
 (Module
-  (Class __lambda_0
-    (Field u ?)
-    (Methods operator() __lambda_0 operator= operator= ~__lambda_0))
-  (Class __lambda_1
-    (Field u ?)
-    (Methods operator() __lambda_1 operator= operator= ~__lambda_1))
-  (Class __lambda_2
-    (Field c ?)
-    (Methods operator() __lambda_2 operator= operator= ~__lambda_2))
-  (Class __lambda_3
-    (Field c ?)
-    (Methods operator() __lambda_3 operator= operator= ~__lambda_3))
   (Class T
     (Field p (Int 32 signed))
     (Methods ~T))
@@ -31,32 +19,6 @@
   (Class __lambda_1_3
     (Field u (Reference (Struct T)))
     (Methods operator() __lambda_1_3 operator= operator= ~__lambda_1_3))
-  (Function __lambda_0::operator()
-    (Param this (Pointer (Struct __lambda_0)))
-    (Body
-      (Block
-        (Return
-          (Placeholder "member-access on non-class type: <untyped>.p" @12:29)))))
-  (Function __lambda_1::operator()
-    (Param this (Pointer (Struct __lambda_1)))
-    (Body
-      (Block
-        (Return
-          (Placeholder "member-access on non-class type: <untyped>.p" @16:30)))))
-  (Function __lambda_2::operator()
-    (Returns (Int 32 signed))
-    (Param this (Pointer (Struct __lambda_2)))
-    (Body
-      (Block
-        (Return
-          (Placeholder "member-access on non-class type: <untyped>.k" @24:33)))))
-  (Function __lambda_3::operator()
-    (Returns (Int 32 signed))
-    (Param this (Pointer (Struct __lambda_3)))
-    (Body
-      (Block
-        (Return
-          (Placeholder "member-access on non-class type: <untyped>.k" @25:34)))))
   (Function main
     (Returns (Int 32 signed))
     (Local a (Struct T))
@@ -221,50 +183,6 @@
               (FieldAccess __lambda_1_3.u
                 (UnaryOp Deref
                   (VarRef this)))))))))
-  (Function __lambda_0::__lambda_0 deleted
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_0))))
-  (Function __lambda_0::operator= deleted
-    (Returns (Reference (Struct __lambda_0)))
-    (Param this (Pointer (Struct __lambda_0)))
-    (Param __other (Reference (Struct __lambda_0))))
-  (Function __lambda_0::operator= deleted
-    (Returns (Reference (Struct __lambda_0)))
-    (Param this (Pointer (Struct __lambda_0)))
-    (Param __other (RvalueReference (Struct __lambda_0))))
-  (Function __lambda_1::__lambda_1 deleted
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_1))))
-  (Function __lambda_1::operator= deleted
-    (Returns (Reference (Struct __lambda_1)))
-    (Param this (Pointer (Struct __lambda_1)))
-    (Param __other (Reference (Struct __lambda_1))))
-  (Function __lambda_1::operator= deleted
-    (Returns (Reference (Struct __lambda_1)))
-    (Param this (Pointer (Struct __lambda_1)))
-    (Param __other (RvalueReference (Struct __lambda_1))))
-  (Function __lambda_2::__lambda_2 deleted
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_2))))
-  (Function __lambda_2::operator= deleted
-    (Returns (Reference (Struct __lambda_2)))
-    (Param this (Pointer (Struct __lambda_2)))
-    (Param __other (Reference (Struct __lambda_2))))
-  (Function __lambda_2::operator= deleted
-    (Returns (Reference (Struct __lambda_2)))
-    (Param this (Pointer (Struct __lambda_2)))
-    (Param __other (RvalueReference (Struct __lambda_2))))
-  (Function __lambda_3::__lambda_3 deleted
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_3))))
-  (Function __lambda_3::operator= deleted
-    (Returns (Reference (Struct __lambda_3)))
-    (Param this (Pointer (Struct __lambda_3)))
-    (Param __other (Reference (Struct __lambda_3))))
-  (Function __lambda_3::operator= deleted
-    (Returns (Reference (Struct __lambda_3)))
-    (Param this (Pointer (Struct __lambda_3)))
-    (Param __other (RvalueReference (Struct __lambda_3))))
   (Function __lambda_2_0::__lambda_2_0 deleted
     (Returns (Void))
     (Param this (Pointer (Struct __lambda_2_0))))
@@ -309,26 +227,6 @@
     (Returns (Reference (Struct __lambda_1_3)))
     (Param this (Pointer (Struct __lambda_1_3)))
     (Param __other (RvalueReference (Struct __lambda_1_3))))
-  (Function __lambda_0::~__lambda_0
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_0)))
-    (Body
-      (Block)))
-  (Function __lambda_1::~__lambda_1
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_1)))
-    (Body
-      (Block)))
-  (Function __lambda_2::~__lambda_2
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_2)))
-    (Body
-      (Block)))
-  (Function __lambda_3::~__lambda_3
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_3)))
-    (Body
-      (Block)))
   (Function T::~T
     (Returns (Void))
     (Param this (Pointer (Struct T)))

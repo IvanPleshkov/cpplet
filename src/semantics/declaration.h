@@ -308,6 +308,17 @@ struct Declaration {
     // the body is folded. Coroutine bodies undergo a separate
     // ramp + dispatcher rewrite in `lower_coroutines`.
     bool is_coroutine = false;
+    // c6f5 — a closure class `__lambda_N` that `lower_lambdas` hoisted
+    // from a lambda inside a template PATTERN, every one of whose
+    // instantiations got its own per-instance closure `__lambda_N_M`
+    // (`synthesize_pack_capture_closures`), and that no live code
+    // constructs any more: it is a [temp.inst]/3 pattern body exactly
+    // like the primary it came from, merely not wrapped in a
+    // TemplateDecl. Set ONLY by `mark_superseded_pattern_closures`
+    // (instantiate.cpp) right before lowering; the lowerer then
+    // treats it the way it treats any uninstantiated primary — no
+    // `ir::Class`, no member Functions.
+    bool superseded_pattern_closure = false;
     // Resolved `std::coroutine_traits<R, Args…>::promise_type` for a
     // coroutine function. Owned NodePtr (typically a NameRef /
     // QualifiedName / TemplateId). Null when `is_coroutine` is false

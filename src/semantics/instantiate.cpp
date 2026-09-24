@@ -7,6 +7,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/bind_capture_types.h"
 #include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
@@ -5368,6 +5369,15 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
 // instead of `__lambda_0_0...`, breaking N-processes bit-identity.
 int g_pack_closure_fresh_id = 0;
 
+// c6f5 — the primary closure tags (`__lambda_N`) some instance has
+// REPLACED with a per-instance closure (`synthesize_for_lambda`
+// returned true). Recorded here, where the per-instance decision is
+// made, and read once per lowering by
+// `mark_superseded_pattern_closures`. Process state for the same
+// reason as the counter above (reset in
+// `reset_instantiation_process_state`).
+std::unordered_set<std::string> g_synthesized_closure_tags;
+
 void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                                       const Node* pattern) {
     int& fresh_id = g_pack_closure_fresh_id;
@@ -5618,6 +5628,7 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                                   : root,
                                 fresh_id, pend.sig_only);
         if (r) {
+            g_synthesized_closure_tags.insert(std::string(old_text));
             // Update any NameRef in the tree whose text was the OLD
             // closure name to the new per-instance class name. The
             // type slot of the enclosing VarDecl was set by
@@ -7366,7 +7377,204 @@ void reset_instantiation_process_state() {
     //     table must not be readable even before that.
     default_filled_tids().clear();
     g_pack_closure_fresh_id = 0;
+    g_synthesized_closure_tags.clear();
     g_member_specs.clear();
+}
+
+namespace {
+// c6f5 — an instance BELONGS to a closure of `closures` when it is a
+// member of it (`__lambda_N::operator()<int>`, the pattern's own
+// `g(1)`) or its registry KEY names it (`dispatch<__lambda_N>`,
+// `Box<__lambda_N>`, `__thread_entry<__lambda_N>` — the pattern's own
+// non-dependent calls, resolved before any instance existed). The key
+// is the identity contract (`registry_key`), and a closure name is a
+// reserved identifier unique in the TU, so an identifier of the key
+// equal to a closure's name IS that closure.
+bool instance_belongs_to_closure(
+        const Instance& inst,
+        const std::unordered_map<std::string_view, Declaration*>& closures) {
+    const Scope* os = inst.decl ? inst.decl->owning_scope : nullptr;
+    const Declaration* od = os && os->kind == ScopeKind::Class
+        ? os->owning_decl : nullptr;
+    if (od) {
+        auto it = closures.find(od->name);
+        if (it != closures.end() && it->second == od) return true;
+    }
+    const std::string& k = inst.name;
+    auto ident = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9') || c == '_';
+    };
+    for (std::size_t i = 0; i < k.size();) {
+        if (!ident(k[i])) { ++i; continue; }
+        std::size_t j = i;
+        while (j < k.size() && ident(k[j])) ++j;
+        if (closures.count(std::string_view(k).substr(i, j - i))) {
+            return true;
+        }
+        i = j;
+    }
+    return false;
+}
+}  // namespace
+
+void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
+                                     const InstanceRegistry& registry) {
+    std::unordered_map<std::string_view, Declaration*> dead;
+    // Every closure class of the TU by name (a closure name is a
+    // reserved identifier unique in the TU) — where a tag found in a
+    // decoy's tree is looked up when it joins `dead`.
+    std::unordered_map<std::string_view, Declaration*> closures;
+    for (const auto& up : st.all_decls()) {
+        Declaration* d = up.get();
+        if (!d) continue;
+        if (d->superseded_pattern_closure) dead.emplace(d->name, d);
+        if (d->kind == DeclKind::Type && d->ast_node
+            && is_closure_class_decl(*d->ast_node)) {
+            closures.emplace(d->name, d);
+        }
+    }
+    auto stamp = [&] {
+        for (const auto& inst : registry.entries()) {
+            if (!inst) continue;
+            inst->superseded_closure_decoy =
+                !dead.empty() && instance_belongs_to_closure(*inst, dead);
+        }
+    };
+    stamp();
+    if (dead.empty() || !root) return;
+    // c6f5 r2 — the dead set is CLOSED. A decoy's tree is never
+    // lowered, so every closure it constructs (a LambdaExpr in it: the
+    // per-instance closure `materialize_one` synthesized for the decoy,
+    // `__lambda_0_2` of `dispatch<__lambda_1>`) and every closure
+    // ClassDecl inside it is as dead as the decoy — and so is every
+    // instance keyed on one of those (`entry<__lambda_0_2>`,
+    // `__thread_entry<__lambda_0_2>`), which would otherwise be lowered
+    // against a closure no lowered code builds. The same reachability
+    // rule as the LIVE side of `mark_superseded_pattern_closures`,
+    // applied to the DEAD side: a closure whose tag is still
+    // constructed by lowered code — the source tree outside every
+    // TemplateDecl, a non-decoy instance, the body of a closure that is
+    // not dead — stays live (an "independent" lambda of the pattern
+    // keeps its shared tag in the decoy AND in the live instances).
+    // Monotone: `dead` only grows, the lowered set only shrinks;
+    // iterated until the decoy set stops growing.
+    std::unordered_set<std::string_view> live_seen;
+    std::unordered_set<std::string_view> decoy_seen;
+    std::unordered_set<std::string_view>* sink = &live_seen;
+    std::function<void(const Node&)> scan = [&](const Node& n) {
+        if (n.kind == NodeKind::TemplateDecl) return;
+        if (n.kind == NodeKind::ClassDecl && is_closure_class_decl(n)) {
+            std::string_view nm = n.children[0]->text;
+            auto it = dead.find(nm);
+            if (it != dead.end() && it->second->ast_node == &n) return;
+            // A closure class declared INSIDE a decoy's tree.
+            if (sink == &decoy_seen) decoy_seen.insert(nm);
+        }
+        if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
+            sink->insert(n.text);
+        }
+        for (const auto& c : n.children) {
+            if (c) scan(*c);
+        }
+    };
+    for (bool grew = true; grew;) {
+        grew = false;
+        live_seen.clear();
+        decoy_seen.clear();
+        sink = &live_seen;
+        scan(*root);
+        for (const auto& inst : registry.entries()) {
+            if (!inst || inst->pruned || !inst->tree) continue;
+            sink = inst->superseded_closure_decoy ? &decoy_seen
+                                                  : &live_seen;
+            scan(*inst->tree);
+        }
+        for (std::string_view tag : decoy_seen) {
+            if (live_seen.count(tag) || dead.count(tag)) continue;
+            auto it = closures.find(tag);
+            if (it == closures.end()) continue;
+            it->second->superseded_pattern_closure = true;
+            dead.emplace(it->first, it->second);
+            grew = true;
+        }
+        if (grew) stamp();
+    }
+}
+
+void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
+                                      const InstanceRegistry& registry) {
+    // Idempotent — every lowering (`lower_to_ir`, `lower_to_ir#2`)
+    // re-derives the verdict from the current tree and registry.
+    std::unordered_map<std::string_view, Declaration*> cand;
+    for (const auto& up : st.all_decls()) {
+        Declaration* d = up.get();
+        if (!d || d->kind != DeclKind::Type || !d->ast_node) continue;
+        d->superseded_pattern_closure = false;
+        if (!is_closure_class_decl(*d->ast_node)) continue;
+        if (g_synthesized_closure_tags.count(std::string(d->name))) {
+            cand.emplace(d->name, d);
+        }
+    }
+    if (cand.empty()) {
+        stamp_superseded_closure_decoys(st, &root, registry);
+        return;
+    }
+    // A candidate stays LIVE while any LambdaExpr carrying its tag is
+    // reachable from code that is lowered: the source tree outside
+    // every TemplateDecl (a pattern is never lowered), every
+    // non-pruned instance tree outside its own nested TemplateDecls
+    // (a member template of a class instance is still a pattern), and
+    // the body of every closure class that is itself live (a nested
+    // lambda in a lambda whose own closure is kept). In an instance a
+    // lambda that got its per-instance closure carries the NEW tag, so
+    // a primary tag still found there is an instance that kept the
+    // shared closure (the detector said "independent", or the
+    // synthesis could not rebuild it) — the primary is then live.
+    // Monotone fixpoint: reviving a candidate exposes its body.
+    auto belongs_to_candidate = [&](const Instance& inst) {
+        return instance_belongs_to_closure(inst, cand);
+    };
+    std::unordered_set<std::string_view> seen;
+    std::function<void(const Node&)> scan = [&](const Node& n) {
+        if (n.kind == NodeKind::TemplateDecl) return;
+        if (n.kind == NodeKind::ClassDecl && is_closure_class_decl(n)) {
+            auto it = cand.find(n.children[0]->text);
+            if (it != cand.end() && it->second->ast_node == &n) return;
+        }
+        if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
+            seen.insert(n.text);
+        }
+        for (const auto& c : n.children) {
+            if (c) scan(*c);
+        }
+    };
+    for (bool changed = true; changed && !cand.empty();) {
+        changed = false;
+        seen.clear();
+        scan(root);
+        for (const auto& inst : registry.entries()) {
+            if (!inst || inst->pruned || !inst->tree) continue;
+            // A member instance of a candidate closure (the pattern's
+            // own call `g(1)` resolved to `__lambda_N::operator()<int>`
+            // before any instance existed) dies with its class.
+            if (belongs_to_candidate(*inst)) continue;
+            // The instance ROOT may itself be a TemplateDecl-free
+            // FuncDef / ClassDecl; its nested TemplateDecls are
+            // patterns and `scan` stops at them.
+            scan(*inst->tree);
+        }
+        for (auto it = cand.begin(); it != cand.end();) {
+            if (seen.count(it->first)) {
+                it = cand.erase(it);
+                changed = true;
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& kv : cand) kv.second->superseded_pattern_closure = true;
+    stamp_superseded_closure_decoys(st, &root, registry);
 }
 
 int instantiate_all(SymbolTable& st,

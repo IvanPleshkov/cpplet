@@ -1,6 +1,4 @@
 (Module
-  (Class __lambda_0
-    (Methods operator() ~__lambda_0))
   (Class t<char>()::S
     (Field v (Int 8 signed))
     (Methods w ~S))
@@ -11,15 +9,6 @@
     (Methods w ~S))
   (Class __lambda_0_1
     (Methods operator() ~__lambda_0_1))
-  (Function __lambda_0::operator()
-    (Returns (Int 32 signed))
-    (Param this (Pointer (Struct __lambda_0)))
-    (Param x ?)
-    (Body
-      (Block
-        (Placeholder "reference to a type that did not lower: S&" @8:17)
-        (Return
-          (Placeholder "member-call on non-class type: <untyped>.w" @8:32)))))
   (Function main
     (Returns (Int 32 signed))
     (Body
@@ -147,11 +136,6 @@
           (Call w
             (UnaryOp AddrOf
               (VarRef x)))))))
-  (Function __lambda_0::~__lambda_0
-    (Returns (Void))
-    (Param this (Pointer (Struct __lambda_0)))
-    (Body
-      (Block)))
   (Function t<char>()::S::~S
     (Returns (Void))
     (Param this (Pointer (Struct t<char>()::S)))

@@ -513,6 +513,7 @@ public:
 
     std::unique_ptr<Module> lower(const Node& root) {
         module_ = std::make_unique<Module>();
+        lower_root_ = &root;
         // Three sweeps over the AST plus a body sweep:
         //   A1: create empty ir::Class for every ClassDecl
         //   A2: resolve `bases` (now that every class is known)
@@ -536,7 +537,8 @@ public:
         // root. Walk their substituted subtrees so generated
         // ClassDecls / FuncDefs get IR alongside source-level ones.
         for (const auto& inst : reg_.entries()) {
-            if (inst && !inst->pruned && inst->tree) {
+            if (inst && !inst->pruned && inst->tree
+                && !instance_of_superseded_closure(*inst)) {
                 collect_classes(*inst->tree);
             }
         }
@@ -553,6 +555,7 @@ public:
         collect_functions(root);
         for (const auto& inst : reg_.entries()) {
             if (!inst || inst->pruned || !inst->tree) continue;
+            if (instance_of_superseded_closure(*inst)) continue;
             // Member-template-of-class-template instance: when the
             // resolver routed instantiation through
             // `instantiate_on_demand(..., outer_class_inst=...)`,
@@ -731,7 +734,8 @@ public:
         // `static_assert(sizeof(T) > 0)` in a class template body
         // actually gets checked.
         for (const auto& inst : reg_.entries()) {
-            if (inst && !inst->pruned && inst->tree) {
+            if (inst && !inst->pruned && inst->tree
+                && !instance_of_superseded_closure(*inst)) {
                 collect_static_asserts(*inst->tree, &st_.root());
             }
         }
@@ -750,6 +754,25 @@ private:
     // =========================================================================
     // Phase A — classes
     // =========================================================================
+
+    // c6f5 — the ONE question the lowerer asks of a closure class:
+    // `Declaration::superseded_pattern_closure`, stamped by
+    // `mark_superseded_pattern_closures` (instantiate.cpp). Such a
+    // class is a pattern body — never collected, and neither is a
+    // member instance of it (`__lambda_N::operator()<int>` filed from
+    // the pattern's own call) or an instance keyed on it
+    // (`Instance::superseded_closure_decoy`, the same pass's stamp).
+    bool is_superseded_pattern_closure(const Node& class_decl) const {
+        const Scope* s = st_.scope_for(&class_decl);
+        return s && s->owning_decl
+            && s->owning_decl->superseded_pattern_closure;
+    }
+    bool instance_of_superseded_closure(const Instance& inst) const {
+        return inst.superseded_closure_decoy;
+    }
+    // The root `lower()` was handed — the late drain re-closes the
+    // decoy set over it (`stamp_superseded_closure_decoys`, c6f5 r2).
+    const Node* lower_root_ = nullptr;
 
     void collect_classes(const Node& n);
 

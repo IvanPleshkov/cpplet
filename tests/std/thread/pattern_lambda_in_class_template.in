@@ -1,0 +1,24 @@
+// c6f5 r2 — a capture-less lambda handed to std::thread inside a member
+// of a class template. The pattern's own resolution files
+// `thread::thread<__lambda_P, int*>` keyed on the primary closure every
+// instance replaced (a decoy), and that decoy's instantiation builds its
+// own `__thread_entry<…>` closure: the decoy set must be closed over it,
+// so no instance keyed on a closure no lowered code builds is lowered
+// (untyped) — `CPPLET_UNTYPED_STRICT=1` must accept this program.
+// 42 = every check passed; 50+ numbers the failing check.
+#include <thread>
+template <class T> struct W {
+    int go() {
+        int r = 0;
+        std::thread t([](int* p) { *p = (int)sizeof(T); }, &r);
+        t.join();
+        return r;
+    }
+};
+int main() {
+    W<int> a;
+    W<long> b;
+    if (a.go() != 4) return 50;
+    if (b.go() != 8) return 51;
+    return 42;
+}

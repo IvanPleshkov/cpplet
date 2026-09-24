@@ -1,0 +1,203 @@
+(Module
+  (Class __lambda_0
+    (Methods __lambda_0::operator()<int> ~__lambda_0))
+  (Class __lambda_2
+    (Methods operator() ~__lambda_2))
+  (Class __lambda_1_0
+    (Methods operator() ~__lambda_1_0))
+  (Class __lambda_1_1
+    (Methods operator() ~__lambda_1_1))
+  (Class Arg<int>
+    (Field k (Int 32 signed))
+    (Methods n ~Arg<int>))
+  (Class Arg<char>
+    (Field k (Int 32 signed))
+    (Methods n ~Arg<char>))
+  (Function __lambda_2::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_2)))
+    (Body
+      (Block
+        (Return
+          (IntConst 1)))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (Call f<int>)
+            (Call f<char>))))))
+  (Function f<int>
+    (Returns (Int 32 signed))
+    (Local tpl (Struct __lambda_0))
+    (Local dep (Struct __lambda_1_0))
+    (Local ind (Struct __lambda_2))
+    (Body
+      (Block
+        (VarDecl tpl
+          (Construct __lambda_0))
+        (VarDecl dep
+          (Construct __lambda_1_0))
+        (VarDecl ind
+          (Construct __lambda_2))
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (Call operator()
+                (UnaryOp AddrOf
+                  (VarRef dep)))
+              (Call operator()
+                (UnaryOp AddrOf
+                  (VarRef ind))))
+            (Call __lambda_0::operator()<int>
+              (UnaryOp AddrOf
+                (VarRef tpl))
+              (IntConst 1))))
+        (Cleanup
+          (ExprStmt
+            (Call ~__lambda_2
+              (UnaryOp AddrOf
+                (VarRef ind))))
+          (ExprStmt
+            (Call ~__lambda_1_0
+              (UnaryOp AddrOf
+                (VarRef dep))))
+          (ExprStmt
+            (Call ~__lambda_0
+              (UnaryOp AddrOf
+                (VarRef tpl))))))))
+  (Function __lambda_1_0::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_1_0)))
+    (Local z (Struct Arg<int>))
+    (Body
+      (Block
+        (VarDecl z)
+        (Return
+          (Call n
+            (UnaryOp AddrOf
+              (VarRef z))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Arg<int>
+              (UnaryOp AddrOf
+                (VarRef z))))))))
+  (Function f<char>
+    (Returns (Int 32 signed))
+    (Local tpl (Struct __lambda_0))
+    (Local dep (Struct __lambda_1_1))
+    (Local ind (Struct __lambda_2))
+    (Body
+      (Block
+        (VarDecl tpl
+          (Construct __lambda_0))
+        (VarDecl dep
+          (Construct __lambda_1_1))
+        (VarDecl ind
+          (Construct __lambda_2))
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (Call operator()
+                (UnaryOp AddrOf
+                  (VarRef dep)))
+              (Call operator()
+                (UnaryOp AddrOf
+                  (VarRef ind))))
+            (Call __lambda_0::operator()<int>
+              (UnaryOp AddrOf
+                (VarRef tpl))
+              (IntConst 1))))
+        (Cleanup
+          (ExprStmt
+            (Call ~__lambda_2
+              (UnaryOp AddrOf
+                (VarRef ind))))
+          (ExprStmt
+            (Call ~__lambda_1_1
+              (UnaryOp AddrOf
+                (VarRef dep))))
+          (ExprStmt
+            (Call ~__lambda_0
+              (UnaryOp AddrOf
+                (VarRef tpl))))))))
+  (Function __lambda_1_1::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_1_1)))
+    (Local z (Struct Arg<char>))
+    (Body
+      (Block
+        (VarDecl z)
+        (Return
+          (Call n
+            (UnaryOp AddrOf
+              (VarRef z))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Arg<char>
+              (UnaryOp AddrOf
+                (VarRef z))))))))
+  (Function Arg<int>::n
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Arg<int>)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Arg<int>.k
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function Arg<char>::n
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Arg<char>)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess Arg<char>.k
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function __lambda_0::operator()<int>
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param u (Int 32 signed))
+    (Local z ?)
+    (Body
+      (Block
+        (VarDecl z)
+        (Return
+          (BinaryOp Add
+            (Placeholder "member-call on non-class type: <untyped>.n" @10:52)
+            (LValueToRValue
+              (VarRef u)))))))
+  (Function __lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block)))
+  (Function __lambda_2::~__lambda_2
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_2)))
+    (Body
+      (Block)))
+  (Function __lambda_1_0::~__lambda_1_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1_0)))
+    (Body
+      (Block)))
+  (Function __lambda_1_1::~__lambda_1_1
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1_1)))
+    (Body
+      (Block)))
+  (Function Arg<int>::~Arg<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct Arg<int>)))
+    (Body
+      (Block)))
+  (Function Arg<char>::~Arg<char>
+    (Returns (Void))
+    (Param this (Pointer (Struct Arg<char>)))
+    (Body
+      (Block)))
+  (Entry main))

@@ -2448,6 +2448,10 @@ Function* Lowerer::instantiate_member_template_late(
     }
     const bool late_resolved =
         reg_.entries().size() != pre_drain_entries;
+    // c6f5 — judge the instances this drain minted by the phase-A rule
+    // (`Instance::superseded_closure_decoy`); every collection loop
+    // below skips a decoy the way `lower()`'s own loops do.
+    stamp_superseded_closure_decoys(st_, lower_root_, reg_);
     std::vector<const Node*> new_class_trees;
     // Snapshot the pre-collection class set so we can detect
     // closures synthesized into FuncDef/CtorDef instances below.
@@ -2455,6 +2459,7 @@ Function* Lowerer::instantiate_member_template_late(
     for (const auto& entry : reg_.entries()) {
         if (!entry || entry->pruned || !entry->tree) continue;
         if (entry->tree->kind != NodeKind::ClassDecl) continue;
+        if (instance_of_superseded_closure(*entry)) continue;
         if (class_ast_to_ir_.count(NodeKey{entry->tree.get()})) continue;
         collect_classes(*entry->tree);
         new_class_trees.push_back(entry->tree.get());
@@ -2474,6 +2479,7 @@ Function* Lowerer::instantiate_member_template_late(
         if (!entry || entry->pruned || !entry->tree) continue;
         const NodeKind k = entry->tree->kind;
         if (k != NodeKind::FuncDef && k != NodeKind::CtorDef) continue;
+        if (instance_of_superseded_closure(*entry)) continue;
         collect_classes(*entry->tree);
     }
     // #1037 — the same qualification the phase-A route runs, over the
@@ -2518,6 +2524,7 @@ Function* Lowerer::instantiate_member_template_late(
             if (!entry || entry->pruned || !entry->tree) continue;
             const NodeKind ek = entry->tree->kind;
             if (ek != NodeKind::FuncDef && ek != NodeKind::FuncDecl) continue;
+            if (instance_of_superseded_closure(*entry)) continue;
             if (fn_ast_to_ir_.count(NodeKey{entry->tree.get()})) continue;
             Class* fn_owning = nullptr;
             const bool fn_is_static_member =
