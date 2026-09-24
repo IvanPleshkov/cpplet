@@ -1,0 +1,40 @@
+// #1496 r2 — a `ns::alias::member` path whose MIDDLE component the
+// resolver leaves unpinned is re-derived from the scope that owns the
+// FIRST component's pin, never from the global scope: inside `b`,
+// `a::string` is `b::a::string`, not the global `::a::string`.
+template<class C, class A = int> struct Str {
+    using value_type = C;
+    using const_iterator = const C*;
+};
+template<class V> struct Box { static int& n() { static int c = 0; return c; } };
+template<class V> struct Val { V v; int get() const { return (int)v; } };
+template<class It> struct R { It p; int get() const { return (int)*p; } };
+
+namespace a { using string = Str<bool>; }
+namespace b {
+    namespace a { using string = Str<int>; }
+    int inside() { return Box<a::string::value_type>::n(); }            // Box<int>
+    int global() { return Box<::a::string::value_type>::n(); }          // Box<bool>
+    int value() { Val<a::string::value_type> x{7}; return x.get(); }     // int, 7
+    int ptr() { static const int k = 9; R<a::string::const_iterator> r{&k}; return r.get(); }
+    int counter() { return Box<a::string::const_iterator>::n(); }       // Box<const int*>
+}
+namespace x { inline namespace v1 { namespace a { using string = Str<long>; } } }
+
+int main() {
+    Box<bool>::n() = 5;
+    Box<const int*>::n() = 3;
+    Box<const bool*>::n() = 4;
+    if (b::inside() != 0) return 50;                     // Box<int> untouched
+    if (b::global() != 5) return 51;                     // `::a` is the global one
+    if (Box<a::string::value_type>::n() != 5) return 52; // outside b: global ::a
+    if (b::value() != 7) return 53;
+    if (b::ptr() != 9) return 54;
+    if (b::counter() != 3) return 55;                    // const int*, not const bool*
+    Box<long>::n() = 11;
+    if (Box<x::a::string::value_type>::n() != 11) return 56; // 4-part, inline ns
+    if (Box<x::v1::a::string::value_type>::n() != 11) return 57;
+    Box<int>::n() = 13;
+    if (b::inside() != 13) return 58;                    // ONE Box<int>
+    return 42;
+}

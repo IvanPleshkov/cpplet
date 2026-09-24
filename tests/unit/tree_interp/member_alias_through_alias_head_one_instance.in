@@ -1,0 +1,44 @@
+// #1496 (C6 corpus family 1) — `Inst::member` spelled through an ALIAS of
+// the instance names the member's TYPE, so a key built from it is the
+// key of that type, never a decoy. std/regex's `sub_match<string::
+// const_iterator>` / `pmr::smatch` filed `sub_match<basic_string<char,
+// …>::const_iterator>` next to `sub_match<const char*>`, and every member
+// of the `basic_string<…::const_iterator::value_type, …>` it spelled
+// lowered untyped. Three spellings of the head: a plain alias (`string`),
+// an alias of an ALIAS-TEMPLATE specialization (`pmr::string`, whose
+// alias template shares the class template's name), and a
+// namespace-qualified middle component (`ns::pmr::string::…`).
+namespace ns {
+template<class T> struct alloc {};
+template<class T> struct palloc {};
+template<class C, class A = alloc<C>> struct Str {
+    using const_pointer = const C*;
+    using const_iterator = const_pointer;
+    static int& n() { static int v = 0; return v; }
+};
+using string = Str<char>;
+namespace pmr {
+template<class C> using Str = ns::Str<C, palloc<C>>;
+using string = Str<char>;
+}
+template<class It> struct Sub { static int& n() { static int v = 0; return v; } };
+using ssub = Sub<string::const_iterator>;
+namespace pmr {
+using ssub = Sub<string::const_iterator>;
+}
+}
+int main() {
+    ns::Sub<const char*>::n() = 5;
+    // 50: the plain-alias head filed a second `Sub`.
+    if (ns::ssub::n() != 5) return 50;
+    // 51: the alias-template head filed a second `Sub`.
+    if (ns::pmr::ssub::n() != 5) return 51;
+    // 52: the unpinned middle component filed a second `Sub`.
+    if (ns::Sub<ns::pmr::string::const_iterator>::n() != 5) return 52;
+    // 53: `pmr::Str<char>` is `Str<char, palloc<char>>`, not the class
+    // template's own default `Str<char, alloc<char>>`.
+    ns::Str<char, ns::palloc<char>>::n() = 7;
+    if (ns::pmr::Str<char>::n() != 7) return 53;
+    if (ns::Str<char>::n() != 0) return 54;
+    return 42;
+}

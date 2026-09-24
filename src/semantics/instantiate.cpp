@@ -912,10 +912,36 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         // rep`) leave the middle components unpinned — the resolver
         // only pins the QN head and the whole-chain leaf. Re-derive
         // the head's Declaration by walking the qualifier path.
+        //
+        // #1496 r2 — the walk STARTS WHERE THE FIRST COMPONENT'S PIN
+        // lives, never at the global scope. `a::string::value_type`
+        // written inside `namespace b { namespace a { … } }` names
+        // `b::a::string`, and the resolver already said so on the
+        // first component (`NameRef a -> a@…` = `b::a`); walking the
+        // written path from the root found the GLOBAL `::a` whenever
+        // one existed and keyed `Box<a::string::value_type>` as the
+        // other namespace's type (merged with it). Looking the first
+        // name up again from the scope that OWNS its pinned
+        // Declaration lands on that same Declaration by construction,
+        // and every later component is the qualified step `lookup`
+        // already performs. A `::`-qualified path starts at the root
+        // by definition (the flag, not the pin: the resolver pins
+        // `::a`'s first component through the enclosing scope chain).
+        // No pin and no `::` means the writing scope is unknown here,
+        // so the path is NOT re-derived — the key stays on its alias
+        // spelling, which is what it was before C-5a.
         if (!hd && head_p == qname.children[qname.children.size() - 2].get()
             && qname.children.size() >= 3) {
+            const Node* first = qname.children[0].get();
+            Scope* start = nullptr;
+            if (qname.is_global_qualified) {
+                start = &st.root();
+            } else if (first && first->resolved_decl) {
+                start = first->resolved_decl->owning_scope;
+            }
             LookupRequest req;
-            bool path_ok = true;
+            req.tu = qname.tu_index;
+            bool path_ok = start != nullptr;
             for (std::size_t i = 0; i + 1 < qname.children.size(); ++i) {
                 const Node* c = qname.children[i].get();
                 if (!c || c->kind != NodeKind::NameRef) {
@@ -925,7 +951,7 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
                 req.path.push_back(c->text);
             }
             if (path_ok && !req.path.empty()) {
-                req.from_scope = &st.root();
+                req.from_scope = start;
                 req.kind = LookupKind::Ordinary;
                 LookupResult res = lookup(st, req);
                 if (res.found_any() && !res.is_ambiguous) {
@@ -951,6 +977,27 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         }
         if (!tgt) break;
         head_p = tgt;
+    }
+    // #1496 — the head may name an ALIAS TEMPLATE specialization:
+    // `pmr::string::const_iterator` over `using string =
+    // basic_string<char>;` where THAT `basic_string` is `pmr`'s
+    // `template<class C, class T = char_traits<C>> using basic_string
+    // = std::basic_string<C, T, polymorphic_allocator<C>>`. The member
+    // lives in the CLASS the alias template names, with the alias
+    // template's own arguments substituted — the primary lookup below
+    // reads an alias template as "no class" and gave up, so std/regex's
+    // `pmr::smatch` keyed `match_results<basic_string<…>::
+    // const_iterator, …>` (a decoy of `match_results<const char*, …>`)
+    // and every member of the `basic_string<…::const_iterator::
+    // value_type, …>` it spells lowered untyped. Reduce the head
+    // through the one alias-template reducer first; the tree is owned
+    // here for the rest of this reduction.
+    NodePtr reduced_head;
+    if (head_p && head_p->kind == NodeKind::TemplateId
+        && template_id_names_alias_template(*head_p)) {
+        reduced_head = try_reduce_alias_template_id(*head_p, st);
+        if (!reduced_head) return nullptr;
+        head_p = reduced_head.get();
     }
     if (!head_p) return nullptr;
     const Node& head = *head_p;
@@ -1903,7 +1950,24 @@ void scan_for_requests(const Node& n,
             }
         }
         it = templates.find(nm);
-        if (it != templates.end()) {
+        // #1496 — `templates` is keyed by the BARE name, and an ALIAS
+        // template may share it with the class template it names:
+        // std/string's `pmr::basic_string<C, T>` is `std::basic_string<
+        // C, T, polymorphic_allocator<C>>`. When the resolver pinned
+        // the head to the alias template, this TemplateId is NOT a
+        // request for the same-named class: queueing it that way
+        // filed `basic_string<char, char_traits<char>, allocator<char>>`
+        // for `pmr::string` (the WRONG allocator), and `build_mapping`
+        // appended the CLASS's defaults to the alias-template-id IN
+        // PLACE, so `pmr::basic_string<char>` read two arguments ever
+        // after and no alias reduction could bind it again (std/regex's
+        // `pmr::smatch` then keyed a `match_results<basic_string<…>::
+        // const_iterator, …>` decoy). The pin decides, exactly as the
+        // #1176 / #1347 / #1493 pins below do for class templates: the
+        // alias-template arm expands it.
+        const bool head_pins_alias_template =
+            template_id_names_alias_template(n);
+        if (it != templates.end() && !head_pins_alias_template) {
             // Two-track dependency check. The cached `is_dependent`
             // flag fast-paths the common case where the template id
             // sits at template-definition scope (its args carry
@@ -2052,9 +2116,22 @@ void scan_for_requests(const Node& n,
             // `lower_call_expr` chases the alias via `lower_type`
             // instead. CB-29.
             auto ait = alias_templates->find(nm);
-            if (ait != alias_templates->end()
+            // #1496 — a head pinned to an alias template names THAT
+            // alias template, whatever the bare-name index collected.
+            const Node* pinned_alias_tdecl = nullptr;
+            if (head_pins_alias_template) {
+                const Node& h = *n.children[0];
+                const Declaration* d = h.resolved_decl;
+                if (!d && h.kind == NodeKind::QualifiedName
+                    && !h.children.empty() && h.children.back()) {
+                    d = h.children.back()->resolved_decl;
+                }
+                if (d) pinned_alias_tdecl = d->template_decl_node;
+            }
+            if ((pinned_alias_tdecl || ait != alias_templates->end())
                 && !has_dependent(*n.children[1])) {
-                const Node& tdecl = *ait->second;
+                const Node& tdecl =
+                    pinned_alias_tdecl ? *pinned_alias_tdecl : *ait->second;
                 if (tdecl.children.size() >= 2) {
                     const Node* wrapped =
                         template_wrapped_decl(tdecl);

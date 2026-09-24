@@ -150,7 +150,7 @@
       (VarDecl
         (TemplateId
           (QualifiedName -> Str@34:29
-            (NameRef a)
+            (NameRef a -> a@26:1)
             (NameRef Str))
           (TemplateArgList
             (BuiltinType char)

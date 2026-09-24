@@ -709,6 +709,42 @@ const Node* instance_member_alias_target(const Node& qn) {
         && !headn->children.empty()) {
         headn = headn->children.back().get();
     }
+    // #1496 — a head that NAMES an alias of a class TemplateId
+    // (`string::const_iterator` over `using string = basic_string<
+    // char>;` — std/regex's `sub_match<string::const_iterator>`) is the
+    // same `Inst::member` shape one alias hop away, and the reducer
+    // already peels exactly that hop (`milliseconds::rep`). Declining
+    // here left the QualifiedName on its PRIMARY pin (`const_iterator`
+    // in `basic_string`'s body, whose target `const_pointer` is
+    // dependent), so the key kept the alias vocabulary and a DECOY
+    // `sub_match<basic_string<char, …>::const_iterator>` was filed next
+    // to `sub_match<const char*>` — with every member of the decoy
+    // `basic_string<…::const_iterator::value_type, …>` it spells
+    // untyped. The dependence verdict is taken on the PEELED head, so
+    // an alias to a still-dependent TemplateId (`using S = Str<C>;
+    // S::x` inside a primary) declines exactly as a dependent
+    // TemplateId head does below.
+    // A MIDDLE component of a namespace-qualified spelling (`ns::pmr::
+    // string::const_iterator`) carries no pin — the resolver pins the
+    // QualifiedName, its FIRST component and its leaf only — so the
+    // engine cannot peel it; the environment re-derives it by the
+    // written path starting from the scope that owns the FIRST
+    // component's pin (the root only for a `::`-qualified path; no
+    // pin, no reduction — the `milliseconds::rep` arm of
+    // instantiate.cpp's `try_reduce_qname_member`), and what such a
+    // path reaches is a namespace-scope name, never a primary's own
+    // parameter. The caller still refuses a result that carries an
+    // unbound one.
+    if (headn && headn->kind == NodeKind::NameRef && !head_decl(*headn)
+        && qn.children.size() >= 3
+        && headn == qn.children[qn.children.size() - 2].get()) {
+        return env.reduce(env.ctx, qn);
+    }
+    if (headn && headn->kind == NodeKind::NameRef) {
+        const Node* peeled = peel_alias_target(*headn);
+        if (!peeled || peeled->kind != NodeKind::TemplateId) return nullptr;
+        headn = peeled;
+    }
     if (!headn || headn->kind != NodeKind::TemplateId) return nullptr;
     // A DEPENDENT head is the PRIMARY's own body — `allocator_traits<
     // Allocator>::pointer` before substitution. Peeling there would

@@ -659,6 +659,33 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 if (type_pick && !multiple_types) {
                     node.resolved_decl = type_pick;
                 }
+                // #1496 r2 — a RE-OPENED namespace. scope_builder files
+                // one Declaration per `namespace std {` block, all
+                // sharing ONE body scope, so the single-candidate rule
+                // above pinned a namespace opened once (`a` in `a::
+                // string::value_type`) and left every re-opened one
+                // (`std`) unpinned — and a consumer that re-derives the
+                // rest of the path from the FIRST component's pin
+                // (instantiate.cpp `try_reduce_qname_member`) had no
+                // scope to start from. Every candidate naming the SAME
+                // namespace is one entity, so the pin is stable.
+                if (!type_pick && parent_kind == NodeKind::QualifiedName
+                    && index_in_parent == 0) {
+                    const Declaration* ns_pick = nullptr;
+                    bool one_ns = true;
+                    for (const Declaration* d : res.candidates) {
+                        if (!d || d->is_dependent
+                            || d->kind != DeclKind::Namespace
+                            || !d->introduced_scope
+                            || (ns_pick && ns_pick->introduced_scope
+                                               != d->introduced_scope)) {
+                            one_ns = false;
+                            break;
+                        }
+                        if (!ns_pick) ns_pick = d;
+                    }
+                    if (one_ns && ns_pick) node.resolved_decl = ns_pick;
+                }
             }
         }
     } else if (node.kind == NodeKind::QualifiedName && !node.resolved_decl
