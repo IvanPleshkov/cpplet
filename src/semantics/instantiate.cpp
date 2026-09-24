@@ -2962,6 +2962,23 @@ void reduce_inferred_alias_ids_walk(NodePtr& slot, SymbolTable& st, int depth) {
         reduce_inferred_alias_ids_walk(c, st, depth + 1);
     }
     if (slot->kind == NodeKind::TemplateId) {
+        // D1052 r2 — a DEPENDENT alias-template id is left alone, the
+        // guard every other TemplateId caller in this file already
+        // asks (`reduce_template_args_of`) and the one the member-alias
+        // arm below gets from `reduce_member_alias_for_key`. The
+        // reduction goes through `try_reduce_qname_member`, which picks
+        // the class template's partial specialization BY THE ARGUMENT:
+        // with an unbound `R` it can only ever pick the primary, so
+        // `remove_cvref_t<R>` "reduced" to `R` — true for no `R` that
+        // is a reference. #1052 made `resolve_func_def` reduce the
+        // PRIMARY's deduced return slot too, and `views::all`'s
+        // `auto operator()(R&& r)` stamped `ref_view<R>` in place of
+        // `ref_view<remove_cvref_t<R>>`; instantiated at `R = V&` that
+        // filed `ref_view<V&>`, whose `R* r_` read a `V&` cell as the
+        // object (tests/std/ranges/pipe_size_then_iterate). The
+        // instance's own slot is re-deduced after substitution, where
+        // the argument is concrete and this arm reduces it exactly.
+        if (!args_are_concrete(*slot)) return;
         if (NodePtr reduced = try_reduce_alias_template_id(*slot, st)) {
             slot = std::move(reduced);
         }

@@ -1,0 +1,36 @@
+// D1052 r2 — a DEPENDENT alias-template id in a deduced return slot must
+// not be reduced on the PRIMARY: `rcvref_t<R>` reduces through
+// `rcvref<R>::type`, whose partial specialization (`rref<T&>`) is chosen
+// by R, so with R unbound only the primary could be picked and the slot
+// read `View<R>`; instantiated at R = Vec& that filed `View<Vec&>`, and
+// `r_->size()` read a reference cell as the object (FieldAccess trap).
+// The shape of std::views::all -> ref_view<remove_cvref_t<R>>.
+// 42 = ran and passed.
+template<class T> struct rref { using type = T; };
+template<class T> struct rref<T&> { using type = T; };
+template<class T> struct rref<T&&> { using type = T; };
+template<class T> using rref_t = typename rref<T>::type;
+template<class T> struct rcv { using type = T; };
+template<class T> struct rcv<const T> { using type = T; };
+template<class T> using rcv_t = typename rcv<T>::type;
+template<class T> struct rcvref { using type = rcv_t<rref_t<T>>; };
+template<class T> using rcvref_t = typename rcvref<T>::type;
+struct Vec { int n = 3; int size() const { return n; } };
+template<class R> struct View {
+    R* r_;
+    template<class T>
+    View(T&& t) : r_(&static_cast<R&>(t)) {}
+    auto size() const { return r_->size(); }
+};
+struct AllFn {
+    template<class R> constexpr auto operator()(R&& r) const {
+        return View<rcvref_t<R>>(static_cast<R&&>(r));
+    }
+};
+inline constexpr AllFn all{};
+int main() {
+    Vec v;
+    auto av = all(v);
+    if (av.size() != 3) return 50;  // 50: View<Vec> did not see v
+    return 42;
+}
