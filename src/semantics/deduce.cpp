@@ -1970,13 +1970,26 @@ struct C6f4bObjectCallMemo {
     std::unordered_map<std::string, NodePtr> answers;
 };
 
-static C6f4bObjectCallMemo& c6f4b_object_call_memo(const SymbolTable& st) {
+static C6f4bObjectCallMemo& c6f4b_object_call_memo_storage() {
     static thread_local C6f4bObjectCallMemo memo;
+    return memo;
+}
+
+static C6f4bObjectCallMemo& c6f4b_object_call_memo(const SymbolTable& st) {
+    C6f4bObjectCallMemo& memo = c6f4b_object_call_memo_storage();
     if (memo.st != &st) {
         memo.answers.clear();
         memo.st = &st;
     }
     return memo;
+}
+
+// See deduce.h. The address test above stays as the in-run guard; this
+// is the per-Compiler one (#291: N inputs behave as N processes).
+void reset_deduce_process_state() {
+    C6f4bObjectCallMemo& memo = c6f4b_object_call_memo_storage();
+    memo.answers.clear();
+    memo.st = nullptr;
 }
 
 // c6f4 — see deduce.h.

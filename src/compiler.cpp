@@ -18,6 +18,7 @@
 #include "semantics/merge_program.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
+#include "semantics/deduce.h"
 #include "semantics/desugar_range_for.h"
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/expand_structured_binding_packs.h"
@@ -660,6 +661,9 @@ int Compiler::run_pipeline(Stage stop) {
     // canonical engine fills: a `--program` run drives one pipeline per
     // TU and must not inherit the previous TU's reports.
     canonical::clear_member_alias_cycles();
+    // c6f4b3 — and for deduce.cpp's call-through-object memo, whose
+    // entries hold the previous compilation's AST / scope pointers.
+    reset_deduce_process_state();
 
     // Per-phase timing, opt-in via `CPPLET_PHASE_TIMING=1`. Now uniform
     // across every mode (previously only dump_tree_ir/execute); when the

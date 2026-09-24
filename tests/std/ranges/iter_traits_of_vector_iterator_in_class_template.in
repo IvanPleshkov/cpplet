@@ -1,0 +1,56 @@
+// c6f4b3 (R4c) — `std::iter_difference_t` / `iter_value_t` /
+// `iter_reference_t` / `range_difference_t` / `range_value_t` of a
+// vector's `ranges::iterator_t` used as MEMBER and PARAMETER types
+// inside a class template. `iterator_traits<iterator_t<vector<int>>>`
+// reaches its `T*` partial spec only after six typedef hops (`iterator_t`
+// -> `decltype(ranges::begin(declval<V&>()))` -> `vector::iterator` ->
+// `pointer` -> `allocator_traits<…>::pointer` -> `int*`); the spec
+// matcher stopped at four, the instance was the EMPTY primary and every
+// one of these types was untyped (`pick` bound the first overload).
+#include <iterator>
+#include <ranges>
+#include <vector>
+
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+
+template<class V>
+struct Q {
+    using I = std::ranges::iterator_t<V>;
+    std::iter_difference_t<I> d_ = 3;
+    std::iter_value_t<I> v_ = 4;
+    std::ranges::range_difference_t<V> rd_ = 5;
+    std::ranges::range_value_t<V> rv_ = 6;
+    int which_d(std::iter_difference_t<I> n) { return pick(n); }
+    int which_rd(std::ranges::range_difference_t<V> n) { return pick(n); }
+    int which_v(std::iter_value_t<I> x) { return pick(x); }
+    int deref(std::iter_reference_t<I> r) { return r * 10; }
+};
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    Q<std::vector<int>> q;
+    if (q.which_d(1) != 2) return 50;       // 50: iter_difference_t is long
+    if (q.which_rd(1) != 2) return 51;      // 51: range_difference_t is long
+    if (q.which_v(1) != 1) return 52;       // 52: iter_value_t is int
+    if (sizeof(q.d_) != 8) return 53;       // 53: member of the same type
+    if (sizeof(q.rd_) != 8) return 54;
+    if (sizeof(q.rv_) != 4) return 55;
+    if (q.d_ + q.v_ + q.rd_ + q.rv_ != 18) return 56;
+    int x = 7;
+    if (q.deref(x) != 70) return 57;        // 57: iter_reference_t is int&
+
+    auto t = v | std::views::take(3);
+    if (t.size() != 3) return 58;
+    if (*t.begin() != 1) return 59;
+    auto d = v | std::views::drop(2);
+    if (d.size() != 3) return 60;
+    if (*d.begin() != 3) return 61;
+    auto r = v | std::views::reverse;
+    if (r.size() != 5) return 62;
+    if (*r.begin() != 5) return 63;
+    auto e = r.end();
+    --e;
+    if (*e != 1) return 64;
+    return 42;
+}

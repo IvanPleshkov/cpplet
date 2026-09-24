@@ -48,6 +48,36 @@ namespace {
 // pattern miss, and per #735 impossible-member rejection.
 const bool g_dbg_spec = std::getenv("CPPLET_DBG_SFINAE") != nullptr;
 
+// c6f4b3 (R4c) — how many `reduce_arg_once` hops ONE argument may take
+// before the matcher gives up on it. The legs are all descents — an
+// alias peel ([dcl.typedef]/2: an alias IS the type it names), the
+// declared type of a `decltype` operand, the body of an alias
+// template, a folded constant, a default-arg strip / fill — so the
+// chain ends by itself (the alias graph is acyclic; the one pair that
+// could in principle alternate, strip then fill, is what the backstop
+// guards — over tests/std/{ranges,iterator,algorithm} it never cut and
+// the deepest chain was EIGHT hops); the number is a BACKSTOP, not a
+// policy. It used to be a policy: three
+// loops with private budgets (4 / 5 / 5) cut a legitimate chain
+// silently. `iterator_traits<__iter>` with `__iter = iterator_t<
+// vector<int>>` is six hops — `__iter` -> `iterator_t<…>` ->
+// `decltype(ranges::begin(declval<…&>()))` -> `vector::iterator` ->
+// `pointer` -> `allocator_traits<…>::pointer` -> `int*` — so the
+// `T*` spec was never tried, the instance came from the EMPTY primary
+// and every `difference_type` / `range_difference_t<V>` of a view
+// over a vector went untyped (take_drop_view 53, pipe_syntax 30,
+// reverse_view 14 census sites), while one hop fewer (`int* begin()`)
+// matched. A cut is reported under CPPLET_DBG_SFINAE only (without the knob it is as silent as the old 4-hop cut was — making it loud is a follow-up).
+constexpr int kArgReductionBackstop = 16;
+
+void note_arg_reduction_cut(const char* where) {
+    if (g_dbg_spec) {
+        std::fprintf(stderr,
+                     "spec-match: reduction backstop (%d hops) cut in %s\n",
+                     kArgReductionBackstop, where);
+    }
+}
+
 bool spells_auto_placeholder(const Node& t) {
     if (t.kind == NodeKind::BuiltinType && t.keyword_id == KeywordId::Auto) {
         return true;
@@ -1009,7 +1039,8 @@ bool try_match_spec_list(SymbolTable& st,
     // branch — a partial spec never saw a peeled arg at all.
     //
     // `reduce_arg_once` performs ONE hop; `match_at` retries the
-    // (otherwise unchanged) matcher on the reduced form. The
+    // (otherwise unchanged) matcher on the reduced form, hop after
+    // hop until the chain ends (`kArgReductionBackstop` above). The
     // reduction is therefore purely additive — it runs only after a
     // direct match already failed, so it can turn a NON-match into a
     // match but never the reverse.
@@ -1112,10 +1143,19 @@ bool try_match_spec_list(SymbolTable& st,
                          (int)pattern.kind, (int)arg.kind);
         }
         const Node* cur = &arg;
-        for (int depth = 0; depth < 4; ++depth) {
+        for (int depth = 0;; ++depth) {
             const Node* reduced = reduce_arg_once(*cur);
             if (!reduced || reduced == cur) break;
+            if (depth == kArgReductionBackstop) {
+                note_arg_reduction_cut("match_at");
+                break;
+            }
             cur = reduced;
+            if (g_dbg_spec) {
+                std::fprintf(stderr, "spec-match: hop %d kind=%d '%s'\n",
+                             depth, (int)cur->kind,
+                             std::string(cur->text).c_str());
+            }
             if (match_once(pattern, *cur)) return true;
         }
         // c6f1p3 — a parameter deduced from TWO positions (`X<R, R>`)
@@ -1295,13 +1335,17 @@ bool try_match_spec_list(SymbolTable& st,
             && pattern.children[0]->children[0]->keyword_id
                    == KeywordId::Void) {
             const Node* cur = &arg;
-            for (int depth = 0; depth < 5; ++depth) {
+            for (int depth = 0;; ++depth) {
                 if (cur->kind == NodeKind::BuiltinType
                     && cur->keyword_id == KeywordId::Void) {
                     return true;
                 }
                 const Node* reduced = reduce_arg_once(*cur);
                 if (!reduced || reduced == cur) break;
+                if (depth == kArgReductionBackstop) {
+                    note_arg_reduction_cut("void_t check");
+                    break;
+                }
                 cur = reduced;
             }
             return false;
@@ -1317,11 +1361,15 @@ bool try_match_spec_list(SymbolTable& st,
         }
         if (!target) return true;  // Member exists but is not a type.
         const Node* cur = &arg;
-        for (int depth = 0; depth < 5; ++depth) {
+        for (int depth = 0;; ++depth) {
             if (types_equal(*target, *cur)) return true;
             if (same_decl(*target, *cur)) return true;
             const Node* reduced = reduce_arg_once(*cur);
             if (!reduced || reduced == cur) break;
+            if (depth == kArgReductionBackstop) {
+                note_arg_reduction_cut("dependent_arg_agrees");
+                break;
+            }
             cur = reduced;
         }
         return false;

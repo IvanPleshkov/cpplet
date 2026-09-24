@@ -1,0 +1,45 @@
+// c6f4b3 (R4c) — a partial specialization must be selected however many
+// typedef hops its argument takes to reach the pattern's shape
+// ([dcl.typedef]/2: an alias IS the type it names). Here the argument of
+// `traits<I>` inside `rev<I>` is `view<Vec>::it` -> `it_t<Vec>` ->
+// `decltype(declval<Vec&>().begin())` -> `Vec::iterator` -> `pointer`
+// -> `int*`: six hops. The matcher's retry loop gave up after four, so
+// `traits<T*>` was never tried, `rev` was built from the EMPTY primary
+// `traits` and `diff` (hence `n`) had no type — `pick(n)` then bound
+// the first overload. Std shape: `std::iterator_traits<iterator_t<
+// vector<int>>>` in reverse_view / take_view / drop_view.
+template<class T> T&& declval();
+template<class T> struct traits {};
+template<class T> struct traits<T*> { using diff = long; };
+struct Vec {
+    using pointer = int*;
+    using iterator = pointer;
+    int* p;
+    iterator begin() { return p; }
+};
+template<class R> using it_t = decltype(declval<R&>().begin());
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+template<class I> struct rev {
+    I cur;
+    using diff = typename traits<I>::diff;
+    int which(diff n) { return pick(n); }
+    diff next(diff n) { return n + 1; }
+};
+template<class V> struct view {
+    V base_;
+    using it = it_t<V>;
+    using rit = rev<it>;
+    rit b() { return rit{base_.begin()}; }
+};
+int main() {
+    int a[3] = {7, 8, 9};
+    Vec v{a};
+    view<Vec> w{v};
+    auto r = w.b();
+    if (r.which(3) != 2) return 50;          // 50: `diff` is long -> pick(long)
+    if (sizeof(rev<int*>::diff) != 8) return 51;  // 51: the direct spelling
+    if (r.next(4) != 5) return 52;
+    if (*r.cur != 7) return 53;
+    return 42;
+}

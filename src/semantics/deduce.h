@@ -81,6 +81,15 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
                              const Scope* scope,
                              const InstanceRegistry* registry = nullptr);
 
+// #291 / c6f4b3 — drop `infer_type`'s call-through-object memo
+// (deduce.cpp, `c6f4b_object_call_memo`). Its entries hold AST, scope
+// and registry POINTERS of the compilation that filled them, and its
+// only other invalidation is "the SymbolTable's address changed" —
+// which a second Compiler of the same process can defeat by reusing
+// the stack slot. Called once per Compiler at the head of
+// `run_pipeline`, beside the other process-state resets.
+void reset_deduce_process_state();
+
 // The class Declaration a TYPE node names, after peeling reference /
 // cv wrappers and any alias chain: a plain / qualified name resolves
 // through its `resolved_decl` (else ordinary lookup), a `TemplateId`
