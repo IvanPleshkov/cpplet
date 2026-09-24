@@ -2885,6 +2885,93 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
 // stays; being loud is what makes a future breach findable.
 bool g_alias_tid_depth_cut = false;
 
+}  // namespace
+
+// c6f4 (#1496 family 4) — [temp.dep.candidate]: the non-ADL half of a
+// DEPENDENT unqualified call in a template's pattern is found by
+// lookup at the DEFINITION context. For an alias template that call
+// sits in its type-id (`template<class T> using iterator_t =
+// decltype(ranges::begin(declval<T&>()));`), where the resolver
+// deliberately leaves `declval<T&>` unbound — the callee depends on
+// `T`. Every expansion is a COPY taken out of that context: into a
+// use site's tree (`fold_variable_templates` / `build_mapping` write
+// it in place) or into a transient node the registry key or the IR
+// type lowerer reduces with no scope at all. From there ordinary
+// lookup starts in the WRONG namespace (`main` cannot see `std::
+// declval` unqualified), and a scope-less `infer_type` has only the
+// pins to go on — so `iterator_t<vector<int>>` denoted no type, and
+// with it `range_difference_t<V>` (the `count_` / `n` of every
+// `take_view` / `drop_view` instance) and `iterator_traits<…>::
+// difference_type`.
+//
+// Bind such a callee here, in the alias's own scope, exactly when the
+// definition context is the WHOLE answer: the call has no arguments,
+// so argument-dependent lookup has no associated entities to add
+// ([basic.lookup.argdep]/2), and lookup finds exactly ONE function
+// (template) — an overload set is left to the picker. The pin is the
+// same datum `mark_dependent_names` leaves on a non-dependent call,
+// and the one a moved copy's inference already trusts
+// (`infer_decltype_type`'s scope-less retry). A call with arguments,
+// a qualified callee and an already-pinned one are untouched.
+//
+// Only inside an UNEVALUATED `decltype` operand: the pin names the
+// function TEMPLATE, which is all type inference needs (explicit
+// arguments + deduction, `infer_type`'s pinned-call arm) but not what
+// an evaluated call must bind to — its instance is the picker's to
+// choose and materialise.
+namespace {
+void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
+                              const SymbolTable& st, bool unevaluated) {
+    const bool inner = unevaluated || n.kind == NodeKind::DecltypeExpr;
+    for (auto& c : n.children) {
+        if (c) bind_zero_arg_calls_walk(*c, def_scope, st, inner);
+    }
+    if (!unevaluated) return;
+    if (n.kind != NodeKind::CallExpr || n.resolved_decl) return;
+    if (n.children.size() < 2 || !n.children[0] || !n.children[1]) return;
+    if (n.children[1]->kind != NodeKind::ArgList
+        || !n.children[1]->children.empty()) {
+        return;
+    }
+    Node& callee = *n.children[0];
+    Node* name = &callee;
+    if (callee.kind == NodeKind::TemplateId) {
+        if (callee.children.empty() || !callee.children[0]) return;
+        name = callee.children[0].get();
+    }
+    if (name->kind != NodeKind::NameRef || name->resolved_decl
+        || is_global_qualified_name(*name)) {
+        return;
+    }
+    LookupRequest req;
+    req.path = {name->text};
+    req.from_scope = const_cast<Scope*>(def_scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (res.is_ambiguous) return;
+    // Name lookup finds the template, never its specializations
+    // ([temp.spec]/5): the instances this TU already materialised
+    // (`declval<Vec&>`, filed in the same scope under the same name
+    // with `is_specialization` set) are not further candidates.
+    const Declaration* only = nullptr;
+    for (const Declaration* cd : res.candidates) {
+        if (!cd || cd->is_specialization) continue;
+        if (only) return;                 // an overload set: the picker's
+        only = cd;
+    }
+    if (!only || only->kind != DeclKind::Function || !only->ast_node) return;
+    name->resolved_decl = const_cast<Declaration*>(only);
+    n.resolved_decl = const_cast<Declaration*>(only);
+}
+}  // namespace
+
+void bind_zero_arg_calls_at_definition(Node& n, const Scope* def_scope,
+                                       const SymbolTable& st) {
+    bind_zero_arg_calls_walk(n, def_scope, st, /*unevaluated=*/false);
+}
+
+namespace {
+
 NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                                           SymbolTable& st,
                                           int depth) {
@@ -2961,6 +3048,9 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     } cleaner{tid_owned_raw};
     SubstitutionResult sub = substitute(*ad.children[1], mapping, pack_map);
     if (!sub.ok || !sub.tree) return nullptr;
+    if (d->owning_scope) {
+        bind_zero_arg_calls_at_definition(*sub.tree, d->owning_scope, st);
+    }
     // Reduce qname-member shapes: the typical alias-template
     // body is `typename Cls<T>::type` and the substituted result
     // is `typename Cls<concrete>::type`, which

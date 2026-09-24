@@ -1,0 +1,32 @@
+// c6f4 (#1496 family 4) — `auto*` deduced from a call whose declared
+// return type is `decltype(expr)` over the callee's own parameter
+// (`std::begin(c) -> decltype(c.begin())`): the call's type is the
+// type the decltype DENOTES, so the pointer shape is there to deduce.
+struct Vec {
+    int* p;
+    int* begin() { return p; }
+    const int* begin() const { return p; }
+};
+namespace ns {
+template<class C> auto begin(C& c) -> decltype(c.begin()) { return c.begin(); }
+}
+int pick(long) { return 2; }
+int pick(int) { return 1; }
+int cpick(int*) { return 2; }
+int cpick(const int*) { return 1; }
+int main() {
+    int a[3] = {10, 20, 30};
+    Vec v{a};
+    auto* b = ns::begin(v);
+    // 50: `*b` is an `int`
+    if (pick(*b) != 1) return 50;
+    // 51: and reads the first element
+    if (*b != 10) return 51;
+    const Vec cv{a + 1};
+    auto* cb = ns::begin(cv);
+    // 52: through a const receiver the const overload's `const int*`
+    if (cpick(cb) != 1) return 52;
+    // 53: which points at the second element
+    if (*cb != 20) return 53;
+    return 42;
+}

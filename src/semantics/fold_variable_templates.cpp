@@ -6,6 +6,7 @@
 #include "semantics/declaration.h"
 #include "semantics/default_args.h"
 #include "semantics/fold_constants.h"
+#include "semantics/instantiate.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
@@ -388,7 +389,7 @@ struct TargetMaps {
     // call `select_specialization`. Null disables the spec-picker
     // step — the fold then collapses through the primary template
     // directly, as the pre-spec-picker version of this pass did.
-    const SymbolTable* st = nullptr;
+    SymbolTable* st = nullptr;
 };
 
 // First pass — type_aliases only. The class-template classifier
@@ -1565,6 +1566,14 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     if (!sub.ok || !sub.tree) {
         return nullptr;
     }
+    // c6f4 — the copy leaves the alias's definition context here; bind
+    // its argument-less dependent calls first (instantiate.h,
+    // `bind_zero_arg_calls_at_definition` — the same step the
+    // instantiator's own alias expander takes).
+    if (maps.st && head_decl && head_decl->owning_scope) {
+        bind_zero_arg_calls_at_definition(*sub.tree, head_decl->owning_scope,
+                                          *maps.st);
+    }
     sub.tree->start_loc = tid.start_loc;
     sub.tree->end_loc = tid.end_loc;
     return std::move(sub.tree);
@@ -1978,7 +1987,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
 
 }  // namespace
 
-void fold_variable_templates(Node& root, const SymbolTable* st) {
+void fold_variable_templates(Node& root, SymbolTable* st) {
     TargetMaps maps;
     maps.st = st;
     collect_type_aliases(root, maps);
@@ -2004,7 +2013,7 @@ void fold_variable_templates(Node& root, const SymbolTable* st) {
 
 void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
-                                 const SymbolTable* st) {
+                                 SymbolTable* st) {
     TargetMaps maps;
     maps.st = st;
     // Same two-phase collection as above (aliases first — the class-

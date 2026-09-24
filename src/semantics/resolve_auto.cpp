@@ -637,6 +637,24 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
                && inferred->children.size() == 1) {
             inferred = std::move(inferred->children[0]);
         }
+        // c6f4 (#1496 family 4) — an alias is not a type
+        // ([dcl.typedef]/2): `auto* b = std::begin(v);` infers the
+        // container's `iterator`, a member alias of `T*`, and the
+        // `T*` pattern must see the pointer it names. Peeled through
+        // the same chase `infer_type` uses; a non-alias is untouched.
+        if (inferred && inferred->kind != NodeKind::PointerType) {
+            const Node* un = peel_type_alias_chain(inferred.get(), st,
+                                                   scope, reg);
+            while (un && un != inferred.get()
+                   && un->kind == NodeKind::QualifiedType
+                   && un->children.size() == 1 && un->children[0]) {
+                un = un->children[0].get();
+            }
+            if (un && un != inferred.get()
+                && un->kind == NodeKind::PointerType) {
+                inferred = deep_copy(*un);
+            }
+        }
         if (inferred && inferred->kind == NodeKind::PointerType
             && !inferred->children.empty()) {
             inferred = std::move(inferred->children[0]);

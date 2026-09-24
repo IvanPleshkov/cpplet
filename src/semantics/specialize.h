@@ -44,6 +44,6 @@ struct SpecMatch {
 //
 // When multiple specs match, the unique most-specialised wins via
 // `patterns_more_specialized`. If no unique winner → empty result.
-SpecMatch select_specialization(const SymbolTable& st,
+SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args);

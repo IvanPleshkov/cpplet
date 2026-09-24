@@ -34,7 +34,7 @@ namespace semantics {
 // `tuple_size<Wrap>`, …) win over the primary's default. Null `st`
 // keeps the legacy primary-only path for dump pipelines that don't
 // construct a SymbolTable.
-void fold_variable_templates(Node& root, const SymbolTable* st = nullptr);
+void fold_variable_templates(Node& root, SymbolTable* st = nullptr);
 
 // Same rewrite, but with the target declarations taken from
 // `decl_sources` instead of from `subtree` itself.
@@ -53,6 +53,6 @@ void fold_variable_templates(Node& root, const SymbolTable* st = nullptr);
 // would miss that registry and always fold through the primary.
 void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
-                                 const SymbolTable* st = nullptr);
+                                 SymbolTable* st = nullptr);
 
 }  // namespace semantics

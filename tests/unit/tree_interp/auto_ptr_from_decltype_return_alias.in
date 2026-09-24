@@ -1,0 +1,38 @@
+// c6f4 (#1496 family 4) — `auto* b = ns::begin(v)` over a CLASS
+// TEMPLATE container whose `begin()` returns a member ALIAS of `T*`
+// (the std::begin / std::vector shape): the callee's `decltype(c.
+// begin())` is typed against the instance, and the `T*` pattern sees
+// through the alias ([dcl.typedef]/2).
+template<class T> struct Vec {
+    using pointer = T*;
+    using const_pointer = const T*;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+    T* p;
+    iterator begin() { return p; }
+    const_iterator begin() const { return p; }
+};
+namespace ns {
+template<class C> constexpr auto begin(C& c) -> decltype(c.begin()) { return c.begin(); }
+template<class C> constexpr auto begin(const C& c) -> decltype(c.begin()) { return c.begin(); }
+}
+int pick(long) { return 2; }
+int pick(int) { return 1; }
+int cpick(int*) { return 2; }
+int cpick(const int*) { return 1; }
+int main() {
+    int a[3] = {10, 20, 30};
+    Vec<int> v{a};
+    auto* b = ns::begin(v);
+    // 50: `*b` is an `int`
+    if (pick(*b) != 1) return 50;
+    // 51: reading the first element
+    if (*b != 10) return 51;
+    const Vec<int> cv{a + 2};
+    auto* cb = ns::begin(cv);
+    // 52: the const overload's `const_iterator` = `const int*`
+    if (cpick(cb) != 1) return 52;
+    // 53: pointing at the third element
+    if (*cb != 30) return 53;
+    return 42;
+}

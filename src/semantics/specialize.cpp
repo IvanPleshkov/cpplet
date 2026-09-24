@@ -9,6 +9,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
+#include "semantics/instantiate.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -24,6 +25,7 @@ const Scope* class_scope_of(const Declaration& cls);
 // than included for the same reason as `class_scope_of` above, and
 // exactly as canonical_name.cpp declares it.
 bool template_arg_is_default_filled(const Node& arg);
+
 
 namespace {
 
@@ -600,7 +602,7 @@ std::vector<const Node*> completed_spec_args(const Declaration& primary,
     return args;
 }
 
-bool try_match_spec(const SymbolTable& st,
+bool try_match_spec(SymbolTable& st,
                     const Declaration& primary,
                     const Declaration& spec,
                     const std::vector<const Node*>& requested_args,
@@ -763,6 +765,26 @@ bool try_match_spec(const SymbolTable& st,
     // pick previously disagreed, which is why a missed spec was
     // silent rather than a missing symbol.
     auto reduce_arg_once = [&](const Node& a) -> const Node* {
+        // c6f4 (#1496 family 4) — FIRST the reduction the registry
+        // KEY applies at every argument position (`alias_reduce_hook`,
+        // instantiate.cpp: an alias-template-id, a `decltype(expr)` of
+        // any non-dependent operand via #1203's `infer_decltype_type`,
+        // a plain alias naming a class-template-id), THEN the older
+        // one-hop legs below. With only those, `iterator_traits<
+        // iterator_t<V>>` / `iterator_traits<decltype(ranges::begin(
+        // declval<V&>()))>` was KEYED `iterator_traits<int*, void>`
+        // but matched no `iterator_traits<T*>` partial spec — the
+        // alias-template-id and the compound `decltype` have no
+        // one-hop form — so the instance body came from the empty
+        // PRIMARY and `difference_type` (hence every `range_
+        // difference_t<V>`) went untyped. Key and pick now reduce the
+        // argument through one function. Still additive: this runs
+        // only after the direct match failed.
+        if (NodePtr t = alias_reduce_hook(st)(a)) {
+            const Node* raw = t.get();
+            out.mapping_storage.push_back(std::move(t));
+            return raw;
+        }
         if (const Node* t = decltype_declared_type(a)) return t;
         if (const Node* t = peel_alias_once(a)) return t;
         // A non-type argument written as a constant EXPRESSION.
@@ -1031,7 +1053,7 @@ bool try_match_spec(const SymbolTable& st,
 
 }  // namespace
 
-SpecMatch select_specialization(const SymbolTable& st,
+SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args) {
     SpecMatch none;

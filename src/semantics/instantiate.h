@@ -258,6 +258,19 @@ void reduce_alias_types_deep(NodePtr& n, SymbolTable& st);
 // takes a partially reduced qualified-name member too.
 void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st);
 
+// c6f4 (#1496 family 4) — [temp.dep.candidate]'s definition-context
+// half for an ALIAS TEMPLATE expansion: in `n` (a copy of the alias's
+// type-id about to leave `def_scope`), pin every still-unbound
+// unqualified callee of an ARGUMENT-LESS call (`declval<T&>()`) that
+// ordinary lookup from `def_scope` resolves to exactly one function
+// template / function — no arguments, so ADL adds nothing and this is
+// the whole answer — within an unevaluated `decltype` operand, where
+// only its TYPE is asked. Everything else is left for the picker. Called by
+// both alias expanders (instantiate.cpp, fold_variable_templates.cpp).
+struct Scope;
+void bind_zero_arg_calls_at_definition(Node& n, const Scope* def_scope,
+                                       const SymbolTable& st);
+
 // Pretty-print the registry: `== Instance: <name> ==` for successful
 // instances, then `== Pruned: <name> ==` blocks for those rejected
 // by SFINAE-shape detection. The pruned trees ARE printed so the

@@ -1893,12 +1893,20 @@ const Declaration* addressed_member_decl(const Node& operand) {
 
 }  // namespace
 
+// c6f4 — see deduce.h.
+const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
+                                  const Scope* scope,
+                                  const InstanceRegistry* registry) {
+    return peel_alias_by_name(t, st, scope, registry);
+}
+
 // #1203 — see deduce.h. The ONE place that answers "what type does
 // this `decltype(expr)` denote", shared by the registry-key reduction
 // (instantiate.cpp) and the IR type lowerer (lower_type.cpp).
 NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,
-                             const Scope* scope) {
+                             const Scope* scope,
+                             const InstanceRegistry* registry) {
     if (decltype_expr.kind != NodeKind::DecltypeExpr) return nullptr;
     if (decltype_expr.children.size() != 1 || !decltype_expr.children[0]) {
         return nullptr;
@@ -1918,7 +1926,7 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
            && inner->children[0]) {
         inner = inner->children[0].get();
     }
-    NodePtr ty = infer_type(*inner, st, scope);
+    NodePtr ty = infer_type(*inner, st, scope, registry);
     // A `decltype` operand inside a SUBSTITUTED instance body was
     // copied from wherever the use site wrote it — `array<decltype
     // (p.i), 3>` puts `p`, a local of `main`, inside `array`'s class
@@ -1932,7 +1940,7 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // (tests/unit/tree_interp/chained_user_assignment_uses_implicit_
     // copy), because arguments that used to reach `rank_args_vec`
     // untyped suddenly ranked.
-    if (!ty && scope) ty = infer_type(*inner, st, nullptr);
+    if (!ty && scope) ty = infer_type(*inner, st, nullptr, registry);
     // A bare name whose declaration `infer_type` could not reach (no
     // scope, no usable type slot) still has its declared type hanging
     // off the pin `mark_dependent_names` left.
@@ -2527,6 +2535,42 @@ NodePtr infer_type(const Node& expr,
                      || fn.kind == NodeKind::FuncDecl)
                     && !fn.children.empty()) {
                     NodePtr ret = resolved_return_type(*callee_decl, fn);
+                    // c6f4 (#1496 family 4) — a declared return type
+                    // `decltype(expr)` ([dcl.type.decltype]/1) denotes
+                    // the type of `expr`, and `expr` belongs to the
+                    // CALLEE's declaration (`template<class C> auto
+                    // begin(C& c) -> decltype(c.begin())`): its names
+                    // are the callee's parameters, which no scope of
+                    // the CALL SITE can see — so the one authority
+                    // answers it here, scope-less, from the pins the
+                    // callee's (instance) declaration carries. Handed
+                    // back verbatim, the spelling reached the caller's
+                    // deduction as an opaque `decltype` node: `auto b
+                    // = std::begin(v);` lowered it late, but `auto* b`
+                    // ([dcl.spec.auto.deduct] against `P*`) found no
+                    // pointer shape and `b` stayed untyped. A
+                    // type-dependent operand (the template primary's
+                    // own `C&`) is refused inside, as for every key.
+                    if (ret && ret->kind == NodeKind::DecltypeExpr
+                        && !callee_decl->is_template) {
+                        if (NodePtr denoted =
+                                infer_decltype_type(*ret, st, nullptr,
+                                                    registry)) {
+                            std::function<bool(const Node&)> open_slot =
+                                [&](const Node& t) -> bool {
+                                    if (t.is_dependent) return true;
+                                    if (t.kind == NodeKind::BuiltinType
+                                        && t.keyword_id == KeywordId::Auto) {
+                                        return true;
+                                    }
+                                    for (const auto& c : t.children) {
+                                        if (c && open_slot(*c)) return true;
+                                    }
+                                    return false;
+                                };
+                            if (!open_slot(*denoted)) ret = std::move(denoted);
+                        }
+                    }
                     // When the callee is a function template, the
                     // raw return type still mentions the template's
                     // params (`T&&` for `std::move<T>`, etc.). Run

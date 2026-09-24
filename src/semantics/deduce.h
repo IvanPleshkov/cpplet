@@ -66,9 +66,20 @@ NodePtr infer_type(const Node& expr,
 // and a `double` shared one key — one body, one `static`, one counter.
 //
 // `scope` may be null; the pinned `resolved_decl` answers then.
+// c6f4 — the alias peel `infer_type` uses (`peel_alias_by_name`):
+// follows a type spelling through its alias chain — the node's own
+// pin first, then name lookup, member-type paths through the named
+// class's (instance) scope — to the shape it stands for. Never peels
+// pointer / reference / cv wrappers. Returns `t` itself when it is
+// not an alias, null for a null `t`.
+const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
+                                  const Scope* scope,
+                                  const InstanceRegistry* registry);
+
 NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,
-                             const Scope* scope);
+                             const Scope* scope,
+                             const InstanceRegistry* registry = nullptr);
 
 // The class Declaration a TYPE node names, after peeling reference /
 // cv wrappers and any alias chain: a plain / qualified name resolves

@@ -1,0 +1,29 @@
+// c6f4 (#1496 family 4) — an alias template's argument-less dependent
+// call (`declval<T&>()`) is looked up where the ALIAS was defined, not
+// at the namespace-foreign use site.
+template<class T, class = void> struct traits {};
+template<class T> struct traits<T*> { using diff = long; };
+struct Vec { int* p; int* begin() { return p; } };
+namespace rg {
+template<class T> T&& declval();
+template<class T> using it_t = decltype(declval<T&>().begin());
+template<class T> using diff_t = typename traits<it_t<T>>::diff;
+}
+int pick(int) { return 2; }
+int pick(long) { return 1; }
+template<class V> struct View {
+    rg::diff_t<V> n_;
+    View(rg::diff_t<V> n) : n_(n) {}
+    int which() const { return pick(n_); }
+};
+int main() {
+    View<Vec> w(2);
+    // 50: the member's type is `long`
+    if (w.which() != 1) return 50;
+    // 51: the value survived the constructor
+    if (w.n_ != 2) return 51;
+    rg::diff_t<Vec> d = 3;
+    // 52: at a use site outside the alias's namespace
+    if (pick(d) != 1) return 52;
+    return 42;
+}

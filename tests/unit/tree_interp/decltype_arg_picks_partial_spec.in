@@ -1,0 +1,19 @@
+// c6f4 (#1496 family 4) — a `decltype(expr)` template argument picks
+// the same partial specialization the instance is KEYED under.
+template<class T, class = void> struct traits { static int id() { return 1; } };
+template<class T> struct traits<T*> { using diff = long; static int id() { return 2; } };
+struct Vec { int* p; int* begin() { return p; } };
+template<class T> T&& declval();
+template<class T> using it_t = decltype(declval<T&>().begin());
+int pick(long) { return 1; }
+int pick(int) { return 2; }
+int main() {
+    // 50: decltype of a member call — traits<int*> is the T* spec
+    if (traits<decltype(declval<Vec&>().begin())>::id() != 2) return 50;
+    // 51: the same through an alias template
+    if (traits<it_t<Vec>>::id() != 2) return 51;
+    // 52: its member alias exists and is `long`
+    traits<it_t<Vec>>::diff d = 3;
+    if (pick(d) != 1) return 52;
+    return 42;
+}
