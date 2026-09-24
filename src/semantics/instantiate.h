@@ -403,6 +403,21 @@ Declaration* instantiate_on_demand(
     int depth = 1,
     int max_depth = 1024);
 
+// c6f4b — the instance `instantiate_on_demand(template_decl, mapping,
+// pack_mapping, outer_class_inst, …)` WOULD return, if it is already in
+// the registry; null otherwise (and for a still-dependent mapping).
+// Never files anything: the key is computed by the same code that
+// files it, and the lookup stops before the cache-miss path. For
+// callers that only INFER (`infer_type`), where materialising would
+// break the #854 rule.
+const Declaration* find_existing_instance(
+    const Node& template_decl,
+    const SubstitutionMap& mapping,
+    const SubstitutionPackMap& pack_mapping,
+    const Declaration* outer_class_inst,
+    SymbolTable& st,
+    const InstanceRegistry& registry);
+
 // CB-183.c — Walk the registry for instances whose substituted bodies
 // reference further class / function templates that the batch
 // `instantiate_all` pass missed (because the missing references

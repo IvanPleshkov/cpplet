@@ -1,0 +1,37 @@
+// c6f4b r2 (R4a-a) — a function template DECLARED TWICE (the second
+// spelling its return through an alias template, as std does with
+// `declval` in <utility> and <type_traits>) is ONE entity
+// ([basic.def]/1, [temp.alias]/2). An alias template whose type-id
+// calls it with no arguments inside `decltype` must bind that call at
+// its definition, where lookup finds both declarations; before, two
+// Declarations counted as an overload set, the call stayed unbound,
+// and the alias denoted no type from `main`.
+template<class T, class = void> struct traits {};
+template<class T> struct traits<T*> { using diff = long; };
+namespace lib {
+template<class T> struct ref { using type = T&&; };
+template<class T> using ref_t = typename ref<T>::type;
+template<class T> typename ref<T>::type declval() noexcept;
+template<class T> ref_t<T> declval() noexcept;
+struct begin_fn {
+    template<class R> auto operator()(R&& r) const { return r.begin(); }
+};
+inline constexpr begin_fn begin{};
+template<class R> using it_t = decltype(lib::begin(declval<R&>()));
+template<class R> using diff_t = typename traits<it_t<R>>::diff;
+}
+struct Vec { int* p; int* begin() { return p; } };
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+int main() {
+    int a[3] = {7, 8, 9};
+    Vec v{a};
+    auto it = lib::begin(v);
+    lib::diff_t<Vec> n = 2;
+    // 50: `diff_t<Vec>` is `long`
+    if (pick(n) != 2) return 50;
+    lib::it_t<Vec> i = it;
+    // 51: `it_t<Vec>` is `int*`
+    if (*i != 7) return 51;
+    return 42;
+}

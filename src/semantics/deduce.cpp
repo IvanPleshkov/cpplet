@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace {
@@ -1893,6 +1895,90 @@ const Declaration* addressed_member_decl(const Node& operand) {
 
 }  // namespace
 
+// c6f4b — the value category [temp.deduct.call]/3 reads for a
+// forwarding-reference parameter. `is_lvalue_expr_shape` judges a call
+// by its callee's DECLARED return slot through the pin
+// ([expr.call]/14: an lvalue iff the result type is an lvalue
+// reference); a call pinned to a function TEMPLATE — `declval<V&>()`
+// in an alias template's type-id copied out of its definition context,
+// bound there to the template, not to an instance — declares `T&&`,
+// and only the SUBSTITUTED result type says `V&`. `inferred` is
+// `infer_type`'s answer for that call, which IS the substituted
+// return type (the pinned-function arm deduces and substitutes it), so
+// an lvalue-reference answer makes the call an lvalue. Every other
+// shape keeps the shape predicate's answer.
+static bool arg_is_lvalue_for_deduction(const Node& arg,
+                                        const Node& inferred) {
+    if (value_category::is_lvalue_expr_shape(arg)) return true;
+    return arg.kind == NodeKind::CallExpr
+        && inferred.kind == NodeKind::ReferenceType
+        && inferred.punct_id == PunctuatorId::Amp;
+}
+
+// c6f4b r2 — cost of the call-through-object arm of `infer_type`.
+// The arm (collector + `pick_best` + the registry probe + a re-infer)
+// is asked the SAME question thousands of times per TU: the key hook
+// and the IR type lowerer re-expand one alias-template type-id
+// (`iterator_t<V>`) into a fresh transient copy at every spelling,
+// 265 distinct call sites answered ~8900 times on
+// tests/std/ranges/take_drop_view. Two cuts, neither of which may
+// change an answer:
+//   * a TYPE-DEPENDENT argument makes the call type-dependent
+//     ([temp.dep.expr]/3) — no `operator()` can be selected, so the
+//     arm answers nothing before collecting;
+//   * a POSITIVE answer is memoised on the exact inputs the picker
+//     reads: the object (Variable), the callee as written, and per
+//     argument its inferred type (structurally, pins included) and
+//     the value category deduction reads — plus the scope, the symbol
+//     table, the registry and the registry's SIZE (a later instance
+//     can only turn "no answer" into an answer, so negative answers
+//     are never stored). An argument with no inferred type is not
+//     memoised at all.
+static bool c6f4b_any_dependent(const Node& t) {
+    if (t.is_dependent) return true;
+    for (const auto& c : t.children) {
+        if (c && c6f4b_any_dependent(*c)) return true;
+    }
+    return false;
+}
+
+static void c6f4b_append_shape(const Node& t, std::string& out) {
+    out += std::to_string(static_cast<int>(t.kind));
+    out += ',';
+    out += std::to_string(static_cast<int>(t.keyword_id));
+    out += ',';
+    out += std::to_string(static_cast<int>(t.punct_id));
+    out += ',';
+    out += std::to_string(static_cast<unsigned long long>(t.type_modifiers));
+    out += ',';
+    out += std::to_string(static_cast<long long>(t.int_value));
+    out += ',';
+    out += std::to_string(reinterpret_cast<std::uintptr_t>(t.resolved_decl));
+    out += ',';
+    out += t.text;
+    out += '(';
+    for (const auto& c : t.children) {
+        if (c) c6f4b_append_shape(*c, out);
+        else out += '-';
+        out += ';';
+    }
+    out += ')';
+}
+
+struct C6f4bObjectCallMemo {
+    const SymbolTable* st = nullptr;
+    std::unordered_map<std::string, NodePtr> answers;
+};
+
+static C6f4bObjectCallMemo& c6f4b_object_call_memo(const SymbolTable& st) {
+    static thread_local C6f4bObjectCallMemo memo;
+    if (memo.st != &st) {
+        memo.answers.clear();
+        memo.st = &st;
+    }
+    return memo;
+}
+
 // c6f4 — see deduce.h.
 const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
                                   const Scope* scope,
@@ -2982,6 +3068,151 @@ NodePtr infer_type(const Node& expr,
                     }
                 }
             }
+            // c6f4b (#1496 family 4) — a call THROUGH an OBJECT of CLASS
+            // type ([over.call.object]): a CPO / niebloid
+            // (`ranges::begin(declval<V&>())`), a function object, a
+            // lambda variable. The resolver re-pins such a call to the
+            // selected `operator()` (resolve_callee's callable-object
+            // arm) — but only on trees `resolve_overloads` walks. A
+            // `decltype` expanded TRANSIENTLY (an alias template's
+            // type-id copied by lower_type / the key hook:
+            // `iterator_t<V> = decltype(ranges::begin(declval<V&>()))`)
+            // keeps the name-lookup pin on the VARIABLE, every branch
+            // above answers only for a pinned function, and
+            // `range_difference_t<vector<int>>` members lowered untyped.
+            //
+            // DESIGN (c6f4b option 1, chosen over expanding alias ids in
+            // instance bodies before the resolve walk): the type of a
+            // call is the callee's return type, and answering it is
+            // this function's job, from the same candidate set and the
+            // same picker the resolver uses —
+            // `call_operator_for_object_call` (overload.cpp) is the
+            // resolver's own collector + `pick_best`, and a template
+            // winner answers only through the instance ALREADY filed
+            // for its key (never materialised here, #854). Option 2
+            // would have re-spelled every instance body and moved keys;
+            // this moves none. The picked declaration then goes through
+            // the pinned-function branch above, recursively, as if the
+            // resolver had pinned it.
+            if (expr.kind == NodeKind::CallExpr
+                && expr.children.size() >= 2
+                && expr.children[0] && expr.children[1]
+                && expr.children[1]->kind == NodeKind::ArgList) {
+                const Node& callee_n = *expr.children[0];
+                const Declaration* var = nullptr;
+                if (expr.resolved_decl
+                    && expr.resolved_decl->kind == DeclKind::Variable) {
+                    var = expr.resolved_decl;
+                } else if (!expr.resolved_decl) {
+                    const Node* leaf = &callee_n;
+                    if (leaf->kind == NodeKind::QualifiedName
+                        && !leaf->resolved_decl
+                        && !leaf->children.empty()
+                        && leaf->children.back()) {
+                        leaf = leaf->children.back().get();
+                    }
+                    if ((leaf->kind == NodeKind::NameRef
+                         || leaf->kind == NodeKind::QualifiedName)
+                        && leaf->resolved_decl
+                        && leaf->resolved_decl->kind == DeclKind::Variable) {
+                        var = leaf->resolved_decl;
+                    }
+                }
+                // c6f4b r2 — the dependent-argument cut and the memo:
+                // see `c6f4b_object_call_memo`.
+                bool dependent_call = false;
+                bool memo_ok = true;
+                std::string memo_key;
+                if (var) {
+                    memo_key += std::to_string(
+                        reinterpret_cast<std::uintptr_t>(var));
+                    memo_key += '|';
+                    memo_key += std::to_string(
+                        reinterpret_cast<std::uintptr_t>(scope));
+                    memo_key += '|';
+                    memo_key += std::to_string(
+                        reinterpret_cast<std::uintptr_t>(registry));
+                    memo_key += '|';
+                    memo_key += std::to_string(
+                        registry ? registry->entries().size() : 0);
+                    memo_key += '|';
+                    c6f4b_append_shape(callee_n, memo_key);
+                    for (const auto& c : expr.children[1]->children) {
+                        if (!c) { memo_ok = false; continue; }
+                        if (c6f4b_any_dependent(*c)) {
+                            dependent_call = true;
+                            break;
+                        }
+                        NodePtr at = infer_type(*c, st, scope, registry);
+                        if (!at) { memo_ok = false; continue; }
+                        if (c6f4b_any_dependent(*at)) {
+                            dependent_call = true;
+                            break;
+                        }
+                        memo_key += '|';
+                        memo_key += arg_is_lvalue_for_deduction(*c, *at)
+                                        ? 'L' : 'R';
+                        memo_key += std::to_string(static_cast<int>(c->kind));
+                        c6f4b_append_shape(*at, memo_key);
+                    }
+                    if (dependent_call) var = nullptr;
+                }
+                if (var && memo_ok) {
+                    auto& memo = c6f4b_object_call_memo(st).answers;
+                    auto hit = memo.find(memo_key);
+                    if (hit != memo.end()) return deep_copy(*hit->second);
+                }
+                if (var) {
+                    std::vector<const Node*> call_args;
+                    for (const auto& c : expr.children[1]->children) {
+                        call_args.push_back(c.get());
+                    }
+                    if (const Declaration* op = call_operator_for_object_call(
+                            *var, call_args, st, scope, registry)) {
+                        if (op->ast_node
+                            && (op->ast_node->kind == NodeKind::FuncDef
+                                || op->ast_node->kind == NodeKind::FuncDecl)
+                            && !op->ast_node->children.empty()) {
+                            Node repinned;
+                            repinned.kind = NodeKind::CallExpr;
+                            repinned.start_loc = expr.start_loc;
+                            repinned.end_loc = expr.end_loc;
+                            repinned.resolved_decl = op;
+                            repinned.children.push_back(deep_copy(callee_n));
+                            repinned.children.push_back(
+                                deep_copy(*expr.children[1]));
+                            // An instance whose `auto` return was never
+                            // deduced still spells `auto`: that is no
+                            // answer, and a wrong answer written into an
+                            // `auto` slot is permanent.
+                            std::function<bool(const Node&)> open_slot =
+                                [&](const Node& t) -> bool {
+                                    if (t.is_dependent) return true;
+                                    if (t.kind == NodeKind::BuiltinType
+                                        && t.keyword_id == KeywordId::Auto) {
+                                        return true;
+                                    }
+                                    if (t.kind == NodeKind::DecltypeExpr) {
+                                        return true;
+                                    }
+                                    for (const auto& c : t.children) {
+                                        if (c && open_slot(*c)) return true;
+                                    }
+                                    return false;
+                                };
+                            NodePtr ret = infer_type(repinned, st, scope,
+                                                     registry);
+                            if (ret && !open_slot(*ret)) {
+                                if (memo_ok) {
+                                    c6f4b_object_call_memo(st)
+                                        .answers[memo_key] = deep_copy(*ret);
+                                }
+                                return ret;
+                            }
+                        }
+                    }
+                }
+            }
             // Built-in subscript: `arr[i]` / `ptr[i]` yields the
             // element type of the array / pointer's pointee. Used by
             // `decltype(auto)` value-category preservation and
@@ -3663,6 +3894,56 @@ NodePtr infer_type(const Node& expr,
                 }
                 if (!base) return nullptr;
             }
+            // c6f4b r2 (R4b) — a receiver typed by a CONCRETE
+            // `Cls<args>::member` qualified name or an alias-template
+            // id: the call `declval<V&>()` answers its callee's
+            // declared return with the template arguments put in
+            // (`typename add_rvalue_reference<vector<int>&>::type`,
+            // or `add_rvalue_reference_t<vector<int>&>` for the other
+            // std declaration). That IS the type ([temp.alias]/2, and
+            // the member alias of a concrete specialization), but the
+            // class-scope lookup below needs the CLASS it denotes, so
+            // `decltype(declval<V&>().begin())` found no `begin` and
+            // every member typed through it lowered untyped. Reduce it
+            // through the engine's own two reducers — the member-alias
+            // leg the registry key uses (`reduce_member_alias_for_key`,
+            // no registry, no materialisation) and the alias-template
+            // expander (`try_reduce_alias_template_id`) — then peel
+            // the reference / cv / pointer the answer carries exactly
+            // as for a written receiver type. A dependent or
+            // non-total reduction answers null and the receiver is
+            // left as it was.
+            NodePtr reduced_recv;
+            for (int hop = 0; hop < 4 && base; ++hop) {
+                NodePtr r;
+                if (base->kind == NodeKind::QualifiedName) {
+                    r = reduce_member_alias_for_key(*base, st);
+                } else if (base->kind == NodeKind::TemplateId) {
+                    r = try_reduce_alias_template_id(*base, st);
+                }
+                if (!r) break;
+                reduced_recv = std::move(r);
+                base = reduced_recv.get();
+                while (base
+                       && (base->kind == NodeKind::ReferenceType
+                           || base->kind == NodeKind::QualifiedType)
+                       && !base->children.empty()) {
+                    base = base->children[0].get();
+                }
+                if (base && !arrow_consumed
+                    && base->kind == NodeKind::PointerType
+                    && !base->children.empty()) {
+                    base = base->children[0].get();
+                    arrow_consumed = true;
+                    while (base
+                           && (base->kind == NodeKind::ReferenceType
+                               || base->kind == NodeKind::QualifiedType)
+                           && !base->children.empty()) {
+                        base = base->children[0].get();
+                    }
+                }
+            }
+            if (!base) return nullptr;
             // CB-125: peel using-alias chain when the base is a
             // NameRef bound to a UsingAliasDecl whose target is a
             // TemplateId. This handles the `using Node =
@@ -6323,11 +6604,11 @@ bool deduce_template_args(const Node& template_decl,
 
         NodePtr inferred = infer_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
+        const bool arg_is_lvalue =
+            arg_is_lvalue_for_deduction(*call_args.children[i], *inferred);
         inferred = adjust_arg_for_param(
             *call_args.children[i], std::move(inferred), &param_type,
             st, scope);
-        const bool arg_is_lvalue =
-            value_category::is_lvalue_expr_shape(*call_args.children[i]);
         if (!deduce_pattern(param_type, *inferred, type_param_names,
                              out_mapping, owned_storage, arg_is_lvalue,
                              /*strict_partial_spec=*/false,
@@ -6420,6 +6701,8 @@ bool deduce_template_args(const Node& template_decl,
             const Node& call_arg = *call_args.children[i];
             NodePtr inferred = infer_type(call_arg, st, scope);
             if (!inferred) return false;
+            const bool elem_is_lvalue =
+                arg_is_lvalue_for_deduction(call_arg, *inferred);
             // `pd.children[0]` is the pack's written parameter type —
             // `Args...` / `Args&&...` / `const Args&...`. Its referent
             // is always the pack's template NameRef, never an array
@@ -6445,7 +6728,7 @@ bool deduce_template_args(const Node& template_decl,
                     arg_for_bound = arg_for_bound->children[0].get();
                 }
                 NodePtr bound;
-                if (value_category::is_lvalue_expr_shape(call_arg)) {
+                if (elem_is_lvalue) {
                     auto rt = std::make_unique<Node>();
                     rt->kind = NodeKind::ReferenceType;
                     rt->punct_id = PunctuatorId::Amp;

@@ -1,0 +1,26 @@
+template<class T, class = void> struct traits {};
+template<class T> struct traits<T*> { using diff = long; };
+struct Vec { int* p; int* begin() { return p; } };
+template<class T> T&& declval();
+namespace rg {
+struct begin_fn {
+    template<class R> auto operator()(R&& r) const { return r.begin(); }
+};
+inline constexpr begin_fn begin{};
+template<class R> using diff_t = typename traits<decltype(rg::begin(declval<R&>()))>::diff;
+}
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+template<class V> struct View {
+    V base_;
+    rg::diff_t<V> n_;
+    int which() { return pick(n_); }
+};
+int main() {
+    int a[3] = {7, 8, 9};
+    Vec v{a};
+    auto it = rg::begin(v);
+    View<Vec> w{v, 2};
+    if (w.which() != 2) return 50;
+    return *it == 7 ? 42 : 51;
+}

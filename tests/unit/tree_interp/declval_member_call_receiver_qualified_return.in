@@ -1,0 +1,36 @@
+// c6f4b r2 (R4b) — `decltype(declval<V&>().size())` where `declval`'s
+// declared return is a qualified member of a class template
+// (`typename ref<T>::type`, the std/utility spelling) or an alias
+// template (`ref_t<T>`, the std/type_traits spelling). The call's
+// type is that CONCRETE qualified name / alias id; the member access
+// needs the class it denotes. Before: the receiver was not reduced,
+// `size` was not found, the member lowered untyped and `pick` bound
+// to its first overload.
+namespace lib {
+template<class T> struct ref { using type = T&&; };
+template<class T> using ref_t = typename ref<T>::type;
+template<class T> typename ref<T>::type declval() noexcept;
+template<class T> struct other { using type = T&&; };
+template<class T> using other_t = typename other<T>::type;
+template<class T> other_t<T> dv2() noexcept;
+}
+struct Vec {
+    long n;
+    long size() const { return n; }
+};
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+template<class V> struct Box {
+    decltype(lib::declval<V&>().size()) a_;
+    decltype(lib::dv2<V&>().size()) b_;
+    int pa() { return pick(a_); }
+    int pb() { return pick(b_); }
+};
+int main() {
+    Box<Vec> b{3, 4};
+    // 50: the qualified-member return (`typename ref<T>::type`)
+    if (b.pa() != 2) return 50;
+    // 51: the alias-template return (`other_t<T>`)
+    if (b.pb() != 2) return 51;
+    return 42;
+}

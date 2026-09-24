@@ -534,7 +534,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // `decltype(sizeof(X))` and the other shape-specific arms
             // below still answer for operands the inference declines.
             if (NodePtr denoted = infer_decltype_type(t, st_,
-                                                       current_scope_)) {
+                                                       current_scope_, &reg_)) {
                 if (TypePtr it = lower_type(*denoted)) return it;
             }
             // `decltype(sizeof(X))` / `decltype(sizeof X)` lowers
@@ -2217,6 +2217,22 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         }
                         SubstitutionResult sr = substitute(
                             *ad.children[1], mapping, pack_mapping);
+                        // c6f4b r2 (R4a-b) — this is the THIRD
+                        // alias-template expander (beside
+                        // `try_reduce_alias_template_id` and
+                        // `try_inline_alias_template`): its copy
+                        // leaves the alias's definition context just
+                        // the same, so it binds the same argument-less
+                        // calls there (`declval<R&>()` in
+                        // `decltype(rg::begin(declval<R&>()))`) —
+                        // without it a member typed through the alias
+                        // in a class-template INSTANCE lowered untyped
+                        // while the same alias in `main` (reduced by
+                        // the engine) was typed.
+                        if (sr.ok && sr.tree && leaf_decl->owning_scope) {
+                            bind_zero_arg_calls_at_definition(
+                                *sr.tree, leaf_decl->owning_scope, st_);
+                        }
                         if (sr.ok && sr.tree) {
                             if (TypePtr peeled = lower_type(*sr.tree)) {
                                 return peeled;

@@ -1,0 +1,42 @@
+// c6f4b — a call through an object of CLASS type (a niebloid) inside a
+// `decltype` that an alias template expands only transiently: the
+// instance's member types must be typed from the `operator()`
+// specialisation the resolver already filed.
+template<class T, class = void> struct traits {};
+template<class T> struct traits<T*> { using diff = long; };
+template<class T> struct Vec {
+    using pointer = T*;
+    using iterator = pointer;
+    T* p;
+    iterator begin() { return p; }
+};
+template<class T> T&& declval();
+namespace rg {
+struct begin_fn {
+    template<class R> auto operator()(R&& r) const { return r.begin(); }
+};
+inline constexpr begin_fn begin{};
+template<class R> using iterator_t = decltype(rg::begin(declval<R&>()));
+template<class R> using diff_t = typename traits<iterator_t<R>>::diff;
+}
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+template<class V> struct View {
+    V base_;
+    rg::iterator_t<V> it_;
+    rg::diff_t<V> n_;
+    View(V v, rg::diff_t<V> n) : base_(v), it_(rg::begin(base_)), n_(n) {}
+    rg::iterator_t<V> first() { return it_; }
+    int which() { return pick(n_); }
+    int sz() { return (int)sizeof(n_); }
+};
+int main() {
+    int a[3] = {7, 8, 9};
+    Vec<int> v{a};
+    View<Vec<int>> w(v, 2);
+    if (w.n_ != 2) return 50;
+    if (*w.first() != 7) return 51;
+    if (w.which() != 2) return 52;      // n_ is `long`: pick(long)
+    if (w.sz() != (int)sizeof(long)) return 53;
+    return 42;
+}

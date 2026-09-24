@@ -16,9 +16,29 @@
 // `ScopeBuilder`; consulted by `lookup()` and `Resolver`. Callers should
 // not poke at the `scopes_` / `decls_` vectors directly — they exist for
 // ownership, not as a public API.
+class InstanceRegistry;
+
 class SymbolTable {
 public:
     SymbolTable();
+
+    // c6f4b — the pipeline's instance registry, READ-ONLY and
+    // non-owning, for the one inference path that has no registry
+    // parameter of its own: the registry-key reduction of a `decltype`
+    // template argument (instantiate.cpp `try_reduce_decltype_arg`,
+    // reached through the key hook). A call through an object of class
+    // type there (`decltype(ranges::begin(declval<V&>()))`) is typed by
+    // the `operator()` specialisation the resolver ALREADY filed
+    // (`find_existing_instance`) — a lookup, never a request, so the
+    // key engine still has no door through which it could file one
+    // (C-5a). Installed by `Compiler::run_pipeline` for the registry's
+    // lifetime; null everywhere else (the answer is then "untyped").
+    const InstanceRegistry* instance_registry() const {
+        return instance_registry_;
+    }
+    void set_instance_registry(const InstanceRegistry* r) {
+        instance_registry_ = r;
+    }
 
     Scope& root() { return *root_; }
     const Scope& root() const { return *root_; }
@@ -218,6 +238,7 @@ private:
     // reflection (used by sentinels like out-of-range
     // `nonstatic_data_member_at`). Real Declarations get ids ≥ 1.
     std::vector<const Declaration*> reflection_registry_{nullptr};
+    const InstanceRegistry* instance_registry_ = nullptr;
     std::unordered_map<const Declaration*, std::uint32_t>
         reflection_index_;
     // Side-index for builtin-type reflections — `^^int` / `^^bool` /

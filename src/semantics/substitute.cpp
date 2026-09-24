@@ -7,6 +7,11 @@
 
 namespace {
 
+// c6f4b r2 — how many `decltype` operands the current `walk` is inside
+// (an UNEVALUATED operand, [dcl.type.decltype]/1). Read only by the
+// Function-pin carry in `walk`.
+thread_local int g_unevaluated_depth = 0;
+
 // Find the pack-name referenced inside a `PackExpansion` pattern.
 // Returns the first dependent NameRef whose text is in
 // `pack_mapping`. Most patterns reference a single pack (`args...`,
@@ -499,10 +504,54 @@ NodePtr walk(const Node& subtree,
                 // block scope alike.
                 out->resolved_decl = subtree.resolved_decl;
                 break;
+            case DeclKind::Function:
+                // c6f4b r2 — an ARGUMENT-LESS non-member call inside a
+                // `decltype` operand: `declval<T&>()` in `decltype(
+                // ranges::begin(declval<T&>()))`. Its callee is fixed at
+                // the DEFINITION context — with no arguments ADL adds
+                // nothing ([temp.dep.candidate], [basic.lookup.argdep]
+                // /2), which is why `bind_zero_arg_calls_at_definition`
+                // pins it there — and an instance scope cannot redo
+                // that lookup: a class template outside `std` naming
+                // `std::iter_difference_t<std::ranges::iterator_t<V>>`
+                // got the expanded `decltype(ranges::begin(declval<
+                // V&>()))` copied into its instance with the pin
+                // dropped here, and re-resolution from the instance
+                // could not see `std::declval` (every
+                // `range_difference_t<V>` member of a view lowered
+                // untyped). Carried for exactly that shape:
+                // unevaluated, no arguments, a name callee (never a
+                // member call), and — the predicate above — a
+                // non-dependent entity owned outside every template.
+                // An EVALUATED call is still re-resolved at the
+                // instance, whose picker must choose and materialise
+                // the specialization it calls.
+                if (g_unevaluated_depth > 0
+                    && subtree.kind == NodeKind::CallExpr
+                    && subtree.children.size() >= 2
+                    && subtree.children[0] && subtree.children[1]
+                    && subtree.children[1]->kind == NodeKind::ArgList
+                    && subtree.children[1]->children.empty()
+                    && (subtree.children[0]->kind == NodeKind::NameRef
+                        || subtree.children[0]->kind == NodeKind::TemplateId
+                        || subtree.children[0]->kind
+                               == NodeKind::QualifiedName)) {
+                    out->resolved_decl = subtree.resolved_decl;
+                }
+                break;
             default:
                 break;
         }
     }
+    struct UnevaluatedDepthGuard {
+        bool on;
+        explicit UnevaluatedDepthGuard(bool o) : on(o) {
+            if (on) ++g_unevaluated_depth;
+        }
+        ~UnevaluatedDepthGuard() {
+            if (on) --g_unevaluated_depth;
+        }
+    } unevaluated_guard(subtree.kind == NodeKind::DecltypeExpr);
     out->children.reserve(subtree.children.size());
     const bool subtree_is_template_id = (subtree.kind == NodeKind::TemplateId);
     const bool subtree_is_type_shape = is_type_shape_parent(subtree.kind);

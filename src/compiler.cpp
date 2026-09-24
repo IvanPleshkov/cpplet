@@ -689,6 +689,15 @@ int Compiler::run_pipeline(Stage stop) {
     NodePtr root;
     SymbolTable st;
     InstanceRegistry registry;
+    // c6f4b — read-only view for the key hook's `decltype` reduction
+    // (see `SymbolTable::instance_registry`). `st` is declared first
+    // and so outlives `registry`; the guard clears the view before the
+    // registry goes away.
+    st.set_instance_registry(&registry);
+    struct InstanceRegistryViewGuard {
+        SymbolTable& st;
+        ~InstanceRegistryViewGuard() { st.set_instance_registry(nullptr); }
+    } instance_registry_view_guard{st};
 
     // C-5a (#1193) — the ONE environment datum the canonical engine's
     // instance-member alias leg needs (canonical_name.h):

@@ -3416,8 +3416,7 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
         if (callee.children.empty() || !callee.children[0]) return;
         name = callee.children[0].get();
     }
-    if (name->kind != NodeKind::NameRef || name->resolved_decl
-        || is_global_qualified_name(*name)) {
+    if (name->kind != NodeKind::NameRef || is_global_qualified_name(*name)) {
         return;
     }
     LookupRequest req;
@@ -3430,13 +3429,42 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     // ([temp.spec]/5): the instances this TU already materialised
     // (`declval<Vec&>`, filed in the same scope under the same name
     // with `is_specialization` set) are not further candidates.
-    const Declaration* only = nullptr;
+    std::vector<const Declaration*> found;
     for (const Declaration* cd : res.candidates) {
         if (!cd || cd->is_specialization) continue;
-        if (only) return;                 // an overload set: the picker's
-        only = cd;
+        if (cd->kind != DeclKind::Function) return;  // not a call to a
+                                                     // function (set)
+        if (std::find(found.begin(), found.end(), cd) == found.end()) {
+            found.push_back(cd);
+        }
     }
-    if (!only || only->kind != DeclKind::Function || !only->ast_node) return;
+    // c6f4b r2 (R4a-a) — [basic.def]/1: several DECLARATIONS of ONE
+    // function are one candidate, not an overload set. std declares
+    // `declval` twice (std/utility, std/type_traits); counting
+    // Declarations left every std alias's `declval<V&>()` unbound. The
+    // collapse is overload resolution's own (`filter_functions` →
+    // `drop_forward_redeclarations`), so this walker and the picker
+    // agree on what "one function" means; a genuine overload set still
+    // survives it and stays the picker's.
+    std::vector<const Declaration*> entity = found;
+    collapse_function_redeclarations(entity);
+    if (entity.size() != 1 || !entity[0]->ast_node) return;
+    const Declaration* only = entity[0];
+    // c6f4b r2 (R4a-b) — the callee NAME may already carry a pin (the
+    // resolver binds a non-dependent name in the pattern) while the
+    // CALL does not; `infer_type`'s pinned-call arm reads the CALL's.
+    // Pin the call too — to the name's own declaration when it is one
+    // of the declarations of this one entity, never to anything else
+    // (a name pinned to a specialization or to an unrelated entity is
+    // left alone).
+    if (name->resolved_decl) {
+        const Declaration* pinned = name->resolved_decl;
+        if (std::find(found.begin(), found.end(), pinned) == found.end()) {
+            return;
+        }
+        n.resolved_decl = const_cast<Declaration*>(pinned);
+        return;
+    }
     name->resolved_decl = const_cast<Declaration*>(only);
     n.resolved_decl = const_cast<Declaration*>(only);
 }
@@ -3882,7 +3910,8 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
     // for the parenthesised form only — `decltype(*p)` keyed as `int`
     // where the declaration denotes `int&` — and left the synthesised
     // `ReferenceType` with no `punct_id` at all.
-    NodePtr ty = infer_decltype_type(a, st, nullptr);
+    NodePtr ty = infer_decltype_type(a, st, nullptr,
+                                     st.instance_registry());
     if (!ty || spells_placeholder(*ty)) return nullptr;
     // #1493 — a TYPE-dependent operand ([temp.dep.expr]/3: an
     // id-expression whose declared type names a template parameter,
@@ -6068,7 +6097,8 @@ Instance* materialize_one(const Node& template_decl,
                           Diagnostics& diagnostics,
                           int depth,
                           int max_depth,
-                          const Declaration* outer_class_inst = nullptr) {
+                          const Declaration* outer_class_inst = nullptr,
+                          bool find_only = false) {
     if (depth > max_depth) {
         diagnostics.error({},
             "instantiation depth exceeded (max=" + std::to_string(max_depth)
@@ -6492,6 +6522,11 @@ Instance* materialize_one(const Node& template_decl,
             registry.find_for_template(&template_decl, canonical))) {
         return existing;
     }
+    // c6f4b — `find_existing_instance`: the key above is the ONE
+    // spelling a request files under; a lookup-only caller stops here
+    // rather than filing (the #854 rule: an inference never raises a
+    // request).
+    if (find_only) return nullptr;
 
     // Cache miss — now we genuinely need the `synth` TemplateId
     // tree (used by `substitute` as the self-reference for
@@ -7970,6 +8005,30 @@ Declaration* instantiate_on_demand(const Node& template_decl,
                                       outer_class_inst);
     if (!inst) return nullptr;
     if (inst->pruned) return nullptr;
+    if (inst->bare_name_alias) return inst->bare_name_alias;
+    return inst->decl;
+}
+
+const Declaration* find_existing_instance(
+        const Node& template_decl,
+        const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping,
+        const Declaration* outer_class_inst,
+        SymbolTable& st,
+        const InstanceRegistry& registry) {
+    // A still-dependent mapping has no key to look up (#1201: the
+    // question every request site asks first).
+    if (request_key_is_dependent(mapping, pack_mapping)) return nullptr;
+    // The find-only path never mutates the registry (it returns at the
+    // `find_for_template` probe) and its diagnostics are refusals of a
+    // request nobody is making: a local sink drops them.
+    Diagnostics quiet;
+    Instance* inst = materialize_one(
+        template_decl, mapping, pack_mapping, st,
+        const_cast<InstanceRegistry&>(registry), quiet,
+        /*depth=*/1, /*max_depth=*/1024, outer_class_inst,
+        /*find_only=*/true);
+    if (!inst || inst->pruned) return nullptr;
     if (inst->bare_name_alias) return inst->bare_name_alias;
     return inst->decl;
 }

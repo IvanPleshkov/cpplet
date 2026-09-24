@@ -4590,6 +4590,73 @@ void carry_default_args_forward(const Declaration* from,
     }
 }
 
+// c6f4b r2 — [temp.alias]/2: a specialization of an alias template IS
+// the type its type-id denotes after substitution, so two
+// declarations of one function template may spell one return type
+// once through the alias and once through what it stands for. std
+// does exactly that with `declval` (std/utility:65 `typename
+// add_rvalue_reference<T>::type declval();`, std/type_traits:558
+// `add_rvalue_reference_t<T> declval();`) — ONE entity, two
+// Declarations; the literal compare below kept both, so every lookup
+// of `declval` answered an overload set of two.
+//
+// True when `b` is `alias<P1, …, Pn>` — a TemplateId whose head is
+// pinned to an alias TEMPLATE and whose written arguments are, one to
+// one, bare template parameters of `b`'s own template (map `mb`) —
+// and the alias's type-id, with the alias's parameters read as those
+// positions, is `a` modulo template-parameter renaming. ONE hop, no
+// substitution and no lookup: the alias's parameters are renamed
+// through the position map, never rewritten. Anything else (defaulted
+// or pack alias parameters, a concrete argument, a nested alias in
+// the type-id) declines, and the caller keeps both declarations —
+// the conservative answer the literal compare already gave.
+bool equal_through_alias_template_hop(
+    const Node& a, const std::unordered_map<std::string_view, int>& ma,
+    const Node& b, const std::unordered_map<std::string_view, int>& mb) {
+    if (b.kind != NodeKind::TemplateId || b.children.size() < 2
+        || !b.children[0] || !b.children[1]
+        || b.children[1]->kind != NodeKind::TemplateArgList) {
+        return false;
+    }
+    const Node& head = *b.children[0];
+    const Declaration* ad = head.resolved_decl;
+    if (!ad && head.kind == NodeKind::QualifiedName
+        && !head.children.empty() && head.children.back()) {
+        ad = head.children.back()->resolved_decl;
+    }
+    if (!ad || !ad->ast_node || !ad->template_decl_node
+        || ad->ast_node->kind != NodeKind::UsingAliasDecl
+        || ad->ast_node->children.size() < 2
+        || !ad->ast_node->children[1]) {
+        return false;
+    }
+    const Node& td = *ad->template_decl_node;
+    if (td.children.empty() || !td.children[0]
+        || td.children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    const auto& params = td.children[0]->children;
+    const auto& args = b.children[1]->children;
+    if (params.size() != args.size()) return false;
+    std::unordered_map<std::string_view, int> malias;
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        const Node* p = params[i].get();
+        const Node* arg = args[i].get();
+        if (!p || !arg || p->is_pack
+            || p->kind != NodeKind::TemplateTypeParam
+            || p->children.empty() || !p->children[0]
+            || p->children[0]->kind != NodeKind::NameRef
+            || arg->kind != NodeKind::NameRef) {
+            return false;
+        }
+        auto it = mb.find(arg->text);
+        if (it == mb.end()) return false;
+        malias[p->children[0]->text] = it->second;
+    }
+    return types_equal_modulo_tparams(a, *ad->ast_node->children[1], ma,
+                                      malias);
+}
+
 void drop_forward_redeclarations(
     std::vector<const Declaration*>& functions) {
     if (functions.size() < 2) return;
@@ -4708,8 +4775,11 @@ void drop_forward_redeclarations(
         const Node* rb = b->ast_node->children[0].get();
         if ((ra == nullptr) != (rb == nullptr)) return false;
         if (!ra) return true;
-        return types_equal_modulo_tparams(*ra, *rb, tparam_index_map(a),
-                                          tparam_index_map(b));
+        const auto ma = tparam_index_map(a);
+        const auto mb = tparam_index_map(b);
+        return types_equal_modulo_tparams(*ra, *rb, ma, mb)
+            || equal_through_alias_template_hop(*ra, ma, *rb, mb)
+            || equal_through_alias_template_hop(*rb, mb, *ra, ma);
     };
     for (std::size_t i = 0; i < functions.size(); ++i) {
         if (drop[i] || function_has_body(functions[i])) continue;
@@ -5138,6 +5208,330 @@ void note_unviable_call(const Node& callee,
     g_unviable_calls.push_back(std::move(rec));
 }
 
+// c6f4b — [over.call.object]/1: the `operator()` overloads a call
+// THROUGH the variable `d` (an object of class type — a lambda, a
+// function object, a CPO / niebloid like `ranges::begin`) considers.
+// Appends them to `functions` and answers whether it found any. Hoisted
+// out of `resolve_callee`'s callable-object arm so the resolver and
+// `infer_type` (through `call_operator_for_object_call`) collect ONE
+// set: a second copy would drift the way the key spellers did.
+bool collect_object_call_operators(SymbolTable& st,
+                                   const Declaration& d,
+                                   const Scope* scope,
+                                   std::vector<const Declaration*>& functions) {
+    if (d.kind != DeclKind::Variable) return false;
+    const Node* t = nullptr;
+    if (d.synthesized_type) t = d.synthesized_type.get();
+    else if (d.ast_node
+             && (d.ast_node->kind == NodeKind::VarDecl
+                  || d.ast_node->kind == NodeKind::ParamDecl
+                  || d.ast_node->kind == NodeKind::FieldDecl)
+             && !d.ast_node->children.empty()) {
+        t = d.ast_node->children[0].get();
+    }
+    if (!t) return false;
+    // Peel a single `ReferenceType` / `QualifiedType` wrapper —
+    // an `auto&& self` of closure-class type carries the
+    // class NameRef inside a ReferenceType; the call-through
+    // semantics are identical.
+    while (t && (t->kind == NodeKind::ReferenceType
+                  || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t) return false;
+    // The type slot may be a bare `NameRef` (`Less cmp`) OR a
+    // class-template instance `TemplateId(Cls, args)` (`Less
+    // <int> cmp` or a deduced `Less<T>` inside a function
+    // template body). For TemplateId, treat its head NameRef
+    // as the class-name to look up; the class's
+    // `introduced_scope` reaches the (template-defined)
+    // `operator()` via `find_direct` the same way the bare
+    // NameRef path does.
+    // Build the lookup path. For a bare NameRef or
+    // TemplateId(NameRef, …) the path is just the leaf. For
+    // a QualifiedName head (`std::less<int>` style) the path
+    // walks the full namespace chain so the lookup actually
+    // finds the template in `std::` instead of failing
+    // unqualified inside `main`. The QualifiedName's
+    // resolved_decl pin is already populated by
+    // `mark_dependent_names`, but lookup wants the path
+    // re-walked through scope so that explicit / partial
+    // specs in the namespace surface too.
+    // Short-circuit: if the type slot already carries a
+    // `resolved_decl` pin on its name component, use that
+    // declaration directly. Without this, an `auto cl =
+    // make_clz(1);` whose deduced type is a bare
+    // `TemplateId(NameRef __ClosureN, …)` in another
+    // namespace can't be relocated by ordinary lookup from
+    // the call site's scope chain (the call lives in `main`,
+    // the type in `std::ranges`, with no using-directive
+    // connecting them) — the callable-object dispatch went
+    // inert and the templated `operator()` never got
+    // instantiated. The explicit-construct shape
+    // (`std::ranges::Cls<int> cl{1};`) sidesteps this because
+    // the type slot is already a `QualifiedName` carrying
+    // the path. CB-210.
+    const Declaration* pinned_type = nullptr;
+    {
+        const Node* head_for_pin = nullptr;
+        if (t->kind == NodeKind::NameRef) {
+            head_for_pin = t;
+        } else if (t->kind == NodeKind::TemplateId
+                   && !t->children.empty()
+                   && t->children[0]) {
+            head_for_pin = t->children[0].get();
+            if (head_for_pin->kind == NodeKind::QualifiedName
+                && !head_for_pin->children.empty()
+                && head_for_pin->children.back()) {
+                head_for_pin = head_for_pin->children.back().get();
+            }
+        } else if (t->kind == NodeKind::QualifiedName
+                   && !t->children.empty()
+                   && t->children.back()) {
+            head_for_pin = t->children.back().get();
+        }
+        if (head_for_pin
+            && head_for_pin->resolved_decl
+            && head_for_pin->resolved_decl->kind == DeclKind::Type
+            && head_for_pin->resolved_decl->introduced_scope) {
+            pinned_type = head_for_pin->resolved_decl;
+        }
+    }
+    std::vector<std::string_view> tpath;
+    if (t->kind == NodeKind::NameRef) {
+        tpath.push_back(t->text);
+    } else if (t->kind == NodeKind::TemplateId
+               && !t->children.empty()) {
+        const Node& tid_head = *t->children[0];
+        if (tid_head.kind == NodeKind::NameRef) {
+            tpath.push_back(tid_head.text);
+        } else if (tid_head.kind == NodeKind::QualifiedName) {
+            for (const auto& c : tid_head.children) {
+                if (c && c->kind == NodeKind::NameRef) {
+                    tpath.push_back(c->text);
+                }
+            }
+        }
+    } else if (t->kind == NodeKind::QualifiedName) {
+        for (const auto& c : t->children) {
+            if (c && c->kind == NodeKind::NameRef) {
+                tpath.push_back(c->text);
+            }
+        }
+    }
+    if (tpath.empty() && !pinned_type) return false;
+    LookupRequest tr;
+    tr.path = tpath;
+    // Use the variable's own owning scope as the lookup base
+    // so the type name resolves where the variable was
+    // declared, not where the call site sits. Without this,
+    // `ns::func(5)` (where `func` is `inline constexpr fn{}`
+    // inside `ns`) tries to look up `fn` from `main` and
+    // misses, leaving the callable-object dispatch inert and
+    // the templated `operator()` un-instantiated. CB-102.
+    tr.from_scope = d.owning_scope ? d.owning_scope
+                                   : const_cast<Scope*>(scope);
+    tr.kind = LookupKind::Ordinary;
+    LookupResult tres = pinned_type ? LookupResult{}
+                                    : lookup(st, tr);
+    if (pinned_type) {
+        tres.candidates.push_back(
+            const_cast<Declaration*>(pinned_type));
+    }
+    // Class-template name lookups can surface both the primary
+    // template Declaration and one or more specialisations
+    // (`std::less` + `std::less<void>` etc.) — they share the
+    // bare name. Walk the candidate list and pick the first
+    // `DeclKind::Type` whose `introduced_scope` reaches
+    // `operator()` via the class-scope drill below. For the
+    // common case of "primary defines the methods, specialisations
+    // override behaviour with their own bodies", picking the
+    // primary is fine — `lower_call_expr`'s subsequent
+    // `find_method` on the variable's concrete IR class is the
+    // ground truth for which body actually runs.
+    const Declaration* cls = nullptr;
+    // Prefer the primary template (or only Type) over an
+    // explicit specialisation so the `select_specialization`
+    // call below sees the canonical template Declaration.
+    // Explicit-spec lookup will route to the right body via
+    // its own match.
+    for (const Declaration* cand : tres.candidates) {
+        if (cand->kind != DeclKind::Type) continue;
+        if (!cand->introduced_scope) continue;
+        if (cand->is_specialization) continue;
+        cls = cand;
+        break;
+    }
+    if (!cls) {
+        for (const Declaration* cand : tres.candidates) {
+            if (cand->kind == DeclKind::Type && cand->introduced_scope) {
+                cls = cand;
+                break;
+            }
+        }
+    }
+    if (!cls) return false;
+
+    // Specialisation-aware class-scope selection. When the
+    // variable's type is a `TemplateId(Tmpl, <args>)` (or
+    // `<>` defaulted), and `Tmpl` has explicit / partial
+    // specialisations, prefer the spec whose pattern matches
+    // the requested args — its body owns the operator()
+    // shape the user actually wrote (e.g.
+    // `equal_to<void>` has a template operator(),
+    // `equal_to<T>` for `T != void` has a plain
+    // `operator()(const T&, const T&)`). Falls back to the
+    // primary's scope when no spec matches.
+    const Declaration* class_decl = cls;
+    if (t->kind == NodeKind::TemplateId
+        && t->children.size() >= 2
+        && t->children[1]->kind == NodeKind::TemplateArgList
+        && cls->is_template
+        && cls->template_decl_node) {
+        // Build the requested args list, filling trailing
+        // defaults from the primary template's parameter list.
+        // Mirrors what `build_mapping` does at instantiation
+        // time so the lookup matches the spec the
+        // instantiator picked.
+        std::vector<const Node*> requested;
+        const Node& args = *t->children[1];
+        for (const auto& c : args.children) {
+            if (c) requested.push_back(c.get());
+        }
+        const Node& tdecl = *cls->template_decl_node;
+        if (tdecl.kind == NodeKind::TemplateDecl
+            && !tdecl.children.empty()) {
+            const Node& params = *tdecl.children[0];
+            if (params.kind == NodeKind::TemplateParamList) {
+                for (std::size_t k = requested.size();
+                     k < params.children.size(); ++k) {
+                    const Node* defv =
+                        ast_helpers::template_param_default(
+                            *params.children[k]);
+                    if (!defv) break;
+                    requested.push_back(defv);
+                }
+            }
+        }
+        SpecMatch sm = select_specialization(st, *cls, requested);
+        if (sm.spec && sm.spec->introduced_scope) {
+            class_decl = sm.spec;
+        }
+    }
+
+    // Locate the Class scope. For a non-template class
+    // `introduced_scope` IS the Class scope directly. For a
+    // class template it's the wrapping `TemplateParams` scope
+    // — drill in to find the inner Class scope so the per-
+    // class `operator()` is reachable via `find_direct`.
+    const Scope* class_scope = class_decl->introduced_scope;
+    if (class_scope->kind != ScopeKind::Class) {
+        for (Scope* child : class_scope->children) {
+            if (child && child->kind == ScopeKind::Class) {
+                class_scope = child;
+                break;
+            }
+        }
+    }
+    const auto* hit = class_scope->find_direct(
+        std::string_view("operator()"));
+    if (!hit) return false;
+    for (Declaration* op : *hit) {
+        if (op->kind == DeclKind::Function) functions.push_back(op);
+    }
+    return !functions.empty();
+}
+
+// c6f4b — CB-135's receiver half, hoisted with the collector above:
+// when the variable `d` has a class-template-INSTANCE type (`S<int> s;
+// s(42)`), the instance Declaration that owns the member-template
+// `operator()` a pick materialises / looks up under
+// (`S<int>::operator()<int>`). Null for a non-template class.
+const Declaration* object_call_outer_class_instance(
+        SymbolTable& st, const InstanceRegistry& registry,
+        const Declaration& d) {
+    if (d.kind != DeclKind::Variable) return nullptr;
+    const Node* rt = nullptr;
+    if (d.synthesized_type) rt = d.synthesized_type.get();
+    else if (d.ast_node
+             && (d.ast_node->kind == NodeKind::VarDecl
+                  || d.ast_node->kind == NodeKind::ParamDecl
+                  || d.ast_node->kind == NodeKind::FieldDecl)
+             && !d.ast_node->children.empty()) {
+        rt = d.ast_node->children[0].get();
+    }
+    while (rt
+           && (rt->kind == NodeKind::ReferenceType
+                || rt->kind == NodeKind::QualifiedType)
+           && !rt->children.empty()) {
+        rt = rt->children[0].get();
+    }
+    // For `std::Cls<...>`, the type slot is a `QualifiedName`
+    // wrapping the TemplateId at its leaf. Peel to the leaf so
+    // the canonical lookup hits the registry the same way as
+    // the unqualified `Cls<...>` spelling. CB-135 follow-on.
+    if (rt && rt->kind == NodeKind::QualifiedName
+        && !rt->children.empty() && rt->children.back()
+        && rt->children.back()->kind == NodeKind::TemplateId) {
+        rt = rt->children.back().get();
+    }
+    if (!rt || rt->kind != NodeKind::TemplateId) return nullptr;
+    // Build the canonical from the bare class name (strip
+    // any namespace prefix on the TemplateId head) — the
+    // instance registry keys instances by their bare name
+    // within the owning namespace, so `foo::D<int>` is
+    // registered as `D<int>`. Without this strip the CB-135
+    // path missed namespace-scoped class-template instances,
+    // leaving the materialised `operator()` without
+    // `owning_class` and the body's member accesses
+    // unresolved ("ambiguous or unresolved name" on `lo_` /
+    // `hi_`). CB-140.
+    std::string outer_canon;
+    if (!rt->children.empty() && rt->children[0]) {
+        const Node& bare_head =
+            canonical::template_id_head_leaf(*rt->children[0]);
+        // #1049 A5 — the shared `bare head + args` frame.
+        // SCOPE-WALK contract: the head through
+        // `spell_tid_canonical` at its own defaults, the args
+        // through the strip-default variant so a nested TID
+        // arg (`vector<int>::iterator` whose `vector<int>` got
+        // its allocator default filled in place) re-spells the
+        // way the registry recorded it. CB-135 follow-on.
+        if (!canonical::spell_template_id(
+                bare_head,
+                rt->children.size() >= 2 ? rt->children[1].get()
+                                         : nullptr,
+                [](const Node& n, std::string& o) {
+                    return spell_tid_canonical(n, o);
+                },
+                [](const Node& n, std::string& o) {
+                    return spell_tid_canonical_arg_strip_filled(n, o);
+                },
+                outer_canon)) {
+            return nullptr;
+        }
+    } else {
+        return nullptr;
+    }
+    keydbg::Context kctx(rt, &st, "scope-walk strip-filled (CB-135)");
+    const Instance* spec = registry.find(outer_canon);
+    if (!spec) {
+        // Retry with trailing template-param defaults
+        // completed inside the args (`equal_to<>` →
+        // `equal_to<void>`) — see
+        // spell_tid_canonical_fill_defaults.
+        std::string filled;
+        if (spell_tid_canonical_fill_defaults(*rt, filled)) {
+            spec = registry.find(filled);
+        }
+    }
+    if (spec && spec->decl && spec->decl->is_specialization) {
+        return spec->decl;
+    }
+    return nullptr;
+}
+
 void resolve_callee(SymbolTable& st,
                      InstanceRegistry& registry,
                      Diagnostics& diagnostics,
@@ -5176,227 +5570,7 @@ void resolve_callee(SymbolTable& st,
     bool went_callable_object = false;
     if (functions.empty()) {
         for (const Declaration* d : res.candidates) {
-            if (d->kind != DeclKind::Variable) continue;
-            const Node* t = nullptr;
-            if (d->synthesized_type) t = d->synthesized_type.get();
-            else if (d->ast_node
-                     && (d->ast_node->kind == NodeKind::VarDecl
-                          || d->ast_node->kind == NodeKind::ParamDecl
-                          || d->ast_node->kind == NodeKind::FieldDecl)
-                     && !d->ast_node->children.empty()) {
-                t = d->ast_node->children[0].get();
-            }
-            if (!t) continue;
-            // Peel a single `ReferenceType` / `QualifiedType` wrapper —
-            // an `auto&& self` of closure-class type carries the
-            // class NameRef inside a ReferenceType; the call-through
-            // semantics are identical.
-            while (t && (t->kind == NodeKind::ReferenceType
-                          || t->kind == NodeKind::QualifiedType)
-                   && !t->children.empty()) {
-                t = t->children[0].get();
-            }
-            if (!t) continue;
-            // The type slot may be a bare `NameRef` (`Less cmp`) OR a
-            // class-template instance `TemplateId(Cls, args)` (`Less
-            // <int> cmp` or a deduced `Less<T>` inside a function
-            // template body). For TemplateId, treat its head NameRef
-            // as the class-name to look up; the class's
-            // `introduced_scope` reaches the (template-defined)
-            // `operator()` via `find_direct` the same way the bare
-            // NameRef path does.
-            // Build the lookup path. For a bare NameRef or
-            // TemplateId(NameRef, …) the path is just the leaf. For
-            // a QualifiedName head (`std::less<int>` style) the path
-            // walks the full namespace chain so the lookup actually
-            // finds the template in `std::` instead of failing
-            // unqualified inside `main`. The QualifiedName's
-            // resolved_decl pin is already populated by
-            // `mark_dependent_names`, but lookup wants the path
-            // re-walked through scope so that explicit / partial
-            // specs in the namespace surface too.
-            // Short-circuit: if the type slot already carries a
-            // `resolved_decl` pin on its name component, use that
-            // declaration directly. Without this, an `auto cl =
-            // make_clz(1);` whose deduced type is a bare
-            // `TemplateId(NameRef __ClosureN, …)` in another
-            // namespace can't be relocated by ordinary lookup from
-            // the call site's scope chain (the call lives in `main`,
-            // the type in `std::ranges`, with no using-directive
-            // connecting them) — the callable-object dispatch went
-            // inert and the templated `operator()` never got
-            // instantiated. The explicit-construct shape
-            // (`std::ranges::Cls<int> cl{1};`) sidesteps this because
-            // the type slot is already a `QualifiedName` carrying
-            // the path. CB-210.
-            const Declaration* pinned_type = nullptr;
-            {
-                const Node* head_for_pin = nullptr;
-                if (t->kind == NodeKind::NameRef) {
-                    head_for_pin = t;
-                } else if (t->kind == NodeKind::TemplateId
-                           && !t->children.empty()
-                           && t->children[0]) {
-                    head_for_pin = t->children[0].get();
-                    if (head_for_pin->kind == NodeKind::QualifiedName
-                        && !head_for_pin->children.empty()
-                        && head_for_pin->children.back()) {
-                        head_for_pin = head_for_pin->children.back().get();
-                    }
-                } else if (t->kind == NodeKind::QualifiedName
-                           && !t->children.empty()
-                           && t->children.back()) {
-                    head_for_pin = t->children.back().get();
-                }
-                if (head_for_pin
-                    && head_for_pin->resolved_decl
-                    && head_for_pin->resolved_decl->kind == DeclKind::Type
-                    && head_for_pin->resolved_decl->introduced_scope) {
-                    pinned_type = head_for_pin->resolved_decl;
-                }
-            }
-            std::vector<std::string_view> tpath;
-            if (t->kind == NodeKind::NameRef) {
-                tpath.push_back(t->text);
-            } else if (t->kind == NodeKind::TemplateId
-                       && !t->children.empty()) {
-                const Node& tid_head = *t->children[0];
-                if (tid_head.kind == NodeKind::NameRef) {
-                    tpath.push_back(tid_head.text);
-                } else if (tid_head.kind == NodeKind::QualifiedName) {
-                    for (const auto& c : tid_head.children) {
-                        if (c && c->kind == NodeKind::NameRef) {
-                            tpath.push_back(c->text);
-                        }
-                    }
-                }
-            } else if (t->kind == NodeKind::QualifiedName) {
-                for (const auto& c : t->children) {
-                    if (c && c->kind == NodeKind::NameRef) {
-                        tpath.push_back(c->text);
-                    }
-                }
-            }
-            if (tpath.empty() && !pinned_type) continue;
-            LookupRequest tr;
-            tr.path = tpath;
-            // Use the variable's own owning scope as the lookup base
-            // so the type name resolves where the variable was
-            // declared, not where the call site sits. Without this,
-            // `ns::func(5)` (where `func` is `inline constexpr fn{}`
-            // inside `ns`) tries to look up `fn` from `main` and
-            // misses, leaving the callable-object dispatch inert and
-            // the templated `operator()` un-instantiated. CB-102.
-            tr.from_scope = (d->owning_scope ? d->owning_scope : scope);
-            tr.kind = LookupKind::Ordinary;
-            LookupResult tres = pinned_type ? LookupResult{}
-                                            : lookup(st, tr);
-            if (pinned_type) {
-                tres.candidates.push_back(
-                    const_cast<Declaration*>(pinned_type));
-            }
-            // Class-template name lookups can surface both the primary
-            // template Declaration and one or more specialisations
-            // (`std::less` + `std::less<void>` etc.) — they share the
-            // bare name. Walk the candidate list and pick the first
-            // `DeclKind::Type` whose `introduced_scope` reaches
-            // `operator()` via the class-scope drill below. For the
-            // common case of "primary defines the methods, specialisations
-            // override behaviour with their own bodies", picking the
-            // primary is fine — `lower_call_expr`'s subsequent
-            // `find_method` on the variable's concrete IR class is the
-            // ground truth for which body actually runs.
-            const Declaration* cls = nullptr;
-            // Prefer the primary template (or only Type) over an
-            // explicit specialisation so the `select_specialization`
-            // call below sees the canonical template Declaration.
-            // Explicit-spec lookup will route to the right body via
-            // its own match.
-            for (const Declaration* cand : tres.candidates) {
-                if (cand->kind != DeclKind::Type) continue;
-                if (!cand->introduced_scope) continue;
-                if (cand->is_specialization) continue;
-                cls = cand;
-                break;
-            }
-            if (!cls) {
-                for (const Declaration* cand : tres.candidates) {
-                    if (cand->kind == DeclKind::Type && cand->introduced_scope) {
-                        cls = cand;
-                        break;
-                    }
-                }
-            }
-            if (!cls) continue;
-
-            // Specialisation-aware class-scope selection. When the
-            // variable's type is a `TemplateId(Tmpl, <args>)` (or
-            // `<>` defaulted), and `Tmpl` has explicit / partial
-            // specialisations, prefer the spec whose pattern matches
-            // the requested args — its body owns the operator()
-            // shape the user actually wrote (e.g.
-            // `equal_to<void>` has a template operator(),
-            // `equal_to<T>` for `T != void` has a plain
-            // `operator()(const T&, const T&)`). Falls back to the
-            // primary's scope when no spec matches.
-            const Declaration* class_decl = cls;
-            if (t->kind == NodeKind::TemplateId
-                && t->children.size() >= 2
-                && t->children[1]->kind == NodeKind::TemplateArgList
-                && cls->is_template
-                && cls->template_decl_node) {
-                // Build the requested args list, filling trailing
-                // defaults from the primary template's parameter list.
-                // Mirrors what `build_mapping` does at instantiation
-                // time so the lookup matches the spec the
-                // instantiator picked.
-                std::vector<const Node*> requested;
-                const Node& args = *t->children[1];
-                for (const auto& c : args.children) {
-                    if (c) requested.push_back(c.get());
-                }
-                const Node& tdecl = *cls->template_decl_node;
-                if (tdecl.kind == NodeKind::TemplateDecl
-                    && !tdecl.children.empty()) {
-                    const Node& params = *tdecl.children[0];
-                    if (params.kind == NodeKind::TemplateParamList) {
-                        for (std::size_t k = requested.size();
-                             k < params.children.size(); ++k) {
-                            const Node* defv =
-                                ast_helpers::template_param_default(
-                                    *params.children[k]);
-                            if (!defv) break;
-                            requested.push_back(defv);
-                        }
-                    }
-                }
-                SpecMatch sm = select_specialization(st, *cls, requested);
-                if (sm.spec && sm.spec->introduced_scope) {
-                    class_decl = sm.spec;
-                }
-            }
-
-            // Locate the Class scope. For a non-template class
-            // `introduced_scope` IS the Class scope directly. For a
-            // class template it's the wrapping `TemplateParams` scope
-            // — drill in to find the inner Class scope so the per-
-            // class `operator()` is reachable via `find_direct`.
-            const Scope* class_scope = class_decl->introduced_scope;
-            if (class_scope->kind != ScopeKind::Class) {
-                for (Scope* child : class_scope->children) {
-                    if (child && child->kind == ScopeKind::Class) {
-                        class_scope = child;
-                        break;
-                    }
-                }
-            }
-            const auto* hit = class_scope->find_direct(
-                std::string_view("operator()"));
-            if (!hit) continue;
-            for (Declaration* op : *hit) {
-                if (op->kind == DeclKind::Function) functions.push_back(op);
-            }
-            if (!functions.empty()) {
+            if (collect_object_call_operators(st, *d, scope, functions)) {
                 went_callable_object = true;
                 break;
             }
@@ -5454,83 +5628,9 @@ void resolve_callee(SymbolTable& st,
     const Declaration* cb135_outer_class_inst = nullptr;
     if (went_callable_object && pick.template_decl) {
         for (const Declaration* d : res.candidates) {
-            if (d->kind != DeclKind::Variable) continue;
-            const Node* rt = nullptr;
-            if (d->synthesized_type) rt = d->synthesized_type.get();
-            else if (d->ast_node
-                     && (d->ast_node->kind == NodeKind::VarDecl
-                          || d->ast_node->kind == NodeKind::ParamDecl
-                          || d->ast_node->kind == NodeKind::FieldDecl)
-                     && !d->ast_node->children.empty()) {
-                rt = d->ast_node->children[0].get();
-            }
-            while (rt
-                   && (rt->kind == NodeKind::ReferenceType
-                        || rt->kind == NodeKind::QualifiedType)
-                   && !rt->children.empty()) {
-                rt = rt->children[0].get();
-            }
-            // For `std::Cls<...>`, the type slot is a `QualifiedName`
-            // wrapping the TemplateId at its leaf. Peel to the leaf so
-            // the canonical lookup hits the registry the same way as
-            // the unqualified `Cls<...>` spelling. CB-135 follow-on.
-            if (rt && rt->kind == NodeKind::QualifiedName
-                && !rt->children.empty() && rt->children.back()
-                && rt->children.back()->kind == NodeKind::TemplateId) {
-                rt = rt->children.back().get();
-            }
-            if (!rt || rt->kind != NodeKind::TemplateId) continue;
-            // Build the canonical from the bare class name (strip
-            // any namespace prefix on the TemplateId head) — the
-            // instance registry keys instances by their bare name
-            // within the owning namespace, so `foo::D<int>` is
-            // registered as `D<int>`. Without this strip the CB-135
-            // path missed namespace-scoped class-template instances,
-            // leaving the materialised `operator()` without
-            // `owning_class` and the body's member accesses
-            // unresolved ("ambiguous or unresolved name" on `lo_` /
-            // `hi_`). CB-140.
-            std::string outer_canon;
-            if (!rt->children.empty() && rt->children[0]) {
-                const Node& bare_head =
-                    canonical::template_id_head_leaf(*rt->children[0]);
-                // #1049 A5 — the shared `bare head + args` frame.
-                // SCOPE-WALK contract: the head through
-                // `spell_tid_canonical` at its own defaults, the args
-                // through the strip-default variant so a nested TID
-                // arg (`vector<int>::iterator` whose `vector<int>` got
-                // its allocator default filled in place) re-spells the
-                // way the registry recorded it. CB-135 follow-on.
-                if (!canonical::spell_template_id(
-                        bare_head,
-                        rt->children.size() >= 2 ? rt->children[1].get()
-                                                 : nullptr,
-                        [](const Node& n, std::string& o) {
-                            return spell_tid_canonical(n, o);
-                        },
-                        [](const Node& n, std::string& o) {
-                            return spell_tid_canonical_arg_strip_filled(n, o);
-                        },
-                        outer_canon)) {
-                    continue;
-                }
-            } else {
-                continue;
-            }
-            keydbg::Context kctx(rt, &st, "scope-walk strip-filled (CB-135)");
-            const Instance* spec = registry.find(outer_canon);
-            if (!spec) {
-                // Retry with trailing template-param defaults
-                // completed inside the args (`equal_to<>` →
-                // `equal_to<void>`) — see
-                // spell_tid_canonical_fill_defaults.
-                std::string filled;
-                if (spell_tid_canonical_fill_defaults(*rt, filled)) {
-                    spec = registry.find(filled);
-                }
-            }
-            if (spec && spec->decl && spec->decl->is_specialization) {
-                cb135_outer_class_inst = spec->decl;
+            if (const Declaration* o =
+                    object_call_outer_class_instance(st, registry, *d)) {
+                cb135_outer_class_inst = o;
                 break;
             }
         }
@@ -8230,6 +8330,40 @@ bool function_template_signature_prunes(const Node& template_decl,
         }
     }
     return false;
+}
+
+void collapse_function_redeclarations(
+        std::vector<const Declaration*>& functions) {
+    drop_forward_redeclarations(functions);
+}
+
+const Declaration* call_operator_for_object_call(
+        const Declaration& var,
+        const std::vector<const Node*>& args,
+        SymbolTable& st,
+        const Scope* scope,
+        const InstanceRegistry* registry) {
+    // The candidate set `resolve_callee` builds for the same call — the
+    // ONE collector — ranked by the ONE picker (constraints included).
+    std::vector<const Declaration*> ops;
+    if (!collect_object_call_operators(st, var, scope, ops)) return nullptr;
+    PickResult pick = pick_best(ops, args, st, scope, nullptr, registry);
+    if (pick.concrete) return pick.concrete;
+    if (!registry || !pick.template_decl
+        || !pick.template_decl->template_decl_node) {
+        return nullptr;
+    }
+    // A template winner is answered only by the instance the resolver
+    // ALREADY filed for exactly this key; `infer_type` never raises a
+    // request (#854). No instance = no answer, and the use site stays
+    // untyped — loud through the census / `require_typed`, never a
+    // guess from the primary's `auto`.
+    const Declaration* outer =
+        object_call_outer_class_instance(st, *registry, var);
+    return find_existing_instance(*pick.template_decl->template_decl_node,
+                                  pick.template_mapping,
+                                  pick.template_pack_mapping,
+                                  outer, st, *registry);
 }
 
 bool can_construct_type(const Node& target_type,

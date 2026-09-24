@@ -11,6 +11,7 @@ class InstanceRegistry;
 class Diagnostics;
 struct Node;
 struct Scope;
+struct Declaration;
 
 // Overload resolution — the "pin a declaration, instantiate what the
 // pin needs" half of `run_pipeline`'s resolve cascade. Subsystem map:
@@ -148,6 +149,34 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // elsewhere are ONE type here and two there. Hoisted to this header by
 // #1495 for `infer_type`'s conditional arm.
 bool same_canonical_type(const Node& a, const Node& b);
+
+// c6f4b — [over.call.object]/1: the `operator()` a call THROUGH the
+// variable `var` (an object of class type: a lambda, a function
+// object, a CPO / niebloid such as `ranges::begin`) with arguments
+// `args` selects. Same candidate collector and picker as
+// `resolve_callee`'s callable-object arm; a template winner answers
+// only through the instance already in the registry for its key
+// (`find_existing_instance` — nothing is materialised). Null when
+// `var` is not an object of class type with `operator()`, when no
+// candidate wins, or when the winning specialisation was never filed.
+// c6f4b r2 — [basic.def]/1: the declarations of ONE function a lookup
+// returned collapse to one candidate — the same rule (and the same
+// code, `drop_forward_redeclarations`) every overload-resolution
+// lookup applies through `filter_functions`: a forward declaration
+// onto its definition, duplicate definitions, and bodyless
+// redeclarations whose return types agree (literally, or through one
+// alias-template hop, [temp.alias]/2). Default arguments move to the
+// survivor ([dcl.fct.default]/4). `functions` must hold Function
+// declarations of one name.
+void collapse_function_redeclarations(
+    std::vector<const Declaration*>& functions);
+
+const Declaration* call_operator_for_object_call(
+    const Declaration& var,
+    const std::vector<const Node*>& args,
+    SymbolTable& st,
+    const Scope* scope,
+    const InstanceRegistry* registry);
 
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
