@@ -1,0 +1,38 @@
+// An UNNAMED defaulted type parameter (`class = void`) read through the ONE
+// `ast_helpers::template_param_default` / `template_param_name_node` rule.
+// (a) an EXPLICIT argument at the unnamed position must key its own
+//     instance — it was spelled with the DEFAULT, so `X<long, char>` filed
+//     as `X<long, void>` and the call resolved to nothing;
+// (b) the callable-class fill of the default before specialization
+//     selection (overload.cpp) stopped at the unnamed slot;
+// (c) a redeclaration inherits the default from the forward declaration
+//     (scope_builder.cpp) — only the named shape was copied.
+template<class T, class = void> struct X {
+    static int bump() { static int n = 0; return ++n; }
+};
+template<class T> struct X<T, int> { static int bump() { return 100; } };
+
+template<class T, class = void> struct F { int operator()(int x) const { return x + 1; } };
+template<class T> struct F<T, int> { int operator()(int x) const { return x + 2; } };
+
+template<class T, class = void> struct R;
+template<class T, class U> struct R { static int f() { return sizeof(U*) > 0 ? 6 : 0; } };
+template<class T, int = 2> struct Q;
+template<class T, int N> struct Q { static int f() { return N; } };
+
+int main() {
+    // 50-53: (a) explicit arg at an unnamed defaulted position
+    if (X<long, char>::bump() != 1) return 50;
+    if (X<long>::bump() != 1) return 51;          // X<long, void>: its own static
+    if (X<long, void>::bump() != 2) return 52;    // same instance as X<long>
+    if (X<long, int>::bump() != 100) return 53;   // the partial specialization
+    // 54-55: (b) callable class template
+    F<int> f;
+    if (f(1) != 2) return 54;
+    F<int, int> g;
+    if (g(1) != 3) return 55;
+    // 56-57: (c) default inherited from the forward declaration
+    if (R<int>::f() != 6) return 56;
+    if (Q<int>::f() != 2) return 57;
+    return 42;
+}

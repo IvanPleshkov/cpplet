@@ -1,4 +1,6 @@
 #include "parser/rules/all.h"
+#include <deque>
+#include <string>
 #include "parser/rule_helpers.h"
 
 #include <optional>
@@ -327,7 +329,30 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                     continue;
                 }
             }
-            if (!name || name->kind != NodeKind::NameRef) return std::nullopt;
+            if (!name || name->kind != NodeKind::NameRef) {
+                // Unnamed non-type parameter — `int`, `int = 3`,
+                // `enable_if_t<C, int> = 0` ([temp.param]/1: the
+                // declarator-id is optional). The commit below gives it
+                // its `__nttpN` placeholder name. Without this arm the
+                // whole head stayed unfolded and the template silently
+                // vanished (#1476 review, other bug 2).
+                const bool at_end = k + type_consume >= gt_idx
+                    || is_punct(name, PunctuatorId::Comma);
+                const bool at_default = is_punct(name, PunctuatorId::Assign);
+                if (!at_end && !at_default) return std::nullopt;
+                std::size_t consume = type_consume;
+                if (at_default) {
+                    const Node* def = peek(p, k + consume + 1);
+                    if (k + consume + 1 >= gt_idx || !def
+                        || !is_expr_kind(def->kind)) return std::nullopt;
+                    s.default_idx = k + consume + 1;
+                    consume += 2;
+                }
+                slots.push_back(s);
+                k += consume;
+                expect_param = false;
+                continue;
+            }
             s.name_idx = k + type_consume;
             std::size_t consume = type_consume + 1;
             if (k + consume < gt_idx
@@ -452,13 +477,20 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                     // so give it a placeholder rather than a short child
                     // list — an unnamed parameter is unreferenceable, and
                     // the position index keeps it unique inside the head.
-                    static constexpr std::string_view kAnon[] = {
-                        "__nttp0", "__nttp1", "__nttp2", "__nttp3",
-                        "__nttp4", "__nttp5", "__nttp6", "__nttp7",
-                    };
+                    // `Node::text` is a string_view, so the name needs
+                    // stable storage: a never-shrinking deque (no
+                    // relocation) grown on demand — one name per
+                    // position, never a modulo (a fixed table of 8 made
+                    // positions i and i+8 share a name, so a head with
+                    // nine unnamed non-type parameters filed `X<int,1,…,3>`
+                    // under the key `X<int,3,…,3>` — the Dtpd review, N1).
+                    static std::deque<std::string> anon_names;
+                    const std::size_t idx = param_list->children.size();
+                    while (anon_names.size() <= idx) {
+                        anon_names.push_back("__nttp" + std::to_string(anon_names.size()));
+                    }
                     auto nm2 = fresh(NodeKind::NameRef, *ntp, *ntp);
-                    nm2->text = kAnon[param_list->children.size()
-                                      % (sizeof(kAnon) / sizeof(kAnon[0]))];
+                    nm2->text = anon_names[idx];
                     ntp->children.push_back(std::move(nm2));
                 }
                 if (s.default_idx != SIZE_MAX) {

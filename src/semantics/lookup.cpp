@@ -1,5 +1,7 @@
 #include "semantics/lookup.h"
 
+#include "semantics/ast_helpers.h"
+
 #include <algorithm>
 
 #include "parser/ast.h"
@@ -339,14 +341,7 @@ Scope* alias_target_scope(const Declaration* d) {
                                         ->children[i].get();
                             } else if (const Node* p =
                                            tparams.children[i].get()) {
-                                if (p->kind == NodeKind::TemplateTypeParam
-                                    && p->children.size() >= 2) {
-                                    arg_n = p->children[1].get();
-                                } else if (p->kind
-                                        == NodeKind::TemplateNonTypeParam
-                                    && p->children.size() >= 3) {
-                                    arg_n = p->children[2].get();
-                                }
+                                arg_n = ast_helpers::template_param_default(*p);
                             }
                             if (!arg_n) { ok2 = false; break; }
                             filled.push_back(arg_n);

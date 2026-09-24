@@ -130,4 +130,72 @@ inline const Node* field_decl_type_at(const Node& class_decl_ast,
     return nullptr;
 }
 
+// ---- Template parameters (#1476 review note 1 / #1052) -------------
+//
+// "Which child of a template parameter is its NAME, which its DEFAULT"
+// is ONE rule, read here and nowhere else. The shapes the parser builds
+// (template_decl.cpp's commit loop):
+//
+//   TemplateTypeParam      [NameRef name, default] | [NameRef name]
+//                          | [default]              | []
+//   TemplateNonTypeParam   [Type, NameRef name, default] | [Type, NameRef name]
+//   TemplateTemplateParam  [TemplateParamList, NameRef name, default]
+//                          | [TemplateParamList, NameRef name]
+//                          | [TemplateParamList, default]
+//                          | [TemplateParamList]
+//
+// An UNNAMED type / template-template parameter simply has no NameRef
+// slot, so its default moves up one position: `class = void` is
+// [BuiltinType void], not [NameRef, BuiltinType]. An unnamed NON-TYPE
+// parameter never has that short shape — the parser gives it a
+// `__nttpN` placeholder NameRef (so the placeholder is what
+// `template_param_name` returns for it; its default is always child
+// 2). Readers that indexed
+// `children[1]` / `children[2]` by hand saw only the named shape.
+//
+// Known residue: an unnamed parameter whose default is a bare NameRef
+// (`class = D`, `template<class> class = Box`) is spelled exactly like
+// a named parameter with no default, so it reads as NAMED `D`; the
+// parser shape carries no discriminator for it.
+
+// The parameter's name node (a NameRef), or null when it is unnamed or
+// not a template parameter at all.
+inline const Node* template_param_name_node(const Node& p) {
+    const Node* n = nullptr;
+    if (p.kind == NodeKind::TemplateTypeParam) {
+        n = child_at(p, 0);
+    } else if (p.kind == NodeKind::TemplateNonTypeParam
+               || p.kind == NodeKind::TemplateTemplateParam) {
+        n = child_at(p, 1);
+    } else {
+        return nullptr;
+    }
+    return (n && n->kind == NodeKind::NameRef) ? n : nullptr;
+}
+
+// The parameter's name, or empty when it is unnamed.
+inline std::string_view template_param_name(const Node& p) {
+    const Node* n = template_param_name_node(p);
+    return n ? std::string_view(n->text) : std::string_view();
+}
+
+// The parameter's default template argument, or null when it has none.
+inline const Node* template_param_default(const Node& p) {
+    // The non-type parameter always carries its name slot (a real name
+    // or the parser's placeholder; scope_builder pads a null one), so
+    // its default is always child 2.
+    if (p.kind == NodeKind::TemplateNonTypeParam) return child_at(p, 2);
+    std::size_t first = 0;  // index of the name-or-default slot
+    if (p.kind == NodeKind::TemplateTypeParam) {
+        first = 0;
+    } else if (p.kind == NodeKind::TemplateTemplateParam) {
+        first = 1;
+    } else {
+        return nullptr;
+    }
+    const std::size_t slot =
+        template_param_name_node(p) ? first + 1 : first;
+    return child_at(p, slot);
+}
+
 }  // namespace ast_helpers

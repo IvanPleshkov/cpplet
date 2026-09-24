@@ -1,5 +1,7 @@
 #include "semantics/fold_variable_templates.h"
 
+#include "semantics/ast_helpers.h"
+
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/default_args.h"
@@ -268,27 +270,9 @@ void pad_requested_with_primary_defaults(
             && pp->kind != NodeKind::TemplateNonTypeParam) {
             continue;
         }
-        const Node* name = nullptr;
-        const Node* def = nullptr;
-        if (pp->kind == NodeKind::TemplateNonTypeParam) {
-            // (Type, NameRef [, default])
-            if (pp->children.size() >= 2 && pp->children[1]
-                && pp->children[1]->kind == NodeKind::NameRef) {
-                name = pp->children[1].get();
-            }
-            if (pp->children.size() >= 3) def = pp->children[2].get();
-        } else {
-            // [name, default] / [name] / [default] — the name slot is
-            // omitted for an unnamed parameter.
-            if (!pp->children.empty() && pp->children[0]) {
-                if (pp->children[0]->kind == NodeKind::NameRef) {
-                    name = pp->children[0].get();
-                    if (pp->children.size() >= 2) def = pp->children[1].get();
-                } else {
-                    def = pp->children[0].get();
-                }
-            }
-        }
+        // [name, default] / [name] / [default] — the ONE shape rule.
+        const Node* name = ast_helpers::template_param_name_node(*pp);
+        const Node* def = ast_helpers::template_param_default(*pp);
         if (ti < requested.size()) {
             if (name && requested[ti]) bound[name->text] = requested[ti];
         } else {
@@ -692,12 +676,10 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
         const Node& p = *params.children[i];
         const Node* name_node = nullptr;
         const Node* default_node = nullptr;
-        if (p.kind == NodeKind::TemplateTypeParam) {
-            if (!p.children.empty()) name_node = p.children[0].get();
-            if (p.children.size() >= 2) default_node = p.children[1].get();
-        } else if (p.kind == NodeKind::TemplateNonTypeParam) {
-            if (p.children.size() >= 2) name_node = p.children[1].get();
-            if (p.children.size() >= 3) default_node = p.children[2].get();
+        if (p.kind == NodeKind::TemplateTypeParam
+            || p.kind == NodeKind::TemplateNonTypeParam) {
+            name_node = ast_helpers::template_param_name_node(p);
+            default_node = ast_helpers::template_param_default(p);
         }
         // Unnamed template parameter (`template<class>`) — nothing in
         // the body can reference it, so just skip without aborting.

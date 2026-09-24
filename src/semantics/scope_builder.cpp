@@ -1710,16 +1710,9 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     const Node& params = *td.children[0];
     if (params.kind == NodeKind::TemplateParamList) {
         for (const auto& p : params.children) {
-            const Node* name_node = nullptr;
-            if (p->kind == NodeKind::TemplateTypeParam) {
-                if (!p->children.empty()) name_node = p->children[0].get();
-            } else if (p->kind == NodeKind::TemplateNonTypeParam
-                       || p->kind == NodeKind::TemplateTemplateParam) {
-                // TemplateTemplateParam children are
-                // (TemplateParamList, NameRef [, default]) — the name
-                // is the second child, same slot as a non-type param.
-                if (p->children.size() >= 2) name_node = p->children[1].get();
-            }
+            // An unnamed parameter (`class = void`) has no name node
+            // and registers nothing.
+            const Node* name_node = ast_helpers::template_param_name_node(*p);
             if (!name_node) continue;
             const std::string_view pn = name_of(*name_node, st);
             if (pn.empty()) continue;
@@ -2021,17 +2014,20 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             Node& np = *new_params.children[i];
             const Node& op = *old_params.children[i];
             if (np.kind != op.kind) continue;
-            if (np.kind == NodeKind::TemplateTypeParam) {
-                if (np.children.size() >= 2 && np.children[1]) continue;
-                if (op.children.size() < 2 || !op.children[1]) continue;
-                np.children.push_back(deep_copy(*op.children[1]));
+            if (ast_helpers::template_param_default(np)) continue;
+            const Node* odef = ast_helpers::template_param_default(op);
+            if (!odef) continue;
+            // The default is the LAST child of every shape
+            // (ast_helpers.h), so appending it to a default-less
+            // parameter — named or not — yields that shape.
+            if (np.kind == NodeKind::TemplateTypeParam
+                || np.kind == NodeKind::TemplateTemplateParam) {
+                np.children.push_back(deep_copy(*odef));
             } else if (np.kind == NodeKind::TemplateNonTypeParam) {
-                if (np.children.size() >= 3 && np.children[2]) continue;
-                if (op.children.size() < 3 || !op.children[2]) continue;
                 while (np.children.size() < 2) {
                     np.children.push_back(nullptr);
                 }
-                np.children.push_back(deep_copy(*op.children[2]));
+                np.children.push_back(deep_copy(*odef));
             }
         }
     }

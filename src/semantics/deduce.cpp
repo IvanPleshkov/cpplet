@@ -6442,19 +6442,9 @@ bool deduce_template_args(const Node& template_decl,
     };
     for (const auto& p : params.children) {
         if (!p) continue;
-        const Node* name_node = nullptr;
-        const Node* default_node = nullptr;
-        if (p->kind == NodeKind::TemplateTypeParam) {
-            if (p->children.empty()) continue;
-            name_node = p->children[0].get();
-            if (p->children.size() >= 2) default_node = p->children[1].get();
-        } else if (p->kind == NodeKind::TemplateNonTypeParam
-                   || p->kind == NodeKind::TemplateTemplateParam) {
-            if (p->children.size() < 2) continue;
-            name_node = p->children[1].get();
-            if (p->children.size() >= 3) default_node = p->children[2].get();
-        }
-        if (!name_node || name_node->kind != NodeKind::NameRef) continue;
+        const Node* name_node = ast_helpers::template_param_name_node(*p);
+        const Node* default_node = ast_helpers::template_param_default(*p);
+        if (!name_node) continue;
         if (out_mapping.count(name_node->text)) continue;
         if (!default_node) continue;
         if (references_bound_param(*default_node)) {

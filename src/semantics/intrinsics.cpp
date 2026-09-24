@@ -1,5 +1,7 @@
 #include "semantics/intrinsics.h"
 
+#include "semantics/ast_helpers.h"
+
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "semantics/aggregate.h"
@@ -3048,14 +3050,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             for (std::size_t i = n_args; i < n_params; ++i) {
                 const Node* p = params.children[i].get();
                 if (!p) break;
-                const Node* default_node = nullptr;
-                if (p->kind == NodeKind::TemplateTypeParam
-                    && p->children.size() >= 2) {
-                    default_node = p->children[1].get();
-                } else if (p->kind == NodeKind::TemplateNonTypeParam
-                           && p->children.size() >= 3) {
-                    default_node = p->children[2].get();
-                }
+                const Node* default_node =
+                    ast_helpers::template_param_default(*p);
                 if (!default_node) break;
                 NodePtr filled = normalize(*default_node);
                 args.children.push_back(std::move(filled));

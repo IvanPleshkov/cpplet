@@ -1,0 +1,20 @@
+// Unnamed non-type template parameters ([temp.param]/1: the declarator-id
+// is optional) — `int = 3`, a bare `int`, and a defaulted one in the middle.
+template<class T, int = 3> struct NU {
+    static int bump() { static int n = 0; return ++n; }
+};
+template<int, class T = char> struct Lead { static int size() { return sizeof(T); } };
+template<class T, int = 1, int = 2> struct Two { static int k() { return 5; } };
+int main() {
+    // 50: NU<int> is NU<int, 3> — one instance, one static
+    if (NU<int>::bump() != 1) return 50;
+    if (NU<int, 3>::bump() != 2) return 51;
+    // 52: NU<int, 4> is a DIFFERENT instance
+    if (NU<int, 4>::bump() != 1) return 52;
+    // 53: an unnamed leading NTTP, named defaulted type after it
+    if (Lead<7>::size() != 1) return 53;
+    if (Lead<7, int>::size() != (int)sizeof(int)) return 54;
+    // 55: two unnamed defaulted NTTPs
+    if (Two<int>::k() != 5) return 55;
+    return 42;
+}

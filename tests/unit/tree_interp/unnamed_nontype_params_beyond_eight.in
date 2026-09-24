@@ -1,0 +1,12 @@
+// unnamed NTTPs at positions 1 and 9 must get DISTINCT placeholder names (the Dtpd review N1: a fixed table of 8 made i and i+8 share one)
+template<class T, int = 1, class = void, class = void, class = void, class = void,
+         class = void, class = void, class = void, int = 2>
+struct X { static int bump() { static int n = 0; return ++n; } };
+int main() {
+    if (X<int>::bump() != 1) return 50;
+    if (X<int, 5>::bump() != 1) return 51;
+    if (X<int, 6>::bump() != 1) return 52;
+    if (X<int, 1, void, void, void, void, void, void, void, 2>::bump() != 2) return 53;
+    if (X<int, 1, void, void, void, void, void, void, void, 3>::bump() != 1) return 54;
+    return 42;
+}

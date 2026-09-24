@@ -2,6 +2,7 @@
 
 #include "semantics/key_id.h"
 
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/fold_constants.h"
 #include "semantics/scope.h"
@@ -1533,32 +1534,14 @@ const Node* fill_param_list(const Node& head, const Contract& c) {
     return td.children[0].get();
 }
 
-// A template parameter's default-argument subtree, or null.
-//
-// #1476 — the TYPE parameter has TWO defaulted shapes, and this read
-// only the named one. The parser leaves the NameRef out of an UNNAMED
-// parameter, so `template<class Iter, class = void>` gives the second
-// parameter children = [BuiltinType(void)] — the default alone.
-// `build_mapping`'s `param_default` (instantiate.cpp) reads both
-// shapes, which is how the instance comes to be FILED under
-// `iterator_traits<unsigned long*, void>`; every fill-defaults
-// spelling of the written `iterator_traits<unsigned long*>` stopped
-// at the unnamed slot and spelled a key no bucket holds. The same
-// rule here, so the filed key and the retry that has to reach it
-// read one parameter list one way.
+// A template parameter's default-argument subtree, or null — the ONE
+// rule of `ast_helpers::template_param_default` (#1476 found this leg
+// reading only the named `[NameRef, default]` shape while
+// `build_mapping` FILED `iterator_traits<unsigned long*, void>` through
+// the unnamed `[default]` one; the filed key and every fill-defaults
+// spelling of it must read one parameter list one way).
 const Node* param_default_of(const Node* p) {
-    if (!p) return nullptr;
-    if (p->kind == NodeKind::TemplateTypeParam && p->children.size() >= 2) {
-        return p->children[1].get();
-    }
-    if (p->kind == NodeKind::TemplateTypeParam && p->children.size() == 1
-        && p->children[0] && p->children[0]->kind != NodeKind::NameRef) {
-        return p->children[0].get();
-    }
-    if (p->kind == NodeKind::TemplateNonTypeParam && p->children.size() >= 3) {
-        return p->children[2].get();
-    }
-    return nullptr;
+    return p ? ast_helpers::template_param_default(*p) : nullptr;
 }
 
 // The answer when a fill/strip leg cannot run: spell the node under

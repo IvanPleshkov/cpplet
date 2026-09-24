@@ -1193,44 +1193,16 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         if (args.children.size() < head_count + tail_count) return false;
     }
 
-    // For a `TemplateTypeParam`, the parser leaves out the NameRef
-    // child when the source spelled an UNNAMED parameter (e.g.
-    // `template<class A, class = void>` — the second param has
-    // children = [BuiltinType(void)] with only the default, no
-    // name). Detect this shape so `param_default` can still find
-    // the default-arg slot for short arg-lists. `param_name`
-    // returns null for unnamed params — the substitution path
-    // skips them (nothing to bind in the SubstitutionMap, the
-    // default just gets carried through into the canonical
-    // TemplateArgList).
-    auto param_name = [](const Node& p) -> const Node* {
-        if (p.kind == NodeKind::TemplateTypeParam) {
-            if (!p.children.empty()
-                && p.children[0]->kind == NodeKind::NameRef) {
-                return p.children[0].get();
-            }
-        } else if (p.kind == NodeKind::TemplateNonTypeParam
-                   || p.kind == NodeKind::TemplateTemplateParam) {
-            // TemplateTemplateParam: (TemplateParamList, NameRef [, def]).
-            if (p.children.size() >= 2) return p.children[1].get();
-        }
-        return nullptr;
-    };
-    auto param_default = [](const Node& p) -> const Node* {
-        if (p.kind == NodeKind::TemplateTypeParam) {
-            // Named-with-default: [NameRef, default]. Unnamed
-            // -with-default: [default].
-            if (p.children.size() >= 2) return p.children[1].get();
-            if (p.children.size() == 1
-                && p.children[0]->kind != NodeKind::NameRef) {
-                return p.children[0].get();
-            }
-        }
-        if ((p.kind == NodeKind::TemplateNonTypeParam
-             || p.kind == NodeKind::TemplateTemplateParam)
-            && p.children.size() >= 3) return p.children[2].get();
-        return nullptr;
-    };
+    // Which child of a parameter is its name and which its default is
+    // ONE rule, `ast_helpers::template_param_name_node` /
+    // `template_param_default` — including the UNNAMED shape
+    // `template<class A, class = void>`, whose second parameter is
+    // [BuiltinType(void)]: the default alone, no NameRef. The name is
+    // null for an unnamed parameter — the substitution path skips it
+    // (nothing to bind in the SubstitutionMap, the default just gets
+    // carried through into the canonical TemplateArgList).
+    using ast_helpers::template_param_default;
+    using ast_helpers::template_param_name_node;
 
     // Head positions.
     const std::size_t bound_head =
@@ -1238,7 +1210,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             ? std::min(head_count, args.children.size())
             : head_count;
     for (std::size_t i = 0; i < bound_head; ++i) {
-        const Node* name_node = param_name(*params.children[i]);
+        const Node* name_node = template_param_name_node(*params.children[i]);
         if (!name_node) {
             // CB-183 — Unnamed primary param
             // (`template<class> class function;`). Bind the arg
@@ -1279,8 +1251,8 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         Node& mut_args =
             const_cast<Node&>(*template_id.children[1]);
         for (std::size_t i = bound_head; i < params.children.size(); ++i) {
-            const Node* name_node = param_name(*params.children[i]);
-            const Node* defv = param_default(*params.children[i]);
+            const Node* name_node = template_param_name_node(*params.children[i]);
+            const Node* defv = template_param_default(*params.children[i]);
             if (!defv) return false;
             // #1375 — the shared core (semantics/default_args.h): the
             // default is substituted with the bindings built so far
@@ -1353,7 +1325,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         for (std::size_t i = bound_head;
              i < params.children.size()
                  && i < mut_args.children.size(); ++i) {
-            const Node* name_node = param_name(*params.children[i]);
+            const Node* name_node = template_param_name_node(*params.children[i]);
             if (name_node && name_node->kind == NodeKind::NameRef
                 && mut_args.children[i]) {
                 out[name_node->text] = mut_args.children[i].get();
@@ -1367,7 +1339,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             args.children.size() - tail_count;
         for (std::size_t k = 0; k < tail_count; ++k) {
             const Node* name_node =
-                param_name(*params.children[pack_idx + 1 + k]);
+                template_param_name_node(*params.children[pack_idx + 1 + k]);
             if (!name_node) continue;
             if (name_node->kind != NodeKind::NameRef) return false;
             out[name_node->text] = args.children[tail_arg_base + k].get();
@@ -1375,7 +1347,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
     }
     // Pack absorbs the middle.
     if (pack_idx != SIZE_MAX) {
-        const Node* name_node = param_name(*params.children[pack_idx]);
+        const Node* name_node = template_param_name_node(*params.children[pack_idx]);
         if (!name_node || name_node->kind != NodeKind::NameRef) return false;
         auto& pack_list = out_packs[name_node->text];
         const std::size_t pack_end =
@@ -2313,19 +2285,28 @@ bool spell_canonical(const Node& template_decl,
     bool first = true;
     std::size_t param_index = 0;
     for (const auto& p : params.children) {
-        const Node* name_node = nullptr;
-        const Node* unnamed_default = nullptr;
-        if (p->kind == NodeKind::TemplateTypeParam) {
-            if (!p->children.empty()) {
-                if (p->children[0]->kind == NodeKind::NameRef) {
-                    name_node = p->children[0].get();
-                } else {
-                    unnamed_default = p->children[0].get();
-                }
+        const Node* name_node = ast_helpers::template_param_name_node(*p);
+        const Node* unnamed_default =
+            name_node ? nullptr : ast_helpers::template_param_default(*p);
+        // An UNNAMED parameter's argument, when the use site WROTE one:
+        // build_mapping binds every unnamed head position under the
+        // synthetic `__cpplet_unnamed_t_<idx>` key (CB-183), defaulted
+        // or not, so `X<long, char>` against `template<class, class =
+        // void>` carries `char` there. Only an arg the fill loop
+        // appended from the default (`is_default_filled_arg`) yields to
+        // the default arm below — spelling the explicit arg's position
+        // with the DEFAULT keyed `X<long, char>` as `X<long, void>`
+        // (#1476 review, other bug 1).
+        const Node* unnamed_written = nullptr;
+        if (!name_node) {
+            std::string syn = "__cpplet_unnamed_t_";
+            syn += std::to_string(param_index);
+            auto it = mapping.find(syn);
+            if (it != mapping.end() && it->second
+                && (!unnamed_default
+                    || !it->second->is_default_filled_arg)) {
+                unnamed_written = it->second;
             }
-        } else if (p->kind == NodeKind::TemplateNonTypeParam
-                   || p->kind == NodeKind::TemplateTemplateParam) {
-            if (p->children.size() >= 2) name_node = p->children[1].get();
         }
         // CB-183 — Primary template with a NAMELESS parameter
         // (`template<class> class function;`). build_mapping binds
@@ -2335,14 +2316,11 @@ bool spell_canonical(const Node& template_decl,
         // (int)>') instead of collapsing to `function<>` and
         // colliding across instantiations / shadowing partial-spec
         // matching.
-        if (!name_node && !unnamed_default) {
-            std::string syn = "__cpplet_unnamed_t_";
-            syn += std::to_string(param_index);
-            auto it = mapping.find(syn);
+        if (!name_node && (unnamed_written || !unnamed_default)) {
             ++param_index;
-            if (it == mapping.end()) return false;
+            if (!unnamed_written) return false;
             if (!first) out += ", ";
-            if (!spell_with_st(*it->second, out, st, noid)) return false;
+            if (!spell_with_st(*unnamed_written, out, st, noid)) return false;
             first = false;
             continue;
         }
@@ -2546,31 +2524,37 @@ NodePtr synth_template_id(const Node& template_decl,
     const Node& params = *template_decl.children[0];
     std::size_t param_index = 0;
     for (const auto& p : params.children) {
-        const Node* name_node = nullptr;
-        const Node* unnamed_default = nullptr;
-        if (p->kind == NodeKind::TemplateTypeParam) {
-            if (!p->children.empty()) {
-                if (p->children[0]->kind == NodeKind::NameRef) {
-                    name_node = p->children[0].get();
-                } else {
-                    unnamed_default = p->children[0].get();
-                }
+        const Node* name_node = ast_helpers::template_param_name_node(*p);
+        const Node* unnamed_default =
+            name_node ? nullptr : ast_helpers::template_param_default(*p);
+        // An UNNAMED parameter's argument, when the use site WROTE one:
+        // build_mapping binds every unnamed head position under the
+        // synthetic `__cpplet_unnamed_t_<idx>` key (CB-183), defaulted
+        // or not, so `X<long, char>` against `template<class, class =
+        // void>` carries `char` there. Only an arg the fill loop
+        // appended from the default (`is_default_filled_arg`) yields to
+        // the default arm below — spelling the explicit arg's position
+        // with the DEFAULT keyed `X<long, char>` as `X<long, void>`
+        // (#1476 review, other bug 1).
+        const Node* unnamed_written = nullptr;
+        if (!name_node) {
+            std::string syn = "__cpplet_unnamed_t_";
+            syn += std::to_string(param_index);
+            auto it = mapping.find(syn);
+            if (it != mapping.end() && it->second
+                && (!unnamed_default
+                    || !it->second->is_default_filled_arg)) {
+                unnamed_written = it->second;
             }
-        } else if (p->kind == NodeKind::TemplateNonTypeParam
-                   || p->kind == NodeKind::TemplateTemplateParam) {
-            if (p->children.size() >= 2) name_node = p->children[1].get();
         }
         // CB-183 — Unnamed primary param: recover the bound arg
         // via the synthetic `__cpplet_unnamed_t_<idx>` key seeded
         // by build_mapping. Mirrors spell_canonical's fallback so
         // the slow path also produces the right TemplateArgList.
-        if (!name_node && !unnamed_default) {
-            std::string syn = "__cpplet_unnamed_t_";
-            syn += std::to_string(param_index);
-            auto it = mapping.find(syn);
+        if (!name_node && (unnamed_written || !unnamed_default)) {
             ++param_index;
-            if (it == mapping.end()) continue;
-            args->children.push_back(deep_copy(*it->second));
+            if (!unnamed_written) continue;
+            args->children.push_back(deep_copy(*unnamed_written));
             continue;
         }
         ++param_index;

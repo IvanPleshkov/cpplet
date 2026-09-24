@@ -2331,17 +2331,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             auto bind_param = [&](std::size_t i, const Node* bound) {
                 if (i >= params_list->children.size()) return;
                 const Node& pp = *params_list->children[i];
-                if (pp.kind == NodeKind::TemplateTypeParam
-                    && !pp.children.empty()
-                    && pp.children[0]
-                    && pp.children[0]->kind == NodeKind::NameRef) {
-                    mapping[pp.children[0]->text] = bound;
-                } else if (pp.kind == NodeKind::TemplateNonTypeParam
-                           && pp.children.size() >= 2
-                           && pp.children[1]
-                           && pp.children[1]->kind == NodeKind::NameRef) {
-                    mapping[pp.children[1]->text] = bound;
-                }
+                if (pp.kind != NodeKind::TemplateTypeParam
+                    && pp.kind != NodeKind::TemplateNonTypeParam) return;
+                const std::string_view nm =
+                    ast_helpers::template_param_name(pp);
+                if (!nm.empty()) mapping[nm] = bound;
             };
             for (std::size_t i = 0; i < longer->children.size(); ++i) {
                 bind_param(i, longer->children[i].get());
@@ -2360,22 +2354,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                     // substitute via mapping.
                     if (i >= params_list->children.size()) return false;
                     const Node& pp = *params_list->children[i];
-                    const Node* default_node = nullptr;
-                    if (pp.kind == NodeKind::TemplateTypeParam
-                        && pp.children.size() >= 2
-                        && pp.children[0]
-                        && pp.children[0]->kind == NodeKind::NameRef) {
-                        default_node = pp.children[1].get();
-                    } else if (pp.kind == NodeKind::TemplateNonTypeParam
-                               && pp.children.size() >= 3) {
-                        default_node = pp.children[2].get();
-                    } else if (pp.kind == NodeKind::TemplateTypeParam
-                               && pp.children.size() == 1
-                               && pp.children[0]
-                               && pp.children[0]->kind != NodeKind::NameRef) {
-                        // Unnamed sink param with inline default.
-                        default_node = pp.children[0].get();
-                    }
+                    const Node* default_node =
+                        ast_helpers::template_param_default(pp);
                     if (!default_node) return false;
                     SubstitutionResult sr =
                         substitute(*default_node, mapping);
@@ -5382,15 +5362,9 @@ void resolve_callee(SymbolTable& st,
                     if (params.kind == NodeKind::TemplateParamList) {
                         for (std::size_t k = requested.size();
                              k < params.children.size(); ++k) {
-                            const Node& p = *params.children[k];
-                            const Node* defv = nullptr;
-                            if (p.kind == NodeKind::TemplateTypeParam
-                                && p.children.size() >= 2) {
-                                defv = p.children[1].get();
-                            } else if (p.kind == NodeKind::TemplateNonTypeParam
-                                       && p.children.size() >= 3) {
-                                defv = p.children[2].get();
-                            }
+                            const Node* defv =
+                                ast_helpers::template_param_default(
+                                    *params.children[k]);
                             if (!defv) break;
                             requested.push_back(defv);
                         }

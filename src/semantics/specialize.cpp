@@ -1,5 +1,7 @@
 #include "semantics/specialize.h"
 
+#include "semantics/ast_helpers.h"
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -505,28 +507,6 @@ NodePtr strip_default_filled_args(const Node& arg) {
     return copy;
 }
 
-// The DEFAULT template argument of one primary template parameter, or
-// null when the parameter has none. Mirrors `instantiate.cpp`'s
-// `param_default` lambda (the fill side of the same rule) so the spec
-// matcher and the instantiator read a parameter list identically —
-// including the UNNAMED-with-default shape `class = void`, whose single
-// child IS the default rather than a NameRef.
-const Node* primary_param_default(const Node& p) {
-    if (p.kind == NodeKind::TemplateTypeParam) {
-        if (p.children.size() >= 2) return p.children[1].get();
-        if (p.children.size() == 1 && p.children[0]
-            && p.children[0]->kind != NodeKind::NameRef) {
-            return p.children[0].get();
-        }
-        return nullptr;
-    }
-    if ((p.kind == NodeKind::TemplateNonTypeParam
-         || p.kind == NodeKind::TemplateTemplateParam)
-        && p.children.size() >= 3) {
-        return p.children[2].get();
-    }
-    return nullptr;
-}
 
 // Does any NameRef (or TemplateId head) under `n` spell one of
 // `names`? Used to refuse completing a spec's argument list with a
@@ -612,7 +592,7 @@ std::vector<const Node*> completed_spec_args(const Declaration& primary,
     for (std::size_t i = args.size(); i < limit; ++i) {
         if (i >= prim_params->children.size()) break;
         if (!prim_params->children[i]) break;
-        const Node* defv = primary_param_default(*prim_params->children[i]);
+        const Node* defv = ast_helpers::template_param_default(*prim_params->children[i]);
         if (!defv) break;
         if (mentions_any_name(*defv, opaque)) break;
         args.push_back(defv);
