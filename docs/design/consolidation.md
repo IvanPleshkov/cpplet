@@ -269,6 +269,25 @@ Placeholder judge) and parked; #1523 parked.
   in 5 TUs at the pin's birth; a TU absent from the file is pinned at 0), printing
   the new sites — a landing gate that needs no corpus precondition; lowering a
   pin is the fix wave's job, raising one is never done by the script.
+  **The arming knob (2026-09-24, c6knob): `CPPLET_UNTYPED_STRICT=1`**, OFF by
+  default. When set, `verify_typed_operands` (lower_byval.cpp) runs the census
+  walk even without `CPPLET_DBG_UNTYPED`, and every NON-EXEMPT site its `check`
+  finds is ALSO a `Diagnostics::error` at the operand's line:col — recorded on
+  `Module::strict_untyped_sites` and reported by compiler.cpp from the FINAL
+  module, because a fold wave may re-lower (`lower_to_ir#2`) and only the module
+  that runs decides — spelled as the census site line (`untyped operand (CPPLET_UNTYPED_STRICT) in <fn>: <pos>:
+  `<what>` has no type (node kind N)`); the lowering's segment gate then exits 1
+  and the program never runs (not even `main`'s first call). ONE classifier: the
+  exempt reasons (primary body / under a Placeholder / discarded value) are the
+  census's own `Exempt` argument, never a second predicate. It is an ENV knob,
+  not an argv flag — the #901 rule: the driver carries no switch that changes
+  whether a program runs. It sits where the census sits, INSIDE `lower()` and
+  therefore BEFORE `drop_unreferenced_instance_bodies`, so it refuses exactly the
+  set the census counts, dropped bodies included. Arming C6 = setting it in the
+  gate's environment once own-src AND the corpus read 0; until then it is how a
+  gate asks "is this program untyped-clean" as an exit status. No test pins it:
+  neither `.args` nor any runner carries an environment, and a runner knob for
+  one test is the switch #901 forbids — the ratchet stays the gate.
   **C5's parked arm — #1120** likewise waits on the producer debt.
 - **#1409 round 2 — parked, reviewed ACCEPT.** Its unrelated-class reference
   refusal is right and fires on cpplet's own source: the chain carrying it

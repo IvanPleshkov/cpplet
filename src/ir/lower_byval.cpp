@@ -2395,6 +2395,14 @@ Untyped classify_type(TypePtr t) {
 struct TypedVerifier {
     const Function* fn = nullptr;
     bool fn_dependent = false;      // the #854 dependent-key exemption
+    // CPPLET_UNTYPED_STRICT=1 (C6 arming knob): when set, every
+    // NON-EXEMPT site this walk finds is ALSO an error in the one
+    // Diagnostics sink (through `Module::strict_untyped_sites`, which
+    // the driver reports from the FINAL module), so the lowering gate
+    // exits 1 and the program never runs. The same `check` decides it
+    // — there is no second classifier to drift from the census.
+    std::vector<Module::UntypedSite>* strict = nullptr;
+    bool print_sites = true;        // CPPLET_DBG_UNTYPED's site listing
     std::size_t null_ct[kPosCount] = {};
     std::size_t half_ct[kPosCount] = {};
     std::size_t bad_ct[kPosCount] = {};
@@ -2423,9 +2431,17 @@ struct TypedVerifier {
             return;
         }
         ++bad_ct[p];
+        if (strict) {
+            // Uncapped: a verdict, not a listing.
+            strict->push_back(Module::UntypedSite{
+                static_cast<std::uint32_t>(child.start_loc.line),
+                static_cast<std::uint32_t>(child.start_loc.column),
+                "untyped operand (CPPLET_UNTYPED_STRICT) in "
+                    + site_text(child, pos, u)});
+        }
         // Cap the per-site listing: a whole-program run has thousands
         // and the totals are the measurement.
-        if (++reported > 200) return;
+        if (!print_sites || ++reported > 200) return;
         std::string_view what = spell(child);
         std::fprintf(stderr,
                      "[untyped] %.*s @%u:%u: %s: `%.*s` has %s "
@@ -2438,6 +2454,23 @@ struct TypedVerifier {
                      static_cast<int>(what.size()), what.data(),
                      u == Untyped::Null ? "no type" : "a half type",
                      static_cast<int>(child.kind));
+    }
+
+    // The strict-mode error's text: the census site line above minus
+    // its `@line:col` (the Diagnostic carries the location itself).
+    std::string site_text(const IrNode& child, TypePos pos, Untyped u) const {
+        std::string out;
+        if (fn) out.append(fn->name); else out.push_back('?');
+        out.append(": ");
+        out.append(pos_name(pos));
+        out.append(": `");
+        out.append(spell(child));
+        out.append("` has ");
+        out.append(u == Untyped::Null ? "no type" : "a half type");
+        out.append(" (node kind ");
+        out.append(std::to_string(static_cast<int>(child.kind)));
+        out.push_back(')');
+        return out;
     }
 
     void at(const IrNode& n, std::size_t idx, TypePos pos, Exempt why) {
@@ -2527,8 +2560,18 @@ struct TypedVerifier {
 
 void Lowerer::verify_typed_operands() {
     static const bool on = std::getenv("CPPLET_DBG_UNTYPED") != nullptr;
-    if (!on || !module_) return;
+    // C6 arming knob (docs/design/consolidation.md §5): an ENV knob next
+    // to the measurement knobs, never an argv flag (#901 — the driver
+    // gets no switch that changes whether the program runs). Set and
+    // not "0" arms it; unset, every run is byte-identical to before.
+    static const bool strict = [] {
+        const char* e = std::getenv("CPPLET_UNTYPED_STRICT");
+        return e && *e && std::string_view(e) != "0";
+    }();
+    if ((!on && !strict) || !module_) return;
     TypedVerifier v;
+    if (strict) v.strict = &module_->strict_untyped_sites;
+    v.print_sites = on;
     for (const auto& fn : module_->functions) {
         if (!fn || !fn->body) continue;
         v.fn = fn.get();
@@ -2544,6 +2587,7 @@ void Lowerer::verify_typed_operands() {
                          && tree_has_dependent_name_ref(*fn->ast_back);
         v.walk(*fn->body, v.fn_dependent ? Exempt::PrimaryBody : Exempt::No);
     }
+    if (!on) return;   // strict alone: the sites are on the Module, no census rows
     std::size_t null_total = 0, half_total = 0, bad_total = 0, ex_total = 0;
     for (std::size_t i = 0; i < kPosCount; ++i) {
         null_total += v.null_ct[i];

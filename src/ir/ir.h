@@ -1401,6 +1401,19 @@ struct Module {
     // `location()`, future debug-info hooks). Set by the compiler
     // driver from the CLI input path.
     std::string source_file_path;
+    // CPPLET_UNTYPED_STRICT=1 (the C6 arming knob, lower_byval.cpp
+    // `verify_typed_operands`): the census's NON-EXEMPT sites of THIS
+    // lowering. Carried on the Module, not pushed into Diagnostics by
+    // the lowerer, because a fold wave may RE-lower (compiler.cpp
+    // `lower_to_ir#2`) and only the module that runs may decide the
+    // verdict — the driver reports the FINAL module's list. Always
+    // empty with the knob unset.
+    struct UntypedSite {
+        std::uint32_t line = 0;
+        std::uint32_t column = 0;
+        std::string text;
+    };
+    std::vector<UntypedSite> strict_untyped_sites;
     // #951 — every input path in argv order, so a non-zero
     // `IrNode::tu_index` can be turned back into a file name. Index
     // `i` is TU `i + 1`, matching `stamp_tu_index`'s 1-based stamp.

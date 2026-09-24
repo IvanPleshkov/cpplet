@@ -321,7 +321,12 @@ not the AST `NodeKind`;
 measurement only, lower_byval.cpp; since C1 it also prints one
 `require_typed refused <pos> = N` row per position the shared funnel of
 `src/ir/require_typed.h` already turned into a Placeholder — those are
-NOT in the counts above, because a Placeholder is skipped by the walk).
+NOT in the counts above, because a Placeholder is skipped by the walk) ·
+`CPPLET_UNTYPED_STRICT=1` (the C6 ARMING knob, OFF by default: the same
+census walk, and every NON-EXEMPT site becomes a `Diagnostics` error at
+its line:col — exit 1 at the lowering gate, the program never runs;
+exempt sites stay silent by the census's own classifier. An env knob,
+never an argv flag (#901); docs/design/consolidation.md §5 C6).
 
 ## Pipeline map (phase → code → dump flag)
 

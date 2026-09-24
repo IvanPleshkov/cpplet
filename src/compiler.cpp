@@ -1331,6 +1331,20 @@ int Compiler::run_pipeline(Stage stop) {
         timed("compile_module#2", [&] { backend.compile_module(*module); });
     }
 
+    // CPPLET_UNTYPED_STRICT=1 (C6 arming knob, docs/design/
+    // consolidation.md §5): the untyped census's NON-EXEMPT sites of the
+    // FINAL module — the one that runs — become errors in the one sink,
+    // so the gates below (static asserts / execute) exit 1 before the
+    // program runs (the consteval fold wave above has already evaluated
+    // on the backend — compile-time, not the program). Empty unless the
+    // knob is set.
+    for (const auto& site : module->strict_untyped_sites) {
+        DiagnosticLocation loc;
+        loc.line = site.line;
+        loc.column = site.column;
+        diagnostics_.error(loc, site.text);
+    }
+
     // [temp.inst]/3 (#1398) — the eager-instantiation boundary, applied
     // to the FINAL module: an instance member body cpplet materialised
     // eagerly and that nothing reachable can name leaves `functions`,
