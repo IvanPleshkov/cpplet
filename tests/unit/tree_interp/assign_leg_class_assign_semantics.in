@@ -1,0 +1,90 @@
+// #1050 assignment leg — [class.copy.assign] semantics at every class-LHS
+// assignment shape the leg decides (Call / Trivial). Check 50-52 is the
+// shape that REVERTED the first attempt (ownership.md step 6): routing the
+// RHS through the constructing funnel deep-copied `r`, where C++ copies a
+// trivially-assignable member bitwise. clang 42; failures from 50.
+int g_copy_assign = 0;
+int g_move_assign = 0;
+int g_copy_ctor = 0;
+
+// R: a user DEEP-copying copy constructor and a destructor, but NO
+// user-declared operator= — its implicit copy assignment is TRIVIAL
+// ([class.copy.assign]/9), so `b = a` copies the pointer bitwise.
+struct R {
+    int* p;
+    explicit R(int v) : p(new int(v)) {}
+    R(const R& o) : p(new int(*o.p)) { ++g_copy_ctor; }
+    ~R() {}
+};
+struct C { R r; int k; };
+
+// U: a user copy AND move assignment, both counted.
+struct U {
+    int v;
+    U(int x = 0) : v(x) {}
+    U(const U& o) : v(o.v) {}
+    U& operator=(const U& o) { v = o.v; ++g_copy_assign; return *this; }
+    U& operator=(U&& o) { v = o.v; o.v = -1; ++g_move_assign; return *this; }
+    ~U() {}
+};
+// M: implicit memberwise assignment over a U and a scalar.
+struct M { U u; int k; };
+
+struct B { int b; U bu; };
+struct D : B { int d; };
+
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+
+int main() {
+    // 1. trivially-assignable member with a deep copy ctor: bitwise.
+    C a{R(5), 1};
+    C b{R(7), 2};
+    int* ap = a.r.p;
+    g_copy_ctor = 0;
+    b = a;
+    if (b.r.p != ap) return 50;          // pointer copied, not deep-copied
+    if (b.k != 1) return 51;
+    if (g_copy_ctor != 0) return 52;     // no copy ctor ran
+
+    // 2. user copy operator= is called for an lvalue RHS.
+    U x(3), y(4);
+    y = x;
+    if (y.v != 3 || g_copy_assign != 1) return 53;
+
+    // 3. move operator= from an xvalue RHS.
+    y = mv(x);
+    if (y.v != 3 || x.v != -1 || g_move_assign != 1) return 54;
+
+    // 4. prvalue RHS picks the move operator=.
+    y = U(9);
+    if (y.v != 9 || g_move_assign != 2) return 55;
+
+    // 5. implicit memberwise assignment calls the member's operator=.
+    M m1{U(10), 1};
+    M m2{U(20), 2};
+    m2 = m1;
+    if (m2.u.v != 10 || m2.k != 1 || g_copy_assign != 2) return 56;
+    m2 = mv(m1);
+    if (m2.u.v != 10 || m1.u.v != -1 || g_move_assign != 3) return 57;
+
+    // 6. self-assignment.
+    y = y;
+    if (y.v != 9 || g_copy_assign != 3) return 58;
+    M& mr = m2;
+    m2 = mr;
+    if (m2.u.v != 10 || g_copy_assign != 4) return 59;
+
+    // 7. assignment through a reference.
+    U& ry = y;
+    U z(77);
+    ry = z;
+    if (y.v != 77 || g_copy_assign != 5) return 60;
+
+    // 8. assignment to a base subobject.
+    D d1; d1.b = 1; d1.bu.v = 0; d1.d = 5;
+    B b2{8, U(88)};
+    static_cast<B&>(d1) = b2;
+    if (d1.b != 8 || d1.bu.v != 88 || d1.d != 5 || g_copy_assign != 6)
+        return 61;
+    return 42;
+}

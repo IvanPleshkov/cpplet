@@ -679,7 +679,14 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         // applied to it (#1089 round 2): before, such
                         // an operand fell out of this pass and the
                         // tie-break chose `const T&` for it anyway.
-                        const int want = rhs_vc == 2 ? 2 : 1;
+                        //
+                        // #1050 r2 — a CONST rvalue binds only `const
+                        // T&` ([dcl.init.ref]/5), so it seeks the copy
+                        // form exactly as an lvalue does.
+                        const int want =
+                            rhs_category_with_cv(rhs_vc == 2, *n.children[1])
+                                    == AssignRhsCategory::Rvalue
+                                ? 2 : 1;
                         Function* pick = nullptr;
                         bool pick_ambig = false;
                         for (Function* m : exact) {
@@ -834,7 +841,12 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     // it. At lowering time an untyped operand still
                     // takes the tie-break below, unchanged.
                     if (binding_pass_ && !rhs_t) return nullptr;
-                    const int want = rhs_vc == 2 ? 2 : 1;
+                    // #1050 r2 — a const rvalue seeks `const T&` (see
+                    // `exact_pick`).
+                    const int want =
+                        rhs_category_with_cv(rhs_vc == 2, *n.children[1])
+                                == AssignRhsCategory::Rvalue
+                            ? 2 : 1;
                     for (int pass = 0; pass < 2 && !target; ++pass) {
                         const int seek = pass == 0 ? want : 1;
                         if (pass == 1 && seek == want) break;
@@ -1228,8 +1240,12 @@ Function* Lowerer::redirect_to_own_assign(const Node& n, Function* target) {
     }
     if (!derived) return target;
 
+    // #1050 r2 — a const rvalue selects the copy operator.
     const int want =
-        rhs_value_category(*n.children[1], rhs_t.get()) == 2 ? 2 : 1;
+        rhs_category_with_cv(
+            rhs_value_category(*n.children[1], rhs_t.get()) == 2,
+            *n.children[1]) == AssignRhsCategory::Rvalue
+            ? 2 : 1;
     Function* pick = nullptr;
     Function* fallback = nullptr;
     for (Function* m : recv_cls->methods) {

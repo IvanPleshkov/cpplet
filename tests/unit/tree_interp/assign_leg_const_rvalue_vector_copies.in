@@ -1,0 +1,16 @@
+// #1050 r2 — the unpinned route (`cls` untyped, so the plain `=` arm routes the Call) with a CONST `vector&&` RHS: `const T&&` binds only `const T&`, so the COPY operator runs and the const source keeps its elements (r1 review probe o: r1 51, clang 42).
+#include <memory>
+#include <utility>
+#include <vector>
+struct C { std::vector<int> vec; };
+int main() {
+    std::vector<std::unique_ptr<C>> v;
+    v.push_back(std::make_unique<C>());
+    const std::vector<int> csrc{4, 5};
+    for (const auto& cls : v) {
+        cls->vec = std::move(csrc);        // const vector&& binds const& -> COPY
+    }
+    if (v[0]->vec.size() != 2) return 50;
+    if (csrc.size() != 2) return 51;       // a const object must not be moved from
+    return 42;
+}

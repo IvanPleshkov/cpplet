@@ -1,0 +1,45 @@
+// #1050 r2 — std::queue adapts std::deque: `push` / `emplace` /
+// `pop` need of T only what deque's `push_back` / `emplace_back` /
+// `pop_front` need — never an assignment. `M` has a user move
+// constructor, so its implicit copy assignment is DELETED and it has no
+// move assignment; `R` has a reference member, so it has no assignment
+// at all. Both are valid (clang 42); std/deque used to assign into the
+// cell, which the deleted-assignment report rejected. Returns 42;
+// failing checks from 50.
+#include <queue>
+#include <memory>
+#include <utility>
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(M&& o) : v(o.v) { o.v = -1; }
+    ~M() {}
+};
+struct R {
+    int& r;
+    explicit R(int& x) : r(x) {}
+};
+int main() {
+    std::queue<M> q;
+    q.push(M(1));
+    q.emplace(2);
+    for (int i = 3; i < 8; ++i) q.emplace(i);   // spans deque chunks
+    if (q.size() != 7 || q.front().v != 1 || q.back().v != 7) return 50;
+    q.pop();
+    if (q.front().v != 2) return 51;
+    int a = 1, b = 2;
+    std::queue<R> qr;
+    qr.emplace(a);
+    qr.push(R(b));
+    if (&qr.front().r != &a || &qr.back().r != &b) return 52;
+    qr.pop();
+    qr.front().r = 20;
+    if (b != 20) return 53;
+    std::queue<std::unique_ptr<int>> qu;
+    qu.push(std::make_unique<int>(3));
+    qu.emplace(new int(4));
+    if (*qu.front() != 3 || *qu.back() != 4) return 54;
+    qu.pop();
+    if (*qu.front() != 4) return 55;
+    return 42;
+}

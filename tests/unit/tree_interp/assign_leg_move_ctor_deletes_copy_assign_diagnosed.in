@@ -1,0 +1,16 @@
+// #1050 — the assignment leg's `Deleted` verdict for the deletion with NO
+// Function to name: T declares a move constructor, so its implicit copy
+// assignment is deleted ([class.copy.assign]/2, recorded on the class by
+// #1392). `b = a;` is ill-formed (clang rejects); main stored a bitwise
+// image of `a` over `b` — two owners of one cell — and returned 42.
+struct T {
+    int* p;
+    T(int x) : p(new int(x)) {}
+    T(T&& o) : p(o.p) { o.p = nullptr; }
+    ~T() { delete p; }
+};
+int main() {
+    T a(1), b(2);
+    b = a;
+    return *b.p == 1 ? 42 : 50;
+}

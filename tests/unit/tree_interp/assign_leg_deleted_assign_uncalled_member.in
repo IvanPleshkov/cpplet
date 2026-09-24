@@ -1,0 +1,25 @@
+// #1050 — the assignment leg's `Deleted` verdict is DEFERRED in a member
+// body nothing calls (#493): cpplet materialises every member of a class
+// template instance, but a conforming compiler instantiates `Box<T>::set`
+// only when it is used, so `Box<M>` with a move-ctor-only `M` (whose
+// implicit copy assignment is deleted, [class.copy.assign]/2) is valid
+// as long as `set` is never called. clang 42. Failures from 50.
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(M&& o) : v(o.v) { o.v = -1; }
+    ~M() {}
+};
+template <class T> struct Box {
+    T a;
+    void set(const T& x) { a = x; }   // ill-formed for M — never used
+    int get() const { return a.v; }
+};
+int main() {
+    Box<M> b{M(7)};
+    if (b.get() != 7) return 50;
+    M m(9);
+    M n(static_cast<M&&>(m));
+    if (n.v != 9 || m.v != -1) return 51;
+    return 42;
+}

@@ -581,6 +581,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     assign->type = pointee;
                     assign->children.push_back(std::move(deref));
                     assign->children.push_back(std::move(init_rv));
+                    // #1050 — a construction, not an assignment: the
+                    // census exempts the funnel's declined bitwise
+                    // store only for a trivially copy-constructible
+                    // class (ir.h `trivial_bitwise`).
+                    assign->trivial_bitwise = 3;
                     IrNodePtr place_ret = place_again();
                     auto wrap = make_node(IrKind::ExprStmt, n);
                     wrap->children.push_back(std::move(assign));
@@ -616,6 +621,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     assign->type = pointee;
                     assign->children.push_back(std::move(deref));
                     assign->children.push_back(std::move(init_rv));
+                    // #1050 — a construction, not an assignment: the
+                    // census exempts the funnel's declined bitwise
+                    // store only for a trivially copy-constructible
+                    // class (ir.h `trivial_bitwise`).
+                    assign->trivial_bitwise = 3;
                     IrNodePtr place_ret = place_again();
                     auto wrap = make_node(IrKind::ExprStmt, n);
                     wrap->children.push_back(std::move(assign));

@@ -1,0 +1,60 @@
+// #1050 r2 — [sequence.reqmts]: `push_*` / `insert` need T only
+// MoveInsertable / CopyInsertable and `emplace*` only
+// EmplaceConstructible — a list element is never ASSIGNED. `M` has a
+// user move constructor, so its implicit copy assignment is DELETED and
+// it has no move assignment; `R` has a reference member, so it has no
+// assignment at all. Both are valid list elements (clang 42). std/list
+// used to default-construct the node's value and then assign into it,
+// which the deleted-assignment report rejected. Returns 42; failing
+// checks from 50.
+#include <list>
+#include <memory>
+#include <utility>
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(M&& o) : v(o.v) { o.v = -1; }
+    ~M() {}
+};
+struct R {
+    int& r;
+    explicit R(int& x) : r(x) {}
+};
+int main() {
+    std::list<M> l;
+    l.push_back(M(1));
+    l.emplace_back(2);
+    l.push_front(M(0));
+    l.emplace_front(-1);
+    M m(7);
+    l.insert(l.begin(), std::move(m));
+    if (m.v != -1) return 50;
+    l.emplace(l.end(), 9);
+    if (l.size() != 6) return 51;
+    int want[] = {7, -1, 0, 1, 2, 9};
+    int i = 0;
+    for (const M& e : l) {
+        if (e.v != want[i]) return 52;
+        ++i;
+    }
+    l.pop_front();
+    l.pop_back();
+    if (l.size() != 4 || l.front().v != -1 || l.back().v != 2) return 53;
+    int a = 1, b = 2;
+    std::list<R> lr;
+    lr.emplace_back(a);
+    lr.emplace_front(b);
+    lr.push_back(R(a));
+    if (lr.size() != 3 || &lr.front().r != &b || &lr.back().r != &a) return 54;
+    lr.front().r = 20;
+    if (b != 20) return 55;
+    std::list<std::unique_ptr<int>> lu;
+    lu.push_back(std::make_unique<int>(3));
+    lu.emplace_front(new int(4));
+    auto p = std::make_unique<int>(5);
+    lu.push_back(std::move(p));
+    if (p || lu.size() != 3 || *lu.front() != 4 || *lu.back() != 5) return 56;
+    lu.pop_front();
+    if (*lu.front() != 3) return 57;
+    return 42;
+}

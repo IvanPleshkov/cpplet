@@ -16,11 +16,33 @@ namespace std {
 // holds the value plus prev/next links to its neighbours. A sentinel
 // node sits one-past-end so begin/end/insert/erase have uniform code
 // paths even at the boundaries.
+//
+// An ELEMENT node is built with its value CONSTRUCTED IN PLACE from the
+// inserting call's arguments ([container.reqmts] / [sequence.reqmts]:
+// `push_back` / `insert` need T only Cpp17CopyInsertable /
+// MoveInsertable, `emplace*` only Cpp17EmplaceConstructible — never
+// assignable). It used to be default-constructed by `new Node` and then
+// ASSIGNED (`nn->val = static_cast<T&&>(v)`), which binds T's
+// assignment operator: a move-constructible element whose copy
+// assignment is deleted (`struct M { M(M&&); ~M(); };`, a class with a
+// reference member) is a valid `list` element and was rejected by the
+// deleted-assignment report (#1050 r2). The tag keeps the emplacing
+// constructor from ever being picked as a copy / default constructor.
+// The SENTINEL still comes from the defaulted default constructor — it
+// holds no element, but its `val` is still a default-constructed T
+// (a separate departure: a sentinel should carry no T at all).
+struct __list_node_emplace_t { explicit __list_node_emplace_t() = default; };
+
 template<class T>
 struct __list_node {
     T val;
     __list_node<T>* prev;
     __list_node<T>* next;
+
+    __list_node() = default;
+    template<class... Args>
+    __list_node(__list_node_emplace_t, Args&&... args)
+        : val(static_cast<Args&&>(args)...), prev(nullptr), next(nullptr) {}
 };
 
 // Top-level iterator (nested in list would lose `_node->val` lookup
@@ -291,35 +313,39 @@ public:
     // https://en.cppreference.com/w/cpp/container/list/push_front
     void push_front(const T& v) {
         _ensure_sentinel();
-        Node* nn = new Node;
-        nn->val = v;
+        Node* nn = new Node(__list_node_emplace_t{}, v);
         _insert_before(_sentinel->next, nn);
     }
     void push_front(T&& v) {
         _ensure_sentinel();
-        Node* nn = new Node;
-        nn->val = static_cast<T&&>(v);
+        Node* nn = new Node(__list_node_emplace_t{}, static_cast<T&&>(v));
         _insert_before(_sentinel->next, nn);
     }
     // https://en.cppreference.com/w/cpp/container/list/push_back
     void push_back(const T& v) {
         _ensure_sentinel();
-        Node* nn = new Node;
-        nn->val = v;
+        Node* nn = new Node(__list_node_emplace_t{}, v);
         _insert_before(_sentinel, nn);
     }
     void push_back(T&& v) {
         _ensure_sentinel();
-        Node* nn = new Node;
-        nn->val = static_cast<T&&>(v);
+        Node* nn = new Node(__list_node_emplace_t{}, static_cast<T&&>(v));
         _insert_before(_sentinel, nn);
     }
+    // Constructed IN PLACE ([sequence.reqmts]: EmplaceConstructible
+    // only — not the MoveInsertable a `push_*(T(args...))` detour needs).
     template<class... Args> reference emplace_front(Args&&... args) {
-        push_front(T(static_cast<Args&&>(args)...));
+        _ensure_sentinel();
+        Node* nn = new Node(__list_node_emplace_t{},
+                            static_cast<Args&&>(args)...);
+        _insert_before(_sentinel->next, nn);
         return front();
     }
     template<class... Args> reference emplace_back(Args&&... args) {
-        push_back(T(static_cast<Args&&>(args)...));
+        _ensure_sentinel();
+        Node* nn = new Node(__list_node_emplace_t{},
+                            static_cast<Args&&>(args)...);
+        _insert_before(_sentinel, nn);
         return back();
     }
 
@@ -328,15 +354,13 @@ public:
 
     iterator insert(const_iterator pos, const T& v) {
         _ensure_sentinel();
-        Node* nn = new Node;
-        nn->val = v;
+        Node* nn = new Node(__list_node_emplace_t{}, v);
         _insert_before(pos._node, nn);
         return iterator(nn);
     }
     iterator insert(const_iterator pos, T&& v) {
         _ensure_sentinel();
-        Node* nn = new Node;
-        nn->val = static_cast<T&&>(v);
+        Node* nn = new Node(__list_node_emplace_t{}, static_cast<T&&>(v));
         _insert_before(pos._node, nn);
         return iterator(nn);
     }
@@ -362,8 +386,7 @@ public:
         _ensure_sentinel();
         Node* head = nullptr;
         for (InputIt it = first; it != last; ++it) {
-            Node* nn = new Node;
-            nn->val = *it;
+            Node* nn = new Node(__list_node_emplace_t{}, *it);
             _insert_before(pos._node, nn);
             if (!head) head = nn;
         }
@@ -376,8 +399,7 @@ public:
         const T* src = il.begin();
         Node* head = nullptr;
         for (size_type i = 0; i < n; ++i) {
-            Node* nn = new Node;
-            nn->val = src[i];
+            Node* nn = new Node(__list_node_emplace_t{}, src[i]);
             _insert_before(pos._node, nn);
             if (!head) head = nn;
         }
@@ -386,8 +408,8 @@ public:
     // https://en.cppreference.com/w/cpp/container/list/emplace
     template<class... Args> iterator emplace(const_iterator pos, Args&&... args) {
         _ensure_sentinel();
-        Node* nn = new Node;
-        nn->val = T(static_cast<Args&&>(args)...);
+        Node* nn = new Node(__list_node_emplace_t{},
+                            static_cast<Args&&>(args)...);
         _insert_before(pos._node, nn);
         return iterator(nn);
     }

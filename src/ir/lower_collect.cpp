@@ -3,6 +3,8 @@
 #include "semantics/aggregate.h"
 #include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
+#include "semantics/instantiate.h"
+#include "semantics/value_category.h"
 
 #include <algorithm>
 #include <map>
@@ -3399,6 +3401,82 @@ bool class_is_closure(const Class* c) {
 
 }  // namespace
 
+// #1050 — the assignment leg's ONE predicate (declaration comment in
+// lower_internal.h). Selection is the synthesis's own
+// (`best_assign_of` inside `synthesize_implicit_constructors`):
+// [class.copy.assign]/1-2 self-parameter spellings, `X` by value
+// included (#1392 r2), and an rvalue falls back to the copy operator
+// when the class declares no move one. Asked after the synthesis, so
+// every implicit operator that needs a body HAS one and every deleted
+// one carries its verdict (#1337 `implicitly_deleted`, #1392
+// `implicit_copy_assign_deleted`).
+Lowerer::AssignRhsCategory Lowerer::assign_rhs_category(const Node& rhs_ast) {
+    return rhs_category_with_cv(!value_category::is_lvalue_expr_shape(rhs_ast),
+                                rhs_ast);
+}
+
+Lowerer::AssignRhsCategory Lowerer::rhs_category_with_cv(bool is_rvalue,
+                                                         const Node& rhs_ast) {
+    if (!is_rvalue) return AssignRhsCategory::Lvalue;
+    if (value_category::is_const_qualified_expr_shape(
+            rhs_ast, [this](const Node& tid) -> NodePtr {
+                return try_reduce_alias_template_id(tid, st_);
+            })) {
+        return AssignRhsCategory::ConstRvalue;
+    }
+    return AssignRhsCategory::Rvalue;
+}
+
+Lowerer::AssignVerdict Lowerer::class_assign_op(Class* cls,
+                                                AssignRhsCategory rhs,
+                                                Function** op_out) {
+    if (op_out) *op_out = nullptr;
+    if (!cls) return AssignVerdict::Trivial;
+    Function* copy_op = nullptr;
+    Function* move_op = nullptr;
+    for (Function* m : cls->methods) {
+        if (!m || m->owning_class != cls) continue;
+        if (m->is_constructor || m->is_destructor) continue;
+        if (m->name != "operator=") continue;
+        if (m->params.size() != 2 || !m->params[1]) continue;
+        if (!assign_param_is_self(*m->params[1], cls)) continue;
+        if (callable_select::param_is_rvalue_ref(*m->params[1])) {
+            if (!move_op) move_op = m;
+        } else {
+            if (!copy_op) copy_op = m;
+        }
+    }
+    // #1050 r2 — only a NON-const rvalue can bind `X&&`; a const one
+    // falls to the copy operator exactly as an lvalue does
+    // ([dcl.init.ref]/5, see `AssignRhsCategory`).
+    Function* op = (rhs == AssignRhsCategory::Rvalue && move_op) ? move_op
+                                                                 : copy_op;
+    if (!op) {
+        // No Function at all: either the implicit operator is trivial
+        // (the synthesis discarded its call-free body), or it is the
+        // copy assignment a user-declared move member deletes, which
+        // #1392 records on the CLASS because no Function exists for it.
+        // An rvalue with no move operator falls back to that same copy
+        // operator, so the class flag answers both categories.
+        return cls->implicit_copy_assign_deleted ? AssignVerdict::Deleted
+                                                 : AssignVerdict::Trivial;
+    }
+    if (op_out) *op_out = op;
+    if (op->implicitly_deleted || (op->ast_back && op->ast_back->is_deleted)) {
+        return AssignVerdict::Deleted;
+    }
+    return AssignVerdict::Call;
+}
+
+void Lowerer::own_assign_trivial(IrNode& assign, Class* cls,
+                                 AssignRhsCategory rhs) {
+    if (assign.kind != IrKind::Assign || !cls) return;
+    if (class_assign_op(cls, rhs) != AssignVerdict::Trivial) return;
+    // 2 = the move operator's selection, 1 = the copy operator's (an
+    // lvalue or a const rvalue) — the census re-asks with the same one.
+    assign.trivial_bitwise = rhs == AssignRhsCategory::Rvalue ? 2 : 1;
+}
+
 void Lowerer::synthesize_implicit_constructors() {
     std::unordered_set<Class*> done;
     std::unordered_set<Class*> visiting;
@@ -4689,6 +4767,16 @@ void Lowerer::synthesize_implicit_constructors() {
                     rd->children.push_back(
                         slot_lvalue(other_v, c, i, ft, *anchor));
                     assign->children.push_back(std::move(rd));
+                    // #1050 — a class subobject with no callable
+                    // operator of its own: the bitwise store is its
+                    // TRIVIAL assignment ([class.copy.assign]/12), the
+                    // leg's `Trivial` verdict. A deleted one never gets
+                    // here (the whole body is `mark_deleted` first).
+                    if (ft->kind == TypeKind::Struct && ft->class_def) {
+                        own_assign_trivial(*assign, ft->class_def,
+                                           is_move ? AssignRhsCategory::Rvalue
+                                                   : AssignRhsCategory::Lvalue);
+                    }
                     auto stmt = make_node(IrKind::ExprStmt, *anchor);
                     stmt->children.push_back(std::move(assign));
                     body->children.push_back(std::move(stmt));

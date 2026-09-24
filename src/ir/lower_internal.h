@@ -2222,6 +2222,12 @@ private:
     // with the Placeholder that replaces the bitwise image.
     IrNodePtr refuse_deleted_assign(const Node& site, const Function& op,
                                     bool always_placeholder = true);
+    // #1050 — the class-level deletion (no Function, #1392) and the
+    // shared report/deferral core both spellings end in.
+    IrNodePtr refuse_deleted_assign(const Node& site, const Class& cls,
+                                    bool always_placeholder);
+    IrNodePtr refuse_deleted_assign(const Node& site, const std::string& msg,
+                                    bool always_placeholder);
     // #1147 — the same report for a deleted non-constructor member.
     void report_deleted_call_pick(const Node& site, const Function& fn);
 
@@ -2858,6 +2864,61 @@ private:
     // lower_collect.cpp are NOT on the funnel (B7/B8: copy-ASSIGNMENT
     // semantics it does not have).
     IrNodePtr own_new_init(IrNodePtr val, TypePtr target, const Node& src);
+    // #1050 — the ASSIGNMENT leg of the funnel (ownership.md migration
+    // step 9). `own_into` CONSTRUCTS; an assignment to an existing
+    // class object must ASSIGN, and [class.copy.assign] names exactly
+    // three outcomes for the class's own operator selected by the RHS's
+    // value category (an lvalue selects the copy operator, an rvalue the
+    // move one, falling back to copy — [over.match.oper] over the two
+    // implicit candidates):
+    //   Call    — a callable user-declared or synthesized (memberwise)
+    //             `operator=`: the assignment is a CALL to it;
+    //   Trivial — no such operator exists: the implicit one is trivial
+    //             ([class.copy.assign]/9 — cpplet synthesizes a body only
+    //             when some subobject's assignment is a real call) and a
+    //             bitwise store IS the assignment ([class.copy.assign]/12);
+    //   Deleted — the selected operator is deleted (a user `= delete`,
+    //             the #1337 implicit deletion, or the #1392 copy
+    //             assignment a user move member deletes).
+    // ONE predicate, asked by every assignment emitter — the plain `=`
+    // arm (lower_operators.cpp), the memberwise body's per-subobject
+    // fallback (lower_collect.cpp `build_assign_body`) — and by the
+    // census, which exempts an `Assign` only when this answers
+    // `Trivial` for the category the emitter stamped.
+    enum class AssignVerdict : std::uint8_t { Call, Trivial, Deleted };
+    // #1050 r2 — what the RHS can BIND, which is the one datum the
+    // selection reads: a value category alone is not enough, because a
+    // CONST rvalue (`std::move(c)` on a `const X c`, a `const X f()`
+    // prvalue, `static_cast<const X&&>(x)`) cannot bind the move
+    // operator's `X&&` ([dcl.init.ref]/5 — binding would drop the
+    // const), so [over.match.oper] leaves the COPY operator (`const X&`
+    // binds any rvalue) as the only viable candidate and C++ copies.
+    // Selecting the move operator for it moved out of a live const
+    // object (the r1 review's F1). `Rvalue` is a NON-const rvalue, the
+    // only category the move operator is selected for; `Lvalue` and
+    // `ConstRvalue` both select the copy operator.
+    enum class AssignRhsCategory : std::uint8_t { Lvalue, Rvalue, ConstRvalue };
+    // The RHS AST's category for the selection above — the shared
+    // value-category classifier (`is_lvalue_expr_shape`) and its cv
+    // half (`is_const_qualified_expr_shape`, with the same alias
+    // reducer the constructor leg's #648 / #793 const veto hands it, so
+    // `std::move`'s `remove_reference_t<const X&>&&` return is seen).
+    AssignRhsCategory assign_rhs_category(const Node& rhs_ast);
+    // The cv half alone, for a site that already knows the category
+    // from its own reading (bind_callsites.cpp's `rhs_value_category`
+    // plus the #1380 recovery): an rvalue that is const-qualified is a
+    // `ConstRvalue`. Every `const T&` / `T&&` tie-break of an
+    // assignment operator asks this before it seeks the `T&&` form.
+    AssignRhsCategory rhs_category_with_cv(bool is_rvalue,
+                                           const Node& rhs_ast);
+    AssignVerdict class_assign_op(Class* cls, AssignRhsCategory rhs,
+                                  Function** op_out = nullptr);
+    // The `Trivial` arm's emitter half: stamp `assign` (an `Assign`
+    // whose LHS is a `cls` object) as the class's trivial assignment
+    // for that category, after asking `class_assign_op` — a non-trivial
+    // verdict leaves the node unstamped, so the census counts it.
+    void own_assign_trivial(IrNode& assign, Class* cls,
+                            AssignRhsCategory rhs);
     // #1050 B8 / #1149 — the exception-object entry: `own_into(..,
     // ConsumerKind::ThrowObject, SlotPolicy::ConsumerOwns)` asked for
     // `as_value`. `target` is the exception object's type
@@ -4468,6 +4529,11 @@ private:
     // across the (potentially multiple) lowering passes for the
     // same call-site CallExpr node.
     NodeKeySet deleted_call_reported_;
+    // #1050 — how many plain `=` sites the assignment leg turned into a
+    // `Call` of the class's own operator (its `Call` verdict); published
+    // by the `CPPLET_DBG_OWNERSHIP` census, which cannot tell such a
+    // `Call` from any other one after the fact.
+    std::size_t assign_leg_calls_ = 0;
     // #493 — deleted-use diagnostics raised while lowering the body of
     // a template-instance member, keyed by that member. Emitted at the
     // end of `lower()` only for members reachable from the entry point.

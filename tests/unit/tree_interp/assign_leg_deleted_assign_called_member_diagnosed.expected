@@ -1,0 +1,1 @@
+<unknown>:16:28: error: use of deleted assignment operator of 'M' (implicitly deleted: a user-declared move constructor or move assignment operator deletes the implicit copy assignment operator)

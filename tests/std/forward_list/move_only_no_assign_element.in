@@ -1,0 +1,55 @@
+// #1050 r2 — [sequence.reqmts] / [forward.list.modifiers]: `push_front`
+// / `insert_after` need T only MoveInsertable / CopyInsertable and
+// `emplace_front` only EmplaceConstructible — a forward_list element is
+// never ASSIGNED. `M` has a user move constructor, so its implicit copy
+// assignment is DELETED and it has no move assignment; `R` has a
+// reference member, so it has no assignment at all. Both are valid
+// elements (clang 42). std/forward_list used to default-construct the
+// node's value and then assign into it, which the deleted-assignment
+// report rejected. Returns 42; failing checks from 50.
+#include <forward_list>
+#include <memory>
+#include <utility>
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(M&& o) : v(o.v) { o.v = -1; }
+    ~M() {}
+};
+struct R {
+    int& r;
+    explicit R(int& x) : r(x) {}
+};
+int main() {
+    std::forward_list<M> l;
+    l.push_front(M(1));
+    l.emplace_front(0);
+    M m(7);
+    l.insert_after(l.begin(), std::move(m));
+    if (m.v != -1) return 50;
+    int want[] = {0, 7, 1};
+    int i = 0;
+    for (const M& e : l) {
+        if (e.v != want[i]) return 51;
+        ++i;
+    }
+    if (i != 3) return 52;
+    l.pop_front();
+    if (l.front().v != 7) return 53;
+    int a = 1, b = 2;
+    std::forward_list<R> lr;
+    lr.emplace_front(a);
+    lr.push_front(R(b));
+    if (&lr.front().r != &b) return 54;
+    lr.front().r = 20;
+    if (b != 20) return 55;
+    std::forward_list<std::unique_ptr<int>> lu;
+    lu.push_front(std::make_unique<int>(3));
+    lu.emplace_front(new int(4));
+    auto p = std::make_unique<int>(5);
+    lu.push_front(std::move(p));
+    if (p || *lu.front() != 5) return 56;
+    lu.pop_front();
+    if (*lu.front() != 4) return 57;
+    return 42;
+}

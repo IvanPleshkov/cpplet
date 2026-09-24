@@ -1,0 +1,64 @@
+// #1050 r2 — [dcl.init.ref]/5: a CONST rvalue cannot bind the move
+// assignment operator's `X&&`, so [over.match.oper] leaves the copy
+// operator (`const X&` binds any rvalue) and C++ COPIES — the const
+// source stays intact. A non-const rvalue moves; a const lvalue copies.
+// Covered on the unpinned route (the LHS reaches the plain `=` arm
+// through `for (const auto& p : v)`, so no resolver pinned an
+// operator), on a synthesized memberwise operator, and through a
+// class template instance. Returns 42; failing checks from 50.
+template <class T> T&& mv(T& x) { return static_cast<T&&>(x); }
+template <class T> const T&& mv(const T& x) { return static_cast<const T&&>(x); }
+static int copies = 0, moves = 0;
+template <class T> struct G {
+    T v{};
+    G() {}
+    G(const G& o) : v(o.v) {}
+    G(G&& o) : v(o.v) { o.v = -1; }
+    G& operator=(const G& o) { v = o.v; ++copies; return *this; }
+    G& operator=(G&& o) { v = o.v; o.v = -1; ++moves; return *this; }
+};
+struct C { G<int> g; };                 // memberwise operator= only
+template <class T> struct Ptr { T* p; T* operator->() const { return p; } };
+template <class T> struct Vec {
+    T items[1];
+    T* begin() { return items; }
+    T* end() { return items + 1; }
+};
+const G<int> mkc() { G<int> x; x.v = 8; return x; }
+G<int> mk() { G<int> x; x.v = 9; return x; }
+int main() {
+    C c;
+    Vec<Ptr<C>> v; v.items[0].p = &c;
+    const G<int> cg = mkc();
+    G<int> lg; lg.v = 3;
+    for (const auto& cls : v) {
+        cls->g = mv(cg);                                  // const xvalue
+        if (cls->g.v != 8 || cg.v != 8) return 50;
+        if (copies != 1 || moves != 0) return 51;
+        cls->g = static_cast<const G<int>&&>(cg);         // const xvalue
+        if (cg.v != 8 || copies != 2 || moves != 0) return 52;
+        cls->g = mkc();                                   // const prvalue
+        if (cls->g.v != 8 || copies != 3 || moves != 0) return 53;
+        cls->g = cg;                                      // const lvalue
+        if (copies != 4 || moves != 0) return 54;
+        cls->g = mv(lg);                                  // xvalue: move
+        if (cls->g.v != 3 || lg.v != -1 || moves != 1) return 55;
+        cls->g = mk();                                    // prvalue: move
+        if (cls->g.v != 9 || moves != 2 || copies != 4) return 56;
+    }
+    // Pinned route, the same selections.
+    G<int> d;
+    d = mv(cg);
+    if (d.v != 8 || cg.v != 8 || copies != 5 || moves != 2) return 57;
+    d = mkc();
+    if (copies != 6 || moves != 2) return 58;
+    // A synthesized memberwise operator of the whole class.
+    const C cc = [] { C x; x.g.v = 4; return x; }();
+    C e;
+    e = mv(cc);                                           // const C&& -> copy
+    if (e.g.v != 4 || cc.g.v != 4 || copies != 7 || moves != 2) return 59;
+    C f2; f2.g.v = 6;
+    e = mv(f2);                                           // C&& -> move
+    if (e.g.v != 6 || f2.g.v != -1 || moves != 3) return 60;
+    return 42;
+}

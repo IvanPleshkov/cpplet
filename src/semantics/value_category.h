@@ -171,6 +171,23 @@ inline bool is_const_qualified_type(const Node* t,
     // Bounded: a cyclic alias chain is ill-formed but must not hang a
     // predicate this many phases call. Real chains are 1-2 hops.
     for (int hops = 0; ; ++hops) {
+        // #1050 r2 — [dcl.ref]/1: a cv-qualifier applied to a REFERENCE
+        // type is IGNORED (it can only arrive through a typedef or a
+        // template argument: `static_cast<const T>(x)` with `T = C&&`,
+        // which substitution leaves as `QualifiedType(const,
+        // ReferenceType)`). It never makes the referent const, so it is
+        // peeled to the reference exactly as the category half's cast
+        // arm peels it (#1052, `is_lvalue_expr_shape`); reading it as
+        // const made that xvalue select the COPY assignment
+        // (tree_interp/cast_cv_reference_target check 51).
+        {
+            const Node* q = t;
+            while (q && q->kind == NodeKind::QualifiedType
+                   && !q->children.empty()) {
+                q = q->children[0].get();
+            }
+            if (q && q->kind == NodeKind::ReferenceType) t = q;
+        }
         if (t && t->kind == NodeKind::ReferenceType) {
             t = t->children.empty() ? nullptr : t->children[0].get();
         }

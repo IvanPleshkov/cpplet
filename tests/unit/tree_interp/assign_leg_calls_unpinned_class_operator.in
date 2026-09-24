@@ -1,0 +1,28 @@
+// #1050 — the assignment leg's `Call` verdict. `cls->methods =
+// std::move(kept);` (cpplet's own src/ir/lower_collect.cpp:812, and
+// `cls->field_init_ir[i] = std::move(ir);` at :5541) reaches the plain `=`
+// arm because the AST resolver cannot type `cls` — a `const auto&` over a
+// vector of `unique_ptr` — so no `operator=` is pinned. The arm then stored
+// the RHS BITWISE: `vector::operator=(vector&&)` never ran, `kept` kept its
+// buffer, and both vectors owned it (main: exit 51, a double free at scope
+// exit). The leg asks the class's own selected operator and CALLS it.
+// clang 42; failures from 50.
+#include <memory>
+#include <utility>
+#include <vector>
+struct C { std::vector<int*> methods; };
+int main() {
+    std::vector<std::unique_ptr<C>> v;
+    v.push_back(std::make_unique<C>());
+    int a = 0;
+    std::vector<int*> kept;
+    kept.push_back(&a);
+    for (const auto& cls : v) {
+        if (!cls) continue;
+        cls->methods = std::move(kept);
+    }
+    if (v[0]->methods.size() != 1) return 50;   // the value arrived
+    if (!kept.empty()) return 51;                // the move emptied the source
+    if (v[0]->methods[0] != &a) return 52;
+    return 42;
+}

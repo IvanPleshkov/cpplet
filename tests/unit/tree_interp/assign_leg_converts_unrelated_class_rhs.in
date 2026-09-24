@@ -1,0 +1,42 @@
+// #1050 r2 (O1) — [over.match.oper]/3 + [over.match.copy]/1: an
+// assignment whose RHS is of an UNRELATED class reaches the LHS class's
+// implicit `operator=(const X&)` only through a user-defined conversion
+// — a converting constructor of X, or a conversion function of the
+// source — which builds a temporary X. The plain `=` arm stored the
+// source object itself in the X slot: `p = q` below read Q's bytes as a
+// P (50 before), and `p = s` trapped "runtime class is Src".
+// Returns 42; failing checks from 50.
+static int conv_calls = 0;
+struct Q { int a = 5; int b = 6; };
+struct P {
+    int x;
+    P() : x(0) {}
+    P(const Q& q) : x(q.a * 10 + q.b) {}   // converting ctor from Q
+};
+struct T2 { int x; int y; };                // trivially assignable aggregate
+struct Src {
+    int k = 7;
+    operator T2() const { ++conv_calls; return T2{k, 8}; }
+};
+struct D : Q { int c = 1; };                // derived: NOT a conversion
+int main() {
+    P p;
+    Q q;
+    p = q;
+    if (p.x != 56) return 50;
+    T2 t{0, 0};
+    Src s;
+    t = s;
+    if (t.x != 7 || t.y != 8 || conv_calls != 1) return 51;
+    s.k = 9;
+    t = s;
+    if (t.x != 9 || conv_calls != 2) return 52;
+    // Same class and a derived-to-base slice keep the plain copy.
+    Q q2; q2.a = 1; q2.b = 2;
+    q = q2;
+    if (q.a != 1 || q.b != 2) return 53;
+    D d; d.a = 3; d.b = 4;
+    q = d;
+    if (q.a != 3 || q.b != 4) return 54;
+    return 42;
+}

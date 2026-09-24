@@ -16,6 +16,11 @@ namespace std {
 // Singly-linked list with O(1) push/pop at the head. Uses a bare
 // node-pointer chain — the iterator wraps a node pointer rather than
 // the canonical libc++/libstdc++ list_node_base sentinel.
+// The emplacing node constructor's tag (see `forward_list::__node`).
+struct __fwd_list_node_emplace_t {
+    explicit __fwd_list_node_emplace_t() = default;
+};
+
 template<class T, class Allocator = allocator<T>>
 class forward_list {
 public:
@@ -27,9 +32,24 @@ public:
     using const_reference = const value_type&;
 
 private:
+    // An element node CONSTRUCTS its value in place from the inserting
+    // call's arguments ([sequence.reqmts]: `push_front` / `insert_after`
+    // need T only Cpp17CopyInsertable / MoveInsertable, `emplace_*`
+    // only Cpp17EmplaceConstructible — never assignable). It used to be
+    // default-constructed by `new __node` and then ASSIGNED
+    // (`p->value = static_cast<T&&>(v)`), which binds T's assignment
+    // operator: a move-constructible element whose copy assignment is
+    // deleted is a valid element and was rejected by the
+    // deleted-assignment report (#1050 r2). The before-begin node still
+    // comes from the defaulted default constructor.
     struct __node {
         T value;
         __node* next;
+
+        __node() = default;
+        template<class... Args>
+        __node(__fwd_list_node_emplace_t, Args&&... args)
+            : value(static_cast<Args&&>(args)...), next(nullptr) {}
     };
 
 public:
@@ -83,8 +103,7 @@ public:
     template<class InputIt> forward_list(InputIt first, InputIt last, const Allocator& = Allocator()) : head_(nullptr), before_(nullptr) {
         __node** tail = &head_;
         while (first != last) {
-            __node* p = new __node;
-            p->value = *first;
+            __node* p = new __node(__fwd_list_node_emplace_t{}, *first);
             p->next = nullptr;
             *tail = p;
             tail = &p->next;
@@ -94,8 +113,7 @@ public:
     forward_list(const forward_list& other) : head_(nullptr), before_(nullptr) {
         __node** tail = &head_;
         for (const __node* p = other.head_; p; p = p->next) {
-            __node* n = new __node;
-            n->value = p->value;
+            __node* n = new __node(__fwd_list_node_emplace_t{}, p->value);
             n->next = nullptr;
             *tail = n;
             tail = &n->next;
@@ -109,8 +127,7 @@ public:
         const T* src = il.begin();
         size_type n = il.size();
         for (size_type i = 0; i < n; ++i) {
-            __node* p = new __node;
-            p->value = src[i];
+            __node* p = new __node(__fwd_list_node_emplace_t{}, src[i]);
             p->next = nullptr;
             *tail = p;
             tail = &p->next;
@@ -126,8 +143,7 @@ public:
         clear();
         __node** tail = &head_;
         for (const __node* p = other.head_; p; p = p->next) {
-            __node* n = new __node;
-            n->value = p->value;
+            __node* n = new __node(__fwd_list_node_emplace_t{}, p->value);
             n->next = nullptr;
             *tail = n;
             tail = &n->next;
@@ -146,8 +162,7 @@ public:
         const T* src = il.begin();
         size_type n = il.size();
         for (size_type i = 0; i < n; ++i) {
-            __node* p = new __node;
-            p->value = src[i];
+            __node* p = new __node(__fwd_list_node_emplace_t{}, src[i]);
             p->next = nullptr;
             *tail = p;
             tail = &p->next;
@@ -203,23 +218,20 @@ public:
     reference front() { return head_->value; }
     const_reference front() const { return head_->value; }
 
-    // Manual init: `new __node{v, head_}` brace-init didn't carry the
-    // value through in tree-interp testing — we assign fields directly.
+    // The value is constructed in place (`__node`'s emplacing
+    // constructor); `next` is linked by hand.
     void push_front(const T& v) {
-        __node* p = new __node;
-        p->value = v;
+        __node* p = new __node(__fwd_list_node_emplace_t{}, v);
         p->next = head_;
         head_ = p;
     }
     void push_front(T&& v) {
-        __node* p = new __node;
-        p->value = static_cast<T&&>(v);
+        __node* p = new __node(__fwd_list_node_emplace_t{}, static_cast<T&&>(v));
         p->next = head_;
         head_ = p;
     }
     template<class... Args> reference emplace_front(Args&&... args) {
-        __node* p = new __node;
-        p->value = T(static_cast<Args&&>(args)...);
+        __node* p = new __node(__fwd_list_node_emplace_t{}, static_cast<Args&&>(args)...);
         p->next = head_;
         head_ = p;
         return head_->value;
@@ -330,8 +342,7 @@ public:
     // affected slot IS head_ — update head_ explicitly so subsequent
     // front() / begin() see the new head.
     iterator insert_after(const_iterator pos, const T& v) {
-        __node* p = new __node;
-        p->value = v;
+        __node* p = new __node(__fwd_list_node_emplace_t{}, v);
         __node* at = const_cast<__node*>(pos.n);
         if (at == before_) {
             p->next = head_;
@@ -344,8 +355,7 @@ public:
         return iterator(p);
     }
     iterator insert_after(const_iterator pos, T&& v) {
-        __node* p = new __node;
-        p->value = static_cast<T&&>(v);
+        __node* p = new __node(__fwd_list_node_emplace_t{}, static_cast<T&&>(v));
         __node* at = const_cast<__node*>(pos.n);
         if (at == before_) {
             p->next = head_;
@@ -453,8 +463,7 @@ public:
         } else {
             // Extend.
             while (cur < n) {
-                __node* nn = new __node;
-                nn->value = v;
+                __node* nn = new __node(__fwd_list_node_emplace_t{}, v);
                 nn->next = nullptr;
                 if (prev) prev->next = nn;
                 else head_ = nn;

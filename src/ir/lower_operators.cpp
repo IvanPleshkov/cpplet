@@ -659,34 +659,11 @@ IrNodePtr Lowerer::lower_member_ptr_access(const Node& n) {
 }
 
 // #1337 — the class's OWN copy / move assignment operator, the one the
-// RHS's value category selects. Both are in `Class::methods` since the
-// synthesis records a DELETED implicit operator instead of discarding
-// it, so this is a lookup, not a second walk over the members: the
-// deletion verdict itself was decided once, in
-// `synthesize_implicit_constructors`.
-static Function* own_assign_for_category(Class* cls, bool rhs_is_rvalue) {
-    if (!cls) return nullptr;
-    Function* copy_op = nullptr;
-    Function* move_op = nullptr;
-    for (Function* m : cls->methods) {
-        if (!m || m->owning_class != cls) continue;
-        if (m->is_constructor || m->is_destructor) continue;
-        if (m->name != "operator=") continue;
-        if (m->params.size() != 2 || !m->params[1]
-            || !m->params[1]->type) continue;
-        TypePtr pt = m->params[1]->type;
-        if (pt->kind != TypeKind::Reference || !pt->pointee) continue;
-        if (pt->pointee->kind != TypeKind::Struct
-            || pt->pointee->class_def != cls) continue;
-        if (pt->ref_is_rvalue) { if (!move_op) move_op = m; }
-        else                   { if (!copy_op) copy_op = m; }
-    }
-    // An rvalue prefers the move operator and falls back to copy; an
-    // lvalue can only bind the copy one ([over.match.oper] over the two
-    // implicit candidates).
-    if (rhs_is_rvalue && move_op) return move_op;
-    return copy_op;
-}
+// RHS's value category selects, is `Lowerer::class_assign_op`
+// (lower_collect.cpp) since #1050: the one predicate every assignment
+// emitter and the ownership census ask. Both are in `Class::methods`
+// since the synthesis records a DELETED implicit operator instead of
+// discarding it, so it is a lookup, not a second walk over the members.
 
 // #1337 — a USE of a DELETED assignment operator, in either spelling:
 // the user's `= delete`, or the deletion [class.copy.assign]/7 forces
@@ -719,6 +696,30 @@ IrNodePtr Lowerer::refuse_deleted_assign(const Node& site,
         msg += op.implicit_deleted_reason;
         msg += ")";
     }
+    return refuse_deleted_assign(site, msg, always_placeholder);
+}
+
+// #1050 — the assignment leg's `Deleted` verdict for the one deletion
+// that has NO Function to name: [class.copy.assign]/2's copy assignment
+// operator a user-declared move constructor / move assignment deletes
+// (#1392 records it on the CLASS, `implicit_copy_assign_deleted`). The
+// plain `=` arm used to store a bitwise IMAGE there — `struct T {
+// T(T&&); ~T(); }; b = a;` ran with two owners of one cell, where clang
+// rejects the program. Same report / deferral policy as the Function
+// spelling above.
+IrNodePtr Lowerer::refuse_deleted_assign(const Node& site, const Class& cls,
+                                         bool always_placeholder) {
+    std::string msg = "use of deleted assignment operator of '";
+    msg.append(cls.name.data(), cls.name.size());
+    msg += "' (implicitly deleted: a user-declared move constructor or "
+           "move assignment operator deletes the implicit copy "
+           "assignment operator)";
+    return refuse_deleted_assign(site, msg, always_placeholder);
+}
+
+IrNodePtr Lowerer::refuse_deleted_assign(const Node& site,
+                                         const std::string& msg,
+                                         bool always_placeholder) {
     const bool deferred = lowering_error_defers();
     if (!deleted_call_reported_.count(NodeKey{&site})) {
         deleted_call_reported_.insert(NodeKey{&site});
@@ -783,8 +784,10 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         && target->params[1]->type
         && target->params[1]->type->kind == TypeKind::Reference
         && target->params[1]->type->ref_is_rvalue) {
-        target = own_assign_for_category(target->owning_class,
-                                         /*rhs_is_rvalue=*/false);
+        Function* copy_op = nullptr;
+        class_assign_op(target->owning_class, AssignRhsCategory::Lvalue,
+                        &copy_op);
+        target = copy_op;
     }
     // #1337 — the picked operator is DELETED (user `= delete`, or the
     // implicit / `= default`ed one [class.copy.assign]/7 deletes because
@@ -883,6 +886,18 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // assignment: construct the temporary, assign it, destroy it.
         auto out = make_node(IrKind::Assign, n);
         out->children.push_back(lower_expr(*n.children[0]));
+        // #1050 — the class this assignment assigns to, and the RHS's
+        // value category, for the funnel's assignment leg at the tail.
+        Class* assign_cls = nullptr;
+        AssignRhsCategory assign_rhs = AssignRhsCategory::Lvalue;
+        // The leg's `Deleted` verdict with the report DEFERRED (#493: an
+        // eagerly materialised member body nothing may call) — the store
+        // below is kept, and never runs unreported.
+        bool assign_deferred_refusal = false;
+        // The leg's `Call` verdict: the class's own selected operator —
+        // a synthesized memberwise one the AST resolver never saw, or a
+        // user one no binding route pinned for THIS RHS spelling.
+        Function* assign_call_op = nullptr;
         // #1337 — a class LHS asks the ONE predicate before it images.
         // This arm is where a class with no CALLABLE `operator=` lands,
         // and a DELETED copy/move assignment looks exactly like an
@@ -898,16 +913,31 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             }
             if (lt && lt->kind == TypeKind::Struct && lt->class_def
                 && n.children[1]) {
-                const bool rhs_rvalue = !value_category::is_lvalue_expr_shape(
-                    *n.children[1]);
-                Function* op = own_assign_for_category(lt->class_def,
-                                                       rhs_rvalue);
+                // #1050 r2 — the category AND the const: a const rvalue
+                // selects the copy operator (`AssignRhsCategory`).
+                const AssignRhsCategory rhs_cat =
+                    assign_rhs_category(*n.children[1]);
+                Function* op = nullptr;
+                const AssignVerdict v =
+                    class_assign_op(lt->class_def, rhs_cat, &op);
                 if (op && op->implicitly_deleted) {   // see lower_binary_op
                     if (IrNodePtr ref = refuse_deleted_assign(
                             n, *op, /*always_placeholder=*/false)) {
                         return ref;
                     }
+                    assign_deferred_refusal = true;
+                } else if (v == AssignVerdict::Deleted && !op) {
+                    // #1050 — the class-level deletion (no Function).
+                    if (IrNodePtr ref = refuse_deleted_assign(
+                            n, *lt->class_def,
+                            /*always_placeholder=*/false)) {
+                        return ref;
+                    }
+                    assign_deferred_refusal = true;
                 }
+                if (v == AssignVerdict::Call) assign_call_op = op;
+                assign_cls = lt->class_def;
+                assign_rhs = rhs_cat;
             }
         }
         // #690 — the LHS type is the [over.over] target for the RHS,
@@ -966,13 +996,138 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                                            : nullptr);
             rhs = lower_expr(*n.children[1]);
         }
-        // #1050 B8 — the ASSIGNMENT slot, ownership.md migration step
-        // 6's named residual: `own_into` can only CONSTRUCT, and `b = a`
-        // must copy-ASSIGN (routing it deep-copied a member C++ copies
-        // bitwise and trapped 12 unit tests). The funnel needs an
-        // assignment leg before this can be a `ConsumerKind::AssignRhs`
-        // consumer; until then this is a measured, named bypass, not a
-        // forgotten one.
+        // #1050 — the ASSIGNMENT slot, and the funnel's assignment leg
+        // (ownership.md migration step 9). `own_into` can only
+        // CONSTRUCT, and `b = a` must ASSIGN: routing the RHS through it
+        // deep-copied a member C++ copies bitwise and trapped 12 unit
+        // tests (step 6). The leg asks the ONE predicate
+        // `class_assign_op` instead, and each verdict has one emitter:
+        //   Deleted — refused above (or kept with the report DEFERRED);
+        //   Call    — HERE: a class reaches this arm with a non-trivial
+        //             selected operator only when no resolver / binding
+        //             route pinned it for this spelling (the AST
+        //             resolver sees user-WRITTEN operators only, the
+        //             memberwise ones are synthesized later). The store
+        //             below would skip that operator, so the site becomes
+        //             the call [class.copy.assign] names, with the RHS
+        //             bound to its parameter through the ownership funnel
+        //             exactly as a call argument is (a prvalue
+        //             materialises into a full-expression temporary; a
+        //             by-value `operator=(X)` gets its parameter object).
+        //             Only an RHS of the operator's own class is routed:
+        //             any other RHS is either converted to it (#1278
+        //             builds the class prvalue, #823 below converts a
+        //             scalar) or not this operator's argument at all, and
+        //             stays a stamped bypass (5) the census counts;
+        //   Trivial — the store below IS the assignment
+        //             ([class.copy.assign]/12), stamped at the tail.
+        // #1050 r2 (O1) — [over.match.oper]/3 + [over.best.ics]: the
+        // class's own `operator=` takes `const X&` / `X&&`, so an RHS of
+        // an UNRELATED class reaches it only through a user-defined
+        // conversion — a converting constructor of X or a conversion
+        // function of the source (`struct Src { operator C() const; };
+        // c = s;`) — which binds the parameter to a TEMPORARY of X.
+        // Build that temporary here, BEFORE the Call / Trivial decision,
+        // with the funnel the constructor legs use (`convert_arg_via_
+        // ctor`: [over.match.copy]'s candidate set incl. #1500's
+        // conversion-function offer; it declines a same / base /
+        // derived class, which is no conversion). Before, the source
+        // object itself was stored (or passed) where an X belongs and
+        // the first member read trapped "runtime class is Src". The
+        // temporary is a PRVALUE, so the selection is re-asked for that
+        // category — the ONE predicate again, not a local rule.
+        if (assign_cls && !assign_deferred_refusal && rhs && rhs->type) {
+            TypePtr rt = rhs->type;
+            while (rt && rt->kind == TypeKind::Reference && rt->pointee) {
+                rt = rt->pointee;
+            }
+            bool converted = false;
+            if (rt && rt->kind == TypeKind::Struct && rt->class_def
+                && rt->class_def != assign_cls) {
+                TypePtr cls_t = module_->types.struct_of(assign_cls);
+                // A converting constructor of X first ([over.match.copy]
+                // /1.1); the funnel's conversion-function offer (#1500)
+                // is limited to the ctor-TEMPLATE tie, so the plain
+                // conversion function of the source ([over.match.copy]
+                // /1.2) is asked next, through the one emitter of it,
+                // `apply_user_conversion` (exact destination class
+                // only, [over.match.conv]/1's explicit filter).
+                converted = maybe_convert_arg_via_ctor(
+                    rhs, cls_t, n, /*bind_reference=*/false,
+                    /*allow_class_arg=*/true, ConvInit::Copy,
+                    n.children[1].get());
+                if (!converted) {
+                    IrNodePtr conv = apply_user_conversion(
+                        std::move(rhs), cls_t, *n.children[1],
+                        ConvInit::Copy);
+                    converted = conv && conv->kind == IrKind::Call
+                                && conv->callee && conv->type
+                                && conv->type->kind == TypeKind::Struct
+                                && conv->type->class_def == assign_cls;
+                    rhs = std::move(conv);
+                }
+            }
+            if (converted) {
+                assign_rhs = AssignRhsCategory::Rvalue;
+                Function* op = nullptr;
+                const AssignVerdict v =
+                    class_assign_op(assign_cls, assign_rhs, &op);
+                assign_call_op = v == AssignVerdict::Call ? op : nullptr;
+                if (v == AssignVerdict::Deleted) {
+                    IrNodePtr ref =
+                        op ? refuse_deleted_assign(
+                                 n, *op, /*always_placeholder=*/false)
+                           : refuse_deleted_assign(
+                                 n, *assign_cls,
+                                 /*always_placeholder=*/false);
+                    if (ref) return ref;
+                    assign_deferred_refusal = true;
+                }
+            }
+        }
+        if (assign_call_op && rhs && out->children[0]
+            && assign_call_op->params.size() == 2
+            && assign_call_op->params[1] && assign_call_op->params[1]->type) {
+            TypePtr rt = rhs->type;
+            while (rt && rt->kind == TypeKind::Reference && rt->pointee) {
+                rt = rt->pointee;
+            }
+            // The operator was selected by the AST's value category and
+            // cv (`assign_rhs_category` — a CONST rvalue selected the
+            // copy operator there, #1050 r2, so no cv rule is repeated
+            // here); the lowered RHS says the CATEGORY again, and
+            // the two must agree before a MOVE operator is allowed to
+            // steal from it (or a copy one to copy an xvalue): a named
+            // object / member / subscript / `*p` is an lvalue whatever
+            // its type, a reference-typed value is what its `&` / `&&`
+            // says, anything else is a prvalue. A disagreement keeps the
+            // stamped bypass (5) rather than guessing.
+            const IrNode& r = *rhs;
+            const bool ir_lvalue =
+                r.kind == IrKind::VarRef || r.kind == IrKind::GlobalRef
+                || r.kind == IrKind::FieldAccess || r.kind == IrKind::Subscript
+                || (r.kind == IrKind::UnaryOp && r.un_op == UnOp::Deref)
+                || (r.type && r.type->kind == TypeKind::Reference
+                    && !r.type->ref_is_rvalue);
+            if (rt && rt->kind == TypeKind::Struct
+                && rt->class_def == assign_cls
+                && ir_lvalue == (assign_rhs == AssignRhsCategory::Lvalue)) {
+                auto addr = make_node(IrKind::UnaryOp, n);
+                addr->un_op = UnOp::AddrOf;
+                addr->type = module_->types.pointer_to(
+                    module_->types.struct_of(assign_cls));
+                addr->children.push_back(std::move(out->children[0]));
+                auto call = make_node(IrKind::Call, n);
+                call->callee = assign_call_op;
+                call->type = assign_call_op->return_type;
+                call->children.push_back(std::move(addr));
+                call->children.push_back(pass_arg(
+                    std::move(rhs), assign_call_op->params[1]->type,
+                    *n.children[1]));
+                ++assign_leg_calls_;
+                return call;
+            }
+        }
         IrNodePtr rhs_rv = to_rvalue(std::move(rhs));
         // Empty brace-init RHS (`n = {};`) lowered to nullptr by the
         // InitList handler. Replace with a value-init equivalent of
@@ -1068,6 +1223,23 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         }
         out->children.push_back(std::move(rhs_rv));
         if (out->children[0]) out->type = out->children[0]->type;
+        // #1050 — the assignment leg: this arm is where a class with no
+        // CALLABLE `operator=` lands, so the bitwise store is the
+        // class's TRIVIAL assignment ([class.copy.assign]/12) — stamped
+        // only when the ONE predicate agrees, so a class whose selected
+        // operator is a real call (or deleted) and still reached here
+        // stays visible to the census as the bypass it is.
+        if (assign_deferred_refusal) {
+            out->trivial_bitwise = 4;
+        } else if (assign_cls) {
+            own_assign_trivial(*out, assign_cls, assign_rhs);
+            // Not trivial and not routed above: a store the leg could
+            // not turn into the assignment C++ performs. Stamped so the
+            // census counts it whatever the RHS's shape — a PRVALUE RHS
+            // passes the constructing slots' check, and that is exactly
+            // how the `m = {…}` bypass above read clean.
+            if (!out->trivial_bitwise) out->trivial_bitwise = 5;
+        }
         return out;
     }
     // Compound assignment: `a OP= b` lowers as `a = a OP b`. The

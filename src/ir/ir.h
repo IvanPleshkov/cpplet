@@ -627,6 +627,30 @@ struct IrNodePayload {
     // class has base slots carrying state (#667); the interpreter's
     // `assemble_construct` reads it to place the children.
     bool construct_covers_bases = false;
+    // #1050 — on an `Assign` whose LHS is a class object: the ownership
+    // funnel's assignment leg (`Lowerer::own_assign_trivial`,
+    // lower_byval.cpp) decided that the class's selected copy / move
+    // assignment operator is TRIVIAL ([class.copy.assign]/9), so the
+    // bitwise store IS the assignment ([class.copy.assign]/12 copies
+    // the object representation). 1 = selected for an lvalue RHS (the
+    // copy operator), 2 = for an rvalue RHS (move, falling back to
+    // copy). 3 = a CONSTRUCTING `Assign` — placement `::new (p) T(x)`,
+    // whose object is built by a store into `*p` — for a class whose
+    // copy / move CONSTRUCTOR is trivial (a dtor-only class, the D5 row
+    // of docs/design/by-value-param-ownership.md: `own_new_init`
+    // declines and the store IS the trivial copy construction). 4 = an
+    // assignment whose selected operator is DELETED, kept because the
+    // refusal is DEFERRED (#493: an eagerly materialised member body a
+    // conforming compiler never instantiates; the flushed error rejects
+    // the program if the body is called). 5 = an assignment to a class
+    // object the leg could NOT route (its operator is not trivial, yet
+    // the store is bitwise) — the census counts it bad whatever the
+    // RHS's shape. 0 =
+    // neither; every other constructing `Assign` (aggregate element,
+    // mem-init, array element) stays 0. Read only by the
+    // `CPPLET_DBG_OWNERSHIP` census, which re-asks the SAME predicate
+    // before it exempts the node; never by the interpreter.
+    std::uint8_t trivial_bitwise = 0;
     // #1047 — on an array `New` carrying a braced initializer
     // (`new T[3]{x}`): how many LEADING elements the brace list
     // initialises. The lowerer emits an explicit store per covered

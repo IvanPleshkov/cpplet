@@ -239,6 +239,69 @@ private:
     // freshly appended block into an interior insert position, which
     // is what makes the range `insert` single-pass over its input
     // (an InputIterator range may not be traversed twice).
+    // #1050 r2 — the element cells' lifetime, in the std/vector storage
+    // model (`_reset_cell` / `allocator_traits::construct` there): a
+    // chunk comes from `new T[CHUNK]`, so every cell already holds a
+    // live T; building an element ends that cell's object and
+    // CONSTRUCTS the new one in place, and releasing an element
+    // re-establishes the fresh-cell state. An element added at an END
+    // (`push_*`, `emplace_*`) is therefore constructed, never ASSIGNED:
+    // [sequence.reqmts] asks only Cpp17CopyInsertable / MoveInsertable /
+    // EmplaceConstructible there, and assigning bound T's `operator=`
+    // — a move-constructible element whose copy assignment is deleted
+    // (`struct M { M(M&&); ~M(); };`) is a valid `deque` element and was
+    // rejected by the deleted-assignment report. A removal (`pop_*`,
+    // `clear`, the vacated tail of `erase`) never assigns either — it
+    // used to write `T()` over the cell. (Middle `insert` / `erase`
+    // still shift by assignment: [deque.modifiers] requires
+    // MoveAssignable there.)
+    template<class... Args>
+    void _construct_cell(T* p, Args&&... args) {
+        p->~T();
+        ::new ((void*)p) T(static_cast<Args&&>(args)...);
+    }
+    void _reset_cell(T* p) {
+        p->~T();
+        ::new ((void*)p) T();
+    }
+    // The cell one past the back, its chunk allocated (the map grown if
+    // needed); `_size` is NOT bumped — the caller constructs, then counts.
+    T* _back_cell() {
+        _ensure_map();
+        size_t total = _front_off + _size;
+        size_t node = _front_node + total / CHUNK;
+        size_t off = total % CHUNK;
+        if (node >= _map_cap) {
+            _grow_map(false);
+            node = _front_node + total / CHUNK;
+        }
+        T* chunk = _map[node].p;
+        if (chunk == nullptr) {
+            // CB-118: spec mandates allocator_traits<...>::allocate
+            // here; picker throws int. Default-allocator equivalent.
+            chunk = new T[CHUNK];
+            _map[node].p = chunk;
+        }
+        return chunk + off;
+    }
+    // The cell one before the front, which becomes the front (the map
+    // grown / the chunk allocated as needed); `_size` is NOT bumped.
+    T* _front_cell() {
+        _ensure_map();
+        if (_front_off == 0) {
+            if (_front_node == 0) _grow_map(true);
+            --_front_node;
+            _front_off = CHUNK;
+        }
+        --_front_off;
+        // The target chunk can still be unpopulated even when we did
+        // not step to a new node: a fresh map starts centred at
+        // `_front_node == 2` with `_front_off == CHUNK / 2`, so the
+        // very first push_front lands inside a chunk that nobody has
+        // allocated yet.
+        if (!_map[_front_node].p) _map[_front_node].p = new T[CHUNK];
+        return _map[_front_node].p + _front_off;
+    }
     void _reverse_range(size_t lo, size_t hi) {
         while (lo + 1 < hi) {
             --hi;
@@ -430,22 +493,7 @@ public:
     const_reference back() const { return _at(_size - 1); }
 
     void push_back(const T& v) {
-        _ensure_map();
-        size_t total = _front_off + _size;
-        size_t node = _front_node + total / CHUNK;
-        size_t off = total % CHUNK;
-        if (node >= _map_cap) {
-            _grow_map(false);
-            node = _front_node + total / CHUNK;
-        }
-        T* chunk = _map[node].p;
-        if (chunk == nullptr) {
-            // CB-118: spec mandates allocator_traits<...>::allocate
-            // here; picker throws int. Default-allocator equivalent.
-            chunk = new T[CHUNK];
-            _map[node].p = chunk;
-        }
-        chunk[off] = v;
+        _construct_cell(_back_cell(), v);
         ++_size;
     }
     // https://en.cppreference.com/w/cpp/container/deque/push_back
@@ -457,59 +505,27 @@ public:
     // reallocates the chunk *map*, never the element chunks, so `v`
     // cannot be a reference into storage this call frees.
     void push_back(T&& v) {
-        _ensure_map();
-        size_t total = _front_off + _size;
-        size_t node = _front_node + total / CHUNK;
-        size_t off = total % CHUNK;
-        if (node >= _map_cap) {
-            _grow_map(false);
-            node = _front_node + total / CHUNK;
-        }
-        T* chunk = _map[node].p;
-        if (chunk == nullptr) {
-            chunk = new T[CHUNK];
-            _map[node].p = chunk;
-        }
-        chunk[off] = static_cast<T&&>(v);
+        _construct_cell(_back_cell(), static_cast<T&&>(v));
         ++_size;
     }
     void push_front(const T& v) {
-        _ensure_map();
-        if (_front_off == 0) {
-            if (_front_node == 0) _grow_map(true);
-            --_front_node;
-            _front_off = CHUNK;
-        }
-        --_front_off;
-        // The target chunk can still be unpopulated even when we did
-        // not step to a new node: a fresh map starts centred at
-        // `_front_node == 2` with `_front_off == CHUNK / 2`, so the
-        // very first push_front lands inside a chunk that nobody has
-        // allocated yet.
-        if (!_map[_front_node].p) _map[_front_node].p = new T[CHUNK];
-        T* chunk = _map[_front_node].p;
-        chunk[_front_off] = v;
+        _construct_cell(_front_cell(), v);
         ++_size;
     }
     void push_front(T&& v) {
-        _ensure_map();
-        if (_front_off == 0) {
-            if (_front_node == 0) _grow_map(true);
-            --_front_node;
-            _front_off = CHUNK;
-        }
-        --_front_off;
-        if (!_map[_front_node].p) _map[_front_node].p = new T[CHUNK];
-        T* chunk = _map[_front_node].p;
-        chunk[_front_off] = static_cast<T&&>(v);
+        _construct_cell(_front_cell(), static_cast<T&&>(v));
         ++_size;
     }
+    // Constructed IN PLACE ([sequence.reqmts]: EmplaceConstructible
+    // only — not the MoveInsertable a `push_*(T(args...))` detour needs).
     template<class... Args> reference emplace_front(Args&&... args) {
-        push_front(T(static_cast<Args&&>(args)...));
+        _construct_cell(_front_cell(), static_cast<Args&&>(args)...);
+        ++_size;
         return front();
     }
     template<class... Args> reference emplace_back(Args&&... args) {
-        push_back(T(static_cast<Args&&>(args)...));
+        _construct_cell(_back_cell(), static_cast<Args&&>(args)...);
+        ++_size;
         return back();
     }
 
@@ -518,8 +534,7 @@ public:
         // any owning class-template Ts (e.g. shared_ptr) release
         // their resource immediately rather than waiting for the
         // chunk's eventual delete[].
-        T* chunk = _map[_front_node].p;
-        chunk[_front_off] = T();
+        _reset_cell(_map[_front_node].p + _front_off);
         ++_front_off;
         if (_front_off == CHUNK) {
             _front_off = 0;
@@ -531,8 +546,7 @@ public:
         size_t total = _front_off + _size - 1;
         size_t node = _front_node + total / CHUNK;
         size_t off = total % CHUNK;
-        T* chunk = _map[node].p;
-        chunk[off] = T();
+        _reset_cell(_map[node].p + off);
         --_size;
     }
 
@@ -558,8 +572,7 @@ public:
             size_t node = _front_node + total / CHUNK;
             size_t off = total % CHUNK;
             if (_map && node < _map_cap && _map[node].p) {
-                T* chunk = _map[node].p;
-                chunk[off] = T();
+                _reset_cell(_map[node].p + off);
             }
         }
         _size = 0;
@@ -573,7 +586,7 @@ public:
     iterator erase(const_iterator p) {
         size_type idx = p._idx;
         for (size_type i = idx; i + 1 < _size; ++i) _at(i) = static_cast<T&&>(_at(i + 1));
-        _at(_size - 1) = T();
+        _reset_cell(&_at(_size - 1));
         --_size;
         return iterator(this, idx);
     }
@@ -583,7 +596,7 @@ public:
         size_type n = to - from;
         if (n == 0) return iterator(this, from);
         for (size_type i = to; i < _size; ++i) _at(i - n) = static_cast<T&&>(_at(i));
-        for (size_type i = _size - n; i < _size; ++i) _at(i) = T();
+        for (size_type i = _size - n; i < _size; ++i) _reset_cell(&_at(i));
         _size -= n;
         return iterator(this, from);
     }

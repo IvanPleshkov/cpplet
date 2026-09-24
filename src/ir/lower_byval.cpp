@@ -1828,6 +1828,23 @@ struct ByValVerifier {
     // rule is stated (the same mechanism the `VarDeclInit` residual is
     // exempted for), so the row carries its reason instead of a bug id.
     std::size_t exempt_dtor_only_bitwise = 0;
+    // #1050 — the assignment leg's `Trivial` verdict: an `Assign` the
+    // leg stamped (`IrNodePayload::trivial_bitwise`) whose class the ONE
+    // predicate `class_assign_op` still answers `Trivial` for, in the
+    // stamped category. That bitwise store IS C++'s trivial copy / move
+    // assignment ([class.copy.assign]/12), not an image of a live
+    // object. Re-asked here, never trusted from the stamp alone: a
+    // stamp the predicate disagrees with gets the ordinary value-slot
+    // check, as an unstamped `Assign` does.
+    std::function<bool(Class*, bool)> trivial_assign;
+    std::size_t exempt_trivial_assign = 0;
+    // #1050 — the leg's `Deleted` verdict with its report DEFERRED
+    // (ir.h `trivial_bitwise == 4`): a store kept in an eagerly
+    // materialised body the flushed diagnostic forbids from running.
+    // Re-asked: exempt only while `class_assign_op` answers `Deleted`
+    // for the LHS class in EITHER category.
+    std::function<bool(Class*)> deleted_assign;
+    std::size_t exempt_deferred_deleted_assign = 0;
 
     // Is `t` a class this lowering passes / owns by address?
     Class* by_addr_class(TypePtr t) {
@@ -1923,6 +1940,47 @@ struct ByValVerifier {
                && !rhs->children.empty() && rhs->children[0]
                && rhs->children[0]->kind == IrKind::VarRef
                && rhs->children[0]->var_ref == fn->params[1].get();
+    }
+
+    // #1050 — see `trivial_assign`. The LHS type is the class the
+    // stamp was issued for; a reference-typed LHS assigns its referent.
+    static TypePtr unref(TypePtr t) {
+        while (t && t->kind == TypeKind::Reference && t->pointee) {
+            t = t->pointee;
+        }
+        return t;
+    }
+
+    bool is_trivial_assign(const IrNode& n) {
+        // Only a class the census CHECKS (by address) is exempted: a
+        // trivially-copyable one is not a value-slot question at all.
+        Class* cls = by_addr_class(unref(n.children[0]->type));
+        if (!cls) return false;
+        return trivial_assign(cls, n.trivial_bitwise == 2);
+    }
+
+    bool is_deferred_deleted_assign(const IrNode& n) {
+        Class* cls = by_addr_class(unref(n.children[0]->type));
+        return cls && deleted_assign(cls);
+    }
+
+    // #1050 — placement `::new (p) T(x)` CONSTRUCTS `*p` with a store
+    // (ir.h `trivial_bitwise == 3`). For a class whose copy / move
+    // constructor is trivial — passed by address for its DESTRUCTOR
+    // only — `own_new_init` declines by design (`materialize_bitwise ==
+    // false`) and the bitwise store IS the trivial copy construction:
+    // the same D5 decision the `exempt dtor-only bitwise copy` row
+    // already publishes for the funnel's `Materialize`. A funnel-built
+    // RHS is not exempted (it passes the ordinary check), and a class
+    // with a real copy constructor still fails.
+    bool is_trivial_placement_copy(const IrNode& n) {
+        const IrNode* rhs = n.children[1].get();
+        if (!rhs || !nontrivial_copy) return false;
+        Class* cls = by_addr_class(n.children[0]->type);
+        if (!cls || nontrivial_copy(cls)) return false;
+        if (rhs->kind == IrKind::Placeholder) return false;
+        if (owned_slot && owned_slot(*rhs)) return false;
+        return classify_arg(*rhs) != ArgShape::Prvalue;
     }
 
     // #1050 B8 (d) — a CONDITIONAL of owned slots. `prvalue_result_slot`
@@ -2083,6 +2141,35 @@ struct ByValVerifier {
                 if (n.children.size() >= 2 && n.children[0]) {
                     if (is_memberwise_seed(n)) {
                         ++exempt_memberwise_seed;
+                    } else if ((n.trivial_bitwise == 1
+                                || n.trivial_bitwise == 2)
+                               && trivial_assign && is_trivial_assign(n)) {
+                        ++exempt_trivial_assign;
+                    } else if (n.trivial_bitwise == 3
+                               && is_trivial_placement_copy(n)) {
+                        ++exempt_dtor_only_bitwise;
+                    } else if (n.trivial_bitwise == 4 && deleted_assign
+                               && is_deferred_deleted_assign(n)) {
+                        ++exempt_deferred_deleted_assign;
+                    } else if (n.trivial_bitwise == 5
+                               && by_addr_class(unref(n.children[0]->type))) {
+                        // An ASSIGNMENT the leg could not route (ir.h):
+                        // bad whatever the RHS's shape.
+                        Class* cls = by_addr_class(unref(n.children[0]->type));
+                        ++per_checked[static_cast<std::size_t>(
+                            ConsumerKind::AssignRhs)];
+                        ++per_bad[static_cast<std::size_t>(
+                            ConsumerKind::AssignRhs)];
+                        std::fprintf(stderr,
+                                     "[ownership] %.*s @%u:%u: AssignRhs: "
+                                     "`%.*s` assignment is a bitwise store "
+                                     "but its operator= is not trivial\n",
+                                     static_cast<int>(fn ? fn->name.size() : 1),
+                                     fn ? fn->name.data() : "?",
+                                     static_cast<unsigned>(n.start_loc.line),
+                                     static_cast<unsigned>(n.start_loc.column),
+                                     static_cast<int>(cls->name.size()),
+                                     cls->name.data());
                     } else {
                         check_slot(n, n.children[1].get(),
                                    n.children[0]->type,
@@ -2165,6 +2252,17 @@ void Lowerer::verify_by_value_args() {
     if (!on || !module_) return;
     ByValVerifier v;
     v.by_address = [this](Class* c) { return class_passed_by_address(c); };
+    v.deleted_assign = [this](Class* c) {
+        return class_assign_op(c, AssignRhsCategory::Lvalue)
+                   == AssignVerdict::Deleted
+            || class_assign_op(c, AssignRhsCategory::Rvalue)
+                   == AssignVerdict::Deleted;
+    };
+    v.trivial_assign = [this](Class* c, bool rhs_is_rvalue) {
+        return class_assign_op(c, rhs_is_rvalue ? AssignRhsCategory::Rvalue
+                                                : AssignRhsCategory::Lvalue)
+            == AssignVerdict::Trivial;
+    };
     v.nontrivial_copy = [this](Class* c) {
         return class_has_nontrivial_copy_or_move(c);
     };
@@ -2227,6 +2325,17 @@ void Lowerer::verify_by_value_args() {
                  v.exempt_dtor_only_bitwise);
     std::fprintf(stderr, "[ownership] exempt memberwise-ctor seed = %zu\n",
                  v.exempt_memberwise_seed);
+    std::fprintf(stderr,
+                 "[ownership] assignment leg: Call verdict routed = %zu\n",
+                 assign_leg_calls_);
+    std::fprintf(stderr,
+                 "[ownership] exempt trivial assignment "
+                 "([class.copy.assign]/12) = %zu\n",
+                 v.exempt_trivial_assign);
+    std::fprintf(stderr,
+                 "[ownership] exempt deleted assignment, report deferred "
+                 "(#493) = %zu\n",
+                 v.exempt_deferred_deleted_assign);
 }
 
 // ---------------------------------------------------------------------
