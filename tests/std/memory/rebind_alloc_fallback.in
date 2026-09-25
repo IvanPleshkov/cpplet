@@ -1,0 +1,68 @@
+// #1657 — `allocator_traits<A>::rebind_alloc<U>` is
+// ([allocator.traits.types]/12) `A::rebind<U>::other` when that is a
+// valid type, otherwise `A<U, Args...>` when A is a specialisation
+// `A<T, Args...>`. C++20 removed `allocator<T>::rebind`, so std's own
+// allocator reaches only the fallback: before the fix the alias was
+// `typename A::template rebind<U>::other` alone and a variable typed
+// by it was untyped. The fallback needs a class-template partial
+// specialisation deduced through a template-template parameter
+// (specialize.cpp `spec_type_params`), and the `AT::rebind_alloc<U>`
+// rows need the member alias template folded through a qualifier
+// that is an ALIAS of the traits specialisation
+// (fold_variable_templates.cpp `try_inline_alias_template`).
+#include <memory>
+#include <type_traits>
+
+// A user allocator WITH `rebind<U>::other` — the member form wins,
+// even when it names something other than `Tagged<U>`.
+template<class T> struct Other { using value_type = T; int o = 9; };
+template<class T> struct Tagged {
+    using value_type = T;
+    template<class U> struct rebind { using other = Other<U>; };
+};
+// A user allocator with an extra argument and no `rebind`:
+// `Extra<T, N>` rebinds to `Extra<U, N>` (Args... kept).
+template<class T, class Tag> struct Extra {
+    using value_type = T;
+    T v;
+    Tag tag;
+};
+struct K { int k; };
+
+int main() {
+    using A = std::allocator<int>;
+    using AT = std::allocator_traits<A>;
+    // 50: std::allocator<int> rebinds to std::allocator<long>.
+    if (!std::is_same_v<std::allocator_traits<std::allocator<int>>::rebind_alloc<long>,
+                        std::allocator<long>>) return 50;
+    // (51 unused: `rebind_traits<U>::value_type` under is_same_v is a
+    // separate gap that the member form shares — see the #1657 report.)
+    // 52: a variable typed through the traits alias `AT` allocates longs.
+    AT::rebind_alloc<long> r;
+    long* p = r.allocate(2);
+    p[0] = 1L << 40;
+    p[1] = 3;
+    if (p[0] + p[1] != (1L << 40) + 3) return 52;
+    r.deallocate(p, 2);
+    // 53: the same-type rebind is the allocator itself.
+    AT::rebind_alloc<int> same;
+    int* q = same.allocate(1);
+    *q = 7;
+    if (*q != 7) return 53;
+    same.deallocate(q, 1);
+    // 55: the member form is chosen when `rebind<U>::other` exists —
+    // `Other<char>` has `o`, `Tagged<char>` has not. (54 unused:
+    // `is_same_v` over `typename A::template rebind<U>::other` is a
+    // separate gap, see the #1657 report.)
+    std::allocator_traits<Tagged<int>>::rebind_alloc<char> o;
+    if (o.o != 9) return 55;
+    // 56: the fallback keeps the trailing arguments.
+    if (!std::is_same_v<std::allocator_traits<Extra<int, K>>::rebind_alloc<long>,
+                        Extra<long, K>>) return 56;
+    using ET = std::allocator_traits<Extra<int, K>>;
+    ET::rebind_alloc<long> e;
+    e.v = 1L << 41;
+    e.tag.k = 4;
+    if (e.v != (1L << 41) || e.tag.k != 4) return 57;
+    return 42;
+}

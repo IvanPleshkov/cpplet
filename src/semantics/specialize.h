@@ -26,6 +26,14 @@ inline constexpr int kArgReductionBackstop = 16;
 // default-filled `vector<int, allocator<int>>` are ONE instance key.
 NodePtr complete_defaulted_template_args(const Node& arg);
 
+// c6-r2 (#1657) — the primary class template a TemplateId HEAD names
+// (through an explicit / partial specialisation to its primary), or
+// null when the head is unpinned or not a class template. The ONE
+// reader `fill_defaulted_args` completes a list from; the
+// template-template-parameter arm of `deduce_pattern` reads the same
+// primary's parameter list for its [temp.arg.template]/3 fit check.
+const Declaration* class_template_primary(const Node& head);
+
 // Result of specialisation selection. `spec` is the picked
 // Declaration (explicit or partial spec). For explicit specs,
 // `spec_mapping` is empty — the spec body is already concrete.

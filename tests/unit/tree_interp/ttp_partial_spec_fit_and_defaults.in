@@ -1,0 +1,90 @@
+// #1657 round 2 — a template-template parameter binds an argument
+// template only when that template FITS the parameter's own parameter
+// list ([temp.arg.template]/3), and `Tm<T, Rest...>` is deduced against
+// the argument's DEFAULT-COMPLETED list ([temp.arg]/9,
+// [temp.deduct.type]/9). One arm serves both the class partial
+// specialisation and the per-call path (deduce.cpp).
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+
+template<class T, int N> struct Arr { T a[N]; };
+template<class T> struct D {};
+template<class T, class A = D<T>> struct V { T x; };
+template<class T, class U, class C = int, class A = long> struct M { T k; U v; };
+template<class T> struct Tag { T t; };
+template<class T, class G = Tag<T>> struct GA { T v; G g; };
+
+template<class T> struct first { static constexpr int v = 0; };
+template<template<class, class...> class Tm, class T, class... Rest>
+struct first<Tm<T, Rest...>> { static constexpr int v = 1 + sizeof...(Rest); };
+
+template<class T> struct one { static constexpr int v = 0; };
+template<template<class> class Tm, class U>
+struct one<Tm<U>> { static constexpr int v = 1; };
+
+template<class A, class U> struct fb {};
+template<template<class, class...> class Tm, class T, class... Args, class U>
+struct fb<Tm<T, Args...>, U> { using type = Tm<U, Args...>; };
+
+template<template<class, class...> class Tm, class T, class... R>
+int call(const Tm<T, R...>&) { return 1 + sizeof...(R); }
+int call(...) { return 0; }
+
+// c6-r3 — an argument spelled through an ALIAS template or a MEMBER
+// template reached through a qualifier binds the ttp to the class
+// template it DENOTES ([temp.alias]/2), never to the spelling.
+template<class T, class A = int> struct V2 { T x; A a; };
+template<class T> using AV = V2<T>;
+template<class T> using AP = V2<T, long>;
+template<class T> struct Outer {
+    template<class U, class W = T> struct In { U u; W w; };
+};
+template<class T> struct S2 { static constexpr int v = 0; };
+template<template<class, class...> class Tm, class T, class... R>
+struct S2<Tm<T, R...>> { static constexpr int v = 1 + sizeof...(R); };
+template<class T, class X> struct PA { T v; X x; };
+template<class T> using Rev = PA<long, T>;
+
+int main() {
+    // 58: one type, two spellings (alias / class template), one
+    // specialisation — the primary (`V2<int, int>` has two arguments).
+    if (one<AV<int>>::v != one<V2<int>>::v) return 58;
+    // 59: the qualified member-template twin (`In<int>` of
+    // `Outer<char>` is `In<int, char>`).
+    if (one<Outer<char>::In<int>>::v != one<Outer<char>::In<int, char>>::v)
+        return 59;
+    // 60/61: the alias is transparent — its target's defaults complete
+    // the list the pack reads.
+    if (S2<AV<int>>::v != 2) return 60;
+    if (S2<AP<int>>::v != 2) return 61;
+    // 62/63: `Tm` is bound to PA, not to the alias Rev: Rev<int> is
+    // PA<long, int>, so the rebind is PA<char, int>.
+    fb<Rev<int>, char>::type rv{};
+    rv.x = 1 << 20;
+    if (rv.x != (1 << 20)) return 62;
+    if (sizeof(rv.v) != 1) return 63;
+    // 50: `Arr<class, int N>` has an NTTP slot, which never fits the
+    // type pack of `template<class, class...> class` — the primary.
+    if (first<Arr<int, 3>>::v != 0) return 50;
+    // 51: one type, two spellings, one specialisation (the primary:
+    // `V<int, D<int>>` has two arguments, `Tm<U>` one).
+    if (one<V<int>>::v != one<V<int, D<int>>>::v) return 51;
+    if (one<V<int>>::v != 0) return 52;
+    // 53: the pack carries the defaulted tail: Rest = <long, int, long>.
+    if (first<M<int, long>>::v != 4) return 53;
+    // 54: the rebind shape keeps the defaulted argument as written for
+    // the ORIGINAL type: GA<int> is GA<int, Tag<int>>.
+    // (Observed through a member: `Tag<char>` would truncate.)
+    fb<GA<int>, char>::type r{};
+    r.v = 'c';
+    r.g.t = 1 << 20;
+    if (r.g.t != (1 << 20) || r.v != 'c') return 54;
+    // 55/56: the per-call twin — the same fit rule and the same list.
+    Arr<int, 3> a{};
+    if (call(a) != 0) return 55;
+    M<int, long> m{};
+    if (call(m) != 4) return 56;
+    // 57: a fitting single-parameter template still matches.
+    if (one<Tag<int>>::v != 1) return 57;
+    return 42;
+}

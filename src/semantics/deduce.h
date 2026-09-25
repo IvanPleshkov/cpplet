@@ -226,6 +226,25 @@ bool patterns_more_specialized(
     const std::vector<const Node*>& b_args,
     const std::unordered_set<std::string_view>& b_type_params);
 
+// c6-r2 (#1657) — the template-parameter list the template-template-
+// parameter arm of `deduce_pattern` reads a ttp's OWN parameter list
+// from ([temp.arg.template]/3 fit check: `template<class, class...>
+// class Tm` never binds `Arr<class, int N>`). Set by the two callers
+// that register a ttp as deducible — `deduce_template_args` (the
+// per-call path, #683) and specialize.cpp's `try_match_spec_list`
+// (a class partial specialisation) — for the extent of that
+// deduction; nests (the previous list is restored). A ttp the
+// current list does not declare is bound unchecked, as before.
+class TtpParamListScope {
+public:
+    explicit TtpParamListScope(const Node* template_param_list);
+    ~TtpParamListScope();
+    TtpParamListScope(const TtpParamListScope&) = delete;
+    TtpParamListScope& operator=(const TtpParamListScope&) = delete;
+private:
+    const Node* prev_;
+};
+
 // Pure pattern-deduction helper. Walks `pattern` against `arg`,
 // binding any NameRef whose text is in `type_param_names` into
 // `out_mapping`. Returns true on successful match. Used by the

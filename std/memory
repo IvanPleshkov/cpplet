@@ -219,6 +219,26 @@ template<class A>
 struct alloc_is_always_equal<A, void_t<typename A::is_always_equal>> {
     using type = typename A::is_always_equal;
 };
+
+// `allocator_traits<A>::rebind_alloc<U>` ([allocator.traits.types]/12):
+// `A::rebind<U>::other` when that is a valid type, otherwise `A<U, Args...>`
+// when A is a specialisation `A<T, Args...>` of a class template whose
+// parameters are all types, otherwise ill-formed. The fallback is the
+// only form std::allocator reaches (C++20 removed allocator::rebind).
+template<class A, class U>
+struct alloc_rebind_fallback {};  // no `type`: rebind_alloc is ill-formed
+template<template<class, class...> class Tmpl, class T, class... Args, class U>
+struct alloc_rebind_fallback<Tmpl<T, Args...>, U> {
+    using type = Tmpl<U, Args...>;
+};
+template<class A, class U, class = void>
+struct alloc_rebind {
+    using type = typename alloc_rebind_fallback<A, U>::type;
+};
+template<class A, class U>
+struct alloc_rebind<A, U, void_t<typename A::template rebind<U>::other>> {
+    using type = typename A::template rebind<U>::other;
+};
 }  // namespace __detail
 
 // https://en.cppreference.com/w/cpp/memory/allocator_traits
@@ -246,17 +266,12 @@ struct allocator_traits {
     [[deprecated]] using is_always_equal =
         typename __detail::alloc_is_always_equal<Alloc>::type;
 #endif
-    // `rebind_alloc<U>` / `rebind_traits<U>` ([allocator.traits.types]):
-    //   `rebind_alloc<U> = Alloc::rebind<U>::other`
-    //         when `Alloc::rebind<U>::other` is well-formed, else
-    //   `Alloc<U, Rest...>` when `Alloc` is `SomeTmpl<T, Rest...>`.
-    // cpplet's parser now folds the `typename Alloc::template
-    // rebind<U>::other` shape into a single QualifiedName; the
-    // resolver chase from `Alloc → ::rebind<U> → ::other` runs
-    // on demand at the use site. Containers (list / map) that
-    // need a Node-typed rebind will exercise this path.
+    // `rebind_alloc<U>` / `rebind_traits<U>` ([allocator.traits.types]/12):
+    //   `Alloc::rebind<U>::other` when that is well-formed, else
+    //   `Alloc<U, Rest...>` when `Alloc` is `SomeTmpl<T, Rest...>`,
+    //   else ill-formed — `__detail::alloc_rebind` above.
     template<class U>
-    using rebind_alloc = typename Alloc::template rebind<U>::other;
+    using rebind_alloc = typename __detail::alloc_rebind<Alloc, U>::type;
     template<class U>
     using rebind_traits = allocator_traits<rebind_alloc<U>>;
 

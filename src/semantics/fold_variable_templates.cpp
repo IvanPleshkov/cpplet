@@ -1507,11 +1507,39 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     // chain.
     const bool is_class_member =
         maps.class_member_alias_templates.count(nm) > 0;
-    const bool has_outer_template_context =
-        head.kind == NodeKind::QualifiedName
-        && !head.children.empty()
-        && head.children[0]
-        && head.children[0]->kind == NodeKind::TemplateId;
+    // The qualifier naming the outer class-template specialisation:
+    // written directly (`Cls<X>::alias<U>`) or through an alias of it
+    // (`using AT = allocator_traits<A>; AT::rebind_alloc<U>` — the
+    // alias denotes the aliased type, [dcl.typedef]/2; #1657). The
+    // alias hop is the same entity-first `alias_head_target` the
+    // `head::type` / `head::value` folds use.
+    const Node* outer_q = nullptr;
+    if (head.kind == NodeKind::QualifiedName && head.children.size() >= 2
+        && head.children[0]) {
+        if (head.children[0]->kind == NodeKind::TemplateId) {
+            outer_q = head.children[0].get();
+        } else {
+            const std::size_t qi = head.children.size() - 2;
+            const Node* q = head.children[qi].get();
+            const Node* qq = qi >= 1 ? head.children[qi - 1].get() : nullptr;
+            for (int hop = 0; q && q->kind == NodeKind::NameRef && hop < 16;
+                 ++hop) {
+                const Node* nx = alias_head_target(q, qq, maps);
+                if (nx == q) break;
+                q = nx;
+                qq = nullptr;
+            }
+            // A peeled qualifier whose args are still dependent is a
+            // use inside a template definition: no binding yet.
+            if (q && q != head.children[qi].get()
+                && q->kind == NodeKind::TemplateId
+                && q->children.size() >= 2 && q->children[1]
+                && !any_dependent_name_ref(*q->children[1])) {
+                outer_q = q;
+            }
+        }
+    }
+    const bool has_outer_template_context = outer_q != nullptr;
     if (is_class_member && !has_outer_template_context) {
         return nullptr;
     }
@@ -1526,12 +1554,8 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     // so the substituted target lowers to a fully-concrete chain.
     // Head shape: QualifiedName(TemplateId(OuterHead, <X>),
     // NameRef alias_name).
-    if (head.kind == NodeKind::QualifiedName
-        && head.children.size() >= 2
-        && head.children[0]
-        && head.children[0]->kind == NodeKind::TemplateId
-        && head.children[0]->children.size() >= 2) {
-        const Node& outer_tid = *head.children[0];
+    if (outer_q && outer_q->children.size() >= 2) {
+        const Node& outer_tid = *outer_q;
         const Node* outer_head_inner = outer_tid.children[0].get();
         const Declaration* outer_primary = nullptr;
         if (outer_head_inner) {

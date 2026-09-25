@@ -5724,6 +5724,95 @@ NodePtr infer_type(const Node& expr,
     }
 }
 
+
+// c6-r2 (#1657) — see deduce.h. The innermost template-parameter list
+// whose template-template parameters the ttp arm of `deduce_pattern`
+// checks an argument template against.
+namespace {
+thread_local const Node* t_ttp_param_list = nullptr;
+}  // namespace
+
+TtpParamListScope::TtpParamListScope(const Node* template_param_list)
+    : prev_(t_ttp_param_list) {
+    t_ttp_param_list = template_param_list;
+}
+
+TtpParamListScope::~TtpParamListScope() { t_ttp_param_list = prev_; }
+
+namespace {
+
+// The template-template parameter named `name` in the current
+// `TtpParamListScope` list, or null (no list, or not declared there).
+const Node* current_ttp_named(std::string_view name) {
+    const Node* list = t_ttp_param_list;
+    if (!list || list->kind != NodeKind::TemplateParamList) return nullptr;
+    for (const auto& p : list->children) {
+        if (p && p->kind == NodeKind::TemplateTemplateParam
+            && ast_helpers::template_param_name(*p) == name) {
+            return p.get();
+        }
+    }
+    return nullptr;
+}
+
+// The KIND of a template parameter, as [temp.arg.template]/3 compares
+// it: a type, a non-type or a template parameter (0 = none of those).
+int template_param_kind(const Node* p) {
+    if (!p) return 0;
+    switch (p->kind) {
+        case NodeKind::TemplateTypeParam: return 1;
+        case NodeKind::TemplateNonTypeParam: return 2;
+        case NodeKind::TemplateTemplateParam: return 3;
+        default: return 0;
+    }
+}
+
+// [temp.arg.template]/3 — does the argument template whose parameter
+// list is `a_list` FIT the template-template parameter whose own
+// parameter list is `p_list`? Position by position the KINDS must
+// agree (type / non-type / template; an NTTP slot never matches a type
+// slot, so `std::array` = `template<class, size_t>` never binds a
+// `template<class, class...> class`); a pack in P absorbs every
+// remaining parameter of A of its kind, a pack in A every remaining
+// parameter of P of its kind; parameters of A left over after P must
+// each have a default (P0522 — `template<class> class` accepts
+// `template<class T, class A = D<T>>`; the deduction then still has to
+// match the DEFAULT-COMPLETED list, see the arm). NTTP types and the
+// parameter lists of nested template parameters are not compared.
+bool argument_template_fits_ttp(const Node& p_list, const Node& a_list) {
+    const auto& P = p_list.children;
+    const auto& A = a_list.children;
+    std::size_t i = 0, j = 0;
+    while (i < P.size()) {
+        const int pk = template_param_kind(P[i].get());
+        if (pk == 0) return false;
+        if (P[i]->is_pack) {
+            if (i + 1 != P.size()) return false;
+            for (; j < A.size(); ++j) {
+                if (template_param_kind(A[j].get()) != pk) return false;
+            }
+            return true;
+        }
+        if (j >= A.size()) return false;
+        if (template_param_kind(A[j].get()) != pk) return false;
+        if (A[j]->is_pack) {
+            if (j + 1 != A.size()) return false;
+            for (++i; i < P.size(); ++i) {
+                if (template_param_kind(P[i].get()) != pk) return false;
+            }
+            return true;
+        }
+        ++i;
+        ++j;
+    }
+    for (; j < A.size(); ++j) {
+        if (!A[j] || !ast_helpers::template_param_default(*A[j])) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
 namespace {
 
 // Does `n` denote cpplet's `size_t` — whether spelled `unsigned long`,
@@ -6453,8 +6542,90 @@ bool deduce_pattern(const Node& pattern,
             pattern.children[0]->kind == NodeKind::NameRef
             && !p_name.empty()
             && type_param_names.count(p_name) != 0;
+        // The argument whose list the positional deduction below reads:
+        // the arg itself, or — under a template-template parameter
+        // head — its DEFAULT-COMPLETED copy.
+        const Node* arg_list_owner = &arg;
         if (head_is_template_param) {
             if (a_name.empty()) return false;
+            // c6-r3 (#1657) — the ttp is bound to the class template
+            // the argument DENOTES, never to the head as spelled. An
+            // alias-template-id argument is transparent ([temp.alias]/2:
+            // `AV<int>` IS `V2<int>`): expand it through the ONE alias
+            // expander the pattern side uses and deduce against the
+            // target. A head that still names no class template the
+            // arm can read — an alias the expander cannot reduce, a
+            // member template reached through a qualifier
+            // (`Outer<char>::In<int>`, whose defaults are spelled in
+            // the instance's arguments) — REFUSES the binding: binding
+            // the spelling would let one type pick two specialisations.
+            {
+                const Node& ahead = *arg.children[0];
+                const Declaration* ad = ahead.resolved_decl;
+                if (!ad && ahead.kind == NodeKind::QualifiedName
+                    && !ahead.children.empty() && ahead.children.back()) {
+                    ad = ahead.children.back()->resolved_decl;
+                }
+                if (ad && ad->ast_node
+                    && ad->ast_node->kind == NodeKind::UsingAliasDecl
+                    && ad->template_decl_node) {
+                    static thread_local int alias_depth = 0;
+                    if (alias_depth >= 16) return false;
+                    NodePtr expanded = expand_alias_template_pattern(arg, *ad);
+                    if (!expanded || expanded->kind != NodeKind::TemplateId) {
+                        return false;
+                    }
+                    ++alias_depth;
+                    const bool ok = deduce_pattern(
+                        pattern, *expanded, type_param_names, mapping,
+                        owned_storage, arg_is_lvalue, strict_partial_spec,
+                        under_reference, pack_mapping);
+                    --alias_depth;
+                    owned_storage.push_back(std::move(expanded));
+                    return ok;
+                }
+                // A head that is itself a template PARAMETER (partial
+                // ordering deduces one spec's pattern from another's:
+                // `Tm<U, int>` with `Tm` the other spec's ttp) or an
+                // unpinned bare name keeps the as-spelled binding.
+                if (!class_template_primary(ahead)
+                    && (ahead.kind == NodeKind::QualifiedName
+                        || (ad && ad->kind != DeclKind::TemplateParam))) {
+                    return false;
+                }
+            }
+            // c6-r2 (#1657) — [temp.arg.template]/3: the argument
+            // template must FIT the ttp's own parameter list before it
+            // can be bound (`template<class, class...> class Tm` vs
+            // `Arr<class, int N>` → no binding). Checked when the
+            // caller's `TtpParamListScope` declares this ttp and the
+            // argument's head is pinned to a class template.
+            if (const Node* ttp = current_ttp_named(p_name)) {
+                const Declaration* aprim =
+                    class_template_primary(*arg.children[0]);
+                const Node* p_list =
+                    !ttp->children.empty() ? ttp->children[0].get() : nullptr;
+                const Node* a_list =
+                    aprim && !aprim->template_decl_node->children.empty()
+                        ? aprim->template_decl_node->children[0].get()
+                        : nullptr;
+                if (p_list && a_list
+                    && p_list->kind == NodeKind::TemplateParamList
+                    && a_list->kind == NodeKind::TemplateParamList
+                    && !argument_template_fits_ttp(*p_list, *a_list)) {
+                    return false;
+                }
+            }
+            // [temp.deduct.type]/9 deduces `Tm<T, Rest...>` against the
+            // argument's COMPLETE list ([temp.arg]/9): `V<int>` and
+            // `V<int, D<int>>` are one type and one list, and a pack
+            // carries the defaulted tail (`Rest...` over `M<int, long>`
+            // with two defaults is four long, not two). The ONE
+            // completer (specialize.cpp `fill_defaulted_args`).
+            if (NodePtr completed = complete_defaulted_template_args(arg)) {
+                arg_list_owner = completed.get();
+                owned_storage.push_back(std::move(completed));
+            }
             auto it = mapping.find(p_name);
             if (it == mapping.end()) {
                 owned_storage.push_back(deep_copy(*arg.children[0]));
@@ -6490,7 +6661,9 @@ bool deduce_pattern(const Node& pattern,
             return false;
         }
         const Node& p_args = *pattern.children[1];
-        const Node& a_args = *arg.children[1];
+        if (arg_list_owner->children.size() < 2
+            || !arg_list_owner->children[1]) return false;
+        const Node& a_args = *arg_list_owner->children[1];
         if (p_args.kind != NodeKind::TemplateArgList
             || a_args.kind != NodeKind::TemplateArgList) return false;
         // CB-144 — variadic class-template head deduction:
@@ -6905,6 +7078,9 @@ bool deduce_template_args(const Node& template_decl,
     if (!wrapped_p) return false;
     const Node& wrapped = *wrapped_p;
     if (params.kind != NodeKind::TemplateParamList) return false;
+    // c6-r2 — the ttp arm's [temp.arg.template]/3 fit check reads
+    // this template's template-template parameters.
+    TtpParamListScope ttp_scope(&params);
     // FuncDef / FuncDecl: ParamList lives at children[2] (after the
     // return type and the name). CtorDef / CtorDecl: ParamList lives
     // at children[1] (after the name; no return type slot). CB-72 —

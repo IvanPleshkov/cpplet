@@ -1,0 +1,63 @@
+// #1657 — a class-template partial specialisation whose pattern is
+// headed by a TEMPLATE-TEMPLATE parameter (`S<Tm<T, Args...>, U>`)
+// deduces `Tm` from the argument's template name
+// ([temp.class.spec.match]/2, [temp.deduct.type]/8-9). Before the fix
+// specialize.cpp's `spec_type_params` left the template-template
+// parameter out of the deducible set, so the pattern never matched and
+// every such trait fell back to its primary. Also pinned: a member
+// alias template named through a qualifier that is an ALIAS of the
+// class-template specialisation (`using AT = tr<Al<int>>;
+// AT::ra<long>`) binds the enclosing template's params from the
+// alias's target, like `tr<Al<int>>::ra<long>` does.
+namespace N {
+template<class...> using void_t = void;
+namespace D {
+template<class A, class U> struct fb {};
+template<template<class, class...> class Tm, class T, class... Args, class U>
+struct fb<Tm<T, Args...>, U> { using type = Tm<U, Args...>; };
+template<class A, class U, class = void>
+struct rb { using type = typename fb<A, U>::type; };
+template<class A, class U>
+struct rb<A, U, void_t<typename A::template rebind<U>::other>> {
+    using type = typename A::template rebind<U>::other;
+};
+}
+template<class T> struct Al { T v; };
+template<class T, class X> struct Al2 { T v; X x; };
+template<class A> struct tr {
+    template<class U> using ra = typename D::rb<A, U>::type;
+};
+}
+template<class A> struct kind { static constexpr int v = 0; };
+template<template<class> class C, class T>
+struct kind<C<T>> { static constexpr int v = 1; };
+template<template<class, class> class C, class T, class X>
+struct kind<C<T, X>> { static constexpr int v = 2; };
+int main() {
+    // 50/51/52: the template-template pattern matches, by arity.
+    if (kind<N::Al<int>>::v != 1) return 50;
+    if (kind<N::Al2<int, char>>::v != 2) return 51;
+    if (kind<int>::v != 0) return 52;
+    // 53: `fb<Al<int>, long>::type` is `Al<long>`.
+    N::D::fb<N::Al<int>, long>::type a;
+    a.v = 1L << 40;
+    if (a.v != (1L << 40)) return 53;
+    // 54: the pack keeps the trailing arguments.
+    N::D::fb<N::Al2<int, char>, long>::type b;
+    b.v = 1L << 40;
+    b.x = 'c';
+    if (b.v != (1L << 40) || b.x != 'c') return 54;
+    // 55: through the member alias template, qualifier written out.
+    N::tr<N::Al<int>>::ra<long> r0;
+    r0.v = 1L << 41;
+    if (r0.v != (1L << 41)) return 55;
+    // 56/57: the same through an alias of the traits specialisation.
+    using AT = N::tr<N::Al<int>>;
+    AT::ra<long> r1;
+    r1.v = 1L << 42;
+    if (r1.v != (1L << 42)) return 56;
+    AT::ra<int> r2;
+    r2.v = 3;
+    if (r2.v != 3) return 57;
+    return 42;
+}

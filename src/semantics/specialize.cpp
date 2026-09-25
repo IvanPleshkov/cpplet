@@ -146,6 +146,15 @@ std::unordered_set<std::string_view> spec_type_params(
             if (p->children.size() < 2 || !p->children[1]) continue;
             if (p->children[1]->kind != NodeKind::NameRef) continue;
             out.insert(p->children[1]->text);
+        } else if (p->kind == NodeKind::TemplateTemplateParam) {
+            // `template<template<class, class...> class A, class T,
+            // class... Args> struct S<A<T, Args...>>` — `A` is
+            // deduced from the argument's template name
+            // ([temp.deduct.type]/8-9, [temp.class.spec.match]/2),
+            // exactly as the per-call path registers it (deduce.cpp
+            // #683); `deduce_pattern`'s TemplateId branch binds it.
+            const std::string_view nm = ast_helpers::template_param_name(*p);
+            if (!nm.empty()) out.insert(nm);
         }
     }
     return out;
@@ -908,6 +917,16 @@ bool try_match_spec_list(SymbolTable& st,
                          const std::vector<const Node*>& requested_args,
                          SpecMatch& out) {
     auto spec_tp = spec_type_params(spec);
+    // c6-r2 (#1657) — the spec's template-template parameters, for the
+    // ttp arm's [temp.arg.template]/3 fit check (deduce.h).
+    const Node* spec_params = nullptr;
+    if (spec.template_decl_node && !spec.template_decl_node->children.empty()
+        && spec.template_decl_node->children[0]
+        && spec.template_decl_node->children[0]->kind
+               == NodeKind::TemplateParamList) {
+        spec_params = spec.template_decl_node->children[0].get();
+    }
+    TtpParamListScope ttp_scope(spec_params);
 
     // Locate at most one PackExpansion in spec args.
     std::size_t pack_pos = SIZE_MAX;
@@ -1438,6 +1457,11 @@ bool try_match_spec(SymbolTable& st,
 // #1618 — see specialize.h.
 NodePtr complete_defaulted_template_args(const Node& arg) {
     return fill_defaulted_args(arg, nullptr);
+}
+
+// c6-r2 — see specialize.h.
+const Declaration* class_template_primary(const Node& head) {
+    return class_template_primary_of(head);
 }
 
 SpecMatch select_specialization(SymbolTable& st,
