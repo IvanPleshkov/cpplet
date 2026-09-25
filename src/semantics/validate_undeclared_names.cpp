@@ -5,7 +5,6 @@
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
-#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
 #include <cstddef>
@@ -452,15 +451,11 @@ struct Checker {
     // by `decl_children`), so no slot here can name a template parameter.
     // An out-of-line member definition (`R C::f(P)`) is left alone: its
     // parameter types are looked up in the CLASS, which is not `s`.
-    //
-    // Declines whenever a using-directive sits on the scope chain from
-    // `s` out to the global scope: lookup's using-directive answer is
-    // known-wrong there (not transitive, merged at the directive's scope
-    // — scope_pred::using_directive_on_chain), and a lookup miss is not
-    // a proof the name is undeclared (c4rv-u: `namespace c { using
-    // namespace a; } using namespace c; int f1(X);` is valid).
+    // A using-directive on the chain is answered by lookup's one
+    // [namespace.udir] rule (transitive, nearest enclosing namespace —
+    // #1716), so c4rv-u's `namespace c { using namespace a; } using
+    // namespace c; int f1(X);` finds `a::X`.
     void signature_types(Node& fn, Scope* s) {
-        if (scope_pred::using_directive_on_chain(s)) return;
         const Node* name = child(fn, 1);
         if (!name || name->kind != NodeKind::NameRef) return;
         type_slot(child(fn, 0), s);
@@ -476,10 +471,8 @@ struct Checker {
     // with `Nope` declared nowhere), looked up from the scope that
     // encloses the class — a base is never a member of the class being
     // defined. Only a bare or qualified name is checked; a template-id
-    // base, a `decltype` base or a pack expansion is left alone. Declines
-    // under a using-directive on the chain, as `signature_types` does.
+    // base, a `decltype` base or a pack expansion is left alone.
     void base_types(Node& cls, Scope* s) {
-        if (scope_pred::using_directive_on_chain(s)) return;
         auto spec = [&](const Node& b) {
             for (const auto& c : b.children) {
                 if (c && (c->kind == NodeKind::NameRef

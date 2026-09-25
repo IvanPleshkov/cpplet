@@ -8,7 +8,6 @@
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
 #include "semantics/scope.h"
-#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
 #include <cstddef>
@@ -513,20 +512,16 @@ bool arith_signature(const Node& fn, std::vector<Arith>& params, int& ret) {
 // redefinition, another pass's business); and every signature is built
 // from fundamental arithmetic types only and compares equal — any other
 // shape (an overload set a target type CAN resolve, a template, a
-// class-typed parameter) is left alone. And the arm DECLINES whenever a
-// using-directive sits on the scope chain from the use out to the global
-// scope: lookup merges a directive's names AT the directive's scope
-// (scope_pred::using_directive_on_chain), so a candidate list from there
-// can hold a function the standard HIDES (c4rv-o: `namespace m { int g();
-// using namespace a; … &g … }` — `m::g` hides `a::g`, the address is
-// fine). Only using-DECLARATIONS, which lookup answers correctly, reach
-// the verdict.
+// class-typed parameter) is left alone. A using-directive's names reach
+// the candidate list only where [namespace.udir]/2 puts them — the
+// nearest enclosing namespace containing the directive and the nominee
+// (lookup.cpp walk_chain, #1716) — so c4rv-o's `namespace m { int g();
+// using namespace a; … &g … }` finds `m::g` alone, which hides `a::g`.
 void check_address_of_overload_set(const Node& unary, Scope* s,
                                    SymbolTable& st, Diagnostics& diag) {
     if (unary.punct_id != PunctuatorId::Amp || unary.children.size() != 1) return;
     const Node* name = unary.children[0].get();
     if (!name || name->kind != NodeKind::NameRef || name->text.empty()) return;
-    if (scope_pred::using_directive_on_chain(s)) return;
     LookupRequest req;
     req.path.push_back(name->text);
     req.from_scope = s;

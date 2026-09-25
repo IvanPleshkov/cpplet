@@ -68,6 +68,14 @@ struct WalkScratch {
     // buffer because the dtor/TU strip above may already own `nodtor`
     // for the same bucket, and refilling a vector from itself empties it.
     std::vector<Declaration*> nocap;
+    // #1716 — the using-directive nominations the walk has collected
+    // from the scopes it already passed (transitively, [namespace.udir]/4)
+    // and not yet attached to a namespace scope (`ud_pending`), every
+    // namespace ever nominated in this walk (`ud_seen`), and the ones
+    // attached at the current scope (`ud_here`). See `walk_chain`.
+    std::vector<const Scope*> ud_pending;
+    std::vector<const Scope*> ud_seen;
+    std::vector<const Scope*> ud_here;
 };
 
 // #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
@@ -872,6 +880,61 @@ bool capture_filtered(const Scope* s) {
     return s->kind == ScopeKind::Block || s->kind == ScopeKind::Function;
 }
 
+// #1716 — [namespace.udir]/2-4, the one using-directive rule of the
+// unqualified walk. A using-directive in scope `t` nominating `N` makes
+// N's names visible "as if they were declared in the nearest enclosing
+// namespace which contains both the using-directive and the nominated
+// namespace" (/2), and directives are transitive: N's own directives
+// act as if they appeared in `t` too (/4). So the walk COLLECTS each
+// scope's directives (and, through a seen-set, their nominees' directives)
+// into `ud_pending` as it passes the scope, and ATTACHES a pending
+// nominee at the first namespace-like scope on the walk — `t` itself when
+// it is a namespace — that encloses it: the names join that scope's
+// union there, after every inner scope (a block, `N`'s hiding sibling
+// declared in an enclosing namespace, …) has been searched. A scope with
+// no parent that is not a namespace (a detached chain) attaches whatever
+// is still pending, so no nominee is dropped. Two nominees declaring the
+// same name land in one union — the ambiguity of /6 stays visible.
+void collect_using_nominees(const Scope* t, WalkScratch& scratch) {
+    std::vector<const Scope*> work(t->using_directives.begin(),
+                                   t->using_directives.end());
+    while (!work.empty()) {
+        const Scope* n = work.back();
+        work.pop_back();
+        if (!n) continue;
+        if (std::find(scratch.ud_seen.begin(), scratch.ud_seen.end(), n)
+            != scratch.ud_seen.end()) {
+            continue;
+        }
+        scratch.ud_seen.push_back(n);
+        scratch.ud_pending.push_back(n);
+        for (const Scope* m : n->using_directives) work.push_back(m);
+    }
+}
+
+bool scope_encloses(const Scope* outer, const Scope* inner) {
+    for (const Scope* p = inner; p; p = p->parent) {
+        if (p == outer) return true;
+    }
+    return false;
+}
+
+void attach_using_nominees(const Scope* s, WalkScratch& scratch) {
+    scratch.ud_here.clear();
+    if (scratch.ud_pending.empty()) return;
+    const bool root = !s->parent && !s->lambda_enclosing;
+    if (!scope_pred::is_namespace_like(s) && !root) return;
+    auto keep = scratch.ud_pending.begin();
+    for (const Scope* n : scratch.ud_pending) {
+        if (root || scope_encloses(s, n)) {
+            scratch.ud_here.push_back(n);
+        } else {
+            *keep++ = n;
+        }
+    }
+    scratch.ud_pending.erase(keep, scratch.ud_pending.end());
+}
+
 // [basic.scope.pdecl] on the same edge. A block scope's `by_name` holds
 // everything the block EVER declares, with no position in it, so the
 // hoisted closure would otherwise see a declaration written AFTER the
@@ -904,9 +967,15 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
     // _not_rebound.in pinned the PRIMARY's `using Clock = T;` and
     // answered the global `::T` (99) instead of the template argument.
     LambdaEdgeWalk edge;
+    scratch.ud_pending.clear();
+    scratch.ud_seen.clear();
     for (const Scope* s = from; s != nullptr; s = edge.next(s)) {
         const auto* direct = s->find_direct(name);
         if (edge.skips(s)) continue;
+        // #1716 — collect this scope's directives, then attach every
+        // pending nominee whose nearest enclosing namespace is `s`.
+        if (!s->using_directives.empty()) collect_using_nominees(s, scratch);
+        attach_using_nominees(s, scratch);
         const bool cap_filter = edge.filters(s);
         if (cap_filter && direct) {
             bool any_hidden = false;
@@ -1004,7 +1073,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                                                 : &scratch.nodtor;
             }
         }
-        const bool has_using = !s->using_directives.empty();
+        const bool has_using = !scratch.ud_here.empty();
         const bool has_bases = (scope_pred::is_class(s)
                                  && s->owning_decl
                                  && !s->owning_decl->bases.empty());
@@ -1074,8 +1143,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             }
             if (!dup) scratch.uni.push_back(cls);
         }
-        for (const Scope* ud : s->using_directives) {
-            if (!ud) continue;
+        for (const Scope* ud : scratch.ud_here) {
             const auto* udh = ud->find_direct(name);
             if (!udh) continue;
             for (Declaration* d : *udh) {

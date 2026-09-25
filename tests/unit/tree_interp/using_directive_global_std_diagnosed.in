@@ -1,0 +1,23 @@
+// #1716 — with a global `using namespace std;` the c4 signature / base /
+// address-of diagnostics used to DECLINE (scope_pred::
+// using_directive_on_chain), because lookup merged a directive's names
+// at the wrong scope and non-transitively. Lookup now follows
+// [namespace.udir]/2-4, the guard is gone, and an ill-formed program
+// under a global directive is refused like any other. The last error is
+// [namespace.udir]/6 + [over.over]/1: two directives nominate two
+// `g(int)`s, so `&g` is ambiguous (clang says the same for all four).
+// A `*_diagnosed` test: the golden IS the diagnostic; the program never runs.
+#include <vector>
+using namespace std;
+namespace a { int g(int x) { return x; } }
+namespace b { int g(int x) { return x + 1; } }
+using namespace a;
+using namespace b;
+Handle mk() { return {}; }                 // error: return type
+int take(Widget w) { return 1; }           // error: parameter type
+struct D : Absent { int w; };              // error: base-specifier
+int main() {
+    vector<int> v{1};
+    int (*p)(int) = &g;                    // error: ambiguous address
+    return p(41) + v[0];
+}

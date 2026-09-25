@@ -1,0 +1,60 @@
+// #1716 — unqualified lookup through a using-directive follows
+// [namespace.udir]/2-4: the nominated names appear as if declared in the
+// NEAREST ENCLOSING namespace containing both the directive and the
+// nominated namespace, and directives are TRANSITIVE. Before the fix
+// lookup.cpp walk_chain unioned the nominee's own names one level deep
+// AT the directive's scope: a transitive name was "undeclared" and a
+// block-scope directive's name beat a hiding declaration in the
+// enclosing namespace.
+#include <vector>
+
+namespace a { struct X { int v = 7; }; int g() { return 2; } }
+namespace c { using namespace a; }
+namespace d { using namespace c; }
+using namespace d;                          // d -> c -> a
+
+namespace n {
+    int g() { return 3; }
+    int f() { using namespace a; auto p = &g; return p() + g(); }  // n::g twice
+}
+
+namespace o1 { int h(int) { return 10; } }
+namespace o2 { int h(double) { return 20; } }
+namespace ov { using namespace o1; using namespace o2;
+               int call() { return h(1) + h(1.5); } }              // one overload set
+
+namespace m {
+    namespace inner { int k() { return 5; } }
+    using namespace inner;
+    struct S { struct T { int get() { return k(); } }; };          // nested class
+}
+
+namespace il { inline namespace v1 { int w() { return 6; } } }
+namespace ilu { using namespace il; int use() { return w(); } }    // inline child
+
+namespace tu_m {
+    int hg() { return 5; }
+}
+namespace ha { int hg() { return 9; } }
+namespace tu_m {
+    using namespace ha;                     // ha::hg lands at GLOBAL, tu_m::hg hides it
+    int f() { decltype(&hg) p = nullptr; if (p) return 0; return hg(); }
+}
+
+struct vector { int q = 4; };               // a user global name beside std::vector;
+using namespace std;                        // std names arrive through the directive
+int main() {                                // at GLOBAL, next to ::vector
+    X x;                                    // transitive d -> c -> a
+    if (x.v != 7) return 50;
+    if (n::f() != 6) return 51;             // block directive, enclosing n::g hides a::g
+    if (ov::call() != 30) return 52;        // two nominees, one overload set
+    m::S::T t;
+    if (t.get() != 5) return 53;            // directive in namespace, use in nested class
+    if (ilu::use() != 6) return 54;         // nominee's inline namespace
+    if (tu_m::f() != 5) return 55;          // nearest enclosing = global
+    std::vector<int> v{1, 2, 3};            // std names through the global directive
+    if (size(v) != 3) return 56;
+    ::vector uv;
+    if (uv.q != 4) return 57;               // the user's own global name
+    return 42;
+}

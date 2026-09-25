@@ -18,31 +18,43 @@
 // with a global `f` in scope the unqualified name silently bound to
 // ::f and the program returned the WRONG ANSWER with no diagnostic.
 // The global `f` here keeps the second, quieter shape in the test.
+//
+// #1716 (c7, 2026-09-25): the global decoy is `f(long)` and every
+// lambda calls `f(0)`. A directive's names appear in the NEAREST
+// ENCLOSING namespace containing the directive and the nominee
+// ([namespace.udir]/2) — the GLOBAL one for every lambda below — so a
+// global `int f()` sat beside `outer::inner::f()` in one overload set
+// and every `f()` here was ambiguous (clang: "call to 'f' is
+// ambiguous"): the original program was ill-formed. With inner
+// `f(int)` and global `f(long)`, `f(0)` is valid, and the QUIETER shape
+// is kept: without the directive applied, a lambda's `f(0)` silently
+// binds ::f(long) (3) — the wrong answer #848 was about.
 namespace outer {
 namespace inner {
-int f() { return 42; }
+int f(int) { return 42; }
 int g = 7;
 struct S { int v; S() : v(9) {} };
 enum class E { A = 3, B = 5 };
 }  // namespace inner
 }  // namespace outer
 
-namespace other { int f() { return 2; } }
+namespace other { int h(int) { return 2; } }
 
-// Same unqualified spelling at global scope: without the directive
-// applied, every `f()` inside a lambda below binds HERE instead.
-int f() { return 3; }
+// The quieter-shape decoy: an exact-match `f(int)` through the directive
+// beats it; without the directive `f(0)` converts to it silently (3).
+int f(long) { return 3; }
+int h(long) { return 3; }   // the leak decoy for case 9 (see there)
 
 // 1. The issue's repro: a plain `using namespace` in a lambda body.
 int plain_directive() {
-    auto l = []() { using namespace outer::inner; return f(); };
+    auto l = []() { using namespace outer::inner; return f(0); };
     return l();
 }
 
 // 2. The #840 shape — a block-scope namespace alias in a lambda body.
 //    (namespace_alias_block_scope.in excludes lambdas and points here.)
 int alias_in_lambda() {
-    auto l = []() { namespace ns = outer::inner; return ns::f() + ns::g; };
+    auto l = []() { namespace ns = outer::inner; return ns::f(0) + ns::g; };
     return l();
 }
 
@@ -53,7 +65,7 @@ int nested_block_in_lambda() {
         int acc = 0;
         {
             using namespace outer::inner;
-            acc += f();
+            acc += f(0);
         }
         return acc;
     };
@@ -66,7 +78,7 @@ int lambda_in_lambda() {
     auto outer_l = []() {
         using namespace outer::inner;
         auto inner_l = []() { namespace ns = outer::inner; return ns::g; };
-        return f() + inner_l();
+        return f(0) + inner_l();
     };
     return outer_l();
 }
@@ -76,7 +88,7 @@ int lambda_in_lambda() {
 //    local while the directive supplies `f`.
 int directive_with_captures() {
     int base = 100;
-    auto l = [&]() { using namespace outer::inner; return base + f(); };
+    auto l = [&]() { using namespace outer::inner; return base + f(0); };
     return l();
 }
 
@@ -104,11 +116,13 @@ int using_enum_in_lambda() {
 }
 
 // 9. No leak in the other direction: the directive is confined to the
-//    lambda body, so the enclosing function's unqualified `f()` must
-//    still bind ::f (3), not other::f (2).
+//    lambda body. Inside it `h(0)` picks other::h(int) (2, an exact
+//    match); outside it the unqualified `h(0)` must still bind ::h(long)
+//    (3) — a LEAK of `other` out of the lambda would make it 2 (the c7
+//    review's shape: a decoy the leaked candidate can actually WIN).
 int no_leak_out_of_lambda() {
-    auto l = []() { using namespace other; return f(); };
-    return l() * 10 + f();
+    auto l = []() { using namespace other; return h(0); };
+    return l() * 10 + h(0);
 }
 
 // 10. A lambda written INSIDE a namespace parks its closure at the
@@ -116,7 +130,7 @@ int no_leak_out_of_lambda() {
 //     hoist target, and the one #729 introduced.
 namespace host {
 int in_namespace() {
-    auto l = []() { using namespace outer::inner; return f() + g; };
+    auto l = []() { using namespace outer::inner; return f(0) + g; };
     return l();
 }
 }  // namespace host

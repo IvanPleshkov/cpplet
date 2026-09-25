@@ -22,24 +22,32 @@
 // `Scope::lambda_enclosing` edge to the block that declared `Clock`, so
 // the block-scope `using namespace` in force there is the one that
 // resolves the head. `NEVER 77` is what this file still pins.
-
-struct Inner {
-    struct Deep {
-        static int now() { return 77; }
-    };
-};
-
-namespace ns {
-struct Inner {
-    struct Deep {
-        static int now() { return 5; }
-    };
-};
-}  // namespace ns
-
-int main() {
+//
+// #1716 RE-BLESSED (exit 5 -> 1, the loud Placeholder trap). The program
+// is ILL-FORMED: `using namespace ns;` makes `ns::Inner` visible as if
+// declared in the nearest enclosing namespace containing the directive
+// and `ns` — the GLOBAL one — where `::Inner` is declared too, so
+// `Inner` in the alias is ambiguous ([namespace.udir]/6; clang: "reference
+// to 'Inner' is ambiguous"). The 5 came from lookup merging the
+// directive at main's block. A loud refusal is the right shape here;
+// 77 (and 5) stay wrong. Never delete.
+//
+// c7 (#1716, 2026-09-25): the original program put `ns` at namespace
+// scope beside a global `::Inner`, so `using namespace ns` in run()'s
+// block made `Inner` AMBIGUOUS at the global scope ([namespace.udir]/2;
+// clang: "reference to 'Inner' is ambiguous") — ill-formed. Now `ns`
+// is nested in `h` and run() lives in `h`: ns's names attach at `h`,
+// the nearest enclosing namespace, and HIDE `::Inner`, so the answer is
+// 5 (42) and 77 is exactly the old re-resolution bug — the #861 pin
+// still discriminates (the c7 review's shape).
+struct Inner { struct Deep { static int now() { return 77; } }; };
+namespace h {
+namespace ns { struct Inner { struct Deep { static int now() { return 5; } }; }; }
+int run() {
     using namespace ns;
-    using Clock = Inner::Deep;   // ns::Inner::Deep, not ::Inner::Deep
+    using Clock = Inner::Deep;
     auto f = [&] { return Clock::now(); };
-    return f();                  // 5 if it ever works; NEVER 77
+    return f();
 }
+}
+int main() { int r = h::run(); return r == 5 ? 42 : (r == 77 ? 77 : 50); }
