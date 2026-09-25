@@ -1,0 +1,33 @@
+// #1648 — an enumerator of an UNNAMED enum returned directly from an
+// `auto` function or a lambda deduced NO return type (census:
+// `return: operator()`, `binary-operand: f` — the program ran by luck,
+// read as an untyped int). The enum now has an identity (the parser
+// names it by its first enumerator), so the deduced type is the enum.
+//
+// Each numbered `return` marks the check that failed.
+struct E { enum { K = 3 }; int run() { auto g = [] { return K; }; return g(); } };
+template<class T> struct S {
+  enum { K = sizeof(T) };
+  int run() { auto g = [] { return K; }; return g(); }
+};
+template<class T> struct IsInt { static const int v = 0; };
+template<> struct IsInt<int> { static const int v = 1; };
+auto f() { enum { Q = 4 }; return Q; }
+int main() {
+  E e;
+  if (e.run() != 3) return 50;
+  if (f() != 4) return 51;
+  S<int> a; S<long> b;
+  if (a.run() != 4) return 52;
+  if (b.run() != 8) return 53;
+  auto q = f();
+  if (IsInt<decltype(q)>::v != 0) return 54;   // f returns the enum type
+  if (sizeof(q) != 4) return 55;
+  int arr[S<short>::K];
+  if (sizeof(arr) != 2 * sizeof(int)) return 56;
+  switch (q) { case 4: break; default: return 57; }
+  if (!(q == 4) || q < 3) return 58;
+  auto l = [] { enum { L = 9 }; return L; };
+  if (l() + 1 != 10) return 59;
+  return 42;
+}

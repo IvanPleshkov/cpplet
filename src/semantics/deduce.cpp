@@ -471,11 +471,11 @@ NodePtr usual_arith_result_type(const Node& l, const Node& r,
 // by `peel_arith_operand_type`, so `: u64` is `unsigned long long` and
 // `: short` then promotes to `int` in the ladder), or for no fixed type
 // the first of int / unsigned / long holding every value; an enum whose
-// values do not fold stays UNTYPED (loud), never a guessed `int`. An
-// ENUMERATOR of an unnamed enum has no type `infer_type` can spell at
-// all (`type_slot_of_enumerator` needs the enum's name), so the operand
-// EXPRESSION is read too: a name pinned to an enumerator names its
-// EnumDecl. A scoped enum (`enum class`) does not promote — its
+// values do not fold stays UNTYPED (loud), never a guessed `int`. The
+// operand EXPRESSION is read too: a name pinned to an enumerator names
+// its EnumDecl even where the inferred type is missing (before #1648 an
+// unnamed enum had no name `type_slot_of_enumerator` could spell; the
+// parser now mints one, so this is the fallback, not the only route). A scoped enum (`enum class`) does not promote — its
 // arithmetic is ill-formed — and keeps the ladder's null.
 //
 // `t` is the operand's inferred type (possibly null), `e` the operand.
@@ -1413,8 +1413,14 @@ const Node* type_slot_of_enumerator(Declaration& d) {
             }
         }
     }
-    if (!enum_decl || enum_decl->children.empty()) return nullptr;
-    const Node* name_child = enum_decl->children[0].get();
+    if (!enum_decl) return nullptr;
+    // The name slot through the ONE layout reader (#1648): reading
+    // "children[0] NameRef = the name" took the enum-base of `enum :
+    // u64 { K }` for the enum's name, so K's type was `u64` itself —
+    // not an enum at all. Every enum-specifier with a body now carries
+    // a name (an unnamed one's is minted by the parser, rules/
+    // enum_decl.cpp `unnamed_enum_name`), so K's type is the enum.
+    const Node* name_child = ast_helpers::enum_decl_parts(*enum_decl).name;
     if (!name_child || name_child->kind != NodeKind::NameRef) return nullptr;
     auto nr = std::make_unique<Node>();
     nr->kind = NodeKind::NameRef;

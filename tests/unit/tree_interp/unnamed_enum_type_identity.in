@@ -1,0 +1,47 @@
+// #1648 — an UNNAMED enumeration is a distinct type ([dcl.enum]/1) and
+// its enumerators have that type ([dcl.enum]/5). cpplet gave it no
+// identity at all: `type_slot_of_enumerator` (deduce.cpp) needed the
+// enum's NAME, so `auto y = A` / `decltype(A)` / `g(A)` had no type
+// (`sizeof(y)` a Placeholder) — and for `enum : u64 { K }` it read the
+// enum-BASE as the name, so K's type was `u64` itself, not an enum.
+// The parser now names every unnamed enum-specifier by its first
+// enumerator (`__enum_A`, rules/enum_decl.cpp `unnamed_enum_name`).
+//
+// Each numbered `return` marks the check that failed.
+using u64 = unsigned long long;
+enum { A = 1, A2 = 2 };
+enum { B = 7 };
+enum : u64 { K = 5 };
+struct SA { enum { U = 3 }; };
+struct SB { enum { U = 4 }; };
+template<class T> struct IsInt { static const int v = 0; };
+template<> struct IsInt<int> { static const int v = 1; };
+template<class T> struct X { static int n; };
+template<class T> int X<T>::n = 0;
+template<class T> int sz(T) { return sizeof(T); }
+template<class T> int g(T) { return IsInt<T>::v; }
+template<class T> int bump(T) { return ++X<T>::n; }
+int pick(int) { return 1; }
+int pick(u64) { return 2; }
+int main() {
+  auto y = A;
+  if (sizeof(y) != 4) return 50;                   // auto of an unnamed enumerator
+  if (IsInt<decltype(A)>::v != 0) return 51;       // decltype(A) is not int
+  if (g(A) != 0) return 52;                        // g(A) deduces the enum type
+  { int& c = X<decltype(A)>::n; ++c; }
+  if (X<decltype(A2)>::n != 1) return 53;          // one enum -> one instance
+  if (X<decltype(B)>::n != 0) return 54;           // two unnamed enums -> two types
+  if (X<int>::n != 0) return 55;                   // and neither is int
+  auto x = K;
+  if (sizeof(x) != 8 || sizeof(K) != 8) return 56; // enum : u64
+  if (sz(K) != 8) return 57;                       // T = the enum, stored as u64
+  if (pick(K) != 2 || pick(x) != 2) return 58;     // promotes to u64
+  if (IsInt<decltype(y)>::v != 0) return 59;       // auto y keeps the enum type
+  if (bump(SA::U) != 1 || bump(SB::U) != 1) return 60;  // two member enums
+  if (bump(SA::U) != 2) return 61;
+  int arr[B];
+  if (sizeof(arr) != 7 * sizeof(int)) return 62;   // array bound
+  switch (y) { case A: break; default: return 63; }
+  if (!(y == 1) || y > A2) return 64;              // compare
+  return 42;
+}

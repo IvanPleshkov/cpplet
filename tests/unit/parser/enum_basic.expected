@@ -15,6 +15,7 @@
     (Enumerator
       (NameRef Write)))
   (EnumDecl
+    (NameRef __enum_KMax)
     (Enumerator
       (NameRef KMax)
       (IntegerLit 100))))

@@ -1,0 +1,17 @@
+// #1648 --program: unnamed enums in two TUs (aux_1648_unnamed_enum.cpp is the other TU). Each is named by its first enumerator, so TU2 enum { B } is a different type from this TU enum { A } (two Tag instances), and the enum { Z } both TUs write is one entity for linkage.
+enum { A = 10 };
+enum { Z = 5 };
+template<class T> struct Tag { static int n; };
+template<class T> int Tag<T>::n = 0;
+template<class T> int bump(T) { return ++Tag<T>::n; }
+int tu2_b();
+int tu2_z();
+int main() {
+  if (bump(A) != 1) return 50;        // 50
+  if (tu2_b() != 1) return 51;        // 51: B's enum is not A's enum
+  if (bump(A) != 2) return 52;        // 52
+  if (tu2_z() != 9) return 53;        // 53
+  auto z = Z;
+  if (sizeof(z) + z != 9) return 54;  // 54
+  return 42;
+}

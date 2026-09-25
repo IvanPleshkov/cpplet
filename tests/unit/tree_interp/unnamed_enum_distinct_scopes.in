@@ -1,0 +1,24 @@
+// #1648 — unnamed enums are distinct types per declaration: same first enumerator in two functions / two namespaces (the prefix shared ONE bump instance for f and g silently, 51), empty and declarator forms, a typedef name for linkage. Each numbered return marks the check that failed.
+template<class T> struct X { static int n; };
+template<class T> int X<T>::n = 0;
+template<class T> int bump(T) { return ++X<T>::n; }
+enum {} e0;
+enum : int {};
+enum { RED, GREEN } col = GREEN;
+typedef enum { T1 } Named;
+namespace a { enum { Q = 1 }; }
+namespace b { enum { Q = 2 }; }
+int f() { enum { L = 1 }; return bump(L); }
+int g() { enum { L = 2 }; return bump(L); }
+int main() {
+  if (f() != 1) return 50;
+  if (g() != 1) return 51;          // two function-local enums
+  if (bump(a::Q) != 1) return 52;
+  if (bump(b::Q) != 1) return 53;   // two namespaces
+  if (col != 1) return 54;
+  if (bump(col) != 1 || bump(GREEN) != 2) return 55;
+  Named nm = T1;
+  if (bump(nm) != 1 || bump(T1) != 2) return 56;
+  if (sizeof(e0) != 4) return 57;
+  return 42;
+}

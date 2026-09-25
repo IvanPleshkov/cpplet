@@ -39,6 +39,47 @@ std::string_view next_anon_enum_name() {
     return storage.back();
 }
 
+// #1648 — the TYPE IDENTITY of an unnamed enumeration. An unnamed enum is
+// a distinct type ([dcl.enum]/1) and its enumerators have that type
+// ([dcl.enum]/5), so `auto y = K`, `decltype(K)`, `g(K)` deduction,
+// `sizeof(K)` under an enum-base and `X<decltype(K)>` as a template
+// argument all need something to NAME it by. Every unnamed
+// enum-specifier with a body gets one here, at the one spelling site
+// that already minted the declarator form's name (#584), so the name
+// child is on the node every later phase reads: scope-builder files it
+// as an ordinary enum type, every instance copy carries it, and the
+// canonical speller spells it as any other enum (qualified by its
+// enclosing class / namespace, `S<int>::__enum_K`).
+//
+// The spelling is the FIRST ENUMERATOR's: [dcl.enum]/11 makes it
+// (with the underlying type) the enum's denotation for linkage purposes, which is what keeps it a
+// function of the declaration alone — the same in every instance copy
+// and in every TU of a `--program` (`enum { A }` and `enum { B }` get
+// two names; two TUs' `enum { A }` at namespace scope name one entity
+// for linkage). No collision is possible inside one scope: a second
+// unnamed enum with the same first enumerator would redeclare it. The
+// reserved `__` prefix keeps it out of the user's name space. Only an
+// enum with NO enumerator has nothing to name it by and falls back to
+// the per-parse sequence.
+std::string_view unnamed_enum_name(const Node& body) {
+    for (const auto& c : body.children) {
+        const Node* nm = nullptr;
+        if (c && c->kind == NodeKind::NameRef) {
+            nm = c.get();
+        } else if (c && c->kind == NodeKind::BinaryOp
+                   && c->punct_id == PunctuatorId::Assign
+                   && !c->children.empty() && c->children[0]
+                   && c->children[0]->kind == NodeKind::NameRef) {
+            nm = c->children[0].get();
+        }
+        if (!nm || nm->text.empty()) continue;
+        auto& storage = anon_enum_name_storage();
+        storage.push_back("__enum_" + std::string(nm->text));
+        return storage.back();
+    }
+    return next_anon_enum_name();
+}
+
 // A pre-folded `two = Y` init-declarator: BinaryOp(Assign, NameRef,
 // init). This shape appears when the enum body carries enumerator
 // VALUES (`enum { X = 5 } two = Y;`) — the raw `=` tokens inside the
@@ -160,12 +201,13 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     if (name_idx != SIZE_MAX) {
         enum_name = p.children[name_idx]->text;
         rep->children.push_back(std::move(p.children[name_idx]));
-    } else if (declarator_form) {
-        // Unnamed head with a declarator — the declarator's type slot
-        // has to name the enum, so mint a synthetic name. Spelled at
-        // ONE site feeding both the EnumDecl's name child and the
-        // trailing type NameRef, so the two can never drift.
-        enum_name = next_anon_enum_name();
+    } else {
+        // Unnamed head — mint the enum's identity (#1648, see
+        // `unnamed_enum_name`). With a declarator the declarator's
+        // type slot names it too: ONE site feeds both the EnumDecl's
+        // name child and the trailing type NameRef, so the two can
+        // never drift (#584).
+        enum_name = unnamed_enum_name(*p.children[cur]);
         auto nm = fresh(NodeKind::NameRef, *k, *k);
         nm->text = enum_name;
         rep->children.push_back(std::move(nm));

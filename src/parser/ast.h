@@ -252,7 +252,13 @@ enum class NodeKind {
                    // no name) from `enum E {…}` (name, no base): both have ONE
                    // NameRef before the enumerators. Read the slots through
                    // `enum_decl_parts` (semantics/ast_helpers.h), never by kind.
-                   // Set by rules/enum_decl.cpp, the one EnumDecl builder.
+                   // Set by rules/enum_decl.cpp, the one EnumDecl builder,
+                   // which NAMES every unnamed specifier with a body (#1648:
+                   // `__enum_<first enumerator>`, or `__anon_enum_N` when it
+                   // has none) — an unnamed enum is a distinct type and
+                   // needs an identity. So every EnumDecl the parser builds
+                   // has its name slot (the forward-declaration form
+                   // requires a written name).
     Enumerator,    // `Name [= Expr]` inside EnumDecl. Children = (NameRef, [Expr]?).
 
     // Templates (slice 1 — parser-only).
