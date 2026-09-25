@@ -102,6 +102,38 @@ TypePtr Lowerer::enumerator_type(const Declaration& d, std::int64_t value) {
 // constant no longer carries; `resolve_udl` picks by arity as well,
 // so it normally never gets pinned here, and bailing keeps today's
 // raw-constant behaviour for it.
+// c3 — the class `std::meta::info` names, for the `^^X` prvalue. Looked
+// up once, qualified from the global scope (the type is
+// `std::meta::info` whatever scope the `^^` is written in), and lowered
+// through a lowerer-owned NameRef pinned to the class Declaration so
+// `lower_type` answers exactly as for a written `std::meta::info`.
+// nullptr when the program did not include <meta>.
+TypePtr Lowerer::reflection_info_type() {
+    if (info_type_resolved_) return info_type_;
+    info_type_resolved_ = true;
+    LookupRequest req;
+    req.path = {"std", "meta", "info"};
+    req.from_scope = &st_.root();
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st_, req);
+    const Declaration* cls = nullptr;
+    for (const Declaration* d : res.candidates) {
+        if (d && d->kind == DeclKind::Type && d->ast_node
+            && d->ast_node->kind == NodeKind::ClassDecl) {
+            cls = d;
+            break;
+        }
+    }
+    if (!cls) return nullptr;
+    info_type_ref_ = std::make_unique<Node>();
+    info_type_ref_->kind = NodeKind::NameRef;
+    info_type_ref_->text = cls->name;
+    info_type_ref_->resolved_decl = cls;
+    TypePtr t = lower_type(*info_type_ref_);
+    if (t && t->kind == TypeKind::Struct) info_type_ = t;
+    return info_type_;
+}
+
 IrNodePtr Lowerer::try_lower_udl(const Node& n) {
     if (n.ud_suffix.empty()) return nullptr;
     if (udl_expanding_ == &n) return nullptr;
@@ -780,15 +812,29 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // only when a metafunction's argument is a non-
             // literal info (variable / function-result info).
             //
-            // `info` is a class with a single `int id_` field;
-            // emitting the id as a plain IntConst here works
-            // because the var-decl-from-prvalue path stores the
-            // int into the struct's first slot (single-field
-            // layout). When `info` grows additional fields, we
-            // switch to a struct-shaped IR literal.
+            // `info` is a class with a single `int id_` field and a
+            // cpplet-internal `explicit info(int)` (std/meta), so the
+            // prvalue is that construction: DIRECT-initialisation
+            // from the id. An int-typed IntConst in its place held
+            // only while every consumer was the var-decl-from-prvalue
+            // path (which stores the int into the single slot) or a
+            // BUILT-IN `==` over two such ints; a class operand —
+            // `info::operator==(const info&)`, a `f(std::meta::info)`
+            // parameter — needs a class value, and copy-initialising
+            // one from the int finds only the explicit ctor ("no
+            // viable conversion"). Without <meta> there is no class
+            // to build and the IntConst stays.
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = n.int_value;
             out->type = module_->types.int_t(32, true);
+            if (TypePtr info_t = reflection_info_type()) {
+                // On success `out` IS the construction; on a refusal
+                // it is left the IntConst it was.
+                maybe_convert_arg_via_ctor(out, info_t, n,
+                                           /*bind_reference=*/false,
+                                           /*allow_class_arg=*/false,
+                                           ConvInit::Direct);
+            }
             return out;
         }
         case NodeKind::ThisExpr: {    // `this` inside a method body resolves to the

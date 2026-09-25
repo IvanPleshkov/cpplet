@@ -38,7 +38,7 @@
         (NameRef D dependent)))
     (ClassDecl struct
       (TemplateId
-        (NameRef Ptr -> Ptr@39:14)
+        (NameRef Ptr -> Ptr@33:1)
         (TemplateArgList
           (ArrayType
             (NameRef T dependent))

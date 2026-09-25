@@ -1,0 +1,67 @@
+// A class's own name used FROM ITS OWN CLASS SCOPE — its base-clause,
+// a data member's type, a member declaration's type — names the CLASS
+// even when the class declares constructors: a constructor has no name
+// and is never found by name lookup ([class.ctor.general]/1). cpplet
+// registers the constructors under the class's name, and the lookup
+// that starts in the class scope used to answer with the constructor
+// alone: `struct value_type : view_iface<value_type> { value_type(V); }`
+// filed `view_iface<ctor>`, whose `D&` no lowering could type (the C6
+// corpus row crtp_base_in_template_primary_not_filed), and a class
+// nested in a plain class lost its #657 `used::value_type` key.
+struct begin_fn {
+    template<class T> constexpr auto operator()(T&& t) const { return t.begin(); }
+};
+inline constexpr begin_fn xbegin{};
+
+template<class D>
+struct view_iface {
+    D& derived() { return static_cast<D&>(*this); }
+    auto first() { return *xbegin(derived()); }
+};
+
+// nested in a plain class, one converting ctor
+struct plain {
+    struct value_type : view_iface<value_type> {
+        long v_;
+        explicit value_type(long v) : v_(v) {}
+        const long* begin() const { return &v_; }
+    };
+};
+
+// nested in a class template, used through one instance
+template<class V>
+struct used {
+    struct value_type : view_iface<value_type> {
+        V v_;
+        explicit value_type(V v) : v_(v) {}
+        const V* begin() const { return &v_; }
+    };
+};
+
+// at namespace scope, two ctors, the name in member declarations
+template<class D> struct Tag { D* self = nullptr; };
+struct W : Tag<W> {
+    int a = 1, b = 2;
+    W(int x) : a(x) {}
+    W(int x, int y) : a(x), b(y) {}
+    W* next = nullptr;
+    Tag<W>* tag = nullptr;
+};
+
+int main() {
+    plain::value_type p(1L << 40);
+    if (p.first() != (1L << 40)) return 50;
+    if (sizeof(p.first()) != sizeof(long)) return 51;
+    used<short>::value_type u(short(9));
+    if (u.first() != 9) return 52;
+    if (sizeof(u.first()) != sizeof(short)) return 53;
+    W w(5);
+    W w2(1, 2);
+    w.next = &w2;
+    if (w.next->b != 2) return 54;
+    w.self = &w;
+    if (w.self->a != 5) return 55;
+    w.tag = &w2;
+    if (w.tag->self != nullptr) return 56;
+    return 42;
+}

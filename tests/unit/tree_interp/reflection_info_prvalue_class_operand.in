@@ -1,0 +1,21 @@
+// `^^X` is a prvalue of CLASS type std::meta::info ([expr.reflect]): it
+// binds to info::operator==(const info&) / operator!= and initialises a
+// by-value `std::meta::info` parameter — never by copy-initialising an
+// info from the reflection id through the cpplet-internal
+// `explicit info(int)` ("no viable conversion", a rejected program).
+#include <meta>
+struct Container { int count; };
+struct Other { int x; };
+bool same(std::meta::info a, std::meta::info b) { return a == b; }
+int main() {
+    std::meta::info a = ^^Container;
+    std::meta::info b = ^^Other;
+    if (!(a == a)) return 50;
+    if (a == b) return 51;
+    if (!(a == ^^Container)) return 52;
+    if (!same(a, ^^Container)) return 53;
+    if (same(^^Other, ^^Container)) return 54;
+    if (a != ^^Container) return 55;
+    if (!(^^Other == b)) return 56;
+    return 42;
+}

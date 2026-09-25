@@ -11,7 +11,7 @@
             (TemplateTypeParam class
               (NameRef It dependent)))
           (ClassDecl struct
-            (NameRef Box)
+            (NameRef Box dependent)
             (ClassBody struct
               (VarDecl
                 (NameRef It dependent)

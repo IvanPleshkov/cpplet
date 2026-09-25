@@ -834,16 +834,44 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // not stop the walk — TU 5 looking up `helper` must fall through
         // TU 3's unnamed-namespace `helper` to whatever the name means
         // further out, exactly as if TU 3's had never been declared.
+        //
+        // c3 (#657 residue) — the class's OWN constructors, when the
+        // lookup STARTS in the class scope (`s == from`: the
+        // base-clause, a data member's or a member declaration's type,
+        // an NSDMI). [class.ctor.general]/1: a constructor has no name
+        // and is never found by name lookup; the class's name there
+        // is the injected-class-name ([class.pre]/2). From a NESTED
+        // scope the injected-class-name rule below already puts the
+        // class next to them, but it is gated off at `s == from` (the
+        // specialization-declarator slot must reach the PRIMARY one
+        // scope out), so a class that declares ANY constructor
+        // answered its own name with that constructor alone: the
+        // single-candidate rule pinned it, `struct value_type :
+        // view_iface<value_type> { value_type(V); }` filed
+        // `view_iface<ctor>` — a key no speller can qualify (the
+        // #657 prefix reads a ClassDecl) and a `D&` no lowering can
+        // type. Stripped, the walk continues outward exactly as for a
+        // class WITHOUT constructors, and finds the class's own
+        // declaration (or, for a specialization, the primary) one
+        // scope further out.
+        const bool strip_own_ctors = s == from && scope_pred::is_class(s);
         if (direct) {
             bool any_dtor = false;
             for (Declaration* d : *direct) {
-                if (is_invisible_dtor_entry(d)) { any_dtor = true; break; }
+                if (is_invisible_dtor_entry(d)
+                    || (strip_own_ctors
+                        && is_inherited_invisible_ctor_entry(d))) {
+                    any_dtor = true;
+                    break;
+                }
             }
             const bool any_foreign = has_foreign_tu_local(*direct, tu);
             if (any_dtor || any_foreign) {
                 scratch.nodtor.clear();
                 for (Declaration* d : *direct) {
                     if (!is_invisible_dtor_entry(d)
+                        && !(strip_own_ctors
+                             && is_inherited_invisible_ctor_entry(d))
                         && visible_in_tu(d, tu)) {
                         scratch.nodtor.push_back(d);
                     }

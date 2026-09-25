@@ -1298,6 +1298,7 @@ private:
     std::int64_t sizeof_of_type(TypePtr t) const;
 
     TypePtr lower_type(const Node& t);
+    TypePtr reflection_info_type();
     // An enumerator value's IR type (its enum's storage; lower_expr.cpp).
     TypePtr enumerator_type(const Declaration& d, std::int64_t value);
     TypePtr lower_type_impl(const Node& t);
@@ -4840,6 +4841,14 @@ private:
     // across the (potentially multiple) lowering passes for the
     // same call-site CallExpr node.
     NodeKeySet deleted_call_reported_;
+    // c3 — the IR type of `std::meta::info`, the type of every `^^X`
+    // prvalue ([expr.reflect]); resolved once by
+    // `reflection_info_type` (lower_expr.cpp). `info_type_ref_` is
+    // the lowerer-owned NameRef pinned to the class's Declaration
+    // that `lower_type` is asked about, so no AST node is borrowed.
+    bool info_type_resolved_ = false;
+    TypePtr info_type_ = nullptr;
+    NodePtr info_type_ref_;
     // #1050 — how many plain `=` sites the assignment leg turned into a
     // `Call` of the class's own operator (its `Call` verdict); published
     // by the `CPPLET_DBG_OWNERSHIP` census, which cannot tell such a
