@@ -561,6 +561,95 @@ bool is_inherited_invisible_ctor_entry(const Declaration* d) {
             || d->ast_node->kind == NodeKind::CtorDecl);
 }
 
+// c3-r2 — a using-declaration whose nested-name-specifier names a
+// class-template SPECIALIZATION (`using Base<T>::p_;`, `using
+// Base<float>::p_;`) is registered by scope_builder's
+// `apply_using_directive` with the PRIMARY template's member, because
+// no instance exists at scope-build time. That entry stands for the
+// member of the base the class actually has, and once that base's
+// instance exists, it IS the instance's member — the #572 rule
+// `collect_from_bases` already applies to the base walk ("once the
+// instance exists, prefer it"). Left as the primary's, the entry sat
+// NEXT TO the instance's same member that the base walk contributes
+// (identity dedup cannot see they are one entity), so every use of a
+// data member brought in by such a using-declaration answered two
+// candidates and lowered to a Placeholder. Appends to `out` the
+// instance's entries for `d` when `d` is a member of the primary of
+// one of `cls`'s (transitive) class-template bases whose instance
+// exists; returns false — `d` kept as is — otherwise (a dependent base
+// inside a template body, an early resolve round, any other entry).
+bool is_invisible_dtor_entry(const Declaration* d);
+bool map_using_primary_member_to_instance(
+        const Declaration* cls, const Declaration* d,
+        std::vector<Declaration*>& out,
+        std::unordered_set<const Declaration*>& seen) {
+    if (!cls || !d) return false;
+    for (Declaration* base : cls->bases) {
+        if (!base || !seen.insert(base).second) continue;
+        Scope* inst = nullptr;
+        if (scope_pred::is_template_params(base->introduced_scope)) {
+            inst = instantiated_base_scope(cls, base);
+            if (inst && scope_pred::class_body_of_template_params(
+                            base->introduced_scope) == d->owning_scope) {
+                const auto* hit = inst->find_direct(d->name);
+                if (!hit || hit->empty()) return false;
+                for (Declaration* e : *hit) {
+                    if (is_invisible_dtor_entry(e)
+                        || is_inherited_invisible_ctor_entry(e)) {
+                        continue;
+                    }
+                    out.push_back(e);
+                }
+                return true;
+            }
+        }
+        const Declaration* next =
+            (inst && inst->owning_decl) ? inst->owning_decl : base;
+        if (map_using_primary_member_to_instance(next, d, out, seen)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// c3-r3 — the ONE rule for what an entry found DIRECTLY in a class
+// scope denotes, shared by walk_chain's direct union and
+// `collect_from_bases` so both sides of the union hand back one entity
+// under one identity. A data-member entry a using-declaration
+// re-registered from a class-template PRIMARY (its owning scope is not
+// the scope `s` it was found in, and is a template's class body)
+// denotes the instantiated base's member once that base exists
+// (map_using_primary_member_to_instance, rooted at `owner`, the class
+// whose scope `s` is); every other entry denotes itself. DATA members
+// only: a function entry is re-pinned onto the instance's method by
+// the IR, and its position in the set is what overload.cpp's
+// same-signature dedup ("first occurrence wins") and callable_select's
+// [namespace.udecl]/14 merge read — moving the instance's `f(int)`
+// into the using-declaration's slot let it beat the derived class's
+// own same-signature `f(int)` (tree_interp/
+// using_declaration_unhides_base_overload_set). Before r3 only the
+// start class's direct entries were mapped, so a using-declaration
+// CHAIN (`R2<T> : D<T>`, `using D<T>::v_`, D itself `using
+// Base<T>::v_`) reached the union as `Base<long>::v_` from R2 and as
+// the primary's `v_` from D<long>: two candidates for one member.
+void append_denoted_entries(const Scope* s, const Declaration* owner,
+                            Declaration* d,
+                            std::vector<Declaration*>& out) {
+    if (d && owner && !owner->bases.empty()
+        && d->kind == DeclKind::Variable
+        && d->owning_scope != s
+        && scope_pred::is_class(d->owning_scope)
+        && scope_pred::is_template_params(d->owning_scope->parent)) {
+        std::vector<Declaration*> mapped;
+        std::unordered_set<const Declaration*> mseen;
+        if (map_using_primary_member_to_instance(owner, d, mapped, mseen)) {
+            for (Declaration* e : mapped) out.push_back(e);
+            return;
+        }
+    }
+    out.push_back(d);
+}
+
 // Walk the (transitive) public bases of a Class scope's `owning_decl`,
 // collecting any direct hits for `name` from each base's class scope.
 // `out` is appended in declaration order. `seen` guards against
@@ -629,11 +718,22 @@ void collect_from_bases(const Declaration* cls,
                 }
             }
             if (const auto* hit = base_scope->find_direct(name)) {
+                // c3-r3 — each entry as the entity it denotes
+                // (append_denoted_entries, the rule the direct union
+                // applies too); the owner is the class whose scope
+                // this is — the instance once it exists.
+                std::vector<Declaration*> denoted;
+                const Declaration* owner = base_scope->owning_decl
+                                               ? base_scope->owning_decl
+                                               : base;
                 for (Declaration* d : *hit) {
                     if (primary_scope
                         && (!d || d->kind != DeclKind::Function)) {
                         continue;
                     }
+                    append_denoted_entries(base_scope, owner, d, denoted);
+                }
+                for (Declaration* d : denoted) {
                     // #1192 — the base's own constructors are not
                     // inherited names (see the predicate above). The
                     // base's INJECTED-CLASS-NAME is inherited and does
@@ -951,7 +1051,20 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // inherited names from class bases (transitively).
         scratch.uni.clear();
         if (direct) {
-            for (Declaration* d : *direct) scratch.uni.push_back(d);
+            for (Declaration* d : *direct) {
+                // c3-r3 — the entry as the entity it denotes, by the
+                // SAME rule collect_from_bases applies to a base's
+                // entries (append_denoted_entries).
+                std::vector<Declaration*> denoted;
+                append_denoted_entries(s, s->owning_decl, d, denoted);
+                for (Declaration* e : denoted) {
+                    bool dup = false;
+                    for (Declaration* q : scratch.uni) {
+                        if (e != d && q == e) { dup = true; break; }
+                    }
+                    if (!dup) scratch.uni.push_back(e);
+                }
+            }
         }
         if (inject_candidate) {
             Declaration* cls = const_cast<Declaration*>(s->owning_decl);

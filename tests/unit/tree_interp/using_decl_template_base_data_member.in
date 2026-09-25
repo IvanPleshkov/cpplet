@@ -1,0 +1,109 @@
+// c3-r2 — a using-declaration naming a DATA member of a class-template
+// base specialization (`using Base<T>::p_;` in a class template,
+// `using Base<float>::p_;` in a plain class). scope_builder registers
+// the PRIMARY template's member for it (no instance exists at scope
+// build); once the base's instance exists, lookup must answer the
+// instance's member, not both — two candidates lowered every use to a
+// Placeholder trap. Std-free twin of std/atomic's
+// `__atomic_ref_arith<T> : __atomic_ref_base<T>` (tests/std/atomic/
+// atomic_ref_arith_specs).
+template<class T>
+struct Base {
+    explicit Base(T& r) : p_(&r) {}
+    Base() = default;
+    T load() const { return *p_; }
+protected:
+    T* p_ = nullptr;
+};
+
+// The std/atomic shape: inherited ctors + the using-declaration.
+template<class T>
+struct Arith : Base<T> {
+    using Base<T>::Base;
+    using Base<T>::p_;
+    T fetch_add(T arg) const { T old = *p_; *p_ = *p_ + arg; return old; }
+};
+struct Ref : Arith<float> {
+    using Arith<float>::Arith;
+};
+
+// Own constructor instead of inherited ones.
+template<class T>
+struct Arith2 : Base<T> {
+    explicit Arith2(T& r) : Base<T>(r) {}
+    using Base<T>::p_;
+    T bump() const { *p_ = *p_ + 1; return *p_; }
+};
+
+// A plain class over a concrete specialization.
+struct Plain : Base<int> {
+    using Base<int>::p_;
+    void set(int* q) { p_ = q; }
+    int twice() const { return *p_ * 2; }
+};
+
+// Two levels: the using-declaration names the GRANDPARENT's member.
+template<class T>
+struct Mid : Base<T> {};
+template<class T>
+struct Leaf : Mid<T> {
+    using Base<T>::p_;
+    void set(T* q) { p_ = q; }
+    T get() const { return *p_; }
+};
+
+// c3-r3 — using-declaration CHAINS: the middle class using-declares
+// the member from its base, the leaf re-declares it through the middle
+// class. The leaf's own entry and the one the base walk finds in the
+// middle class must denote ONE member (one rule for both sides of the
+// lookup union), not two candidates.
+template<class T> struct VB { T v_ = T(3); };
+template<class T> struct VD : VB<T> { using VB<T>::v_; };
+template<class T> struct VR : VD<T> {                    // template chain
+    using VD<T>::v_;
+    T g() const { return v_ * 2; }
+};
+struct VR2 : VD<long> {                                  // plain leaf
+    using VD<long>::v_;
+    long g() const { return v_ * 2; }
+};
+struct VM : VB<int> { using VB<int>::v_; };              // all plain
+struct VN : VM {
+    using VM::v_;
+    int g() const { return v_ * 2; }
+};
+
+int main() {
+    VR<long> vr;
+    if (vr.g() != 6) return 60;                    // 60: template chain, NSDMI
+    vr.v_ = 1L << 34;
+    if (vr.g() != (1L << 35)) return 61;           // 61: template chain, long
+    VR2 vr2;
+    vr2.v_ = 1L << 34;
+    if (vr2.g() != (1L << 35)) return 62;          // 62: plain leaf over VD<long>
+    VN vn;
+    if (vn.g() != 6) return 63;                    // 63: plain chain, NSDMI
+    vn.v_ = 21;
+    if (vn.g() != 42) return 64;                   // 64: plain chain
+
+    float f = 1.0f;
+    Ref r(f);
+    if (r.fetch_add(2.0f) != 1.0f) return 50;      // 50: old value
+    if (r.load() != 3.0f) return 51;               // 51: stored sum
+
+    int i = 4;
+    Arith2<int> a(i);
+    if (a.bump() != 5) return 52;                  // 52: own-ctor twin
+    if (i != 5) return 53;                         // 53: wrote through p_
+
+    int j = 21;
+    Plain p;
+    p.set(&j);
+    if (p.twice() != 42) return 54;                // 54: plain class
+
+    long k = 7;
+    Leaf<long> l;
+    l.set(&k);
+    if (l.get() != 7) return 55;                   // 55: grandparent
+    return 42;
+}
