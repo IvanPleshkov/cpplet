@@ -324,7 +324,9 @@ measurement only, lower_byval.cpp; since C1 it also prints one
 `require_typed refused <pos> = N` row per position the shared funnel of
 `src/ir/require_typed.h` already turned into a Placeholder — those are
 NOT in the counts above, because a Placeholder is skipped by the walk) ·
-`CPPLET_UNTYPED_STRICT=1` (the C6 ARMING knob, OFF by default: the same
+`CPPLET_UNTYPED_STRICT=1` (the C6 knob — OFF in a plain run, ON in every
+gate since 2026-09-25: CI's unit + std steps and the server gate set it; the
+unit + std corpora pass under it, own-src reads 0 — the same
 census walk, and every NON-EXEMPT site becomes a `Diagnostics` error at
 its line:col — exit 1 at the lowering gate, the program never runs;
 exempt sites stay silent by the census's own classifier. An env knob,

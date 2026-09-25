@@ -20,9 +20,14 @@ jobs:
       # the #901 blind spot was worst — 847 of its 858 tests assert
       # exactly "exit 0, no output", which is also what a compiler that
       # executed NOTHING produces. Only this runner can tell them apart.
+      # C6 ARMED (docs/design/consolidation.md §5, 2026-09-25) — see ci.yml.
       - name: std suite (cpplet-test)
         run: ./cpplet-test --suite tests/std
+        env:
+          CPPLET_UNTYPED_STRICT: "1"
       # Secondary cross-check; see the note in ci.yml. Nightly, so the
       # duplicated wall-clock costs nobody a push.
       - name: std suite (bash cross-check)
         run: tests/run-std.sh
+        env:
+          CPPLET_UNTYPED_STRICT: "1"

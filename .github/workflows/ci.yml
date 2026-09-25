@@ -22,8 +22,14 @@ jobs:
         run: tests/run-harness-selftest.sh
       # Primary: the linked harness (#906/#907). Faster, and it is the
       # only one that can tell "passed" from "never executed".
+      # C6 ARMED (docs/design/consolidation.md §5, 2026-09-25): every
+      # NON-EXEMPT untyped operand is a compile error in the gate. The
+      # knob is an env var, not a driver flag (#901), and it is set only
+      # here and in the server gate — a developer's local run is unchanged.
       - name: Unit suite (cpplet-test)
         run: ./cpplet-test --suite tests/unit
+        env:
+          CPPLET_UNTYPED_STRICT: "1"
       # Secondary, deliberately kept after the harness retired the bash
       # runner from primary duty (#908): cpplet-test links the same
       # objects as the compiler, so a defect in driver::parse_command_line
@@ -33,3 +39,5 @@ jobs:
       # Delete this step only together with the bash runners themselves.
       - name: Unit suite (bash cross-check)
         run: tests/run-unit.sh
+        env:
+          CPPLET_UNTYPED_STRICT: "1"
