@@ -167,9 +167,12 @@ bool same_canonical_type(const Node& a, const Node& b);
 // redeclarations whose return types agree (literally, or through one
 // alias-template hop, [temp.alias]/2). Default arguments move to the
 // survivor ([dcl.fct.default]/4). `functions` must hold Function
-// declarations of one name.
+// declarations of one name. #1601 r2 — `call_site` non-null first
+// applies the #682 point-of-declaration filter for an UNQUALIFIED
+// lookup made at that node, exactly as `filter_functions` does.
 void collapse_function_redeclarations(
-    std::vector<const Declaration*>& functions);
+    std::vector<const Declaration*>& functions,
+    const Node* call_site = nullptr);
 
 const Declaration* call_operator_for_object_call(
     const Declaration& var,

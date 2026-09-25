@@ -3444,17 +3444,26 @@ bool g_alias_tid_depth_cut = false;
 namespace {
 void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
                               const SymbolTable& st, bool unevaluated) {
-    const bool inner = unevaluated || n.kind == NodeKind::DecltypeExpr;
+    // #1601 — a `sizeof` operand is unevaluated too ([expr.sizeof]/1).
+    const bool inner = unevaluated || n.kind == NodeKind::DecltypeExpr
+                       || n.kind == NodeKind::SizeofExpr;
     for (auto& c : n.children) {
         if (c) bind_zero_arg_calls_walk(*c, def_scope, st, inner);
     }
     if (!unevaluated) return;
     if (n.kind != NodeKind::CallExpr || n.resolved_decl) return;
     if (n.children.size() < 2 || !n.children[0] || !n.children[1]) return;
-    if (n.children[1]->kind != NodeKind::ArgList
-        || !n.children[1]->children.empty()) {
-        return;
-    }
+    if (n.children[1]->kind != NodeKind::ArgList) return;
+    // #1601 — a call WITH arguments: ordinary lookup still happens at
+    // the definition ([temp.dep.candidate]) and ADL is added at the use
+    // site, so the NAME is bound here (never the call — its target
+    // depends on the arguments and is the picker's) when the definition
+    // finds ONE entity; overload.cpp `resolve_callee` then keeps that
+    // binding's candidate set when the use site cannot see it. The
+    // entity may be a function or an OBJECT whose class has an
+    // `operator()` (a niebloid, `inline constexpr F f{}`; ADL does not
+    // apply to it, [basic.lookup.argdep]/3).
+    const bool has_args = !n.children[1]->children.empty();
     Node& callee = *n.children[0];
     Node* name = &callee;
     if (callee.kind == NodeKind::TemplateId) {
@@ -3468,13 +3477,26 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     req.path = {name->text};
     req.from_scope = const_cast<Scope*>(def_scope);
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
+    // #1601 r2 — the lookup is the DEFINITION's: a declaration written
+    // after the alias is not declared there yet ([basic.scope.pdecl]).
+    // The copy carries the definition's `tu_order` (NodePayload), so
+    // the call node itself is the point; a later overload in the
+    // ARGUMENT's namespace is ADL's, added at the use site.
+    LookupResult res = lookup_visible_at(st, req, n.tu_order);
     if (res.is_ambiguous) return;
     // Name lookup finds the template, never its specializations
     // ([temp.spec]/5): the instances this TU already materialised
     // (`declval<Vec&>`, filed in the same scope under the same name
     // with `is_specialization` set) are not further candidates.
     std::vector<const Declaration*> found;
+    if (has_args && !name->resolved_decl && res.candidates.size() == 1
+        && res.candidates[0] && res.candidates[0]->kind == DeclKind::Variable
+        && res.candidates[0]->owning_scope
+        && (res.candidates[0]->owning_scope->kind == ScopeKind::Namespace
+            || res.candidates[0]->owning_scope->kind == ScopeKind::Global)) {
+        name->resolved_decl = res.candidates[0];
+        return;
+    }
     for (const Declaration* cd : res.candidates) {
         if (!cd || cd->is_specialization) continue;
         if (cd->kind != DeclKind::Function) return;  // not a call to a
@@ -3492,7 +3514,7 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     // agree on what "one function" means; a genuine overload set still
     // survives it and stays the picker's.
     std::vector<const Declaration*> entity = found;
-    collapse_function_redeclarations(entity);
+    collapse_function_redeclarations(entity, &n);
     if (entity.size() != 1 || !entity[0]->ast_node) return;
     const Declaration* only = entity[0];
     // c6f4b r2 (R4a-b) — the callee NAME may already carry a pin (the
@@ -3502,6 +3524,12 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     // of the declarations of this one entity, never to anything else
     // (a name pinned to a specialization or to an unrelated entity is
     // left alone).
+    if (has_args) {
+        if (!name->resolved_decl) {
+            name->resolved_decl = const_cast<Declaration*>(only);
+        }
+        return;
+    }
     if (name->resolved_decl) {
         const Declaration* pinned = name->resolved_decl;
         if (std::find(found.begin(), found.end(), pinned) == found.end()) {

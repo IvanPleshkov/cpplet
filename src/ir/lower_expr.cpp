@@ -1642,6 +1642,38 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 } else {
                     IrNodePtr operand_ir = lower_expr(op);
                     if (operand_ir) operand_type = operand_ir->type;
+                    // #1624 — `char buf[sizeof(s)]` naming a CLASS data
+                    // member the expression route cannot give a type (a
+                    // static member declared but not defined has no
+                    // storage): the operand is unevaluated
+                    // ([expr.sizeof]/1), so the member's DECLARED type
+                    // answers, read in the class's own scope where it was
+                    // written ([expr.sizeof]/2: a reference's referenced
+                    // type). Only when the expression route has no type —
+                    // an out-of-class definition may complete the type
+                    // (`static int a[]; int S::a[3];`). Before, the
+                    // extent kept a silent 0.
+                    const Declaration* vd = type_decl_of(op);
+                    if (!operand_type
+                        && (op.kind == NodeKind::NameRef
+                            || op.kind == NodeKind::QualifiedName)
+                        && vd && vd->kind == DeclKind::Variable
+                        && vd->owning_scope
+                        && vd->owning_scope->kind == ScopeKind::Class
+                        && vd->ast_node
+                        && vd->ast_node->kind == NodeKind::VarDecl
+                        && !vd->ast_node->children.empty()
+                        && vd->ast_node->children[0]) {
+                        Scope* saved_scope = current_scope_;
+                        current_scope_ = vd->owning_scope;
+                        operand_type = lower_type(*vd->ast_node->children[0]);
+                        current_scope_ = saved_scope;
+                        if (operand_type
+                            && operand_type->kind == TypeKind::Reference
+                            && operand_type->pointee) {
+                            operand_type = operand_type->pointee;
+                        }
+                    }
                 }
             }
             if (!operand_type) return placeholder(n, "sizeof: type unresolved");

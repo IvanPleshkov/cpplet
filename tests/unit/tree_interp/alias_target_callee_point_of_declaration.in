@@ -1,0 +1,66 @@
+// #1601 r2 — [basic.scope.pdecl] / [basic.lookup.unqual]/1 /
+// [temp.dep.candidate]: a name used in an alias's target (and in any
+// other definition) is looked up AT that definition. A same-named
+// declaration made LATER in the enclosing namespace is not declared
+// there yet, so ordinary lookup goes on outward and finds the earlier
+// outer one; only ADL, at the point of instantiation, may add a later
+// declaration — and only from the ARGUMENTS' associated namespaces.
+template<class T> T&& dv();
+
+char h(int) { return 0; }
+namespace D {
+  // 50: an alias TEMPLATE, dependent call — only ::h is visible here.
+  template<class T> using X = decltype(h(dv<T>()));
+  // 51: an alias template, NON-dependent call.
+  template<class T> using X0 = decltype(h(0));
+  // 52: a plain alias.
+  using Y = decltype(h(0));
+  // 53: a variable template.
+  template<class T> constexpr int SZ = sizeof(h(T()));
+  // 54: a function template body.
+  template<class T> auto f(T t) { return h(t); }
+  // 55: an ordinary function body.
+  inline int g() { return sizeof(h(0)); }
+  // 59: a member of a class TEMPLATE (complete-class context covers
+  // members only, never the enclosing namespace's later functions).
+  template<class T> struct W { int m() { return sizeof(h(T())); } };
+  long h(int) { return 0; }
+}
+
+// 56 / 57: a DEPENDENT call whose better overload is declared LATER in
+// the ARGUMENT's namespace — ADL at instantiation finds it; for `int`
+// there is no ADL, so the definition-visible template is the answer.
+namespace E {
+  template<class T> long k(T) { return 1; }
+  template<class T> using K = decltype(k(T()));
+}
+namespace N { struct S {}; char k(S) { return 2; } }
+
+// 58: an overload declared BEFORE the alias in the alias's namespace
+// still hides the outer one (a visible inner declaration is found).
+char m(int) { return 0; }
+namespace P {
+  short m(int) { return 0; }
+  using M = decltype(m(0));
+  long m(long) { return 0; }
+}
+
+int main() {
+  D::X<int> a = 0;
+  if (sizeof(a) != sizeof(char)) return 50;
+  D::X0<int> b = 0;
+  if (sizeof(b) != sizeof(char)) return 51;
+  D::Y c = 0;
+  if (sizeof(c) != sizeof(char)) return 52;
+  if (D::SZ<int> != 1) return 53;
+  if (sizeof(D::f(1)) != sizeof(char)) return 54;
+  if (D::g() != 1) return 55;
+  E::K<N::S> s = 0;
+  if (sizeof(s) != sizeof(char)) return 56;
+  E::K<int> t = 0;
+  if (sizeof(t) != sizeof(long)) return 57;
+  P::M u = 0;
+  if (sizeof(u) != sizeof(short)) return 58;
+  if (D::W<int>().m() != 1) return 59;
+  return 42;
+}

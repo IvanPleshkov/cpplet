@@ -3621,11 +3621,27 @@ NodePtr infer_type(const Node& expr,
                     // `auto& x = *c.begin();` never deduces (the `auto`
                     // slot stays open and the member access on `x`
                     // lowers to Placeholder). #532.
-                    const Node* d = reduce_alias_ids(o.get());
-                    if (const Node* u =
-                            peel_alias_by_name(d, st, scope, registry)) {
-                        d = u;
-                    }
+                    // n3 — the two peels ALTERNATE until neither moves:
+                    // a NAME alias whose target is an alias-template id
+                    // (`using It = ranges::iterator_t<vector<int>>; It
+                    // i; decltype(*i)`, and every `iter_reference_t<I>`
+                    // with `I` such a member alias) left the chain at
+                    // `iterator_t<vector<int>>` after one round of each,
+                    // and the deref came back untyped. The same bound.
+                    const auto normalize = [&](const Node* t) -> const Node* {
+                        for (int hop = 0;
+                             hop < kArgReductionBackstop && t; ++hop) {
+                            const Node* r = reduce_alias_ids(t);
+                            if (const Node* u = peel_alias_by_name(
+                                    r, st, scope, registry)) {
+                                r = u;
+                            }
+                            if (r == t) break;
+                            t = r;
+                        }
+                        return t;
+                    };
+                    const Node* d = normalize(o.get());
                     // A reference/cv wrapper hides the pointer the same
                     // way an alias does: `for (auto& p : v)` types `p`
                     // as ReferenceType(PointerType(T)), and deref acts
@@ -3639,11 +3655,7 @@ NodePtr infer_type(const Node& expr,
                     while (d->kind == NodeKind::ReferenceType
                            || d->kind == NodeKind::QualifiedType) {
                         if (d->children.empty() || !d->children[0]) break;
-                        d = reduce_alias_ids(d->children[0].get());
-                        if (const Node* u = peel_alias_by_name(
-                                d, st, scope, registry)) {
-                            d = u;
-                        }
+                        d = normalize(d->children[0].get());
                     }
                     if (d->kind == NodeKind::PointerType
                         && !d->children.empty()) {

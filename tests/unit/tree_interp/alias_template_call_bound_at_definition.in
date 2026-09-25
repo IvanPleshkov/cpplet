@@ -1,0 +1,34 @@
+// #1601 — the callee of a call inside an alias template's type-id is
+// looked up where the alias is DEFINED ([temp.res], [temp.dep.candidate]);
+// argument-dependent lookup still adds candidates at the use site.
+template<class T> T&& declval();
+
+namespace v {
+template<class T> struct W { T t; int get() const { return t.v; } };
+struct F { template<class U> W<U> operator()(U&& u) const { return W<U>{u}; } };
+inline constexpr F f{};
+template<class X> using f_t = decltype(f(declval<X>()));   // an object callee
+}
+
+namespace A { template<class T> T& mk(); template<class T> using Ref = decltype(mk<T>()); }
+namespace B {
+  template<class T> T mk();                                 // nearer, but not the alias's
+  int test() { int z = 3; A::Ref<int> r = z; r = 7; return z; }
+}
+
+namespace N { struct S { int v; }; long h(S) { return 1; } }
+namespace D {
+  template<class T> char h(T) { return 0; }
+  template<class T> using HR = decltype(h(T{}));            // ADL adds N::h at the use
+}
+
+struct Q { int v; };
+
+int main() {
+    v::f_t<Q> w{Q{42}};
+    if (w.get() != 42) return 50;
+    if (B::test() != 7) return 51;
+    if (sizeof(D::HR<N::S>) != sizeof(long)) return 52;   // N::h wins by ADL
+    if (sizeof(D::HR<int>) != 1) return 53;               // only D::h
+    return 42;
+}

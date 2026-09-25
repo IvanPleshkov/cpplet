@@ -1306,3 +1306,50 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     }
     return result;
 }
+
+// #1601 r2 — [basic.lookup.unqual]/1 + [basic.scope.pdecl]: see
+// lookup.h. The position rule is `drop_declarations_after`'s (#682,
+// overload.cpp): only a namespace-scope declaration with a stamped
+// `tu_order` has a position; a class member, a builtin, a declaration
+// with no AST node is EXEMPT (a complete-class context sees members
+// declared later) and, when present, stops the climb.
+LookupResult lookup_visible_at(const SymbolTable& st,
+                               const LookupRequest& req,
+                               std::uint32_t at_order) {
+    LookupResult res = lookup(st, req);
+    if (at_order == 0 || req.path.size() != 1) return res;
+    LookupRequest up = req;
+    LookupResult cur = res;
+    // Each hop strictly climbs one namespace; 64 is a nesting backstop.
+    for (int hop = 0; hop < 64; ++hop) {
+        if (cur.is_ambiguous || cur.candidates.empty()) return res;
+        const Scope* home = nullptr;
+        for (const Declaration* d : cur.candidates) {
+            if (!d || !d->ast_node || d->is_compiler_builtin
+                || !d->owning_scope) {
+                return cur;                       // exempt → keep
+            }
+            const ScopeKind k = d->owning_scope->kind;
+            if (k != ScopeKind::Global && k != ScopeKind::Namespace) {
+                return cur;                       // exempt → keep
+            }
+            const std::uint32_t pos = d->ast_node->tu_order;
+            if (pos == 0 || pos < at_order) return cur;  // visible
+            if (home && home != d->owning_scope) return res;
+            home = d->owning_scope;
+        }
+        // Every candidate is declared AFTER `at_order`, all in `home`:
+        // at that point the name is not declared in `home` yet, so the
+        // walk goes on outward — only when `home` is on the asking
+        // scope's own chain (a using-directive that nominated `home`
+        // from elsewhere is not climbed through).
+        bool on_chain = false;
+        for (const Scope* s = up.from_scope; s; s = s->parent) {
+            if (s == home) { on_chain = true; break; }
+        }
+        if (!on_chain || !home->parent) return res;
+        up.from_scope = home->parent;
+        cur = lookup(st, up);
+    }
+    return res;
+}

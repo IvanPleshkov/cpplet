@@ -55,6 +55,22 @@ struct LookupResult {
 // internal details rather than caller surface.
 LookupResult lookup(const SymbolTable& st, const LookupRequest& req);
 
+// #1601 r2 — UNQUALIFIED lookup as seen from a point in the TU
+// (`at_order` = the asking node's `NodePayload::tu_order`, #682): when
+// every candidate the ordinary walk finds is a namespace-scope
+// declaration made AFTER that point, all in one scope on the walk's
+// own chain, the name is not declared there YET ([basic.scope.pdecl],
+// [basic.lookup.unqual]/1) and the walk goes on from the enclosing
+// scope: `char h(int); namespace D { using X = decltype(h(0)); long
+// h(int); }` — at the alias only `::h` exists. One-sided like #682:
+// an exempt candidate (class member, builtin, unpositioned), an
+// ambiguous or empty answer, or nothing visible anywhere keeps the
+// ordinary result. A mix of earlier and later candidates is returned
+// whole; `drop_declarations_after` (overload.cpp) filters that case.
+LookupResult lookup_visible_at(const SymbolTable& st,
+                               const LookupRequest& req,
+                               std::uint32_t at_order);
+
 // The inherited half of [class.member.lookup], for a caller that has
 // already resolved the class `Declaration` itself (so the scope-chain
 // walk `lookup()` performs would be redundant) but must still see

@@ -1,0 +1,55 @@
+// #1624 / #1601 — the names in an alias's target are bound where the alias
+// is DEFINED ([dcl.typedef], [temp.res]), never re-looked-up by spelling at
+// the use site where a same-named entity may be nearer.
+struct In { char c; };
+struct Nest { struct In { long l; }; using dur = In; };
+
+template<class T> struct M { char c; };
+struct Mtpl { template<class T> struct M { long l; }; using dur = M<int>; };
+template<class D> struct H { D v; };
+
+template<long A, long B = 1> struct R { static constexpr long b = B * 2 + A; };
+struct V1 { using t = R<3, 3>; };
+struct V2 { using t = R<3, 40>; };
+
+namespace A { template<class T> T& mk(); template<class T> using Ref = decltype(mk<T>()); }
+namespace B {
+  template<class T> T mk();
+  int test() { int z = 3; A::Ref<int> r = z; r = 7; return z; }
+}
+
+char s;
+struct Size { static long s; using dur = char[sizeof(s)]; };   // Size::s, not ::s
+
+template<class T> using ptr_t = T*;
+using Pt = ptr_t<int>;                                    // a name alias of an alias-template id
+
+// controls: the nearer entity IS the one the alias names
+struct Plain { using g = In; };
+namespace C { struct In { short s[3]; }; struct Q { using d = In; }; }
+
+int main() {
+    Nest::dur x;
+    if (sizeof(x) != sizeof(long)) return 50;               // nested In, not ::In
+    if (sizeof(H<Mtpl::M<int>>().v) != sizeof(long)) return 51;  // member template
+    if (sizeof(H<Mtpl::dur>().v) != sizeof(long)) return 52;
+    if (V1::t::b != 9) return 53;
+    if (V2::t::b != 83) return 54;                           // V2's alias, not V1's
+    if (B::test() != 7) return 55;                           // A::mk (T&), not B::mk
+    Plain::g p;
+    if (sizeof(p) != 1) return 56;
+    C::Q::d q;
+    if (sizeof(q) != 3 * sizeof(short)) return 57;
+    struct In { int i[5]; };
+    using L = In;                                            // the local In
+    L l;
+    if (sizeof(l) != 5 * sizeof(int)) return 58;
+    Size::dur sd;
+    if (sizeof(sd) != sizeof(long)) return 59;
+    int w = 1;
+    Pt pw = &w;
+    decltype(*pw) rw = w;                                    // int&
+    rw = 9;
+    if (w != 9) return 60;
+    return 42;
+}

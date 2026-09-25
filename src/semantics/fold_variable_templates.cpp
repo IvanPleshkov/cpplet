@@ -744,15 +744,60 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
     return true;
 }
 
+// #1624 — what a NameRef HEAD of `head::member` denotes, as the target
+// of the alias it names. `type_aliases` is keyed by SPELLING over the
+// whole TU and the FIRST alias of a name wins, so with `struct V1 {
+// using t = R<3, 3>; }; struct V2 { using t = R<3, 40>; };` the fold
+// read `V2::t::b` through V1's `t` (3, not 40). The ENTITY decides
+// first: the head's own pin, then the head looked up in the scope its
+// pinned QUALIFIER introduces (`V2` in `V2::t::b`); the by-name map
+// answers only a head that nothing bound.
+const Node* alias_head_target(const Node* head, const Node* qualifier,
+                              const TargetMaps& maps) {
+    if (!head || head->kind != NodeKind::NameRef) return head;
+    auto target_of = [](const Declaration* d) -> const Node* {
+        if (!d || !d->ast_node || d->is_template) return nullptr;
+        const Node& ad = *d->ast_node;
+        if (ad.kind == NodeKind::UsingAliasDecl && ad.children.size() >= 2) {
+            return ad.children[1].get();
+        }
+        if (ad.kind == NodeKind::TypedefDecl && ad.children.size() >= 2) {
+            return ad.children[0].get();
+        }
+        return nullptr;
+    };
+    if (head->resolved_decl) {
+        if (const Node* t = target_of(head->resolved_decl)) return t;
+        return head;  // bound to a non-alias entity: no alias to peel
+    }
+    if (qualifier && qualifier->kind == NodeKind::NameRef
+        && qualifier->resolved_decl
+        && qualifier->resolved_decl->introduced_scope) {
+        const Scope* sc = qualifier->resolved_decl->introduced_scope;
+        if (qualifier->resolved_decl->kind == DeclKind::Type
+            && sc->kind != ScopeKind::Class) {
+            for (const Scope* c : sc->children) {
+                if (c && c->kind == ScopeKind::Class) { sc = c; break; }
+            }
+        }
+        if (const auto* hit = sc->find_direct(head->text)) {
+            for (const Declaration* d : *hit) {
+                if (const Node* t = target_of(d)) return t;
+            }
+            if (!hit->empty()) return head;
+        }
+    }
+    auto it = maps.type_aliases.find(head->text);
+    return it != maps.type_aliases.end() ? it->second : head;
+}
+
 // Resolve a syntactic "head" into the TemplateId of a known value-
 // alias class. Accepts the TemplateId directly, or a NameRef that
 // `using` aliases onto one. Returns null when the head doesn't
 // reach a recognised value-alias class.
-const Node* resolve_value_alias_head(const Node* head, const TargetMaps& maps) {
-    if (head && head->kind == NodeKind::NameRef) {
-        auto it = maps.type_aliases.find(head->text);
-        if (it != maps.type_aliases.end()) head = it->second;
-    }
+const Node* resolve_value_alias_head(const Node* head, const TargetMaps& maps,
+                                     const Node* qualifier = nullptr) {
+    head = alias_head_target(head, qualifier, maps);
     if (!head
         || head->kind != NodeKind::TemplateId
         || head->children.size() < 2) {
@@ -982,7 +1027,9 @@ NodePtr try_inline_value_alias(
     }
     const Node* head =
         resolve_value_alias_head(
-            qname.children[qname.children.size() - 2].get(), maps);
+            qname.children[qname.children.size() - 2].get(), maps,
+            qname.children.size() >= 3
+                ? qname.children[qname.children.size() - 3].get() : nullptr);
     if (!head) return nullptr;
     return inline_value_alias_expr(*head, qname, maps);
 }
@@ -1010,10 +1057,11 @@ NodePtr try_inline_class_member(
     // (`using Sum = ratio_add<A,B>::type;`); inline that member-
     // alias step to recover the underlying TemplateId.
     NodePtr inlined_owner;
-    if (head_raw->kind == NodeKind::NameRef) {
-        auto it = maps.type_aliases.find(head_raw->text);
-        if (it != maps.type_aliases.end()) head_raw = it->second;
-    }
+    head_raw = alias_head_target(
+        head_raw,
+        qname.children.size() >= 3
+            ? qname.children[qname.children.size() - 3].get() : nullptr,
+        maps);
     if (head_raw && head_raw->kind == NodeKind::QualifiedName) {
         if (NodePtr inlined = try_inline_type_alias(*head_raw, maps)) {
             inlined_owner = std::move(inlined);
@@ -1235,11 +1283,9 @@ NodePtr try_inline_class_member(
 // Resolve a syntactic "head" into the TemplateId of a known type-alias
 // class. Accepts the TemplateId directly, or a NameRef that re-targets
 // onto one via a `using` alias.
-const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps) {
-    if (head && head->kind == NodeKind::NameRef) {
-        auto it = maps.type_aliases.find(head->text);
-        if (it != maps.type_aliases.end()) head = it->second;
-    }
+const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps,
+                                    const Node* qualifier = nullptr) {
+    head = alias_head_target(head, qualifier, maps);
     if (!head
         || head->kind != NodeKind::TemplateId
         || head->children.size() < 2) {
@@ -1593,7 +1639,9 @@ NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps) {
     }
     const Node* head =
         resolve_type_alias_head(
-            qname.children[qname.children.size() - 2].get(), maps);
+            qname.children[qname.children.size() - 2].get(), maps,
+            qname.children.size() >= 3
+                ? qname.children[qname.children.size() - 3].get() : nullptr);
     if (!head) {
         return nullptr;
     }

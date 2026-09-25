@@ -1259,6 +1259,27 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                             return false;
                     }
                 };
+                // #1624 — [basic.lookup]/[dcl.typedef]: the names in an
+                // alias's target were bound where the alias was
+                // DEFINED, never where it is USED. Every hop below
+                // therefore resolves the target in the alias's own
+                // scope (`alias_home`, the owning scope of the last
+                // alias the chase stepped through) instead of
+                // `current_scope_`, the use site: `struct Nest {
+                // struct In {long l;}; using dur = In; }; Nest::dur x;`
+                // with a global `struct In` re-bound `In` from `main`
+                // and `x` took the global class (sizeof 1). Same rule
+                // as the CB-209 re-anchor on the `Cls<args>::member`
+                // route above.
+                Scope* alias_home = nullptr;
+                auto lower_in_alias_home = [&](const Node& n,
+                                               Scope* home) -> TypePtr {
+                    Scope* saved = current_scope_;
+                    if (home) current_scope_ = home;
+                    TypePtr r = lower_type(n);
+                    current_scope_ = saved;
+                    return r;
+                };
                 int chase = 0;
                 const Node* cur = &t;
                 while (chase < 4
@@ -1341,7 +1362,8 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 break;
                             }
                         } else {
-                            step_scope = current_scope_
+                            step_scope = alias_home ? alias_home
+                                : current_scope_
                                 ? current_scope_ : &st_.root();
                         }
                         bool ok = true;
@@ -1487,7 +1509,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                     alias_tgt = ad.children[0].get();
                                 }
                                 if (!alias_tgt) { ok = false; break; }
-                                TypePtr alias_t = lower_type(*alias_tgt);
+                                // #1624 — the target in the alias's own
+                                // scope, not the use site's.
+                                TypePtr alias_t = lower_in_alias_home(
+                                    *alias_tgt, picked->owning_scope);
                                 if (!alias_t) { ok = false; break; }
                                 // Leaf alias resolving to a primitive
                                 // type (`iterator_traits<int*>::value_type`
@@ -1576,8 +1601,8 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     if (!path_ok) break;
                     LookupRequest req;
                     req.path = std::move(path);
-                    req.from_scope = current_scope_
-                        ? current_scope_ : &st_.root();
+                    req.from_scope = alias_home ? alias_home
+                        : current_scope_ ? current_scope_ : &st_.root();
                     req.kind = LookupKind::Ordinary;
                     // #1312 — WHICH TU is asking. The unnamed
                     // namespaces of every TU of a `--program` build
@@ -1682,9 +1707,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         tgt = ad.children[0].get();
                     }
                     if (!tgt) break;
+                    if (alias->owning_scope) alias_home = alias->owning_scope;
                     if (tgt->kind != NodeKind::NameRef
                         && tgt->kind != NodeKind::QualifiedName) {
-                        return lower_type(*tgt);
+                        return lower_in_alias_home(*tgt, alias_home);
                     }
                     cur = tgt;
                     ++chase;
@@ -1697,7 +1723,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // FieldAccess, the constexpr evaluator)
                     // see the same null they got before the
                     // chase landed.
-                    if (TypePtr peeled = lower_type(*cur)) {
+                    if (TypePtr peeled = lower_in_alias_home(*cur, alias_home)) {
                         return peeled;
                     }
                 }
@@ -1791,6 +1817,126 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             if (!spell_ok && !is_alias_template_head()) {
                 return nullptr;
             }
+            auto qualified_retry = [&]() -> TypePtr {
+                if (spell_ok && !t.children.empty() && t.children[0]
+                    && t.children[0]->kind == NodeKind::QualifiedName
+                    && t.children[0]->children.size() >= 2) {
+                    const Node& head = *t.children[0];
+                    // Every spelling here may carry a #657 owner prefix
+                    // naming the PRIMARY (`Wrap::Iter<1>`, `A::B<char>`),
+                    // because the leaf's pin points at the primary's
+                    // nested template — and that prefix is exactly what
+                    // the instance-keyed name replaces. So each component
+                    // contributes its LEAF and the written qualifier
+                    // supplies the rest.
+                    auto leaf_of = [](const std::string& in) {
+                        std::string_view v(in);
+                        const std::size_t last = v.rfind("::");
+                        if (last == std::string_view::npos) return v;
+                        const std::size_t open_angle = v.find('<');
+                        // A `::` INSIDE the argument list is not a
+                        // qualification of the head: `A<B::C>` keeps it.
+                        if (open_angle != std::string_view::npos
+                            && last > open_angle) {
+                            return v;
+                        }
+                        return v.substr(last + 2);
+                    };
+                    // `A<int>::B<char>::C<long>` nests: the qualifier of
+                    // the outermost TemplateId is ONE TemplateId whose own
+                    // head is a QualifiedName. Flatten recursively, or a
+                    // three-level shape contributes only its innermost
+                    // component and spells `B<char>::C<long int>`.
+                    std::vector<std::string> parts;
+                    bool qual_ok = true;
+                    std::function<void(const Node&)> push_parts =
+                        [&](const Node& n) {
+                            if (!qual_ok) return;
+                            if (n.kind == NodeKind::NameRef) {
+                                parts.emplace_back(n.text);
+                                return;
+                            }
+                            if (n.kind != NodeKind::TemplateId
+                                || n.children.empty() || !n.children[0]) {
+                                qual_ok = false;
+                                return;
+                            }
+                            const Node& h = *n.children[0];
+                            if (h.kind == NodeKind::QualifiedName
+                                && h.children.size() >= 2) {
+                                for (std::size_t k = 0;
+                                     k + 1 < h.children.size(); ++k) {
+                                    if (!h.children[k]) { qual_ok = false; return; }
+                                    push_parts(*h.children[k]);
+                                }
+                            } else if (h.kind != NodeKind::NameRef) {
+                                qual_ok = false;
+                                return;
+                            }
+                            std::string part;
+                            if (!canonicalize_template_id(n, part)) {
+                                qual_ok = false;
+                                return;
+                            }
+                            parts.emplace_back(leaf_of(part));
+                        };
+                    for (std::size_t i = 0; i + 1 < head.children.size(); ++i) {
+                        const Node* c = head.children[i].get();
+                        if (!c) { qual_ok = false; break; }
+                        push_parts(*c);
+                        if (!qual_ok) break;
+                    }
+                    if (qual_ok && !parts.empty()) {
+                        const std::string_view leaf = leaf_of(canonical);
+                        // Longest qualifier first, then drop leading
+                        // components. A NAMESPACE component is written at
+                        // the use site (`N::Other::Box<int*>`) but the
+                        // instantiator's owner walk spells only the
+                        // enclosing CLASS chain, so the filed name is
+                        // `Other::Box<int*>`; dropping from the front
+                        // reaches it without guessing which components
+                        // are namespaces.
+                        for (std::size_t drop = 0; drop < parts.size(); ++drop) {
+                            std::string qual;
+                            for (std::size_t k = drop; k < parts.size(); ++k) {
+                                qual += parts[k];
+                                qual += "::";
+                            }
+                            qual.append(leaf.data(), leaf.size());
+                            for (const auto& cls : module_->classes) {
+                                if (cls && cls->name == qual) {
+                                    return a.struct_of(cls.get());
+                                }
+                            }
+                        }
+                    }
+                }
+                return nullptr;
+            };
+            // #1624 — a MEMBER class template named through its class
+            // (`Mtpl::M<int>`, the head pinned to the template declared
+            // in `struct Mtpl`) is not the namespace-scope template the
+            // bare spelling `M<int>` names: its instances are filed
+            // under the owner-qualified name, so the written qualifier
+            // is tried FIRST. With a global `template<class> struct M`
+            // the bare probe below matched that other class and a
+            // field of type `Mtpl::M<int>` took its layout (sizeof 1,
+            // not 8). A head pinned to a namespace-scope template keeps
+            // the old order.
+            auto member_template_head = [&]() {
+                if (t.children.empty() || !t.children[0]
+                    || t.children[0]->kind != NodeKind::QualifiedName
+                    || t.children[0]->children.empty()
+                    || !t.children[0]->children.back()) return false;
+                const Node& head = *t.children[0];
+                const Declaration* pin = head.children.back()->resolved_decl;
+                if (!pin) pin = head.resolved_decl;
+                return pin && pin->is_template && pin->owning_scope
+                    && pin->owning_scope->kind == ScopeKind::Class;
+            };
+            if (member_template_head()) {
+                if (TypePtr q = qualified_retry()) return q;
+            }
             if (spell_ok) {
                 for (const auto& cls : module_->classes) {
                     if (cls && cls->name == canonical) {
@@ -1850,99 +1996,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // gives up as ambiguous. The qualifier is right there in
             // the use site. Additive: every earlier probe has already
             // missed, so nothing that resolves today can move.
-            if (spell_ok && !t.children.empty() && t.children[0]
-                && t.children[0]->kind == NodeKind::QualifiedName
-                && t.children[0]->children.size() >= 2) {
-                const Node& head = *t.children[0];
-                // Every spelling here may carry a #657 owner prefix
-                // naming the PRIMARY (`Wrap::Iter<1>`, `A::B<char>`),
-                // because the leaf's pin points at the primary's
-                // nested template — and that prefix is exactly what
-                // the instance-keyed name replaces. So each component
-                // contributes its LEAF and the written qualifier
-                // supplies the rest.
-                auto leaf_of = [](const std::string& in) {
-                    std::string_view v(in);
-                    const std::size_t last = v.rfind("::");
-                    if (last == std::string_view::npos) return v;
-                    const std::size_t open_angle = v.find('<');
-                    // A `::` INSIDE the argument list is not a
-                    // qualification of the head: `A<B::C>` keeps it.
-                    if (open_angle != std::string_view::npos
-                        && last > open_angle) {
-                        return v;
-                    }
-                    return v.substr(last + 2);
-                };
-                // `A<int>::B<char>::C<long>` nests: the qualifier of
-                // the outermost TemplateId is ONE TemplateId whose own
-                // head is a QualifiedName. Flatten recursively, or a
-                // three-level shape contributes only its innermost
-                // component and spells `B<char>::C<long int>`.
-                std::vector<std::string> parts;
-                bool qual_ok = true;
-                std::function<void(const Node&)> push_parts =
-                    [&](const Node& n) {
-                        if (!qual_ok) return;
-                        if (n.kind == NodeKind::NameRef) {
-                            parts.emplace_back(n.text);
-                            return;
-                        }
-                        if (n.kind != NodeKind::TemplateId
-                            || n.children.empty() || !n.children[0]) {
-                            qual_ok = false;
-                            return;
-                        }
-                        const Node& h = *n.children[0];
-                        if (h.kind == NodeKind::QualifiedName
-                            && h.children.size() >= 2) {
-                            for (std::size_t k = 0;
-                                 k + 1 < h.children.size(); ++k) {
-                                if (!h.children[k]) { qual_ok = false; return; }
-                                push_parts(*h.children[k]);
-                            }
-                        } else if (h.kind != NodeKind::NameRef) {
-                            qual_ok = false;
-                            return;
-                        }
-                        std::string part;
-                        if (!canonicalize_template_id(n, part)) {
-                            qual_ok = false;
-                            return;
-                        }
-                        parts.emplace_back(leaf_of(part));
-                    };
-                for (std::size_t i = 0; i + 1 < head.children.size(); ++i) {
-                    const Node* c = head.children[i].get();
-                    if (!c) { qual_ok = false; break; }
-                    push_parts(*c);
-                    if (!qual_ok) break;
-                }
-                if (qual_ok && !parts.empty()) {
-                    const std::string_view leaf = leaf_of(canonical);
-                    // Longest qualifier first, then drop leading
-                    // components. A NAMESPACE component is written at
-                    // the use site (`N::Other::Box<int*>`) but the
-                    // instantiator's owner walk spells only the
-                    // enclosing CLASS chain, so the filed name is
-                    // `Other::Box<int*>`; dropping from the front
-                    // reaches it without guessing which components
-                    // are namespaces.
-                    for (std::size_t drop = 0; drop < parts.size(); ++drop) {
-                        std::string qual;
-                        for (std::size_t k = drop; k < parts.size(); ++k) {
-                            qual += parts[k];
-                            qual += "::";
-                        }
-                        qual.append(leaf.data(), leaf.size());
-                        for (const auto& cls : module_->classes) {
-                            if (cls && cls->name == qual) {
-                                return a.struct_of(cls.get());
-                            }
-                        }
-                    }
-                }
-            }
+            if (TypePtr q = qualified_retry()) return q;
             // CB-206: outer-instance-prefixed retry. A nested
             // class template instantiated from an outer instance
             // body (e.g. `Iter<1>` inside `Wrap<int>`'s alias)

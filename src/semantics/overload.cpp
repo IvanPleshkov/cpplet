@@ -5594,7 +5594,64 @@ void resolve_callee(SymbolTable& st,
     // (where a member of the same name would hide it) or a block.
     apply_global_qualifier(st, callee, req);
     const bool global_qualified = is_global_qualified_name(callee);
-    LookupResult res = lookup(st, req);
+    // #1601 r2 — an unqualified name is looked up AT the call: a scope
+    // whose every declaration of it comes later has not declared it yet
+    // ([basic.scope.pdecl]), so the walk goes on outward — the #682
+    // filter below only drops late candidates beside a visible one, and
+    // a later `D::h` hid an earlier `::h` completely. An instantiated
+    // body or an alias copy carries the DEFINITION's `tu_order`, so the
+    // same point serves the template's definition context too.
+    LookupResult res = (path.size() == 1 && !global_qualified)
+        ? lookup_visible_at(st, req, callee.tu_order)
+        : lookup(st, req);
+    // #1601 — [temp.res]/[temp.dep.candidate]: an unqualified callee
+    // name already BOUND where it was written keeps that binding's
+    // candidate set when it is carried somewhere else. An alias
+    // template's type-id is copied to its USE site (`A::Ref<int>` =
+    // `decltype(mk<int>())` expanded inside `namespace B`), where
+    // ordinary lookup from the use scope finds `B::mk` and hides the
+    // `A::mk` the alias's own scope bound: `A::Ref<int>` then denoted
+    // `int`, not `int&`, silently. When the use-site set does not
+    // contain the pinned function, the set is looked up in the pin's
+    // OWN namespace scope instead — only when that set contains the
+    // pin, so a hidden friend (never found by ordinary lookup) and a
+    // stale pin change nothing. ADL at the use site still merges
+    // below. A class-scope pin is left alone: an instance's members
+    // are separate declarations from the primary's the pin may name.
+    if (path.size() == 1 && !global_qualified) {
+        const Node* nm = &callee;
+        if (nm->kind == NodeKind::TemplateId && !nm->children.empty()
+            && nm->children[0]) {
+            nm = nm->children[0].get();
+        }
+        const Declaration* pin = nm->kind == NodeKind::NameRef
+            ? nm->resolved_decl : nullptr;
+        auto holds = [](const LookupResult& r, const Declaration* d) {
+            return std::find(r.candidates.begin(), r.candidates.end(), d)
+                   != r.candidates.end();
+        };
+        if (pin && (pin->kind == DeclKind::Function
+                    || pin->kind == DeclKind::Variable)
+            && pin->owning_scope
+            && (pin->owning_scope->kind == ScopeKind::Namespace
+                || pin->owning_scope->kind == ScopeKind::Global)
+            && pin->owning_scope != scope
+            && !holds(res, pin)) {
+            // #1601 r2 — the pin's scope set as seen at the DEFINITION
+            // (the callee's own position): a pin the definition could
+            // not see is not trusted (`holds` fails → nothing changes),
+            // and the set it yields replaces only the use-site ORDINARY
+            // set ([temp.dep.candidate]); ADL at the use site is merged
+            // below, and the #682 filter still drops late overloads.
+            LookupRequest def_req = req;
+            def_req.from_scope = pin->owning_scope;
+            LookupResult def_res =
+                lookup_visible_at(st, def_req, callee.tu_order);
+            if (!def_res.is_ambiguous && holds(def_res, pin)) {
+                res = std::move(def_res);
+            }
+        }
+    }
     // #682: point-of-declaration filtering applies to unqualified
     // ordinary lookup only. A qualified name names a scope, not a point
     // in the TU, and the ADL merge below is the point-of-instantiation
@@ -8467,7 +8524,10 @@ bool function_template_signature_prunes(const Node& template_decl,
 }
 
 void collapse_function_redeclarations(
-        std::vector<const Declaration*>& functions) {
+        std::vector<const Declaration*>& functions,
+        const Node* call_site) {
+    // #1601 r2 — the same order `filter_functions` uses (#682 first).
+    if (call_site) drop_declarations_after(functions, *call_site);
     drop_forward_redeclarations(functions);
 }
 
