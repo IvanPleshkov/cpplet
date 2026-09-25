@@ -1,0 +1,28 @@
+// A template argument that is ALREADY a literal is substituted AS
+// WRITTEN: its type is the literal's own ([temp.arg.nontype]/2), so a
+// char NTTP stays `char` in the instance body and overload resolution
+// there sees `char`, not a folded `int` (n1 round 4, F4).
+int pick(char) { return 1; }
+int pick(int) { return 2; }
+int pick(bool) { return 3; }
+template<char C> int fw() { return pick(C); }
+template<char C> struct P {
+  static int which() { return pick(C); }
+  static int size() { auto v = C; return sizeof(v); }
+};
+template<auto A> int awhich() { return pick(A); }
+template<bool B> int bwhich() { return pick(B); }
+template<char C = 'd'> int dwhich() { return pick(C); }
+enum class E { A = 7, B };
+template<E V> struct X { static int v() { return static_cast<int>(V); } };
+int main() {
+  if (fw<'z'>() != 1) return 50;             // 50: template<char C> + 'z'
+  if (P<'a'>::which() != 1) return 51;       // 51: class template P<'a'>
+  if (P<'a'>::size() != 1) return 52;        // 52: auto v = C is char
+  if (awhich<'q'>() != 1) return 53;         // 53: template<auto A> deduced char
+  if (awhich<5>() != 2) return 54;           // 54: template<auto A> with 5 is int
+  if (bwhich<true>() != 3) return 55;        // 55: template<bool B> with true
+  if (X<E::B>::v() != 8) return 56;          // 56: enumerator NTTP
+  if (dwhich<>() != 1) return 57;            // 57: a DEFAULT char argument
+  return 42;
+}

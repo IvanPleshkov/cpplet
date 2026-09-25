@@ -1,0 +1,13 @@
+// n1 root (4): __underlying_type through an alias of the enum, and cv.
+enum XE : char { XC = 1 };
+enum class BigE : unsigned long { B = 1 };
+using XA = XE;
+typedef BigE BA;
+template <class T> struct under { using type = __underlying_type(T); };
+int main() {
+    if (sizeof(__underlying_type(XA)) != 1) return 50;     // 50: alias of an enum
+    if (sizeof(under<BA>::type) != 8) return 51;            // 51: typedef through a template
+    if (sizeof(under<const XE>::type) != 1) return 52;      // 52: cv-qualified enum
+    if (sizeof(under<XA>::type) != 1) return 53;            // 53: alias through a template
+    return 42;
+}

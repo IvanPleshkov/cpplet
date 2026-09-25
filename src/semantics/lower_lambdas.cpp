@@ -1,6 +1,7 @@
 #include "semantics/lower_lambdas.h"
 
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/symbol_table.h"
 
 #include <string>
@@ -298,12 +299,18 @@ std::string_view declared_name(const Node& n) {
         }
         break;
     case NodeKind::ClassDecl:                   // (NameRef, …)
-    case NodeKind::EnumDecl:
         if (!n.children.empty()
             && n.children[0]->kind == NodeKind::NameRef) {
             return n.children[0]->text;
         }
         break;
+    case NodeKind::EnumDecl: {
+        // Through the one layout reader: an unnamed `enum : u64 {…}`
+        // declares no name — its first child is the enum-BASE (n1).
+        const Node* nm = ast_helpers::enum_decl_parts(n).name;
+        if (nm && nm->kind == NodeKind::NameRef) return nm->text;
+        break;
+    }
     case NodeKind::TemplateTypeParam:
         // `typename T` puts its name in children[0] as a NameRef, but
         // ast.h:249 documents it on Node::text and some shapes do carry

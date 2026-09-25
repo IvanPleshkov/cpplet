@@ -4,6 +4,7 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
 #include "semantics/scope.h"
@@ -283,7 +284,9 @@ struct Checker {
                     || !enum_values_are_literal(*d->enum_decl_node)) {
                     return r;
                 }
-                r.value = d->enumerator_value;
+                const std::optional<std::int64_t> v = semantics::enumerator_value(*d);
+                if (!v) return r;
+                r.value = *v;
                 r.known = true;
                 return r;
             }

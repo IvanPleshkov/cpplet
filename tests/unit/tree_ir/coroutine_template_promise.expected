@@ -435,10 +435,12 @@
         (Block
           (Return
             (Construct partial_ordering
-              (UnaryOp Neg
-                (LValueToRValue
-                  (FieldAccess partial_ordering.value
-                    (VarRef v))))
+              (Convert
+                (UnaryOp Neg
+                  (Convert
+                    (LValueToRValue
+                      (FieldAccess partial_ordering.value
+                        (VarRef v))))))
               (LValueToRValue
                 (FieldAccess partial_ordering.is_ordered
                   (VarRef v)))))
@@ -654,10 +656,12 @@
         (Block
           (Return
             (Construct weak_ordering
-              (UnaryOp Neg
-                (LValueToRValue
-                  (FieldAccess weak_ordering.value
-                    (VarRef v))))))
+              (Convert
+                (UnaryOp Neg
+                  (Convert
+                    (LValueToRValue
+                      (FieldAccess weak_ordering.value
+                        (VarRef v))))))))
           (Cleanup
             (ExprStmt
               (Call ~weak_ordering
@@ -898,10 +902,12 @@
         (Block
           (Return
             (Construct strong_ordering
-              (UnaryOp Neg
-                (LValueToRValue
-                  (FieldAccess strong_ordering.value
-                    (VarRef v))))))
+              (Convert
+                (UnaryOp Neg
+                  (Convert
+                    (LValueToRValue
+                      (FieldAccess strong_ordering.value
+                        (VarRef v))))))))
           (Cleanup
             (ExprStmt
               (Call ~strong_ordering

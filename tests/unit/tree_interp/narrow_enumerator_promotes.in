@@ -1,0 +1,24 @@
+// n1 root (4): a NARROW enumerator promotes in every arithmetic use.
+enum U8 : unsigned char { M = 200 };
+enum XE : char { XC = 1 };
+enum S16 : short { H = 30000 };
+int take(int v) { return v; }
+int main() {
+    if (-M != -200) return 50;              // 50: unary minus promotes
+    if (~XC != -2) return 51;               // 51: complement promotes
+    if (sizeof(-XC) != 4) return 52;        // 52: promoted type
+    if (M + M != 400) return 53;            // 53: binary promotes
+    if (H * 2 != 60000) return 54;          // 54: short promotes
+    if (take(M) != 200) return 55;          // 55: argument conversion
+    int arr[3] = {0, 0, 0};
+    arr[XC] = 7;
+    if (arr[1] != 7) return 56;             // 56: subscript
+    switch (200) { case M: break; default: return 57; }   // 57: case label
+    unsigned char c = M;
+    if (c != 200) return 58;                // 58: initialisation
+    if ((M << 1) != 400) return 59;         // 59: shift promotes
+    long l = M;
+    if (l != 200) return 60;                // 60: widening
+    if (M > 100 ? false : true) return 61;  // 61: comparison
+    return 42;
+}

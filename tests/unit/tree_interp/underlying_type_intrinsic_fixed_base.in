@@ -1,0 +1,15 @@
+// n1 root (4): the underlying type of an enum, std-free.
+enum XE : char { XC = 1 };
+enum class BigE : unsigned long { B = 1 };
+enum Plain { P0, P1 };
+template <class T> struct under { using type = __underlying_type(T); };
+int main() {
+    if (sizeof(XC) != 1) return 50;                               // 50: [dcl.enum]/5 enumerator type
+    if (sizeof(__underlying_type(XE)) != 1) return 51;            // 51: direct intrinsic
+    if (sizeof(under<BigE>::type) != 8) return 52;                // 52: through a template
+    under<BigE>::type m = static_cast<under<BigE>::type>(BigE::B) - 2;
+    if (m < 5) return 53;                                         // 53: unsigned long wraps
+    if (sizeof(under<Plain>::type) != 4) return 54;               // 54: unfixed -> int
+    if (sizeof(XC + 0) != 4) return 55;                           // 55: a char enumerator promotes to int
+    return 42;
+}

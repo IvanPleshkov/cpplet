@@ -1,0 +1,10 @@
+// unary operators on a narrow integer promote ([expr.unary.op]/7-10)
+int main() {
+    char c = 1;
+    unsigned char u = 200;
+    if (sizeof(-c) != 4) return 50;   // 50
+    if (sizeof(~u) != 4) return 51;   // 51
+    if (-u != -200) return 52;        // 52
+    if (sizeof(+c) != 4) return 53;   // 53
+    return 42;
+}

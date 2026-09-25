@@ -1,0 +1,36 @@
+// #1607 inside the template: an enumerator whose value depends on T.
+template<int N> struct Arr { static constexpr int n = N; };
+template <class T> struct S {
+    enum { K = sizeof(T), L, M = K * 2 + 1 };
+    enum class E : long { A = sizeof(T) * 3, B };
+    int run() const { return K; }
+    int succ() const { return L; }
+    int dep() const { return M; }
+    int nttp() const { return Arr<K>::n; }
+    long scoped() const { return static_cast<long>(E::B); }
+    int sw(int v) const {
+        switch (v) {
+            case K: return 1;
+            case L: return 2;
+            default: return 3;
+        }
+    }
+    int bound() const { int a[K]; return sizeof(a) / sizeof(a[0]); }
+};
+int main() {
+    S<long> a; S<short> b;
+    if (a.run() != 8) return 50;       // 50: K in S<long>
+    if (b.run() != 2) return 51;       // 51: K in S<short>
+    if (a.succ() != 9) return 52;      // 52: implicit successor
+    if (b.dep() != 5) return 53;       // 53: init naming a sibling
+    if (a.nttp() != 8) return 54;      // 54: Arr<K> per instance
+    if (b.nttp() != 2) return 55;      // 55: second instance of Arr<K>
+    if (a.scoped() != 25) return 56;   // 56: enum class : long in template
+    if (b.sw(2) != 1) return 57;       // 57: case K
+    if (a.sw(9) != 2) return 58;       // 58: case L
+    if (b.bound() != 2) return 59;     // 59: array bound
+    constexpr int c = S<int>::K;       // 60: constexpr from instance enumerator
+    if (c != 4) return 60;
+    if (S<char>::M != 3) return 61;    // 61: qualified, from outside
+    return 42;
+}

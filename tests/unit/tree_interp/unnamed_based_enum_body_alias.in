@@ -1,0 +1,18 @@
+// n1 root (3): an UNNAMED enum with an enum-base inside a body.
+using u64 = unsigned long;
+template <class T> auto widen(T t) {
+    enum : u64 { X = 5 };
+    using R = u64;
+    R r = t + X;
+    return r;
+}
+int main() {
+    enum : u64 { Y = 7 };
+    using W = u64;
+    auto f = [](int v) { W w = v + Y; return w; };
+    if (f(1) != 8) return 50;                  // 50: lambda body alias through the base
+    if (sizeof(f(1)) != 8) return 51;          // 51: its type
+    if (widen(1) != 6) return 52;              // 52: template body alias
+    if (sizeof(widen(1)) != 8) return 53;      // 53: its deduced type
+    return 42;
+}

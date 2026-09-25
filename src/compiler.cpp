@@ -664,6 +664,8 @@ int Compiler::run_pipeline(Stage stop) {
     // c6f4b3 — and for deduce.cpp's call-through-object memo, whose
     // entries hold the previous compilation's AST / scope pointers.
     reset_deduce_process_state();
+    // n1-r2 — and for the enumerator fold's per-EnumDecl list memo.
+    semantics::reset_fold_constants_process_state();
 
     // Per-phase timing, opt-in via `CPPLET_PHASE_TIMING=1`. Now uniform
     // across every mode (previously only dump_tree_ir/execute); when the

@@ -3,10 +3,12 @@
 #include "parser/ast.h"
 
 #include <cstdint>
+#include <optional>
 
 class Diagnostics;
 class SymbolTable;
 class InstanceRegistry;
+struct Declaration;
 
 namespace ir {
 struct Module;
@@ -29,6 +31,43 @@ namespace semantics {
 //     original spelling.
 NodePtr try_fold_constant(const Node& expr);
 
+// True for an argument that is ALREADY a literal (IntegerLit / BoolLit /
+// CharLit / FloatLit): there is nothing to fold, and replacing it with
+// `try_fold_constant`'s result would change its TYPE — the folder builds
+// an `int` IntegerLit for any integral value, so `fw<'z'>` would
+// substitute `(IntegerLit 122)` for `C` and `pick(C)` would pick
+// `pick(int)` ([temp.arg.nontype]/2: the argument is a converted
+// constant of the PARAMETER's type, and a char literal already is one).
+bool is_template_arg_literal(const Node& arg);
+
+// The ONE rewrite every site that REPLACES a template-argument node
+// with its folded value goes through: null for an argument that is
+// already a literal (kept as written), otherwise `try_fold_constant`.
+// A folded non-literal argument is still an `int` / `bool` literal
+// whatever the parameter's declared type — a named, pre-existing hole
+// (`fw<'a' + 1>`, `fw<(char)97>` for `template<char C>`).
+NodePtr fold_template_arg(const Node& arg);
+
+// The VALUE of an enumerator ([dcl.enum]/2) — the ONE answer every
+// reader asks (the lowerer's IntConst, its constexpr evaluator, the
+// case-label validator; `enum_underlying_type` folds the same list).
+// The enumerator's own initialiser through the ordinary constant
+// folder, or its predecessor's value + 1; an initialiser may name an
+// earlier enumerator of the same list (by name — an instance copy's is
+// pinned to the primary's twin), any other enumerator, or a constant
+// object (by its pin, so ask once names are resolved). Nullopt when any
+// link does not fold — the caller must stay loud (a Placeholder, an
+// unknown), never read 0: `Declaration` has no stored value since n1,
+// because the scope-build fold ran BEFORE substitution and read
+// `enum { K = sizeof(T) }` as 0 in every instance (#1607).
+std::optional<std::int64_t> enumerator_value(const Declaration& d);
+
+// n1-r2 — the enumerator fold memoises each fully folded list per
+// EnumDecl node (fold_constants.cpp `enum_list_memo`); a multi-input
+// process (#291) clears it at `run_pipeline`'s head beside the other
+// process-lifetime stores, so no entry outlives its AST.
+void reset_fold_constants_process_state();
+
 // The integral type an ENUMERATION is stored as and — when unscoped —
 // integrally promotes to ([conv.prom]/3-4): the written enum-base for
 // an enum with a fixed underlying type (returned AS WRITTEN — an alias
@@ -42,6 +81,21 @@ NodePtr try_fold_constant(const Node& expr);
 // side's promotion (deduce.cpp) both ask it. The slot layout is read
 // through `ast_helpers::enum_decl_parts`.
 const Node* enum_underlying_type(const Node& ed, NodePtr& storage);
+
+// `__underlying_type(E)` — std/type_traits' `underlying_type<T>::type`
+// ([meta.trans.other]). The parser keeps it as the type-shaped
+// TemplateId `__underlying_type<E>` (rules/underlying_type.cpp; it used
+// to fold to `int` for EVERY enum). `underlying_type_intrinsic_arg`
+// answers the argument of such a node (null for any other node);
+// `underlying_type_for` answers a fresh copy of `enum_underlying_type`
+// for the enumeration a TYPE node names through its pin — null when the
+// node does not provably name one (still dependent, unpinned, a class):
+// the intrinsic then stays, and an unreduced one reaches the lowerer as
+// an unknown type (loud), never a guessed `int`. Reduced by
+// `fold_intrinsics` (root + every instance) and by `substitute` as it
+// produces a concrete argument.
+const Node* underlying_type_intrinsic_arg(const Node& n);
+NodePtr underlying_type_for(const Node& type);
 
 // C++20 conditional `explicit(cond)`: `arg` is the parenthesised
 // condition node the parser parks right after the `explicit` keyword

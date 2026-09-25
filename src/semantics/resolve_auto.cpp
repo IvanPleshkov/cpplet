@@ -788,12 +788,21 @@ void collect_body_local_aliases(const Node& n, LocalAliasSet& out,
             }
         }
     }
-    if (n.kind == NodeKind::ClassDecl || n.kind == NodeKind::EnumDecl) {
+    if (n.kind == NodeKind::ClassDecl) {
         for (const auto& c : n.children) {
             if (c && c->kind == NodeKind::NameRef && !c->text.empty()) {
                 types.push_back(LocalTypeDecl{c->resolved_decl, c->text});
                 break;
             }
+        }
+    } else if (n.kind == NodeKind::EnumDecl) {
+        // The NAME slot through the one layout reader: an unnamed
+        // `enum : u64 {…}` puts its enum-BASE where a name would be,
+        // and recording `u64` as a body-local type made every alias
+        // reduction through `u64` stop at Overrun (n1).
+        const Node* c = ast_helpers::enum_decl_parts(n).name;
+        if (c && c->kind == NodeKind::NameRef && !c->text.empty()) {
+            types.push_back(LocalTypeDecl{c->resolved_decl, c->text});
         }
     }
     // A nested function / class body declares aliases of its OWN, not

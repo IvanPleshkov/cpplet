@@ -283,14 +283,14 @@ void pad_requested_with_primary_defaults(
                 SubstitutionResult sub =
                     substitute(*def, bound, SubstitutionPackMap{});
                 if (sub.ok && sub.tree) {
-                    if (NodePtr folded = semantics::try_fold_constant(*sub.tree)) {
+                    if (NodePtr folded = semantics::fold_template_arg(*sub.tree)) {
                         storage.push_back(std::move(folded));
                     } else {
                         storage.push_back(std::move(sub.tree));
                     }
                     value = storage.back().get();
                 }
-            } else if (NodePtr folded = semantics::try_fold_constant(*def)) {
+            } else if (NodePtr folded = semantics::fold_template_arg(*def)) {
                 storage.push_back(std::move(folded));
                 value = storage.back().get();
             }
@@ -1740,7 +1740,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         if (copy && copy->children.size() >= 2 && copy->children[1]) {
             for (auto& a : copy->children[1]->children) {
                 if (!a) continue;
-                if (NodePtr lit = try_fold_constant(*a)) {
+                if (NodePtr lit = fold_template_arg(*a)) {
                     a = std::move(lit);
                     any_folded = true;
                 }

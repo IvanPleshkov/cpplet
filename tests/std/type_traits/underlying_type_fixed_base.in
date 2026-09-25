@@ -1,0 +1,17 @@
+// n1 root (4) through std/type_traits.
+#include <type_traits>
+enum XE : char { XC = 1 };
+enum class BigE : unsigned long { B = 1 };
+enum class Sm : unsigned char { S = 200 };
+int main() {
+    if (sizeof(std::underlying_type_t<XE>) != 1) return 50;               // 50
+    if (!std::is_same_v<std::underlying_type_t<BigE>, unsigned long>) return 51; // 51
+    auto v = static_cast<std::underlying_type_t<BigE>>(BigE::B);
+    if (sizeof(v) != 8) return 52;                                         // 52
+    auto s = static_cast<std::underlying_type_t<Sm>>(Sm::S);
+    if (s + 100 != 300) return 53;                                         // 53: unsigned char, no wrap
+    unsigned char w = static_cast<std::underlying_type_t<Sm>>(Sm::S) + 100;
+    if (w != 44) return 54;                                                // 54
+    if (!std::is_same_v<std::underlying_type_t<XE>, char>) return 55;     // 55
+    return 42;
+}

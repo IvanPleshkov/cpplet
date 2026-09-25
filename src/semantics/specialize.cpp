@@ -1083,9 +1083,14 @@ bool try_match_spec_list(SymbolTable& st,
         // function `fold_template_arg_constants` applies to this same
         // arg list, one pipeline pass LATER than the variable-template
         // fold that asks this matcher for its verdict (#899).
+        // An argument already a literal is kept as written (the ONE
+        // predicate `is_template_arg_literal`: a CharLit folded to an
+        // int IntegerLit would bind a `char` parameter as `int`); a
+        // SUFFIXED integer literal (`1u`, `type_modifiers != 0`) is
+        // still reduced to its bare value for the match.
         const bool bare_literal =
-            (a.kind == NodeKind::IntegerLit || a.kind == NodeKind::BoolLit)
-            && a.type_modifiers == 0;
+            semantics::is_template_arg_literal(a)
+            && !(a.kind == NodeKind::IntegerLit && a.type_modifiers != 0);
         if (!bare_literal) {
             if (NodePtr folded = semantics::try_fold_constant(a)) {
                 const Node* raw = folded.get();

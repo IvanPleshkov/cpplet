@@ -8,6 +8,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
+#include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
@@ -15,11 +16,13 @@
 #include <limits>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace semantics {
 
@@ -32,10 +35,35 @@ struct FoldedValue {
     bool bool_val = false;
 };
 
+// Which enumerators the NAME leg folds. The KEY spelling
+// (`try_fold_constant`, run on template arguments) folds only an
+// enumerator of an enum declared inside a template: a namespace-scope
+// enumerator already names ONE value program-wide, and folding it
+// re-spells an existing key (#1040 — see `fold_enumerator`). A VALUE
+// question (`enumerator_value`, `enum_underlying_type`: what the
+// program computes with the enumerator) folds every enumerator.
+enum class EnumLeg : std::uint8_t { PerInstanceOnly, Any };
+
+// The fold's context. `leg` as above. While an enumerator-list is
+// being folded, `siblings` / `sibling_vals` are that list and the
+// values already computed for its first `declared` entries: an
+// UNQUALIFIED name spelled like one of those enumerators names it
+// ([basic.scope.pdecl]/3 — an enumerator is declared right after its
+// definition, and no scope can sit between the list and the
+// initialiser), whatever pin — or none — the name carries (an instance
+// copy's sibling is pinned to the PRIMARY's twin, whose `sizeof(T)`
+// does not fold).
+struct EvalCtx {
+    EnumLeg leg = EnumLeg::PerInstanceOnly;
+    const std::vector<const Node*>* siblings = nullptr;
+    const std::vector<FoldedValue>* sibling_vals = nullptr;
+    std::size_t declared = 0;
+};
+
 // `depth` guards the #1186 constant-variable splice below against a
 // resolution cycle (`constexpr int a = b; constexpr int b = a;`); every
 // other leg passes it through untouched.
-FoldedValue eval(const Node& expr, int depth = 0);
+FoldedValue eval(const Node& expr, int depth = 0, const EvalCtx& ctx = {});
 
 // Defined further down (next to the backend fold, which is its other
 // caller): the initializer of the constant object a name denotes, or
@@ -128,86 +156,271 @@ FoldedValue eval_unary(const Node& expr, const FoldedValue& o) {
     return {};
 }
 
-FoldedValue eval(const Node& expr, int depth);
+FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx);
 
-// C-4 rule (b), review note N1. The value of an enumerator IN THIS
-// INSTANCE, folded through the ONE folder. An enumerator WITH an
-// explicit initialiser folds that initialiser; one WITHOUT is its
-// PREDECESSOR's value + 1 ([dcl.enum]/5), so the chase walks back to
-// the nearest preceding explicit initialiser and adds the distance.
-//
-// `Declaration::enumerator_value` must NOT be the fallback, and this
-// is the whole point of the note: that field is filled at scope-build
-// time, BEFORE any substitution, and its documented gap is "non-literal
-// initialisers fall back to 0". For `enum : int { k = sizeof(T) * 2, m
-// };` it therefore reads `m == 1` in EVERY instance — so `Arr<m>` would
-// be filed as the single plausible key `Arr<1>` (true values 9 and 3),
-// a fabricated literal `materialize_one`'s refusal can never catch,
-// which is strictly worse than the bare shared name the pre-C-4
-// compiler filed. When any link of the chain cannot fold, this returns
-// nothing and the loud refusal fires instead.
-FoldedValue fold_enumerator(const Declaration& ed, int depth) {
-    const Node* en = ed.ast_node;
-    const Node* decl = ed.enum_decl_node;
-    if (!en || en->kind != NodeKind::Enumerator || !decl) return {};
-    // PER-INSTANCE enumerators only. A namespace-scope enum names one
-    // value program-wide, so its name is already a stable key component
-    // and folding it CHANGES an existing key spelling — a whole-program
-    // hazard (#1040). Measured: folding `subrange_kind::sized` re-spells
-    // `subrange<…, subrange_kind::sized>` as `subrange<…, 1>`, which
-    // files a second decoy beside the first and gains two Placeholders
-    // in `subrange::next` / `::prev`. Only an enum declared inside a
-    // template has a different value per instance, which is the whole
-    // reason [temp.type]/1 needs the value here.
-    const Scope* home = ed.owning_scope;
-    if (!home || !scope_pred::is_class(home)) return {};
-    if (!scope_inside_template(home)
-        && !(home->owning_decl && home->owning_decl->is_specialization)) {
-        return {};
+// n1-r3 — the value of a character literal ([lex.ccon]). The lexer has
+// already decoded the escape sequences (`'\n'`, `'\0'`, `'\x41'`,
+// `'\''`, octal …) into `text`, which holds the code unit's bytes
+// (`'\0'`: empty or one NUL byte — both read 0); a prefixed literal
+// (`u8` / `u` / `U` / `L`, on `keyword_id`) keeps an ASCII unit as the
+// first byte, any further bytes zero. Folded: a
+// SINGLE code unit in the basic range 0..0x7F, where every prefix, the
+// signedness of plain `char` and the IR's own reading (lower_expr.cpp,
+// `IntConst` over the first byte) all give the same number. Anything
+// else — a unit >= 0x80 (whose value depends on the signedness of
+// plain `char` and on the UTF-8 / code-unit decode), a multicharacter
+// literal (`'ab'`, conditionally-supported, implementation-defined
+// value, [lex.ccon]/5), a user-defined literal (`'a'_x`, a call) — is
+// refused: no value, the reader stays loud.
+FoldedValue eval_char_literal(const Node& lit) {
+    if (!lit.ud_suffix.empty()) return {};
+    const std::string_view t = lit.text;
+    if (t.empty()) return {FoldedValue::Int, 0, false};
+    const unsigned char unit = static_cast<unsigned char>(t[0]);
+    if (unit >= 0x80) return {};
+    for (std::size_t i = 1; i < t.size(); ++i) {
+        if (t[i] != '\0') return {};
     }
-    auto explicit_init = [](const Node& e) -> const Node* {
-        return (e.children.size() >= 2 && e.children[1]) ? e.children[1].get()
-                                                          : nullptr;
-    };
-    // The enumerators of this EnumDecl, in source order (the decl may
-    // also carry a name and an underlying-type child).
+    if (t.size() > 1 && (lit.keyword_id == KeywordId::Invalid
+                         || lit.keyword_id == KeywordId::Char
+                         || lit.keyword_id == KeywordId::Char8T)) {
+        return {};   // a one-byte unit cannot carry more bytes
+    }
+    return {FoldedValue::Int, static_cast<std::int64_t>(unit), false};
+}
+
+const Node* enumerator_init(const Node& e) {
+    return (e.children.size() >= 2 && e.children[1]) ? e.children[1].get()
+                                                      : nullptr;
+}
+
+// The enumerators of an EnumDecl, in source order (the slot layout
+// read through the ONE reader, `ast_helpers::enum_decl_parts`).
+std::vector<const Node*> enumerators_of(const Node& ed) {
     std::vector<const Node*> es;
-    for (const auto& c : decl->children) {
-        if (c && c->kind == NodeKind::Enumerator) es.push_back(c.get());
+    const ast_helpers::EnumDeclParts parts = ast_helpers::enum_decl_parts(ed);
+    for (std::size_t k = parts.first_enumerator; k < ed.children.size();
+         ++k) {
+        const Node* c = ed.children[k].get();
+        if (c && c->kind == NodeKind::Enumerator) es.push_back(c);
     }
+    return es;
+}
+
+// The VALUES of the first `count` enumerators of one enumerator-list,
+// in declaration order, through the ONE folder ([dcl.enum]/2): an
+// enumerator WITH an initialiser has its folded value, one WITHOUT is
+// its predecessor's value + 1 (0 for the first). A link that does not
+// fold is `None`, and so is every implicit follower of it — never a
+// guess (the pre-n1 scope-build fold kept a running counter through a
+// non-literal initialiser, so `enum { A = 1 << 3, B }` read A == 0,
+// B == 1). A predecessor of INT64_MAX has no representable successor
+// here: `None` too. The list is folded front to back ONCE, so a chain
+// of initialisers naming their predecessors costs no recursion.
+//
+// n1-r3 — `prior` (optional) is an earlier fold of the SAME list: an
+// entry that folded to an integer there is taken as is (a folded
+// integer never changes afterwards — see `folded_enumerator_list`),
+// so only the entries that did not fold are evaluated again.
+std::vector<FoldedValue> fold_enumerator_list(
+    const std::vector<const Node*>& es, std::size_t count, int depth,
+    EnumLeg leg, const std::vector<FoldedValue>* prior = nullptr) {
+    std::vector<FoldedValue> vals;
+    vals.reserve(count);
+    for (std::size_t k = 0; k < count && k < es.size(); ++k) {
+        FoldedValue v;
+        if (prior && k < prior->size()
+            && (*prior)[k].kind == FoldedValue::Int) {
+            v = (*prior)[k];
+        } else if (const Node* init = enumerator_init(*es[k])) {
+            EvalCtx ctx;
+            ctx.leg = leg;
+            ctx.siblings = &es;
+            ctx.sibling_vals = &vals;
+            ctx.declared = k;
+            v = eval(*init, depth + 1, ctx);
+            if (v.kind == FoldedValue::Bool) {
+                v = {FoldedValue::Int, v.bool_val ? 1 : 0, false};
+            }
+        } else if (k == 0) {
+            v = {FoldedValue::Int, 0, false};
+        } else if (vals[k - 1].kind == FoldedValue::Int
+                   && vals[k - 1].int_val
+                          != std::numeric_limits<std::int64_t>::max()) {
+            v = {FoldedValue::Int, vals[k - 1].int_val + 1, false};
+        }
+        if (v.kind != FoldedValue::Int) v = {};
+        vals.push_back(v);
+    }
+    return vals;
+}
+
+// n1-r2 (F1) — the folded list, memoised per EnumDecl. Without it
+// every read outside a list fold refolded the list PREFIX, so a list
+// whose initialisers read OTHER enums' lists (or were read enumerator
+// by enumerator) paid O(n) per read, and — before the sibling-pin arm
+// in `eval` — a QUALIFIED sibling (`A1 = E::A0 + 1`) restarted the
+// prefix fold from inside the fold: T(k) = 2^k. The key is the
+// EnumDecl node by identity (`NodeKey`: address + serial, so a
+// recycled address never hits a stale entry) and the leg; an
+// instance copy of an enum is a distinct node and gets its own entry.
+// `in_progress` makes a re-entry into the SAME list (a cycle through a
+// mis-pinned name — `enum E { A = F::X }; enum F { X = E::A };`)
+// answer None instead of recursing; each list is entered at depth 0
+// (a folded value never depends on the reader's depth).
+//
+// n1-r3 (F3) — what is kept, per ENTRY. An entry that folded to an
+// integer is final: the tree it was read from can only gain values
+// (substitution turns a dependent name into a value, a pin is added,
+// never taken back), and a folded integer never changes afterwards.
+// An entry that did NOT fold (`None`) is NOT final — it can be an
+// unfinished tree (an instance copy read before its substitution /
+// pinning), so a later read must evaluate it again; only the None
+// entries are, the integers come from the memo. A None is kept for
+// exactly ONE OUTERMOST list fold (`none_read`): every list a single
+// read reaches is folded at most once in that read, however many
+// times its initialisers name it (before this, a list with ONE
+// enumerator that does not fold — `C = f()` — was refolded in full at
+// every read, and each refold re-read the incomplete lists it names:
+// a chain of 15 such lists with 3 qualified reads each took 56 s).
+// Nothing mutates the tree inside one read — the fold is a pure
+// function of it — so a None kept within the read can never hide a
+// value that substitution produced; the next outermost read starts a
+// fresh `none_read` and evaluates every None again.
+struct EnumListMemo {
+    std::vector<FoldedValue> vals;
+    std::uint64_t none_read = 0;   // the outermost read that computed vals
+    bool in_progress = false;
+    bool complete = false;
+};
+std::unordered_map<NodeKey, EnumListMemo, NodeKeyHash>&
+enum_list_memo(EnumLeg leg) {
+    static std::unordered_map<NodeKey, EnumListMemo, NodeKeyHash> memo[2];
+    return memo[leg == EnumLeg::Any ? 1 : 0];
+}
+// The outermost-read counter and the nesting of list folds under it
+// (0 = no list fold running: the next one is an outermost read).
+std::uint64_t g_enum_outer_read = 0;
+int g_enum_list_nesting = 0;
+
+// The folded values of every enumerator of `decl` (`es` = its
+// enumerators), through the memo above; empty on a re-entry.
+std::vector<FoldedValue> folded_enumerator_list(
+    const Node& decl, const std::vector<const Node*>& es, EnumLeg leg) {
+    auto& memo = enum_list_memo(leg);
+    const NodeKey key(&decl);
+    std::vector<FoldedValue> prior;
+    {
+        auto it = memo.find(key);
+        if (it != memo.end()) {
+            const EnumListMemo& m = it->second;
+            if (m.in_progress) return {};
+            if (m.complete) return m.vals;
+            if (g_enum_list_nesting > 0 && m.none_read == g_enum_outer_read
+                && m.vals.size() == es.size()) {
+                return m.vals;   // already folded in THIS read
+            }
+            prior = m.vals;
+        }
+    }
+    if (g_enum_list_nesting == 0) ++g_enum_outer_read;
+    const std::uint64_t read = g_enum_outer_read;
+    memo[key].in_progress = true;
+    struct Nest {
+        Nest() { ++g_enum_list_nesting; }
+        ~Nest() { --g_enum_list_nesting; }
+    };
+    std::vector<FoldedValue> vals;
+    {
+        Nest nest;
+        vals = fold_enumerator_list(es, es.size(), 0, leg,
+                                    prior.empty() ? nullptr : &prior);
+    }
+    bool complete = true;
+    for (const FoldedValue& v : vals) {
+        if (v.kind != FoldedValue::Int) { complete = false; break; }
+    }
+    EnumListMemo& m = memo[key];   // `memo` may have rehashed
+    m.in_progress = false;
+    m.complete = complete;
+    m.none_read = read;
+    m.vals = vals;
+    return vals;
+}
+
+FoldedValue folded_enumerator_at(const Node& decl,
+                                 const std::vector<const Node*>& es,
+                                 std::size_t idx, EnumLeg leg) {
+    auto& memo = enum_list_memo(leg);
+    auto it = memo.find(NodeKey(&decl));
+    if (it != memo.end() && !it->second.in_progress
+        && idx < it->second.vals.size()
+        && it->second.vals[idx].kind == FoldedValue::Int) {
+        return it->second.vals[idx];   // an integer entry is final
+    }
+    const std::vector<FoldedValue> vals =
+        folded_enumerator_list(decl, es, leg);
+    return idx < vals.size() ? vals[idx] : FoldedValue{};
+}
+
+// The value of enumerator `en` of EnumDecl `decl`, or None.
+FoldedValue fold_enumerator_in(const Node& decl, const Node& en, int depth,
+                               EnumLeg leg) {
+    const std::vector<const Node*> es = enumerators_of(decl);
     std::size_t idx = es.size();
     for (std::size_t i = 0; i < es.size(); ++i) {
-        if (es[i] == en) { idx = i; break; }
+        if (es[i] == &en) { idx = i; break; }
     }
     if (idx == es.size()) {
         // The pin reaches an enumerator of a DIFFERENT copy of the enum
-        // (a primary's, a C-2 residue): its `sizeof(T)` cannot fold
-        // here and guessing would fabricate a value. Refuse.
-        const Node* init = explicit_init(*en);
+        // (a primary's, a C-2 residue): only its own explicit
+        // initialiser can answer, and guessing would fabricate a value.
+        const Node* init = enumerator_init(en);
         if (!init) return {};
-        const FoldedValue v = eval(*init, depth + 1);
+        EvalCtx ctx;
+        ctx.leg = leg;
+        const FoldedValue v = eval(*init, depth + 1, ctx);
         if (v.kind == FoldedValue::Int) return v;
         if (v.kind == FoldedValue::Bool) {
             return {FoldedValue::Int, v.bool_val ? 1 : 0, false};
         }
         return {};
     }
-    std::size_t j = idx;
-    const Node* init = nullptr;
-    while (true) {
-        init = explicit_init(*es[j]);
-        if (init || j == 0) break;
-        --j;
+    return folded_enumerator_at(decl, es, idx, leg);
+}
+
+// C-4 rule (b), review note N1. The value of an enumerator IN THIS
+// INSTANCE, folded through the ONE folder. `Declaration` carries no
+// value field (n1): a value filled at scope-build time is computed
+// BEFORE any substitution, so for `enum : int { k = sizeof(T) * 2, m
+// };` it read `m == 1` in EVERY instance — `Arr<m>` would be filed as
+// the single plausible key `Arr<1>` (true values 9 and 3), a fabricated
+// literal `materialize_one`'s refusal can never catch. When any link of
+// the chain cannot fold, this returns nothing and the loud refusal
+// fires instead.
+FoldedValue fold_enumerator(const Declaration& ed, int depth, EnumLeg leg) {
+    const Node* en = ed.ast_node;
+    const Node* decl = ed.enum_decl_node;
+    if (!en || en->kind != NodeKind::Enumerator || !decl) return {};
+    if (leg == EnumLeg::PerInstanceOnly) {
+        // PER-INSTANCE enumerators only. A namespace-scope enum names
+        // one value program-wide, so its name is already a stable key
+        // component and folding it CHANGES an existing key spelling — a
+        // whole-program hazard (#1040). Measured: folding
+        // `subrange_kind::sized` re-spells `subrange<…,
+        // subrange_kind::sized>` as `subrange<…, 1>`, which files a
+        // second decoy beside the first and gains two Placeholders in
+        // `subrange::next` / `::prev`. Only an enum declared inside a
+        // template has a different value per instance, which is the
+        // whole reason [temp.type]/1 needs the value here.
+        const Scope* home = ed.owning_scope;
+        if (!home || !scope_pred::is_class(home)) return {};
+        if (!scope_inside_template(home)
+            && !(home->owning_decl && home->owning_decl->is_specialization)) {
+            return {};
+        }
     }
-    std::int64_t base = 0;
-    if (init) {
-        const FoldedValue v = eval(*init, depth + 1);
-        if (v.kind == FoldedValue::Int)       base = v.int_val;
-        else if (v.kind == FoldedValue::Bool) base = v.bool_val ? 1 : 0;
-        else                                  return {};   // -> loud refusal
-    }
-    return {FoldedValue::Int,
-            base + static_cast<std::int64_t>(idx - j), false};
+    return fold_enumerator_in(*decl, *en, depth, leg);
 }
 
 // The Declaration behind a name that denotes an ENUMERATOR, or null.
@@ -293,10 +506,22 @@ std::int64_t narrow_to_builtin(std::int64_t v, const Node& t) {
 // Well-formed code never nests constant initializers this deep.
 constexpr int kMaxNameFoldDepth = 32;
 
-FoldedValue eval(const Node& expr, int depth) {
+FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
     switch (expr.kind) {
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
+            // An earlier enumerator of the list being folded (EvalCtx).
+            if (expr.kind == NodeKind::NameRef && ctx.siblings
+                && ctx.sibling_vals && !expr.text.empty()) {
+                for (std::size_t k = ctx.declared; k-- > 0;) {
+                    const Node* sib = (*ctx.siblings)[k];
+                    if (sib && !sib->children.empty() && sib->children[0]
+                        && sib->children[0]->kind == NodeKind::NameRef
+                        && sib->children[0]->text == expr.text) {
+                        return (*ctx.sibling_vals)[k];
+                    }
+                }
+            }
             // #1186 — [temp.type]/1: two template-ids name the same
             // entity iff their non-type arguments have IDENTICAL
             // VALUES, so the name of an integral constant object is a
@@ -316,6 +541,29 @@ FoldedValue eval(const Node& expr, int depth) {
             // an integral constant expression once converted, and the
             // key needs the same number either way.
             if (const Declaration* ed = enumerator_decl(expr)) {
+                // n1-r2 — a name PINNED to an enumerator of the list
+                // being folded (a QUALIFIED sibling, `E::A0`, `S::K`,
+                // which the by-name arm above does not read) answers
+                // from that list: its value was computed already
+                // (F1 — refolding it here restarted the list fold,
+                // exponentially). A pin to the one being declared or a
+                // LATER one is REFUSED (F2): [basic.scope.pdecl]/3 —
+                // an enumerator is declared after its definition, so
+                // `A = B` in `enum { A = B, B = 1 }` cannot name that
+                // `B`; the resolver pins it there anyway (it ignores
+                // the point of declaration), and folding the later
+                // value would be a guess — no value, loud instead.
+                if (ctx.siblings && ctx.sibling_vals) {
+                    const std::vector<const Node*>& sibs = *ctx.siblings;
+                    for (std::size_t k = 0; k < sibs.size(); ++k) {
+                        if (sibs[k] != ed->ast_node) continue;
+                        if (k < ctx.declared
+                            && k < ctx.sibling_vals->size()) {
+                            return (*ctx.sibling_vals)[k];
+                        }
+                        return {};
+                    }
+                }
                 // Prefer the enumerator's OWN initialiser over
                 // scope-builder's `enumerator_value`: that field is
                 // filled at scope-build time, which is before any
@@ -326,13 +574,15 @@ FoldedValue eval(const Node& expr, int depth) {
                 // ONE `Arr<0>`, which is the collision, not the fix).
                 // Only an enumerator with no explicit initialiser
                 // (the implicit 0/previous+1 form) reads the field.
-                return fold_enumerator(*ed, depth);
+                return fold_enumerator(*ed, depth, ctx.leg);
             }
             const Node* type = integral_object_type(expr);
             if (!type) return {};
             const Node* init = constant_var_initializer(expr);
             if (!init) return {};
-            const FoldedValue v = eval(*init, depth + 1);
+            EvalCtx fresh;
+            fresh.leg = ctx.leg;
+            const FoldedValue v = eval(*init, depth + 1, fresh);
             if (type->keyword_id == KeywordId::Bool) {
                 if (v.kind == FoldedValue::Bool) return v;
                 if (v.kind == FoldedValue::Int) {
@@ -392,7 +642,7 @@ FoldedValue eval(const Node& expr, int depth) {
                 t = t->children[0].get();
             }
             if (!t || t->kind != NodeKind::BuiltinType) return {};
-            const FoldedValue v = eval(*expr.children[1], depth);
+            const FoldedValue v = eval(*expr.children[1], depth, ctx);
             std::int64_t raw = 0;
             if (v.kind == FoldedValue::Int)       raw = v.int_val;
             else if (v.kind == FoldedValue::Bool) raw = v.bool_val ? 1 : 0;
@@ -417,20 +667,22 @@ FoldedValue eval(const Node& expr, int depth) {
         }
         case NodeKind::IntegerLit:
             return {FoldedValue::Int, expr.int_value, false};
+        case NodeKind::CharLit:
+            return eval_char_literal(expr);
         case NodeKind::BoolLit:
             return {FoldedValue::Bool, 0,
                     expr.keyword_id == KeywordId::True};
         case NodeKind::ParenExpr:
             return expr.children.empty() ? FoldedValue{}
-                                          : eval(*expr.children[0], depth);
+                                          : eval(*expr.children[0], depth, ctx);
         case NodeKind::BinaryOp:
             if (expr.children.size() != 2) return {};
             return eval_binary(expr,
-                               eval(*expr.children[0], depth),
-                               eval(*expr.children[1], depth));
+                               eval(*expr.children[0], depth, ctx),
+                               eval(*expr.children[1], depth, ctx));
         case NodeKind::UnaryOp:
             if (expr.children.empty()) return {};
-            return eval_unary(expr, eval(*expr.children[0], depth));
+            return eval_unary(expr, eval(*expr.children[0], depth, ctx));
         case NodeKind::TernaryExpr: {
             // Only the SELECTED branch is evaluated, per [expr.const].
             // That is load-bearing rather than an optimisation: the
@@ -438,12 +690,12 @@ FoldedValue eval(const Node& expr, int depth) {
             // terminates precisely because the unfoldable arm is the
             // one not taken.
             if (expr.children.size() != 3) return {};
-            const FoldedValue c = eval(*expr.children[0], depth);
+            const FoldedValue c = eval(*expr.children[0], depth, ctx);
             bool taken = false;
             if (c.kind == FoldedValue::Bool)      taken = c.bool_val;
             else if (c.kind == FoldedValue::Int)  taken = c.int_val != 0;
             else                                  return {};
-            return eval(*expr.children[taken ? 1 : 2], depth);
+            return eval(*expr.children[taken ? 1 : 2], depth, ctx);
         }
         default:
             return {};
@@ -467,11 +719,6 @@ NodePtr make_bool_lit(bool v, const Node& src) {
     n->start_loc = src.start_loc;
     n->end_loc = src.end_loc;
     return n;
-}
-
-bool is_literal(const Node& n) {
-    return n.kind == NodeKind::IntegerLit
-        || n.kind == NodeKind::BoolLit;
 }
 
 }  // namespace
@@ -526,6 +773,30 @@ NodePtr try_fold_constant(const Node& expr) {
     return nullptr;
 }
 
+bool is_template_arg_literal(const Node& arg) {
+    return arg.kind == NodeKind::IntegerLit
+        || arg.kind == NodeKind::BoolLit
+        || arg.kind == NodeKind::CharLit
+        || arg.kind == NodeKind::FloatLit;
+}
+
+NodePtr fold_template_arg(const Node& arg) {
+    if (is_template_arg_literal(arg)) return nullptr;
+    return try_fold_constant(arg);
+}
+
+void reset_fold_constants_process_state() {
+    enum_list_memo(EnumLeg::PerInstanceOnly).clear();
+    enum_list_memo(EnumLeg::Any).clear();
+}
+
+std::optional<std::int64_t> enumerator_value(const Declaration& d) {
+    if (d.kind != DeclKind::Enumerator) return std::nullopt;
+    const FoldedValue v = fold_enumerator(d, 0, EnumLeg::Any);
+    if (v.kind != FoldedValue::Int) return std::nullopt;
+    return v.int_val;
+}
+
 const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
     if (ed.kind != NodeKind::EnumDecl) return nullptr;
     const ast_helpers::EnumDeclParts parts = ast_helpers::enum_decl_parts(ed);
@@ -556,39 +827,25 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
     // min / max against each type's range is the same test as the
     // [dcl.enum]/8 value range: every candidate's range is a full
     // bit-width range. A value that does not fold is NOT guessed.
+    // The values come from the ONE enumerator fold (`enumerator_value`
+    // reads the same list), so an initialiser naming a sibling
+    // (`B = A | 1`) or a constant (`C = kBase + 1`) counts here too.
+    const std::vector<const Node*> es = enumerators_of(ed);
+    const std::vector<FoldedValue> vals =
+        folded_enumerator_list(ed, es, EnumLeg::Any);
+    if (vals.size() != es.size()) return nullptr;   // a re-entry
     std::int64_t lo = 0, hi = 0;
     bool any = false;
-    std::int64_t running = 0;
-    // `running` is the implicit value of the NEXT enumerator (the previous
-    // one + 1, [dcl.enum]/2). When the previous value is INT64_MAX that
-    // successor is not representable here — an implicit follower is then
-    // refused (no guess) instead of overflowing the compiler's own
-    // arithmetic (review note of the 2026-09-24 landing).
-    bool next_unrepresentable = false;
-    for (std::size_t k = parts.first_enumerator; k < ed.children.size();
-         ++k) {
-        const Node* e = ed.children[k].get();
-        if (!e || e->kind != NodeKind::Enumerator) continue;
-        std::int64_t v = running;
-        if (!(e->children.size() >= 2 && e->children[1])
-            && next_unrepresentable) {
+    for (std::size_t k = 0; k < es.size(); ++k) {
+        // A literal above INT64_MAX (`0xFFFFFFFFFFFFFFFF`) is stored
+        // wrapped negative (ast.cpp): its value is not representable
+        // here, so refuse rather than read it as -1.
+        const Node* init = enumerator_init(*es[k]);
+        if (init && init->kind == NodeKind::IntegerLit && init->int_value < 0) {
             return nullptr;
         }
-        if (e->children.size() >= 2 && e->children[1]) {
-            // A literal above INT64_MAX (`0xFFFFFFFFFFFFFFFF`) is stored
-            // wrapped negative (ast.cpp): its value is not representable
-            // here, so refuse rather than read it as -1.
-            if (e->children[1]->kind == NodeKind::IntegerLit
-                && e->children[1]->int_value < 0) {
-                return nullptr;
-            }
-            const FoldedValue f = eval(*e->children[1]);
-            if (f.kind == FoldedValue::Int)       v = f.int_val;
-            else if (f.kind == FoldedValue::Bool) v = f.bool_val ? 1 : 0;
-            else return nullptr;
-        }
-        next_unrepresentable = (v == std::numeric_limits<std::int64_t>::max());
-        if (!next_unrepresentable) running = v + 1;
+        if (vals[k].kind != FoldedValue::Int) return nullptr;
+        const std::int64_t v = vals[k].int_val;
         if (!any || v < lo) lo = v;
         if (!any || v > hi) hi = v;
         any = true;
@@ -602,6 +859,57 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
     if (lo >= 0 && hi <= kU32Max) return builtin(true, 0);
     // `long` is 64-bit here (sizeof_of_type): every int64 value fits.
     return builtin(false, kTypeModLong);
+}
+
+const Node* underlying_type_intrinsic_arg(const Node& n) {
+    if (n.kind != NodeKind::TemplateId || n.children.size() < 2) return nullptr;
+    const Node* head = n.children[0].get();
+    const Node* args = n.children[1].get();
+    if (!head || head->kind != NodeKind::NameRef
+        || head->text != "__underlying_type") {
+        return nullptr;
+    }
+    if (!args || args->kind != NodeKind::TemplateArgList
+        || args->children.size() != 1 || !args->children[0]) {
+        return nullptr;
+    }
+    return args->children[0].get();
+}
+
+NodePtr underlying_type_for(const Node& type) {
+    // The enumeration the node names: `const E` / `volatile E` peel to
+    // E (cv is not part of the underlying type), and a pinned alias of
+    // an enum (`using XA = XE;`, `typedef BigE BA;`) to its target —
+    // bounded, because an alias chain is data (the one backstop).
+    const Node* t = &type;
+    const Declaration* d = nullptr;
+    for (int hop = 0; t && hop < kArgReductionBackstop; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (!t) return nullptr;
+        d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName
+            && !t->children.empty() && t->children.back()) {
+            d = t->children.back()->resolved_decl;
+        }
+        // An alias is filed as a Type (or TypeAlias) Declaration over
+        // its UsingAliasDecl / TypedefDecl (scope_builder).
+        const Node* tgt = (d && d->ast_node)
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (!tgt) break;
+        t = tgt;
+        d = nullptr;
+    }
+    if (!d || d->kind != DeclKind::Type || !d->ast_node
+        || d->ast_node->kind != NodeKind::EnumDecl) {
+        return nullptr;
+    }
+    NodePtr storage;
+    const Node* u = enum_underlying_type(*d->ast_node, storage);
+    if (!u) return nullptr;
+    NodePtr out = storage ? std::move(storage) : deep_copy(*u);
+    out->start_loc = type.start_loc;
+    out->end_loc = type.end_loc;
+    return out;
 }
 
 bool explicit_condition_is_false(const Node& arg) {
@@ -822,8 +1130,7 @@ void fold_template_arg_constants(Node& n) {
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             Node& arg = *n.children[i];
-            if (is_literal(arg)) continue;
-            if (auto folded = try_fold_constant(arg)) {
+            if (auto folded = fold_template_arg(arg)) {
                 n.children[i] = std::move(folded);
             }
         }
@@ -1354,9 +1661,9 @@ bool fold_template_arg_constants_with_backend(Node& n,
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             Node& arg = *n.children[i];
-            if (is_literal(arg)) continue;
+            if (is_template_arg_literal(arg)) continue;
             // Cheap path first — pure-literal arithmetic.
-            if (auto folded = try_fold_constant(arg)) {
+            if (auto folded = fold_template_arg(arg)) {
                 n.children[i] = std::move(folded);
                 changed = true;
                 continue;
@@ -1396,7 +1703,7 @@ bool fold_instance_args_rec(Node& n, ir::Module& module,
     bool changed = false;
     if (n.kind == NodeKind::TemplateArgList) {
         for (auto& slot : n.children) {
-            if (!slot || is_literal(*slot)) {
+            if (!slot || is_template_arg_literal(*slot)) {
                 continue;
             }
             Diagnostics unused;

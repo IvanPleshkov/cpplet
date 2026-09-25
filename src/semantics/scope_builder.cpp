@@ -2991,37 +2991,20 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     }
                 }
             }
-            // Compute enumerator values in declaration order. Explicit
-            // `= N` initialisers feed the next default; absent ones
-            // increment from the previous sibling (or 0 at the head).
-            // Only IntegerLit + simple `-IntegerLit` UnaryOps fold here
-            // — full constexpr evaluation defers to later passes, and
-            // any enumerator with a more complex init keeps the
-            // running counter going from its declared position (the
-            // value field stays at the running default).
-            std::int64_t running = 0;
+            // Register the enumerators. Their VALUES are not computed
+            // here: scope-build runs before substitution and before
+            // names are pinned, so a fold here could only guess for
+            // `sizeof(T)` / `A << 1` / `kBase + 1`. Every reader asks
+            // `semantics::enumerator_value` (fold_constants.h) instead
+            // (n1, #1607).
             for (std::size_t k = first_enumerator; k < node.children.size(); ++k) {
                 const Node& e = *node.children[k];
                 if (e.kind != NodeKind::Enumerator || e.children.empty()) continue;
                 const std::string_view en = name_of(*e.children[0], st);
                 if (en.empty()) continue;
-                std::int64_t value = running;
-                if (e.children.size() >= 2 && e.children[1]) {
-                    const Node* init = e.children[1].get();
-                    if (init->kind == NodeKind::IntegerLit) {
-                        value = init->int_value;
-                    } else if (init->kind == NodeKind::UnaryOp
-                                && init->punct_id == PunctuatorId::Minus
-                                && !init->children.empty()
-                                && init->children[0]->kind == NodeKind::IntegerLit) {
-                        value = -init->children[0]->int_value;
-                    }
-                }
-                running = value + 1;
                 Declaration* d = st.make_declaration(en, DeclKind::Enumerator,
                                                      enumerator_scope, &e);
                 d->location = e.start_loc;
-                d->enumerator_value = value;
                 d->enum_decl_node = &node;
                 d->enum_type_decl = enum_type_decl;
                 // Unscoped enum: the enumerator is *also* reachable as
@@ -3033,7 +3016,6 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     Declaration* qd = st.make_declaration(
                         en, DeclKind::Enumerator, enum_scope, &e);
                     qd->location = e.start_loc;
-                    qd->enumerator_value = value;
                     qd->enum_decl_node = &node;
                     qd->enum_type_decl = enum_type_decl;
                 }

@@ -193,15 +193,13 @@ struct Declaration {
     // `introduced_scope` because the result-name's lookup window is
     // restricted to the cond expression — not the function body.
     Scope* contract_post_scope = nullptr;
-    // For `DeclKind::Enumerator`, the integer value of the enumerator.
-    // Populated by scope-builder when the EnumDecl is processed:
-    // explicit initialisers are evaluated for IntegerLit-style values
-    // (recognising simple `-N` UnaryOp wrappers too); enumerators
-    // without an explicit value increment from the previous sibling
-    // (or 0 for the first). cpplet doesn't run a full constexpr
-    // evaluator at scope-build time, so non-literal initialisers fall
-    // back to 0 — a known precision gap for complex enums.
-    std::int64_t enumerator_value = 0;
+    // For `DeclKind::Enumerator` there is NO stored value (n1, #1607):
+    // the one that lived here was filled at scope-build time — before
+    // any substitution and before names are pinned — by a literal-only
+    // fold, so `enum { K = sizeof(T) }` read 0 in every instance and
+    // `enum { A = 1 << 3, B }` read A == 0, B == 1, silently. The value
+    // is ASKED of `semantics::enumerator_value` (fold_constants.h), the
+    // one folder, which answers "no value" instead of guessing.
     // For `DeclKind::Enumerator`, the EnumDecl node that declares it.
     // Recorded eagerly by scope-builder because an *unscoped* enum
     // drops its enumerators straight into the enclosing scope, so the
@@ -352,7 +350,7 @@ void remap_declaration_links(Declaration& d, const Declaration& src,
     // own src/ lays the struct out over its own std/, so the number
     // means nothing there and the check is compiled out.
 #if defined(__clang__) || defined(__GNUC__)
-    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 392,
+    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 384,
                   "Declaration changed: map its new link fields in "
                   "remap_declaration_links, then update this size");
 #endif

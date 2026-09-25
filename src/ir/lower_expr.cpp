@@ -65,20 +65,22 @@ static std::uint8_t const_int_bits(std::int64_t value, bool is_unsigned) {
 // enum arm and deduce.cpp's [conv.prom] promotion also read): `UA` of
 // `enum UL : unsigned long` is an `unsigned long`, so `sizeof(UA + 1)`
 // is 8 and `UA * 2` stays unsigned; `enum : u64 { K = 5 }` makes `K` a
-// u64. A storage NARROWER than int keeps the width-fit int: every
-// arithmetic use promotes it to `int` anyway ([conv.prom]), and a
-// narrow IntConst would change what every such use lowers to. No
-// answer (values that do not fold) keeps the width-fit int (#442).
-TypePtr Lowerer::enumerator_type(const Declaration& d) {
-    TypePtr fit = module_->types.int_t(
-        const_int_bits(d.enumerator_value, false), true);
+// u64. A storage NARROWER than int is kept too ([dcl.enum]/5: after
+// the closing brace an enumerator's type is its enumeration's, whose
+// size is the underlying type's — `sizeof(XC)` of `enum XE : char` is
+// 1); an arithmetic use promotes it to `int` exactly as it promotes a
+// `char` variable ([conv.prom], `usual_arith_type`). No answer (values
+// that do not fold) keeps the width-fit int (#442). `value` is the
+// enumerator's `semantics::enumerator_value`.
+TypePtr Lowerer::enumerator_type(const Declaration& d, std::int64_t value) {
+    TypePtr fit = module_->types.int_t(const_int_bits(value, false), true);
     if (!d.enum_decl_node) return fit;
     NodePtr storage;
     const Node* under =
         semantics::enum_underlying_type(*d.enum_decl_node, storage);
     if (!under) return fit;
     TypePtr ut = lower_type(*under);
-    if (!ut || ut->kind != TypeKind::Int || ut->int_.bits < 32) return fit;
+    if (!ut || ut->kind != TypeKind::Int) return fit;
     return ut;
 }
 
@@ -2098,7 +2100,7 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             // `E::Cap`. CB-239.
             if (expr.resolved_decl
                 && expr.resolved_decl->kind == DeclKind::Enumerator) {
-                return expr.resolved_decl->enumerator_value;
+                return semantics::enumerator_value(*expr.resolved_decl);
             }
             // Bound to a Variable that is usable in a constant
             // expression (a `constexpr` one, or a `const` one — see
@@ -2132,10 +2134,10 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             const Declaration* d = leaf.resolved_decl
                 ? leaf.resolved_decl : expr.resolved_decl;
             if (!d) return std::nullopt;
-            // CB-87: `E::A` where E is an enum class. Enumerators
-            // expose their declared value via `enumerator_value`.
+            // CB-87: `E::A` where E is an enum class. The value is
+            // the one enumerator fold's (n1).
             if (d->kind == DeclKind::Enumerator) {
-                return d->enumerator_value;
+                return semantics::enumerator_value(*d);
             }
             if (!decl_usable_in_constant_expr(*d)) return std::nullopt;
             const Node& vd = *d->ast_node;
@@ -2417,11 +2419,15 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
     if (res.candidates.size() == 1) {
         const Declaration* d = res.candidates.front();
         if (d->kind == DeclKind::Enumerator) {
-            // Enumerator-as-expression: scope-builder folded the
-            // value at registration time.
+            // Enumerator-as-expression: the ONE enumerator fold (n1).
+            // No value (an initialiser that does not fold) is loud —
+            // never the 0 the old scope-build field read (#1607).
+            const std::optional<std::int64_t> v =
+                semantics::enumerator_value(*d);
+            if (!v) return placeholder(n, "enumerator: value does not fold");
             auto out = make_node(IrKind::IntConst, n);
-            out->int_value = d->enumerator_value;
-            out->type = enumerator_type(*d);
+            out->int_value = *v;
+            out->type = enumerator_type(*d, *v);
             return out;
         }
         if (d->kind == DeclKind::Variable) {
@@ -2990,9 +2996,11 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     }
     if (!d) return placeholder(n, "qualified-name: unresolved");
     if (d->kind == DeclKind::Enumerator) {
+        const std::optional<std::int64_t> v = semantics::enumerator_value(*d);
+        if (!v) return placeholder(n, "enumerator: value does not fold");
         auto out = make_node(IrKind::IntConst, n);
-        out->int_value = d->enumerator_value;
-        out->type = enumerator_type(*d);
+        out->int_value = *v;
+        out->type = enumerator_type(*d, *v);
         return out;
     }
     // Constexpr / const variable with a simple literal

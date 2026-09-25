@@ -1,0 +1,16 @@
+// n1-r2 (F2): ILL-FORMED — at A's initialiser the enumerator B is not
+// declared yet ([basic.scope.pdecl]/3: an enumerator's point of
+// declaration is after its enumerator-definition), and no other B
+// exists. The resolver pins `B` to the LATER enumerator anyway (a
+// pre-existing point-of-declaration bug), and the round-1 fold read
+// that later value (A == 1, silently); before round 1 the scope-build
+// fold read A == 0, silently. The fold now refuses a pin to the
+// enumerator being declared or a later one, so the read is LOUD:
+// Placeholder "enumerator: value does not fold" (exit 1). clang
+// rejects the program ("use of undeclared identifier 'B'").
+enum E { A = B, B = 1 };
+int main() {
+    if (A == 0) return 50;   // 50: the pre-n1 silent 0
+    if (A == 1) return 51;   // 51: the round-1 silent later-sibling read
+    return 52;
+}

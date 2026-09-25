@@ -1,0 +1,15 @@
+enum F { FA = 1 << 3, FB = FA + 1, FC = sizeof(int) * 2, FD };
+constexpr int base = 5;
+enum G { GA = base + 1, GB = FA | 1 };
+int main() {
+    if (FA != 8) return 50;       // 50: shift init
+    if (FB != 9) return 51;       // 51: init referencing sibling
+    if (FC != 8) return 52;       // 52: sizeof init
+    if (FD != 9) return 53;       // 53: successor of non-literal
+    if (GA != 6) return 54;       // 54: constexpr var init
+    if (GB != 9) return 55;       // 55: another enum's enumerator
+    int a[FA];
+    if (sizeof(a) != 32) return 56; // 56: array bound
+    switch (9) { case FD: break; default: return 57; } // 57: case label
+    return 42;
+}

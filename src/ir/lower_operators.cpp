@@ -2052,6 +2052,21 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     if (op == UnOp::LogicalNot && operand) {
         operand = contextual_to_bool(std::move(operand), *n.children[0]);
     }
+    // [expr.unary.op]/8, /10: the operand of unary `-` / `~` undergoes
+    // integral promotion and the result has the PROMOTED type — `-c`
+    // of a `char`, `~e` of an `enum : unsigned char` enumerator, `-b`
+    // of a `bool` are `int` (sizeof 4, no 8-bit wrap). The operand kept
+    // its own narrow type here, so `sizeof(-c)` read 1 (n1).
+    if ((op == UnOp::Neg || op == UnOp::BitNot) && operand && operand->type
+        && (operand->type->kind == TypeKind::Bool
+            || (operand->type->kind == TypeKind::Int
+                && operand->type->int_.bits < 32))) {
+        auto cv = make_node(IrKind::Convert, n);
+        cv->type = usual_arith_type(module_->types, operand->type,
+                                    operand->type);
+        cv->children.push_back(std::move(operand));
+        operand = std::move(cv);
+    }
     if (operand) {
         // AddrOf: result is `pointer-to-operand`. Deref: result
         // is the pointee. Inc/dec keep the operand's type

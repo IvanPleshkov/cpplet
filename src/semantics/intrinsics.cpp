@@ -1009,8 +1009,9 @@ std::vector<const Declaration*> walk_class_members(
                 return inner->children.empty() ? nullptr
                                                 : inner->children[0].get();
             case NodeKind::EnumDecl:
-                return inner->children.empty() ? nullptr
-                                                : inner->children[0].get();
+                // The one layout reader: an unnamed `enum : u64 {…}`
+                // has no name slot — its first child is the base (n1).
+                return ast_helpers::enum_decl_parts(*inner).name;
             default:
                 return nullptr;
         }
@@ -1053,10 +1054,7 @@ std::vector<const Declaration*> own_enumerators(
                                  ? enm->introduced_scope
                                  : enm->owning_scope;
     if (!host_scope) return out;
-    const std::size_t first = (!ed.children.empty()
-                                && ed.children[0]
-                                && ed.children[0]->kind == NodeKind::NameRef)
-                                  ? 1 : 0;
+    const std::size_t first = ast_helpers::enum_decl_parts(ed).first_enumerator;
     for (std::size_t i = first; i < ed.children.size(); ++i) {
         const Node* e = ed.children[i].get();
         if (!e || e->kind != NodeKind::Enumerator || e->children.empty()) continue;
@@ -3889,6 +3887,15 @@ void walk(Node& node, SymbolTable& st,
                 if (extended.empty() && here_aliases) extended = *here_aliases;
                 extended.push_back({name_n->text, target_n});
                 here_aliases = &extended;
+            }
+        }
+        // `__underlying_type<E>` naming a concrete enumeration → its
+        // underlying type (fold_constants.h `underlying_type_for`);
+        // a dependent argument is left for the instance walk.
+        if (const Node* arg = underlying_type_intrinsic_arg(*child)) {
+            if (NodePtr u = underlying_type_for(*arg)) {
+                node.children[i] = std::move(u);
+                continue;
             }
         }
         // `__make_integer_seq<Tmpl, T, N>` — rewrites the TemplateId

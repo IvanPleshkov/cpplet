@@ -4331,7 +4331,10 @@
           (ClassBody struct
             (UsingAliasDecl
               (NameRef type)
-              (BuiltinType int)))))
+              (TemplateId
+                (NameRef __underlying_type)
+                (TemplateArgList
+                  (NameRef T)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

@@ -633,7 +633,7 @@ NodePtr walk(const Node& subtree,
                 && arg->kind != NodeKind::ParenExpr) {
                 continue;
             }
-            if (NodePtr folded = semantics::try_fold_constant(*arg);
+            if (NodePtr folded = semantics::fold_template_arg(*arg);
                 folded && folded->kind == NodeKind::IntegerLit) {
                 arg = std::move(folded);
             }
@@ -900,6 +900,14 @@ NodePtr walk(const Node& subtree,
                 }
             }
         }
+    }
+
+    // `__underlying_type<E>` whose argument substitution just made
+    // concrete: reduce it here, so no instance body, member alias or
+    // key ever carries the intrinsic past the substitution that gave
+    // it its enum (fold_constants.h).
+    if (const Node* arg = semantics::underlying_type_intrinsic_arg(*out)) {
+        if (NodePtr u = semantics::underlying_type_for(*arg)) return u;
     }
 
     // SFINAE detector: a QualifiedName's qualifier slots must contain
