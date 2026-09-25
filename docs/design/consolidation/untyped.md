@@ -118,7 +118,11 @@ uninstantiated primaries and dependent-key instance bodies — **334 of 360**
 **(2)** the `va_list` C stubs (#877); **(3)** discarded-value expression
 statements and `(void)e`; **(4)** unevaluated operands (`sizeof`, `decltype`,
 `noexcept`, `requires`); **(5)** a node already under a Placeholder; **(6)**
-an all-literal operand pair — no class reachable, builtin op right regardless.
+an all-literal operand pair — no class reachable, builtin op right regardless. The
+census's own buckets since the C6 knob add two sink-derived ones:
+`after-error` (the TU's sink already holds an error, c6knob2) and
+`deferred-error` (the body's deferred lowering diagnostic is still pending
+after the flush — an unreached instance member, [temp.inst]/3; c8 r3 #1735).
 
 ## Migration
 

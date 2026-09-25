@@ -1,0 +1,25 @@
+// c8 r6 (#1735) — ILL-FORMED: a class is LIVE where an object of it is
+// CREATED (lower_internal.h `ReachWalker`), and a live class's vtable is
+// rooted — so an override whose body names the undefined `Bad<Box>::type`
+// is reported even when the object is reached only through a base.
+// (1) `D1<Box>` is a local, its override of the SECOND base is called
+//     through a `B2*`; (2) `D2<Box>` exists only as a thrown object,
+//     caught as `B&` and virtual-called. clang: error on both.
+template <class T> struct Bad;
+struct Box {};
+struct A { virtual int f() { return 1; } virtual ~A() {} int a = 1; };
+struct B2 { virtual int g() { return 2; } virtual ~B2() {} int b = 2; };
+template <class C> struct D1 : A, B2 {
+    int g() override { auto l = [] { typename Bad<C>::type* q = 0; return q != 0; }; (void)l; return 42; }
+};
+struct B { virtual int f() { return 1; } virtual ~B() {} };
+template <class C> struct D2 : B {
+    int f() override { auto l = [] { typename Bad<C>::type* q = 0; return q != 0; }; (void)l; return 42; }
+};
+int main() {
+    D1<Box> d;
+    B2* p = &d;
+    if (p->g() != 42) return 50;
+    try { throw D2<Box>(); } catch (B& b) { return b.f(); }
+    return 51;
+}

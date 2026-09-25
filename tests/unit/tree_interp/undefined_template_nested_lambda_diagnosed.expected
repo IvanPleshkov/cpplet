@@ -1,0 +1,2 @@
+<unknown>:13:33: error: implicit instantiation of undefined template 'Bad<int>'
+<unknown>:14:42: error: implicit instantiation of undefined template 'Bad<int>'

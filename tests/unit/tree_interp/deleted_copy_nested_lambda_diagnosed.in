@@ -1,0 +1,17 @@
+// c8 r3 (#1735) — ILL-FORMED, NON-template code: a NESTED lambda in main
+// (never invoked) copies a class whose copy constructor is DELETED. The
+// deleted-use report is deferred only inside an eagerly materialised
+// template-instance member; the owner walk must cross the enclosing
+// lambda's own scope, reach `main` and report a HARD error (round 2
+// deferred it under the inner `operator()` and swallowed it; the
+// program then RAN). clang: error.
+struct D { D() {} D(const D&) = delete; int v = 7; };
+int main() {
+    D a;
+    auto o = [&a] { auto i = [&a] { D b = a; return b.v; }; return 1; };
+    // c8 r4 — the same copy in a DISCARDED `if constexpr (false)` statement
+    // of main: outside a templated entity it is still fully checked
+    // ([stmt.if]/2) — a HARD error too (round 3 swallowed it; it RAN).
+    if constexpr (false) { auto l = [&a] { D b = a; return b.v; }; return l(); }
+    return o() == 1 ? 42 : 50;
+}

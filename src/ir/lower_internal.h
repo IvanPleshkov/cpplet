@@ -75,6 +75,65 @@ bool is_lvalue_kind(IrKind k);
 // exclusions.
 bool is_eagerly_materialised_instance_member(const Function* f);
 
+// c8 r4 (#1735) — THE reach walker, one for both consumers of the
+// predicate above: `Lowerer::flush_deferred_deleted_diags` (roots:
+// the entry + static-storage initialisers / destructors) and
+// `drop_unreferenced_instance_bodies` (roots: every body that can
+// still be NAMED). Seed with `root` / `root_tree`, then `run()`.
+//
+// INVARIANT: the reachable set OVER-approximates what runs from the
+// roots. The census's `deferred-error` bucket exempts a body only
+// because its pending diagnostic's owner is NOT in this set; an
+// under-reach would let an ill-formed body that RUNS escape both the
+// diagnostic and the census. Edges, each an over-approximation:
+//   * a tree: every `callee` (Call / VirtualCall / Construct / New /
+//     FuncAddr share the one field) over `children` AND `cleanup`
+//     (a Block's scope-exit destructor calls live only there);
+//   * a class is LIVE only where an object of it is CREATED: a
+//     reached constructor, a `Construct` / `Materialize` / `VarDecl`
+//     node of that type, a `New` of it, a `Throw` operand of it, a
+//     reached function's local (c8 r7: NOT its by-value parameter /
+//     return types — a function reached only through a live vtable
+//     creates neither; the call site's Construct / Materialize does),
+//     a global's type (the flush's `root_type`), and —
+//     transitively below — a live class's fields / bases / virtual
+//     bases. c8 r6: NEVER from an arbitrary node's type — an lvalue
+//     `*p` / `p->m` of class type names an object another edge
+//     created, so a class reached only through a pointer, a
+//     reference, `sizeof`, `decltype` or a template argument is NOT
+//     live and its vtable is never rooted ([temp.inst]/11);
+//     a live class makes its destructors, its vtable, its NSDMI trees
+//     and, transitively, its bases' / virtual bases' / class-typed
+//     fields' classes live (`run_complete_destruction` /
+//     `dynamic_method_lookup` enter those without a `callee` edge);
+//   * a `VirtualCall` reaches its static target (the `callee` edge)
+//     and, through LIVENESS alone, the overriders of it that can run:
+//     an override runs only through an object whose dynamic type is a
+//     live class derived from the target's, and that class's vtable —
+//     each slot "the most-derived override visible to this class"
+//     (ir.h `Class::vtable`) — is rooted when the class becomes live;
+//     a virtual destructor call likewise reaches the live classes'
+//     destructors. c8 r5: never by NAME across unrelated hierarchies —
+//     r4's by-name fan-out reached `H<Box>::f` for `a->f()` on an
+//     unrelated `A` and emitted a diagnostic [temp.inst]/3 forbids.
+class ReachWalker {
+public:
+    explicit ReachWalker(const Module& m);
+    void root(Function* f);
+    void root_tree(const IrNode* n);
+    void root_type(TypePtr t) { live_type(t); }
+    void run();
+    bool reached(const Function* f) const { return reached_.count(f) != 0; }
+private:
+    void tree(const IrNode& n);
+    void live_type(TypePtr t);
+    void live_class(const Class* c);
+
+    std::unordered_set<const Function*> reached_;
+    std::unordered_set<const Class*> live_;
+    std::vector<Function*> work_;
+};
+
 // The predicate `to_rvalue` uses to decide an expression is an lvalue
 // and therefore needs an `LValueToRValue` wrap. Shared with
 // `peel_lvalue_to_rvalue`, the exact inverse (#900).
@@ -4660,63 +4719,93 @@ private:
     // two copies: a body cpplet materialised eagerly is exactly the
     // body a deferral is about, and one that is never reached is
     // exactly the body [temp.inst]/3 says was never instantiated.
+    //
+    // c8 r2 (#1735) — a LAMBDA (or a local class) inside such a member
+    // is instantiated with it and only with it ([temp.inst]/3), but its
+    // closure class `__lambda_N` and that class's `operator()` carry
+    // neither tell. `eager_instance_owner` walks the entity out to its
+    // enclosing function through the closure's `lambda_enclosing` edge
+    // (scope_builder / instantiate stamp it) and asks the ONE predicate
+    // of THAT function; the deferred report is filed under the owner,
+    // so it fires exactly when the member that instantiates the lambda
+    // is called — whether or not the lambda itself is.
     bool lowering_error_defers() const {
-        return is_eagerly_materialised_instance_member(current_fn_);
+        return eager_instance_owner(current_fn_) != nullptr;
     }
+    // The function whose [temp.inst]/3 instantiation carries `f`'s body:
+    // `f` itself when it is an eagerly materialised instance member,
+    // else the nearest enclosing function (through closure / local-class
+    // scopes) that is one; null when there is none.
+    const Function* eager_instance_owner(const Function* f) const;
+    // The same walk from a SCOPE (a closure / local class's own scope,
+    // or the scope containing a function): the eagerly materialised
+    // instance member that owns it, or null. `*unknown` is set when the
+    // walk reached a function not collected yet (the class-field
+    // collector runs before `collect_functions`) — the caller then
+    // cannot tell and stays silent (one-sided).
+    const Function* eager_instance_owner_of_scope(const Scope* s,
+                                                  bool* unknown) const;
+    // c8 r2 — "is this class's definition instantiated only on use":
+    // a class-template instance (the predicate's own `<` tell on the
+    // canonical name) or a class owned — through closure / local-class
+    // scopes — by an eagerly materialised instance member, or one whose
+    // owner cannot be told yet.
+    bool class_definition_on_use(const Class* cls) const;
     void report_lowering_error(const DiagnosticLocation& loc,
                                std::string msg) {
-        if (lowering_error_defers()) {
-            deferred_deleted_diags_[current_fn_].push_back(
+        if (const Function* owner = eager_instance_owner(current_fn_)) {
+            deferred_deleted_diags_[owner].push_back(
                 DeferredDiag{loc, std::move(msg)});
             return;
         }
         diag_.error(loc, std::move(msg));
     }
 
-    static void collect_callees(const IrNode& n,
-                                std::vector<Function*>& out) {
-        if (n.callee) out.push_back(n.callee);
-        for (const auto& c : n.children) {
-            if (c) collect_callees(*c, out);
-        }
-    }
-
-    // Emit the deferred diagnostics whose member is actually called.
-    // The walk follows direct callee edges (`Call` / `VirtualCall` /
-    // `FuncAddr`) from `main` plus the global initialisers, so it
-    // UNDER-approximates: a member reached only through a virtual
-    // override stays silent. That is the one-sided direction — cpplet
-    // diagnostics never claim silence means validity.
+    // Emit the deferred diagnostics whose member is reached from what
+    // the program RUNS: `main` plus every static-storage initialiser
+    // and static-local destructor, through the ONE `ReachWalker`
+    // (above; `drop_unreferenced_instance_bodies` shares it). c8 r4:
+    // the walk OVER-approximates — cleanup destructor calls, a live
+    // class's destructors / vtable (every override that can run; r5:
+    // by liveness, never by name) / NSDMIs — because what stays pending is EXEMPT from the untyped
+    // census (`deferred-error`), so an under-reach would let a body
+    // that runs escape both.
     void flush_deferred_deleted_diags() {
         if (deferred_deleted_diags_.empty()) return;
-        std::unordered_set<const Function*> reached;
-        std::vector<Function*> work;
-        std::vector<Function*> callees;
-        auto push = [&](Function* f) {
-            if (f && reached.insert(f).second) work.push_back(f);
-        };
-        push(module_->entry);
+        ReachWalker walk(*module_);
+        walk.root(module_->entry);
         for (const auto& g : module_->globals) {
-            if (!g || !g->init) continue;
-            callees.clear();
-            collect_callees(*g->init, callees);
-            for (Function* c : callees) push(c);
+            if (!g) continue;
+            walk.root_tree(g->init.get());
+            walk.root_type(g->type);  // constructed + destroyed at exit
         }
-        while (!work.empty()) {
-            Function* f = work.back();
-            work.pop_back();
-            if (!f->body) continue;
-            callees.clear();
-            collect_callees(*f->body, callees);
-            for (Function* c : callees) push(c);
+        for (const auto& sd : module_->static_local_dtors) {
+            walk.root_tree(sd.stmt.get());
         }
+        walk.run();
         // Module order keeps the output deterministic.
         for (const auto& f : module_->functions) {
-            if (!f || !reached.count(f.get())) continue;
+            if (!f || !walk.reached(f.get())) continue;
             auto it = deferred_deleted_diags_.find(f.get());
             if (it == deferred_deleted_diags_.end()) continue;
             for (auto& d : it->second) diag_.error(d.loc, std::move(d.msg));
+            // Emitted: what is left in the map afterwards is exactly the
+            // PENDING set `has_pending_deferred_diag` reads (c8 r3).
+            deferred_deleted_diags_.erase(it);
         }
+    }
+
+    // c8 r3 (#1735) — after the flush: does `f`'s body carry a deferred
+    // diagnostic that never reached the sink (its owner is unreached,
+    // so [temp.inst]/3 says the body was never instantiated)? Asked for
+    // `f` itself (`eager_instance_owner`'s "cannot tell" fallback files
+    // under `f`) and for its owner as the census sees it now. Read by
+    // the untyped census's `deferred-error` bucket (lower_byval.cpp).
+    bool has_pending_deferred_diag(const Function* f) const {
+        if (deferred_deleted_diags_.empty() || !f) return false;
+        if (deferred_deleted_diags_.count(f)) return true;
+        const Function* owner = eager_instance_owner(f);
+        return owner && deferred_deleted_diags_.count(owner);
     }
 
     // =========================================================================

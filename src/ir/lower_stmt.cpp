@@ -3577,10 +3577,27 @@ bool Lowerer::class_is_incomplete(const Class* cls) const {
 // Returns the spelling of `X<args>` for the message, or null. One-sided:
 // any shape it cannot pin (a nested template-id, an alias, a dependent
 // argument, a head it cannot resolve) answers null.
+//
+// c8 (#1735) — the SAME predicate for every declared-type slot: the
+// written type is peeled through its declarators first (`*`, `&`, `&&`,
+// cv, array bound — none of them changes that NAMING `X<args>::m`
+// requires `X<args>` to be complete, [temp.inst]/1-2), and the head may
+// be namespace-qualified (`ns::X<args>::m`, which the parser folds as
+// `QualifiedName(TemplateId(QualifiedName(ns, X), args), m)`); every
+// qualifier component before `X` must be a namespace. The callers are
+// every slot that lowers a declared type: a local (`lower_var_decl`),
+// a parameter and a return type (`lower_bodies`, at the function's own
+// body), a data member of a non-template class (`lower_collect`).
 const std::string* Lowerer::undefined_template_member_head(const Node& type_node) {
     const Node* q = &type_node;
-    if (q->kind == NodeKind::QualifiedType && !q->children.empty() && q->children[0]) {
-        q = q->children[0].get();
+    for (;;) {
+        if ((q->kind == NodeKind::QualifiedType || q->kind == NodeKind::PointerType
+             || q->kind == NodeKind::ReferenceType || q->kind == NodeKind::ArrayType)
+            && !q->children.empty() && q->children[0]) {
+            q = q->children[0].get();
+            continue;
+        }
+        break;
     }
     if (q->kind != NodeKind::QualifiedName || q->children.size() != 2) return nullptr;
     const Node* tid = q->children[0].get();
@@ -3591,11 +3608,25 @@ const std::string* Lowerer::undefined_template_member_head(const Node& type_node
     }
     const Node* head = tid->children[0].get();
     const Node* args = tid->children[1].get();
-    if (!head || !args || head->kind != NodeKind::NameRef
-        || args->kind != NodeKind::TemplateArgList) {
+    if (!head || !args || args->kind != NodeKind::TemplateArgList) return nullptr;
+    const Declaration* d = nullptr;
+    if (head->kind == NodeKind::NameRef) {
+        d = head->resolved_decl;
+    } else if (head->kind == NodeKind::QualifiedName && head->children.size() >= 2) {
+        // `ns::X` — every component but the last names a namespace.
+        for (std::size_t i = 0; i + 1 < head->children.size(); ++i) {
+            const Node* c = head->children[i].get();
+            if (!c || c->kind != NodeKind::NameRef || !c->resolved_decl
+                || c->resolved_decl->kind != DeclKind::Namespace) {
+                return nullptr;
+            }
+        }
+        const Node* last = head->children.back().get();
+        if (!last || last->kind != NodeKind::NameRef) return nullptr;
+        d = last->resolved_decl ? last->resolved_decl : head->resolved_decl;
+    } else {
         return nullptr;
     }
-    const Declaration* d = head->resolved_decl;
     if (!d || d->kind != DeclKind::Type || !d->template_decl_node) return nullptr;
     // (b) — concrete arguments only.
     bool dependent = false;

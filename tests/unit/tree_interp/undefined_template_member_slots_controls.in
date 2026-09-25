@@ -1,0 +1,83 @@
+// c8 (#1735) — VALID controls for the widened "implicit instantiation of
+// undefined template" diagnostic (undefined_template_member_slots_
+// diagnosed.in): every slot here must stay SILENT and the program must
+// RUN. A forward-declared class template used as a POINTER parameter /
+// member / return (an incomplete type is fine behind a pointer), a
+// partial specialisation providing `type`, an explicit specialisation of
+// a forward-declared primary, a defined template, `typename T::type` in a
+// primary, a function template whose bad signature is never
+// instantiated, and a class template whose bad member is never
+// instantiated (only a pointer to the specialisation is formed).
+template <class T> struct Fw;
+
+template <class T> struct PS;
+template <class T> struct PS<T*> { using type = int; };
+
+template <class T> struct Ex;
+template <> struct Ex<int> { using type = long; };
+
+template <class T> struct Def { using type = T; };
+
+namespace ns {
+template <class T> struct Def2 { using type = T; };
+}
+
+template <class T> struct Bad;
+
+struct M {
+    Fw<int>* p;
+    PS<int*>::type a;
+    Ex<int>::type b;
+    ns::Def2<char>::type c;
+};
+
+int use_ptr(Fw<int>* p) { return p ? 1 : 0; }
+Fw<char>* ret_ptr() { return 0; }
+
+template <class T>
+typename T::type get(const T&) { return 7; }
+
+template <class C>
+void never_called(typename Bad<C>::type* p) { (void)p; }
+
+template <class C>
+struct Lazy {
+    typename Bad<C>::type m;
+};
+
+// c8 r2 — LAMBDAS in UNCALLED members of a class-template instance are
+// instantiated only with the member ([temp.inst]/3): a closure field (j2),
+// a lambda parameter (j7), a pointer / bare local in a lambda body (j4 /
+// j6) and a nested lambda — all silent.
+template <class T> struct BadL;
+struct BoxL {};
+template <class C> struct GL {
+    int j2() { typename BadL<C>::type* q = 0; auto l = [q] { return q != 0; }; return l(); }
+    int j7() { auto l = [](typename BadL<C>::type* p) { return p != 0; }; return l(0); }
+    int j4() { int k = 1; auto l = [k] { typename BadL<C>::type* q = 0; return k + (q != 0); }; return l(); }
+    int j6() { int k = 1; auto l = [k] { typename BadL<C>::type q; return k; }; return l(); }
+    int nest() { auto o = [] { auto i = [](typename BadL<C>::type* p) { return p != 0; }; return i(0); }; return o(); }
+    int ok() { return 42; }
+};
+
+int main() {
+    GL<BoxL> gl;
+    if (gl.ok() != 42) return 56;
+    M m;
+    m.p = 0;
+    m.a = 3;
+    m.b = 4;
+    m.c = 5;
+    if (use_ptr(m.p) != 0) return 50;
+    if (ret_ptr() != 0) return 51;
+    PS<int*>::type x = 1;
+    Def<int>::type const& rx = x;
+    typename Def<short>::type* px = 0;
+    if (rx != 1 || px) return 52;
+    if (m.a + m.b + m.c != 12) return 53;
+    Def<int> d;
+    if (get(d) != 7) return 54;
+    Lazy<int>* lz = 0;
+    if (lz) return 55;
+    return 42;
+}

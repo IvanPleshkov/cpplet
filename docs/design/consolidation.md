@@ -318,6 +318,38 @@ Placeholder judge) and parked; #1523 parked.
   `conditional_arm_untyped_diagnosed`, `return_untyped_ret_type_class_diagnosed`,
   1 site each) stay NON-EXEMPT, and STRICT turns each into ONE compile-time error
   — the first error, the knob doing its job, not a second one.
+  **A body whose own deferred diagnostic is still PENDING (c8 r3, #1735): its
+  sites are `exempt (deferred-error)`, the fifth bucket** — `report_lowering_error`
+  filed the report under the eagerly materialised instance member that owns the
+  body (`eager_instance_owner`, closures and local classes included), the flush
+  found that owner unreached and erased only the entries it emitted, so what is
+  left is exactly the set [temp.inst]/3 says was never instantiated (a diagnosed
+  body that does not exist; tried after `after-error`; a dead body with NO
+  pending diagnostic stays NON-EXEMPT — tests/unit/tree_interp/
+  undefined_template_member_slots_controls: 11 NON-EXEMPT → `deferred-error` 11).
+  The bucket is only as sound as "unreached", so c8 r4 made the flush and
+  `drop_unreferenced_instance_bodies` share ONE walker, `detail::ReachWalker`
+  (lower_internal.h), whose invariant is that it OVER-approximates what runs:
+  `children` AND `cleanup`, every `callee`, and a live class makes its
+  destructors, vtable, NSDMIs and base / member classes live. A class is live
+  only where an object of it is CREATED — a reached constructor, a
+  `Construct` / `Materialize` / `VarDecl` of it, a `new` of it, a thrown
+  object of it, a reached function's local (not its by-value parameter /
+  return types — a virtual reached only through a live vtable creates neither;
+  the call site's temporary does), a global or static of it — never from a class named only through a
+  pointer, `sizeof`, `decltype` or a reference, and never from an lvalue
+  `*p` / `p->m` of its type (c8 r6: r5 took ANY class-typed node as a
+  creation, so a called `peek(Holder<MO>* hp) { … hp->val() … }` made a
+  never-constructed `Holder<MO>` live and emitted its virtual `clone`'s
+  deferred #1337 diagnostic on a VALID program). A `VirtualCall`
+  reaches its static target, and its overriders only through that liveness: an
+  override runs only through an object of a live derived class, whose vtable
+  is then rooted (c8 r5 — r4 reached every same-named virtual of the module and
+  emitted a never-instantiated `H<Box>::f`'s diagnostic for `a->f()` on an
+  unrelated hierarchy; tests/unit/tree_interp/
+  virtual_reach_unrelated_hierarchy_controls). And a block the `if constexpr` fold discarded
+  defers its report only when the owner walk also crosses a TEMPLATED entity
+  ([stmt.if]/2) — in plain code the discarded statement is still checked.
   **C5's parked arm — #1120** likewise waits on the producer debt.
 - **#1409 round 2 — parked, reviewed ACCEPT.** Its unrelated-class reference
   refusal is right and fires on cpplet's own source: the chain carrying it

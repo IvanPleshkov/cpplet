@@ -1,0 +1,25 @@
+// c8 r3 (#1735) — VALID: a lambda naming the undefined `Bad<C>::type`
+// only inside a DISCARDED `if constexpr` branch of a CALLED instance
+// member ([stmt.if]/2 — a discarded statement of an instance is not
+// instantiated). The closure is still hoisted, but its enclosing block
+// was dropped by the fold, so its report must never be filed under the
+// called owner. clang: 42.
+template <class T> struct Bad;
+struct Box {};
+template <class C, bool B> struct G {
+    int use() {
+        if constexpr (B) { auto l = [](typename Bad<C>::type* p) { return p != 0; }; return l(0); }
+        else { auto l = [] { return 42; }; return l(); }
+    }
+    int cap() {
+        int k = 7;
+        if constexpr (B) { auto l = [k] { typename Bad<C>::type* q = 0; return k + (q != 0); }; return l(); }
+        return k;
+    }
+};
+int main() {
+    G<Box, false> g;
+    if (g.use() != 42) return 50;   // 50: the else-arm lambda
+    if (g.cap() != 7) return 51;    // 51: the no-else discarded arm
+    return 42;
+}

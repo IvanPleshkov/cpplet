@@ -62,3 +62,4 @@
     (Body
       (Block)))
   (Entry main))
+<unknown>:24:14: error: implicit instantiation of undefined template 'Bad<Box>'

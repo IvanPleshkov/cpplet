@@ -331,6 +331,33 @@ void Lowerer::lower_bodies() {
         // with #980's backtrace at the first call instead. One is
         // enough to be loud; a dependent parameter type in an
         // uninstantiated primary is exempt inside the helper.
+        // c8 (#1735) — a PARAMETER or the RETURN type written as
+        // `[ns::]X<args>::m` (under any declarator) where the class
+        // template `X` has no definition anywhere: the signature names a
+        // member of a specialisation that can never be complete
+        // ([temp.inst]/1-2). The same predicate and the same deferred
+        // report as a local's (`lower_var_decl`): at the function's own
+        // body, so an instance nobody calls stays silent ([temp.inst]/3).
+        if (fn_ast.kind == NodeKind::FuncDef) {
+            auto report_undefined = [&](const Node& type_node) {
+                const std::string* tid = undefined_template_member_head(type_node);
+                if (!tid) return;
+                report_lowering_error(diag_loc(type_node),
+                                      "implicit instantiation of undefined template '"
+                                          + *tid + "'");
+            };
+            if (!job.fn->return_type && !fn_ast.children.empty() && fn_ast.children[0]) {
+                report_undefined(*fn_ast.children[0]);
+            }
+            for (const auto& pv : job.fn->params) {
+                if (!pv || pv->type || !pv->ast_back) continue;
+                if (pv->ast_back->kind != NodeKind::ParamDecl
+                    || pv->ast_back->children.empty() || !pv->ast_back->children[0]) {
+                    continue;
+                }
+                report_undefined(*pv->ast_back->children[0]);
+            }
+        }
         if (body && body->kind == IrKind::Block) {
             for (const auto& pv : job.fn->params) {
                 if (!pv || pv->type || !pv->ast_back) continue;

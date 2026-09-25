@@ -659,6 +659,28 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         f.name = m->children[1]->text;
                         f.type = lower_type(*m->children[0]);
                         f.start_loc = m->start_loc;
+                        // c8 (#1735) — a data member written as
+                        // `[ns::]X<args>::m` (any declarator) where the
+                        // class template `X` has no definition anywhere:
+                        // the class definition itself is ill-formed
+                        // ([temp.inst]/1-2). Judged for a NON-template,
+                        // non-local class only — its definition is ill-
+                        // formed whether or not it is used; a member of a
+                        // class-template instance (`<` in the name) or of
+                        // a local class (`(` in `f()::L`) is instantiated
+                        // only when the class must be complete, which
+                        // this collector (it lowers every instance it
+                        // was handed) cannot tell — silent, one-sided.
+                        if (!f.type && m->children[0]
+                            && !class_definition_on_use(cls)) {
+                            if (const std::string* tid =
+                                    undefined_template_member_head(*m->children[0])) {
+                                report_lowering_error(
+                                    diag_loc(*m->children[0]),
+                                    "implicit instantiation of undefined template '"
+                                        + *tid + "'");
+                            }
+                        }
                         // #1129 — see `Field::is_const`. The declared
                         // type node is the only place the `const` is
                         // legible: `lower_type` returns a cv-free
@@ -6203,22 +6225,220 @@ bool is_eagerly_materialised_instance_member(const Function* f) {
 
 }  // namespace detail
 
-namespace {
-
-// Every `Function*` this subtree can name: `callee` is the ONE
-// `Function*` field on `IrNode` (ir.h) and covers `Call`,
-// `VirtualCall`, `Construct`, `New` and `FuncAddr` alike. `cleanup` is
-// walked beside `children` because a Block's scope-exit destructor
-// calls live there and nowhere else — `flush_deferred_deleted_diags`'
-// `collect_callees` walks children only, which is safe for a
-// one-sided diagnostic and would NOT be safe here.
-void mark_callees(const IrNode& n, std::vector<Function*>& out) {
-    if (n.callee) out.push_back(n.callee);
-    for (const auto& c : n.children) if (c) mark_callees(*c, out);
-    for (const auto& c : n.cleanup)  if (c) mark_callees(*c, out);
+// c8 r2 (#1735) — the owner walk (declared in lower_internal.h beside
+// `lowering_error_defers`, its consumer). A closure class scope hops to
+// the BLOCK it was written in (`lambda_enclosing`); a function scope
+// asks the one predicate of its IR `Function` and, when that is not an
+// eager instance member itself (a closure's `operator()`, a local
+// class's member), keeps walking outward; a namespace ends the walk.
+//
+// c8 r3 — the LambdaExpr's OWN function scope (an enclosing lambda's;
+// its `operator()` is a synthesized FuncDef, never that node, so no IR
+// Function matches it) is NOT a verdict: the walk keeps going outward,
+// so a nested lambda reaches the function it was written in (an
+// instance member -> defer under it; a plain function -> nothing, the
+// report is a hard error). Round 2 stopped there with `*unknown`, which
+// deferred a NON-template nested lambda's hard error under its own
+// never-invoked `operator()` and swallowed it. `*unknown` is left for a
+// FuncDef scope with no IR Function (not collected yet, or a primary
+// template's member) and for a walk that fell off the end having
+// crossed a TEMPLATE's scope.
+const Function* detail::Lowerer::eager_instance_owner_of_scope(const Scope* s,
+                                                       bool* unknown) const {
+    bool crossed_template = false;
+    bool discarded = false;  // crossed a block the if-constexpr fold erased
+    for (int guard = 0; s && guard < 512; ++guard) {
+        if (s->owning_decl && s->owning_decl->is_template) {
+            crossed_template = true;
+        }
+        if (s->kind == ScopeKind::Class && s->lambda_enclosing) {
+            s = s->lambda_enclosing;
+            continue;
+        }
+        if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) {
+            break;
+        }
+        // A BLOCK whose node binding is gone lies in a statement the
+        // `if constexpr` fold DISCARDED (fold_constants.cpp
+        // `rewrite_if_constexpr_child` unbinds the discarded arm's scopes
+        // before freeing it — the Scope outlives its node, so only the
+        // pointer is compared, never dereferenced). [stmt.if]/2: a
+        // discarded statement of an instance is not instantiated, so
+        // nothing in it may be reported under the owner; the caller
+        // defers under the entity itself, which is never reached.
+        //
+        // c8 r4 — ONLY inside a templated entity: outside one the
+        // discarded statement is still fully checked ([stmt.if]/2), so
+        // the observation is RECORDED and decided at the end of the
+        // walk — a walk that crosses a template scope or reaches an
+        // eager instance member defers under the entity itself; a
+        // plain function's walk goes on to the namespace and the
+        // report is a hard error.
+        if (s->kind == ScopeKind::Block && s->ast_node
+            && !st_.scope_for(s->ast_node)) {
+            discarded = true;
+        }
+        if (s->kind == ScopeKind::Function && s->ast_node) {
+            const Function* f = nullptr;
+            for (const auto& fp : module_->functions) {
+                if (fp && fp->ast_back == s->ast_node) { f = fp.get(); break; }
+            }
+            if (!f && s->ast_node->kind != NodeKind::LambdaExpr) {
+                // A FuncDef whose IR Function does not exist (yet): the
+                // class-field collector runs before `collect_functions`,
+                // or the scope is a primary template's member (a closure
+                // edge naming the primary's body). Cannot tell.
+                if (unknown) *unknown = true;
+                return nullptr;
+            }
+            if (f && detail::is_eagerly_materialised_instance_member(f)) {
+                if (!discarded) return f;
+                if (unknown) *unknown = true;
+                return nullptr;
+            }
+        }
+        s = s->parent;
+    }
+    if (crossed_template && unknown) *unknown = true;
+    return nullptr;
 }
 
-}  // namespace
+const Function* detail::Lowerer::eager_instance_owner(const Function* f) const {
+    if (!f) return nullptr;
+    if (detail::is_eagerly_materialised_instance_member(f)) return f;
+    if (!f->ast_back) return nullptr;
+    const Scope* s = st_.scope_for(f->ast_back);
+    if (!s) return nullptr;
+    // `s` is `f`'s own scope; the predicate already said no for `f`
+    // itself, so the owner is looked for from the scope CONTAINING it.
+    bool unknown = false;
+    if (const Function* owner = eager_instance_owner_of_scope(s->parent, &unknown)) {
+        return owner;
+    }
+    // The walk could not tell: it met a FuncDef with no IR Function (a
+    // closure edge that still names the primary's body), fell off the
+    // end having crossed a template's scope, or met a block the
+    // `if constexpr` fold discarded — defer under `f` itself, so the
+    // report fires only when `f` is proven reached (one-sided; a closure
+    // of a discarded statement is never reached). A plain nested lambda
+    // in non-template code never takes this arm: its walk crosses the
+    // enclosing LambdaExpr's scope and ends at a namespace.
+    return unknown ? f : nullptr;
+}
+
+bool detail::Lowerer::class_definition_on_use(const Class* cls) const {
+    if (!cls) return false;
+    if (cls->name.find('<') != std::string_view::npos) return true;
+    if (!cls->ast_back) return false;
+    const Scope* s = st_.scope_for(cls->ast_back);
+    if (!s) return false;
+    bool unknown = false;
+    if (eager_instance_owner_of_scope(s, &unknown)) return true;
+    return unknown;
+}
+
+// c8 r4 (#1735) — THE reach walker (contract + invariant at its
+// declaration, lower_internal.h). It replaced two private copies: the
+// flush's `collect_callees` (children only — never `cleanup`, never a
+// virtual override; round 3 made that under-reach load-bearing) and
+// this file's `mark_callees` (children + cleanup).
+detail::ReachWalker::ReachWalker(const Module&) {}
+
+void detail::ReachWalker::root(Function* f) {
+    if (!f || !reached_.insert(f).second) return;
+    work_.push_back(f);
+    // A constructor makes its class live: the object it builds is
+    // destroyed and dispatched on without further `callee` edges.
+    if (f->is_constructor && f->owning_class) live_class(f->owning_class);
+}
+
+void detail::ReachWalker::root_tree(const IrNode* n) {
+    if (n) tree(*n);
+}
+
+void detail::ReachWalker::live_type(TypePtr t) {
+    for (int guard = 0; t && guard < 64; ++guard) {
+        if (t->kind == TypeKind::Struct) { live_class(t->class_def); return; }
+        if (t->kind == TypeKind::Array) { t = t->array.elem; continue; }
+        return;
+    }
+}
+
+void detail::ReachWalker::live_class(const Class* c) {
+    if (!c || !live_.insert(c).second) return;
+    for (Function* fn : c->methods) {
+        if (fn && fn->is_destructor) root(fn);
+    }
+    for (Function* v : c->vtable) root(v);
+    for (const auto& ini : c->field_init_ir) root_tree(ini.get());
+    for (const Class* b : c->bases) live_class(b);
+    for (const Class* vb : c->virtual_subobjects) live_class(vb);
+    for (const auto& fld : c->fields) live_type(fld.type);
+}
+
+void detail::ReachWalker::tree(const IrNode& n) {
+    // c8 r6: a class becomes LIVE only where an object of it is
+    // CREATED (the kinds below; the by-value parameter / return edges
+    // are in `run()`), never from an arbitrary node's type — an lvalue
+    // `*p` / `p->m` receiver names an object some OTHER edge created,
+    // and a class nothing constructs has no vtable to dispatch through
+    // ([temp.inst]/11). r5's "any class-typed node" arm made a
+    // pointer-only `Holder<MO>` live and emitted its virtuals'
+    // deferred diagnostics on a VALID program.
+    switch (n.kind) {
+    case IrKind::Construct:     // a prvalue object / aggregate temporary
+        live_type(n.type);
+        live_class(n.class_ref);
+        break;
+    case IrKind::Materialize:   // a temporary's storage
+    case IrKind::VarDecl:       // a local / static local / thread-local
+        live_type(n.type);
+        if (n.var_ref) live_type(n.var_ref->type);
+        break;
+    case IrKind::New:
+        // A `new` expression's object: typed only through the returned
+        // POINTER, and later destroyed by a `delete` that dispatches on
+        // the dynamic type with no `callee` edge to that destructor.
+        if (n.type && n.type->kind == TypeKind::Pointer) {
+            live_type(n.type->pointee);
+        }
+        break;
+    case IrKind::Throw:         // the exception object is a copy
+        if (!n.children.empty() && n.children[0]) {
+            live_type(n.children[0]->type);
+        }
+        break;
+    default:
+        break;
+    }
+    // A `VirtualCall`'s overriders are NOT fanned out here: the ones
+    // that can run are the vtable entries of the LIVE classes derived
+    // from the target's, which `live_class` roots (contract at the
+    // declaration, c8 r5).
+    if (n.callee) root(n.callee);
+    for (const auto& c : n.children) if (c) tree(*c);
+    for (const auto& c : n.cleanup)  if (c) tree(*c);
+}
+
+void detail::ReachWalker::run() {
+    while (!work_.empty()) {
+        Function* f = work_.back();
+        work_.pop_back();
+        // Objects the reached function's own body creates: its locals.
+        // NOT its by-value parameters or return type (c8 r7): a
+        // function is reached here also by sitting in a live class's
+        // VTABLE, and a virtual that is never called creates no
+        // parameter and no return object — the CALL SITE carries those
+        // creations (`pass_arg` builds a by-value argument as a
+        // full-expression temporary, a Construct / Materialize the
+        // caller's tree sees; a by-value return is a Construct /
+        // Materialize under the callee's `Return`, seen when the callee
+        // is reached by a call). Scanning the signature made a class
+        // live from `virtual int accept(D<Box>)` alone.
+        for (const auto& v : f->locals) if (v) live_type(v->type);
+        if (f->body) tree(*f->body);
+    }
+}
 
 void drop_unreferenced_instance_bodies(Module& m) {
     // ---- candidates ---------------------------------------------------
@@ -6283,18 +6503,7 @@ void drop_unreferenced_instance_bodies(Module& m) {
         return true;
     };
 
-    std::unordered_set<const Function*> keep;
-    std::vector<Function*> work;
-    std::vector<Function*> callees;
-    auto keep_fn = [&](Function* f) {
-        if (f && keep.insert(f).second) work.push_back(f);
-    };
-    auto keep_tree = [&](const IrNode* n) {
-        if (!n) return;
-        callees.clear();
-        mark_callees(*n, callees);
-        for (Function* c : callees) keep_fn(c);
-    };
+    detail::ReachWalker walk(m);
 
     // ---- roots --------------------------------------------------------
     // Everything that is NOT a candidate stays in the module, so its
@@ -6302,27 +6511,23 @@ void drop_unreferenced_instance_bodies(Module& m) {
     // question this pass answers is "can a body still be NAMED?", never
     // "is it reached?".
     for (const auto& f : m.functions) {
-        if (f && !is_candidate(f.get())) keep_fn(f.get());
+        if (f && !is_candidate(f.get())) walk.root(f.get());
     }
-    keep_fn(m.entry);
+    walk.root(m.entry);
     for (const auto& c : m.classes) {
         if (!c) continue;
-        for (Function* v : c->vtable) keep_fn(v);      // dispatched by slot
-        for (const auto& ini : c->field_init_ir) keep_tree(ini.get());  // NSDMI
+        for (Function* v : c->vtable) walk.root(v);      // dispatched by slot
+        for (const auto& ini : c->field_init_ir) walk.root_tree(ini.get());  // NSDMI
     }
-    for (const auto& g : m.globals) keep_tree(g ? g->init.get() : nullptr);
+    for (const auto& g : m.globals) walk.root_tree(g ? g->init.get() : nullptr);
     for (const auto& sa : m.static_asserts) {
-        keep_tree(sa.cond.get());
-        keep_tree(sa.message_expr.get());
+        walk.root_tree(sa.cond.get());
+        walk.root_tree(sa.message_expr.get());
     }
-    for (const auto& sd : m.static_local_dtors) keep_tree(sd.stmt.get());
+    for (const auto& sd : m.static_local_dtors) walk.root_tree(sd.stmt.get());
 
     // ---- fixpoint -----------------------------------------------------
-    while (!work.empty()) {
-        Function* f = work.back();
-        work.pop_back();
-        if (f->body) keep_tree(f->body.get());
-    }
+    walk.run();
 
     // ---- drop ---------------------------------------------------------
     // Module order is preserved for the survivors (the dump and the
@@ -6332,7 +6537,7 @@ void drop_unreferenced_instance_bodies(Module& m) {
     std::vector<std::unique_ptr<Function>> kept;
     kept.reserve(m.functions.size());
     for (auto& f : m.functions) {
-        if (f && !keep.count(f.get())) {
+        if (f && !walk.reached(f.get())) {
             m.dropped_functions.push_back(std::move(f));
             continue;
         }

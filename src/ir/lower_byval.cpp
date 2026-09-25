@@ -2381,8 +2381,22 @@ constexpr std::size_t kPosCount = static_cast<std::size_t>(TypePos::Count);
 // are NOT in the sink at census time (they live on the Module until the
 // driver reports the final one), so a TU whose only error would be the
 // knob's is unchanged.
+//
+// `DeferredError` (c8 r3, #1735): the site's body carries a lowering-time
+// diagnostic that is still PENDING after `flush_deferred_deleted_diags` —
+// `report_lowering_error` filed it under the eagerly materialised
+// instance member that owns the body (`eager_instance_owner`: the member
+// itself, or the member whose closure / local class this is), and the
+// flush found that owner unreached. [temp.inst]/3: such a member is
+// never instantiated, so the program is well-formed and its body's
+// untyped operands are the diagnosed ones of a body that does not
+// exist — ONLY A DIAGNOSED BODY IS EXEMPT, so a dead body with NO
+// pending diagnostic stays NON-EXEMPT (an untyped operand there is still
+// a compiler gap). Tried after `AfterError`, so it only ever takes sites
+// from the NON-EXEMPT count.
 enum class Exempt {
-    No, PrimaryBody, UnderPlaceholder, Discarded, AfterError, Count
+    No, PrimaryBody, UnderPlaceholder, Discarded, AfterError, DeferredError,
+    Count
 };
 
 const char* exempt_name(Exempt e) {
@@ -2391,6 +2405,7 @@ const char* exempt_name(Exempt e) {
         case Exempt::UnderPlaceholder: return "under a Placeholder";
         case Exempt::Discarded:        return "discarded value";
         case Exempt::AfterError:       return "after-error";
+        case Exempt::DeferredError:    return "deferred-error";
         default:                       return "-";
     }
 }
@@ -2411,6 +2426,9 @@ Untyped classify_type(TypePtr t) {
 struct TypedVerifier {
     const Function* fn = nullptr;
     bool fn_dependent = false;      // the #854 dependent-key exemption
+    // c8 r3: `fn`'s body (or its owner's) holds a deferred diagnostic
+    // still pending after the flush — the `deferred-error` bucket.
+    bool fn_deferred = false;
     // CPPLET_UNTYPED_STRICT=1 (C6 arming knob): when set, every
     // NON-EXEMPT site this walk finds is ALSO an error in the one
     // Diagnostics sink (through `Module::strict_untyped_sites`, which
@@ -2456,6 +2474,7 @@ struct TypedVerifier {
         const std::size_t p = static_cast<std::size_t>(pos);
         if (u == Untyped::Null) ++null_ct[p]; else ++half_ct[p];
         if (why == Exempt::No && after_error(child)) why = Exempt::AfterError;
+        if (why == Exempt::No && fn_deferred) why = Exempt::DeferredError;
         if (why != Exempt::No) {
             ++exempt_ct[static_cast<std::size_t>(why)];
             return;
@@ -2623,6 +2642,7 @@ void Lowerer::verify_typed_operands() {
         // empty by construction and only the primary scan is left.
         v.fn_dependent = fn->ast_back
                          && tree_has_dependent_name_ref(*fn->ast_back);
+        v.fn_deferred = has_pending_deferred_diag(fn.get());
         v.walk(*fn->body, v.fn_dependent ? Exempt::PrimaryBody : Exempt::No);
     }
     if (!on) return;   // strict alone: the sites are on the Module, no census rows

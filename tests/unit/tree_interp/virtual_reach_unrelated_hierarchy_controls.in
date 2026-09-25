@@ -1,0 +1,67 @@
+// c8 r5 (#1735) — VALID controls for the deferred-diagnostic reach walker
+// (lower_internal.h `ReachWalker`): a `VirtualCall` reaches its static
+// target and, by LIVENESS, the overriders in live derived classes — never
+// every same-named virtual of the module. Each class template below has a
+// virtual member whose body would be ill-formed, but the specialisation is
+// never a live object (named only through a pointer, `sizeof`, `decltype`
+// or a reference parameter), so [temp.inst]/3 never instantiates the body;
+// `main` virtual-calls the SAME NAMES on an unrelated, live hierarchy.
+// Round 4's by-name fan-out emitted those diagnostics (exit 1; clang 42).
+template <class T> struct Bad;
+struct Box {};
+
+// q1 / q2 shape: an undefined-template member type in a virtual `f`.
+struct A { virtual int f() { return 42; } virtual ~A() {} };
+struct B : A { int f() override { return 42; } };
+template <class C> struct H { virtual int f() { typename Bad<C>::type* q = 0; return q != 0; } int k; };
+
+// q6 shape: the pre-existing #1337 deferral — a deleted copy inside a
+// virtual `clone` of an instance that is never a live object.
+struct MO { MO() {} MO(const MO&) = delete; MO(MO&&) {} int v = 42; };
+struct Base { virtual Base* clone() { return 0; } virtual int val() { return 42; } virtual ~Base() {} };
+template <class T> struct Holder : Base { T t; Base* clone() override { return new Holder(*this); } };
+struct Other : Base { Base* clone() override { return new Other; } };
+
+// A reference parameter and a decltype(sizeof) alias do not make H<char> live.
+int take_ref(H<char>& h);
+using SzT = decltype(sizeof(H<char>));
+
+// c8 r6 — a class is live only where an object of it is CREATED: a CALLED
+// function dereferencing a pointer to a never-constructed instance (`hp->`
+// / `(*dp).`) does not make it live, so neither `Holder<MO>::clone` (the
+// #1337 deferral) nor `D<Box>::f` is instantiated. Round 5 took any
+// class-typed node as a creation and rejected both (exit 1; clang 42).
+struct BB { virtual int f() { return 1; } virtual ~BB() {} };
+template <class C> struct D : BB {
+    int k = 7;
+    int f() override { auto l = [] { typename Bad<C>::type* q = 0; return q != 0; }; (void)l; return 42; }
+};
+int peek_holder(Holder<MO>* hp) { return hp ? hp->val() : 42; }
+int peek_d(D<Box>* dp) { return dp ? (*dp).k : 42; }
+
+int main() {
+    H<Box>* hp = nullptr;
+    B b;
+    A* a = &b;
+    if (hp) return 50;
+    // 1: the unrelated hierarchy's `f`, virtually.
+    if (a->f() != 42) return 51;
+    // 2: sizeof of the instance names it without making it live.
+    if (sizeof(H<Box>) < sizeof(int)) return 52;
+    // 3: the unrelated hierarchy's `clone` + virtual destructor.
+    Holder<MO>* hm = nullptr;
+    Other o;
+    Base* pb = &o;
+    Base* c = pb->clone();
+    int r = c->val();
+    delete c;
+    if (hm || r != 42) return 53;
+    // 4: a decltype(sizeof(...)) alias of the instance.
+    SzT sz = sizeof(H<char>*);
+    if (sz == 0) return 54;
+    // 5: a called function's `hp->val()` on a never-constructed Holder<MO>.
+    if (peek_holder(nullptr) != 42) return 55;
+    // 6: a called function's `(*dp).k` on a never-constructed D<Box>.
+    if (peek_d(nullptr) != 42) return 56;
+    return 42;
+}

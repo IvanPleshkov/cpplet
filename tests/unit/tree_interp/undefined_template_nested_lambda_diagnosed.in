@@ -1,0 +1,16 @@
+// c8 r3 (#1735) — ILL-FORMED, NON-template code: a NESTED lambda in main
+// (never invoked) names the undefined `Bad<int>::type`. Only a lambda of
+// an eagerly materialised template-instance member may defer this report
+// ([temp.inst]/3); here the owner walk must cross the enclosing lambda's
+// own scope, reach `main` and report a HARD error (round 2 deferred it
+// under the inner `operator()` and swallowed it). clang: error.
+// c8 r4 — the same lambda in a DISCARDED `if constexpr (false)` statement
+// of main: [stmt.if]/2 discards only inside a templated entity, so the
+// statement is still fully checked — a HARD error too (round 3 took any
+// fold-erased block as "not instantiated" and swallowed it).
+template <class T> struct Bad;
+int main() {
+    auto o = [] { auto i = [] { Bad<int>::type q; (void)q; return 1; }; return 1; };
+    if constexpr (false) { auto l = [] { Bad<int>::type q; (void)q; return 1; }; return l(); }
+    return o() == 1 ? 42 : 50;
+}

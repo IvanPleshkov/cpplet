@@ -28,3 +28,4 @@ int main() {
     run(h);
     return 42;
 }
+// c8 (#1735): the program is ILL-FORMED (`Bad` is never defined, so naming `Bad<Box>::type` needs an instantiation that cannot exist) and is now DIAGNOSED at compile time by the widened c4 check (a reference local); the golden gains the diagnostic.

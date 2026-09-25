@@ -1,0 +1,69 @@
+// c8 (#1735) — c4's "implicit instantiation of undefined template"
+// widened from a two-part `X<args>::m` LOCAL to every declared-type slot
+// that lowers through the same path: a POINTER local under cv, an `&&`
+// local through a namespace-qualified head, an ARRAY local, a reference
+// PARAMETER, a pointer RETURN type (the last two of a non-template
+// function, and of a function-template instance that is called), and a
+// DATA MEMBER of a non-template class. `Bad` / `ns::Bad2` are only ever
+// forward-declared, so naming a member of any specialisation of them is
+// ill-formed ([temp.inst]/1-2). clang rejects the same program (for the
+// called function-template instance clang says "no matching function"
+// — the substitution fails — a different message for the same verdict).
+// A `*_diagnosed` test: the golden IS the diagnostic; nothing runs.
+struct Box {
+    int* p;
+    ~Box() {}
+};
+
+template <class T> struct Bad;
+namespace ns { template <class T> struct Bad2; }
+
+template <class C>
+void loc(C& c) {
+    const typename Bad<C>::type* q = 0;
+    typename ns::Bad2<C>::type&& rr = c;
+    typename Bad<C>::type arr[2];
+    (void)q; (void)rr; (void)arr;
+}
+
+template <class C>
+void take(typename Bad<C>::type& r) { (void)r; }
+
+void take_plain(Bad<long>::type& r) { (void)r; }
+
+Bad<char>::type* make_plain() { return 0; }
+
+struct Plain {
+    ns::Bad2<short>::type* m;
+};
+
+// c8 r2 — the controls test's lambda shapes in CALLED members: the member
+// is instantiated and its lambdas with it (invoked or not).
+template <class C> struct GL {
+    int f2() { typename Bad<C>::type* q = 0; auto l = [q] { return q != 0; }; return l(); }
+    int f7() { auto l = [](typename Bad<C>::type* p) { return p != 0; }; return 1; }
+    int f6() { int k = 1; auto l = [k] { typename Bad<C>::type q; return k; }; return 1; }
+};
+
+// c8 r4 — a DESTRUCTOR reached only through a block's scope-exit cleanup
+// (no call in the source) is odr-used and instantiated: its report must
+// reach the sink (round 3's reach walk followed `children` only, left it
+// pending, and the untyped census then exempted a body that RUNS).
+int gd_sink = 0;
+template <class C> struct GD {
+    ~GD() { typename Bad<C>::type* q = 0; gd_sink = (q != 0) + 1; }
+};
+
+int main() {
+    GL<Box> gl;
+    gl.f2(); gl.f7(); gl.f6();
+    { GD<Box> gd; }
+    Box h;
+    h.p = 0;
+    loc(h);
+    take<Box>(h);
+    make_plain();
+    Plain pl;
+    (void)pl;
+    return 42;
+}
