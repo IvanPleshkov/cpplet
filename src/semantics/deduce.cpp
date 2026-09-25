@@ -2678,7 +2678,47 @@ NodePtr infer_type(const Node& expr,
         case NodeKind::BinaryOp:
         case NodeKind::UnaryOp:
         case NodeKind::PostfixUnaryOp:
-        case NodeKind::SubscriptExpr: {
+        case NodeKind::SubscriptExpr:
+        case NodeKind::CommaExpr: {
+            if (expr.kind == NodeKind::CommaExpr
+                && !value_category::is_overloaded_comma(expr)) {
+                // c6f7 — [expr.comma]/1: "The type and value of the result
+                // are the type and value of the right operand; the result
+                // is of the same value category as its right operand". No
+                // arm answered it, so every `decltype(e1, e2)` — the
+                // expression-SFINAE idiom `-> decltype(t.mem(), int())` —
+                // denoted nothing and the instance lost its return type,
+                // and `return p, q;` left a deduced `auto` return open.
+                // Same answer as the lowerer's CommaExpr arm, whose
+                // ExprBlock takes the last operand's type (lower_expr.cpp);
+                // a user `operator,` is the pinned-call reading below.
+                //
+                // [over.match.oper]/1: an operand of CLASS or ENUMERATION
+                // type makes a user `operator,` a candidate, and then the
+                // built-in reading above is not the answer. #782: the
+                // resolver dispatches it — a pair a user candidate wins is
+                // a two-operand CommaExpr pinned to that `operator,`
+                // (`value_category::is_overloaded_comma`), answered by the
+                // pinned-call block this arm shares with every other
+                // operator. An UNPINNED comma answers only when BOTH
+                // operands are provably of a type no `operator,` can take —
+                // a built-in or a pointer, seen through references, cv and
+                // aliases — and otherwise declines (untyped stays loud; an
+                // unknown operand type is not a proof, and a class operand
+                // the resolver has not seen yet may still dispatch).
+                if (expr.children.size() < 2) return nullptr;
+                for (const auto& op : expr.children) {
+                    if (!op) return nullptr;
+                    NodePtr ot = infer_type(*op, st, scope, registry);
+                    peel_arith_operand_type(ot, expr);
+                    reduce_arith_alias_template_ids(ot, st, expr);
+                    if (!ot || (ot->kind != NodeKind::BuiltinType
+                                && ot->kind != NodeKind::PointerType)) {
+                        return nullptr;
+                    }
+                }
+                return infer_type(*expr.children.back(), st, scope, registry);
+            }
             // `&fn` where fn is a free function yields a function
             // pointer with the function's noexcept spec. We compute
             // the FunctionType via the operand's NameRef path and
@@ -3935,40 +3975,6 @@ NodePtr infer_type(const Node& expr,
                 return usual_arith_result_type(*l, *r, expr);
             }
             return nullptr;
-        }
-        case NodeKind::CommaExpr: {
-            // c6f7 — [expr.comma]/1: "The type and value of the result
-            // are the type and value of the right operand; the result
-            // is of the same value category as its right operand". No
-            // arm answered it, so every `decltype(e1, e2)` — the
-            // expression-SFINAE idiom `-> decltype(t.mem(), int())` —
-            // denoted nothing and the instance lost its return type,
-            // and `return p, q;` left a deduced `auto` return open.
-            // Same answer as the lowerer's CommaExpr arm, whose
-            // ExprBlock takes the last operand's type (lower_expr.cpp);
-            // a user `operator,` is not dispatched by either.
-            //
-            // [over.match.oper]/1: an operand of CLASS or ENUMERATION
-            // type makes a user `operator,` a candidate, and then the
-            // built-in reading above is not the answer. Neither the
-            // resolver nor the lowerer dispatches one yet, so the arm
-            // answers only when BOTH operands are provably of a type no
-            // `operator,` can take — a built-in or a pointer, seen
-            // through references, cv and aliases — and otherwise
-            // declines (untyped stays loud; an unknown operand type is
-            // not a proof).
-            if (expr.children.size() < 2) return nullptr;
-            for (const auto& op : expr.children) {
-                if (!op) return nullptr;
-                NodePtr ot = infer_type(*op, st, scope, registry);
-                peel_arith_operand_type(ot, expr);
-                reduce_arith_alias_template_ids(ot, st, expr);
-                if (!ot || (ot->kind != NodeKind::BuiltinType
-                            && ot->kind != NodeKind::PointerType)) {
-                    return nullptr;
-                }
-            }
-            return infer_type(*expr.children.back(), st, scope, registry);
         }
         case NodeKind::TernaryExpr: {
             // #898 — [expr.cond]: the conditional operator has a type
@@ -6855,6 +6861,24 @@ static NodePtr adjust_arg_for_param(const Node& arg,
     return inferred;
 }
 
+// c2-r2 — [expr.type] / [over.match.viable]: an expression of type
+// `void` (a `(void)` cast, a call of a void function) initialises NO
+// parameter — there is no implicit conversion sequence from it — so a
+// call argument of type cv `void` makes deduction FAIL for every
+// parameter, deducible or not ([temp.deduct.general]/11: a type that
+// would make a parameter `void` is a deduction failure). Without this,
+// `template<class T> int operator,(T, C)` deduced `T = void` from
+// `(void)0, c` and filed a function with a `void` parameter, silently
+// beating the built-in comma the `(void)` idiom exists to select.
+// `void*` is a PointerType and stays an ordinary argument.
+static bool arg_type_is_void(const Node* t) {
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return t && t->kind == NodeKind::BuiltinType
+        && t->keyword_id == KeywordId::Void;
+}
+
 bool deduce_template_args(const Node& template_decl,
                            const Node& call_args,
                            SymbolTable& st,
@@ -7109,6 +7133,7 @@ bool deduce_template_args(const Node& template_decl,
 
         NodePtr inferred = infer_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
+        if (arg_type_is_void(inferred.get())) return false;
         const bool arg_is_lvalue =
             arg_is_lvalue_for_deduction(*call_args.children[i], *inferred);
         inferred = adjust_arg_for_param(
@@ -7137,6 +7162,7 @@ bool deduce_template_args(const Node& template_decl,
             NodePtr inferred =
                 infer_type(*call_args.children[tail_arg_base + k], st, scope);
             if (!inferred) return false;
+            if (arg_type_is_void(inferred.get())) return false;
             inferred = adjust_arg_for_param(
                 *call_args.children[tail_arg_base + k], std::move(inferred),
                 &param_type, st, scope);
@@ -7206,6 +7232,7 @@ bool deduce_template_args(const Node& template_decl,
             const Node& call_arg = *call_args.children[i];
             NodePtr inferred = infer_type(call_arg, st, scope);
             if (!inferred) return false;
+            if (arg_type_is_void(inferred.get())) return false;
             const bool elem_is_lvalue =
                 arg_is_lvalue_for_deduction(call_arg, *inferred);
             // `pd.children[0]` is the pack's written parameter type —

@@ -1,0 +1,61 @@
+// #782 — the parser folds `a, b, c` flat while the comma is left-
+// associative: `(a, b), c`. A user `operator,` on the first pair only,
+// on the second pair only, on every pair; the operands are sequenced
+// left to right in both readings; the for-increment, a fold over a
+// pack, a lambda body, a dependent operand that is built-in in one
+// instance and user in another, a `void` / reference result.
+struct C { int v; };
+struct R { int k; };
+R operator,(C c, int x) { return R{c.v + x}; }
+struct D { int v; };
+int operator,(D d, int x) { return d.v * 100 + x; }
+struct S { int v = 0; S& operator,(int x) { v += x; return *this; } };
+struct V { int n = 0; };
+void operator,(V& c, int x) { c.n += x; }
+struct Pk { int s = 0; };
+struct Pv { int v; };
+Pk& operator,(Pk& a, Pv x) { a.s = a.s * 10 + x.v; return a; }
+template<class... Ts> int run(Ts... xs) { Pk a; (a, ..., xs); return a.s; }
+struct G { int v; };
+int operator,(G g, int x) { return g.v + x; }
+template<class U> int pick(U u, int x) { return (u, x); }
+int trace = 0;
+int f(int x) { trace = trace * 10 + x; return x; }
+D mk(int x) { trace = trace * 10 + x; return D{x}; }
+int main() {
+    C c{30};
+    int r1 = (c, f(1), f(2));             // user, then built-in
+    if (r1 != 2) return 50;
+    if (trace != 12) return 51;
+    R w = (c, 12);
+    if (w.k != 42) return 52;
+    trace = 0;
+    D d{4};
+    int r2 = (f(1), d, f(2));             // built-in, then user
+    if (r2 != 402) return 53;
+    if (trace != 12) return 54;
+    trace = 0;
+    int r3 = (mk(3), f(4));               // left to right
+    if (r3 != 304) return 55;
+    if (trace != 34) return 56;
+    S s;
+    (s, 1, 2, 3);                         // user on every pair
+    if (s.v != 6) return 57;
+    S& ref = (s, 10);                     // lvalue result
+    ref.v += 1;
+    if (s.v != 17) return 58;
+    S t;
+    for (int i = 0; i < 3; t, ++i) {}     // for-increment
+    if (t.v != 6) return 59;
+    V v;
+    (v, 5);                               // void result, discarded
+    v, 7;
+    if (v.n != 12) return 60;
+    if (run(Pv{4}, Pv{2}) != 42) return 61;
+    G g{40};
+    auto lam = [&] { return (g, 2); };
+    if (lam() != 42) return 62;
+    if (pick(5, 7) != 7) return 63;       // U = int: built-in
+    if (pick(G{40}, 2) != 42) return 64;  // U = G: user
+    return 42;
+}

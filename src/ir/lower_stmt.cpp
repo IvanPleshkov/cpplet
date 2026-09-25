@@ -1037,7 +1037,10 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
         // the For's exit (which left every round but the last leaked).
         FullExprFrame stepf(*this, FrameKind::FullExpr);
         IrNodePtr step;
-        if (iter_ast.kind == NodeKind::CommaExpr) {
+        // #782 — a dispatched `operator,` is one call expression, not
+        // a sequence of discarded operands: the `else` arm below.
+        if (iter_ast.kind == NodeKind::CommaExpr
+            && !value_category::is_overloaded_comma(iter_ast)) {
             auto iter_block = make_node(IrKind::Block, iter_ast);
             for (const auto& e : iter_ast.children) {
                 if (!e) continue;

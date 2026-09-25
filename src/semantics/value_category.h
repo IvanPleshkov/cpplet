@@ -404,12 +404,34 @@ inline bool is_const_qualified_expr_shape(const Node& e) {
 // its historical answer.
 enum class OpCallCategory { Builtin, LValue, XValue, PRValue };
 
+// #782 — a comma expression the resolver DISPATCHED to a user-defined
+// `operator,` ([over.match.oper]/2-3): `overload.cpp`'s CommaExpr arm
+// left-folds an N-operand `a, b, c` into binary pairs and pins each pair
+// a user candidate won as a TWO-operand CommaExpr whose `resolved_decl`
+// is that `operator,`. Every other CommaExpr — unpinned, or never seen
+// by the resolver — is the BUILT-IN comma ([expr.comma]), whose type and
+// category are its right operand's. The one spelling of that question.
+// `names_comma_operator` is the pin half: a function named `operator,`
+// — or an instance of an `operator,` TEMPLATE, which the registry files
+// under its key `operator,<long int>`.
+inline bool names_comma_operator(const Declaration* d) {
+    if (!d || d->kind != DeclKind::Function) return false;
+    constexpr std::string_view kComma = "operator,";
+    if (d->name.substr(0, kComma.size()) != kComma) return false;
+    return d->name.size() == kComma.size() || d->name[kComma.size()] == '<';
+}
+inline bool is_overloaded_comma(const Node& e) {
+    return e.kind == NodeKind::CommaExpr && e.children.size() == 2
+        && names_comma_operator(e.resolved_decl);
+}
+
 inline OpCallCategory operator_call_result_category(const Node& e) {
     switch (e.kind) {
         case NodeKind::UnaryOp:
         case NodeKind::PostfixUnaryOp:
         case NodeKind::BinaryOp:
         case NodeKind::SubscriptExpr:
+        case NodeKind::CommaExpr:   // #782 — only a dispatched pair pins
             break;
         default:
             return OpCallCategory::Builtin;
@@ -602,6 +624,12 @@ inline bool is_lvalue_expr_shape(const Node& e,
                 && is_lvalue_expr_shape(*e.children[1], proof.sibling())
                 && is_lvalue_expr_shape(*e.children[2], proof.sibling());
         case NodeKind::CommaExpr:
+            // #782 — a DISPATCHED `operator,` is a call: its category is
+            // its return type's, answered above when provable; an
+            // unprovable one keeps the answer every other overloaded
+            // binary operator gets (not an lvalue), never the built-in
+            // right-operand reading below.
+            if (is_overloaded_comma(e)) return false;
             // [expr.comma]/1 — the result IS the right operand, value
             // category included, so `sink((b, a))` copies from the
             // lvalue `a`.

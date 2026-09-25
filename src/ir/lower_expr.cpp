@@ -1895,6 +1895,28 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             if (n.children.empty()) {
                 return placeholder(n, "empty comma expression");
             }
+            // #782 — a pair the resolver dispatched to a user-defined
+            // `operator,` ([over.match.oper]/2) is an ordinary call:
+            // the same target binding and the same call emitter every
+            // overloaded binary operator takes (`lower_overloaded_bin_op`
+            // lowers the operands left to right, P0145), never the
+            // built-in sequence below.
+            if (value_category::is_overloaded_comma(n)) {
+                Function* target = nullptr;
+                if (auto it = callsite_target_.find(NodeKey{&n});
+                    it != callsite_target_.end()) {
+                    target = it->second;
+                } else {
+                    target = resolve_binary_op_target(n);
+                }
+                if (target) {
+                    if (IrNodePtr call = lower_overloaded_bin_op(n, target)) {
+                        return call;
+                    }
+                }
+                return placeholder(n,
+                    "overloaded operator, has no lowered target");
+            }
             const std::size_t last = n.children.size() - 1;
             auto eb = make_node(IrKind::ExprBlock, n);
             for (std::size_t i = 0; i < last; ++i) {

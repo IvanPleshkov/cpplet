@@ -121,6 +121,13 @@ thread_local bool g_record_unviable = false;
 // an UNINSTANTIATED template body is ranked against arguments that do
 // not exist yet, so the verdict never fires there.
 thread_local int g_template_body_depth = 0;
+// c2-r2 — depth of instance-body walks (`resolve_one_instance_tree`, the
+// ONE funnel every materialised instance is resolved through). An
+// instance body is a copy of the pattern and carries the DEFINITION's
+// `tu_order`; the ADL half of an operator's candidate set there is the
+// point-of-instantiation lookup ([temp.dep.candidate]), so
+// `resolve_operator` exempts it from the point-of-declaration rule.
+thread_local int g_instance_body_depth = 0;
 
 // Pull the lookup-path out of a CallExpr's callee, returning empty if
 // it's a shape we don't (yet) resolve overloads on — MemberAccess,
@@ -4818,8 +4825,32 @@ void drop_forward_redeclarations(
     cache_bucket.push_back({std::move(cache_input), functions});
 }
 
+// What `drop_declarations_after` does when NOTHING in the set was
+// declared before the use point.
+enum class NoneVisible {
+    KeepAll,   // #682 for a call: cpplet accepts a later-only callee
+    DropLate,  // c2-r2 for an operator expression: see resolve_operator
+};
+
 void drop_declarations_after(std::vector<const Declaration*>& functions,
-                              const Node& call_site);
+                              const Node& call_site,
+                              NoneVisible none_visible = NoneVisible::KeepAll,
+                              const std::unordered_set<const Node*>*
+                                  exempt = nullptr);
+
+// Every function declaration of `res`, deduped by AST node, in lookup
+// order — the raw set `filter_functions` narrows (no position filter,
+// no forward-redeclaration collapse).
+std::vector<const Declaration*> function_decls_of(const LookupResult& res) {
+    std::vector<const Declaration*> out;
+    std::unordered_set<const Node*> seen;
+    for (const Declaration* d : res.candidates) {
+        if (d->kind != DeclKind::Function) continue;
+        if (d->ast_node && !seen.insert(d->ast_node).second) continue;
+        out.push_back(d);
+    }
+    return out;
+}
 
 // `call_site` non-null asks for #682 point-of-declaration filtering —
 // pass it only for UNQUALIFIED ordinary lookup. It runs before the
@@ -4829,13 +4860,7 @@ void drop_declarations_after(std::vector<const Declaration*>& functions,
 std::vector<const Declaration*> filter_functions(const LookupResult& res,
                                                   const Node* call_site
                                                       = nullptr) {
-    std::vector<const Declaration*> out;
-    std::unordered_set<const Node*> seen;
-    for (const Declaration* d : res.candidates) {
-        if (d->kind != DeclKind::Function) continue;
-        if (d->ast_node && !seen.insert(d->ast_node).second) continue;
-        out.push_back(d);
-    }
+    std::vector<const Declaration*> out = function_decls_of(res);
     if (call_site) drop_declarations_after(out, *call_site);
     drop_forward_redeclarations(out);
     return out;
@@ -4859,16 +4884,31 @@ std::vector<const Declaration*> filter_functions(const LookupResult& res,
 //   - a candidate that is merely DEFINED later but was declared
 //     before the call stays (the forward declaration is the visible
 //     one, and `drop_forward_redeclarations` keeps the definition);
-//   - if NOTHING is visible at the call, the whole set is kept.
-//     cpplet accepts "call a function declared only later" today;
-//     turning that into an unresolved call is a diagnostics change,
-//     not this fix. The bug being closed is a later declaration
-//     WINNING over a visible one.
+//   - if NOTHING is visible at the call, the whole set is kept
+//     (`NoneVisible::KeepAll`). cpplet accepts "call a function
+//     declared only later" today; turning that into an unresolved
+//     call is a diagnostics change, not this fix. The bug being
+//     closed is a later declaration WINNING over a visible one.
+//     An OPERATOR expression asks `NoneVisible::DropLate` instead:
+//     there "no user candidate" is not an unresolved call but the
+//     built-in reading (the comma always has one; an enum operand
+//     promotes), so keeping a later-only operator changed a VALID
+//     program (c2-r2, resolve_operator);
+//   - a candidate whose AST node is in `exempt` has no position
+//     (resolve_operator passes the ADL half inside a template: ADL
+//     there runs at the point of instantiation, [temp.dep.candidate]).
 void drop_declarations_after(std::vector<const Declaration*>& functions,
-                              const Node& call_site) {
-    if (call_site.tu_order == 0 || functions.size() < 2) return;
-    auto position_of = [](const Declaration* d) -> std::uint32_t {
+                              const Node& call_site,
+                              NoneVisible none_visible,
+                              const std::unordered_set<const Node*>*
+                                  exempt) {
+    if (call_site.tu_order == 0 || functions.empty()) return;
+    if (none_visible == NoneVisible::KeepAll && functions.size() < 2) {
+        return;
+    }
+    auto position_of = [exempt](const Declaration* d) -> std::uint32_t {
         if (!d->ast_node || d->is_compiler_builtin) return 0;
+        if (exempt && exempt->count(d->ast_node)) return 0;
         if (!d->owning_scope) return 0;
         const ScopeKind k = d->owning_scope->kind;
         if (k != ScopeKind::Global && k != ScopeKind::Namespace) return 0;
@@ -4882,7 +4922,8 @@ void drop_declarations_after(std::vector<const Declaration*>& functions,
         if (pos[i] < call_site.tu_order) ++visible;
         else ++late;
     }
-    if (late == 0 || visible == 0) return;
+    if (late == 0) return;
+    if (visible == 0 && none_visible == NoneVisible::KeepAll) return;
     std::vector<const Declaration*> kept;
     kept.reserve(functions.size());
     for (std::size_t i = 0; i < functions.size(); ++i) {
@@ -6709,6 +6750,53 @@ bool operand_is_class_typed(const Node& expr, SymbolTable& st,
     return false;
 }
 
+// c2-r2 — true when `expr`'s type is provably an ENUMERATION (seen
+// through references and cv): the one class-or-enumeration operand
+// kind whose operators all have a built-in reading ([over.built]:
+// the operand promotes). Unknown / unresolvable → false.
+bool operand_is_enum_typed(const Node& expr, SymbolTable& st,
+                           const Scope* scope,
+                           const InstanceRegistry* registry) {
+    NodePtr t = infer_type(expr, st, scope, registry);
+    if (!t) return false;
+    const Node* probe = t.get();
+    while (probe
+           && (probe->kind == NodeKind::ReferenceType
+               || probe->kind == NodeKind::QualifiedType)) {
+        if (probe->children.empty() || !probe->children[0]) return false;
+        probe = probe->children[0].get();
+    }
+    if (!probe) return false;
+    if (probe->kind != NodeKind::NameRef
+        && probe->kind != NodeKind::QualifiedName) return false;
+    if (probe->resolved_decl && probe->resolved_decl->ast_node) {
+        return probe->resolved_decl->ast_node->kind == NodeKind::EnumDecl;
+    }
+    std::vector<std::string_view> path;
+    if (probe->kind == NodeKind::NameRef) {
+        path.push_back(probe->text);
+    } else {
+        for (const auto& c : probe->children) {
+            if (!c || c->kind != NodeKind::NameRef) return false;
+            path.push_back(c->text);
+        }
+    }
+    if (path.empty()) return false;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return false;
+    for (const Declaration* d : res.candidates) {
+        if (d->kind == DeclKind::Type && d->ast_node
+            && d->ast_node->kind == NodeKind::EnumDecl) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Try a member-operator lookup: if `args[0]` has a class type, look
 // up `name` inside that class's introduced scope and run pick_best
 // against args[1..] (since `this` is the implicit first argument).
@@ -7245,8 +7333,15 @@ void resolve_operator(SymbolTable& st,
     req.path = {name};
     req.from_scope = scope;
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
-    auto functions = filter_functions(res);
+    // c2-r2 — [basic.lookup.unqual]/1 + [basic.scope.pdecl]: the
+    // unqualified half of an operator's candidate set is looked up AT
+    // the operator, the same ONE rule a call's callee uses (#1601 r2
+    // `lookup_visible_at` + #682 `drop_declarations_after`, below after
+    // the ADL merge). The set is kept RAW until then — the forward-
+    // redeclaration collapse would discard the early declaration a
+    // later definition is visible through.
+    LookupResult res = lookup_visible_at(st, req, op_node.tu_order);
+    auto functions = function_decls_of(res);
     // Drop class-member candidates from the free-operator search.
     // `try_member_operator` above already ran the member-operator
     // path against the LHS's class scope; if it didn't pick a
@@ -7301,17 +7396,65 @@ void resolve_operator(SymbolTable& st,
     // doesn't surface it). Operators are always unqualified at the
     // call site (no `ns::operator+` syntax), so the qualification-
     // suppression check used by resolve_callee doesn't apply here.
+    //
+    // c2-r2 — the position rule covers the ADL half too: outside a
+    // template, ADL runs at the operator, and a declaration made after
+    // it is not visible there ([basic.lookup.argdep]/4 looks in the
+    // associated namespaces as they are at that point). Inside a
+    // template (the primary's body, or an instance's copy walked through
+    // `resolve_one_instance_tree`, which carries the DEFINITION's
+    // `tu_order` — `g_instance_body_depth`) the ADL half is the point-of-
+    // instantiation lookup of [temp.dep.candidate] and is exempt, so a
+    // dependent `(t, 7)` still finds an `operator,` declared between the
+    // template and its instantiation; the ordinary half is filtered at
+    // the definition either way. When NOTHING is visible the operator
+    // has no user candidate (`NoneVisible::DropLate`, below): the
+    // built-in reading — the comma's, an enum's promoted `+`. A
+    // later-only operator used to WIN
+    // (`a + 1` on an enum returned the later `operator+`; `(c, 42)` the
+    // later `operator,`).
+    std::unordered_set<const Node*> poi_exempt;
     if (adl_allowed(res)) {
         auto assoc = associated_entities(args, st, scope, &registry);
         auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
+            if (g_instance_body_depth > 0 || g_template_body_depth > 0
+                || scope_inside_template(scope)) {
+                for (const Declaration* d : adl) {
+                    if (d && d->ast_node) poi_exempt.insert(d->ast_node);
+                }
+            }
             functions = dedupe_by_ast_node(functions, adl);
-            // ADL can re-add a friend forward-declaration (or any free
-            // forward decl) that `filter_functions` dropped, re-tying
-            // the picker against the body-bearing definition. CB-167.
-            drop_forward_redeclarations(functions);
         }
     }
+    // "Nothing visible ⇒ no user candidate" needs a built-in reading to
+    // fall back on: the comma always has one ([expr.comma]); any other
+    // operator has one when no operand is of CLASS type (an enumeration
+    // promotes, [over.built]). With a class operand the #682 policy
+    // stays (`KeepAll`): cpplet keeps accepting a later-only operator
+    // there, as it accepts a later-only callee — std/chrono's
+    // `year_month{ym.year() + dy, …}` uses `operator+(year, years)`
+    // before its declaration, and turning that into an unresolved
+    // operator is a diagnostics change, not this fix.
+    bool builtin_reading = name == "operator,";
+    if (!builtin_reading) {
+        builtin_reading = true;
+        for (const Node* a : args) {
+            if (a && operand_is_class_typed(*a, st, scope, &registry)
+                && !operand_is_enum_typed(*a, st, scope, &registry)) {
+                builtin_reading = false;
+                break;
+            }
+        }
+    }
+    drop_declarations_after(functions, op_node,
+                            builtin_reading ? NoneVisible::DropLate
+                                            : NoneVisible::KeepAll,
+                            poi_exempt.empty() ? nullptr : &poi_exempt);
+    // The collapse runs once, over the merged set: ADL can re-add a
+    // friend forward-declaration (or any free forward decl), re-tying
+    // the picker against the body-bearing definition. CB-167.
+    drop_forward_redeclarations(functions);
 
     // C++20 [over.match.oper]/9 — rewritten candidate path for `!=`:
     // try the regular `operator!=` lookup first, fall back to
@@ -7754,6 +7897,132 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
 
 thread_local int resolve_overloads_change_count = 0;
 
+// #782 — [over.match.oper]/2-3: the comma is an overloadable binary
+// operator. When an operand has class or enumeration type, a member
+// `operator,` of the left operand and the non-member ones found by
+// unqualified lookup + ADL are candidates, and the built-in comma
+// ([expr.comma]) is what runs only when none of them is viable. The
+// parser folds `a, b, c` FLAT (one CommaExpr, N operands) while the
+// operator is left-associative, `(a, b), c`, so this arm left-folds
+// the operands and asks the ONE operator resolver, `resolve_operator`,
+// about each pair — the same call a BinaryOp makes, never a second
+// candidate collection. A pair a user candidate wins becomes a
+// TWO-operand CommaExpr pinned to that `operator,`
+// (`value_category::is_overloaded_comma`); consecutive pairs the
+// built-in comma keeps stay one flat group. So `a, b, c` with a user
+// comma on the first pair only is `CommaExpr(CommaExpr[op,](a, b), c)`,
+// and on the second pair only `CommaExpr[op,](CommaExpr(a, b), c)`.
+// Nothing is rebuilt when no pair dispatches: the node keeps its
+// children exactly as parsed.
+//
+// A built-in left group's type and value category ARE its last
+// operand's ([expr.comma]/1), so that operand stands in for the group
+// as the pair's left argument; a dispatched left pair answers for
+// itself through its pin. The operands are sequenced left-to-right in
+// both readings ([over.match.oper]/2 since P0145), which is the order
+// the lowered call evaluates its arguments in.
+void resolve_comma_operators(SymbolTable& st, InstanceRegistry& registry,
+                             Diagnostics& diagnostics, Node& node,
+                             Scope* here) {
+    constexpr std::string_view kComma = "operator,";
+    // A pair dispatched on an earlier round re-resolves exactly as a
+    // BinaryOp does.
+    if (value_category::is_overloaded_comma(node)) {
+        std::vector<const Node*> args = {
+            node.children[0].get(), node.children[1].get()
+        };
+        resolve_operator(st, registry, diagnostics, node, here, args,
+                          kComma);
+        return;
+    }
+    if (node.children.size() < 2) return;
+    for (const auto& c : node.children) {
+        if (!c) return;
+    }
+    auto pair_pick = [&](const Node& lhs,
+                         const Node& rhs) -> const Declaration* {
+        // [over.match.oper]/1 — with no operand of class or enumeration
+        // type the built-in comma is the only reading; skip the lookup.
+        if (!operand_is_class_typed(lhs, st, here, &registry)
+            && !operand_is_class_typed(rhs, st, here, &registry)) {
+            return nullptr;
+        }
+        Node probe;
+        probe.kind = NodeKind::CommaExpr;
+        probe.start_loc = node.start_loc;
+        probe.end_loc = node.end_loc;
+        probe.tu_order = node.tu_order;
+        std::vector<const Node*> args = {&lhs, &rhs};
+        resolve_operator(st, registry, diagnostics, probe, here, args,
+                          kComma);
+        return value_category::names_comma_operator(probe.resolved_decl)
+                   ? probe.resolved_decl : nullptr;
+    };
+    // A first pass: which is the FIRST pair that dispatches? Only then
+    // is the flat node rebuilt. Until a pair has dispatched, pair i's
+    // left operand is the built-in group of operands 0..i-1, whose
+    // stand-in is operand i-1. Each pair is asked once: the rebuild
+    // below reuses this verdict and asks only the pairs after it.
+    std::size_t first = 0;
+    const Declaration* first_pick = nullptr;
+    for (std::size_t i = 1; i < node.children.size(); ++i) {
+        first_pick = pair_pick(*node.children[i - 1], *node.children[i]);
+        if (first_pick) {
+            first = i;
+            break;
+        }
+    }
+    if (!first_pick) return;
+    auto make_comma = [&](std::vector<NodePtr> kids,
+                          const Declaration* pin) -> NodePtr {
+        auto c = std::make_unique<Node>();
+        c->kind = NodeKind::CommaExpr;
+        c->start_loc = kids.front()->start_loc;
+        c->end_loc = kids.back()->end_loc;
+        c->tu_order = node.tu_order;
+        c->resolved_decl = pin;
+        for (auto& k : kids) c->children.push_back(std::move(k));
+        return c;
+    };
+    std::vector<NodePtr> operands;
+    for (auto& c : node.children) operands.push_back(std::move(c));
+    node.children.clear();
+    std::vector<NodePtr> group;  // the current left operand, built-in
+    group.push_back(std::move(operands[0]));
+    bool dispatched = false;
+    for (std::size_t i = 1; i < operands.size(); ++i) {
+        const Declaration* pick =
+            i < first ? nullptr
+            : i == first ? first_pick
+            : pair_pick(*group.back(), *operands[i]);
+        if (!pick) {
+            group.push_back(std::move(operands[i]));
+            continue;
+        }
+        std::vector<NodePtr> pair;
+        pair.push_back(group.size() == 1
+                           ? std::move(group.front())
+                           : make_comma(std::move(group), nullptr));
+        pair.push_back(std::move(operands[i]));
+        group.clear();
+        group.push_back(make_comma(std::move(pair), pick));
+        dispatched = true;
+    }
+    if (group.size() == 1 && value_category::is_overloaded_comma(*group[0])) {
+        // The whole expression is one dispatched pair: the node itself
+        // becomes it (its kind, and so its parent's kind cache, stays).
+        Node& p = *group[0];
+        node.resolved_decl = p.resolved_decl;
+        node.is_reversed_operands = false;
+        std::vector<NodePtr> kids;
+        for (auto& k : p.children) kids.push_back(std::move(k));
+        for (auto& k : kids) node.children.push_back(std::move(k));
+    } else {
+        for (auto& k : group) node.children.push_back(std::move(k));
+    }
+    if (dispatched) ++resolve_overloads_change_count;
+}
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -7817,6 +8086,9 @@ void walk(SymbolTable& st,
         resolve_operator(st, registry, diagnostics, node, here, args,
                           op_name_for_punct(node.punct_id));
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;
+    } else if (node.kind == NodeKind::CommaExpr
+                && node.children.size() >= 2) {
+        resolve_comma_operators(st, registry, diagnostics, node, here);
     } else if (node.kind == NodeKind::UnaryOp && node.children.size() == 1) {
         std::vector<const Node*> args = {node.children[0].get()};
         const Declaration* before = node.resolved_decl;
@@ -8774,6 +9046,10 @@ static void resolve_one_instance_tree(SymbolTable& st,
         DisarmRecording() { g_record_unviable = false; }
         ~DisarmRecording() { g_record_unviable = prev; }
     } disarm_recording;
+    struct InstanceBody {
+        InstanceBody() { ++g_instance_body_depth; }
+        ~InstanceBody() { --g_instance_body_depth; }
+    } instance_body;
     walk(st, registry, diagnostics, *tree,
           tree_scope ? tree_scope : &st.root());
 }

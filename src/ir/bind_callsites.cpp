@@ -255,8 +255,11 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
     // the right operand's answer (`p = (0, mk(2));` on a move-only class
     // is a prvalue — the round-1 review's probe g, which the re-armed
     // deleted-operator report REFUSED as a copy).
+    // #782 — a DISPATCHED `operator,` is a call, not the built-in comma:
+    // it falls to the switch below with every other overloaded operator.
     if (x->kind == NodeKind::CommaExpr && !x->children.empty()
-        && x->children.back()) {
+        && x->children.back()
+        && !value_category::is_overloaded_comma(*x)) {
         return rhs_value_category(*x->children.back(), inferred_type);
     }
     switch (x->kind) {
@@ -366,7 +369,8 @@ int recovered_value_category(const Node& e, const IrNode* ir) {
     // a paren (#1380 round 2).
     while (x && !x->children.empty()
            && ((x->kind == NodeKind::ParenExpr && x->children[0])
-               || (x->kind == NodeKind::CommaExpr && x->children.back()))) {
+               || (x->kind == NodeKind::CommaExpr && x->children.back()
+                   && !value_category::is_overloaded_comma(*x)))) {
         x = x->kind == NodeKind::ParenExpr ? x->children[0].get()
                                             : x->children.back().get();
     }

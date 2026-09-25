@@ -1,0 +1,64 @@
+// #782 — an overloaded `operator,` is dispatched ([over.match.oper]/2-3):
+// member and non-member candidates (unqualified lookup + ADL, hidden
+// friends, templates), an enumeration operand, a class RIGHT operand;
+// the built-in comma only when no candidate is viable.
+struct M { int operator,(int x) { return x + 100; } };
+struct F { };
+int operator,(F, int x) { return x + 200; }
+struct Rt { int v; };
+int operator,(int a, Rt c) { return a * 10 + c.v; }
+struct A { int v; }; struct B { int w; };
+int operator,(A a, B b) { return a.v - b.w; }
+enum E { e1 = 2 };
+int operator,(E e, int x) { return int(e) * 20 + x; }
+namespace n {
+struct Adl { int v; };
+int operator,(Adl c, int x) { return c.v + x; }
+struct Fr { int v; friend int operator,(Fr c, int x) { return c.v * x; } };
+}
+struct T { int v; };
+template<class U> int operator,(T c, U u) { return c.v + int(sizeof(U)) + int(u); }
+template<class U> struct Acc { U v; Acc& operator,(U x) { v = v + x; return *this; } };
+template<class U> U sum3(U a, U b, U c) { Acc<U> s{U()}; (s, a, b, c); return s.v; }
+struct NV { int v; int operator,(double*) { return 99; } };
+struct Q { int t; }; struct R { int k; };
+R operator,(Q, long) { return R{7}; }
+int which(long) { return 1; }
+int which(R r) { return r.k == 7 ? 2 : 3; }
+int main() {
+    M m; F f; Rt rt{3}; A a{50}; B b{8};
+    int r1 = (m, 5);
+    if (r1 != 105) return 50;           // member
+    int r2 = (f, 5);
+    if (r2 != 205) return 51;           // free
+    int r3 = (5, rt);
+    if (r3 != 53) return 52;           // class right operand only
+    int r4 = (a, b);
+    if (r4 != 42) return 53;            // both class
+    int r5 = (e1, 2);
+    if (r5 != 42) return 54;           // enumeration operand
+    n::Adl ad{40};
+    int r6 = (ad, 2);
+    if (r6 != 42) return 55;           // found by ADL only
+    n::Fr fr{6};
+    int r7 = (fr, 7);
+    if (r7 != 42) return 56;           // hidden friend
+    T t{30};
+    int r8 = (t, 4L);
+    if (r8 != 42) return 57;           // operator, template
+    if (sum3(10, 30, 2) != 42) return 58;   // class-template member
+    NV nv{1};
+    int x = (nv, 42);                       // not viable: built-in
+    if (x != 42) return 59;
+    auto z = (Q{1}, 2L);                    // result type is the operator's
+    if (which(z) != 2) return 60;
+    int i = 1, j = 2;
+    int k = (i, j);                         // two ints: built-in
+    if (k != 2) return 61;
+    int* p = &i;
+    int* q = (j, p);                        // int and pointer: built-in
+    if (q != &i) return 62;
+    A c2 = (i, a);                          // class, no operator,: built-in
+    if (c2.v != 50) return 63;
+    return 42;
+}

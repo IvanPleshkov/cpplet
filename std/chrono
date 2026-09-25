@@ -1214,6 +1214,13 @@ public:
     friend constexpr bool operator==(const year_month_weekday_last&, const year_month_weekday_last&) noexcept = default;
 };
 
+// [time.cal.year.nonmembers] — declared HERE, ahead of the year_month
+// arithmetic below that calls them ([basic.lookup.unqual]/1: a
+// namespace-scope operator declared after a non-template use is not a
+// candidate there; the definitions stay further down).
+constexpr year operator+(year y, years dy) noexcept;
+constexpr year operator-(year y, years dy) noexcept;
+
 // https://en.cppreference.com/w/cpp/chrono/year_month/operator_arith4
 constexpr year_month operator+(const year_month& ym, const months& dm) noexcept {
     year_month r = ym;

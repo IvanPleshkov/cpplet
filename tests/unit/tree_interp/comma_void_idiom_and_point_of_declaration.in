@@ -1,0 +1,62 @@
+// #782 round 2 (c2-r2). Two producer rules the overloaded comma made
+// reachable on VALID programs:
+//  (1) an argument of type `void` initialises no parameter, so it makes
+//      template argument deduction FAIL ([temp.deduct.general]/11,
+//      [over.match.viable]) — `(void)x, c` is the idiom that defeats a
+//      generic `operator,`;
+//  (2) an operator's unqualified candidates are looked up AT the
+//      operator ([basic.lookup.unqual]/1): one declared after the use is
+//      not a candidate, and with nothing visible the built-in reading
+//      runs. Inside a template the ADL half is the point-of-instantiation
+//      lookup ([temp.dep.candidate]) and still finds a later operator.
+namespace gen {
+    struct C { int v; };
+    template <class T> int operator,(T, C) { return 50; }
+    int run() { C c{7}; C r = ((void)0, c); return r.v; }
+}
+namespace fwd {
+    struct C { int v; };
+    template <class T, class U> int operator,(T&&, U&&) { return 50; }
+    int run() {
+        C c{7}; C d{1};
+        int u = (c, d);                   // a class pair still dispatches
+        if (u != 50) return 0;
+        C r = ((void)d, c);
+        return r.v;
+    }
+}
+namespace after {
+    struct C { int v; };
+    int use() { C c{1}; return (c, 7); }
+    int operator,(C, int) { return 50; }
+}
+namespace better_later {
+    struct C { int v; };
+    int operator,(C, long) { return 7; }
+    int use() { C c{1}; return (c, 1); }
+    int operator,(C, int) { return 50; }
+}
+namespace tpl { struct C { int v; }; }
+template <class T> int tpl_use(T t) { return (t, 5); }
+namespace tpl { int operator,(C, int x) { return 2 + x; } }
+namespace declared_before {
+    struct C { int v; };
+    int operator,(C, int);
+    int use() { C c{1}; return (c, 6); }
+    int operator,(C, int x) { return 1 + x; }
+}
+namespace en {
+    enum E { a = 6 };
+    int use() { return a + 1; }
+    int operator+(E, int) { return 50; }
+}
+int main() {
+    if (gen::run() != 7) return 50;             // void idiom vs generic template
+    if (fwd::run() != 7) return 51;             // void idiom vs forwarding template
+    if (after::use() != 7) return 52;           // operator, declared after the use
+    if (better_later::use() != 7) return 53;    // a later better overload is not visible
+    if (tpl_use(tpl::C{1}) != 7) return 54;     // ADL at the point of instantiation
+    if (declared_before::use() != 7) return 55; // declared before, defined after
+    if (en::use() != 7) return 56;              // enum + a later operator+: built-in
+    return 42;
+}
