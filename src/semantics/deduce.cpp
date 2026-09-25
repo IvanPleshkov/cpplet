@@ -3669,26 +3669,37 @@ NodePtr infer_type(const Node& expr,
                     // `auto& x = *c.begin();` never deduces (the `auto`
                     // slot stays open and the member access on `x`
                     // lowers to Placeholder). #532.
-                    // n3 — the two peels ALTERNATE until neither moves:
-                    // a NAME alias whose target is an alias-template id
-                    // (`using It = ranges::iterator_t<vector<int>>; It
-                    // i; decltype(*i)`, and every `iter_reference_t<I>`
-                    // with `I` such a member alias) left the chain at
-                    // `iterator_t<vector<int>>` after one round of each,
-                    // and the deref came back untyped. The same bound.
-                    const auto normalize = [&](const Node* t) -> const Node* {
-                        for (int hop = 0;
-                             hop < kArgReductionBackstop && t; ++hop) {
-                            const Node* r = reduce_alias_ids(t);
-                            if (const Node* u = peel_alias_by_name(
-                                    r, st, scope, registry)) {
-                                r = u;
+                    // n3 + #1618 (n6) — the two legs ALTERNATE: a name alias
+                    // may denote an alias-template id (`using Pt =
+                    // ptr_t<int>;`, `using It = it_t<V>;`) and an
+                    // alias-template body may be a name alias, so one
+                    // reduce-then-peel left `Pt` at `ptr_t<int>` and
+                    // `decltype(*j)` untyped. Iterated to a fixpoint
+                    // under the same backstop. A `decltype` the chain
+                    // bottoms out in (`it_t<V> = decltype(beg(
+                    // declval<V&>()))`) is a type-id too
+                    // ([dcl.type.decltype]/1): it denotes what the ONE
+                    // decltype authority answers for it.
+                    const auto normalize =
+                        [&](const Node* t) -> const Node* {
+                            for (int hop = 0;
+                                 hop < kArgReductionBackstop && t; ++hop) {
+                                t = reduce_alias_ids(t);
+                                if (t && t->kind == NodeKind::DecltypeExpr) {
+                                    NodePtr r = infer_decltype_type(
+                                        *t, st, scope, registry);
+                                    if (!r) break;
+                                    reduced.push_back(std::move(r));
+                                    t = reduced.back().get();
+                                    continue;
+                                }
+                                const Node* u = peel_alias_by_name(
+                                    t, st, scope, registry);
+                                if (!u || u == t) break;
+                                t = u;
                             }
-                            if (r == t) break;
-                            t = r;
-                        }
-                        return t;
-                    };
+                            return t;
+                        };
                     const Node* d = normalize(o.get());
                     // A reference/cv wrapper hides the pointer the same
                     // way an alias does: `for (auto& p : v)` types `p`

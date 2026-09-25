@@ -1,0 +1,20 @@
+// #1618 — `*j` where `j`'s type is a NAME alias of an alias-template
+// id: the name-alias peel and the alias-template reduction alternate.
+template<class T> using ptr_t = T*;
+template<class T> using id_t = T;
+using Pt = ptr_t<int>;
+using Pt2 = id_t<Pt>;
+int main() {
+  int x = 1;
+  Pt j = &x;
+  // 50: decltype(*j) is int&
+  decltype(*j) c = x;
+  c = 3;
+  if (x != 3) return 50;
+  // 51: two name-alias / alias-template hops
+  Pt2 k = &x;
+  decltype(*k) d = x;
+  d = 4;
+  if (x != 4) return 51;
+  return 42;
+}

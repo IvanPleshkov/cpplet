@@ -197,6 +197,23 @@ NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st);
 // Pure read of `st`; doesn't mutate `tid`.
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
 
+// #1618 — the declared-type sweep of the resolve fixpoint: every
+// non-dependent `decltype` and alias-template id in the program (the
+// root once, then each registry instance once) is typed the way the
+// lowerer will type it, so that a call through an object of class
+// type inside it (`iterator_t<V> = decltype(ranges::begin(
+// declval<V&>()))`) whose template `operator()` has no instance yet
+// RECORDS its request (overload.cpp `defer_object_call_request`)
+// while the fixpoint can still file it — the lowerer only reads.
+// Uninstantiated primaries (TemplateDecl subtrees) are never walked.
+struct DeclaredTypeSweepState {
+    bool root_done = false;
+    std::size_t instances_done = 0;
+};
+void sweep_declared_type_object_calls(SymbolTable& st, const Node& root,
+                                      const InstanceRegistry& registry,
+                                      DeclaredTypeSweepState& state);
+
 // True when `arg` is a template-argument node that `build_mapping`
 // synthesised in-place from a template parameter's DEFAULT (rather
 // than one the user / deducer spelled). The instantiator mutates a

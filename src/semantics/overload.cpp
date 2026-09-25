@@ -8548,16 +8548,171 @@ const Declaration* call_operator_for_object_call(
         return nullptr;
     }
     // A template winner is answered only by the instance the resolver
-    // ALREADY filed for exactly this key; `infer_type` never raises a
-    // request (#854). No instance = no answer, and the use site stays
-    // untyped — loud through the census / `require_typed`, never a
-    // guess from the primary's `auto`.
+    // ALREADY filed for exactly this key; `infer_type` never
+    // materialises (#854). No instance = no answer NOW, and the use
+    // site stays untyped — loud through the census / `require_typed`,
+    // never a guess from the primary's `auto`.
     const Declaration* outer =
         object_call_outer_class_instance(st, *registry, var);
-    return find_existing_instance(*pick.template_decl->template_decl_node,
-                                  pick.template_mapping,
-                                  pick.template_pack_mapping,
-                                  outer, st, *registry);
+    const Node& tdecl = *pick.template_decl->template_decl_node;
+    if (const Declaration* hit = find_existing_instance(
+            tdecl, pick.template_mapping, pick.template_pack_mapping,
+            outer, st, *registry)) {
+        return hit;
+    }
+    // The bindings as the registry keys them: a binding deduced from a
+    // TRANSIENT expansion (an alias argument written `vector<int>`) was
+    // never default-filled in place the way a declaration's type is,
+    // and would spell a second key (`operator()<vector<int>&>` beside
+    // the resolver's `operator()<vector<int, allocator<int>>&>`) — a
+    // decoy. [temp.arg]/9 completes it on a copy.
+    std::vector<NodePtr> completed;
+    SubstitutionMap mapping = pick.template_mapping;
+    SubstitutionPackMap pack_mapping = pick.template_pack_mapping;
+    for (auto& [name, node] : mapping) {
+        if (!node) continue;
+        if (NodePtr c = complete_defaulted_template_args(*node)) {
+            completed.push_back(std::move(c));
+            node = completed.back().get();
+        }
+    }
+    for (auto& [name, elems] : pack_mapping) {
+        for (auto& e : elems) {
+            if (!e) continue;
+            if (NodePtr c = complete_defaulted_template_args(*e)) {
+                completed.push_back(std::move(c));
+                e = completed.back().get();
+            }
+        }
+    }
+    if (!completed.empty()) {
+        if (const Declaration* hit = find_existing_instance(
+                tdecl, mapping, pack_mapping, outer, st, *registry)) {
+            return hit;
+        }
+    }
+    // #1618 — but the program NEEDS it: [dcl.spec.auto.general]/12 —
+    // a use of a function with a deduced return type (here inside a
+    // `decltype` operand an alias template expanded, `iterator_t<V> =
+    // decltype(ranges::begin(declval<V&>()))`) instantiates its
+    // definition to learn that type, whether or not anything else
+    // calls it. The key is fully concrete (a dependent argument never
+    // reaches this line: the caller cuts it, and the request below
+    // asks `request_key_is_dependent` as every request site does), so
+    // RECORD the request; the resolve fixpoint files it through the
+    // ONE request path at a safe point, and the next inference of the
+    // same call finds the instance above.
+    defer_object_call_request(st, tdecl, mapping, pack_mapping, outer);
+    return nullptr;
+}
+
+// #1618 — the recorded requests and the keys ever recorded. A key
+// enters `seen` once and never leaves it, so a request whose
+// materialisation failed (pruned, refused, depth) is not raised again
+// by the next inference of the same call — no per-node retry loop.
+struct ObjectCallRequestQueue {
+    struct Request {
+        const Node* template_decl = nullptr;
+        const Declaration* outer = nullptr;
+        // Owned copies: the picker's mapping borrows nodes whose
+        // lifetime is the inference call's.
+        std::vector<std::pair<std::string_view, NodePtr>> mapping;
+        std::vector<std::pair<std::string_view, std::vector<NodePtr>>>
+            pack_mapping;
+    };
+    std::vector<Request> pending;
+    std::unordered_set<std::string> seen;
+};
+
+void defer_object_call_request(SymbolTable& st,
+                               const Node& template_decl,
+                               const SubstitutionMap& mapping,
+                               const SubstitutionPackMap& pack_mapping,
+                               const Declaration* outer) {
+    if (request_key_is_dependent(mapping, pack_mapping)) return;
+    // The dedup key: the template, the enclosing instance and the
+    // canonical spelling of every binding, in name order. A binding
+    // the engine cannot spell has no identity to dedupe on — no
+    // request (it would be a key `materialize_one` refuses anyway).
+    std::vector<std::pair<std::string_view, const Node*>> single(
+        mapping.begin(), mapping.end());
+    std::sort(single.begin(), single.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::pair<std::string_view, std::vector<const Node*>>>
+        packs(pack_mapping.begin(), pack_mapping.end());
+    std::sort(packs.begin(), packs.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::string key = std::to_string(
+        reinterpret_cast<std::uintptr_t>(&template_decl));
+    key += '@';
+    key += std::to_string(reinterpret_cast<std::uintptr_t>(outer));
+    for (const auto& [name, node] : single) {
+        if (!node) return;
+        key += '|';
+        key += name;
+        key += '=';
+        if (!canonical::spell(*node, key)) return;
+    }
+    for (const auto& [name, elems] : packs) {
+        key += '|';
+        key += name;
+        key += "=...";
+        for (const Node* e : elems) {
+            if (!e) return;
+            key += ',';
+            if (!canonical::spell(*e, key)) return;
+        }
+    }
+    auto& q = st.object_call_requests();
+    if (!q) q = std::make_shared<ObjectCallRequestQueue>();
+    if (!q->seen.insert(key).second) return;
+    ObjectCallRequestQueue::Request r;
+    r.template_decl = &template_decl;
+    r.outer = outer;
+    for (const auto& [name, node] : single) {
+        r.mapping.emplace_back(name, deep_copy(*node));
+    }
+    for (const auto& [name, elems] : packs) {
+        std::vector<NodePtr> owned;
+        for (const Node* e : elems) owned.push_back(deep_copy(*e));
+        r.pack_mapping.emplace_back(name, std::move(owned));
+    }
+    if (std::getenv("CPPLET_DBG_CHAIN")) {
+        std::fprintf(stderr, "[object-call-request] defer %s\n",
+                     key.c_str());
+    }
+    q->pending.push_back(std::move(r));
+}
+
+bool has_object_call_requests(SymbolTable& st) {
+    const auto& q = st.object_call_requests();
+    return q && !q->pending.empty();
+}
+
+int drain_object_call_requests(SymbolTable& st,
+                               InstanceRegistry& registry,
+                               Diagnostics& diagnostics) {
+    auto& q = st.object_call_requests();
+    if (!q || q->pending.empty()) return 0;
+    std::vector<ObjectCallRequestQueue::Request> batch;
+    batch.swap(q->pending);
+    const std::size_t before = registry.entries().size();
+    for (const auto& r : batch) {
+        SubstitutionMap mapping;
+        for (const auto& [name, node] : r.mapping) {
+            mapping[name] = node.get();
+        }
+        SubstitutionPackMap pack_mapping;
+        for (const auto& [name, elems] : r.pack_mapping) {
+            auto& v = pack_mapping[name];
+            for (const auto& e : elems) v.push_back(e.get());
+        }
+        // The ONE request path — the same call the resolver's
+        // `materialise_pick_with_outer` makes for an ordinary call.
+        instantiate_on_demand(*r.template_decl, mapping, pack_mapping,
+                              r.outer, st, registry, diagnostics);
+    }
+    return static_cast<int>(registry.entries().size() - before);
 }
 
 bool can_construct_type(const Node& target_type,

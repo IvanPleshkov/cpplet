@@ -17,6 +17,15 @@ struct Node;
 // such a chain uses this constant rather than a private budget.
 inline constexpr int kArgReductionBackstop = 16;
 
+// #1618 — [temp.arg]/9 on a COPY: every TemplateId in `arg` written
+// shorter than its class template's parameter list gets its defaulted
+// tail (the partial-spec matcher's own completion leg,
+// `fill_defaulted_args`). Null when nothing was completed. The
+// object-call request door spells its deduced bindings through it so
+// `vector<int>` written in an alias argument and the resolver's
+// default-filled `vector<int, allocator<int>>` are ONE instance key.
+NodePtr complete_defaulted_template_args(const Node& arg);
+
 // Result of specialisation selection. `spec` is the picked
 // Declaration (explicit or partial spec). For explicit specs,
 // `spec_mapping` is empty — the spec body is already concrete.

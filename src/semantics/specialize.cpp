@@ -1435,6 +1435,11 @@ bool try_match_spec(SymbolTable& st,
 
 }  // namespace
 
+// #1618 — see specialize.h.
+NodePtr complete_defaulted_template_args(const Node& arg) {
+    return fill_defaulted_args(arg, nullptr);
+}
+
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args) {

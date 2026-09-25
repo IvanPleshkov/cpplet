@@ -181,6 +181,26 @@ const Declaration* call_operator_for_object_call(
     const Scope* scope,
     const InstanceRegistry* registry);
 
+// #1618 — the deferred request door of `call_operator_for_object_call`:
+// a template `operator()` winner with a fully concrete key and no filed
+// instance is RECORDED on the SymbolTable (once per key, ever — a
+// failed materialisation is never re-raised), and
+// `drain_object_call_requests` files the recorded requests through the
+// ONE request path (`instantiate_on_demand`, as the resolver's
+// `materialise_pick_with_outer` does), returning the number of
+// registry entries it added. Called by the resolve fixpoint
+// (compiler.cpp) at a point no walk iterates the registry; inference
+// itself never materialises (#854).
+void defer_object_call_request(SymbolTable& st,
+                               const Node& template_decl,
+                               const SubstitutionMap& mapping,
+                               const SubstitutionPackMap& pack_mapping,
+                               const Declaration* outer);
+int drain_object_call_requests(SymbolTable& st,
+                               InstanceRegistry& registry,
+                               Diagnostics& diagnostics);
+bool has_object_call_requests(SymbolTable& st);
+
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
                         SymbolTable& st,

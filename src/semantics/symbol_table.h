@@ -17,6 +17,7 @@
 // not poke at the `scopes_` / `decls_` vectors directly — they exist for
 // ownership, not as a public API.
 class InstanceRegistry;
+struct ObjectCallRequestQueue;
 
 class SymbolTable {
 public:
@@ -38,6 +39,22 @@ public:
     }
     void set_instance_registry(const InstanceRegistry* r) {
         instance_registry_ = r;
+    }
+
+    // #1618 — the DEFERRED request door of the object-call inference
+    // arm (overload.cpp `call_operator_for_object_call`): a call
+    // through an object of class type whose `operator()` winner is a
+    // member TEMPLATE with a fully concrete deduced key and no filed
+    // instance (`decltype(ranges::begin(declval<vector<int>&>()))`
+    // reached through an alias template nothing else calls) is
+    // RECORDED here, never materialised by inference; the resolve
+    // fixpoint files it through the ONE request path
+    // (`drain_object_call_requests` -> `instantiate_on_demand`) at a
+    // point where no walk is iterating the registry. Owned here so its
+    // lifetime is the table's (shared_ptr: the type is complete only
+    // in overload.cpp).
+    std::shared_ptr<ObjectCallRequestQueue>& object_call_requests() {
+        return object_call_requests_;
     }
 
     Scope& root() { return *root_; }
@@ -239,6 +256,7 @@ private:
     // `nonstatic_data_member_at`). Real Declarations get ids ≥ 1.
     std::vector<const Declaration*> reflection_registry_{nullptr};
     const InstanceRegistry* instance_registry_ = nullptr;
+    std::shared_ptr<ObjectCallRequestQueue> object_call_requests_;
     std::unordered_map<const Declaration*, std::uint32_t>
         reflection_index_;
     // Side-index for builtin-type reflections — `^^int` / `^^bool` /

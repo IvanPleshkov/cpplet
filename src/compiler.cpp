@@ -1143,12 +1143,25 @@ int Compiler::run_pipeline(Stage stop) {
     // resolve_auto) until no new instances AND no new callsite resolutions.
     if (full_pipeline) {
         int chain_round = 0;
+        DeclaredTypeSweepState decl_type_sweep;   // #1618
         for (; chain_round < max_resolve_rounds_; ++chain_round) {
             const std::size_t entries_before = registry.entries().size();
             const std::string suffix = (chain_round > 0) ? std::to_string(chain_round + 1) : std::string();
             int inst_created = 0;
+            // #1618 — the object-call inference arm's deferred
+            // requests (a template `operator()` a concrete `decltype`
+            // needs, overload.cpp `defer_object_call_request`) are
+            // filed here, at the round's head, through the one request
+            // path; the instances they add keep the loop going, so the
+            // round's resolve + auto passes deduce their returns.
+            timed(("sweep_declared_type_object_calls#chain" + suffix).c_str(), [&] {
+                sweep_declared_type_object_calls(st, *root, registry, decl_type_sweep);
+            });
+            timed(("drain_object_call_requests#chain" + suffix).c_str(), [&] {
+                inst_created += drain_object_call_requests(st, registry, diagnostics_);
+            });
             timed(("instantiate_all#chain" + suffix).c_str(), [&] {
-                inst_created = instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+                inst_created += instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
             });
             if (dbg_chain)
                 std::fprintf(stderr, "[DBG-CHAIN] round=%d inst_created=%d\n",
@@ -1210,7 +1223,8 @@ int Compiler::run_pipeline(Stage stop) {
             });
             const std::size_t entries_after = registry.entries().size();
             if (entries_after == entries_before && !ro_progress
-                && !auto_progress && !cap_progress) break;
+                && !auto_progress && !cap_progress
+                && !has_object_call_requests(st)) break;
         }
         if (chain_round == max_resolve_rounds_) {
             diagnostics_.error({},

@@ -1,0 +1,35 @@
+// #1618 — `iterator_t<R>` is `decltype(ranges::begin(declval<R&>()))`:
+// typing it needs the CPO's `operator()<R&>` INSTANCE (its return is
+// `auto`), and nothing in this program calls `ranges::begin` itself.
+// Every alias below is only ever SPELLED.
+#include <iterator>
+#include <ranges>
+#include <vector>
+struct R {
+  int a[3]{1, 2, 3};
+  int* begin() { return a; }
+  int* end() { return a + 3; }
+};
+int main() {
+  std::vector<int> v{1, 2};
+  // 50: a reference type — writing `r` writes `v[0]`
+  std::ranges::range_reference_t<std::vector<int>> r = v[0];
+  r = 5;
+  if (v[0] != 5) return 50;
+  // 51: the same through iter_reference_t<iterator_t<V>>
+  std::iter_reference_t<std::ranges::iterator_t<std::vector<int>>> q = v[1];
+  q = 6;
+  if (v[1] != 6) return 51;
+  // 52: iterator_traits<iterator_t<vector<int>>>::difference_type is long
+  std::iterator_traits<std::ranges::iterator_t<std::vector<int>>>::difference_type h = 5;
+  if (sizeof(h) != 8) return 52;
+  // 53: range_difference_t
+  std::ranges::range_difference_t<std::vector<int>> d = 7;
+  if (sizeof(d) != 8 || d + h != 12) return 53;
+  // 54: a user range with a MEMBER begin(): the CPO picks the member
+  R u;
+  std::iter_reference_t<std::ranges::iterator_t<R>> x = u.a[1];
+  x = 9;
+  if (u.a[1] != 9) return 54;
+  return 42;
+}

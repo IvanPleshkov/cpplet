@@ -3386,7 +3386,8 @@ bool tree_is_fully_reduced(const Node& n) {
 
 NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                                           SymbolTable& st,
-                                          int depth);
+                                          int depth,
+                                          bool allow_partial = false);
 
 // C-5 (instance-aliases.md §4) — the depth-8 budget below used to be
 // SILENT: the reduction just failed, and every caller then spelled the
@@ -3552,7 +3553,8 @@ namespace {
 
 NodePtr try_reduce_alias_template_id_impl(const Node& tid,
                                           SymbolTable& st,
-                                          int depth) {
+                                          int depth,
+                                          bool allow_partial) {
     if (depth > 8) {
         g_alias_tid_depth_cut = true;
         canonical::note_alias_depth_cut(
@@ -3650,7 +3652,7 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     if (sub.tree
         && sub.tree->kind == NodeKind::TemplateId) {
         if (NodePtr inner = try_reduce_alias_template_id_impl(
-                *sub.tree, st, depth + 1)) {
+                *sub.tree, st, depth + 1, allow_partial)) {
             sub.tree = std::move(inner);
         }
     }
@@ -3658,7 +3660,11 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     // residue would key the registry under a third spelling
     // distinct from `decay_t<int>` and from the underlying class
     // form.
-    if (!sub.tree || !tree_is_fully_reduced(*sub.tree)) return nullptr;
+    // #1618 — `allow_partial` (the declared-type sweep only) keeps the
+    // expansion as the lowerer's inline expander would lower it; it
+    // never reaches a key.
+    if (!sub.tree) return nullptr;
+    if (!allow_partial && !tree_is_fully_reduced(*sub.tree)) return nullptr;
     return std::move(sub.tree);
 }
 
@@ -3709,6 +3715,59 @@ NodePtr try_reduce_alias_nameref(const Node& a, SymbolTable& st) {
 
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
     return try_reduce_alias_template_id_impl(tid, st, 0);
+}
+
+// #1618 — see instantiate.h. Every question asked here is one the
+// lowerer asks of the same node later (lower_type's decltype arm and
+// its alias-template expansion); asking it BEFORE lowering is what
+// lets a deferred `operator()` request be filed by the fixpoint.
+namespace {
+void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
+                                           const InstanceRegistry& reg,
+                                           int depth) {
+    // An uninstantiated primary is dependent by definition: no
+    // request may come out of it (its instances are walked instead).
+    if (n.kind == NodeKind::TemplateDecl
+        || n.kind == NodeKind::ConceptDecl) {
+        return;
+    }
+    if (n.kind == NodeKind::DecltypeExpr) {
+        if (!has_dependent(n)) {
+            (void)infer_decltype_type(n, st, nullptr, &reg);
+        }
+        return;
+    }
+    if (n.kind == NodeKind::TemplateId && depth < 8) {
+        // The expansion the lowerer's inline expander lowers
+        // (lower_type.cpp): an alias whose body is not FULLY reduced
+        // (`ref_t<it_t<V>>`, a decltype over another alias id) has no
+        // registry-key form, but it is still a type the lowerer types.
+        NodePtr r = try_reduce_alias_template_id_impl(n, st, 0,
+                                                      /*allow_partial=*/true);
+        if (r) {
+            sweep_declared_type_object_calls_walk(*r, st, reg, depth + 1);
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c) sweep_declared_type_object_calls_walk(*c, st, reg, depth);
+    }
+}
+}  // namespace
+
+void sweep_declared_type_object_calls(SymbolTable& st, const Node& root,
+                                      const InstanceRegistry& registry,
+                                      DeclaredTypeSweepState& state) {
+    if (!state.root_done) {
+        sweep_declared_type_object_calls_walk(root, st, registry, 0);
+        state.root_done = true;
+    }
+    const auto& entries = registry.entries();
+    for (std::size_t i = state.instances_done; i < entries.size(); ++i) {
+        const auto& inst = entries[i];
+        if (!inst || inst->pruned || !inst->tree) continue;
+        sweep_declared_type_object_calls_walk(*inst->tree, st, registry, 0);
+    }
+    state.instances_done = entries.size();
 }
 
 NodePtr try_reduce_alias_nameref_arg(const Node& a, SymbolTable& st) {

@@ -1,0 +1,46 @@
+// #1618 — a call through an object of class type (a CPO) inside an
+// alias template's decltype, with a member-template `operator()` whose
+// `auto` return needs an instance that nothing else requests.
+template<class T> T&& declval();
+template<class T> concept HasP = requires(T& t) { t.p; };
+struct Beg {
+  template<class R> auto operator()(R& r) const { return 0L; }
+  template<class R> requires HasP<R> auto operator()(R& r) const { return r.p; }
+};
+inline constexpr Beg beg{};
+struct CBeg {
+  template<class R> auto operator()(const R& r) const { return r.p; }
+};
+inline constexpr CBeg cbeg{};
+template<class T> using it_t = decltype(beg(declval<T&>()));
+template<class T> using cit_t = decltype(cbeg(declval<const T&>()));
+struct V { int* p; };
+struct N { int q; };
+using It = it_t<V>;
+template<class R> struct W { it_t<R> it; };
+int main() {
+  int x = 1;
+  // 50: through a name alias of the alias-template id
+  It i = &x;
+  decltype(*i) a = x;
+  a = 5;
+  if (x != 5) return 50;
+  // 51: the constrained operator() is the one filed (int*) ...
+  it_t<V> j = &x;
+  *j = 6;
+  if (x != 6) return 51;
+  // 52: ... and the unconstrained one answers `long` for N
+  it_t<N> n = 3;
+  if (sizeof(n) != 8) return 52;
+  // 53: a const& argument
+  cit_t<V> k = &x;
+  decltype(*k) b = x;
+  b = 7;
+  if (x != 7) return 53;
+  // 54: in a class template member — filed for W<V>, not the primary
+  W<V> w{&x};
+  decltype(*w.it) c = x;
+  c = 8;
+  if (x != 8) return 54;
+  return 42;
+}
