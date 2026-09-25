@@ -1,0 +1,27 @@
+// c1 (#1620 residue) — a `decltype` that is the operand of a declarator
+// wrapper inside a template argument (`dv<decltype(beg(dv<V&>()))&>`,
+// which is what `dv<it_t<V>&>` becomes once the alias argument is
+// reduced in place) had NO key identity: the canonical speller's
+// reference / pointer arms never asked the argument reduction the bare
+// `decltype` gets, so the call was never pinned and `decltype(...)` of
+// it inferred nothing — `z` below was a copy, not a reference (exit 50
+// on the prefix, clang 42). 42 = passed.
+template<class T> T&& dv() noexcept;
+struct Beg { template<class R> auto operator()(R& r) const { return r.p; } };
+inline constexpr Beg beg{};
+template<class T> using it_t = decltype(beg(dv<T&>()));
+struct V { int* p; };
+int main() {
+  int x = 1;
+  int* w = &x;
+  decltype(dv<it_t<V>&>()) u = w;
+  *u = 4;
+  if (x != 4) return 50;                      // 50: reference-wrapped arg
+  decltype(dv<it_t<V>*>()) q = &w;
+  **q = 5;
+  if (x != 5) return 51;                      // 51: pointer-wrapped arg
+  decltype(*dv<it_t<V>&>()) z = x;
+  z = 6;
+  if (x != 6) return 52;                      // 52: deref yields int&
+  return 42;
+}

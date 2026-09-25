@@ -1,0 +1,34 @@
+// c1 (#1620 residue) — a QUALIFIED argument-less call inside an alias
+// template's `decltype` (`ns::dv<T&>()`) was never bound at the alias's
+// definition (only an unqualified callee was), so once the alias was
+// expanded for a template's instance the copy reached a scope-less
+// inference unpinned and the member / function returning the alias
+// lowered with NO return type ("non-reference call used as lvalue").
+// The unqualified spelling was always typed. 42 = passed.
+namespace ns {
+template<class T> T&& dv();
+struct Beg { template<class R> auto operator()(R& r) const { return r.p; } };
+inline constexpr Beg beg{};
+template<class T> using ref_t = decltype(*ns::dv<T&>());
+template<class T> using it_t = decltype(ns::beg(ns::dv<T&>()));
+template<class T> using rr_t = decltype(*ns::dv<it_t<T>&>());
+}
+struct V { int* p; };
+int x = 1;
+template<class W> ns::ref_t<W> get() { return x; }
+template<class W> struct F2 {
+  W* w;
+  ns::rr_t<W> get() const { return *w->p; }
+};
+int main() {
+  int s = get<int*>() + 1;
+  get<int*>() = 5;
+  if (s != 2 || x != 5) return 50;            // 50: function template
+  int y = 1;
+  V v{&y};
+  F2<V> g{&v};
+  int t = g.get() + 1;
+  g.get() = 7;
+  if (t != 2 || y != 7) return 51;            // 51: class-template member
+  return 42;
+}

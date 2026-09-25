@@ -1,0 +1,62 @@
+// c1 (#1620 filter_view residue) — a class-template member whose return
+// type is `std::ranges::range_reference_t<V>`, or the spelled-out
+// `decltype(*std::declval<std::ranges::iterator_t<V>&>())`, lowered with
+// NO return type in the instance: the declval instance's
+// `add_rvalue_reference_t<iterator_t<vector<int>>&>` kept its alias
+// argument unreduced, so the deref arm found no pointer. 42 = passed.
+#include <ranges>
+#include <vector>
+
+template<class V> struct F2 {
+    V* p;
+    std::ranges::range_reference_t<V> get() const { return (*p)[0]; }
+    decltype(*std::declval<std::ranges::iterator_t<V>&>()) get2() const {
+        return (*p)[1];
+    }
+    template<class U> std::ranges::range_reference_t<V> at(U i) const {
+        return (*p)[i];
+    }
+    auto get_auto() const -> std::ranges::range_reference_t<V> {
+        return (*p)[0];
+    }
+};
+
+template<class V> struct Holder {
+    std::ranges::range_reference_t<V> ref;   // the alias in a data member
+};
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+    F2<std::vector<int>> g{&v};
+    int s = g.get() + 1;
+    if (s != 2) return 50;                       // 50: value through get()
+    g.get() = 7;
+    if (v[0] != 7) return 51;                    // 51: get() is a reference
+    g.get2() = 8;
+    if (v[1] != 8) return 52;                    // 52: spelled-out decltype
+    const F2<std::vector<int>>& cr = g;
+    cr.get() += 1;
+    if (v[0] != 8) return 53;                    // 53: through a const ref
+    F2<std::vector<int>>* pg = &g;
+    pg->get2() += 1;
+    if (v[1] != 9) return 54;                    // 54: through a pointer
+    g.at(2) = 30;
+    if (v[2] != 30) return 55;                   // 55: member template
+    g.get_auto() = 5;
+    if (v[0] != 5) return 56;                    // 56: trailing return
+    decltype(g.get()) d = g.get();
+    d = 6;
+    if (v[0] != 6) return 57;                    // 57: decltype(g.get())
+
+    std::vector<long> w{10, 20};
+    F2<std::vector<long>> h{&w};
+    long t = h.get() + h.get2();
+    if (t != 30) return 58;                      // 58: second instance
+    h.get() = 1L << 40;
+    if (w[0] != (1L << 40)) return 59;           // 59: long&, not int&
+
+    Holder<std::vector<int>> hh{v[2]};
+    hh.ref = 31;
+    if (v[2] != 31) return 60;                   // 60: data member
+    return 42;
+}

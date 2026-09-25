@@ -3700,6 +3700,23 @@ NodePtr infer_type(const Node& expr,
                             }
                             return t;
                         };
+                    // c1 (#1620 residue) — the operand type is often an
+                    // INSTANTIATED return slot (`declval<X&>`'s
+                    // `add_rvalue_reference_t<X&>`), and its alias-
+                    // template ARGUMENTS are still spelled as written:
+                    // `add_rvalue_reference_t<iterator_t<vector<int>>&>`
+                    // reduces (above) to `iterator_t<vector<int>>&`,
+                    // which is not a fully reduced shape, so the
+                    // top-level reducers refused the whole chain and
+                    // `decltype(*std::declval<std::ranges::iterator_t<V>
+                    // &>())` — and with it `range_reference_t<V>` in a
+                    // class-template member — came back untyped. The
+                    // ONE walker for an inferred type (#1052,
+                    // `reduce_inferred_alias_ids`: children first, its
+                    // `decltype` arm through the one authority, a
+                    // dependent or unreducible id left byte-identical)
+                    // reduces the arguments before the chain is asked.
+                    reduce_inferred_alias_ids(o, st);
                     const Node* d = normalize(o.get());
                     // A reference/cv wrapper hides the pointer the same
                     // way an alias does: `for (auto& p : v)` types `p`

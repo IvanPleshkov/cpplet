@@ -3434,8 +3434,9 @@ bool g_alias_tid_depth_cut = false;
 // (template) — an overload set is left to the picker. The pin is the
 // same datum `mark_dependent_names` leaves on a non-dependent call,
 // and the one a moved copy's inference already trusts
-// (`infer_decltype_type`'s scope-less retry). A call with arguments,
-// a qualified callee and an already-pinned one are untouched.
+// (`infer_decltype_type`'s scope-less retry). An already-pinned call is
+// untouched; a qualified callee is looked up the same way, qualified,
+// from the same scope (#1601 below adds the call with arguments).
 //
 // Only inside an UNEVALUATED `decltype` operand: the pin names the
 // function TEMPLATE, which is all type inference needs (explicit
@@ -3471,13 +3472,37 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
         if (callee.children.empty() || !callee.children[0]) return;
         name = callee.children[0].get();
     }
-    if (name->kind != NodeKind::NameRef || is_global_qualified_name(*name)) {
-        return;
-    }
     LookupRequest req;
-    req.path = {name->text};
     req.from_scope = const_cast<Scope*>(def_scope);
     req.kind = LookupKind::Ordinary;
+    if (name->kind == NodeKind::NameRef) {
+        if (is_global_qualified_name(*name)) return;
+        req.path = {name->text};
+    } else if (name->kind == NodeKind::QualifiedName) {
+        // c1 (#1620 residue) — a QUALIFIED callee (`ns::dv<T&>()`,
+        // `std::declval<V&>()`, `ranges::begin(…)`) is bound at the
+        // definition exactly like an unqualified one, and with less
+        // doubt: a qualified name is never a dependent name
+        // ([temp.dep.general]/2 names only an unqualified-id), so its
+        // lookup ([basic.lookup.qual]) happens in the definition context
+        // and ADL never adds to it ([basic.lookup.argdep]/1). Skipping
+        // it left `decltype(*ns::dv<T&>())` in an alias unbound once the
+        // alias was expanded outside its namespace: the copy reached a
+        // scope-less `infer_type` with no pin, so a template member
+        // returning the alias lowered with NO return type while the
+        // unqualified spelling was typed. Only a path of plain names
+        // (`Cls<T>::f` has a dependent qualifier — the picker's).
+        for (const auto& c : name->children) {
+            if (!c || c->kind != NodeKind::NameRef || c->is_dependent) {
+                return;
+            }
+            req.path.push_back(c->text);
+        }
+        if (req.path.size() < 2) return;
+        apply_global_qualifier(st, *name, req);
+    } else {
+        return;
+    }
     // #1601 r2 — the lookup is the DEFINITION's: a declaration written
     // after the alias is not declared there yet ([basic.scope.pdecl]).
     // The copy carries the definition's `tu_order` (NodePayload), so

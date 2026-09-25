@@ -2558,6 +2558,38 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 out.append(inner.text.data(), inner.text.size());
                 return true;
             }
+            // c1 (#1620 residue) - a `decltype` that is NOT an argument
+            // by itself but the operand of a declarator wrapper
+            // (`dv<decltype(beg(dv<V&>()))&>`, the in-place reduction
+            // of `dv<it_t<V>&>`; `X<decltype(e)*>`, `const
+            // decltype(e)`) still denotes ONE type
+            // ([dcl.type.decltype]/1), and that type is exactly what the
+            // environment's argument reduction answers for the same
+            // node at an argument position (`spell_arg_via_hook` ->
+            // `alias_reduce_hook` -> `try_reduce_decltype_arg`, the one
+            // decltype authority with its dependent / placeholder /
+            // unspellable refusals). The wrapper arms spell their child
+            // with `spell_impl`, which never consulted it, so the whole
+            // type had NO identity: the call `dv<...&>()` was never
+            // pinned (`materialize_one reject no-identity`), its
+            // `decltype` inferred nothing, and a member returning
+            // `decltype(*std::declval<std::ranges::iterator_t<V>&>())`
+            // or `range_reference_t<V>` lowered with no return type.
+            // Asked here, in the engine, so every contract spells a
+            // wrapped `decltype` as it spells the unwrapped one. A
+            // reduction that is itself a `decltype` is not an answer.
+            if (const InstanceLookupState& env = instance_lookup();
+                env.reduce_arg) {
+                const Node* reduced = env.reduce_arg(env.ctx, n);
+                if (reduced && reduced->kind != NodeKind::DecltypeExpr) {
+                    const std::size_t pre = out.size();
+                    if (spell_impl(*reduced, out, c, pos)
+                        && out.size() > pre) {
+                        return true;
+                    }
+                    out.resize(pre);
+                }
+            }
             return false;
         }
         case NodeKind::QualifiedType: {
