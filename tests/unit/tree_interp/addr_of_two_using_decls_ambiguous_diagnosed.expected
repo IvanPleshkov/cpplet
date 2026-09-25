@@ -1,2 +1,1 @@
-cpplet: cps-interp: lvalue kind not yet supported: Placeholder "ambiguous or unresolved name: g (2 candidates)" (at 13:19)
-  #0 main called from <entry>
+<unknown>:13:19: error: address of overloaded function 'g' is ambiguous

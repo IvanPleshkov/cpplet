@@ -1,0 +1,119 @@
+// c4 (C6 closeout) — the VALID neighbours of the three new one-sided
+// diagnostics (undeclared signature type, member of an undefined class
+// template, `&g` of a same-type overload set). Each must stay silent and
+// the program must RUN to 42.
+// (1) forward-declared class / class template as pointer / reference
+//     return and parameter types, the template defined later.
+struct F;
+F* mk() { return nullptr; }
+F& ref(F& f) { return f; }
+template <class T> struct Later;
+Later<int>* lp() { return nullptr; }
+template <class T> struct Later { T v; };
+struct F { int x; };
+int use(F f) { return f.x; }
+// (2) a member type used in a member function BODY before its
+//     declaration (complete-class context); signature types found in the
+//     enclosing namespace and through a using-directive; an out-of-line
+//     member definition whose parameter type is a member of its class;
+//     base-specifiers naming a member class, a qualified name and a name
+//     reached through a using-directive.
+struct S {
+    int get() { Inner i{5}; return i.v; }
+    struct Inner { int v; };
+};
+namespace n { struct T { int v; }; T make(T t) { return t; } }
+namespace m { using namespace n; T again(T t) { return make(t); } }
+struct O { struct I { int v; }; I f(I i); struct J : I {}; };
+struct P : n::T {};
+namespace m { struct Q : T {}; }
+O::I O::f(I i) { return i; }
+// (3) `typename X<args>::m` where X has an explicit specialisation, a
+//     partial specialisation, a definition after its forward declaration;
+//     and a member of a class-template instance that names an undefined
+//     template but is never called ([temp.inst]/3).
+template <class T> struct Bad;
+template <> struct Bad<int> { using type = int; };
+template <class T> struct Part;
+template <class T> struct Part<T*> { using type = long; };
+template <class U> struct Def;
+template <class U> struct Def { using type = U; };
+template <class C>
+int pick(C c) {
+    typename Bad<C>::type r = c;
+    typename Part<C*>::type l = 2;
+    typename Def<C>::type d = c;
+    return r + (int)l + d;
+}
+template <class T> struct Never;
+template <class C> struct Holder {
+    int unused() { typename Never<C>::type x; return 0; }
+    int used() { return 7; }
+};
+// (4) `&g` sets a destination type CAN resolve, a single using-
+//     declaration, and a function template.
+namespace a { int g() { return 7; } }
+namespace b { int g(int x) { return x; } }
+using a::g;
+using b::g;
+namespace c { int h() { return 3; } }
+using c::h;
+int k() { return 5; }
+int k(int v) { return v; }
+template <class T> int t(T) { return 9; }
+// (5) c4 round 2 — a TRANSITIVE using-directive (tu_d uses tu_c uses
+//     tu_a) reaching a signature type and a base, and a namespace
+//     function `hg` that HIDES the directive-nominated `ha::hg` before
+//     `&hg` ([namespace.udir]/2 merges ha's names at the global scope,
+//     below tu_m). lookup's using-directive answer is wrong on both, so
+//     the arms must decline, not diagnose.
+namespace tu_a { struct X { int v = 1; }; struct B { int b = 2; }; }
+namespace tu_c { using namespace tu_a; }
+namespace tu_d {
+    using namespace tu_c;
+    int f1(X) { return 40; }
+    struct D : B { int k = 2; };
+}
+namespace ha { int hg() { return 2; } }
+namespace tu_m {
+    int hg() { return 5; }
+    using namespace ha;
+    int f() {
+        decltype(&hg) p = nullptr;
+        if (p != nullptr) return 1;
+        return hg();
+    }
+}
+int main() {
+    if (mk() != nullptr) return 50;          // 50: (1) pointer return
+    if (lp() != nullptr) return 51;          // 51: (1) template pointer return
+    F f{3};
+    if (use(ref(f)) != 3) return 52;         // 52: (1) reference round trip
+    S s;
+    if (s.get() != 5) return 53;             // 53: (2) complete-class body
+    n::T t0{4};
+    if (m::again(t0).v != 4) return 54;      // 54: (2) using-directive
+    O o;
+    if (o.f(O::I{6}).v != 6) return 55;      // 55: (2) out-of-line member
+    O::J j; j.v = 1; P pp; pp.v = 2; m::Q qq; qq.v = 3;
+    if (j.v + pp.v + qq.v != 6) return 64;   // 64: (2) bases: member, qualified, using-directive
+    if (pick(1) != 4) return 56;             // 56: (3) specialisations
+    Holder<int> hd;
+    if (hd.used() != 7) return 57;           // 57: (3) uncalled member
+    int (*p)() = &g;
+    if (p() != 7) return 58;                 // 58: (4) target picks a::g
+    int (*q)(int) = &g;
+    if (q(4) != 4) return 59;                // 59: (4) target picks b::g
+    int (*r)() = &h;
+    if (r() != 3) return 60;                 // 60: (4) one using-decl
+    int (*s1)() = k;
+    if (s1() != 5) return 61;                // 61: (4) overloads, no `&`
+    int (*s2)(int) = &k;
+    if (s2(6) != 6) return 62;               // 62: (4) overloads with `&`
+    int (*u)(int) = &t<int>;
+    if (u(1) != 9) return 63;                // 63: (4) function template
+    tu_d::D dd;
+    if (tu_d::f1(tu_a::X{}) + dd.k != 42) return 65;  // 65: (5) transitive directive
+    if (tu_m::f() != 5) return 66;           // 66: (5) m::hg hides ha::hg
+    return 42;
+}

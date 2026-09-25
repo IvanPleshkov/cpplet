@@ -3564,6 +3564,103 @@ bool Lowerer::class_is_incomplete(const Class* cls) const {
     return true;
 }
 
+// c4 — the TYPE node of a declaration names a member of a class-template
+// specialisation that can NEVER be complete: `X<args>::m` (optionally
+// under `typename` / cv) where
+//   (a) `X` resolves to a class TEMPLATE (a `template_decl_node`), and no
+//       declaration of that name anywhere in the TU — the primary, a
+//       partial or an explicit specialisation — has a class body, and no
+//       lowered class carries the head name (an instance or an explicit
+//       specialisation implies a definition);
+//   (b) every template argument is concrete: no NameRef under the
+//       argument list is dependent or names a template parameter.
+// Returns the spelling of `X<args>` for the message, or null. One-sided:
+// any shape it cannot pin (a nested template-id, an alias, a dependent
+// argument, a head it cannot resolve) answers null.
+const std::string* Lowerer::undefined_template_member_head(const Node& type_node) {
+    const Node* q = &type_node;
+    if (q->kind == NodeKind::QualifiedType && !q->children.empty() && q->children[0]) {
+        q = q->children[0].get();
+    }
+    if (q->kind != NodeKind::QualifiedName || q->children.size() != 2) return nullptr;
+    const Node* tid = q->children[0].get();
+    const Node* leaf = q->children[1].get();
+    if (!tid || !leaf || tid->kind != NodeKind::TemplateId
+        || leaf->kind != NodeKind::NameRef || tid->children.size() != 2) {
+        return nullptr;
+    }
+    const Node* head = tid->children[0].get();
+    const Node* args = tid->children[1].get();
+    if (!head || !args || head->kind != NodeKind::NameRef
+        || args->kind != NodeKind::TemplateArgList) {
+        return nullptr;
+    }
+    const Declaration* d = head->resolved_decl;
+    if (!d || d->kind != DeclKind::Type || !d->template_decl_node) return nullptr;
+    // (b) — concrete arguments only.
+    bool dependent = false;
+    std::vector<const Node*> work{args};
+    while (!work.empty() && !dependent) {
+        const Node* x = work.back();
+        work.pop_back();
+        if (x->is_dependent) dependent = true;
+        if (x->kind == NodeKind::NameRef
+            && (!x->resolved_decl || x->resolved_decl->kind == DeclKind::TemplateParam)) {
+            dependent = true;
+        }
+        for (const auto& c : x->children) if (c) work.push_back(c.get());
+    }
+    if (dependent) return nullptr;
+    // (a) — no definition of any kind behind the head name.
+    auto class_has_body = [](const Node* nd) {
+        if (!nd) return false;
+        if (nd->kind == NodeKind::TemplateDecl) {
+            for (const auto& c : nd->children) {
+                if (c && c->kind == NodeKind::ClassDecl) { nd = c.get(); break; }
+            }
+        }
+        if (nd->kind != NodeKind::ClassDecl) return false;
+        for (const auto& c : nd->children) {
+            if (c && c->kind == NodeKind::ClassBody) return true;
+        }
+        return false;
+    };
+    const std::string_view name = d->name;
+    if (name.empty()) return nullptr;
+    auto same_head = [&](std::string_view other) {
+        // `ns::Bad<int>` / `Bad<int>` / `Bad` all share the head `Bad`.
+        const std::size_t lt = other.find('<');
+        if (lt != std::string_view::npos) other = other.substr(0, lt);
+        const std::size_t cc = other.rfind("::");
+        if (cc != std::string_view::npos) other = other.substr(cc + 2);
+        return other == name;
+    };
+    for (const auto& x : st_.all_decls()) {
+        if (!x || !same_head(x->name)) continue;
+        if (class_has_body(x->ast_node) || class_has_body(x->template_decl_node)) {
+            return nullptr;
+        }
+    }
+    for (const auto& c : module_->classes) {
+        // An instance filed off the bare forward declaration is lowered
+        // as a bodiless Class (`ast_back` = the ClassDecl with no
+        // ClassBody) and proves nothing; any other Class of the head
+        // name — one with a body, or a synthesised one — does.
+        if (!c || !same_head(c->name)) continue;
+        if (c->ast_back && c->ast_back->kind == NodeKind::ClassDecl
+            && !class_has_body(c->ast_back)) {
+            continue;
+        }
+        return nullptr;
+    }
+    auto& slot = undefined_template_spellings_[tid];
+    if (slot.empty() && !canonical::spell(*tid, slot)) {
+        slot.assign(name.data(), name.size());
+        slot += "<...>";
+    }
+    return &slot;
+}
+
 IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "var-decl missing parts");
     const Node& name_n = *n.children[1];
@@ -3657,6 +3754,24 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                        v->type->class_def->name.size());
             msg += "' (declared but never defined in this translation unit)";
             report_lowering_error(loc, std::move(msg));
+        }
+    }
+    // c4 (C6 closeout) — `typename Bad<Box>::type r = c;` in an instance
+    // body, where the class template `Bad` is only ever FORWARD-declared:
+    // naming a member of `Bad<Box>` requires its implicit instantiation,
+    // and the template has no definition to instantiate ([temp.inst]/1-2,
+    // clang: "implicit instantiation of undefined template"). The type
+    // does not lower, and before this the local stayed untyped and the
+    // program RAN on it. Reported through `report_lowering_error`, so a
+    // body cpplet materialised eagerly but no conforming compiler would
+    // instantiate stays silent unless it is actually reached.
+    if (!v->type && n.children[0]) {
+        if (const std::string* tid = undefined_template_member_head(*n.children[0])) {
+            DiagnosticLocation loc;
+            loc.line = n.start_loc.line;
+            loc.column = n.start_loc.column;
+            report_lowering_error(loc, "implicit instantiation of undefined template '"
+                                           + *tid + "'");
         }
     }
     v->start_loc = n.start_loc;

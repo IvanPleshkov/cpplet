@@ -1,3 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "conditional operand of Box: argument has no type (r)" (at 31:16)
-  #0 pick<Box> called from 37:13
-  #1 main called from <entry>
+<unknown>:30:14: error: implicit instantiation of undefined template 'Bad<Box>'

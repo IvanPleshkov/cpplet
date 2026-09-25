@@ -1,0 +1,20 @@
+// c4 (C6 closeout) — an undeclared TYPE NAME in a function definition's
+// SIGNATURE: the return type of an in-class member, the return type of a
+// free function, a parameter type, and a qualified parameter type whose
+// namespace exists but whose leaf is declared nowhere, and a base-specifier. clang: "unknown
+// type name" / "no type named … in namespace". Before this only an
+// OBJECT's declared type was checked, so each signature slot lowered to
+// nothing and the program ran on an untyped return / parameter
+// (tree_interp/return_untyped_ret_type_class_diagnosed). A `*_diagnosed`
+// test: the golden IS the diagnostic; the program never runs.
+namespace ns { struct A { int v; }; }
+struct Sink {
+    Handle mk() { return {}; }            // error: return type
+};
+Missing make() { return {}; }              // error: free-function return type
+int take(Widget w) { return 1; }           // error: parameter type
+int take2(ns::Nope n) { return 2; }        // error: qualified parameter type
+struct D : Absent { int w; };              // error: base-specifier
+int main() {
+    return 42;
+}

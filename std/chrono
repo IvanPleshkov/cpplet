@@ -8,6 +8,14 @@
 #include "ctime"
 #include "type_traits"
 #include "compare"
+// The time-zone database names these three headers' types in signatures
+// and bases (`nonexistent_local_time : runtime_error`, `string_view
+// time_zone::name()`, `string remote_version()`); [chrono.syn] requires
+// them to be usable, so <chrono> includes them as a real implementation
+// does (c4 round 2 — the undeclared-type arms no longer exempt std/).
+#include "stdexcept"
+#include "string_view"
+#include "string"
 
 namespace std::chrono {
 

@@ -5,6 +5,7 @@
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
 #include <cstddef>
@@ -321,9 +322,17 @@ struct Checker {
     // for an object declaration written with a bare identifier type;
     // every wrapped form (pointer, reference, array, template-id,
     // qualified) resolves elsewhere. `check_type` is false for data
-    // members: std/chrono declares `string` members without including
-    // <string>, which is genuinely ill-formed, but that is a std/ bug
-    // and not this pass's to surface tonight.
+    // members: a member's type may be a TEMPLATE PARAMETER of the
+    // enclosing template reaching the slot through a lambda's closure
+    // class (std/thread:67 `template<class F> thread(F f, ...)` — the
+    // closure's field is typed `F`, which this pass, walking the
+    // closure as a plain class, cannot see declared), so the slot
+    // stays one-sided until closures carry their template context.
+    // (c4 2026-09-25: the std/chrono `string` / `runtime_error` /
+    // `string_view` holes this comment used to name are FIXED — chrono
+    // includes what it uses — and the `namespace std` exemption the
+    // signature / base arms once had is gone; a 151-header scan with
+    // BOTH exemptions removed fails only std/thread:67.)
     void var_decl(Node& n, Scope* s, bool check_type) {
         if (check_type) {
             if (Node* t = child(n, 0)) {
@@ -414,6 +423,82 @@ struct Checker {
         }
     }
 
+    // A bare-identifier or qualified TYPE slot of a declaration's
+    // signature — the same two checks `var_decl` applies to an object's
+    // declared type (`report_type` / `report_qualified_type`).
+    void type_slot(const Node* t, Scope* s) {
+        if (!t) return;
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()
+            && t->children[0]) {
+            t = t->children[0].get();
+        }
+        if (t->kind == NodeKind::NameRef) report_type(*t, s);
+        else if (t->kind == NodeKind::QualifiedName) report_qualified_type(*t, s);
+    }
+
+    // The return type and the parameter types of a function DEFINITION
+    // (`Handle mk() { … }` with `Handle` declared nowhere — clang:
+    // "unknown type name 'Handle'"). Before this the return type lowered
+    // to nothing and the untyped return object reached the by-value
+    // funnel (tree_interp/return_untyped_ret_type_class_diagnosed).
+    //
+    // Looked up from `s`, the scope ENCLOSING the definition: the class
+    // scope for an in-class member (which sees every member of the class
+    // wherever it is declared — the complete-class answer, deliberately
+    // wider than [basic.scope.pdecl] for a signature, so the pass stays
+    // silent on a member type declared later in the body), the namespace
+    // for a free function. `decl` reaches no template (a TemplateDecl is
+    // never walked, and a definition after an unfolded head is skipped
+    // by `decl_children`), so no slot here can name a template parameter.
+    // An out-of-line member definition (`R C::f(P)`) is left alone: its
+    // parameter types are looked up in the CLASS, which is not `s`.
+    //
+    // Declines whenever a using-directive sits on the scope chain from
+    // `s` out to the global scope: lookup's using-directive answer is
+    // known-wrong there (not transitive, merged at the directive's scope
+    // — scope_pred::using_directive_on_chain), and a lookup miss is not
+    // a proof the name is undeclared (c4rv-u: `namespace c { using
+    // namespace a; } using namespace c; int f1(X);` is valid).
+    void signature_types(Node& fn, Scope* s) {
+        if (scope_pred::using_directive_on_chain(s)) return;
+        const Node* name = child(fn, 1);
+        if (!name || name->kind != NodeKind::NameRef) return;
+        type_slot(child(fn, 0), s);
+        const Node* plist = child(fn, 2);
+        if (!plist || plist->kind != NodeKind::ParamList) return;
+        for (const auto& p : plist->children) {
+            if (!p || p->kind != NodeKind::ParamDecl || p->children.empty()) continue;
+            type_slot(p->children[0].get(), s);
+        }
+    }
+
+    // The base-specifiers of a class definition (`struct D : Nope {}`
+    // with `Nope` declared nowhere), looked up from the scope that
+    // encloses the class — a base is never a member of the class being
+    // defined. Only a bare or qualified name is checked; a template-id
+    // base, a `decltype` base or a pack expansion is left alone. Declines
+    // under a using-directive on the chain, as `signature_types` does.
+    void base_types(Node& cls, Scope* s) {
+        if (scope_pred::using_directive_on_chain(s)) return;
+        auto spec = [&](const Node& b) {
+            for (const auto& c : b.children) {
+                if (c && (c->kind == NodeKind::NameRef
+                          || c->kind == NodeKind::QualifiedName)) {
+                    type_slot(c.get(), s);
+                }
+            }
+        };
+        for (const auto& c : cls.children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::BaseSpec) spec(*c);
+            if (c->kind == NodeKind::BaseSpecList) {
+                for (const auto& b : c->children) {
+                    if (b && b->kind == NodeKind::BaseSpec) spec(*b);
+                }
+            }
+        }
+    }
+
     void decl(Node& n, Scope* s, bool in_class) {
         Scope* inner = scope_in(n, s);
         switch (n.kind) {
@@ -427,6 +512,7 @@ struct Checker {
                 decl_children(n, inner, /*in_class=*/true);
                 return;
             case NodeKind::ClassDecl:
+                base_types(n, s);
                 if (has_bases(n)) return;
                 for (auto& c : n.children) {
                     if (c && c->kind == NodeKind::ClassBody) {
@@ -436,6 +522,7 @@ struct Checker {
                 return;
             // Children = (ReturnType, Name, ParamList[, Block|TryStmt]).
             case NodeKind::FuncDef:
+                signature_types(n, s);
                 any(child(n, 3), inner);
                 return;
             // Children = (NameRef, ParamList, [MemInitList], Block).

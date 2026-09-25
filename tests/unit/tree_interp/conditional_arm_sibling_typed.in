@@ -35,3 +35,8 @@ int main() {
     if (*b.p != 99) return 51;
     return 42;
 }
+
+// c4 (C6 closeout, 2026-09-25) — this program is ILL-FORMED
+// (`Bad<Box>` is an undefined template) and is now DIAGNOSED at
+// lowering (`implicit instantiation of undefined template`), exit 1 —
+// it no longer runs. Appended at the END so no line above moves.

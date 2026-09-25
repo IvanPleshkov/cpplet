@@ -14,3 +14,8 @@ int main() {
     if (p() != 7) return 50;
     return 42;
 }
+
+// c4 (C6 closeout, 2026-09-25) — the refusal is now a COMPILE-TIME error
+// from validate_ambiguous_calls (`address of overloaded function 'g' is
+// ambiguous`) instead of the run-time Placeholder trap. Appended at the
+// END so no line above moves.

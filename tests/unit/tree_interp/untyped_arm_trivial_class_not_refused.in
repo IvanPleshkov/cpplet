@@ -46,3 +46,8 @@ int main() {
     if (h.v != 5) return 52;
     return 42;
 }
+
+// c4 (C6 closeout, 2026-09-25) — this program is ILL-FORMED
+// (`Bad<Plain>` is an undefined template) and is now DIAGNOSED at
+// lowering (`implicit instantiation of undefined template`), exit 1 —
+// it no longer runs. Appended at the END so no line above moves.

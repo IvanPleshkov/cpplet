@@ -36,3 +36,9 @@ int main() {
     if (live != 1) return 51;      // 51: the copy ctor never ran
     return 42;
 }
+
+// c4 (C6 closeout, 2026-09-25) — this program is ILL-FORMED (`Handle` is
+// declared nowhere) and is now DIAGNOSED at compile time by
+// validate_undeclared_names' signature arm (a function definition's
+// return / parameter types); the golden is that error, not the old
+// run-time Placeholder trap. Appended at the END so no line above moves.

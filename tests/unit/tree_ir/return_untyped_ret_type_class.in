@@ -25,3 +25,8 @@ int good() { Box b(3); return b; }
 Box plain() { Box b(5); return b; }
 
 int main() { return 0; }
+
+// c4 (C6 closeout, 2026-09-25) — this program is ILL-FORMED (`Handle` is
+// declared nowhere) and is now DIAGNOSED by validate_undeclared_names'
+// signature arm; the golden is that error, not the old IR dump.
+// Appended at the END so no line above moves.

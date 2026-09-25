@@ -8,6 +8,7 @@
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
 #include <cstddef>
@@ -474,6 +475,109 @@ void check_call(const Node& call, Scope* s, SymbolTable& st,
     judge(*callee, callee->text, args, decls, diag);
 }
 
+// The signature of a plain function DEFINITION when every parameter and
+// the return type are fundamental arithmetic types (or the return type is
+// `void`); false for anything else. Two signatures that compare equal
+// are the SAME function type, so no destination type can tell the two
+// functions apart ([over.over]/1 needs the target to MATCH exactly one).
+bool arith_signature(const Node& fn, std::vector<Arith>& params, int& ret) {
+    if (fn.kind != NodeKind::FuncDef || fn.children.size() < 4) return false;
+    const Node* rt = peel_cv(fn.children[0].get());
+    const Node* plist = fn.children[2].get();
+    const Node* body = fn.children[3].get();
+    if (!rt || !plist || plist->kind != NodeKind::ParamList) return false;
+    if (!body || body->kind != NodeKind::Block) return false;
+    Arith a;
+    if (classify_arith(rt, a)) {
+        ret = static_cast<int>(a);
+    } else if (rt->kind == NodeKind::BuiltinType
+               && rt->keyword_id == KeywordId::Void && rt->type_modifiers == 0) {
+        ret = -1;
+    } else {
+        return false;
+    }
+    return param_types(*plist, plist->children.size(), params) == ParamScan::Ok;
+}
+
+// `&g` where unqualified lookup finds two or more DIFFERENT functions
+// that all have the SAME type (two using-declarations bringing
+// `a::g` and `b::g` into one scope, #1411 round 2). [over.over]/1 selects
+// the function whose type matches the target; with every candidate of one
+// type, whatever the target, either none or all of them match, so the
+// address is ill-formed (clang: "address of overloaded function 'g' is
+// ambiguous"). One-sided gates: every candidate is a plain non-template
+// namespace-scope function DEFINITION (so two distinct AST nodes are two
+// distinct entities — two definitions of one `extern "C"` function would
+// be an ODR violation anyway); at least two distinct definitions, from
+// at least two distinct namespaces (a same-namespace pair is a
+// redefinition, another pass's business); and every signature is built
+// from fundamental arithmetic types only and compares equal — any other
+// shape (an overload set a target type CAN resolve, a template, a
+// class-typed parameter) is left alone. And the arm DECLINES whenever a
+// using-directive sits on the scope chain from the use out to the global
+// scope: lookup merges a directive's names AT the directive's scope
+// (scope_pred::using_directive_on_chain), so a candidate list from there
+// can hold a function the standard HIDES (c4rv-o: `namespace m { int g();
+// using namespace a; … &g … }` — `m::g` hides `a::g`, the address is
+// fine). Only using-DECLARATIONS, which lookup answers correctly, reach
+// the verdict.
+void check_address_of_overload_set(const Node& unary, Scope* s,
+                                   SymbolTable& st, Diagnostics& diag) {
+    if (unary.punct_id != PunctuatorId::Amp || unary.children.size() != 1) return;
+    const Node* name = unary.children[0].get();
+    if (!name || name->kind != NodeKind::NameRef || name->text.empty()) return;
+    if (scope_pred::using_directive_on_chain(s)) return;
+    LookupRequest req;
+    req.path.push_back(name->text);
+    req.from_scope = s;
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return;
+
+    std::vector<const Node*> defs;
+    std::vector<const Scope*> homes;
+    std::vector<Arith> first_params;
+    int first_ret = 0;
+    for (const Declaration* d : res.candidates) {
+        if (!judgeable_function(d)) return;
+        if (d->is_static_member) return;
+        if (d->access != Declaration::Access::Unspecified) return;
+        if (!d->owning_scope
+            || (d->owning_scope->kind != ScopeKind::Namespace
+                && d->owning_scope->kind != ScopeKind::Global)) {
+            return;
+        }
+        std::vector<Arith> params;
+        int ret = 0;
+        if (!arith_signature(*d->ast_node, params, ret)) return;
+        if (defs.empty()) {
+            first_params = params;
+            first_ret = ret;
+        } else if (params != first_params || ret != first_ret) {
+            return;   // a target type can select among these
+        }
+        bool seen = false;
+        for (const Node* x : defs) seen = seen || x == d->ast_node;
+        if (seen) continue;
+        defs.push_back(d->ast_node);
+        // The definition's HOME namespace: the scope its own function
+        // scope hangs off, not the using-declaration's shadow scope.
+        const Scope* home = nullptr;
+        if (const Scope* fs = st.scope_for(d->ast_node)) home = fs->parent;
+        if (!home) return;
+        homes.push_back(home);
+    }
+    if (defs.size() < 2) return;
+    for (std::size_t i = 0; i < homes.size(); ++i) {
+        for (std::size_t j = i + 1; j < homes.size(); ++j) {
+            if (homes[i] == homes[j]) return;
+        }
+    }
+    diag.error(loc_of(*name), "address of overloaded function '"
+                                  + std::string(name->text)
+                                  + "' is ambiguous");
+}
+
 void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag) {
     // Inside a template the same call would be judged here and again on
     // every instantiation, and two-phase lookup can widen the candidate
@@ -484,6 +588,9 @@ void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag) {
     if (Scope* s = st.scope_for(&n)) child_scope = s;
 
     if (n.kind == NodeKind::CallExpr) check_call(n, child_scope, st, diag);
+    if (n.kind == NodeKind::UnaryOp) {
+        check_address_of_overload_set(n, child_scope, st, diag);
+    }
 
     for (auto& c : n.children) {
         if (c) walk(*c, child_scope, st, diag);

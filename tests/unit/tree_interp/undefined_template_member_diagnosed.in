@@ -1,0 +1,18 @@
+// c4 (C6 closeout) — naming a member of a specialisation of a class
+// template that is only ever FORWARD-declared: `typename Bad<int>::type`
+// requires the implicit instantiation of `Bad<int>`, and there is no
+// definition to instantiate ([temp.inst]; clang: "implicit instantiation
+// of undefined template 'Bad<int>'"). Before this the local's type never
+// lowered and the program RAN on an untyped `r`. The error is raised
+// through the lowerer's deferred path, so it fires because `pick<int>`
+// is actually called from `main`. A `*_diagnosed` test: the golden IS
+// the diagnostic; the program never runs.
+template <class T> struct Bad;
+template <class C>
+int pick(C c) {
+    typename Bad<C>::type r = c;
+    return 42;
+}
+int main() {
+    return pick(1);
+}

@@ -4633,6 +4633,9 @@ private:
     // name). Template instances (`<` in the name) are never judged
     // here — the resolver can hand back a mis-resolved primary.
     bool class_is_incomplete(const Class* cls) const;
+    // c4 — `X<args>::m` where the class template `X` has no definition
+    // anywhere in the TU (lower_stmt.cpp, above `lower_var_decl`).
+    const std::string* undefined_template_member_head(const Node& type_node);
     // Instance classes are named by the canonical speller, so a '<' in
     // the owning class's name is the template-instance tell (same test
     // as `lower_collect` / `lower_expr` use). #1337 reads it too: a
@@ -4725,6 +4728,8 @@ private:
     InstanceRegistry& reg_;
     std::unique_ptr<Module> module_;
 
+    // c4 — message spellings of `undefined_template_member_head`.
+    std::unordered_map<const Node*, std::string> undefined_template_spellings_;
     Function* current_fn_ = nullptr;
     Class*    current_class_ = nullptr;
     Variable* this_var_ = nullptr;

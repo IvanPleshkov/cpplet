@@ -70,4 +70,24 @@ inline const Scope* class_body_of_template_params(const Scope* s) {
     return nullptr;
 }
 
+// Does a using-directive sit on the scope chain from `s` out to the
+// global scope? An unqualified lookup from such a scope reaches names
+// through `lookup.cpp`'s `walk_chain` using-directive union, which is
+// known-wrong in two ways ([namespace.udir]/2): it unions the nominated
+// namespace's DIRECT names only (not transitively through that
+// namespace's own directives), and it merges them AT the directive's
+// scope instead of in the nearest enclosing namespace that contains both
+// the directive and the nominated namespace. So from such a scope a
+// lookup can MISS a name that is visible and FIND one that is hidden.
+// A one-sided diagnostic that turns a lookup answer into "the program is
+// ill-formed" must decline there (c4 round 2). A directive anywhere on
+// the chain counts, whatever its point of declaration: the question is
+// only whether the answer can be trusted.
+inline bool using_directive_on_chain(const Scope* s) {
+    for (; s; s = s->parent) {
+        if (!s->using_directives.empty()) return true;
+    }
+    return false;
+}
+
 }  // namespace scope_pred

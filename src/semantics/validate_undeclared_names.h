@@ -12,6 +12,10 @@ class Diagnostics;
 //     `int g = undef;`, `f(undef)`, `a + undef`, …);
 //   - an unqualified `NameRef` in the type slot of an object
 //     declaration at namespace or block scope (`NotAType x;`);
+//   - a bare or qualified name in the return type / a parameter type of
+//     a function DEFINITION, or in a base-specifier of a class
+//     definition (c4, C6 closeout) — silent under a using-directive on
+//     the scope chain, where lookup's answer cannot be trusted;
 //   - an unqualified `NameRef` in the callee slot of a call
 //     (`undef(3);`), unless it is spelled `__name` — every compiler
 //     intrinsic is, and none of them is declared anywhere.

@@ -48,3 +48,9 @@ int main() {
 // keeps the untyped operand and the exact trap this file is about; the
 // reference refusal has its own pins (tree_ir/unlowered_ref_param_refused
 // and the four tree_ir `*_untyped_*` goldens).
+
+// c4 (C6 closeout, 2026-09-25) — this vehicle is ILL-FORMED (`Bad<...>` is
+// an undefined template) and is now DIAGNOSED at lowering (`implicit
+// instantiation of undefined template`, lower_stmt.cpp
+// `undefined_template_member_head`) before the funnel is reached; the
+// golden is that error. Appended at the END so no line above moves.

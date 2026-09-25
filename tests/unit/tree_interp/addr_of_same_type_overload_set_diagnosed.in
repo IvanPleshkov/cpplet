@@ -1,0 +1,16 @@
+// c4 (C6 closeout) — `&g` where unqualified lookup finds two DIFFERENT
+// functions of the SAME type (two using-declarations of `a::g` and
+// `b::g`, both `int(int)`). [over.over]/1 selects the function whose type
+// matches the target; with one type across the whole set every target
+// matches all or none, so the address is ill-formed (clang: "address of
+// overloaded function 'g' is ambiguous"). Before this cpplet kept the
+// Placeholder and trapped at RUN time. A `*_diagnosed` test: the golden
+// IS the diagnostic; the program never runs.
+namespace a { int g(int x) { return x; } }
+namespace b { int g(int x) { return x + 1; } }
+using a::g;
+using b::g;
+int main() {
+    int (*p)(int) = &g;
+    return p(42);
+}
