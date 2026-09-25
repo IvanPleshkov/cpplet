@@ -1,3 +1,6 @@
+// #1635 — a built-in `<=>` yields a <compare> category class
+// ([expr.spaceship]); without <compare> the program is ill-formed.
+#include <compare>
 // CB-96 regression — `template<class T, class U> auto cmp(T&& t,
 // U&& u) { return t <=> u; }` tripped "spaceship: non-arith
 // operands" on primitive lvalue args. The substituted body's

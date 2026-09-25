@@ -81,6 +81,19 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
                              const Scope* scope,
                              const InstanceRegistry* registry = nullptr);
 
+// #1635 — the comparison-category CLASS a built-in `<=>` yields
+// ([expr.spaceship]/4-8): `std::partial_ordering` when the converted
+// operands are floating (`partial == true`), `std::strong_ordering` for
+// integral / enumeration / pointer operands. Returned as a fresh
+// `std::<cat>` QualifiedName pinned (both the QualifiedName and its last
+// component) to the class Declaration the program's own <compare>
+// declares. Null when <compare> was not included: [expr.spaceship]/8
+// makes that program ill-formed, and the answer is "no type" (loud),
+// never an `int`. The ONE authority both `infer_type` (the TYPE) and
+// the IR lowering of a built-in `<=>` (the VALUE) ask.
+NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
+                                     const Node& loc_src);
+
 // #291 / c6f4b3 — drop `infer_type`'s call-through-object memo
 // (deduce.cpp, `c6f4b_object_call_memo`). Its entries hold AST, scope
 // and registry POINTERS of the compilation that filled them, and its

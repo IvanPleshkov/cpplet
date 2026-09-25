@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "spaceship: the comparison category class is not declared (<compare> not included, [expr.spaceship]/8)" (at 9:14)
+  #0 main called from <entry>

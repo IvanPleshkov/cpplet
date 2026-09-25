@@ -1460,14 +1460,23 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         return eb;
     }
     // Built-in three-way comparison `<=>` on primitive operands.
-    // The standard says `a <=> b` yields `std::strong_ordering`
-    // (or `partial_ordering` for floats). cpplet doesn't model
-    // the ordering classes inside the IR — instead we lower as
-    // a Ternary chain that yields an int with -1 / 0 / 1, which
-    // is what every downstream comparison-with-zero shape
-    // (`r < 0`, `r == 0`, `r > 0`) ultimately reads. Class-typed
-    // `<=>` operands take the overloaded-operator path above
-    // and aren't affected.
+    // #1635 — [expr.spaceship]/4-8: the result is a VALUE of the
+    // comparison-category class — `std::strong_ordering` for integral
+    // / enumeration / pointer operands, `std::partial_ordering` when
+    // the converted operands are floating — which the program's own
+    // <compare> declares. It lowers as a Ternary chain over that
+    // class's named constants (`less` / `greater` / `equal`, and for
+    // `partial_ordering` `equivalent` / `unordered`: a NaN operand is
+    // neither less, greater nor equal), each read as a class prvalue.
+    // The class is the one `std_comparison_category_type` (deduce.h)
+    // names, the SAME answer `infer_type` gives the expression's TYPE,
+    // so `r == std::strong_ordering::less`, `r < 0` (the class's own
+    // friend operators), `decltype(a <=> b)` and overload resolution
+    // on the result all see one type. Without <compare> the program
+    // is ill-formed (/8) and the node is a loud Placeholder — never
+    // the int -1 / 0 / 1 image this used to be. Class-typed `<=>`
+    // operands take the overloaded-operator path above and aren't
+    // affected.
     if (n.punct_id == PunctuatorId::Spaceship) {
         auto lhs_lo = lower_expr(*n.children[0]);
         auto rhs_lo = lower_expr(*n.children[1]);
@@ -1519,7 +1528,58 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         const bool both_ptr =
             lk == TypeKind::Pointer && rk == TypeKind::Pointer;
         if (both_arith || both_ptr) {
-            TypePtr int_t = module_->types.int_t(32, true);
+            // [expr.spaceship]/4: floating after the usual arithmetic
+            // conversions iff either operand is floating.
+            const bool floating =
+                both_arith
+                && (lk == TypeKind::Float || rk == TypeKind::Float);
+            const std::string_view cat_name =
+                floating ? std::string_view("partial_ordering")
+                         : std::string_view("strong_ordering");
+            NodePtr cat_ast =
+                std_comparison_category_type(st_, floating, n);
+            TypePtr ord_t = cat_ast ? lower_type(*cat_ast) : nullptr;
+            if (!ord_t || ord_t->kind != TypeKind::Struct
+                || !ord_t->class_def) {
+                return placeholder(
+                    n, "spaceship: the comparison category class is "
+                       "not declared (<compare> not included, "
+                       "[expr.spaceship]/8)");
+            }
+            // The category's named constant `std::<cat>::<name>` as a
+            // class prvalue — the GlobalVar its out-of-line definition
+            // lowered to, found by the same qualified lookup the
+            // program's own `std::strong_ordering::less` performs.
+            auto constant = [&](std::string_view nm) -> IrNodePtr {
+                LookupRequest req;
+                req.path = {std::string_view("std"), cat_name, nm};
+                req.from_scope = &st_.root();
+                req.kind = LookupKind::Ordinary;
+                for (const Declaration* d : lookup(st_, req).candidates) {
+                    auto it = global_var_map_.find(d);
+                    if (it == global_var_map_.end()) continue;
+                    auto g = make_node(IrKind::GlobalRef, n);
+                    g->global_ref = it->second;
+                    g->type = it->second->type;
+                    auto rd = make_node(IrKind::LValueToRValue, n);
+                    rd->type = ord_t;
+                    rd->children.push_back(std::move(g));
+                    return rd;
+                }
+                return nullptr;
+            };
+            IrNodePtr c_less = constant("less");
+            IrNodePtr c_greater = constant("greater");
+            IrNodePtr c_equal =
+                constant(floating ? "equivalent" : "equal");
+            IrNodePtr c_unordered =
+                floating ? constant("unordered") : nullptr;
+            if (!c_less || !c_greater || !c_equal
+                || (floating && !c_unordered)) {
+                return placeholder(
+                    n, "spaceship: the comparison category's named "
+                       "constants are not defined");
+            }
             auto lhs_rv = to_rvalue(std::move(lhs_lo));
             auto rhs_rv = to_rvalue(std::move(rhs_lo));
             // The Ternary chain below reads each operand from up to
@@ -1595,28 +1655,29 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 cmp_n->children.push_back(operand(rhs_tmp, *rhs_e));
                 return cmp_n;
             };
-            auto neg_one = make_node(IrKind::IntConst, n);
-            neg_one->type = int_t;
-            neg_one->int_value = -1;
-            auto pos_one = make_node(IrKind::IntConst, n);
-            pos_one->type = int_t;
-            pos_one->int_value = 1;
-            auto zero = make_node(IrKind::IntConst, n);
-            zero->type = int_t;
-            zero->int_value = 0;
-            auto inner = make_node(IrKind::Ternary, n);
-            inner->type = int_t;
-            inner->children.push_back(cmp(BinOp::Gt));
-            inner->children.push_back(std::move(pos_one));
-            inner->children.push_back(std::move(zero));
-            auto outer = make_node(IrKind::Ternary, n);
-            outer->type = int_t;
-            outer->children.push_back(cmp(BinOp::Lt));
-            outer->children.push_back(std::move(neg_one));
-            outer->children.push_back(std::move(inner));
+            auto ternary = [&](IrNodePtr cond, IrNodePtr yes,
+                               IrNodePtr no) {
+                auto t = make_node(IrKind::Ternary, n);
+                t->type = ord_t;
+                t->children.push_back(std::move(cond));
+                t->children.push_back(std::move(yes));
+                t->children.push_back(std::move(no));
+                return t;
+            };
+            // `a < b ? less : a > b ? greater : equal` — and for a
+            // floating comparison the last arm is `a == b ? equivalent
+            // : unordered` ([expr.spaceship]/4.2: a NaN is unordered).
+            IrNodePtr last = floating
+                ? ternary(cmp(BinOp::Eq), std::move(c_equal),
+                          std::move(c_unordered))
+                : std::move(c_equal);
+            auto inner = ternary(cmp(BinOp::Gt), std::move(c_greater),
+                                 std::move(last));
+            auto outer = ternary(cmp(BinOp::Lt), std::move(c_less),
+                                 std::move(inner));
             if (!sequenced) return outer;
             auto eb = make_node(IrKind::ExprBlock, n);
-            eb->type = int_t;
+            eb->type = ord_t;
             for (auto* side : {&lhs_e, &rhs_e}) {
                 auto stmt = make_node(IrKind::ExprStmt, n);
                 stmt->children.push_back(std::move(*side));

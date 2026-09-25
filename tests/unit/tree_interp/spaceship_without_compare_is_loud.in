@@ -1,0 +1,11 @@
+// #1635 — a built-in `<=>` yields a <compare> category class; with no
+// <compare> in the program there is no such class, and the program is
+// ill-formed ([expr.spaceship]/8). cpplet used to answer an int -1 / 0 / 1
+// here and run silently (42); the node is now a loud Placeholder, never a
+// guessed int. The golden pins that it is reported, not that it is a
+// compile-time diagnostic (it is not one yet).
+int main() {
+    int a = 1, b = 2;
+    auto r = a <=> b;
+    return (r < 0) ? 42 : 50;
+}

@@ -1990,35 +1990,14 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 expr = apply_user_conversion(std::move(expr), ret_t, operand);
             }
         }
-        // `a <=> b` on arithmetic operands lowers to a plain int
-        // (-1 / 0 / 1) — cpplet doesn't model the ordering classes in
-        // the IR. That value reads fine against `< 0` / `== 0`, but a
-        // function declared to RETURN one of the ordering classes needs
-        // a real struct: returning the bare int makes the by-value
-        // return do a FieldAccess on a non-struct ("FieldAccess parent
-        // is not a struct value"). Construct the ordering struct from
-        // the int here. (User `operator<=>` whose body is `x <=> y`,
-        // CB-216.) Only fires for the three ordering classes and a
-        // scalar operand, so other struct returns are untouched.
-        if (ret_t && ret_t->kind == TypeKind::Struct && ret_t->class_def
-            && expr && expr->type
-            && (expr->type->kind == TypeKind::Int
-                || expr->type->kind == TypeKind::Bool)) {
-            std::string_view cn = ret_t->class_def->name;
-            auto ends_with = [&](std::string_view s) {
-                return cn.size() >= s.size()
-                    && cn.compare(cn.size() - s.size(), s.size(), s) == 0;
-            };
-            if (ends_with("strong_ordering")
-                || ends_with("weak_ordering")
-                || ends_with("partial_ordering")) {
-                auto ctor = make_node(IrKind::Construct, n);
-                ctor->class_ref = ret_t->class_def;
-                ctor->type = ret_t;
-                ctor->children.push_back(std::move(expr));
-                expr = std::move(ctor);
-            }
-        }
+        // #1635 — the CB-216 arm that used to sit here wrapped an int
+        // `return x <=> y;` into the ordering class the function
+        // returns: a built-in `<=>` lowered to an int -1 / 0 / 1 then.
+        // It now yields the category class itself (lower_operators.cpp,
+        // `std_comparison_category_type`), so no int reaches an
+        // ordering-class return any more — and one that did would be
+        // ill-formed (the classes have no converting constructor from
+        // int), so it is no longer wrapped silently.
         // #605 — `return 42;` from a function returning a class type is
         // copy-initialisation of the return object, so the converting
         // ctor must run here. Nothing did: the Return carried the raw

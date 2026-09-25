@@ -1,7 +1,9 @@
-// Built-in `<=>` on primitive arithmetic operands lowers to a Ternary
-// chain that yields -1 / 0 / 1 (an int). cpplet doesn't model
-// std::strong_ordering — downstream consumers that compare the result
-// against 0 (`r < 0`, `r == 0`, `r > 0`) read the right sign.
+// Built-in `<=>` on primitive arithmetic operands yields a
+// `std::strong_ordering` value ([expr.spaceship]/4, #1635; it used
+// to be an int -1 / 0 / 1) — the consumers that compare the result
+// against 0 (`r < 0`, `r == 0`, `r > 0`) are the class's own friend
+// operators and read the right sign.
+#include <compare>
 
 int sign(int a, int b) {
     auto r = a <=> b;
@@ -16,7 +18,7 @@ int main() {
     if (sign(7, 3) == 1)   score = score + 2;
     if (sign(5, 5) == 0)   score = score + 4;
     // Reads the spaceship result twice in mixed comparisons.
-    int r = 9 <=> 4;
+    auto r = 9 <=> 4;
     if (r > 0)             score = score + 8;
     if (!(r == 0))         score = score + 16;
     return score == 31 ? 0 : 1;

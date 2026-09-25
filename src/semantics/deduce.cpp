@@ -2168,6 +2168,54 @@ static C6f4bObjectCallMemo& c6f4b_object_call_memo(const SymbolTable& st) {
     return memo;
 }
 
+// See deduce.h. The class is found by ordinary qualified lookup from
+// the global scope — the same lookup `std::strong_ordering` written in
+// the program performs — and the node is pinned so every consumer
+// (`lower_type`, the canonical speller, overload ranking) resolves it
+// from ANY scope, as the synthesized `initializer_list` head is.
+NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
+                                     const Node& loc_src) {
+    const std::string_view cat =
+        partial ? std::string_view("partial_ordering")
+                : std::string_view("strong_ordering");
+    LookupRequest req;
+    req.path = {std::string_view("std"), cat};
+    req.from_scope = &st.root();
+    req.kind = LookupKind::Ordinary;
+    const Declaration* cls = nullptr;
+    for (const Declaration* d : lookup(st, req).candidates) {
+        if (d && d->kind == DeclKind::Type) { cls = d; break; }
+    }
+    if (!cls) return nullptr;
+    const Declaration* ns = nullptr;
+    {
+        LookupRequest nreq;
+        nreq.path = {std::string_view("std")};
+        nreq.from_scope = &st.root();
+        nreq.kind = LookupKind::Ordinary;
+        for (const Declaration* d : lookup(st, nreq).candidates) {
+            if (d && d->kind == DeclKind::Namespace) { ns = d; break; }
+        }
+    }
+    auto name = [&](std::string_view text, const Declaration* pin) {
+        auto n = std::make_unique<Node>();
+        n->kind = NodeKind::NameRef;
+        n->text = text;
+        n->start_loc = loc_src.start_loc;
+        n->end_loc = loc_src.start_loc;
+        n->resolved_decl = pin;
+        return n;
+    };
+    auto q = std::make_unique<Node>();
+    q->kind = NodeKind::QualifiedName;
+    q->start_loc = loc_src.start_loc;
+    q->end_loc = loc_src.end_loc;
+    q->resolved_decl = cls;
+    q->children.push_back(name("std", ns));
+    q->children.push_back(name(cat, cls));
+    return q;
+}
+
 // See deduce.h. The address test above stays as the in-run guard; this
 // is the per-Compiler one (#291: N inputs behave as N processes).
 void reset_deduce_process_state() {
@@ -3763,6 +3811,52 @@ NodePtr infer_type(const Node& expr,
                 // deduced.
                 reduce_arith_alias_template_ids(l, st, expr);
                 reduce_arith_alias_template_ids(r, st, expr);
+                // #1635 — the built-in three-way comparison
+                // ([expr.spaceship]) yields a comparison-category CLASS,
+                // never the operands' arithmetic type: the ladder below
+                // answered `int` for `a <=> b` by accident and nothing
+                // for pointers. Pointers ([expr.spaceship]/7) and two
+                // operands of one scoped enumeration (/6: compared as
+                // the underlying integral type) are `strong_ordering`;
+                // arithmetic operands (an unscoped enumeration already
+                // promoted above) take the usual arithmetic conversions
+                // (/4), and a FLOATING result is `partial_ordering`,
+                // an integral one `strong_ordering`. Anything else —
+                // a pointer against a non-pointer, a class operand no
+                // `operator<=>` was pinned for — has no built-in
+                // candidate, and stays untyped.
+                if (expr.punct_id == PunctuatorId::Spaceship) {
+                    const bool lp = l->kind == NodeKind::PointerType;
+                    const bool rp = r->kind == NodeKind::PointerType;
+                    if (lp || rp) {
+                        if (!(lp && rp)) return nullptr;
+                        return std_comparison_category_type(st, false, expr);
+                    }
+                    auto scoped_enum_of = [](const Node& t) -> const Node* {
+                        const Declaration* d = t.resolved_decl;
+                        if (!d && t.kind == NodeKind::QualifiedName
+                            && !t.children.empty() && t.children.back()) {
+                            d = t.children.back()->resolved_decl;
+                        }
+                        const Node* ed = d ? d->ast_node : nullptr;
+                        if (ed && ed->kind == NodeKind::EnumDecl
+                            && (ed->keyword_id == KeywordId::Class
+                                || ed->keyword_id == KeywordId::Struct)) {
+                            return ed;
+                        }
+                        return nullptr;
+                    };
+                    if (const Node* le = scoped_enum_of(*l)) {
+                        if (le != scoped_enum_of(*r)) return nullptr;
+                        return std_comparison_category_type(st, false, expr);
+                    }
+                    NodePtr u = usual_arith_result_type(*l, *r, expr);
+                    if (!u) return nullptr;
+                    const bool floating =
+                        u->keyword_id == KeywordId::Float
+                        || u->keyword_id == KeywordId::Double;
+                    return std_comparison_category_type(st, floating, expr);
+                }
                 // Pointer arithmetic — `p + i`, `p - i`, `p - q`:
                 //   ptr + int      → ptr
                 //   int + ptr      → ptr

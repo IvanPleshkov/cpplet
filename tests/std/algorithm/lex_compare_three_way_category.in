@@ -1,0 +1,28 @@
+// #1635 — std::lexicographical_compare_three_way returns the comparison
+// category of its comparator ([alg.three.way]): strong_ordering for int
+// elements, partial_ordering for double ones, the length tail answering
+// the category's constants. It used to return int -1 / 0 / 1, the
+// convention of cpplet's old int-valued built-in <=>.
+#include <algorithm>
+#include <compare>
+#include <type_traits>
+int main() {
+    int a[] = {1, 2, 3};
+    int c[] = {1, 2, 4};
+    int d[] = {1, 2};
+    auto r = std::lexicographical_compare_three_way(a, a + 3, c, c + 3);
+    constexpr bool s = std::is_same_v<decltype(r), std::strong_ordering>;
+    if (!s) return 50;
+    if (!(r == std::strong_ordering::less)) return 51;
+    auto r2 = std::lexicographical_compare_three_way(a, a + 3, d, d + 2);
+    if (!(r2 == std::strong_ordering::greater)) return 52;
+    double x[] = {1.0, 2.0};
+    double y[] = {1.0, 3.0};
+    auto r3 = std::lexicographical_compare_three_way(x, x + 2, y, y + 2);
+    constexpr bool s3 = std::is_same_v<decltype(r3), std::partial_ordering>;
+    if (!s3) return 53;
+    if (!(r3 < 0)) return 54;
+    auto r4 = std::lexicographical_compare_three_way(x, x + 2, x, x + 1);
+    if (!(r4 == std::partial_ordering::greater)) return 55;
+    return 42;
+}

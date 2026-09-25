@@ -1,3 +1,6 @@
+// #1635 — a built-in `<=>` yields a <compare> category class
+// ([expr.spaceship]); without <compare> the program is ill-formed.
+#include <compare>
 // #763 — `v >= T{lit}` left the `{lit}` stuck as a `Block`, because
 // brace-construct-expr excluded `>=` from its expression-introducer
 // set (lumping it in with `>` / `>>`, the two tokens that really do

@@ -1,0 +1,61 @@
+// #1635 — a BUILT-IN `<=>` yields a VALUE of its <compare> category class
+// ([expr.spaceship]/4-8), compared through that class's own operators: the
+// named constants (`r == std::strong_ordering::less`), literal zero
+// (`r < 0`, the friend `operator<(strong_ordering, int)`), and the named
+// helpers (`std::is_lt`). It used to be an int -1 / 0 / 1, against which
+// `r == std::strong_ordering::less` was silently false and a NaN operand
+// compared `equivalent` instead of `unordered`.
+#include <compare>
+#include <limits>
+
+enum Plain { P0, P1 };
+enum class Scoped { S0, S1 };
+
+int main() {
+    int arr[3] = {1, 2, 3};
+    int* p = &arr[0];
+    int* q = &arr[2];
+    int a = 1, b = 3;
+    // 50 — pointers against the named constants.
+    auto rp = p <=> q;
+    if (!(rp == std::strong_ordering::less)) return 50;
+    if (rp == std::strong_ordering::greater) return 51;
+    if (!((q <=> p) == std::strong_ordering::greater)) return 52;
+    if (!((p <=> p) == std::strong_ordering::equal)) return 53;
+    // 54 — ints against the named constants and literal zero.
+    auto ri = a <=> b;
+    if (!(ri == std::strong_ordering::less)) return 54;
+    if (!(ri < 0) || ri > 0 || ri == 0) return 55;
+    if (!((b <=> a) > 0)) return 56;
+    if (!((a <=> a) == 0)) return 57;
+    // 58 — enumerations (unscoped promoted, scoped compared as underlying)
+    // and bool.
+    Plain e0 = P0, e1 = P1;
+    if (!((e0 <=> e1) < 0)) return 58;
+    Scoped s0 = Scoped::S0, s1 = Scoped::S1;
+    if (!((s1 <=> s0) > 0)) return 59;
+    bool t = true, f = false;
+    if (!((t <=> f) == std::strong_ordering::greater)) return 60;
+    // 61 — mixed signedness / width after the usual arithmetic conversions.
+    unsigned u = 5;
+    long l = 3;
+    if (!((u <=> l) > 0)) return 61;
+    // 62 — floating: partial_ordering, and a NaN is `unordered`.
+    double x = 1.0, y = 2.0;
+    if (!((x <=> y) == std::partial_ordering::less)) return 62;
+    if (!((y <=> x) == std::partial_ordering::greater)) return 63;
+    if (!((x <=> x) == std::partial_ordering::equivalent)) return 64;
+    double nan = std::numeric_limits<double>::quiet_NaN();
+    auto un = nan <=> x;
+    if (!(un == std::partial_ordering::unordered)) return 65;
+    if (un < 0 || un > 0 || un == 0) return 66;
+    // 67 — the named helpers.
+    if (!std::is_lt(a <=> b) || !std::is_gt(b <=> a) || !std::is_eq(a <=> a)) return 67;
+    if (!(std::strong_ordering::equal == std::strong_ordering::equivalent)) return 68;
+    // 69 — each operand is evaluated once.
+    int calls = 0;
+    auto bump = [&calls](int v) { ++calls; return v; };
+    auto rb = bump(7) <=> bump(3);
+    if (!(rb > 0) || calls != 2) return 69;
+    return 42;
+}

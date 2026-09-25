@@ -1,3 +1,6 @@
+// #1635 — a built-in `<=>` yields a <compare> category class
+// ([expr.spaceship]); without <compare> the program is ill-formed.
+#include <compare>
 // Built-in `<=>` on primitive operands lowers to a Ternary chain with up
 // to two comparison arms. Each operand must be evaluated exactly ONCE for
 // the whole expression, not once per arm reached — previously the lowering

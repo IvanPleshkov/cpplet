@@ -559,38 +559,26 @@ constexpr ForwardIt2 swap_ranges(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/lexicographical_compare_three_way
-// cpplet's primitive `<=>` lowers to a ternary chain producing int
-// -1/0/1 (CB-77), so the canonical return type
-// `common_comparison_category_t<...>` collapses to `int` for primitive
-// iterators. Tail returns -1/0/+1 under the same int convention.
-template<class InputIt1, class InputIt2>
-constexpr int lexicographical_compare_three_way(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2) {
-    while (first1 != last1 && first2 != last2) {
-        if (*first1 < *first2) return -1;
-        if (*first2 < *first1) return 1;
-        ++first1;
-        ++first2;
-    }
-    if (first1 != last1) return 1;
-    if (first2 != last2) return -1;
-    return 0;
-}
-// Compare-overload: applies `comp` to each pair; returns 1/-1/0 for
-// the length-based tail. Per [alg.three.way], the standard requires
-// `common_comparison_category_t<decltype(comp(...))>` for the tail —
-// cpplet's `<=>` returns int directly so we cast to int explicitly.
+// [alg.three.way]: the result type is `decltype(comp(*first1, *first2))`,
+// a comparison category; the length-based tail answers the
+// `strong_ordering` constants, converted to it. (#1635: this used to
+// return `int` -1 / 0 / 1 because cpplet's built-in `<=>` did; it now
+// yields the category class.)
 template<class InputIt1, class InputIt2, class Cmp>
-constexpr int lexicographical_compare_three_way(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, Cmp comp) {
+constexpr auto lexicographical_compare_three_way(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2, Cmp comp) -> decltype(comp(*first1, *first2)) {
     while (first1 != last1 && first2 != last2) {
         auto c = comp(*first1, *first2);
-        if (c < 0) return -1;
-        if (c > 0) return 1;
+        if (c != 0) return c;
         ++first1;
         ++first2;
     }
-    if (first1 != last1) return 1;
-    if (first2 != last2) return -1;
-    return 0;
+    if (first1 != last1) return strong_ordering::greater;
+    if (first2 != last2) return strong_ordering::less;
+    return strong_ordering::equal;
+}
+template<class InputIt1, class InputIt2>
+constexpr auto lexicographical_compare_three_way(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2) {
+    return std::lexicographical_compare_three_way(first1, last1, first2, last2, compare_three_way());
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/unique

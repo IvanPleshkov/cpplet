@@ -1,0 +1,60 @@
+// #1635 — a BUILT-IN `<=>` has the TYPE of a <compare> category class
+// ([expr.spaceship]/4-8): `std::strong_ordering` for integral / pointer /
+// enumeration operands, `std::partial_ordering` for floating ones. It used
+// to be typed `int` (arithmetic, by accident of the usual-arithmetic
+// ladder) or nothing at all (pointers), so every check below that names
+// the category failed or was rejected. Each check spells the type another
+// way a program can observe it: decltype, overload resolution, an explicit
+// specialisation, template argument deduction.
+#include <compare>
+#include <type_traits>
+
+enum class Color { Red, Green };
+
+int pick(std::strong_ordering) { return 1; }
+int pick(std::partial_ordering) { return 2; }
+int pick(int) { return 3; }
+
+template <class T> int spec(T) { return 1; }
+template <> int spec<std::strong_ordering>(std::strong_ordering o) { return o < 0 ? 2 : 3; }
+
+template <class T> bool deduced_strong(T) { return std::is_same_v<T, std::strong_ordering>; }
+
+template <class T> int in_template(T x, T y) {
+    auto r = x <=> y;
+    return r > 0 ? 1 : 2;
+}
+
+int main() {
+    int arr[3] = {1, 2, 3};
+    int* p = &arr[0];
+    int* q = &arr[2];
+    int a = 1;
+    unsigned char c = 2;
+    double d = 1.5;
+    Color g = Color::Green;
+    // 50 — pointer operands: strong_ordering.
+    constexpr bool s_ptr = std::is_same_v<decltype(p <=> q), std::strong_ordering>;
+    if (!s_ptr) return 50;
+    // 51 — integral operands of different types: strong_ordering.
+    constexpr bool s_int = std::is_same_v<decltype(a <=> c), std::strong_ordering>;
+    if (!s_int) return 51;
+    // 52 — a floating operand: partial_ordering.
+    constexpr bool s_fl = std::is_same_v<decltype(a <=> d), std::partial_ordering>;
+    if (!s_fl) return 52;
+    // 53 — one scoped enumeration: strong_ordering.
+    constexpr bool s_en = std::is_same_v<decltype(g <=> Color::Red), std::strong_ordering>;
+    if (!s_en) return 53;
+    // 54 — overload resolution picks the category parameter, never `int`.
+    if (pick(p <=> q) != 1) return 54;
+    if (pick(a <=> a) != 1) return 55;
+    if (pick(d <=> 2.5) != 2) return 56;
+    // 57 — the explicit specialisation for the category is the one called.
+    if (spec(p <=> q) != 2) return 57;
+    // 58 — deduction deduces the category.
+    if (!deduced_strong(a <=> c)) return 58;
+    // 59 — `auto r = x <=> y;` inside a template instance.
+    if (in_template(3, 1) != 1) return 59;
+    if (in_template(1.0, 3.0) != 2) return 60;
+    return 42;
+}
