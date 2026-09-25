@@ -4468,6 +4468,88 @@
           (BuiltinType void)))
       (TemplateDecl
         (TemplateParamList
+          (TemplateTypeParam class)
+          (TemplateTypeParam class
+            (NameRef T1))
+          (TemplateTypeParam class
+            (NameRef T2))
+          (TemplateTypeParam class pack
+            (NameRef R)))
+        (ClassDecl struct
+          (NameRef __common_type_multi)
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T1))
+          (TemplateTypeParam class
+            (NameRef T2))
+          (TemplateTypeParam class pack
+            (NameRef R)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef __common_type_multi)
+            (TemplateArgList
+              (TemplateId
+                (NameRef void_t)
+                (TemplateArgList
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef common_type)
+                      (TemplateArgList
+                        (NameRef T1)
+                        (NameRef T2)))
+                    (NameRef type))))
+              (NameRef T1)
+              (NameRef T2)
+              (PackExpansion
+                (NameRef R))))
+          (BaseSpec
+            (TemplateId
+              (NameRef common_type)
+              (TemplateArgList
+                (QualifiedName
+                  (TemplateId
+                    (NameRef common_type)
+                    (TemplateArgList
+                      (NameRef T1)
+                      (NameRef T2)))
+                  (NameRef type))
+                (PackExpansion
+                  (NameRef R)))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T1))
+          (TemplateTypeParam class
+            (NameRef T2))
+          (TemplateTypeParam class
+            (NameRef T3))
+          (TemplateTypeParam class pack
+            (NameRef R)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef common_type)
+            (TemplateArgList
+              (NameRef T1)
+              (NameRef T2)
+              (NameRef T3)
+              (PackExpansion
+                (NameRef R))))
+          (BaseSpec
+            (TemplateId
+              (NameRef __common_type_multi)
+              (TemplateArgList
+                (BuiltinType void)
+                (NameRef T1)
+                (NameRef T2)
+                (NameRef T3)
+                (PackExpansion
+                  (NameRef R)))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
           (TemplateTypeParam class pack
             (NameRef B)))
         (ClassDecl struct

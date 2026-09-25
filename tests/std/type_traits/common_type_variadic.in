@@ -1,0 +1,24 @@
+// #1633 — std::common_type of THREE or more types, [meta.trans.other]/3.4:
+// common_type_t<T1, T2, R...> = common_type_t<common_type_t<T1, T2>, R...>.
+// The specialisation was missing from std/type_traits and its base clause
+// `common_type<typename common_type<T1, T2>::type, R...>` did not parse
+// (#1633: a `typename` inside a base-clause template-argument list).
+// Checks read the type through a declared variable: `is_same_v` on an
+// INHERITED member type is a separate, pre-existing gap (see the report).
+#include <type_traits>
+
+int main() {
+    std::common_type<int, long, char>::type w = 0;
+    if (sizeof(w) != 8) return 50;                          // 50: long
+    std::common_type_t<int, long, char> w1 = 0;
+    if (sizeof(w1) != 8) return 51;                         // 51: through the alias
+    std::common_type_t<int, unsigned, double> w2 = 0.5;
+    if (sizeof(w2) != 8 || w2 != 0.5) return 52;            // 52: double
+    std::common_type_t<int, long, long long, unsigned long long> w3 = 0;
+    if (sizeof(w3) != 8 || w3 - 1 < w3) return 53;          // 53: four types, unsigned
+    std::common_type_t<float, int, long, double> w4 = 0.25;
+    if (sizeof(w4) != 8 || w4 != 0.25) return 54;           // 54: double
+    std::common_type<int, long>::type w5 = 0;
+    if (sizeof(w5) != 8) return 55;                         // 55: two types unchanged
+    return 42;
+}

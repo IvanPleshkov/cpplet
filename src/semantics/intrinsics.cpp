@@ -562,10 +562,15 @@ void set_abstract_state(AbstractStates& states,
 // definition never "un-pures" a derived class's pure declaration.
 // Within one body the pure declarations are applied last, so a
 // same-named non-pure overload can't mask a pure one.
-void collect_abstract_states(const Declaration* d, AbstractStates& states) {
-    if (!d) return;
+void collect_abstract_states(const Declaration* d, AbstractStates& states,
+                             int depth = 0) {
+    // #1625 — bounded like its siblings below (`count_data_carriers`,
+    // `collect_bases`): the base graph can hold a cycle through two
+    // primaries (CB-211). A bound, not a visited set, so a diamond
+    // keeps visiting its shared base on both paths exactly as before.
+    if (!d || depth > 16) return;
     for (const Declaration* base : d->bases) {
-        collect_abstract_states(base, states);
+        collect_abstract_states(base, states, depth + 1);
     }
     if (const Node* body = class_body_of(d)) {
         std::vector<std::string_view> pure, plain;

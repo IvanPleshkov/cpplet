@@ -1,0 +1,22 @@
+// #1633 — `typename` inside a BASE-CLAUSE template-argument list. The
+// keyword was never stripped there, the base clause did not fold and
+// the whole class — a partial specialisation included — stayed loose
+// tokens, so the PRIMARY answered silently.
+template<class T> struct B { static constexpr int v = 2; int b = 7; };
+struct X { using x = int; using y = long; };
+template<class T> struct D1 : B<typename T::x> {};
+template<class T> struct D2 : public B<typename T::y> { int d = 1; };
+template<class T> struct W { using type = T; };
+template<class T> struct D3 : B<typename W<typename T::x>::type> {};
+template<class T, class U> struct Sel { static constexpr int v = 1; };
+template<class U> struct Sel<void, U> : B<typename U::x> { static constexpr int w = 3; };
+int main() {
+    if (D1<X>::v != 2) return 50;              // 50
+    D2<X> d2;
+    if (d2.b != 7 || d2.d != 1) return 51;     // 51: fields of base and derived
+    if (D3<X>::v != 2) return 52;              // 52: nested typename
+    if (Sel<void, X>::w != 3) return 53;       // 53: the partial specialisation exists
+    if (Sel<void, X>::v != 2) return 54;       // 54: and inherits B's member
+    if (Sel<int, X>::v != 1) return 55;        // 55: primary elsewhere
+    return 42;
+}

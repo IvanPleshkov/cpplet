@@ -1,0 +1,21 @@
+// #1612 — the [conv.array] decay of an lvalue of type REFERENCE-to-array.
+template<class T, unsigned long N> constexpr T* bgn(T (&arr)[N]) { return arr; }
+template<class T, unsigned long N> constexpr T* en(T (&arr)[N]) { return arr + N; }
+int sum_ref(int (&arr)[4]) { int s = 0; for (int& x : arr) s += x; return s; }
+int* first(int (&arr)[4]) { int* p = arr; return p; }
+using A4 = int[4];
+A4& pass(A4& arr) { return arr; }
+template<class T, unsigned long N> constexpr unsigned long cnt(T (&arr)[N]) { return en(arr) - bgn(arr); }
+int main() {
+    int a[4] = {1, 2, 3, 4};
+    int* q = bgn(a);
+    if (q != &a[0]) return 50;          // 50: returned decay is the first element
+    if (*q != 1) return 51;              // 51
+    if (en(a) - q != 4) return 52;       // 52: arr + N
+    if (sum_ref(a) != 10) return 53;     // 53: range-for over a reference parameter
+    if (first(a) != a) return 54;        // 54: copy-init decay
+    int* r = pass(a);                    // decay of a call returning T(&)[N]
+    if (r != a) return 55;               // 55
+    if (cnt(a) != 4) return 56;          // 56
+    return 42;
+}

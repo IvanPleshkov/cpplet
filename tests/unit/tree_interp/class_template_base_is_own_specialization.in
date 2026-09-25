@@ -1,0 +1,29 @@
+// #1625 — a class template whose base is another specialisation of
+// the SAME template (Euclid in the base clause, terminated by a partial
+// specialisation). The primary used to be recorded as its own base and
+// every base-graph walk recursed until the compiler's stack died.
+template<long A, long B> struct G : G<B, A % B> {};
+template<long A> struct G<A, 0> { static constexpr long value = A; };
+template<class T, int N> struct Cnt : Cnt<T, N - 1> { int pad[1]; };
+template<class T> struct Cnt<T, 0> { static constexpr int depth = 0; int base_field = 7; };
+template<class T> struct Crtp { int tag() const { return 3; } };
+template<class T> struct Wrap : Crtp<Wrap<T>> {};
+template<int N> struct MB;
+template<int N> struct MA : MB<N - 1> {};
+template<int N> struct MB : MA<N - 1> {};
+template<> struct MA<0> { static constexpr int v = 5; };
+template<> struct MB<0> { static constexpr int v = 6; };
+int main() {
+    G<14, 7> g; (void)g;
+    if (G<14, 7>::value != 7) return 50;      // 50: gcd through the inherited member
+    if (G<12, 18>::value != 6) return 51;     // 51: three base hops
+    Cnt<int, 3> c;
+    if (c.base_field != 7) return 52;         // 52: field of the terminating base
+    if (Cnt<int, 3>::depth != 0) return 53;   // 53
+    Wrap<int> w;
+    if (w.tag() != 3) return 54;              // 54: CRTP base of a different template
+    MA<4> ma; (void)ma;
+    if (MA<4>::v != 5) return 55;             // 55: mutually recursive templates
+    if (MB<4>::v != 6) return 56;             // 56
+    return 42;
+}

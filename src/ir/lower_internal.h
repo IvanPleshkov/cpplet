@@ -3529,6 +3529,21 @@ private:
         if (expr->type && expr->type->kind == TypeKind::Array) {
             return decay_array_to_pointer(std::move(expr));
         }
+        // #1612 — the same [conv.array] decay for an lvalue of type
+        // REFERENCE-to-array (`T (&arr)[N]` parameter, a call
+        // returning `T(&)[N]`): an expression's type is never a
+        // reference ([expr.type]/1), so `arr` IS an lvalue of type
+        // `T[N]` and decays exactly like a plain array. The Subscript
+        // arms already read through a reference-typed operand
+        // (`arr[i]` works), so `&arr[0]` over the reference is the
+        // address of the referent's first element; wrapping the
+        // reference in LValueToRValue instead loaded the array
+        // object itself as a "pointer" — a NULL.
+        if (expr->type && expr->type->kind == TypeKind::Reference
+            && expr->type->pointee
+            && expr->type->pointee->kind == TypeKind::Array) {
+            return decay_array_to_pointer(std::move(expr));
+        }
         auto wrap = std::make_unique<IrNode>();
         wrap->kind = IrKind::LValueToRValue;
         wrap->start_loc = expr->start_loc;
@@ -3576,7 +3591,10 @@ private:
     }
 
     IrNodePtr decay_array_to_pointer(IrNodePtr arr_lvalue) {
-        TypePtr elem = arr_lvalue->type->array.elem;
+        TypePtr arr_t = arr_lvalue->type;
+        if (arr_t && arr_t->kind == TypeKind::Reference) arr_t = arr_t->pointee;   // #1612
+        if (!arr_t || arr_t->kind != TypeKind::Array) return arr_lvalue;
+        TypePtr elem = arr_t->array.elem;
         if (!elem) return arr_lvalue;
         const Node* src = arr_lvalue->ast_back;
         auto fake_src_holder = (const Node*)nullptr;

@@ -2,6 +2,8 @@
 
 #include "semantics/declaration.h"
 
+#include <unordered_set>
+
 namespace semantics {
 
 const Node* peel_member(const Node* member) {
@@ -39,15 +41,29 @@ bool has_virtual_member(const Node& class_body) {
     return false;
 }
 
-bool any_in_hierarchy(const Declaration* d, bool (*pred)(const Node&)) {
-    if (!d) return false;
+namespace {
+// #1625 — the base graph can hold a CYCLE: scope_builder's CB-211
+// approximation answers a template-id base with the PRIMARY template's
+// Declaration, so mutually recursive templates (`template<int N> struct
+// A : B<N - 1> {}; template<int N> struct B : A<N - 1> {};`) link the
+// two primaries both ways. `seen` makes the walk terminate; the answer
+// is an "any", so visiting a class once is exact.
+bool any_in_hierarchy_seen(const Declaration* d, bool (*pred)(const Node&),
+                           std::unordered_set<const Declaration*>& seen) {
+    if (!d || !seen.insert(d).second) return false;
     if (const Node* body = class_body_of(d)) {
         if (pred(*body)) return true;
     }
     for (const Declaration* base : d->bases) {
-        if (any_in_hierarchy(base, pred)) return true;
+        if (any_in_hierarchy_seen(base, pred, seen)) return true;
     }
     return false;
+}
+}  // namespace
+
+bool any_in_hierarchy(const Declaration* d, bool (*pred)(const Node&)) {
+    std::unordered_set<const Declaration*> seen;
+    return any_in_hierarchy_seen(d, pred, seen);
 }
 
 KeywordId default_member_access(const Node& class_body) {

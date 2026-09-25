@@ -1,0 +1,44 @@
+// #1613 — the value category of a call whose declared return type is
+// `decltype(e)` ([dcl.type.decltype]/1): `decltype((c.m))` is `int&`,
+// so the call is an LVALUE and binds `k(int&)`. A parenthesised member
+// access is an lvalue only when its OBJECT is one ([expr.ref]/6): on a
+// prvalue or xvalue object it is an xvalue, `int&&` (#1613 r2).
+struct S { int m = 1; };
+template<class C> auto gm(C& c) -> decltype((c.m)) { return c.m; }
+template<class C> auto gv(C& c) -> decltype(c.m) { return c.m; }
+auto gd(int* p) -> decltype(*p) { return *p; }
+auto gr(int& r) -> decltype(r) { return r; }
+auto gx(int x) -> decltype(x) { return x; }
+S gs;
+S mk() { return S{}; }
+auto xp() -> decltype((S{}.m)) { return static_cast<int&&>(gs.m); }
+auto xc() -> decltype((mk().m)) { return static_cast<int&&>(gs.m); }
+auto xr(S& c) -> decltype((c.m)) { return c.m; }
+auto xa(S* p) -> decltype((p->m)) { return p->m; }
+auto xx(S& c) -> decltype((static_cast<S&&>(c).m)) {
+    return static_cast<int&&>(c.m);
+}
+int k(int&) { return 1; }
+int k(int&&) { return 2; }
+template<class T> int fw(T&&) { return 3; }
+template<class T> int fw(T&) { return 4; }
+int main() {
+    S s;
+    int i = 5;
+    if (k(gm(s)) != 1) return 50;     // 50: decltype((c.m)) is int&
+    if (k(gv(s)) != 2) return 51;     // 51: decltype(c.m) is int (a prvalue)
+    if (k(gd(&i)) != 1) return 52;    // 52: decltype(*p) is int&
+    if (k(gr(i)) != 1) return 53;     // 53: decltype(r), r declared int&
+    if (k(gx(i)) != 2) return 54;     // 54: decltype(x), x declared int
+    gm(s) = 9;
+    if (s.m != 9) return 55;          // 55: the lvalue is the member itself
+    if (fw(gm(s)) != 4) return 56;    // 56: an lvalue picks the T& overload
+    if (k(xp()) != 2) return 57;      // 57: (S{}.m) is an xvalue, int&&
+    if (k(xc()) != 2) return 58;      // 58: (mk().m) is an xvalue, int&&
+    if (k(xr(s)) != 1) return 59;     // 59: (c.m), c a reference: int&
+    if (k(xa(&s)) != 1) return 60;    // 60: (p->m) is an lvalue: int&
+    if (k(xx(s)) != 2) return 61;     // 61: (static_cast<S&&>(c).m): int&&
+    xr(s) = 7;
+    if (s.m != 7) return 62;          // 62: xr names the member itself
+    return 42;
+}

@@ -771,7 +771,25 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             // #1283 gap 4i — a base written through a type alias
             // resolves to the alias, which no base walk can step
             // through; record the class it names instead.
-            decl->bases.push_back(peel_alias_base(st, base_decl));
+            base_decl = peel_alias_base(st, base_decl);
+            // #1625 — a class TEMPLATE whose base names ANOTHER
+            // specialisation of the SAME template (`template<long A,
+            // long B> struct G : G<B, A % B> {}` + a terminating
+            // `G<A, 0>`): the CB-211 approximation above answers the
+            // head `G` with the primary's own Declaration, so the
+            // primary became ITS OWN BASE and every recursive walk of
+            // the base graph (`any_in_hierarchy`, lookup's base walk,
+            // `is_derived_from`, …) recursed until the host stack died
+            // (SIGSEGV). A class is never its own base
+            // ([class.derived]/2 — a base must be a complete class, and
+            // the class is incomplete inside its own base clause); the
+            // base here is a DEPENDENT specialisation this pattern
+            // cannot name, so it takes the null slot the contract above
+            // gives every unresolvable base. An instance (`G<14, 7>`)
+            // is a different Declaration and keeps its edge to the
+            // primary, whose own slot is now null — the walk ends.
+            if (base_decl == decl) base_decl = nullptr;
+            decl->bases.push_back(base_decl);
         };
         if (c->kind == NodeKind::BaseSpec) {
             handle(*c);

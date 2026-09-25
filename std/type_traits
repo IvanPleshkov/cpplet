@@ -532,6 +532,19 @@ template<class T> using unwrap_ref_decay_t = unwrap_reference_t<decay_t<T>>;
 // https://en.cppreference.com/w/cpp/types/void_t
 template<class...> using void_t = void;
 
+// #1633 — common_type of THREE or more types, [meta.trans.other]/3.4:
+// with C = common_type_t<T1, T2>, the member `type` is
+// common_type_t<C, R...>; when T1 and T2 have no common type there is
+// no member `type` (the SFINAE-friendly helper below). Declared here,
+// after void_t, rather than beside the 0/1/2-argument forms above.
+template<class, class T1, class T2, class... R>
+struct __common_type_multi {};
+template<class T1, class T2, class... R>
+struct __common_type_multi<void_t<typename common_type<T1, T2>::type>, T1, T2, R...>
+    : common_type<typename common_type<T1, T2>::type, R...> {};
+template<class T1, class T2, class T3, class... R>
+struct common_type<T1, T2, T3, R...> : __common_type_multi<void, T1, T2, T3, R...> {};
+
 // https://en.cppreference.com/w/cpp/types/conjunction
 // CB-153 resolved 2026-05-27 — empty-pack unary fold now lowers to
 // the spec's identity values (`true` / `false`). Single fold-expr

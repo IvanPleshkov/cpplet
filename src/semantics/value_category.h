@@ -271,16 +271,37 @@ inline bool is_const_qualified_type(const Node* t) {
 // reaching it asks `Unknown` and gets the conservative historical
 // lvalue (an inner access read as an lvalue makes the outer one an
 // lvalue too — a copy, in BOTH halves).
+// #1613 r2 — `ObjectLValue` is the THIRD answer, for a caller that asks
+// "is `e` PROVABLY an lvalue" rather than "may `e` be moved from": the
+// `decltype((e))` reader ([dcl.type.decltype]/1.5), where a wrong `true`
+// names `T&` for an xvalue and binds `k(int&)` silently. It needs no
+// knowledge of E2: by [expr.ref]/6 `E1.E2` is an lvalue for EVERY data
+// member kind (plain, static, reference) whenever E1 is one, and `E1->E2`
+// is `(*E1).E2` — so the member access is an lvalue iff the object is
+// PROVEN one, asked again under the same proof at every hop. A prvalue or
+// xvalue object (`C{}.m`, `mk().m`, `static_cast<C&&>(c).m`) and an
+// object nothing here can classify both answer `false` — "not known to
+// be an lvalue", the caller's safe side (for a static or reference
+// member of a prvalue object that is conservative, never a guess). The
+// Ternary / Comma arms hand this proof on too (`sibling()`); the other
+// two kinds reach them as `Unknown`, exactly as before.
 struct MemberProof {
-    enum Kind : unsigned char { Unknown, PlainDataMember };
+    enum Kind : unsigned char { Unknown, PlainDataMember, ObjectLValue };
     Kind kind = Unknown;
     // Nested `.` hops BELOW `e` that the supplier also proved clean.
     int hops = 0;
     constexpr MemberProof(Kind k = Unknown, int h = 0) : kind(k), hops(h) {}
     // The proof to hand a nested object expression: one hop is spent.
+    // `ObjectLValue` asks the same question at every hop and spends none.
     constexpr MemberProof nested() const {
+        if (kind == ObjectLValue) return *this;
         return hops > 0 ? MemberProof(PlainDataMember, hops - 1)
                         : MemberProof(Unknown, 0);
+    }
+    // The proof to hand a Ternary arm / the Comma result, which are the
+    // expression's own value: only `ObjectLValue` carries through.
+    constexpr MemberProof sibling() const {
+        return kind == ObjectLValue ? *this : MemberProof(Unknown, 0);
     }
 };
 
@@ -457,6 +478,9 @@ inline OpCallCategory operator_call_result_category(const Node& e) {
     }
 }
 
+// #1613 — defined below `is_lvalue_expr_shape`, which it recurses into.
+inline bool decltype_names_lvalue_ref(const Node* slot);
+
 // True iff the expression `e` is an lvalue, judged syntactically.
 //
 // Named sources (NameRef, subscript, `*p`, prefix `++`/`--`, parens
@@ -496,6 +520,17 @@ inline bool is_lvalue_expr_shape(const Node& e,
             // pseudo-destructor name and a malformed shape all keep the
             // historical answer, as does every `Unknown` caller.
             if (proof == MemberProof::Unknown) return true;
+            if (proof == MemberProof::ObjectLValue) {
+                // #1613 r2 — lvalue iff PROVEN (see `MemberProof`): `->`
+                // always, `.` iff the object is; an unstamped `punct_id`,
+                // a pseudo-destructor name or a malformed shape is not
+                // proven.
+                if (e.is_destructor_name) return false;
+                if (e.punct_id == PunctuatorId::Arrow) return true;
+                if (e.punct_id != PunctuatorId::Dot) return false;
+                if (e.children.size() < 2 || !e.children[0]) return false;
+                return is_lvalue_expr_shape(*e.children[0], proof.nested());
+            }
             if (e.punct_id != PunctuatorId::Dot) return true;
             if (e.is_destructor_name) return true;
             if (e.children.size() < 2 || !e.children[0]) return true;
@@ -527,7 +562,12 @@ inline bool is_lvalue_expr_shape(const Node& e,
                 }
             }
             if (!d || !d->ast_node) return false;
-            return is_lvalue_ref_type(func_return_slot(*d->ast_node));
+            const Node* ret = func_return_slot(*d->ast_node);
+            // #1613 — a `decltype(e)` return slot (`auto f(C& c) ->
+            // decltype((c.m))`) denotes `T&` by the operand's own
+            // rules; reading only a written ReferenceType called the
+            // call a prvalue and `k(f(s))` picked `k(int&&)`.
+            return is_lvalue_ref_type(ret) || decltype_names_lvalue_ref(ret);
         }
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:
@@ -559,16 +599,63 @@ inline bool is_lvalue_expr_shape(const Node& e,
             // picked the MOVE constructor, emptying the caller's `a`
             // (#965).
             return e.children.size() >= 3 && e.children[1] && e.children[2]
-                && is_lvalue_expr_shape(*e.children[1])
-                && is_lvalue_expr_shape(*e.children[2]);
+                && is_lvalue_expr_shape(*e.children[1], proof.sibling())
+                && is_lvalue_expr_shape(*e.children[2], proof.sibling());
         case NodeKind::CommaExpr:
             // [expr.comma]/1 — the result IS the right operand, value
             // category included, so `sink((b, a))` copies from the
             // lvalue `a`.
             return !e.children.empty() && e.children.back()
-                && is_lvalue_expr_shape(*e.children.back());
+                && is_lvalue_expr_shape(*e.children.back(), proof.sibling());
         default:
             return false;
+    }
+}
+
+// #1613 — true iff the type node `slot` is a `decltype(e)` that denotes
+// an LVALUE-reference type, by [dcl.type.decltype]/1:
+//   (1.3/1.4) an UNPARENTHESIZED id-expression names the entity's
+//     DECLARED type — an lvalue reference iff that declaration's written
+//     type is one (`int& r; decltype(r)`); read only through the
+//     operand's pin to a variable / parameter, whose type is its first
+//     child. An unpinned name, a member access (whose member NameRef
+//     carries no pin in a template body) and a declared type spelled
+//     through an alias or a template parameter keep the historical
+//     `false` — "not known to be an lvalue reference", never a guess;
+//   (1.5) any OTHER operand — a parenthesized one included — is `T&`
+//     iff it is an lvalue, which is exactly the question
+//     `is_lvalue_expr_shape` answers for the same node (a paren
+//     carries its operand's category through).
+// `decltype(auto)` is not a DecltypeExpr operand this reads (the slot
+// has no expression child) and answers false.
+inline bool decltype_names_lvalue_ref(const Node* slot) {
+    if (!slot || slot->kind != NodeKind::DecltypeExpr
+        || slot->children.size() != 1 || !slot->children[0]) {
+        return false;
+    }
+    const Node& op = *slot->children[0];
+    switch (op.kind) {
+        case NodeKind::NameRef: {
+            const Declaration* d = op.resolved_decl;
+            if (!d || !d->ast_node) return false;
+            const Node& decl = *d->ast_node;
+            if ((decl.kind != NodeKind::ParamDecl
+                 && decl.kind != NodeKind::VarDecl)
+                || decl.children.empty()) {
+                return false;
+            }
+            return is_lvalue_ref_type(decl.children[0].get());
+        }
+        case NodeKind::QualifiedName:
+        case NodeKind::MemberAccess:
+            return false;
+        default:
+            // #1613 r2 — asked under `ObjectLValue`: a parenthesised
+            // member access is `T&` only when its object is PROVEN an
+            // lvalue ([expr.ref]/6); `(C{}.m)` is an xvalue (`int&&`),
+            // and `Unknown`'s historical lvalue answer would have named
+            // it `int&`.
+            return is_lvalue_expr_shape(op, MemberProof::ObjectLValue);
     }
 }
 

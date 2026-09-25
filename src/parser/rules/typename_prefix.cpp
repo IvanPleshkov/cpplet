@@ -645,6 +645,67 @@ public:
             }
             return false;
         }();
+        // #1633 — a template-argument list of a BASE-CLAUSE name:
+        //   template<class T> struct D : B<typename T::x> {};
+        //   template<class T1, class T2, class... R>
+        //   struct M<void, T1, T2, R...>
+        //       : common_type<typename common_type<T1, T2>::type, R...> {};
+        // No context above matches (the parent is a decl scope, the
+        // enclosing `<`'s head follows a `:` rather than `=` / a
+        // statement boundary), so the keyword stayed a raw TokenKw,
+        // `template-id-typed` refused the slot, `base-spec` never
+        // folded, and the whole class — a partial specialisation
+        // included — was left as loose tokens: the spec silently did
+        // not exist and the PRIMARY answered (`common_type<int, long,
+        // char>::type`). The silhouette is the enclosing `<`'s head
+        // preceded by the base clause's `:` or by an access /
+        // `virtual` keyword; nested arg lists hop out through their
+        // own opener exactly as `in_spec_head_targs` does (bounded to
+        // 4). `typename` can only be a disambiguator there — a
+        // template-PARAMETER introducer follows `template <`, whose
+        // head is a keyword, never a name.
+        const bool in_base_clause_targs = [&]() -> bool {
+            int depth = 0;
+            int hops = 0;
+            for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
+                const Node* prev = peek(p, static_cast<std::size_t>(k));
+                if (!prev) continue;
+                if (is_punct(prev, PunctuatorId::Greater)) { ++depth; continue; }
+                if (is_punct(prev, PunctuatorId::RightShift)) { depth += 2; continue; }
+                if (is_punct(prev, PunctuatorId::Less)) {
+                    if (depth > 0) { --depth; continue; }
+                    if (++hops > 4) return false;
+                    long j = k - 1;
+                    while (j >= 0 && !peek(p, static_cast<std::size_t>(j))) --j;
+                    const Node* head =
+                        j < 0 ? nullptr : peek(p, static_cast<std::size_t>(j));
+                    if (!head
+                        || (head->kind != NodeKind::NameRef
+                            && head->kind != NodeKind::QualifiedName)) {
+                        return false;
+                    }
+                    long m = j - 1;
+                    while (m >= 0 && !peek(p, static_cast<std::size_t>(m))) --m;
+                    const Node* before =
+                        m < 0 ? nullptr : peek(p, static_cast<std::size_t>(m));
+                    if (is_punct(before, PunctuatorId::Colon)
+                        || is_kw(before, KeywordId::Public)
+                        || is_kw(before, KeywordId::Protected)
+                        || is_kw(before, KeywordId::Private)
+                        || is_kw(before, KeywordId::Virtual)) {
+                        return true;
+                    }
+                    k = j;
+                    continue;
+                }
+                if (is_punct(prev, PunctuatorId::Semicolon)
+                    || is_punct(prev, PunctuatorId::LeftBrace)
+                    || is_punct(prev, PunctuatorId::RightBrace)) {
+                    return false;
+                }
+            }
+            return false;
+        }();
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && !in_template_param_default
@@ -657,6 +718,7 @@ public:
             && !after_decl_specifiers
             && !in_using_target
             && !in_spec_head_targs
+            && !in_base_clause_targs
             && !in_template_decl_targs
             && !in_trailing_result_targs
             && !in_named_cast_type) {

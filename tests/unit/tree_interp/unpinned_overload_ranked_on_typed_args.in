@@ -1,0 +1,42 @@
+// #1617 — an overload set the resolver leaves unpinned (the argument's
+// type is a `decltype` of a member call through declval, typed only at
+// lowering) must be ranked on the TYPED arguments, never bound to the
+// first declaration.
+namespace lib {
+template<class T> struct ref { using type = T&&; };
+template<class T> typename ref<T>::type declval() noexcept;
+}
+struct Vec {
+    long n;
+    long size() const { return n; }
+    int* p;
+    int* begin() { return p; }
+};
+template<class T> T&& dv();
+template<class T, class = void> struct traits {};
+template<class T> struct traits<T*> { using diff = long; };
+namespace rg {
+struct begin_fn {
+    template<class R> auto operator()(R&& r) const { return r.begin(); }
+};
+inline constexpr begin_fn begin{};
+template<class R> using diff_t = typename traits<decltype(rg::begin(dv<R&>()))>::diff;
+}
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+struct Plain { rg::diff_t<Vec> n_; };
+template<class V> struct Loc {
+    int which() { rg::diff_t<V> n = 2; return pick(n); }
+};
+int main() {
+    decltype(lib::declval<Vec&>().size()) m = 5;
+    if (pick(m) != 2) return 50;          // 50: local typed through declval
+    Plain pl{2};
+    if (pick(pl.n_) != 2) return 51;      // 51: member typed through an alias
+    Loc<Vec> l;
+    if (l.which() != 2) return 52;        // 52: the same in a template body
+    int a[3] = {7, 8, 9};
+    Vec v{3, a};
+    if (*rg::begin(v) != 7) return 53;    // 53
+    return 42;
+}

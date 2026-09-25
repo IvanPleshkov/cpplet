@@ -1521,6 +1521,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
         // to completion (#1309 needs the whole candidate list; it used
         // to stop at the first hit unless the trace was on).
         std::size_t viable = 0;
+        bool rescue_decided = false;
         std::vector<Function*> viable_fns;
         if (res.found_any() && !res.is_ambiguous) {
             for (const Declaration* d : res.candidates) {
@@ -1533,6 +1534,40 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                     }
                 }
             }
+            // #1617 — REDECLARATIONS are one function, not an overload
+            // set: a friend declared in a class template and defined at
+            // namespace scope (`friend int peek(const W&);` + `int
+            // peek(const W<int>&) {…}`) reaches here as two IR Functions
+            // with the SAME parameter-type list, which the scorer below
+            // can only call a tie. Collapse every candidate whose
+            // receiver kind and parameter types (interned, so pointer
+            // equality is type identity) equal an earlier one's; the
+            // earlier keeps its source-order place, which is the pick
+            // this rescue always made among redeclarations.
+            std::vector<Function*> distinct_fns;
+            for (Function* f : viable_fns) {
+                bool dup = false;
+                for (Function* g : distinct_fns) {
+                    if (f == g) { dup = true; break; }
+                    if (!f || !g || f->params.size() != g->params.size()
+                        || f->owning_class != g->owning_class
+                        || f->is_static != g->is_static) {
+                        continue;
+                    }
+                    bool same = true;
+                    for (std::size_t k = 0; k < f->params.size(); ++k) {
+                        const Variable* pf = f->params[k].get();
+                        const Variable* pg = g->params[k].get();
+                        if (!pf || !pg || !pf->type || pf->type != pg->type) {
+                            same = false;
+                            break;
+                        }
+                    }
+                    if (same) { dup = true; break; }
+                }
+                if (!dup) distinct_fns.push_back(f);
+            }
+            if (distinct_fns.size() == 1) rescue_decided = true;
             // #1309 — [over.ics.rank]/3.2.3 instead of source order.
             // An UNQUALIFIED call to an overloaded member from inside
             // another member of the same class (`insert(static_cast<
@@ -1575,7 +1610,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             // set mixing methods and free functions stays on the
             // historical source-order pick rather than scoring half of
             // it against the wrong slots.
-            if (viable > 1 && n.children.size() >= 2 && n.children[1]
+            if (distinct_fns.size() > 1 && n.children.size() >= 2 && n.children[1]
                 && n.children[1]->kind == NodeKind::ArgList) {
                 // #1438 — the question is NOT "is this a member" but
                 // "does `params[0]` hold the implicit receiver". A
@@ -1591,7 +1626,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                 // the source-order pick #1309 exists to replace.
                 bool all_with_this = true;
                 bool all_without_this = true;
-                for (Function* f : viable_fns) {
+                for (Function* f : distinct_fns) {
                     const bool has_this =
                         f && f->owning_class && !f->is_static;
                     if (!f || !has_this || f->params.empty()) {
@@ -1615,12 +1650,26 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                     }
                     if (Function* best =
                             callable_select::repick_method_by_score(
-                                viable_fns, args_ast, arg_types,
+                                distinct_fns, args_ast, arg_types,
                                 /*has_implicit_this=*/all_with_this)) {
                         target = best;
+                        rescue_decided = true;
                     }
                 }
             }
+            // #1617 — an overload set the scorer could NOT settle
+            // (a tie, or an argument with no IR type yet) is never
+            // bound to its FIRST declaration: that is a guess, and a
+            // guess is silent — `pick(m)` with `m` a `decltype(...)`-
+            // typed local took `pick(int)` over `pick(long)`. During
+            // the binding pre-pass (`binding_pass_`, run at FUNCTION
+            // scope, where a body-block local has no type yet — the
+            // #1089 note on `bind_callsites_in_body`) the call is left
+            // unmemoised so the lowering asks again with typed
+            // arguments; at lowering time the call stays unresolved and
+            // lower_call.cpp's loud `Placeholder "call target
+            // unresolved"` stands instead of the first overload.
+            if (viable > 1 && !rescue_decided) target = nullptr;
             // #1241 — the census. `firings` counts every pick this
             // rescue makes, `multi_viable` the picks that had MORE
             // THAN ONE viable candidate, i.e. the ones the resolver
