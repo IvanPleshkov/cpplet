@@ -5029,6 +5029,12 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // (lambda_expr.cpp:342; pack-ness is `punct_id == Ellipsis`).
         // It decides the field's SHAPE — see `capture_field_type`.
         bool by_ref;
+        // #870 — the `this` / `*this` capture: ONE field `__this`, at
+        // the capture's own POSITION in the list (lower_expr.cpp fills
+        // the closure `Construct` slot i from capture entry i).
+        // `by_ref` is unused for it; `star_this` is `[*this]`.
+        bool is_this = false;
+        bool star_this = false;
     };
     std::vector<CapEntry> entries;
     // Pack-init capture (`[args = vs...]`) shape detector — first
@@ -5056,7 +5062,13 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     for (const auto& cap_owned : caps.children) {
         const Node* cap = cap_owned.get();
         if (!cap) continue;
-        if (cap->keyword_id == KeywordId::This) continue;
+        if (cap->keyword_id == KeywordId::This) {
+            // `Capture::is_pack` on a this-capture is the `[*this]`
+            // marker (lambda_expr.cpp), as `resolve_for_lambda` reads it.
+            entries.push_back({std::string_view("__this"), nullptr, false,
+                               /*is_this=*/true, cap->is_pack});
+            continue;
+        }
         if (cap->punct_id == PunctuatorId::Ellipsis) {
             // Pack capture: walk children (skipping the optional
             // leading field-name NameRef for pack-init shape).
@@ -5360,7 +5372,68 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         return rt;
     };
     std::unordered_set<const Declaration*> source_params;
+    // #870 — the class whose `this` the lambda captures: the nearest
+    // enclosing class of the site the lambda was WRITTEN at in this
+    // instance ([expr.prim.lambda.capture]/7 — the innermost enclosing
+    // non-static member function's class), i.e. the INSTANCE
+    // (`Ctx<int>`), never the bare template the primary closure's
+    // `__this` is typed with. A hoisted closure class there would mean
+    // the site is already inside another closure's `operator()` — not
+    // a shape this pass meets (lambdas are visited innermost first);
+    // the synthesis is refused for it rather than guessed.
+    const Scope* this_class_scope = nullptr;
+    Declaration* this_field_decl = nullptr;
+    bool this_star = false;
     for (const CapEntry& e : entries) {
+        if (!e.is_this) continue;
+        const Scope* s = class_scope->lambda_enclosing;
+        while (s && s->kind != ScopeKind::Class) s = s->parent;
+        if (!s || !s->ast_node || !s->owning_decl
+            || is_closure_class_decl(*s->ast_node)
+            || s->ast_node->children.empty() || !s->ast_node->children[0]
+            || s->ast_node->children[0]->kind != NodeKind::NameRef) {
+            return false;
+        }
+        this_class_scope = s;
+        this_star = e.star_this;
+    }
+    for (const CapEntry& e : entries) {
+        if (e.is_this) {
+            // `[this]` → `Cls* __this;`, `[*this]` → `Cls __this;` —
+            // the shape `resolve_for_lambda` gives the primary's field.
+            const Node& cls_name = *this_class_scope->ast_node->children[0];
+            auto name = std::make_unique<Node>();
+            name->kind = NodeKind::NameRef;
+            name->text = cls_name.text;
+            name->resolved_decl = this_class_scope->owning_decl;
+            name->start_loc = le.start_loc;
+            name->end_loc = le.end_loc;
+            NodePtr ftype;
+            if (e.star_this) {
+                ftype = std::move(name);
+            } else {
+                ftype = std::make_unique<Node>();
+                ftype->kind = NodeKind::PointerType;
+                ftype->start_loc = le.start_loc;
+                ftype->end_loc = le.end_loc;
+                ftype->children.push_back(std::move(name));
+            }
+            auto vd = std::make_unique<Node>();
+            vd->kind = NodeKind::VarDecl;
+            vd->start_loc = le.start_loc;
+            vd->end_loc = le.end_loc;
+            vd->children.push_back(std::move(ftype));
+            auto fn = std::make_unique<Node>();
+            fn->kind = NodeKind::NameRef;
+            fn->text = e.name;
+            fn->start_loc = le.start_loc;
+            fn->end_loc = le.end_loc;
+            vd->children.push_back(std::move(fn));
+            this_field_decl = st.make_declaration(e.name, DeclKind::Variable,
+                                                  class_scope, vd.get());
+            body->children.push_back(std::move(vd));
+            continue;
+        }
         const Node* src_type = nullptr;
         Declaration* src_decl_real = nullptr;
         // True while `src_type` is the captured ENTITY's declared type
@@ -5492,6 +5565,30 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // body to deep-copy the references. The substitute walk
         // deep-copies the pattern per iteration, so the references
         // are no longer needed after substitute returns.
+    }
+
+    // #870 — the body copied out of the instance's LambdaExpr is the RAW
+    // body: `this` in it still denotes whatever encloses the LambdaExpr,
+    // and a bare member name (`base`, `get()`, the implicit `this` of a
+    // `[=]` / `[&]` that `expand_default_captures` turned into an
+    // explicit capture) names the enclosing object's member. Inside the
+    // closure's `operator()` both must read through the captured
+    // pointer: the ONE rewriter the primary closure's body goes through
+    // (`bind_capture_types`), run here on this copy, with the instance
+    // class as the outer class and the field this closure owns.
+    if (this_class_scope) {
+        const Node* le_param_list = nullptr;
+        for (const auto& c : le.children) {
+            if (c && c->kind == NodeKind::ParamList) {
+                le_param_list = c.get();
+                break;
+            }
+        }
+        rewrite_closure_member_refs(this_class_scope, le_param_list, *body,
+                                    op_body, /*qualify_statics=*/false,
+                                    /*has_this_cap=*/true, this_star,
+                                    this_field_decl,
+                                    class_scope->lambda_enclosing, le);
     }
 
     // operator(): (auto-return-type, OperatorName "()", ParamList, Body).
@@ -5802,105 +5899,23 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                 // synthesize_pack_capture_closures only runs from
                 // materialize_one's post-substitute pass — so any
                 // LambdaExpr we see IS inside an instantiation.
-                if (!has_pack_shape) {
+                // #870 — a `this` capture counts like any other: the
+                // primary closure's `__this` field is typed with the
+                // enclosing class AS WRITTEN — the bare template name
+                // inside a class template, which lowers to nothing — and
+                // its body names the primary's members. The per-instance
+                // closure gets its own `__this` (the INSTANCE class, at
+                // the capture's position) and its body goes through the
+                // same member rewrite (`synthesize_for_lambda`).
+                if (!has_pack_shape
+                    && !n.children[0]->children.empty()) {
                     for (const auto& cap : n.children[0]->children) {
                         if (!cap) continue;
-                        if (cap->keyword_id == KeywordId::This) continue;
                         has_pack_shape = true;
                         break;
                     }
                 }
-                // #870 — REFUSE to synthesize a per-instance closure
-                // for a lambda that captures `this` AND mentions
-                // `this` in its body. Both halves matter:
-                //
-                // The field loop below SKIPS the `This` capture, so
-                // the synthesized closure has no `__this` field, and
-                // the body copied into its `operator()` is the raw
-                // LambdaExpr body — which, inside a class template,
-                // never went through `bind_capture_types`'
-                // `BodyRewriter` (that rewrite only ever ran on the
-                // OTHER copy, the one in the primary closure). So
-                // `this` inside the synthesized `operator()` denotes
-                // the CLOSURE, not the enclosing object. A bare
-                // member name then fails to resolve — loud, harmless
-                // — but an explicit `this->m` RESOLVES, against the
-                // closure's own capture field when the capture shares
-                // the member's name:
-                //
-                //   template <class T> struct S {
-                //     int n;
-                //     int grow(int n) {
-                //       auto f = [n, this] { return this->n + n; };
-                //       return f();                  // 13, not 6
-                //     }
-                //   };
-                //
-                // `this->n` silently read the captured parameter
-                // instead of the member. Refusing synthesis leaves
-                // the primary closure in place, whose `__this` field
-                // is typed with the bare template name and therefore
-                // lowers to a Placeholder — the loud pre-existing
-                // failure, which is the correct behaviour until the
-                // body rewrite is available per-instance.
-                //
-                // Deliberately conservative in both directions: a
-                // `ThisExpr` anywhere under the body counts, nested
-                // lambdas included, because proving such a use safe
-                // needs exactly the rewrite we do not have here.
-                if (has_pack_shape) {
-                    bool captures_this = false;
-                    // #870 — is the `This` capture the LAST entry?
-                    // The field loop drops it, so the closure has one
-                    // field FEWER than the capture list has entries,
-                    // while `lower_expr`'s `Construct` fills slots
-                    // POSITIONALLY. That only stays aligned when the
-                    // dropped entry is the trailing one: fields
-                    // [a, b] line up with captures [a, b, this] and
-                    // the surplus `this` value falls off the end
-                    // harmlessly. With `this` anywhere earlier —
-                    // `[this, a, b]` — every value slides one slot
-                    // left: field `a` receives the object pointer and
-                    // field `b` receives `a`, so `return b` yields 3
-                    // instead of 4. SILENTLY: the body never mentions
-                    // `this`, so the ThisExpr test below does not
-                    // fire, and nothing is left to trip over unless
-                    // the shifted pointer happens to land in
-                    // arithmetic — i.e. the loud cases are luck, not
-                    // a guarantee.
-                    std::size_t last_cap = 0;
-                    bool this_is_last = true;
-                    for (std::size_t i = 0;
-                         i < n.children[0]->children.size(); ++i) {
-                        if (n.children[0]->children[i]) last_cap = i;
-                    }
-                    for (std::size_t i = 0;
-                         i < n.children[0]->children.size(); ++i) {
-                        const auto& cap = n.children[0]->children[i];
-                        if (!cap) continue;
-                        if (cap->keyword_id == KeywordId::This) {
-                            captures_this = true;
-                            if (i != last_cap) this_is_last = false;
-                            break;
-                        }
-                    }
-                    if (captures_this && !this_is_last) {
-                        has_pack_shape = false;
-                    }
-                    if (captures_this && has_pack_shape) {
-                        std::function<bool(const Node&)> has_this =
-                            [&](const Node& b) -> bool {
-                            if (b.kind == NodeKind::ThisExpr) return true;
-                            for (const auto& c : b.children) {
-                                if (c && has_this(*c)) return true;
-                            }
-                            return false;
-                        };
-                        const Node* body = n.children.empty()
-                            ? nullptr : n.children.back().get();
-                        if (body && has_this(*body)) has_pack_shape = false;
-                    }
-                }
+
                 // #1390 — a capture-LESS lambda whose parameter list
                 // names a class local to the enclosing function also
                 // needs a per-instance closure: the shared primary
@@ -5908,10 +5923,9 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                 // local class of a function-template body is a
                 // DIFFERENT class in every instance (#1367). Checked
                 // last, and only when the capture list is literally
-                // EMPTY, so a lambda that already qualifies keeps its
-                // existing route and the #870 refusal above (which
-                // needs at least a `this` capture to fire) can never
-                // be undone here.
+                // EMPTY, so a lambda that already qualifies (any
+                // capture, `this` included — #870) keeps its existing
+                // route.
                 bool sig_only = false;
                 if (!has_pack_shape
                     && n.children[0]->children.empty()
@@ -5923,8 +5937,8 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                 // whose signature or body DEPENDS on the enclosing
                 // template (`lambda_depends_on_enclosing_template`).
                 // Same literal-empty-capture-list gate as #1390, for
-                // the same reason: #870's refusal needs a `this`
-                // capture and is never undone here.
+                // the same reason: a capturing lambda already has its
+                // route above.
                 if (!has_pack_shape && pattern
                     && inner_template_depth == 0
                     && n.children[0]->children.empty()

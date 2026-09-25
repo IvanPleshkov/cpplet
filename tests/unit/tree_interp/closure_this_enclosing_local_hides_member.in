@@ -1,0 +1,39 @@
+// n7 round 2 (#870) — a `[this]` lambda in a member function of a NON-template
+// class: a name the enclosing function declares BEFORE the lambda hides a
+// same-named member for an unqualified lookup from the lambda body
+// ([basic.lookup.unqual]) whatever its kind — also when it needs no capture
+// (a local enumerator, a constexpr local, a local type / alias). The closure
+// body rewrite used to route such a name through `__this` and silently read
+// the MEMBER. A name declared AFTER the lambda ([basic.scope.pdecl]) or in a
+// block the lambda does not nest in still means the member.
+struct N {
+    int cnt = 5;
+    int local_enum() { enum { cnt = 30 }; auto l = [this]() { return cnt + this->cnt; }; return l(); }
+    int constexpr_local() { constexpr int cnt = 30; auto l = [this]() { return cnt + this->cnt; }; return l(); }
+    int outer_block() { enum { cnt = 30 }; { auto l = [this]() { return cnt + this->cnt; }; return l(); } }
+    int local_alias() { using cnt = char[3]; auto l = [this]() { return (int)sizeof(cnt) + this->cnt; }; return l(); }
+    int later_local() { auto l = [this]() { return cnt; }; int cnt = 30; (void)cnt; return l(); }
+    int sibling_block() { { enum { cnt = 30 }; (void)cnt; } auto l = [this]() { return cnt; }; return l(); }
+    // n7 round 3 — the lambda body's OWN non-variable declarations
+    int body_enum() { auto l = [this]() { enum { cnt = 30 }; return cnt + this->cnt; }; return l(); }
+    int body_type() { auto l = [this]() { struct cnt { char c[3]; }; return (int)sizeof(cnt) + this->cnt; }; return l(); }
+    int body_alias() { auto l = [this]() { typedef char cnt[3]; return (int)sizeof(cnt) + this->cnt; }; return l(); }
+    int body_after() { auto l = [this]() { int r = cnt; enum { cnt = 30 }; return r * 100 + cnt; }; return l(); }
+    int body_block() { auto l = [this]() { { enum { cnt = 30 }; (void)cnt; } return cnt; }; return l(); }
+};
+
+int main() {
+    N n;
+    if (n.local_enum() != 35) return 50;       // 50: a local enumerator
+    if (n.constexpr_local() != 35) return 51;  // 51: a constexpr local
+    if (n.outer_block() != 35) return 52;      // 52: an enclosing outer block
+    if (n.local_alias() != 8) return 53;       // 53: a block-scope alias
+    if (n.later_local() != 5) return 54;       // 54: declared after: the member
+    if (n.sibling_block() != 5) return 55;     // 55: a sibling block: the member
+    if (n.body_enum() != 35) return 56;        // 56: a body enumerator
+    if (n.body_type() != 8) return 57;         // 57: a body class
+    if (n.body_alias() != 8) return 58;        // 58: a body typedef
+    if (n.body_after() != 530) return 59;      // 59: body decl after the use: the member
+    if (n.body_block() != 5) return 60;        // 60: an inner body block: the member
+    return 42;
+}

@@ -1,7 +1,11 @@
 #pragma once
 
+#include <memory>
+
 struct Node;
 class SymbolTable;
+struct Scope;
+struct Declaration;
 
 // B1 Tier 4 — capture-type resolution. The lower-lambdas pass synth'd
 // closure-class capture fields with `BuiltinType auto` as a
@@ -68,3 +72,20 @@ void sync_closure_init_resolutions(SymbolTable& st, Node& root);
 // the fixpoints can count it as progress; the term is monotone — a
 // bind REMOVES the `auto` anchor, so a field can fire at most once.
 int resolve_capture_auto_types(SymbolTable& st, Node& root);
+
+// #870 — the closure `operator()` body rewrite of `resolve_for_lambda`
+// (static members → `Cls::m` when `qualify_statics`; with a this-capture
+// `m` / `this` / `this->m` → through the `__this` field), exported so the
+// PER-INSTANCE closure `synthesize_for_lambda` builds (instantiate.cpp)
+// runs the SAME rewriter on its own copy of the body. `site_scope` / `site`:
+// the scope the LambdaExpr `site` was written in — the enclosing function's
+// names declared before it hide members too. See the definition.
+void rewrite_closure_member_refs(const Scope* outer_class_scope,
+                                 const Node* params,
+                                 const Node& classbody,
+                                 std::unique_ptr<Node>& body,
+                                 bool qualify_statics, bool has_this_cap,
+                                 bool star_this,
+                                 const Declaration* this_field_decl,
+                                 const Scope* site_scope,
+                                 const Node& site);

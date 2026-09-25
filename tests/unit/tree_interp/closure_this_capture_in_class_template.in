@@ -1,0 +1,160 @@
+// #870 — a lambda that captures `this` (explicitly, or implicitly
+// through `[=]` / `[&]`) inside a member of a CLASS TEMPLATE. The
+// per-instance closure `synthesize_for_lambda` builds (instantiate.cpp)
+// owns a `__this` field typed by the INSTANCE (`Ctx<int>*`), at the
+// capture's own position in the capture list, and its body goes through
+// the same member rewrite the primary closure's body does
+// (bind_capture_types.cpp `rewrite_closure_member_refs`): `this` is the
+// captured pointer, a bare member name reads through it, a capture or a
+// parameter that shadows a member stays the capture. Every check below
+// was a loud trap before (the primary closure's `__this` is typed with
+// the bare template name). clang: 42.
+template <class C> struct Arg { int k = 21; int n() const { return k; } };
+
+template <class T> struct Ctx {
+    T base = 21;
+    T v = 1;
+    static int s;
+    static int sf() { return 3; }
+    enum { E = 2 };
+    T get() const { return base; }
+    T add(T x) const { return base + x; }
+
+    int this_arrow() const {           // `this->get()` + a dependent type
+        auto m = [this]() { Arg<T> z; return z.n() + this->get(); };
+        return m();
+    }
+    int bare() const {                 // bare member name + bare call
+        auto m = [this]() { return base + get(); };
+        return m();
+    }
+    int defaults() {                   // implicit `this`, read and WRITE
+        int k = 20;
+        auto r = [=]() { return v + k; };
+        if (r() != 21) return 0;
+        auto w = [&]() { v = T(21); };
+        w();
+        if (v != 21) return 0;
+        auto w2 = [=]() { v = v + T(k) + T(1); };
+        w2();
+        return v;
+    }
+    int a_this_method() const {        // `[a, this]` + a member call
+        int a = 21;
+        auto m = [a, this]() { return add(a); };
+        return m();
+    }
+    int this_first() const {           // `this` FIRST: slot order
+        int a = 5, b = 7;
+        auto m = [this, a, b]() { return base + a + b; };
+        auto m2 = [this, a, b]() { return b; };
+        auto m3 = [a, this, b]() { return a * 10 + b + this->base; };
+        return m() * 10000 + m2() * 1000 + m3();
+    }
+    int shadow(int base) {             // a parameter shadows the member
+        auto f = [base, this] { return this->base + base; };
+        return f();
+    }
+    int object_free() {                // static / enumerator via the edge
+        auto m = [this]() { return s + sf() + E + base; };
+        return m();
+    }
+    int generic() const {              // member-template `operator()`
+        auto m = [this](auto x) { return base + x; };
+        return m(21) + int(m(1L));
+    }
+    int two() {                        // two capturing lambdas
+        int k = 20;
+        auto a = [this]() { return base; };
+        auto b = [this, k]() { return v + k; };
+        return a() + b();
+    }
+    int nested() {                     // `[this]` inside `[this]`
+        auto outer = [this]() {
+            auto inner = [this]() { return base * 2; };
+            return inner();
+        };
+        return outer();
+    }
+    template <class... Xs> int pack(Xs... xs) {   // `[this, xs...]`
+        auto m = [this, xs...]() { return (base + ... + xs); };
+        return m();
+    }
+    int star() {                       // `[*this]` copies the object
+        auto m = [*this]() mutable { base += 21; return base; };
+        int r = m();
+        return r * 100 + base;
+    }
+    int mut() {                        // mutable, with a by-copy capture
+        int k = 0;
+        auto m = [this, k]() mutable { k += 1; return base + k; };
+        m();
+        return m();
+    }
+};
+template <class T> int Ctx<T>::s = 16;
+
+template <class T, class U> struct P { int x = 1; };
+template <class T> struct P<T, int> {  // a partial specialisation
+    T x = 40;
+    int run() { auto f = [this](int d) { return x + d; }; return f(2); }
+};
+
+template <class T> struct B { T b = 30; T bf() const { return 10; } };
+template <class T> struct D : B<T> {   // an inherited member
+    T d = 2;
+    int run() {
+        auto m = [this]() { return this->b + this->bf() + d; };
+        return m();
+    }
+};
+
+// n7 round 2 — a name the ENCLOSING FUNCTION declares before the lambda
+// hides the member whatever its kind, even when it needs no capture
+// ([basic.lookup.unqual]); one declared AFTER the lambda does not
+// ([basic.scope.pdecl]). (A `static` local is the same rule, but a
+// lambda cannot READ an enclosing static local yet — loud, filed.)
+template <class T> struct H {
+    T cnt = 5;
+    int local_enum() { enum { cnt = 30 }; auto l = [this]() { return cnt + this->cnt; }; return l(); }
+    int constexpr_local() { constexpr int cnt = 30; auto l = [this]() { return cnt + this->cnt; }; return l(); }
+    int local_type() { struct cnt { int x, y; }; auto l = [this]() { return (int)sizeof(cnt) + this->cnt; }; return l(); }
+    int later_local() { auto l = [this]() { return cnt; }; int cnt = 30; (void)cnt; return l(); }
+    // n7 round 3 — the lambda body's OWN declarations, of every kind,
+    // hide the member from their point of declaration on, in their block.
+    int body_enum() { auto l = [this]() { enum { cnt = 30 }; return cnt + this->cnt; }; return l(); }
+    int body_type() { auto l = [this]() { struct cnt { char c[3]; }; return (int)sizeof(cnt) + this->cnt; }; return l(); }
+    int body_alias() { auto l = [this]() { using cnt = char[3]; return (int)sizeof(cnt) + this->cnt; }; return l(); }
+    int body_after() { auto l = [this]() { int r = cnt; enum { cnt = 30 }; return r * 100 + cnt; }; return l(); }
+    int body_nested() { auto o = [this]() { auto i = [this]() { return cnt; }; enum { cnt = 30 }; return i() * 100 + cnt; }; return o(); }
+};
+
+int main() {
+    if (Ctx<int>().this_arrow() != 42) return 50;
+    if (Ctx<int>().bare() != 42) return 51;
+    if (Ctx<int>().defaults() != 42) return 52;
+    if (Ctx<int>().a_this_method() != 42) return 53;
+    if (Ctx<int>().this_first() != 337078) return 54;
+    if (Ctx<int>().shadow(21) != 42) return 55;
+    if (Ctx<int>().object_free() != 42) return 56;
+    if (Ctx<int>().generic() != 64) return 57;
+    if (Ctx<int>().two() != 42) return 58;
+    if (Ctx<int>().nested() != 42) return 59;
+    if (Ctx<int>().pack(10, 11) != 42) return 60;
+    if (Ctx<int>().star() != 4221) return 61;
+    if (Ctx<int>().mut() != 23) return 62;
+    if (P<int, int>().run() != 42) return 63;
+    if (D<int>().run() != 42) return 64;
+    Ctx<long> l;                       // a second instance of the class
+    if (l.bare() != 42 || l.this_first() != 337078) return 65;
+    if (H<int>().local_enum() != 35) return 66;        // a local enumerator
+    if (H<int>().constexpr_local() != 35) return 67;   // a constexpr local
+    if (H<int>().local_type() != 13) return 68;        // a local class
+    if (H<int>().later_local() != 5) return 69;        // declared after: the member
+    if (H<int>().body_enum() != 35) return 70;         // a body enumerator
+    if (H<int>().body_type() != 8) return 71;          // a body class
+    if (H<int>().body_alias() != 8) return 72;         // a body alias
+    if (H<int>().body_after() != 530) return 73;       // body decl after the use: the member
+    if (H<int>().body_nested() != 530) return 74;      // an inner lambda before the decl: the member
+    return 42;
+}

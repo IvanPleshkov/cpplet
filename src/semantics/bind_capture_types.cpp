@@ -444,9 +444,27 @@ struct BodyRewriter {
     // and the DECLARATION's own name child would be rewritten into a
     // MemberAccess (`int this->__this->v = 3;`).
     const std::unordered_set<std::string_view>* shadowed = nullptr;
+    // #870 — the per-instance route (no `StaticMemberQualifier` ran):
+    // an object-free member (all-static / enumerator) needs no object
+    // and is reached through the closure's `lambda_enclosing` edge, so
+    // it is not routed through `__this`.
+    bool leave_object_free = false;
+    // #870 — when set, each `__this` NameRef the rewrite builds is
+    // pinned to this field (the per-instance closure's own field).
+    const Declaration* this_field_decl = nullptr;
+    // #870 r3 — the references in the body a declaration of the body
+    // ITSELF hides (`collect_body_shadowed_refs`): position- and
+    // block-aware, so it is a set of NameRef NODES, not of names.
+    const std::unordered_set<const Node*>* shadowed_refs = nullptr;
 
-    bool is_outer_member(std::string_view name) const {
+    bool is_outer_member(const Node& ref) const {
+        if (shadowed_refs && shadowed_refs->count(&ref)) return false;
+        std::string_view name = ref.text;
         if (shadowed && shadowed->count(name)) return false;
+        if (leave_object_free
+            && class_member_is_all_static(outer_class_scope, name)) {
+            return false;
+        }
         return class_member_decl(outer_class_scope, name) != nullptr;
     }
 
@@ -462,6 +480,7 @@ struct BodyRewriter {
         auto field = std::make_unique<Node>();
         field->kind = NodeKind::NameRef;
         field->text = this_field_name;
+        field->resolved_decl = this_field_decl;
         field->start_loc = loc_src.start_loc;
         field->end_loc = loc_src.end_loc;
         auto ma = std::make_unique<Node>();
@@ -512,7 +531,7 @@ struct BodyRewriter {
         // not a candidate, so the receiver rewrite must not claim it.
         if (node->kind == NodeKind::NameRef
             && !node->is_global_qualified
-            && is_outer_member(node->text)) {
+            && is_outer_member(*node)) {
             auto name_copy = std::make_unique<Node>();
             name_copy->kind = NodeKind::NameRef;
             name_copy->text = node->text;
@@ -616,9 +635,17 @@ struct StaticMemberQualifier {
     // body locals, and the closure's own capture fields all denote
     // something other than the member.
     const std::unordered_set<std::string_view>* shadowed = nullptr;
+    // Same per-reference set `BodyRewriter` uses (#870 r3).
+    const std::unordered_set<const Node*>* shadowed_refs = nullptr;
 
-    bool is_outer_static(std::string_view name) const {
-        if (shadowed && shadowed->count(name)) return false;
+    bool is_hidden(const Node& ref) const {
+        return (shadowed_refs && shadowed_refs->count(&ref))
+            || (shadowed && shadowed->count(ref.text));
+    }
+
+    bool is_outer_static(const Node& ref) const {
+        if (is_hidden(ref)) return false;
+        std::string_view name = ref.text;
         if (class_member_is_all_static(outer_class_scope, name)) return true;
         // #943 — a nested TYPE of the enclosing class needs exactly the
         // same qualification. `MacroDefinition def;` inside a lambda in
@@ -685,8 +712,7 @@ struct StaticMemberQualifier {
             // Re-root it; every other qualified path is untouched.
             if (!node->children.empty() && node->children[0]
                 && node->children[0]->kind == NodeKind::NameRef
-                && !(shadowed
-                     && shadowed->count(node->children[0]->text))
+                && !is_hidden(*node->children[0])
                 && class_member_is_type(outer_class_scope,
                                         node->children[0]->text)) {
                 node = reroot_at_class(std::move(node));
@@ -710,7 +736,7 @@ struct StaticMemberQualifier {
         // would name a different entity.
         if (node->kind == NodeKind::NameRef
             && !node->is_global_qualified
-            && is_outer_static(node->text)) {
+            && is_outer_static(*node)) {
             node = make_qualified(*node);
             return;
         }
@@ -858,6 +884,155 @@ void collect_decl_names(const Node& n,
     for (const auto& c : n.children) {
         if (c) collect_decl_names(*c, out, descend_lambdas);
     }
+}
+
+// #870 r3 — the references in a closure's `operator()` body that a
+// declaration of the body ITSELF hides from the enclosing class
+// ([basic.lookup.unqual]). Every name a block scope of the body
+// introduces hides a same-named member, WHATEVER its kind — a
+// variable, an enumerator of an unscoped enum, a local class or enum,
+// a `using` alias or typedef, a structured binding, a
+// using-declaration — but only from its point of declaration
+// on ([basic.scope.pdecl]) and only inside the block (or the
+// `for` / `if` / `while` / `switch` statement) that declares it. So
+// the answer is per REFERENCE, not per name: the walk visits the body
+// in source order with one frame per node, each declaration adds the
+// names it declares to its parent's frame at its point of
+// declaration, and a NameRef met while its spelling is in some frame
+// is recorded. The walk works on the AST alone because the
+// per-instance closure's body (instantiate.cpp `synthesize_for_lambda`)
+// is a fresh copy no Scope tree covers — both routes need the same
+// answer from the same code. Nested lambdas are not entered (their
+// own rewrite handles them, as in both rewriters); a local class is
+// entered only for its name.
+namespace {
+struct BodyShadowWalk {
+    std::vector<std::unordered_set<std::string_view>> frames;
+    std::unordered_set<const Node*>& out;
+
+    bool visible(std::string_view name) const {
+        for (const auto& f : frames) {
+            if (f.count(name)) return true;
+        }
+        return false;
+    }
+
+    static void declare(std::unordered_set<std::string_view>& frame,
+                        const Node* name) {
+        if (name && name->kind == NodeKind::NameRef && !name->text.empty()) {
+            frame.insert(name->text);
+        }
+    }
+
+    // `c` is a child of the node whose frame is `frames[fi]`.
+    void visit_child(const Node& c, std::size_t fi) {
+        switch (c.kind) {
+        case NodeKind::DeclModifierList:
+            // `constexpr int n = 30;` / `static …`: the specifiers wrap
+            // the declaration, which still declares into THIS frame.
+            for (const auto& k : c.children) {
+                if (k) visit_child(*k, fi);
+            }
+            return;
+        case NodeKind::VarDecl:
+        case NodeKind::ParamDecl:
+            // The point of declaration follows the declarator and
+            // precedes the initializer: `int n = n;` reads the local.
+            if (c.children.size() >= 2 && c.children[1]
+                && c.children[1]->kind == NodeKind::NameRef) {
+                if (c.children[0]) visit(*c.children[0]);
+                declare(frames[fi], c.children[1].get());
+                for (std::size_t i = 1; i < c.children.size(); ++i) {
+                    if (c.children[i]) visit(*c.children[i]);
+                }
+                return;
+            }
+            break;
+        case NodeKind::TypedefDecl:
+        case NodeKind::UsingAliasDecl: {
+            // The alias is declared after its type-id.
+            const Node* name = ast_helpers::alias_name_of(c);
+            for (const auto& k : c.children) {
+                if (k && k.get() != name) visit(*k);
+            }
+            declare(frames[fi], name);
+            if (name) visit(*name);
+            return;
+        }
+        case NodeKind::StructuredBindingDecl:
+            // `auto [a, b] = init;` — the bindings (the BracketGroup's
+            // NameRefs) are not visible in their own initializer.
+            if (c.children.size() >= 2 && c.children[1]
+                && c.children[1]->kind == NodeKind::BracketGroup) {
+                for (std::size_t i = 0; i < c.children.size(); ++i) {
+                    if (i != 1 && c.children[i]) visit(*c.children[i]);
+                }
+                for (const auto& b : c.children[1]->children) {
+                    declare(frames[fi], b.get());
+                }
+                visit(*c.children[1]);
+                return;
+            }
+            break;
+        case NodeKind::UsingDecl:
+            // `using ns::v;` declares `v` in this block.
+            if (!c.children.empty() && c.children[0]
+                && c.children[0]->kind == NodeKind::QualifiedName
+                && !c.children[0]->children.empty()) {
+                visit(*c.children[0]);
+                declare(frames[fi], c.children[0]->children.back().get());
+                return;
+            }
+            break;
+        case NodeKind::ClassDecl:
+            // Declared at its class-head; its body is not ours.
+            if (!c.children.empty()) declare(frames[fi], c.children[0].get());
+            return;
+        case NodeKind::EnumDecl: {
+            const ast_helpers::EnumDeclParts parts =
+                ast_helpers::enum_decl_parts(c);
+            declare(frames[fi], parts.name);
+            if (parts.base) visit(*parts.base);
+            // A scoped enum's enumerators live in the enum's own scope
+            // (scope_builder.cpp's EnumDecl case: `keyword_id == Class`).
+            const bool scoped = c.keyword_id == KeywordId::Class;
+            for (std::size_t i = parts.first_enumerator;
+                 i < c.children.size(); ++i) {
+                const Node* e = c.children[i].get();
+                if (!e) continue;
+                // An enumerator is declared after its definition.
+                for (std::size_t j = 1; j < e->children.size(); ++j) {
+                    if (e->children[j]) visit(*e->children[j]);
+                }
+                if (!scoped && !e->children.empty()) {
+                    declare(frames[fi], e->children[0].get());
+                }
+            }
+            return;
+        }
+        default:
+            break;
+        }
+        visit(c);
+    }
+
+    void visit(const Node& n) {
+        if (n.kind == NodeKind::LambdaExpr) return;
+        if (n.kind == NodeKind::NameRef && visible(n.text)) out.insert(&n);
+        frames.emplace_back();
+        const std::size_t fi = frames.size() - 1;
+        for (const auto& c : n.children) {
+            if (c) visit_child(*c, fi);
+        }
+        frames.pop_back();
+    }
+};
+}  // namespace
+
+void collect_body_shadowed_refs(const Node& body,
+                                std::unordered_set<const Node*>& out) {
+    BodyShadowWalk w{{}, out};
+    w.visit(body);
 }
 
 // True when the body needs the enclosing object's `this` for a reason
@@ -1436,36 +1611,117 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     if (outer_class_scope) {
         if (Node* op_def = find_operator_def(classbody)) {
             if (op_def->children.size() >= 4 && op_def->children.back()) {
-                // The call operator's own parameters and body locals,
-                // plus the closure's capture fields, shadow same-named
-                // outer members — collect them so the rewrites leave
-                // those references (and the declarations themselves)
-                // alone.
-                std::unordered_set<std::string_view> shadowed;
-                if (op_def->children[2]) {
-                    collect_decl_names(*op_def->children[2], shadowed,
-                                        /*descend_lambdas=*/false);
-                }
-                collect_decl_names(*op_def->children.back(), shadowed,
-                                    /*descend_lambdas=*/false);
-                collect_capture_field_names(classbody, shadowed);
+                rewrite_closure_member_refs(outer_class_scope,
+                                            op_def->children[2].get(),
+                                            classbody,
+                                            op_def->children.back(),
+                                            /*qualify_statics=*/true,
+                                            has_this_cap, star_this_cap,
+                                            nullptr, enclosing, le);
+            }
+        }
+    }
+}
 
-                std::vector<std::string_view> class_path;
-                if (build_class_path(outer_class_scope, class_path)) {
-                    StaticMemberQualifier sq{outer_class_scope,
-                                              &class_path, &shadowed};
-                    sq.rewrite(op_def->children.back());
-                }
+}  // namespace
 
-                if (has_this_cap) {
-                    BodyRewriter rw{outer_class_scope, "__this",
-                                     star_this_cap, &shadowed};
-                    rw.rewrite(op_def->children.back());
+// The body rewrites of a closure's `operator()` (see the table in
+// `resolve_for_lambda`), shared by the PRIMARY closure (above) and the
+// PER-INSTANCE closure `synthesize_for_lambda` builds inside a template
+// instance (instantiate.cpp, #870) — ONE `BodyRewriter`, two callers.
+//
+// `params` is the call operator's ParamList (may be null), `classbody`
+// the closure's ClassBody (its fields shadow same-named members).
+// `qualify_statics` runs `StaticMemberQualifier` first; the instance
+// route passes false, because its closure reaches the instance's
+// object-free members through `Scope::lambda_enclosing` (#1397) and
+// `build_class_path` could only spell the bare TEMPLATE name there —
+// so object-free names are left alone by the rewriter instead
+// (`BodyRewriter::leave_object_free`). `this_field_decl`, when set,
+// pins every `__this` the rewrite introduces to that field.
+//
+// `site_scope` is the innermost scope the LambdaExpr `site` was written
+// in (a block / function scope of the enclosing member function). Every
+// name declared in the scopes from there up to — not including — the
+// outer class scope, BEFORE the lambda ([basic.scope.pdecl]), hides a
+// same-named member for an unqualified lookup from the lambda body
+// ([basic.lookup.unqual]) whatever its kind: a local that needs a
+// capture is already a capture field, but one that needs none (a
+// `static` / `constexpr` local, a local enumerator, a local type or
+// alias) is only found here.
+namespace {
+bool declared_before(const Declaration* d, const SourceLocation& at) {
+    if (!d) return false;
+    const SourceLocation& l =
+        d->ast_node ? d->ast_node->start_loc : d->location;
+    return l.line < at.line || (l.line == at.line && l.column < at.column);
+}
+
+void collect_site_scope_names(const Scope* site_scope,
+                               const Scope* outer_class_scope,
+                               const Node& site,
+                               std::unordered_set<std::string_view>& out) {
+    for (const Scope* s = site_scope; s && s != outer_class_scope;
+         s = s->parent) {
+        if (s->kind == ScopeKind::Class || s->kind == ScopeKind::Namespace
+            || s->kind == ScopeKind::Global) {
+            break;
+        }
+        for (const auto& [name, decls] : s->by_name) {
+            for (const Declaration* d : decls) {
+                if (declared_before(d, site.start_loc)) {
+                    out.insert(name);
+                    break;
                 }
             }
         }
     }
 }
+}  // namespace
+
+void rewrite_closure_member_refs(const Scope* outer_class_scope,
+                                 const Node* params,
+                                 const Node& classbody, NodePtr& body,
+                                 bool qualify_statics, bool has_this_cap,
+                                 bool star_this,
+                                 const Declaration* this_field_decl,
+                                 const Scope* site_scope,
+                                 const Node& site) {
+    if (!outer_class_scope || !body) return;
+    // The call operator's own parameters and body locals, plus the
+    // closure's capture fields, plus every name the enclosing function
+    // declared before the lambda (see above), shadow same-named outer
+    // members — collect them so the rewrites leave those references
+    // (and the declarations themselves) alone.
+    std::unordered_set<std::string_view> shadowed;
+    if (params) {
+        collect_decl_names(*params, shadowed, /*descend_lambdas=*/false);
+    }
+    collect_capture_field_names(classbody, shadowed);
+    collect_site_scope_names(site_scope, outer_class_scope, site, shadowed);
+    // The body's OWN declarations hide per reference (#870 r3).
+    std::unordered_set<const Node*> shadowed_refs;
+    collect_body_shadowed_refs(*body, shadowed_refs);
+
+    if (qualify_statics) {
+        std::vector<std::string_view> class_path;
+        if (build_class_path(outer_class_scope, class_path)) {
+            StaticMemberQualifier sq{outer_class_scope, &class_path,
+                                     &shadowed, &shadowed_refs};
+            sq.rewrite(body);
+        }
+    }
+
+    if (has_this_cap) {
+        BodyRewriter rw{outer_class_scope, "__this", star_this, &shadowed};
+        rw.leave_object_free = !qualify_statics;
+        rw.this_field_decl = this_field_decl;
+        rw.shadowed_refs = &shadowed_refs;
+        rw.rewrite(body);
+    }
+}
+
+namespace {
 
 // `defer_closures` non-null = the user-code leg of pass 1: a hoisted
 // closure class met on the way is recorded instead of walked, so the

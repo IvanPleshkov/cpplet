@@ -1,31 +1,18 @@
-// #870 — GUARD TEST. This form is NOT supported yet; what this test
-// pins is that it fails LOUDLY rather than silently computing the
-// wrong answer.
+// #870 — was a GUARD TEST pinning that this form failed LOUDLY rather
+// than silently computing the wrong answer: a lambda in a member of a
+// CLASS TEMPLATE that captures `this` alongside something else and
+// names a member through an explicit `this->`, with a capture that
+// shares the member's name. The per-instance closure used to skip the
+// `This` capture (no `__this` field) and copy the RAW body, so
+// `this->n` inside it denoted the CLOSURE's field `n` (6 instead of 13);
+// the gate refused synthesis and the primary closure trapped instead.
 //
-// A lambda in a member of a CLASS TEMPLATE that captures `this`
-// alongside something else, and names a member through an explicit
-// `this->`. The per-instance closure synthesis
-// (`synthesize_pack_capture_closures`, instantiate.cpp) skips the
-// `This` capture, so the synthesized closure has no `__this` field,
-// and the body it copies is the raw LambdaExpr body — which inside a
-// class template never went through `bind_capture_types`'
-// `BodyRewriter` (that rewrite only ever runs on the copy living in
-// the primary closure). `this` inside the synthesized `operator()`
-// therefore denotes the CLOSURE.
-//
-// A bare member name then simply fails to resolve, but an explicit
-// `this->n` RESOLVES — against the closure's own capture field, when
-// the capture happens to share the member's name. That is a silently
-// wrong answer (6 instead of 13 below), which is strictly worse than
-// not compiling. The gate in `synthesize_pack_capture_closures`
-// refuses to synthesize for this shape, leaving the primary closure
-// whose `__this` is typed with the bare template name and so lowers
-// to a Placeholder.
-//
-// WHEN THE `this` HALF OF #870 IS FIXED: this test must be re-blessed
-// — `main` should then return 0, with empty output and exit 0. Until
-// then, an exit code of 6 (or any other silent value) means the
-// silent mis-bind is back.
+// Now the per-instance closure owns `__this` (typed by the instance, at
+// the capture's position) and its body goes through the one member
+// rewrite: `this->n` is the MEMBER, `n` the capture. `main` returns 0
+// (the golden's exit 0 means "ran and computed 13", which
+// `./cpplet-test` confirms with its `[ran]` tag); a 6 or any other
+// value means the silent mis-bind is back.
 
 template <class T>
 struct S {

@@ -1,12 +1,13 @@
-// #870's refusal, pinned as it stands: a lambda that captures `this`
-// AND names `this` in its body keeps the PRIMARY closure inside a
-// class-template instance (the per-instance closure has no `__this`
-// field and its body never went through bind_capture_types'
-// BodyRewriter, so `this` there would denote the CLOSURE). Its body
-// also names `Arg<T>`, which the primary closure — parked at namespace
-// scope — cannot type: the result is a LOUD trap, never a silently
-// wrong value. clang: 42. When the per-instance body rewrite exists
-// this golden flips to a plain 42.
+// #870 — was pinned as a REFUSAL: a lambda that captures `this` AND
+// names `this` in its body inside a class-template member kept the
+// PRIMARY closure (whose `__this` is typed with the bare template name),
+// and its body also names `Arg<T>`, which the primary closure cannot
+// type — a loud trap. The per-instance closure now owns a `__this`
+// typed by the instance and its body goes through the same member
+// rewrite as the primary's (instantiate.cpp `synthesize_for_lambda` →
+// bind_capture_types.cpp `rewrite_closure_member_refs`), so the program
+// runs and returns clang's 42. The broader pins live in
+// closure_this_capture_in_class_template.
 template <class C> struct Arg { int k = 21; int n() const { return k; } };
 template <class T> struct Ctx {
     int base = 21;
