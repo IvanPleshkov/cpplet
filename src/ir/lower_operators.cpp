@@ -1541,6 +1541,26 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             TypePtr ord_t = cat_ast ? lower_type(*cat_ast) : nullptr;
             if (!ord_t || ord_t->kind != TypeKind::Struct
                 || !ord_t->class_def) {
+                // #1680 — this IS the built-in candidate (arithmetic /
+                // enumeration / pointer operands, no user operator
+                // pinned), so the missing class makes the program
+                // ill-formed ([expr.spaceship]/8): a compile-time
+                // error in the one sink, not only a run-time trap.
+                // Only when the class is NOT DECLARED at all (`cat_ast`
+                // null) — a declared class that failed to lower is a
+                // compiler gap, not the program's fault, and stays the
+                // Placeholder alone. `report_lowering_error` defers it
+                // inside an uncalled instance member ([temp.inst]/3);
+                // the Placeholder below stays as the backstop.
+                if (!cat_ast
+                    && deleted_call_reported_.insert(NodeKey{&n}).second) {
+                    std::string msg =
+                        "built-in operator<=> requires the <compare> "
+                        "header (std::";
+                    msg.append(cat_name.data(), cat_name.size());
+                    msg += " is not declared)";
+                    report_lowering_error(diag_loc(n), std::move(msg));
+                }
                 return placeholder(
                     n, "spaceship: the comparison category class is "
                        "not declared (<compare> not included, "

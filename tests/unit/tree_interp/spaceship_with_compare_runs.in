@@ -1,0 +1,24 @@
+// #1680 control — the same built-in `<=>` shapes that are diagnosed
+// without <compare> (spaceship_without_compare_is_loud,
+// spaceship_in_instance_without_compare_diagnosed) run with it:
+// integral, floating, pointer, scoped-enum operands and a template
+// instance. A class operand with its own `operator<=>` needs no
+// <compare> at all and is never diagnosed.
+#include <compare>
+enum class E { A, B };
+template <class T> bool lt(T a, T b) { return (a <=> b) < 0; }
+struct Ord { int v; bool operator<(int) const { return v < 0; } };
+struct C { int x; Ord operator<=>(const C& o) const { return Ord{x - o.x}; } };
+int main() {
+    int a = 1, b = 2;
+    double c = 1.0, d = 0.0;
+    int* p = &a;
+    if (!((a <=> b) < 0)) return 50;        // 50: integral
+    if (!((c <=> d) > 0)) return 51;        // 51: floating
+    if (!((p <=> p) == 0)) return 52;       // 52: pointer
+    if (!((E::A <=> E::B) < 0)) return 53;  // 53: scoped enum
+    if (!lt(1, 2)) return 54;               // 54: template instance
+    C x{1}, y{2};
+    if (!((x <=> y) < 0)) return 55;        // 55: user operator<=>
+    return 42;
+}

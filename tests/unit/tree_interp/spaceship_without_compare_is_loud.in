@@ -4,6 +4,8 @@
 // here and run silently (42); the node is now a loud Placeholder, never a
 // guessed int. The golden pins that it is reported, not that it is a
 // compile-time diagnostic (it is not one yet).
+// #1680 — it is one now: a lowering-time error in the one sink, so the
+// program is rejected before it runs (and under CPPLET_UNTYPED_STRICT=1).
 int main() {
     int a = 1, b = 2;
     auto r = a <=> b;

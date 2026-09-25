@@ -1,0 +1,1 @@
+<unknown>:6:48: error: built-in operator<=> requires the <compare> header (std::strong_ordering is not declared)

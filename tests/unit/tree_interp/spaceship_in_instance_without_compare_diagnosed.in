@@ -1,0 +1,11 @@
+// #1680 — a built-in `<=>` in a template instance, no <compare>: the
+// instance `lt<int>` is ill-formed ([expr.spaceship]/8) and the error
+// is reported at the instantiated operator. The primary itself (never
+// instantiated with a built-in operand) and an UNCALLED member of a
+// class template instance ([temp.inst]/3) stay silent — see `S` below.
+template <class T> bool lt(T a, T b) { return (a <=> b) < 0; }
+template <class T> struct S { T v; bool less(T o) { return (v <=> o) < 0; } };
+int main() {
+    S<int> s{1};
+    return lt(1, 2) && s.v == 1 ? 42 : 50;
+}
