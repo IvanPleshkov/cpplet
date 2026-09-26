@@ -101,6 +101,7 @@ struct ComposerRules {
     RulePtr func_pointer_return_type;
     RulePtr func_pointer_type;
     RulePtr member_func_pointer_type;
+    RulePtr array_return_declarator;
 };
 
 const ComposerRules& composer_rules() {
@@ -125,6 +126,7 @@ const ComposerRules& composer_rules() {
         make_func_pointer_return_type_rule(),
         make_func_pointer_type_composer_rule(),
         make_member_func_pointer_type_composer_rule(),
+        make_array_return_declarator_rule(),
     };
     return r;
 }
@@ -274,6 +276,12 @@ void compose_types_at_scope(Node& parent) {
         cr.func_pointer_type.get(),
         cr.member_func_pointer_type.get(),
         cr.template_id_typed.get(),
+        // #1694 — `T (&f(params))[N]` / `T (*f(params))[N]`: a function
+        // returning a reference / pointer to array. After the head type
+        // is whole (qualified-type-const, template-id-typed above), and
+        // before the expression rules of the main fixpoint fuse the
+        // declarator group — see the rule (func_pointer.cpp).
+        cr.array_return_declarator.get(),
         cr.member_pointer_type.get(),
         cr.pointer_type.get(),
         cr.reference_type.get(),
@@ -285,9 +293,41 @@ void compose_types_at_scope(Node& parent) {
     // ordering on `const ref-type` and similar nested type
     // expressions (the inner type forms, then qualified-type-const
     // needs to wrap it BEFORE reference-type grabs the bare type).
+    //
+    // #1695 — every sweep starts on a DENSE child list. A firing (and
+    // the leaf pass before us: `unsigned long` → one BuiltinType)
+    // leaves tombstones, and some composers walk RAW indices —
+    // `template_param_list_logic::try_match` reads `peek(p, k)` slot by
+    // slot and declines on a dead one. In the main fixpoint that is a
+    // one-pass delay (the step compacts, the rule retries); HERE it is
+    // final: pointer-type / reference-type are skeleton-only, so when
+    // `template<class T, unsigned long N> T* f(…)` keeps its `>` unfolded
+    // through this loop, pointer-type sees `>` to its left, declines,
+    // and nothing ever attaches the `*` again — the whole function
+    // template stays loose tokens. The restart already rescans from
+    // rule 0 after every fire, so compacting there costs no more than
+    // the rescan does. There is no index to invalidate: every
+    // committed fire is complete when `try_apply_at` returns.
+    //
+    // Only at the DECLARATION containers — Root / NamespaceBody /
+    // ClassBody, the ones `walk_recursive` compacts before the decl
+    // fold anyway, so their end state is unchanged and only the
+    // composers in between see a dense list. A nested container
+    // (ParenGroup, Block, …) keeps its tombstones until the main
+    // fixpoint's step compaction, as before: compacting a parameter
+    // ParenGroup here lets the skeleton's func-def fold claim
+    // `(Args...)` with a bare PackExpansion child instead of the
+    // `ParamDecl pack` param-list builds (std/functional's
+    // `R operator()(Args...)`).
+    const bool decl_container = parent.kind == NodeKind::Root
+        || parent.kind == NodeKind::NamespaceBody
+        || parent.kind == NodeKind::ClassBody;
     bool restart;
     do {
         restart = false;
+        if (decl_container && parent.children.tombstones() != 0) {
+            parent.children.compact();
+        }
         for (const Rule* rule : rules) {
             for (std::size_t i = 0; i < parent.children.size(); ++i) {
                 if (!parent.children[i]) continue;

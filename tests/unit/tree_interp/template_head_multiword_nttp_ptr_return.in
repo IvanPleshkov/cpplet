@@ -1,0 +1,38 @@
+// #1695 — `template<class T, unsigned long N> T* bgn(T (&arr)[N])` was
+// never declared (`call target unresolved: bgn`). Not the reference to
+// array: a template head whose non-type parameter's type is spelled with
+// SEVERAL tokens (`unsigned long`, `long long`, `const int`) left
+// tombstones in the skeleton's child list, the raw-index
+// template-param-list composer declined on them, and the skeleton-only
+// pointer-type / reference-type then saw the head's `>` to the left of
+// `T*` and never attached the `*` / `&`.
+template<class T, unsigned long N> T* bgn(T (&arr)[N]) { return arr; }
+template<class T, unsigned long N> T& lst(T (&arr)[N]) { return arr[N - 1]; }
+template<class T, unsigned long N> unsigned long cnt(const T (&)[N]) { return N; }
+template<class T, const int N> T* nth(T (&arr)[N]) { return arr + 1; }
+template<class T, long long N> T* id(T* p) { return p; }
+template<unsigned long N> int* first(int (&arr)[N]) { return arr; }
+template<class T, unsigned long N> T (&same(T (&arr)[N]))[N] { return arr; }
+template<class T, int N> T* plain(T (&arr)[N]) { return arr; }
+
+int main() {
+    int a[4] = {1, 2, 3, 4};
+    // 50: the issue's repro.
+    int* q = bgn(a);
+    if (*q != 1) return 50;
+    // 51: reference return under the same head.
+    if (lst(a) != 4) return 51;
+    // 52: unnamed reference-to-array parameter.
+    if (cnt(a) != 4) return 52;
+    // 53: `const int` non-type parameter.
+    if (*nth(a) != 2) return 53;
+    // 54: `long long` non-type parameter, explicit arguments.
+    if (*id<int, 3>(a) != 1) return 54;
+    // 55: only a multi-word non-type parameter.
+    if (*first(a) != 1) return 55;
+    // 56: reference-to-array return (#1694) under the same head.
+    if (same(a)[3] != 4) return 56;
+    // 57: the single-word spelling that always worked.
+    if (*plain(a) != 1) return 57;
+    return 42;
+}

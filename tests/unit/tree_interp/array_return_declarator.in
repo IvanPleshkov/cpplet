@@ -1,0 +1,82 @@
+// #1694 — a function returning a REFERENCE / POINTER TO ARRAY:
+// `int (&ret(int (&a)[3]))[3]`. [dcl.decl] reads the parenthesised
+// ptr-declarator inside-out; the declaration was never folded
+// (`use of undeclared identifier 'ret'`). Checks 50+ are the
+// declarator neighbours that must keep working.
+int g_arr[3] = {7, 8, 9};
+int g2[2][3];
+
+int (&ret(int (&a)[3]))[3] { return a; }
+int (*pret(int (*a)[3]))[3] { return a; }
+int (&glob())[3] { return g_arr; }
+int (&two(int (&a)[3], int k))[3] { a[0] = k; return a; }
+int (&fwd(int (&a)[3]))[3];
+int (&fwd(int (&a)[3]))[3] { return a; }
+int (&grid())[2][3] { return g2; }
+int (*prow(int k))[3] { return g2 + k; }
+int (*gp)[3] = g2;
+int (*&refptr())[3] { return gp; }
+
+int dbl(int x) { return 2 * x; }
+int (*pf)(int) = dbl;
+int (*pick(int))(int) { return dbl; }
+void f3(int (*a)[3]) { (*a)[1] = 5; }
+
+struct S {
+    int m[3] = {1, 2, 3};
+    int (&get())[3] { return m; }
+    static int (&sget())[3];
+};
+int (&S::sget())[3] { return g_arr; }
+
+// Element types: `const int`, and `int*` — whose `*` sits OUTSIDE the
+// declarator parens and so belongs to the array's element type.
+const int (&cref())[3] { return g_arr; }
+int* g_ptrs[3] = {g_arr, g_arr + 1, g_arr + 2};
+int *(&ptrs())[3] { return g_ptrs; }
+namespace ns { int (&nsf())[3] { return g_arr; } }
+
+int main() {
+    for (int i = 0; i < 6; ++i) g2[i / 3][i % 3] = i + 1;
+    int buf[3] = {4, 42, 6};
+    // 50: the issue's repro.
+    if (ret(buf)[1] != 42) return 50;
+    // 51: pointer to array, returned and taken.
+    if ((*pret(&buf))[2] != 6) return 51;
+    // 52: empty parameter clause.
+    if (glob()[0] != 7) return 52;
+    // 53: two parameters, the first a reference to array.
+    if (two(buf, 11)[0] != 11) return 53;
+    // 54: declaration, then definition.
+    if (fwd(buf)[2] != 6) return 54;
+    // 55: two array suffixes — reference to int[2][3].
+    if (grid()[1][2] != 6) return 55;
+    // 56: pointer to a row of a 2-D array.
+    if ((*prow(1))[0] != 4) return 56;
+    // 57: `(*&f())[3]` — a reference to a pointer to array; assignable.
+    refptr() = g2 + 1;
+    if ((*gp)[1] != 5) return 57;
+    // 58: the function-pointer declarator neighbours.
+    if (pf(4) != 8) return 58;
+    if (pick(0)(5) != 10) return 59;
+    // 60: pointer-to-array parameter.
+    f3(&buf);
+    if (buf[1] != 5) return 60;
+    // 61: a reference-to-array variable.
+    int (&r)[3] = buf;
+    if (r[0] != 11) return 61;
+    // 62: a member function returning a reference to its array member.
+    S s;
+    if (s.get()[2] != 3) return 62;
+    // 63: the returned type is the whole array.
+    if (sizeof(ret(buf)) != sizeof(int) * 3) return 63;
+    // 64: an out-of-line static member definition.
+    if (S::sget()[1] != 8) return 64;
+    // 65: const element type.
+    if (cref()[2] != 9) return 65;
+    // 66: pointer element type.
+    if (*ptrs()[1] != 8) return 66;
+    // 67: in a namespace.
+    if (ns::nsf()[0] != 7) return 67;
+    return 42;
+}

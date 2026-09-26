@@ -1227,6 +1227,182 @@ public:
     }
 };
 
+// #1694 — a FUNCTION whose return type is a pointer / reference to
+// ARRAY: `int (&ret(int (&a)[3]))[3] { … }`, `int (*pa(int n))[3];`.
+//
+// [dcl.decl] reads `T ( ptr-ops D1 ) [N]…` inside-out: the parenthesised
+// ptr-declarator binds the ptr-operators to the declarator-id, and the
+// array suffix outside the parens applies before them, so D1 has type
+// "ptr-ops … array of N T". When D1 is `name ( params )` that is exactly
+// the ordinary declaration `R name ( params )` with
+// R = ptr-ops(ArrayType(T, N)) ([dcl.meaning]; the ops nearest the name
+// are the OUTERMOST, so `(*&f())[3]` returns a reference to a pointer).
+// This composer performs that reading on the raw skeleton shape
+//
+//   [Type, *…, ParenGroup{ptr-op+, Name, ParenGroup params}, BracketGroup+]
+//
+// and hands back `[R, Name, params]` — nothing downstream learns the
+// declarator was written inside-out, and the parameter clause then takes
+// the SAME path every `R name(…)` clause takes (param-list, the
+// reference/pointer-to-array parameter rescue, func-def / func-decl),
+// instead of a second decoder here. It has to run in the skeleton:
+// once the rule fixpoint reaches the inner group, `func-call` and
+// `unary-prefix` have fused `& ret(…)` into an expression, and the
+// parameter clause's own `int (&a)[3]` into the subscript of a
+// functional cast.
+//
+// Unambiguous by position: at decl scope a `name(…)` inside declarator
+// parens can only be a function declarator (a variable's initializer
+// sits OUTSIDE them — `int (&r)[3](x)`), and the left guard keeps the
+// window off an initializer that merely looks like it
+// (`int v = f (&g(1))[2];`).
+class ArrayReturnDeclaratorRule : public Rule {
+public:
+    std::string_view name() const override {
+        return "array-return-declarator";
+    }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::Root || k == NodeKind::NamespaceBody
+            || k == NodeKind::ClassBody;
+    }
+    std::size_t lookforward() const override { return 4; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::Root && p.kind != NodeKind::NamespaceBody
+            && p.kind != NodeKind::ClassBody) return {};
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        // Left guard: the type must open a declaration. An expression
+        // or an operator to its left (`= f (&g(1))[2]`), a `::` of a
+        // still-unfolded qualified type, or any other punctuator but a
+        // statement end means `t` is not the head of a declaration.
+        if (i > 0) {
+            const Node* prev = peek(p, i, -1);
+            if (prev && is_expr_kind(prev->kind)) return {};
+            if (prev && prev->kind == NodeKind::TokenPunct
+                && prev->punct_id != PunctuatorId::Semicolon) return {};
+        }
+        // `int *(&f())[3]` — ptr-operators OUTSIDE the parens belong to
+        // the element type ([dcl.meaning]: `T * D1` gives D1 the type
+        // "… pointer to T"), so the array is of `int*`. Only `*`: an
+        // array of references is ill-formed ([dcl.array]/1).
+        int off_g = 1;
+        std::vector<std::size_t> elem_stars;
+        for (;;) {
+            const std::size_t at = index_alive_offset(p, i, off_g);
+            if (at == static_cast<std::size_t>(-1)) return {};
+            if (!is_punct(p.children[at].get(), PunctuatorId::Star)) break;
+            elem_stars.push_back(at);
+            ++off_g;
+        }
+        const std::size_t g_at = index_alive_offset(p, i, off_g);
+        if (g_at == static_cast<std::size_t>(-1)) return {};
+        Node& g = *p.children[g_at];
+        if (g.kind != NodeKind::ParenGroup) return {};
+        // Inside the group: ptr-operators, then the declarator-id, then
+        // its parameter clause — and nothing else.
+        std::vector<const Node*> ops;
+        std::size_t name_k = SIZE_MAX, params_k = SIZE_MAX;
+        for (std::size_t k = 0; k < g.children.size(); ++k) {
+            const Node* c = g.children[k].get();
+            if (!c) continue;
+            if (name_k == SIZE_MAX
+                && (is_punct(c, PunctuatorId::Star)
+                    || is_punct(c, PunctuatorId::Amp)
+                    || is_punct(c, PunctuatorId::LogicalAnd))) {
+                ops.push_back(c);
+                continue;
+            }
+            if (name_k == SIZE_MAX && !ops.empty()
+                && (c->kind == NodeKind::NameRef
+                    || c->kind == NodeKind::QualifiedName)) {
+                name_k = k;
+                continue;
+            }
+            if (name_k != SIZE_MAX && params_k == SIZE_MAX
+                && c->kind == NodeKind::ParenGroup) {
+                params_k = k;
+                continue;
+            }
+            return {};
+        }
+        if (ops.empty() || name_k == SIZE_MAX || params_k == SIZE_MAX) {
+            return {};
+        }
+        // The array suffix: one or more `[N]` / `[]`, each holding one
+        // already-canonicalised operand (a bound still spelled as several
+        // tokens is left alone — see the report's residue).
+        std::vector<std::size_t> bg_pos;
+        for (int off = off_g + 1; ; ++off) {
+            const std::size_t at = index_alive_offset(p, i, off);
+            if (at == static_cast<std::size_t>(-1)) break;
+            if (p.children[at]->kind != NodeKind::BracketGroup) break;
+            bg_pos.push_back(at);
+        }
+        if (bg_pos.empty()) return {};
+        for (auto pos : bg_pos) {
+            const Node& bg = *p.children[pos];
+            std::size_t live = 0;
+            const Node* only = nullptr;
+            for (const auto& c : bg.children) {
+                if (c) { ++live; only = c.get(); }
+            }
+            if (live == 0) continue;
+            if (live == 1 && is_expr_kind(only->kind)) continue;
+            return {};
+        }
+        // What follows is a function declarator's continuation: a body,
+        // `;`, `= delete` / `= 0`, a `noexcept`, or a `try` body.
+        const std::size_t after = index_alive_offset(p, bg_pos.back(), 1);
+        if (after == static_cast<std::size_t>(-1)) return {};
+        const Node* term = p.children[after].get();
+        const bool term_ok =
+            term->kind == NodeKind::Block || term->kind == NodeKind::TryStmt
+            || is_punct(term, PunctuatorId::Semicolon)
+            || is_punct(term, PunctuatorId::Assign)
+            || is_kw(term, KeywordId::Noexcept)
+            || is_kw(term, KeywordId::Try);
+        if (!term_ok) return {};
+
+        // Build the return type: the array chain around T (rightmost
+        // bracket innermost), then the ptr-operators left to right.
+        NodePtr acc = std::move(p.children[i]);
+        for (auto at : elem_stars) {
+            auto wrap = fresh(NodeKind::PointerType, *acc, *p.children[at]);
+            wrap->children.push_back(std::move(acc));
+            acc = std::move(wrap);
+        }
+        for (auto it = bg_pos.rbegin(); it != bg_pos.rend(); ++it) {
+            auto& bg = *p.children[*it];
+            auto wrap = fresh(NodeKind::ArrayType, *acc, bg);
+            wrap->children.push_back(std::move(acc));
+            for (auto& c : bg.children) {
+                if (c) { wrap->children.push_back(std::move(c)); break; }
+            }
+            acc = std::move(wrap);
+        }
+        for (const Node* opp : ops) {
+            const Node& op = *opp;
+            auto wrap = fresh(is_punct(&op, PunctuatorId::Star)
+                                  ? NodeKind::PointerType
+                                  : NodeKind::ReferenceType,
+                              *acc, *acc);
+            // `&` vs `&&` lives only in `punct_id` (CLAUDE.md landmine).
+            if (wrap->kind == NodeKind::ReferenceType) {
+                wrap->punct_id = op.punct_id;
+            }
+            wrap->children.push_back(std::move(acc));
+            acc = std::move(wrap);
+        }
+        RuleResult r;
+        r.consumed = bg_pos.back() + 1 - i;
+        r.replacement = std::move(acc);
+        r.trailing = std::move(g.children[name_k]);
+        r.trailing_extra.push_back(std::move(g.children[params_k]));
+        return r;
+    }
+};
+
 // `Type (*Name)[N1][N2]... [= Init];` → pointer-to-array.
 // `Type (&Name)[N1][N2]... [= Init];` → reference-to-array.
 // The inner `(*name)` / `(&name)` has already become
@@ -1814,6 +1990,9 @@ RulePtr make_nested_func_pointer_decl_rule() {
 }
 RulePtr make_array_pointer_decl_rule() {
     return std::make_unique<ArrayPointerDeclRule>();
+}
+RulePtr make_array_return_declarator_rule() {
+    return std::make_unique<ArrayReturnDeclaratorRule>();
 }
 RulePtr make_array_pointer_param_rule() {
     return std::make_unique<ArrayPointerParamRule>();

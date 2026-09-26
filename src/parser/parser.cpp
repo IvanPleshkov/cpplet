@@ -777,6 +777,69 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                     decl_context = true;
                 }
             }
+            // #1694 — a FUNCTION declarator nested inside a
+            // parenthesised pointer / reference declarator: `int
+            // (&ret(int (&a)[3]))[3]`, `int (*pa(int n))[3]`, `int
+            // (*pick(int))(int)` ([dcl.decl]: noptr-declarator `(
+            // ptr-declarator )` whose inner declarator carries its own
+            // parameters-and-qualifiers). This group is the NAME's
+            // parameter clause, but it closes one frame down — inside
+            // the declarator parens — so every silhouette above, which
+            // anchors on a decl-scope frame, misses it: the clause
+            // stayed an expression paren and `int (&a)[3]` folded to
+            // the subscript of a functional cast. The shape proves
+            // itself from both frames: the enclosing paren holds
+            // nothing but ptr-operators and one identifier before us
+            // (`& ret`, `* * f`), and that paren opens right after a
+            // BUILTIN type keyword at decl scope. The builtin-keyword
+            // head is #988's guard for the same reason: a type keyword
+            // can never be a callee, so `int (&f(x))` is settled while
+            // an identifier head (`Fn (*g(a))`) could still be a call
+            // of a call in an initializer.
+            if (!decl_context && stack.size() >= 2
+                && stack.back().close_kind == NodeKind::ParenGroup
+                && stack.back().opener) {
+                const auto& inner = stack.back().children;
+                std::size_t n_ops = 0;
+                std::size_t n_names = 0;
+                bool shape_ok = !inner.empty();
+                for (const auto& c : inner) {
+                    if (!c) continue;
+                    if (n_names == 0 && c->kind == NodeKind::TokenPunct
+                        && (c->punct_id == PunctuatorId::Star
+                            || c->punct_id == PunctuatorId::Amp
+                            || c->punct_id == PunctuatorId::LogicalAnd)) {
+                        ++n_ops;
+                        continue;
+                    }
+                    if (n_ops > 0 && n_names == 0
+                        && c->kind == NodeKind::TokenId) {
+                        ++n_names;
+                        continue;
+                    }
+                    shape_ok = false;
+                    break;
+                }
+                const PrefoldFrame& outer = stack[stack.size() - 2];
+                const bool outer_decl_scope =
+                    outer.opener == nullptr || outer.is_decl_body;
+                const Node* head = nullptr;
+                for (std::size_t k = outer.children.size(); k-- > 0;) {
+                    if (outer.children[k]) {
+                        head = outer.children[k].get();
+                        break;
+                    }
+                }
+                const bool head_is_builtin =
+                    head
+                    && (head->kind == NodeKind::BuiltinType
+                        || (head->kind == NodeKind::TokenKw
+                            && rules::is_type_kw(head->keyword_id)));
+                if (shape_ok && n_ops > 0 && n_names == 1
+                    && outer_decl_scope && head_is_builtin) {
+                    decl_context = true;
+                }
+            }
             // #484 — CONSTRUCTOR head `ClassName (` inside a class
             // body. CB-194 above anchors on the return-type slot, and
             // a constructor has none, so its param ParenGroup stayed

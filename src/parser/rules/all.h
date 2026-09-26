@@ -72,6 +72,8 @@ RulePtr make_member_func_pointer_param_rule();
 RulePtr make_func_pointer_return_decl_rule();
 RulePtr make_nested_func_pointer_decl_rule();
 RulePtr make_array_pointer_decl_rule();
+// #1694 — skeleton composer only (skeleton_compose.cpp): `T (&f(…))[N]`.
+RulePtr make_array_return_declarator_rule();
 RulePtr make_array_pointer_param_rule();
 RulePtr make_func_type_template_arg_rule();
 // Strict variant for the skeleton composer — see func_pointer.cpp.
