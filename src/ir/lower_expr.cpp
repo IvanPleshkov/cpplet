@@ -599,6 +599,18 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
             if (!inner) return placeholder(n, "cast: operand didn't lower");
             if (!target_type) return inner;
+            // #1706 — a Reference-typed operand (`(unsigned char)kr`
+            // over `int& kr`, a by-reference closure field) is read
+            // down to its referent's value first, so every decision
+            // below sees the VALUE's type: with the Reference label
+            // none of them fired and the cast was a relabel that
+            // skipped the width mask / bool test.
+            if (target_type->kind == TypeKind::Bool
+                || target_type->kind == TypeKind::Int
+                || target_type->kind == TypeKind::Float
+                || target_type->kind == TypeKind::Pointer) {
+                inner = read_scalar_referent(std::move(inner), n);
+            }
             // `__builtin_bit_cast`-routed shape carries
             // `n.int_value == 1` (set in intrinsics.cpp's fold).
             // Always emit a Convert with the same marker so the
@@ -643,7 +655,11 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // `unordered_map<T*, V>`.
             const bool inner_is_ptr =
                 inner->type && inner->type->kind == TypeKind::Pointer;
-            if (target_is_int_strict && inner_is_ptr) {
+            // #1706 — and pointer → bool ([conv.bool], a null test):
+            // the relabel kept the `Value*` payload under a Bool type,
+            // so `(bool)p + 0` did pointer arithmetic on it.
+            if ((target_is_int_strict || target_is_bool_strict)
+                && inner_is_ptr) {
                 auto cv = make_node(IrKind::Convert, n);
                 cv->type = target_type;
                 cv->children.push_back(std::move(inner));

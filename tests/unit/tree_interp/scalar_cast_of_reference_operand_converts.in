@@ -1,0 +1,113 @@
+// #1706 round 2 — a cast to a builtin scalar `T` must yield a `T` VALUE
+// ([expr.type.conv]/2: `T(x)` is `(T)x`), whatever the operand is: a
+// plain int, a reference local, a by-reference closure field (implicit
+// `[&]` or explicit `[&k]`), a reference to a reference, `*p`, `a[i]`,
+// `s.m`, `s.r`, a `static_cast<U&&>` rvalue, an alias-spelled `T`, or a
+// template parameter. The functional-cast arm used to RELABEL the
+// operand (so `bool(300)` stayed 300 and `char(300)` stayed 300), and a
+// Reference-typed operand was either dereferenced once too often (a
+// by-ref capture: "null pointer deref") or handed back with its
+// Reference type and no conversion (`bool(kr)` read 5). Returns 42.
+struct S { int m; int& r; };
+struct V { int a[2]; int& operator[](int i) { return a[i]; } int& get() { return a[1]; } };
+int& pick(int& x) { return x; }
+
+template <class T> int in_template() {
+    int k = 300; int* p = &k; int arr[2] = {1, 300}; S s{300, k};
+    double d = 2.75; int& kr = k;
+    auto a = [&] { return T(*p); };
+    auto b = [&] { return T(arr[1]); };
+    auto c = [&] { return T(s.m); };
+    auto e = [&] { return T(s.r); };
+    auto f = [&] { return T(kr); };
+    auto g = [&] { return static_cast<T>(k); };
+    auto h = [&] { return (T)k; };
+    auto i = [&] { return T(d); };
+    auto j = [k]() mutable { auto x = T(k); k = 0; return x; };
+    auto m = [&k] { return T(k); };
+    if (a() != T(300)) return 1;
+    if (b() != T(300)) return 2;
+    if (c() != T(300)) return 3;
+    if (e() != T(300)) return 4;
+    if (f() != T(300)) return 5;
+    if (g() != T(300)) return 6;
+    if (h() != T(300)) return 7;
+    if (i() != T(2.75)) return 8;
+    if (j() != T(300) || k != 300) return 9;
+    if (m() != T(300)) return 10;
+    return 0;
+}
+
+template <class T, class U> T fwd_cast(U&& u) { return T(static_cast<U&&>(u)); }
+
+int main() {
+    // 50..56: plain int operand, the relabel that was never a conversion
+    int k = 300; long big = 0x100000001L;
+    if (bool(k) + 0 != 1) return 50;
+    if (char(k) != (char)300) return 51;
+    if (int(big) != 1) return 52;
+    auto x = bool(k); if (x + 0 != 1) return 53;
+    if ((unsigned char)(k) != 44) return 54;
+    if (static_cast<bool>(k) + 0 != 1) return 55;
+    if ((bool)k + 0 != 1) return 56;
+    // 57..63: reference locals (the reviewer's "other bug 4")
+    int zero = 0, five = 5; int& kz = zero; int& k5 = five; int& k3 = k;
+    if (bool(kz) + 0 != 0) return 57;
+    if (bool(k5) + 0 != 1) return 58;
+    if (char(k3) != (char)300) return 59;
+    if ((unsigned char)(k3) != 44) return 60;
+    long L = char(k3); if (L != (char)300) return 61;
+    int& kk3 = k3; if (bool(kk3) + 0 != 1) return 62;
+    if ((signed char)(k3) != (signed char)300) return 63;
+    // 64..70: by-reference closure fields, non-template
+    int kk = 5;
+    auto q2 = [&kk] { return bool(kk) + char(kk) + (unsigned)(kk); };
+    if (q2() != 11) return 64;
+    auto r2a = [&k] { auto y = (signed char)(k); return y; };
+    auto r2b = [&k] { auto y = bool(k); return y; };
+    if (r2a() != (signed char)300) return 65;
+    if (r2b() != true) return 66;
+    double d = 7.9;
+    auto rd = [&d] { return int(d); };
+    if (rd() != 7) return 67;
+    auto mix = [&] { return (long)k + bool(k) + (unsigned char)(k); };
+    if (mix() != 300 + 1 + 44) return 68;
+    auto rz = [&zero] { return bool(zero); };
+    if (rz()) return 69;
+    auto rr = [&kk3] { return bool(kk3) + (signed char)(kk3); };
+    if (rr() != 1 + 44) return 70;
+    // 71..: function-template instances, T narrower / wider / floating
+    if (int r = in_template<signed char>()) return 70 + r;       // 71..80
+    if (int r = in_template<bool>()) return 80 + r;              // 81..90
+    if (int r = in_template<long>()) return 90 + r;              // 91..100
+    if (int r = in_template<double>()) return 100 + r;           // 101..110
+    // 121..123: reference-valued rvalues (the CB-92 Deref leg), aliases,
+    // and a pointer referent
+    int i = 300; int* p = &i; int*& rp = p; int* np = nullptr; int*& rnp = np;
+    if (fwd_cast<char>(i) != (char)300 || fwd_cast<bool>(i) != true
+        || fwd_cast<int>(d) != 7 || double(static_cast<int&&>(i)) != 300.0)
+        return 121;
+    using C = char; using B = bool; int& ir = i;
+    auto al = [&ir] { return C(ir) + B(ir); };
+    if (C(ir) != (char)300 || B(ir) + 0 != 1 || al() != (char)300 + 1)
+        return 122;
+    if (*(int*)(rp) != 300 || bool(rp) + 0 != 1 || bool(rnp) + 0 != 0
+        || (bool)p + 0 != 1 || (bool)rnp + 0 != 0)
+        return 123;
+    // 111..114: calls
+    // returning `T&` (already read through by to_rvalue's wrap — a
+    // second Deref trapped).
+    V vv{{300, 7}};
+    if ((unsigned char)vv[0] != 44 || bool(vv[1]) + 0 != 1) return 111;
+    if (char(vv.get()) != 7 || (unsigned char)pick(k) != 44) return 112;
+    if (bool(pick(k)) + 0 != 1 || double(pick(k)) != 300.0) return 113;
+    auto lv = [&vv] { return (unsigned char)vv[0] + char(vv[1]); };
+    if (lv() != 44 + 7) return 114;
+    // 115: an arithmetic operand over a by-ref capture (its BinaryOp is
+    // typed as the capture's reference — a value, not an address)
+    unsigned long ul = 299;
+    auto ar = [&ul] { return static_cast<unsigned char>(ul + 1) + char(ul + 1)
+                             + (unsigned)(ul + 1); };
+    if (ar() != 44 + 44 + 300) return 115;
+    return 42;
+}

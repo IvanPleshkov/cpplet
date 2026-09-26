@@ -3999,6 +3999,22 @@ private:
         return !src_const || m->is_const_method;
     }
 
+    // #1706 — the ONE tail of a functional cast `T(x)` to a builtin
+    // scalar / pointer `T` (both lower_call.cpp legs: the direct
+    // BuiltinType / DecltypeExpr / PointerType callee and the
+    // alias-routed NameRef twin). `inner` is the to_rvalue'd operand.
+    // Reads a Reference-typed operand's REFERENT first, then converts
+    // to `target` for real — defined in lower_call.cpp.
+    IrNodePtr finish_scalar_functional_cast(IrNodePtr inner,
+                                            TypePtr target,
+                                            const Node& n);
+    // Step (1) of it, shared with lower_expr.cpp's `(T)x` /
+    // `static_cast<T>(x)` arm: a Reference-typed to_rvalue'd operand
+    // with a bool / int / floating / pointer referent becomes that
+    // referent's VALUE (typed as the referent); anything else is
+    // returned unchanged.
+    IrNodePtr read_scalar_referent(IrNodePtr inner, const Node& n);
+
     // `cls`'s conversion operator producing exactly `dst`, or null.
     // `allow_explicit == false` restricts the search to the candidate
     // set of an IMPLICIT conversion ([over.match.conv]/1) — see #656.

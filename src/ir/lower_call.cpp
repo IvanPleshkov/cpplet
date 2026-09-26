@@ -50,6 +50,42 @@ bool reference_rvalue_needs_deref(const IrNode& n) {
     return !is_lvalue_kind(core->kind);
 }
 
+// #1706 — does evaluating the Reference-typed rvalue `n` already
+// yield the REFERENT's value? Exactly when it is `to_rvalue`'s own
+// wrap: an `LValueToRValue` over a node `to_rvalue_wraps` accepts (a
+// variable / field / subscript / `*p`, or a call returning `T&`),
+// whose place the interpreter auto-derefs. Anything else carrying a
+// Reference type (the `AddrOf` of `static_cast<T&&>(e)`, CB-92) is a
+// raw `Value*` and needs a `Deref`. Stricter than
+// `reference_rvalue_needs_deref` on purpose: that one does not count
+// `*p` and a reference-returning call as lvalues, so for a cast of
+// `v[i]` / `get()` it asks for a Deref of the value the wrap already
+// read (a "null pointer deref" trap).
+bool reads_through_reference(const IrNode& n) {
+    const IrNode* core = &n;
+    bool wrapped = false;
+    while (core->kind == IrKind::LValueToRValue
+           && !core->children.empty() && core->children[0]) {
+        core = core->children[0].get();
+        wrapped = true;
+    }
+    return wrapped && to_rvalue_wraps(*core);
+}
+
+// #1706 — the Reference-typed rvalues whose payload IS the bound
+// `Value*`: the `AddrOf` `bind_ref` builds for `static_cast<T&&>(e)`
+// (CB-92), a reference-returning call `to_rvalue` did not wrap, and a
+// reference-typed conditional. Every other unwrapped node carrying a
+// Reference type is a VALUE whose type was over-propagated from a
+// reference operand (`static_cast<uint32_t>(tu_i + 1)` over a `[&]`
+// capture types its `BinaryOp Add` as the capture's `size_t&`) — a
+// `Deref` of it traps.
+bool carries_bound_address(const IrNode& n) {
+    if (n.kind == IrKind::UnaryOp) return n.un_op == UnOp::AddrOf;
+    return n.kind == IrKind::Call || n.kind == IrKind::VirtualCall
+           || n.kind == IrKind::Ternary;
+}
+
 // True when evaluating `n` cannot have an observable effect, so the
 // node can simply be dropped instead of being evaluated for its side
 // effects. Deliberately conservative: anything not on this short list
@@ -1882,6 +1918,126 @@ Function* Lowerer::repick_call_operator(Class* cls, const Node& n) {
     return callable_select::repick_method_by_score(hits, args_ast, arg_types);
 }
 
+// #1706 — [expr.type.conv]/2: `T(x)` with ONE operand is the cast
+// expression `(T)x`, so for a builtin `T` it must yield a `T` VALUE.
+// Two steps, in this order.
+//
+// (1) `read_scalar_referent`: a Reference-typed operand whose referent
+//     is a scalar (bool / int / floating / pointer) is read down to
+//     that value.
+//     Which read that takes is `reads_through_reference`: an operand
+//     `to_rvalue` wrapped (a reference local, a by-reference closure
+//     field, `*p`, `a[i]`, `s.r`, a call returning `T&` such as
+//     `v[i]` / `get()`) is already read THROUGH the
+//     reference by `LValueToRValue`, so it only loses the Reference
+//     label; a genuine reference-valued rvalue (`static_cast<T&&>(e)`
+//     — an `AddrOf` whose payload is the bound `Value*`, CB-92;
+//     `carries_bound_address`) gets the explicit `Deref`, and any
+//     other Reference-labelled value (an over-typed `k + 1`) is only
+//     relabelled. Before, only `LValueToRValue(VarRef)` was
+//     exempt from the Deref, so a by-reference capture's referent int
+//     was dereferenced ("null pointer deref"), and the exempt arm
+//     returned the operand with its Reference type unconverted
+//     (`bool(kr)` over `int& kr = 5` read 5).
+//
+// (2) The referent value is CONVERTED to `target`, never relabelled,
+//     whenever the representation changes — the same decisions the
+//     `(T)x` / `static_cast<T>(x)` arm of lower_expr.cpp makes:
+//     int <-> floating, bool <-> int, int width / signedness, pointer
+//     -> int, pointer -> bool ([conv.bool], a null test). A relabel kept the operand's payload, so `bool(300)`
+//     stayed 300 and `char(300)` stayed 300 even for a plain `int`.
+//     Anything else (same kind and width, pointer -> pointer, a class
+//     operand no conversion function reached) keeps the old restamp.
+IrNodePtr Lowerer::read_scalar_referent(IrNodePtr inner, const Node& n) {
+    if (!inner || !inner->type
+        || inner->type->kind != TypeKind::Reference) {
+        return inner;
+    }
+    TypePtr referent = inner->type->pointee;
+    if (!referent
+        || (referent->kind != TypeKind::Bool
+            && referent->kind != TypeKind::Int
+            && referent->kind != TypeKind::Float
+            && referent->kind != TypeKind::Pointer)) {
+        return inner;
+    }
+    if (reads_through_reference(*inner)) {
+        inner->type = referent;
+        return inner;
+    }
+    const IrNode* core = inner.get();
+    while (core->kind == IrKind::LValueToRValue
+           && !core->children.empty() && core->children[0]) {
+        core = core->children[0].get();
+    }
+    if (carries_bound_address(*core)) {
+        auto deref = make_node(IrKind::UnaryOp, n);
+        deref->un_op = UnOp::Deref;
+        deref->type = referent;
+        deref->children.push_back(std::move(inner));
+        auto lvr = make_node(IrKind::LValueToRValue, n);
+        lvr->type = referent;
+        lvr->children.push_back(std::move(deref));
+        return lvr;
+    }
+    // A value carrying an over-propagated Reference label: relabel.
+    inner->type = referent;
+    return inner;
+}
+
+IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
+                                                 TypePtr target,
+                                                 const Node& n) {
+    inner = read_scalar_referent(std::move(inner), n);
+    if (inner->type && inner->type->kind == TypeKind::Reference) {
+        // A non-scalar referent (a class operand no conversion
+        // function reached): the pre-#1706 shape, unchanged —
+        // CB-92's Deref for a reference-valued rvalue, the operand
+        // itself otherwise.
+        if (reads_through_reference(*inner)) return inner;
+        auto deref = make_node(IrKind::UnaryOp, n);
+        deref->un_op = UnOp::Deref;
+        deref->type = inner->type->pointee;
+        deref->children.push_back(std::move(inner));
+        auto lvr = make_node(IrKind::LValueToRValue, n);
+        lvr->type = target;
+        lvr->children.push_back(std::move(deref));
+        return lvr;
+    }
+    const TypePtr from = inner->type;
+    const auto kind_is = [](TypePtr t, TypeKind k) {
+        return t && t->kind == k;
+    };
+    const bool from_int = kind_is(from, TypeKind::Int);
+    const bool from_bool = kind_is(from, TypeKind::Bool);
+    const bool from_fp = kind_is(from, TypeKind::Float);
+    const bool to_int = kind_is(target, TypeKind::Int);
+    const bool to_bool = kind_is(target, TypeKind::Bool);
+    const bool to_fp = kind_is(target, TypeKind::Float);
+    const bool needs_convert =
+        (to_fp && (from_int || from_bool))
+        || ((to_int || to_bool) && from_fp)
+        || (to_int && from_bool)
+        || (to_bool && from_int)
+        // ptr -> bool only. A ptr -> int Convert would turn `std::uintptr_t(p)`
+        // into the C-cast spelling's value, which the interpreter's pointer
+        // model cannot round-trip through `reinterpret_cast<int*>` — a valid
+        // program that ran before traps (w6-r2 review, probe pr; #1830). A
+        // pointer relabelled keeps its Value*, as it always did.
+        || (to_bool && kind_is(from, TypeKind::Pointer))
+        || (to_int && from_int
+            && (from->int_.bits != target->int_.bits
+                || from->int_.sgn != target->int_.sgn));
+    if (needs_convert) {
+        auto cv = make_node(IrKind::Convert, n);
+        cv->type = target;
+        cv->children.push_back(std::move(inner));
+        return cv;
+    }
+    inner->type = target;
+    return inner;
+}
+
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
     // CB-214: `static_cast<D&&>(name)(args)` — the rvalue-D
@@ -2484,27 +2640,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                             return placeholder(n,
                                 "functional-cast operand didn't lower");
                         }
-                        const bool target_is_fp =
-                            alias_t->kind == TypeKind::Float;
-                        const bool target_is_int =
-                            alias_t->kind == TypeKind::Int
-                            || alias_t->kind == TypeKind::Bool;
-                        const bool inner_is_fp =
-                            inner->type
-                            && inner->type->kind == TypeKind::Float;
-                        const bool inner_is_int =
-                            inner->type
-                            && (inner->type->kind == TypeKind::Int
-                                 || inner->type->kind == TypeKind::Bool);
-                        if ((target_is_fp && inner_is_int)
-                            || (target_is_int && inner_is_fp)) {
-                            auto cv = make_node(IrKind::Convert, n);
-                            cv->type = alias_t;
-                            cv->children.push_back(std::move(inner));
-                            return cv;
-                        }
-                        inner->type = alias_t;
-                        return inner;
+                        return finish_scalar_functional_cast(
+                            std::move(inner), alias_t, n);
                     }
                 }
             }
@@ -3356,75 +3493,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                                             nullptr, n)) {
                     return ph;
                 }
-                const bool inner_is_ref =
-                    inner->type
-                    && inner->type->kind == TypeKind::Reference;
-                // For reference-typed inner, the underlying value
-                // type drives Convert / type-stamp decisions.
-                TypePtr inner_value_type = inner_is_ref
-                    ? inner->type->pointee
-                    : inner->type;
-                const bool target_is_fp =
-                    target_type->kind == TypeKind::Float;
-                const bool target_is_int =
-                    target_type->kind == TypeKind::Int
-                    || target_type->kind == TypeKind::Bool;
-                const bool inner_is_fp =
-                    inner_value_type
-                    && inner_value_type->kind == TypeKind::Float;
-                const bool inner_is_int =
-                    inner_value_type
-                    && (inner_value_type->kind == TypeKind::Int
-                         || inner_value_type->kind == TypeKind::Bool);
-                if ((target_is_fp && inner_is_int)
-                    || (target_is_int && inner_is_fp)) {
-                    auto cv = make_node(IrKind::Convert, n);
-                    cv->type = target_type;
-                    cv->children.push_back(std::move(inner));
-                    return cv;
-                }
-                // Reference-typed inner — typically from
-                // `static_cast<T&&>(arg)` in a perfect-forwarding
-                // body. Two sub-cases:
-                //   (1) inner = `LValueToRValue(VarRef<Ref>)`. The
-                //       VarRef's `place_of` already auto-derefs
-                //       Reference vars, so the LValueToRValue
-                //       collapses to the referent's value at
-                //       runtime. Keep the Reference type so the
-                //       downstream VarDecl / Assign / call-arg-
-                //       binding auto-deref logic strips the
-                //       `Value*` payload into the target slot
-                //       when the value lands in a non-reference
-                //       slot.
-                //   (2) inner = `AddrOf(...)` (e.g. from
-                //       `static_cast<T&&>(literal)` whose
-                //       `bind_ref` Materialises + AddrOf, or from
-                //       a Reference field/subscript that doesn't
-                //       auto-deref). Emit an explicit Deref so
-                //       contexts without deref-on-store (ternary
-                //       branch, BinaryOp operand, return-value
-                //       slot) see the underlying value rather
-                //       than the bound pointer. CB-92.
-                if (inner_is_ref) {
-                    const bool inner_is_lvr_of_varref =
-                        inner->kind == IrKind::LValueToRValue
-                        && !inner->children.empty()
-                        && inner->children[0]
-                        && inner->children[0]->kind == IrKind::VarRef;
-                    if (inner_is_lvr_of_varref) {
-                        return inner;
-                    }
-                    auto deref = make_node(IrKind::UnaryOp, n);
-                    deref->un_op = UnOp::Deref;
-                    deref->type = inner->type->pointee;
-                    deref->children.push_back(std::move(inner));
-                    auto lvr = make_node(IrKind::LValueToRValue, n);
-                    lvr->type = target_type;
-                    lvr->children.push_back(std::move(deref));
-                    return lvr;
-                }
-                inner->type = target_type;
-                return inner;
+                return finish_scalar_functional_cast(
+                    std::move(inner), target_type, n);
             }
         }
     }

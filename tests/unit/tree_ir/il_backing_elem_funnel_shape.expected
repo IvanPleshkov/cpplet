@@ -17,8 +17,9 @@
             (VarRef l)
             (Convert
               (BinaryOp BitOr
-                (LValueToRValue
-                  (VarRef l))
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
                 (Convert
                   (LValueToRValue
                     (VarRef r)))))))
@@ -51,8 +52,9 @@
             (VarRef l)
             (Convert
               (BinaryOp BitAnd
-                (LValueToRValue
-                  (VarRef l))
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
                 (Convert
                   (LValueToRValue
                     (VarRef r)))))))
@@ -85,8 +87,9 @@
             (VarRef l)
             (Convert
               (BinaryOp BitXor
-                (LValueToRValue
-                  (VarRef l))
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
                 (Convert
                   (LValueToRValue
                     (VarRef r)))))))

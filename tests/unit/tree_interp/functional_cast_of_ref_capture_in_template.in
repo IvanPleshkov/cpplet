@@ -1,0 +1,50 @@
+// #1706 — a functional cast `T(k)` of a BY-REFERENCE closure field in a
+// function template's closure. In the instance `T(k)` is a BuiltinType
+// functional cast whose operand `to_rvalue(FieldAccess k)` is
+// Reference-typed; the cast added an explicit Deref on top of a read
+// that already goes THROUGH the reference, so the referent's int was
+// dereferenced ("null pointer deref"). Implicit `[&]` and explicit
+// `[&k]` both. Returns 42 on success.
+template <class T> int both(T v) {
+    int k = 21;
+    auto w = [&]() { v = T(k); k = 0; };
+    w();
+    return v + 21 + k;                             // 42
+}
+template <class T> int read_only(T v) {
+    int k = 21;
+    auto w = [&]() { return T(k) + v; };
+    return w();                                    // 22
+}
+template <class T> int explicit_capture(T v) {
+    int k = 21;
+    auto w = [&k, &v]() { v = T(k); };
+    w();
+    return v;                                      // 21
+}
+template <class T> int write_only(T v) {
+    int k = 21;
+    auto w = [&]() { v = T(41); k = 0; };
+    w();
+    return v + k;                                  // 41
+}
+template <class T> int by_value(T v) {
+    int k = 20;
+    auto w = [=]() { return T(k) + v; };
+    return w();                                    // 21
+}
+template <class T> double to_double(T v) {
+    int k = 3;
+    auto w = [&]() { return double(k) / 2 + v; };
+    return w();                                    // 1.5 + v
+}
+
+int main() {
+    if (both(1) != 42) return 50;                  // 50: the issue's shape
+    if (read_only(1) != 22) return 51;             // 51: read through [&]
+    if (explicit_capture(1) != 21) return 52;      // 52: [&k, &v]
+    if (write_only(1) != 41) return 53;            // 53: writes only
+    if (by_value(1) != 21) return 54;              // 54: [=] twin
+    if (to_double(1) != 2.5) return 55;            // 55: int -> double cast of a ref capture
+    return 42;
+}
