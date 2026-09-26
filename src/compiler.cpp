@@ -67,6 +67,53 @@
 #include <deque>
 #include <vector>
 
+
+#if !defined(__cpplet__)
+#include <sys/resource.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <unistd.h>
+#endif
+#endif
+
+namespace {
+// Measurement only (CPPLET_PHASE_TIMING): the process's resident set now
+// and its high-water mark, in MiB. Linux reads /proc/self/statm (pages);
+// macOS asks libproc for the task info; ru_maxrss is bytes on macOS and
+// KiB on Linux.
+double current_rss_mb() {
+#if defined(__cpplet__)
+    return 0.0;   // no std/ counterpart for the OS query under self-interpretation
+#elif defined(__APPLE__)
+    proc_taskinfo ti{};
+    if (proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &ti, sizeof ti) != (int)sizeof ti) {
+        return 0.0;
+    }
+    return static_cast<double>(ti.pti_resident_size) / (1024.0 * 1024.0);
+#else
+    long pages = 0, resident = 0;
+    if (FILE* f = std::fopen("/proc/self/statm", "r")) {
+        if (std::fscanf(f, "%ld %ld", &pages, &resident) != 2) resident = 0;
+        std::fclose(f);
+    }
+    return static_cast<double>(resident) * 4096.0 / (1024.0 * 1024.0);
+#endif
+}
+double peak_rss_mb() {
+#if defined(__cpplet__)
+    return 0.0;
+#else
+    rusage ru{};
+    if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
+#if defined(__APPLE__)
+    return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);
+#else
+    return static_cast<double>(ru.ru_maxrss) / 1024.0;
+#endif
+#endif
+}
+}  // namespace
+
 namespace {
 
 // One implementation of "read the top-level input, or say why not". Every
@@ -679,13 +726,20 @@ int Compiler::run_pipeline(Stage stop) {
     const char* dbg_chain_env = std::getenv("CPPLET_DBG_CHAIN");
     const bool dbg_chain = dbg_chain_env && *dbg_chain_env == '1';
     using Clock = std::chrono::steady_clock;
+    // Memory columns on the same line (2026-09-26, the memory milestone's
+    // first instrument): `rss=` is the process's CURRENT resident set after
+    // the pass, `peak=` the high-water mark so far (getrusage ru_maxrss —
+    // bytes on macOS, KiB on Linux). A pass whose `rss` jump is not
+    // matched by the next pass's drop is a pass that RETAINS; the peak
+    // column names the pass where the whole run tops out.
     auto timed = [&](const char* name, auto&& fn) {
         if (!dbg_timing) { fn(); return; }
         auto t0 = Clock::now();
         fn();
         auto t1 = Clock::now();
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-        std::fprintf(stderr, "[phase] %-46s %5lld ms\n", name, (long long)ms);
+        std::fprintf(stderr, "[phase] %-46s %5lld ms  rss=%6.0f MB  peak=%6.0f MB\n",
+                     name, (long long)ms, current_rss_mb(), peak_rss_mb());
     };
     // `--dump-after=<pass>`: dump the AST right after the named pass and stop.
     auto want_stop = [&](const char* name) {

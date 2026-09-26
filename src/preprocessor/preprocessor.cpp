@@ -86,6 +86,12 @@ void Preprocessor::init_predefined_macros() {
     if (cpp_standard_ == CppStandard::Cpp26) {
         add("CPPLET26", "1", PreprocessingTokenKind::PreprocessingNumber);
     }
+    // Self-identification, like clang's `__clang__` (2026-09-26): cpplet's
+    // own src/ is compiled BY cpplet (the self-interpretation ladder), and
+    // a native-only measurement (`getrusage`, `/proc/self/statm`) that has
+    // no std/ counterpart guards itself with `#if defined(__cpplet__)`
+    // instead of pulling a system header the guest cannot see.
+    add("__cpplet__",       "1",       PreprocessingTokenKind::PreprocessingNumber);
     add("__STDC_HOSTED__",  "1",       PreprocessingTokenKind::PreprocessingNumber);
     // Some standard-library headers gate on these; conservative defaults.
     add("__STDC__",         "1",       PreprocessingTokenKind::PreprocessingNumber);
