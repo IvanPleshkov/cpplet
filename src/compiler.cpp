@@ -876,22 +876,38 @@ int Compiler::run_pipeline(Stage stop) {
         } while (0)
 
     // ---- FRONT END: phases 1-7 + parse, once per TU --------------------------
-    // These owners (source buffer inside the Preprocessor + the intermediate
-    // token vectors) must outlive the whole pipeline: parser AST nodes hold
-    // `string_view`s into this storage, so it stays in function scope,
-    // exactly as the six former pipeline copies each kept it in method
-    // scope. `--program` (#711) additionally keeps EVERY TU's owners alive
-    // together — the program-arena rule from docs/build-system.md. Each TU
-    // gets a fresh Preprocessor, so macros do not leak between TUs.
+    // The CHARACTER owners must outlive the whole pipeline: parser AST
+    // nodes (`Node::text`, `ud_suffix`, literal content), the header token
+    // cache's entries and the merged program tree hold `string_view`s into
+    // them, so they stay in function scope, exactly as the six former
+    // pipeline copies each kept them in method scope. They are the
+    // Preprocessor (the spliced source buffers of the TU and of every
+    // header it read, plus synthetic lexemes: stringizing, `##`,
+    // `__LINE__`), the LiteralEscapeResolver (`resolved_storage_`: every
+    // literal whose escapes it decoded) and the StringLiteralConcatenator
+    // (`merged_storage_`: every adjacent-literal merge). `--program`
+    // (#711) additionally keeps EVERY TU's owners alive together — the
+    // program-arena rule from docs/build-system.md. Each TU gets a fresh
+    // Preprocessor, so macros do not leak between TUs.
+    //
+    // The TOKEN VECTORS are NOT owners (mem4): a `PreprocessedToken` is a
+    // kind, a view into the character owners above and a location by
+    // value; a `Token` is the same with its payload decoded (views again,
+    // or numbers). Each stage reads its input vector and produces a fresh
+    // one, the parser copies every Token into a leaf Node before it rewrites
+    // anything (`wrap_token_as_node`), and diagnostics copy locations by
+    // value — so nothing holds an address INTO a vector once the next
+    // stage has run. They are locals of the per-TU loop below and each is
+    // released as soon as its consumer is done (`preprocessed` after the
+    // resolver, `resolved` after the concatenator, `concatenated` after
+    // the token lexer, `tokens` after the parse): keeping them for the
+    // whole run cost ~20 MB per TU for nothing. The `--dump-*-tokens`
+    // modes do not come through here (dump_pp_tokens … dump_tokens above
+    // keep their own locals).
     struct TuFrontEnd {
         std::unique_ptr<Preprocessor> preprocessor;
-        std::vector<PreprocessedToken> preprocessed;
         std::unique_ptr<LiteralEscapeResolver> resolver;
-        std::vector<PreprocessedToken> resolved;
         std::unique_ptr<StringLiteralConcatenator> concatenator;
-        std::vector<PreprocessedToken> concatenated;
-        std::unique_ptr<TokenLexer> token_lexer;
-        std::vector<Token> tokens;
         NodePtr root;
     };
     std::vector<std::string> tu_paths;
@@ -939,7 +955,7 @@ int Compiler::run_pipeline(Stage stop) {
     // 0..i are observed, and the ODR verdict reads only the records, so
     // it still runs once over the whole picture after the last TU (#800 —
     // argv-order-independent, one diagnostic per conflicting key). The
-    // TU's token / source owners stay alive: the merged nodes hold
+    // TU's CHARACTER owners (the Preprocessor buffers, the resolver's and the concatenator's storage) stay alive — the token vectors are freed after their consumers (mem4): the merged nodes hold
     // `string_view`s into them.
     const bool linking = tu_paths.size() > 1;
     semantics::ProgramMerger merger(diagnostics_);
@@ -956,24 +972,38 @@ int Compiler::run_pipeline(Stage stop) {
             file_system_, diagnostics_, std::move(source_file->path),
             std::move(source_file->contents), cpp_standard_,
             header_cache.get());
-        tu->preprocessed = tu->preprocessor->run();
-        tu->resolver =
-            std::make_unique<LiteralEscapeResolver>(diagnostics_, path);
-        tu->resolved = tu->resolver->run(tu->preprocessed);
-        tu->concatenator =
-            std::make_unique<StringLiteralConcatenator>(diagnostics_, path);
-        tu->concatenated = tu->concatenator->run(tu->resolved);
-        tu->token_lexer = std::make_unique<TokenLexer>(diagnostics_, path);
-        tu->tokens = tu->token_lexer->run(tu->concatenated);
+        // Each token vector is a local released right after its one
+        // consumer (see the TuFrontEnd comment: they hold views into the
+        // owners above, nothing holds a view into them).
+        std::vector<Token> tokens;
+        {
+            std::vector<PreprocessedToken> preprocessed =
+                tu->preprocessor->run();
+            tu->resolver =
+                std::make_unique<LiteralEscapeResolver>(diagnostics_, path);
+            std::vector<PreprocessedToken> resolved =
+                tu->resolver->run(preprocessed);
+            std::vector<PreprocessedToken>().swap(preprocessed);
+            tu->concatenator =
+                std::make_unique<StringLiteralConcatenator>(diagnostics_,
+                                                            path);
+            std::vector<PreprocessedToken> concatenated =
+                tu->concatenator->run(resolved);
+            std::vector<PreprocessedToken>().swap(resolved);
+            TokenLexer token_lexer(diagnostics_, path);
+            tokens = token_lexer.run(concatenated);
+        }  // `concatenated` freed here
         StepTraceFile step_trace(path);
         // Hand-rolled STEP: the macro's `--dump-after` path prints the
         // merged `root`, which doesn't exist yet — dump this TU's tree
         // instead (in program mode that means the first TU, then stop).
         timed("parse_tokens_spike", [&] {
             tu->root = parse_tokens_spike(
-                tu->tokens, parser_options(step_trace.get(), diagnostics_,
-                                           path, max_parse_passes_));
+                tokens, parser_options(step_trace.get(), diagnostics_,
+                                       path, max_parse_passes_));
         });
+        // Every Token is now a leaf Node's copy; the vector is dead.
+        std::vector<Token>().swap(tokens);
         if (want_stop("parse_tokens_spike")) {
             print_ast(*tu->root, std::cout);
             diagnostics_.emit_to(std::cerr);
