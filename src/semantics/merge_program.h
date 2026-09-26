@@ -37,29 +37,39 @@ namespace semantics {
 // (single-TU semantics, `validate_redefinitions` et al., stay
 // byte-identical and keep owning that case).
 //
-// Use is three-phase, and the phases must not interleave (#800): every
-// TU is `observe`d in argv order, then `diagnose_conflicts` judges the
-// whole picture at once, then the non-first TUs are `merge_into` the
-// first TU's tree. Judging while merging is what used to make the
+// Use is three-phase (#800), STREAMED per TU since mem3: TUs are
+// `observe`d in argv order, each non-first TU is `merge_into` the first
+// TU's tree right after its own `observe` (so its tree can be freed
+// before the next TU is parsed), and `diagnose_conflicts` judges the
+// whole picture ONCE, after the last TU. The interleaving is exact: a
+// merge drops an entity when its key's FIRST observing TU is earlier,
+// and that first TU is already fixed once TUs 0..i are observed; the
+// verdict reads only the records (`defs_`), never a tree. What must not
+// happen is judging while merging — that is what used to make the
 // verdict depend on argv order.
 class ProgramMerger {
 public:
     explicit ProgramMerger(Diagnostics& diag) : diag_(diag) {}
 
     // Phase 1 — register one TU's entities. Call once per TU, in argv
-    // order, before any `merge_into`. The tree is not modified.
+    // order, before that TU's own `merge_into`. Reads only this TU's
+    // tree, and does not modify it.
     // `tu_path` is the TU's input path; under `--diag-paths` (#481) the
     // ODR diagnostic carries it, so a multi-TU error names WHICH TU.
     void observe(Node& tu_root, std::string_view tu_path);
 
     // Phase 2 — one diagnostic per conflicting key, in (TU, line,
-    // column) order. Call after the last `observe`.
+    // column) order. Call after the last `observe`; reads only the
+    // records, so the TU trees may already be merged and freed.
     void diagnose_conflicts();
 
     // Phase 3 — drop the entities an EARLIER TU already contributed,
     // then append the surviving top-level children to `program_root`.
-    // Call once per non-first TU, in the same order they were observed
-    // (TU 0's tree IS `program_root` and is never merged into itself).
+    // Call once per non-first TU, in the same order they were observed,
+    // after that TU's `observe` (TU 0's tree IS `program_root` and is
+    // never merged into itself). Every surviving child is MOVED into
+    // `program_root` and the dropped ones are freed here, so `tu_root`
+    // is left an empty Root the caller may release.
     void merge_into(Node& program_root, Node& tu_root);
 
 private:
@@ -106,9 +116,10 @@ private:
     // the ONE structural predicate `alias_decls_equivalent`
     // (deduce.h) — the same one scope_builder's #1024 check uses.
     // The Node is the FIRST observing TU's declaration and outlives the
-    // merge: every TU tree is alive for the whole observe/diagnose/merge
-    // sequence, and a node is only ever dropped when an EARLIER TU holds
-    // the key, i.e. never the representative itself.
+    // merge: a node is only ever dropped when an EARLIER TU holds the
+    // key, i.e. never the representative itself, so the representative
+    // is MOVED (same address) into the program root by its own TU's
+    // `merge_into` and survives the release of that TU's tree.
     struct AliasRec {
         std::uint32_t tu = 0;
         const Node* decl = nullptr;

@@ -917,8 +917,35 @@ int Compiler::run_pipeline(Stage stop) {
     std::unique_ptr<HeaderTokenCache> header_cache;
     if (header_cache_env != nullptr && *header_cache_env == '1')
         header_cache = std::make_unique<HeaderTokenCache>();
+    // ---- LINK (--program, #711), STREAMED into the front end (mem3) -------
+    // "Linking" is an in-process symbol merge: the TU roots' children are
+    // concatenated in argv order, so scope build and every validator see
+    // ONE program, and `stamp_tu_order` below gives the merged tree a
+    // single document order (= global-init order). `ProgramMerger` dedups
+    // header-shared entities across TUs on the way in — a token-identical
+    // repeat of an already-merged definition is dropped, a differing one
+    // is a real ODR `redefinition` diagnostic (see merge_program.h for
+    // the full contract). Single-TU runs take their root as-is, merger
+    // untouched.
+    //
+    // Each TU is linked AS SOON AS IT IS PARSED — stamp, observe, merge —
+    // and its (now empty) tree released before the next TU is read. The
+    // merge drops the header-shared subtrees an earlier TU already
+    // contributed, which is the bulk of every tree, so the process holds
+    // the merged root plus ONE TU's parse instead of every TU's parse at
+    // once (the whole-program peak: ~105 MB per TU, 198 TUs). The
+    // streaming is exact, not approximate: `merge_into(TU i)` decides a
+    // drop from the key's FIRST observing TU, which is fixed once TUs
+    // 0..i are observed, and the ODR verdict reads only the records, so
+    // it still runs once over the whole picture after the last TU (#800 —
+    // argv-order-independent, one diagnostic per conflicting key). The
+    // TU's token / source owners stay alive: the merged nodes hold
+    // `string_view`s into them.
+    const bool linking = tu_paths.size() > 1;
+    semantics::ProgramMerger merger(diagnostics_);
     std::vector<std::unique_ptr<TuFrontEnd>> tus;
-    for (const std::string& path : tu_paths) {
+    for (std::size_t tu_i = 0; tu_i < tu_paths.size(); ++tu_i) {
+        const std::string& path = tu_paths[tu_i];
         auto source_file = read_input(file_system_, path, diagnostics_);
         if (!source_file) {
             diagnostics_.emit_to(std::cerr);
@@ -958,6 +985,33 @@ int Compiler::run_pipeline(Stage stop) {
             diagnostics_.emit_to(std::cerr);
             return 1;
         }
+        if (linking) {
+            // #798: stamp TU identity BEFORE the concatenation, while the
+            // tree is still separable. Once the children are one Root, the
+            // stamp is the only thing that still says "this declaration was
+            // written in TU 3" — which is what TU-local visibility (unnamed
+            // namespaces, file-scope `static`, namespace aliases) is keyed
+            // off in scope_builder / lookup. Single-TU runs skip this
+            // entirely and keep `tu_index == 0` everywhere, so every
+            // TU-locality check there stands down by construction.
+            timed("stamp_tu_index", [&] {
+                stamp_tu_index(*tu->root,
+                               static_cast<std::uint32_t>(tu_i + 1));
+            });
+            timed("merger_observe", [&] { merger.observe(*tu->root, path); });
+        }
+        if (tu_i == 0) {
+            // TU 0's tree IS the program root; it is never merged into
+            // itself.
+            root = std::move(tu->root);
+        } else {
+            timed("merger_merge_into",
+                  [&] { merger.merge_into(*root, *tu->root); });
+            // Every surviving child was MOVED into `root`; what is left is
+            // the empty Root node (the dropped duplicates were freed by the
+            // merge itself).
+            tu->root.reset();
+        }
         tus.push_back(std::move(tu));
     }
 
@@ -972,50 +1026,12 @@ int Compiler::run_pipeline(Stage stop) {
                      header_cache->spliced_tokens);
     }
 
-    // ---- LINK (--program, #711): merge per-TU parse trees into one Root -----
-    // "Linking" is an in-process symbol merge: the TU roots' children are
-    // concatenated in argv order, so scope build and every validator see
-    // ONE program, and `stamp_tu_order` below gives the merged tree a
-    // single document order (= global-init order). `ProgramMerger` dedups
-    // header-shared entities across TUs on the way in — a token-identical
-    // repeat of an already-merged definition is dropped, a differing one
-    // is a real ODR `redefinition` diagnostic (see merge_program.h for
-    // the full contract). Single-TU runs take their root as-is, merger
-    // untouched.
-    root = std::move(tus.front()->root);
-    if (tus.size() > 1) {
-        // #798: stamp TU identity BEFORE the concatenation, while each
-        // tree is still separable. Once the children are one Root, the
-        // stamp is the only thing that still says "this declaration was
-        // written in TU 3" — which is what TU-local visibility (unnamed
-        // namespaces, file-scope `static`, namespace aliases) is keyed
-        // off in scope_builder / lookup. Single-TU runs skip this
-        // entirely and keep `tu_index == 0` everywhere, so every
-        // TU-locality check there stands down by construction.
-        timed("stamp_tu_index", [&] {
-            stamp_tu_index(*root, 1);
-            for (std::size_t i = 1; i < tus.size(); ++i)
-                stamp_tu_index(*tus[i]->root,
-                               static_cast<std::uint32_t>(i + 1));
-        });
-        semantics::ProgramMerger merger(diagnostics_);
-        // Three phases, in this order (#800): register EVERY TU's
-        // entities, judge the whole picture at once — so the ODR verdict
-        // is the same in any argv order and one conflict is one
-        // diagnostic — then drop the already-contributed definitions as
-        // each later TU is appended. `*root` is TU 0's own tree here, so
-        // observing it is observing TU 0.
-        timed("merger_observe", [&] {
-            merger.observe(*root, tu_paths.front());
-            for (std::size_t i = 1; i < tus.size(); ++i)
-                merger.observe(*tus[i]->root, tu_paths[i]);
-        });
+    // ---- LINK, the verdict: judge the whole picture at once (#800) --------
+    // Every TU is observed and merged by now; the verdict reads only the
+    // merger's records, never a tree.
+    if (linking) {
         timed("merger_diagnose_conflicts",
               [&] { merger.diagnose_conflicts(); });
-        timed("merger_merge_into", [&] {
-            for (std::size_t i = 1; i < tus.size(); ++i)
-                merger.merge_into(*root, *tus[i]->root);
-        });
     }
 
     // ---- PRE: pre-scope desugars + scope build -------------------------------
