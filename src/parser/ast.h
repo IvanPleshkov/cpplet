@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -331,8 +332,12 @@ using NodePtr = std::unique_ptr<Node>;
 //     the unique_ptr-then-Node dereference in the inner scan loop.
 //   - `kind_present_`: `kNodeKindSlots`-bit mask of kinds present
 //     among children.
-//   - `kind_count_`: count of children per kind (for incremental
-//     mask updates on erase).
+//   - `kind_count_`: count of children per kind, kept ONLY for a
+//     list that has grown past `kKindHistThreshold` children (lazily
+//     allocated at its first removal; mem1). A smaller list answers
+//     "is k still present after this removal?" by scanning `kinds_`
+//     (1 byte per child), so a leaf or a short list no longer carries
+//     a 768-byte histogram.
 //
 // API mimics `std::vector<NodePtr>` enough that existing code that
 // reads via `operator[]`, iterates via `begin()/end()`, or mutates
@@ -382,7 +387,7 @@ public:
         data_.clear();
         kinds_.clear();
         subs_.clear();
-        kind_count_.fill(0);
+        kind_count_.reset();
         kind_present_.fill(0);
     }
 
@@ -403,11 +408,12 @@ public:
         const std::uint8_t k = kinds_.back();
         const std::uint8_t s = subs_.back();
         const auto i32 = static_cast<std::uint32_t>(data_.size() - 1);
-        if (k < kNodeKindSlots) dec_kind(k);
+        const bool counted = dec_kind_counted(k);
         update_sub_idx_erase(k, s, i32);
         kinds_.pop_back();
         subs_.pop_back();
         data_.pop_back();
+        if (!counted) clear_kind_if_absent(k);
     }
 
     iterator insert(iterator pos, NodePtr p) {
@@ -465,7 +471,7 @@ public:
         data_ = std::move(other);
         kinds_.assign(data_.size(), 0xFF);
         subs_.assign(data_.size(), 0xFF);
-        kind_count_.fill(0);
+        kind_count_.reset();
         kind_present_.fill(0);
         positions_punct_.reset();
         positions_kw_.reset();
@@ -481,9 +487,10 @@ public:
     iterator erase(iterator pos) {
         const std::size_t idx = static_cast<std::size_t>(pos - data_.begin());
         const std::uint8_t k = kinds_[idx];
-        if (k < kNodeKindSlots) dec_kind(k);
+        const bool counted = dec_kind_counted(k);
         kinds_.erase(kinds_.begin() + idx);
         subs_.erase(subs_.begin() + idx);
+        if (!counted) clear_kind_if_absent(k);
         // Sub-position indexes invalidated by shift; drop them.
         positions_punct_.reset();
         positions_kw_.reset();
@@ -492,12 +499,23 @@ public:
     iterator erase(iterator first, iterator last) {
         const std::size_t s = static_cast<std::size_t>(first - data_.begin());
         const std::size_t e = static_cast<std::size_t>(last - data_.begin());
+        // Without a histogram, remember which kinds left and re-test
+        // each one against the shrunken `kinds_` once, afterwards.
+        std::array<std::uint64_t, kNodeKindMaskWords> gone{};
         for (std::size_t i = s; i < e; ++i) {
             const std::uint8_t k = kinds_[i];
-            if (k < kNodeKindSlots) dec_kind(k);
+            if (!dec_kind_counted(k) && k < kNodeKindSlots)
+                gone[k >> 6] |= (1ULL << (k & 63));
         }
         kinds_.erase(kinds_.begin() + s, kinds_.begin() + e);
         subs_.erase(subs_.begin() + s, subs_.begin() + e);
+        for (std::size_t w = 0; w < kNodeKindMaskWords; ++w) {
+            std::uint64_t bits = gone[w];
+            for (std::size_t b = 0; bits != 0; ++b, bits >>= 1) {
+                if (bits & 1)
+                    clear_kind_if_absent(static_cast<std::uint8_t>(w * 64 + b));
+            }
+        }
         positions_punct_.reset();
         positions_kw_.reset();
         return data_.erase(first, last);
@@ -511,8 +529,8 @@ public:
     void erase_tomb(std::size_t idx) {
         const std::uint8_t k = kinds_[idx];
         const std::uint8_t s = subs_[idx];
+        const bool counted = dec_kind_counted(k);
         if (k < kNodeKindSlots) {
-            dec_kind(k);
             if (positions_) {
                 auto& v = (*positions_)[k];
                 const auto p32 = static_cast<std::uint32_t>(idx);
@@ -523,6 +541,7 @@ public:
         update_sub_idx_erase(k, s, static_cast<std::uint32_t>(idx));
         kinds_[idx] = 0xFF;
         subs_[idx] = 0xFF;
+        if (!counted) clear_kind_if_absent(k);
         data_[idx].reset();
         ++tombstone_count_;
     }
@@ -606,8 +625,8 @@ public:
             --tombstone_count_;
         }
         const auto p32 = static_cast<std::uint32_t>(i);
+        const bool old_counted = kind_changed && dec_kind_counted(old_k);
         if (kind_changed && old_k < kNodeKindSlots) {
-            dec_kind(old_k);
             if (positions_) {
                 auto& vo = (*positions_)[old_k];
                 auto it = std::lower_bound(vo.begin(), vo.end(), p32);
@@ -621,6 +640,7 @@ public:
         update_sub_idx_erase(old_k, old_s, p32);
         kinds_[i] = new_k;
         subs_[i] = new_s;
+        if (kind_changed && !old_counted) clear_kind_if_absent(old_k);
         if (kind_changed && new_k < kNodeKindSlots) {
             inc_kind(new_k);
             if (positions_) {
@@ -685,14 +705,40 @@ private:
             }
         }
     }
+    // mem1: the per-kind histogram is paid for only by a list with
+    // more than this many children — Root, a namespace / class body —
+    // where a removal-time scan of `kinds_` would be repeated over
+    // thousands of bytes during the rule fixpoint. Below it, removal
+    // re-tests presence with one `memchr` over `kinds_`.
+    static constexpr std::size_t kKindHistThreshold = 64;
+    using KindCountArray = std::array<std::uint32_t, kNodeKindSlots>;
     void inc_kind(std::uint8_t k) {
-        if (++kind_count_[k] == 1) {
-            kind_present_[k >> 6] |= (1ULL << (k & 63));
-        }
+        kind_present_[k >> 6] |= (1ULL << (k & 63));
+        if (kind_count_) ++(*kind_count_)[k];
     }
-    void dec_kind(std::uint8_t k) {
-        if (kind_count_[k] > 0 && --kind_count_[k] == 0) {
-            kind_present_[k >> 6] &= ~(1ULL << (k & 63));
+    // First half of a removal of one child of kind `k`, called while
+    // that child's entry is still in `kinds_`. With a histogram (built
+    // here, from `kinds_`, the first time a large list loses a child)
+    // it keeps the mask exact by itself and returns true. Otherwise
+    // it returns false and the caller must call `clear_kind_if_absent`
+    // AFTER the entry has left `kinds_`.
+    bool dec_kind_counted(std::uint8_t k) {
+        if (k >= kNodeKindSlots) return true;  // not in the mask at all
+        if (!kind_count_) {
+            if (kinds_.size() <= kKindHistThreshold) return false;
+            kind_count_.reset(new KindCountArray{});
+            for (const std::uint8_t kk : kinds_)
+                if (kk < kNodeKindSlots) ++(*kind_count_)[kk];
+        }
+        auto& c = (*kind_count_)[k];
+        if (c > 0 && --c == 0) kind_present_[k >> 6] &= ~(1ULL << (k & 63));
+        return true;
+    }
+    void clear_kind_if_absent(std::uint8_t k) {
+        if (k >= kNodeKindSlots || kinds_.empty()
+            || std::memchr(kinds_.data(), k, kinds_.size()) == nullptr) {
+            if (k < kNodeKindSlots)
+                kind_present_[k >> 6] &= ~(1ULL << (k & 63));
         }
     }
     std::vector<NodePtr> data_;
@@ -702,7 +748,7 @@ private:
     // sub-position indexes update on refresh_kind without re-reading
     // the OLD node (which has already been replaced).
     std::vector<std::uint8_t> subs_;
-    std::array<std::uint32_t, kNodeKindSlots> kind_count_{};
+    std::unique_ptr<KindCountArray> kind_count_;
     std::array<std::uint64_t, kNodeKindMaskWords> kind_present_{};
     std::size_t tombstone_count_ = 0;
 public:
