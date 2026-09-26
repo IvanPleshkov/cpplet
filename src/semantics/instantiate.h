@@ -121,8 +121,29 @@ public:
     // can collect templates without a separate root argument. Set
     // every batch pass; nulled when the registry outlives one
     // root (e.g. between TU parse / compile cycles).
-    void set_root_ast(const Node* root) { root_ast_ = root; }
+    void set_root_ast(const Node* root) {
+        root_ast_ = root;
+        root_templates_ = RootTemplateIndex{};
+    }
     const Node* root_ast() const { return root_ast_; }
+
+    // time3 — `drain_pending_instances`' view of the root's templates
+    // (`collect_templates(*root_ast())`), built on the first drain and
+    // reused by every later one: the lowerer's late member-template
+    // instantiations drain many times per lowering, and each rebuild
+    // walked the WHOLE root. Valid for `root` with the root's
+    // namespace-scope SHAPE it was built at (`decls`: declarations in the
+    // root and every namespace body, `template_decls`: the TemplateDecls
+    // among them — instantiate.cpp `root_template_shape`); `set_root_ast`
+    // — i.e. every `instantiate_all` — drops it, and a shape change
+    // rebuilds it.
+    struct RootTemplateIndex {
+        const Node* root = nullptr;
+        std::size_t decls = 0;
+        std::size_t template_decls = 0;
+        std::unordered_map<std::string_view, const Node*> templates;
+    };
+    RootTemplateIndex& root_templates() { return root_templates_; }
 
     // #1049 A7 — every key this registry filed, interned. Read-only
     // for consumers: only `add` interns, so a probe for a key that was
@@ -154,6 +175,7 @@ private:
         std::unordered_map<std::string_view, Instance*>>
         by_template_decl_;
     const Node* root_ast_ = nullptr;
+    RootTemplateIndex root_templates_;
 };
 
 // CB-212: build a `canonical::PreSpellHook` that reduces alias-

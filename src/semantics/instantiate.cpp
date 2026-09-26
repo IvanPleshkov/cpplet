@@ -518,6 +518,32 @@ void collect_templates(const Node& n,
     for (const auto& c : n.children) collect_templates(*c, out);
 }
 
+// time3 — the namespace-scope shape of `n`: every declaration in its
+// child list and, recursively, in each namespace's (`decls`), and the
+// TemplateDecls among them (`template_decls`). A few thousand nodes on
+// src/compiler.cpp, against the ~186 K a full `collect_templates` walks.
+// It is a partial safety net, not the reason the cache is correct: it
+// catches a namespace-scope ADDITION and nothing else (not a template
+// inside an `extern "C++"` block, a class body or a function body, nor a
+// same-count swap such as a forward declaration replaced by a definition).
+// The cache is correct because nothing writes a TemplateDecl into the
+// root between two drains of one lowering — the late loop's callers
+// append to INSTANCE trees, and `set_root_ast` (the first statement of
+// `instantiate_all`) drops the cache before every new lowering (time3
+// review, 2026-09-26).
+void root_template_shape(const Node& n, std::size_t& decls,
+                                std::size_t& template_decls) {
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        ++decls;
+        if (c->kind == NodeKind::TemplateDecl) ++template_decls;
+        if (c->kind == NodeKind::NamespaceDecl
+            || c->kind == NodeKind::NamespaceBody) {
+            root_template_shape(*c, decls, template_decls);
+        }
+    }
+}
+
 // #357 — `collect_templates` above keys the whole TU by the BARE
 // template name, so `A::X` and `B::X` collide and every request for
 // either resolves to whichever was collected first (silently running
@@ -8272,8 +8298,30 @@ void drain_pending_instances(SymbolTable& st,
                               int max_depth) {
     const Node* root_ast = registry.root_ast();
     if (!root_ast) return;
-    std::unordered_map<std::string_view, const Node*> templates;
-    collect_templates(*root_ast, templates);
+    // time3 — the root's index is built ONCE per `instantiate_all` (whose
+    // `set_root_ast` drops it) and reused by every later drain; the
+    // lowerer drains after each late member-template / ctor-template
+    // instantiation, and rebuilding walked the whole root each time
+    // (9.8 % of src/compiler.cpp's compile). What the index reads cannot
+    // change between drains: instances are filed in the registry, never
+    // under the root, and their own inner templates are indexed per
+    // instance tree. The shape check is the backstop — a pass that DID
+    // add or remove a namespace-scope declaration rebuilds the index,
+    // `g_fn_overloads`' root arms with it (the walk fills both; with the
+    // root unchanged since `instantiate_all` refilled them it adds none).
+    std::size_t decls = 0, template_decls = 0;
+    root_template_shape(*root_ast, decls, template_decls);
+    InstanceRegistry::RootTemplateIndex& cache = registry.root_templates();
+    if (cache.root != root_ast || cache.decls != decls
+        || cache.template_decls != template_decls) {
+        cache.root = root_ast;
+        cache.decls = decls;
+        cache.template_decls = template_decls;
+        cache.templates.clear();
+        collect_templates(*root_ast, cache.templates);
+    }
+    const std::unordered_map<std::string_view, const Node*>& templates =
+        cache.templates;
     std::deque<Request> queue;
     // Seed: every registered instance whose body still has
     // unscanned nested TemplateIds. Restricted to fn-shape trees
