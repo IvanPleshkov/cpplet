@@ -54,6 +54,8 @@
 #include "ir/ir.h"
 #include "ir/lower.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -98,6 +100,52 @@ double current_rss_mb() {
     }
     return static_cast<double>(resident) * 4096.0 / (1024.0 * 1024.0);
 #endif
+}
+// Reachable-from-root node census by kind (CPPLET_PHASE_TIMING only).
+std::uint64_t count_subtree(const Node* root, std::array<std::uint64_t, kNodeKindSlots>* by) {
+    if (!root) return 0;
+    std::uint64_t total = 0;
+    std::vector<const Node*> stack{root};
+    while (!stack.empty()) {
+        const Node* n = stack.back(); stack.pop_back();
+        ++total;
+        const auto k = static_cast<std::size_t>(n->kind);
+        if (by && k < kNodeKindSlots) ++(*by)[k];
+        for (const auto& c : n->children) if (c) stack.push_back(c.get());
+    }
+    return total;
+}
+void node_census(const Node& root, const SymbolTable& st, const InstanceRegistry& registry,
+                 const std::deque<NodePtr>& hook_owned) {
+    std::array<std::uint64_t, kNodeKindSlots> by{};
+    const std::uint64_t total = count_subtree(&root, &by);
+    std::uint64_t inst_trees = 0, inst_args = 0, inst_n = 0, retired = 0, synth = 0;
+    for (const auto& e : registry.entries()) {
+        if (!e) continue;
+        ++inst_n;
+        inst_trees += count_subtree(e->tree.get(), nullptr);
+        inst_args += count_subtree(e->synth_args_tree.get(), nullptr)
+                   + count_subtree(e->spec_args_owned.get(), nullptr);
+    }
+    for (const auto& n : registry.retired()) retired += count_subtree(n.get(), nullptr);
+    for (const auto& n : st.synth_nodes()) synth += count_subtree(n.get(), nullptr);
+    std::uint64_t hook = 0;
+    for (const auto& n : hook_owned) hook += count_subtree(n.get(), nullptr);
+    std::fprintf(stderr, "[nodes] alive=%llu reachable-from-root=%llu instance-trees=%llu (%llu instances) instance-args=%llu retired=%llu symtab-synth=%llu (%zu parked) key-hook-owned=%llu (%zu entries) unaccounted=%lld\n",
+                 (unsigned long long)nodes_alive(), (unsigned long long)total,
+                 (unsigned long long)inst_trees, (unsigned long long)inst_n,
+                 (unsigned long long)inst_args, (unsigned long long)retired,
+                 (unsigned long long)synth, st.synth_nodes().size(),
+                 (unsigned long long)hook, hook_owned.size(),
+                 (long long)nodes_alive() - (long long)(total + inst_trees + inst_args + retired + synth + hook));
+    std::vector<std::size_t> idx;
+    for (std::size_t i = 0; i < kNodeKindSlots; ++i) if (by[i]) idx.push_back(i);
+    std::sort(idx.begin(), idx.end(), [&](std::size_t a, std::size_t b) { return by[a] > by[b]; });
+    for (std::size_t i = 0; i < idx.size() && i < 12; ++i) {
+        std::fprintf(stderr, "[nodes]   %-28s %llu\n",
+                     std::string(node_kind_name(static_cast<NodeKind>(idx[i]))).c_str(),
+                     (unsigned long long)by[idx[i]]);
+    }
 }
 double peak_rss_mb() {
 #if defined(__cpplet__)
@@ -738,8 +786,9 @@ int Compiler::run_pipeline(Stage stop) {
         fn();
         auto t1 = Clock::now();
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-        std::fprintf(stderr, "[phase] %-46s %5lld ms  rss=%6.0f MB  peak=%6.0f MB\n",
-                     name, (long long)ms, current_rss_mb(), peak_rss_mb());
+        std::fprintf(stderr, "[phase] %-46s %5lld ms  rss=%6.0f MB  peak=%6.0f MB  nodes=%llu\n",
+                     name, (long long)ms, current_rss_mb(), peak_rss_mb(),
+                     (unsigned long long)nodes_alive());
     };
     // `--dump-after=<pass>`: dump the AST right after the named pass and stop.
     auto want_stop = [&](const char* name) {
@@ -1456,6 +1505,7 @@ int Compiler::run_pipeline(Stage stop) {
     // --dump-tree-ir: run compile-time static asserts, then print the module.
     if (stop == Stage::TreeIr) {
         timed("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, backend, diagnostics_); });
+        if (dbg_timing) node_census(*root, st, registry, instance_lookup_ctx.owned);
         timed("dump_module", [&] { ir::dump_module(std::cout, *module); });
         diagnostics_.emit_to(std::cerr);
         return diagnostics_.has_errors() ? 1 : 0;

@@ -14,6 +14,13 @@ std::uint64_t node_next_serial() {
     return ++counter;
 }
 
+namespace { std::uint64_t g_nodes_alive = 0; }
+NodeLiveTicket::NodeLiveTicket() noexcept { ++g_nodes_alive; }
+NodeLiveTicket::NodeLiveTicket(const NodeLiveTicket&) noexcept { ++g_nodes_alive; }
+NodeLiveTicket::NodeLiveTicket(NodeLiveTicket&&) noexcept { ++g_nodes_alive; }
+NodeLiveTicket::~NodeLiveTicket() { --g_nodes_alive; }
+std::uint64_t nodes_alive() { return g_nodes_alive; }
+
 // #682: TU document order. Pre-order so that a node's number is
 // smaller than every number in its subtree, and every node of an
 // earlier sibling's subtree is smaller than the later sibling's.

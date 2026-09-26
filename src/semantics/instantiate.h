@@ -136,6 +136,8 @@ public:
     // deduction mappings, IR nodes of the module lowered before the
     // fold), and "the registry keeps its trees valid" is the contract.
     void retire(NodePtr n) { retired_.push_back(std::move(n)); }
+    // Measurement (the memory census): what `retire` holds.
+    const std::vector<NodePtr>& retired() const { return retired_; }
 
 private:
     std::vector<std::unique_ptr<Instance>> entries_;

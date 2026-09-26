@@ -779,6 +779,21 @@ private:
 // serial → composite key mismatches → no false-positive lookup).
 std::uint64_t node_next_serial();
 
+// Live-node census (2026-09-26, the memory milestone): every `Node` owns a
+// one-byte ticket whose constructors / destructor keep `nodes_alive()`
+// exact, so `CPPLET_PHASE_TIMING` can print the count after every pass and
+// `node_census` (compiler.cpp) can compare it with what is REACHABLE from
+// the root — the difference is what caches and registries hold.
+struct NodeLiveTicket {
+    NodeLiveTicket() noexcept;
+    NodeLiveTicket(const NodeLiveTicket&) noexcept;
+    NodeLiveTicket(NodeLiveTicket&&) noexcept;
+    NodeLiveTicket& operator=(const NodeLiveTicket&) noexcept = default;
+    NodeLiveTicket& operator=(NodeLiveTicket&&) noexcept = default;
+    ~NodeLiveTicket();
+};
+std::uint64_t nodes_alive();
+
 // #682: stamp every node of a freshly parsed TU with its document
 // order (pre-order walk, so a later sibling outranks every descendant
 // of an earlier one). Run once, right after the parse fixpoint.
@@ -1032,6 +1047,7 @@ struct Node : NodePayload {
     // [E3] Each copy site owns its own recursion (that is the entire
     // reason four of them exist); `ChildList` is move-only besides.
     ChildList children;
+    NodeLiveTicket live_ticket_;
     // [E4] Parser-driver clean flag: set by step() when a level-local
     // fixpoint converges with no firings in this node's subtree.
     // Subsequent run() passes skip recursive descent into clean

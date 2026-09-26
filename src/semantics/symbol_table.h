@@ -109,6 +109,8 @@ public:
     // injections (`__builtin_va_list`, etc.). The Node lives for the
     // SymbolTable's lifetime; callers receive a stable raw pointer.
     Node* adopt_synth_node(NodePtr node);
+    // Measurement (the memory census): every node parked here.
+    const std::vector<NodePtr>& synth_nodes() const { return synth_nodes_; }
 
     // #1397 — `lower_lambdas` records, for each closure class it hoists
     // out of a function body, the innermost Block node the lambda was
