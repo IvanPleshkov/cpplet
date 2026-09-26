@@ -121,7 +121,17 @@ void SymbolTable::bind_node_scope(const Node* ast_node, Scope* scope) {
 }
 
 void SymbolTable::unbind_node_scope(const Node* ast_node) {
-    node_to_scope_.erase(NodeKey{ast_node});
+    // #1781 — the caller is about to FREE `ast_node` (the `if constexpr`
+    // fold's discarded arm, CB-215): a Scope that keeps the pointer is
+    // the dangling half of the same hazard — c8's owner walk read the
+    // freed node's serial through `scope_for(s->ast_node)`. Null it, so
+    // "the fold freed this scope's node" is a null test, never a read.
+    auto it = node_to_scope_.find(NodeKey{ast_node});
+    if (it == node_to_scope_.end()) return;
+    if (it->second && it->second->ast_node == ast_node) {
+        it->second->ast_node = nullptr;
+    }
+    node_to_scope_.erase(it);
 }
 
 Node* SymbolTable::adopt_synth_node(NodePtr node) {

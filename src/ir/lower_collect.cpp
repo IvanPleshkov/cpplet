@@ -6274,8 +6274,10 @@ const Function* detail::Lowerer::eager_instance_owner_of_scope(const Scope* s,
         // eager instance member defers under the entity itself; a
         // plain function's walk goes on to the namespace and the
         // report is a hard error.
-        if (s->kind == ScopeKind::Block && s->ast_node
-            && !st_.scope_for(s->ast_node)) {
+        // #1781: the fold nulls the scope's `ast_node` when it frees the
+        // node (`unbind_node_scope`) — a null test, never `scope_for` on
+        // a pointer that may already be freed (NodeKey reads `serial`).
+        if (s->kind == ScopeKind::Block && !s->ast_node) {
             discarded = true;
         }
         if (s->kind == ScopeKind::Function && s->ast_node) {
