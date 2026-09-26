@@ -88,7 +88,7 @@ back to its author.
 | mem2 391dc38f | the engine's callbacks return OWNING trees; an RAII `SpellEntry` at `spell_impl` / `spell_arg_via_hook` releases everything pushed during the outermost entry; `release_instance_lookup_pass()` at every pass start takes the rest; `InstanceLookupCtx::owned` deleted | 6140 → **1629 MB**, resolve rounds flat | 4.25 M → **802 K** | LANDED 09-26 (review: no pointer outlives its release; ASAN clean on 150 alias-heavy tests with their .args) |
 | **both** | | **6.9 GB → 696 MB** (`peak=` on src/compiler.cpp, main be44968e) — 10× | **804 K** | server job 1180: whole-program 38.1 → 19.9 GB |
 | mem3 ab6844b4 | `--program`: each TU is merged as soon as it is parsed and its tree freed (the ODR verdict reads records, never trees; `merge_into` drops by "first observing TU"; the alias representative is moved, not dropped) — the 198 parse trees were the whole-program peak | 25 TUs: 2165 → 1533 MB; **198 TUs: 19.9 → 12.2 GB** (job 1200; peak now in lower_to_ir#2) | live nodes flat during the parse | LANDED 09-26 (review: 252 + 96 + 558 runs over 6 argv orders, 0 diffs, 0 ASAN) |
-| mem5 3ea0a3b5 | a popped source's `PreprocessingToken` vector is freed at its EOF (`Preprocessor::all_sources_` is append-only for the BUFFERS the views point into; the tokens are read only through `top()` and every consumer that outlives the pop holds a copy) | 25 TUs: 793 → 393 MB | — | LANDED 09-26 (dumps byte-identical incl. under the header cache; ASAN 25 runs 0 reports) |
+| mem5 3ea0a3b5 | a popped source's `PreprocessingToken` vector is freed at its EOF (`Preprocessor::all_sources_` is append-only for the BUFFERS the views point into; the tokens are read only through `top()` and every consumer that outlives the pop holds a copy) | 25 TUs: 793 → 393 MB; **198 TUs: 5.55 → 3.06 GB** (job 1220) | — | LANDED 09-26 (dumps byte-identical incl. under the header cache; ASAN 25 runs 0 reports) |
 | mem4 8bd19d1a | each TU's four token VECTORS freed right after their consumer (the parser copies tokens into leaf nodes; only the three character owners stay) | 25 TUs: 1021 → 742 MB (fixer's paired run); the day's 25-TU peak 2361 → 775 MB; **198 TUs: 12.2 → 5.55 GB** (job 1210; peak still in lower_to_ir#2, i.e. the merged program itself now) | nodes alive 3.40 M unchanged | LANDED 09-26 (review: 11 modes, fatals, header cache; its ASAN pass exposed #1781, an older use-after-free in the c8 owner walk, fixed 27ca640e) |
 
 A memo for the reductions (the same argument reduced once per pass) was
@@ -141,7 +141,9 @@ functions gaining and 0 new sites on both jobs, rungs 115 / 176 s, sweep
 198/198, unit 2679/0/4 and std 928/0/2 under STRICT. The 198-TU parse now
 runs at a flat ~100–240 MB (one TU's tree plus the merged root). Day total:
 one TU 6.9 GB → 696 MB and 34.7 → 9.1 s; whole-program **38.1 → 5.55 GB**
-(6.9×) and ~50 min → 7 min.
+(6.9×) and ~50 min → 7 min. With mem5 (job 1220 on 9bcf4472): **3.06 GB**
+(12.5× from the morning's 38.1), ladder 419 s, placeholders 31 = 27 + 4 with
+0 functions gaining.
 
 ## 4. What is left after the cuts (to measure, not to guess)
 
