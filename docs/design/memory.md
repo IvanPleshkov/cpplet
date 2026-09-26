@@ -1,0 +1,109 @@
+# The memory milestone (2026-09-26 →)
+
+**Owner's framing (2026-09-26):** «clang'у нужно совсем немного, чтобы собрать
+этот проект… закон Парето сработает на полную: срезать первые десятки
+гигабайт будет нетрудно, а бороться за каждый последний мегабайт на данном
+этапе не стоит.» The goal is not a small compiler; it is a compiler whose
+whole-program self-compilation (`tools/self-interp-ladder.sh`, ~39 GB and
+~50 min on the server on 2026-09-03) fits the 24 GB laptop, and whose
+per-TU footprint is within an order of magnitude of clang's, so that the
+self-interpretation rungs stop being bounded by memory before they are
+bounded by correctness. Cut the tens of gigabytes; leave the megabytes.
+
+## 1. Instruments
+
+- **`CPPLET_PHASE_TIMING=1`** now prints, beside every pass's time,
+  `rss=` (the process's resident set after the pass), `peak=` (the
+  getrusage high-water mark) and `nodes=` (AST nodes alive — a one-byte
+  `NodeLiveTicket` member of `Node` keeps the count exact). A pass whose
+  `rss` jump the next pass does not give back is a pass that RETAINS;
+  the `peak` column names the pass the run tops out in. The OS queries
+  have no std/ counterpart and cpplet compiles its own src/, so they are
+  guarded by the predefined macro **`__cpplet__`** (b03f7c64 — the first
+  version broke the self-interpretation of compiler.cpp at the validate
+  gate).
+- **The `[nodes]` census** at the end of the pipeline (e615f352): what is
+  alive, split into reachable-from-root / instance trees / instance args /
+  retired / symbol-table synth / key-hook-owned / unaccounted, plus the top
+  reachable kinds. "Alive minus reachable" is what caches and registries
+  hold — the question a heap profiler cannot answer, because the OWNER of a
+  retained allocation is not in its allocation stack.
+- **heaptrack on the server** (installed 2026-09-26; `/root/mem-tree` is a
+  clone of the hub built with `-O2 -g -fno-omit-frame-pointer`):
+  `heaptrack ./cpplet --dump-tree-ir -I std -I src src/compiler.cpp`, then
+  `heaptrack_print -F peak.flame --flamegraph-cost-type peak` and aggregate
+  the stacks by the outermost pipeline entry and by the allocated object
+  class (the one-off script is in run/local/cw/night-0924-log.md's entries
+  for 09-26). The binary the gate builds (`make -j16`, no `-g`) profiles
+  without symbols — useless.
+- `sizeof` of the node structs: a five-line program compiled with
+  `clang++ -std=c++17 -Isrc`.
+
+## 2. The first measurement (main b03f7c64, one TU: src/compiler.cpp)
+
+| | cpplet | clang -O0 |
+|---|---|---|
+| peak RSS | 6.9 GB | 177 MB |
+| wall time | 34 s | 0.7 s |
+
+Where the peak was (heaptrack, 5.06 GB heap peak): **91 % AST nodes**
+(33.3 M `make_unique<Node>` calls, mostly `substitute::walk` instance
+copies); IR nodes 179 MB; scopes / declarations 26 MB; tokens 32 MB.
+By pipeline entry: 75 % allocated under `resolve_overloads`, 13 % under
+`instantiate_all`, 6 % `lower_to_ir`, 4 % the parse.
+
+By pass (`rss=` deltas): parse 436 MB; `instantiate_all` +836 MB; then SIX
+`resolve_overloads` rounds (initial, #chain, #chain2, #chain3, #chain32,
+#2) each ~4.6 s and each **+810 MB never released** = 4.9 of the 6.0 GB;
+`lower_to_ir` +162 MB.
+
+By count (the `[nodes]` census): **4 254 482 nodes alive, 185 595
+reachable from the root**, 580 626 in 2 092 instance trees, 27 K instance
+args — and **3 452 019 (81 %) in `InstanceLookupCtx::owned`**, the
+`std::deque<NodePtr>` behind the canonical engine's `InstanceLookupScope`
+callbacks in `run_pipeline`: every alias reduction asked for during a key
+spelling was kept for the whole run so the `const Node*` handed back to the
+speller stayed valid — 2.45 M entries, +547 K nodes per resolve round,
+the same arguments reduced again in every round.
+
+By size: `sizeof(Node)` = **1088** = `NodePayload` 168 + `ChildList` 896,
+of which `std::array<std::uint32_t, 192> kind_count_` = 768 bytes in EVERY
+node, leaves included — a per-child-list histogram of child kinds whose
+only reader was the maintenance of the 24-byte `kind_present_` mask (the
+parser driver's rule-skip filter) under removal.
+
+## 3. The cuts
+
+Each cut is one mechanism at its root, measured on the same TU with both
+binaries, gated on byte-identical `--dump-ast` / `--dump-tree-ir` /
+`--dump-symbols`, the unit suite, the touched std dirs, keys.in 338/338 and
+the self-interpretation of the touched TUs; a lifetime change also runs
+under ASAN. Landing rule for the milestone: **no dump byte changes** — a
+memory cut that changes a dump is a semantic change in disguise and goes
+back to its author.
+
+| cut | mechanism | compiler.cpp peak | nodes alive | status |
+|---|---|---|---|---|
+| mem1 be44968e | `kind_count_` lazily allocated: built at the first removal from a list with > 64 children, a `memchr` re-check below; `sizeof(Node)` 1088 → **328** | 4223 → 1872 MB (fixer's paired run) | — | LANDED 09-26 (review: 1.2 M-op fuzz of the mask invariant, rule firing counts identical; the parser rung is the server gate's) |
+| mem2 391dc38f | the engine's callbacks return OWNING trees; an RAII `SpellEntry` at `spell_impl` / `spell_arg_via_hook` releases everything pushed during the outermost entry; `release_instance_lookup_pass()` at every pass start takes the rest; `InstanceLookupCtx::owned` deleted | 6140 → **1629 MB**, resolve rounds flat | 4.25 M → **802 K** | LANDED 09-26 (review: no pointer outlives its release; ASAN clean on 150 alias-heavy tests with their .args) |
+| **both** | | **6.9 GB → 696 MB** (`peak=` on src/compiler.cpp, main be44968e) — 10× | **804 K** | the server job (rungs + ladder) owed |
+
+A memo for the reductions (the same argument reduced once per pass) was
+built and dropped: no measurable time gain (28.5 / 30.3 / 33.1 / 32.5 s
+alternating), and its answer legitimately varies within a pass (the
+`decltype` leg reads the registry, which grows; `AliasExpansionGuard`
+makes answers depend on the open expansions). So the six resolve rounds'
+~5 s each are NOT the reductions — that is the time milestone's first
+question, not this one's.
+
+## 4. What is left after the cuts (to measure, not to guess)
+
+- The whole-program ladder on the server with the new columns: which pass
+  peaks, and whether the 39 GB is the same two mechanisms × 198 TUs or a
+  third one that only the merged program shows (instances shared across
+  TUs, the ProgramMerger's copies).
+- `NodePayload` 168 bytes × ~800 K live nodes on one TU: the strings in it
+  (`std::string` is 24 bytes each, SSO) — a second-order item.
+- The IR: 256 bytes per `IrNode`, 179 MB on one TU — third order.
+- The interpreter's guest heap under the rungs (`scopes` at ~27 GB on the
+  server) — a different milestone (the Value model), measured separately.
