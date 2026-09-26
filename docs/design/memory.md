@@ -88,6 +88,7 @@ back to its author.
 | mem2 391dc38f | the engine's callbacks return OWNING trees; an RAII `SpellEntry` at `spell_impl` / `spell_arg_via_hook` releases everything pushed during the outermost entry; `release_instance_lookup_pass()` at every pass start takes the rest; `InstanceLookupCtx::owned` deleted | 6140 → **1629 MB**, resolve rounds flat | 4.25 M → **802 K** | LANDED 09-26 (review: no pointer outlives its release; ASAN clean on 150 alias-heavy tests with their .args) |
 | **both** | | **6.9 GB → 696 MB** (`peak=` on src/compiler.cpp, main be44968e) — 10× | **804 K** | server job 1180: whole-program 38.1 → 19.9 GB |
 | mem3 ab6844b4 | `--program`: each TU is merged as soon as it is parsed and its tree freed (the ODR verdict reads records, never trees; `merge_into` drops by "first observing TU"; the alias representative is moved, not dropped) — the 198 parse trees were the whole-program peak | 25 TUs: 2165 → 1533 MB; **198 TUs: 19.9 → 12.2 GB** (job 1200; peak now in lower_to_ir#2) | live nodes flat during the parse | LANDED 09-26 (review: 252 + 96 + 558 runs over 6 argv orders, 0 diffs, 0 ASAN) |
+| mem5 3ea0a3b5 | a popped source's `PreprocessingToken` vector is freed at its EOF (`Preprocessor::all_sources_` is append-only for the BUFFERS the views point into; the tokens are read only through `top()` and every consumer that outlives the pop holds a copy) | 25 TUs: 793 → 393 MB | — | LANDED 09-26 (dumps byte-identical incl. under the header cache; ASAN 25 runs 0 reports) |
 | mem4 8bd19d1a | each TU's four token VECTORS freed right after their consumer (the parser copies tokens into leaf nodes; only the three character owners stay) | 25 TUs: 1021 → 742 MB (fixer's paired run); the day's 25-TU peak 2361 → 775 MB; **198 TUs: 12.2 → 5.55 GB** (job 1210; peak still in lower_to_ir#2, i.e. the merged program itself now) | nodes alive 3.40 M unchanged | LANDED 09-26 (review: 11 modes, fatals, header cache; its ASAN pass exposed #1781, an older use-after-free in the c8 owner walk, fixed 27ca640e) |
 
 A memo for the reductions (the same argument reduced once per pass) was
@@ -145,12 +146,27 @@ one TU 6.9 GB → 696 MB and 34.7 → 9.1 s; whole-program **38.1 → 5.55 GB**
 ## 4. What is left after the cuts (to measure, not to guess)
 
 - The whole-program ladder measured (jobs 1180 → 1210): the 39 GB WAS the
-  198 parse trees (mem3) plus their token vectors (mem4); what is left is
-  5.55 GB peaking in lower_to_ir#2 — the merged program: 3.40 M live nodes
-  (1.57 M of them in 6 238 instance trees), the IR of ~51 K functions, the
-  198 TUs' character buffers (still alive, the views point into them —
-  sharing headers across TUs, docs/build-system.md "Header sharing", would
-  cut them). A census by object class on the ladder is the next step.
+  198 parse trees (mem3) plus their token vectors (mem4). The remaining
+  5.48 GB, by heaptrack on the 198-TU ladder (2026-09-26 evening, the
+  `-g` build in /root/mem-tree, recorded through `@/root/mem/ladder.rsp` —
+  the `@file` driver feature exists because heaptrack's record buffer is
+  4 KB and the TU list is 6.6 KB; `/root/mem/ladder-g.zst`, the peak
+  table in `ladder-g.summary.txt`):
+
+  | bytes at the peak | share | what |
+  |---|---|---|
+  | 2.55 GB | 47 % | `PreprocessingTokenLexer::run()` from `process_include` — every header's token vector of every TU, kept by `all_sources_` (mem5 cut it) |
+  | 1.12 GB | 20 % | `parse_tokens_spike` — the AST (3.40 M nodes × 328 B) |
+  | 0.89 GB | 16 % | `Lowerer::make_node` — the IR |
+  | 0.19 GB | 4 % | `LineSplicer::run` — the spliced source buffers (the views' owners) |
+  | ~0.25 GB | 5 % | the symbol table (`make_declaration`, `SymbolTable()`), the lowerer's caches |
+  | ~0.05 GB | 1 % | the merger's records, `ChildList` indexes, spellings |
+
+  After mem5 the program's own structures (AST + IR ≈ 2 GB) are the
+  peak; the next cuts are per-node (`NodePayload`'s strings, `IrNode`
+  256 B) or per-entity (instance trees: 1.57 M nodes in 6 240 instances,
+  half of the live AST — bodies the lowerer never reads could be dropped
+  after their IR exists), each second-order against today's 6.9×.
 - `NodePayload` 168 bytes × ~800 K live nodes on one TU: the strings in it
   (`std::string` is 24 bytes each, SSO) — a second-order item.
 - The IR: 256 bytes per `IrNode`, 179 MB on one TU — third order.
