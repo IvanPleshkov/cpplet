@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -605,9 +606,11 @@ void clear_member_alias_cycles();
 // the per-contract CB-212 hook has. With no scope installed the leg
 // is inert and every contract spells what it spelled before C-5a.
 //
-// The returned node is owned by the environment and must outlive the
-// spelling; a null answer leaves the peel exactly where it was.
-using MemberAliasReduceFn = const Node* (*)(void* ctx, const Node& qname);
+// The callback hands the reduced tree over (an owning `NodePtr`); the
+// ENGINE keeps it alive for the spelling that asked — see
+// `InstanceLookupScope` for the lifetime rule. A null answer leaves
+// the peel exactly where it was.
+using MemberAliasReduceFn = NodePtr (*)(void* ctx, const Node& qname);
 
 // #1313 — the SECOND piece of environment, installed by the same
 // scope and for the same reason: an alias TEMPLATE in an ARGUMENT
@@ -642,10 +645,27 @@ using MemberAliasReduceFn = const Node* (*)(void* ctx, const Node& qname);
 // The reduction itself may not live here for the same reason as the
 // member one: it substitutes an alias template's body, which is
 // instantiation work (`try_reduce_alias_template_id`, instantiate.cpp).
-// The returned node is owned by the environment and must outlive the
-// spelling.
-using ArgAliasReduceFn = const Node* (*)(void* ctx, const Node& arg);
+// Ownership as for the member leg: the callback hands the tree over.
+using ArgAliasReduceFn = NodePtr (*)(void* ctx, const Node& arg);
 
+// mem2 (the memory milestone) — LIFETIME of the reduced trees. Both
+// callbacks hand their result to the scope, which owns it; the engine
+// borrows `const Node*` from it. The borrow is bounded, never "for the
+// run" (before mem2 nothing was ever released: 2.45 M trees, 3.45 M
+// nodes — 81 % of every live AST node on a src/compiler.cpp run):
+//   * a tree reduced INSIDE a spelling (any `spell_impl` / argument
+//     leg — the engine's entries count their depth) is released when
+//     the OUTERMOST entry returns: the engine consumes it on the spot
+//     (`spell_impl(*reduced, …)`) and nothing it spells may keep a
+//     node pointer (a spelling is a string);
+//   * a tree reduced OUTSIDE any spelling — `peel_alias_target` asked
+//     directly (instantiate.cpp's two callers compare / deep-copy the
+//     target on the spot) — lives until the next PASS boundary,
+//     `release_instance_lookup_pass()`, which run_pipeline's `timed`
+//     calls before every pass.
+// So NO pointer obtained from this environment may be stored — on a
+// Node, a Declaration, an Instance, a memo — or held across a pass;
+// a caller that needs the tree longer takes a `deep_copy`.
 class InstanceLookupScope {
 public:
     InstanceLookupScope(MemberAliasReduceFn reduce,
@@ -654,11 +674,22 @@ public:
     InstanceLookupScope(const InstanceLookupScope&) = delete;
     InstanceLookupScope& operator=(const InstanceLookupScope&) = delete;
 
+    // The trees this scope still owns (the node census reads it).
+    const std::deque<NodePtr>& owned() const { return owned_; }
+
 private:
     MemberAliasReduceFn prev_reduce_ = nullptr;
     ArgAliasReduceFn prev_reduce_arg_ = nullptr;
     void* prev_ctx_ = nullptr;
+    std::deque<NodePtr>* prev_owned_ = nullptr;
+    int prev_depth_ = 0;
+    std::deque<NodePtr> owned_;
 };
+
+// mem2 — the PASS boundary of the rule above: releases every tree the
+// installed scope still owns. Must not be called inside a spelling
+// (it is a no-op there, and with no scope installed).
+void release_instance_lookup_pass();
 
 // #657 — enclosing-CLASS qualification for a nested type. When `d`
 // is declared directly inside a class (or a chain of classes),

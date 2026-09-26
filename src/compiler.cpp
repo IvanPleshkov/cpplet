@@ -781,6 +781,9 @@ int Compiler::run_pipeline(Stage stop) {
     // matched by the next pass's drop is a pass that RETAINS; the peak
     // column names the pass where the whole run tops out.
     auto timed = [&](const char* name, auto&& fn) {
+        // mem2 — the PASS boundary of the key hook's lifetime rule: a
+        // reduced tree that no spelling released is not the next pass's.
+        canonical::release_instance_lookup_pass();
         if (!dbg_timing) { fn(); return; }
         auto t0 = Clock::now();
         fn();
@@ -818,13 +821,17 @@ int Compiler::run_pipeline(Stage stop) {
     // NOT reachable from it: the reduction needs no instance, so the
     // engine gets no door through which it could request one.
     //
-    // `owned` is the reduced trees' home and it is PIPELINE-scoped, not
-    // process-scoped: `reduce_member_alias_for_key` hands back an owning
-    // `NodePtr` and the engine borrows `const Node*`, so the borrow has
-    // to outlive the spelling but must not outlive the run (the ladder
-    // sits at 39 GB; ~240 small type nodes per TU is not much, but it is
-    // not the compiler's to keep either). Declared BEFORE the scope
-    // below, so it is destroyed after it.
+    // mem2 — the reduced trees are OWNED BY THE SCOPE, and they live for
+    // the SPELLING that asked, not for the pipeline: the engine releases
+    // a tree reduced inside a spelling when the outermost spelling entry
+    // returns, and `timed` releases the rest (a `peel_alias_target`
+    // asked outside any spelling) at every pass boundary. So no pointer
+    // the engine hands out through these callbacks may be stored or
+    // held across a pass (canonical_name.h, `InstanceLookupScope`).
+    // Before mem2 `owned` here was pipeline-scoped and nothing was ever
+    // popped: 2.45 M trees / 3.45 M nodes on src/compiler.cpp, 81 % of
+    // every live AST node — each resolve_overloads round re-reduced the
+    // same arguments and kept every answer.
     //
     // #1313 — the SECOND callback installed here, the alias-TEMPLATE
     // reduction, and it is installed for exactly the same reason: it
@@ -837,27 +844,20 @@ int Compiler::run_pipeline(Stage stop) {
     // SymbolTable reference outlives every spelling.
     struct InstanceLookupCtx {
         SymbolTable* st;
-        std::deque<NodePtr> owned;
         canonical::PreSpellHook hook;
-    } instance_lookup_ctx{&st, {}, alias_reduce_hook(st)};
+    } instance_lookup_ctx{&st, alias_reduce_hook(st)};
     canonical::InstanceLookupScope instance_alias_lookup(
-        [](void* ctx, const Node& qname) -> const Node* {
+        [](void* ctx, const Node& qname) -> NodePtr {
             auto* c = static_cast<InstanceLookupCtx*>(ctx);
             // instantiate.cpp's member-alias reduction — the one the
             // three C-5 reducers each called for themselves. No
             // registry argument: it substitutes the primary's body and
             // materialises nothing.
-            NodePtr rep = reduce_member_alias_for_key(qname, *c->st);
-            if (!rep) return nullptr;
-            c->owned.push_back(std::move(rep));
-            return c->owned.back().get();
+            return reduce_member_alias_for_key(qname, *c->st);
         },
-        [](void* ctx, const Node& arg) -> const Node* {
+        [](void* ctx, const Node& arg) -> NodePtr {
             auto* c = static_cast<InstanceLookupCtx*>(ctx);
-            NodePtr rep = c->hook(arg);
-            if (!rep) return nullptr;
-            c->owned.push_back(std::move(rep));
-            return c->owned.back().get();
+            return c->hook(arg);
         },
         &instance_lookup_ctx);
 
@@ -1505,7 +1505,7 @@ int Compiler::run_pipeline(Stage stop) {
     // --dump-tree-ir: run compile-time static asserts, then print the module.
     if (stop == Stage::TreeIr) {
         timed("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, backend, diagnostics_); });
-        if (dbg_timing) node_census(*root, st, registry, instance_lookup_ctx.owned);
+        if (dbg_timing) node_census(*root, st, registry, instance_alias_lookup.owned());
         timed("dump_module", [&] { ir::dump_module(std::cout, *module); });
         diagnostics_.emit_to(std::cerr);
         return diagnostics_.has_errors() ? 1 : 0;

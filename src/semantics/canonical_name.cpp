@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -463,12 +464,56 @@ struct InstanceLookupState {
     // carried by the registry contract alone).
     ArgAliasReduceFn reduce_arg = nullptr;
     void* ctx = nullptr;
+    // mem2 — the installed scope's storage for the trees the two
+    // callbacks hand over, and the depth of the engine's spelling
+    // entries (`SpellEntry`); see `InstanceLookupScope` in the header.
+    std::deque<NodePtr>* owned = nullptr;
+    int spell_depth = 0;
 };
 InstanceLookupState& instance_lookup() {
     // Single-threaded compiler, same note as `alias_expansion_active`.
     static InstanceLookupState s;
     return s;
 }
+
+// mem2 — take ownership of a callback's answer; the borrow handed back
+// lives until the outermost spelling entry returns (or, outside any
+// spelling, until the next pass boundary).
+const Node* keep_reduced(InstanceLookupState& env, NodePtr p) {
+    if (!p || !env.owned) return nullptr;
+    env.owned->push_back(std::move(p));
+    return env.owned->back().get();
+}
+
+// mem2 — one ENGINE ENTRY: every `spell_impl` and the argument leg
+// open one. The outermost one records how many trees the scope owned
+// when it began and releases every tree handed over during it when it
+// returns — those were consumed inside the spelling (a spelling is a
+// string; no node pointer leaves it). Trees owned before the entry
+// (a `peel_alias_target` asked outside any spelling) are untouched,
+// and a nested entry — including one inside a callback's own
+// reduction — releases nothing, so an outer borrow stays valid.
+class SpellEntry {
+public:
+    SpellEntry() : env_(instance_lookup()), owned_(env_.owned) {
+        if (env_.spell_depth++ == 0 && owned_) mark_ = owned_->size();
+    }
+    ~SpellEntry() {
+        if (--env_.spell_depth == 0 && owned_ && owned_ == env_.owned
+            && owned_->size() > mark_) {
+            owned_->erase(owned_->begin()
+                              + static_cast<std::ptrdiff_t>(mark_),
+                          owned_->end());
+        }
+    }
+    SpellEntry(const SpellEntry&) = delete;
+    SpellEntry& operator=(const SpellEntry&) = delete;
+
+private:
+    InstanceLookupState& env_;
+    std::deque<NodePtr>* owned_;
+    std::size_t mark_ = 0;
+};
 
 // Does this QualifiedName itself NAME an alias (so the ordinary hop
 // loop already knows how to continue through it)? One predicate, two
@@ -763,7 +808,7 @@ const Node* instance_member_alias_target(const Node& qn) {
         && !headn->children.empty() && headn->children.back()
         && headn->children.back()->kind == NodeKind::NameRef
         && head_names_class(*headn)) {
-        return env.reduce(env.ctx, qn);
+        return keep_reduced(env, env.reduce(env.ctx, qn));
     }
     // A namespace-qualified head (`__detail::alloc_pointer<A>::type`)
     // hangs its TemplateId off a QualifiedName component; the
@@ -801,13 +846,13 @@ const Node* instance_member_alias_target(const Node& qn) {
     if (headn && headn->kind == NodeKind::NameRef && !head_decl(*headn)
         && qn.children.size() >= 3
         && headn == qn.children[qn.children.size() - 2].get()) {
-        return env.reduce(env.ctx, qn);
+        return keep_reduced(env, env.reduce(env.ctx, qn));
     }
     // c6f1p — the leaf of a namespace-qualified head, pinned to (an
     // alias of) a class: the same leg as above.
     if (headn && headn->kind == NodeKind::NameRef
         && head_names_class(*headn)) {
-        return env.reduce(env.ctx, qn);
+        return keep_reduced(env, env.reduce(env.ctx, qn));
     }
     if (headn && headn->kind == NodeKind::NameRef) {
         const Node* peeled = peel_alias_target(*headn);
@@ -829,7 +874,7 @@ const Node* instance_member_alias_target(const Node& qn) {
     // pass through instead (the expansion's own tail recursion, and a
     // spelling that peels its way back): `MemberExpansionGuard`, held
     // by instantiate.cpp's `try_reduce_qname_member`.
-    return env.reduce(env.ctx, qn);
+    return keep_reduced(env, env.reduce(env.ctx, qn));
 }
 
 }  // namespace
@@ -1102,9 +1147,13 @@ InstanceLookupScope::InstanceLookupScope(MemberAliasReduceFn reduce,
     prev_reduce_ = s.reduce;
     prev_reduce_arg_ = s.reduce_arg;
     prev_ctx_ = s.ctx;
+    prev_owned_ = s.owned;
+    prev_depth_ = s.spell_depth;
     s.reduce = reduce;
     s.reduce_arg = reduce_arg;
     s.ctx = ctx;
+    s.owned = &owned_;
+    s.spell_depth = 0;
 }
 
 
@@ -1113,6 +1162,13 @@ InstanceLookupScope::~InstanceLookupScope() {
     s.reduce = prev_reduce_;
     s.reduce_arg = prev_reduce_arg_;
     s.ctx = prev_ctx_;
+    s.owned = prev_owned_;
+    s.spell_depth = prev_depth_;
+}
+
+void release_instance_lookup_pass() {
+    InstanceLookupState& s = instance_lookup();
+    if (s.owned && s.spell_depth == 0) s.owned->clear();
 }
 
 namespace {
@@ -1417,8 +1473,10 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
     // missed the filed `initializer_list<char>`. Same recursion rule
     // as the hook leg below: the replacement is spelled THROUGH this
     // function so a nested alias-template arg keeps reducing.
-    if (const InstanceLookupState& env = instance_lookup(); env.reduce_arg) {
-        if (const Node* reduced = env.reduce_arg(env.ctx, a)) {
+    SpellEntry entry;
+    if (InstanceLookupState& env = instance_lookup(); env.reduce_arg) {
+        if (const Node* reduced =
+                keep_reduced(env, env.reduce_arg(env.ctx, a))) {
             const std::size_t pre = out.size();
             if (spell_impl(*reduced, out, c, pos) && out.size() > pre) {
                 return true;
@@ -1882,6 +1940,7 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
 
 bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 Pos pos) {
+    SpellEntry entry;  // mem2 — see `SpellEntry`
     // Declarator wrappers and the alias peel are TRANSPARENT: they
     // spell their child at `pos`, the position the wrapper itself
     // occupies. That is the #1040 / #1043 fix expressed as a shape
@@ -2578,9 +2637,10 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // Asked here, in the engine, so every contract spells a
             // wrapped `decltype` as it spells the unwrapped one. A
             // reduction that is itself a `decltype` is not an answer.
-            if (const InstanceLookupState& env = instance_lookup();
+            if (InstanceLookupState& env = instance_lookup();
                 env.reduce_arg) {
-                const Node* reduced = env.reduce_arg(env.ctx, n);
+                const Node* reduced =
+                    keep_reduced(env, env.reduce_arg(env.ctx, n));
                 if (reduced && reduced->kind != NodeKind::DecltypeExpr) {
                     const std::size_t pre = out.size();
                     if (spell_impl(*reduced, out, c, pos)
