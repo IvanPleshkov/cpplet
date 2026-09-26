@@ -1,0 +1,42 @@
+// #1685 r2 — a class operand of a built-in `<=>` reaches the built-in
+// candidates through the SAME conversion-function rule as every other
+// built-in operator (`builtin_operand_conversion::pick`), on the type
+// side and in the IR: a conversion to an ALIAS (50-51), to a standard
+// alias (52), to an unscoped ENUM (53-54) and to a scoped enum (55)
+// all yield `strong_ordering`, so `(c <=> x) < 0` pins the category's
+// friend operator instead of comparing the category struct with 0.
+// #1683 r2 — ordering of folded constants: signed operands fold
+// (56-59), unsigned ones are ordered by the IR at run time (60-61).
+#include <compare>
+#include <cstdint>
+using I = long;
+struct T { long v; operator I() const { return v; } };
+struct F { std::int64_t v; operator std::int64_t() const { return v; } };
+enum E { A = 1, B = 2 };
+struct C { operator E() const { return B; } };
+enum class S { lo, hi };
+struct D { operator S() const { return S::hi; } };
+constexpr int neg = -3;
+enum { N1 = ((-1 <=> 1) < 0) ? 1 : 0, N2 = ((neg <=> -4) > 0) ? 1 : 0,
+       N3 = ((A <=> B) < 0) ? 1 : 0, N4 = (('a' <=> 'b') < 0) ? 1 : 0 };
+int main() {
+    T t{3};
+    F f{3};
+    C c;
+    D d;
+    if (!((t <=> 10L) < 0)) return 50;
+    if (!((10L <=> t) > 0)) return 51;
+    if (!((f <=> 10) < 0)) return 52;
+    if (!((c <=> A) > 0)) return 53;
+    if (!((c <=> B) == 0)) return 54;
+    if (!((d <=> S::lo) > 0)) return 55;
+    if (N1 != 1) return 56;
+    if (N2 != 1) return 57;
+    if (N3 != 1) return 58;
+    if (N4 != 1) return 59;
+    unsigned big = ~0u;
+    if (!((big <=> 1u) > 0)) return 60;
+    unsigned long long huge = 0xFFFFFFFFFFFFFFFFull;
+    if (!((huge <=> 1ull) > 0)) return 61;
+    return 42;
+}

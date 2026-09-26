@@ -1505,6 +1505,24 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         };
         lhs_lo = peel_ref_addrof(std::move(lhs_lo));
         rhs_lo = peel_ref_addrof(std::move(rhs_lo));
+        // #1685 — [over.match.oper]/3 + [over.built]/19: no user
+        // `operator<=>` was pinned, so what is left are the built-in
+        // candidates, which a class operand reaches only through its
+        // conversion function — the SAME #619 funnel every other
+        // built-in binary operator runs (`<=>` takes the relational
+        // operators' non-contextual policy). Before `to_rvalue`, which
+        // would hide the struct lvalue from the conversion.
+        convert_class_operands_for_builtin(lhs_lo, rhs_lo, n, BinOp::Lt);
+        // #1684 — [expr.spaceship]/3: the lvalue-to-rvalue, array-to-
+        // pointer and function-to-pointer conversions apply to the
+        // operands BEFORE they are classified, so `arr <=> arr + 1` is
+        // a pointer comparison. `to_rvalue` is where that decay lives;
+        // the classification below reads its result.
+        auto lhs_rv = to_rvalue(std::move(lhs_lo));
+        auto rhs_rv = to_rvalue(std::move(rhs_lo));
+        if (!lhs_rv || !rhs_rv || !lhs_rv->type || !rhs_rv->type) {
+            return placeholder(n, "spaceship: operand didn't lower");
+        }
         // Peel Reference for the arith / pointer kind check. A
         // forwarding-reference template body (`T&& <=> U&&` with
         // `T = U = int`) carries Reference(int) on each operand;
@@ -1518,8 +1536,8 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             }
             return t ? t->kind : TypeKind::Reference;
         };
-        const TypeKind lk = peeled_kind(lhs_lo->type);
-        const TypeKind rk = peeled_kind(rhs_lo->type);
+        const TypeKind lk = peeled_kind(lhs_rv->type);
+        const TypeKind rk = peeled_kind(rhs_rv->type);
         const bool both_arith =
             (lk == TypeKind::Int || lk == TypeKind::Bool
              || lk == TypeKind::Float)
@@ -1566,6 +1584,23 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                        "not declared (<compare> not included, "
                        "[expr.spaceship]/8)");
             }
+            // #1685 finding 2 — the category value this arm builds is
+            // the TYPE `infer_type` gives the node, and every consumer
+            // of the result (`r < 0` pinning the category's friend
+            // `operator<`, `decltype`, overload resolution) was decided
+            // on that type before lowering. Where the type side left
+            // the node UNTYPED, those consumers saw nothing — `(c <=> x)
+            // < 0` became a raw scalar compare of the category struct
+            // with 0 — so a category value here would be a silent wrong
+            // answer. Loud instead: the two sides must agree. (After the
+            // missing-<compare> check: there the class is what is absent.)
+            if (!infer_type(n, st_, current_scope_)) {
+                return placeholder(
+                    n, "spaceship: the built-in candidate's operands "
+                       "have no type on the type side (infer_type), so "
+                       "the result's consumers were resolved without "
+                       "one");
+            }
             // The category's named constant `std::<cat>::<name>` as a
             // class prvalue — the GlobalVar its out-of-line definition
             // lowered to, found by the same qualified lookup the
@@ -1600,8 +1635,6 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                     n, "spaceship: the comparison category's named "
                        "constants are not defined");
             }
-            auto lhs_rv = to_rvalue(std::move(lhs_lo));
-            auto rhs_rv = to_rvalue(std::move(rhs_lo));
             // The Ternary chain below reads each operand from up to
             // two comparison arms, so the operand subtree must NOT be
             // duplicated — `f() <=> g()` would call `f`/`g` once per

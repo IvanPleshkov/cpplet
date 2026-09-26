@@ -1,0 +1,46 @@
+// #1683 #1684 #1685 neighbours of the built-in `<=>`: enum / scoped-enum
+// operands, int vs double (partial_ordering, NaN unordered), an array
+// MEMBER and a reference-to-array operand against a pointer, a
+// constexpr function, an enumerator over enum operands, `0 > c`.
+#include <compare>
+#include <type_traits>
+#include <limits>
+enum E { A = 1, B = 5 };
+enum class S { X, Y };
+struct P { int a[3]; };
+constexpr bool lt(int a, int b) { return (a <=> b) < 0; }
+int main() {
+    int x = 3;
+    double d = 2.5;
+    double nan = std::numeric_limits<double>::quiet_NaN();
+    // 50: enum operands
+    if (!((A <=> B) < 0)) return 50;
+    // 51: scoped enum operands
+    if (!((S::X <=> S::Y) < 0)) return 51;
+    // 52: mixed int/double -> partial_ordering
+    static_assert(std::is_same_v<decltype(x <=> d), std::partial_ordering>);
+    if (!((x <=> d) > 0)) return 52;
+    // 53: NaN is unordered
+    if ((nan <=> 1.0) != std::partial_ordering::unordered) return 53;
+    // 54: pointers into one array
+    P p{};
+    int* q = &p.a[2];
+    if (!((p.a <=> q) < 0)) return 54;
+    if (!((q <=> p.a) > 0)) return 55;
+    // 56: constexpr function
+    static_assert(lt(1, 2));
+    if (lt(3, 2)) return 56;
+    // 57: enumerator from enum operands
+    enum L { LV = ((B <=> A) > 0) ? 11 : 12 };
+    if (LV != 11) return 57;
+    // 58: 0 on the left
+    if (!(0 > (1 <=> 4))) return 58;
+    // 59: equal
+    static_assert((4 <=> 4) == 0);
+    static_assert((4 <=> 5) != 0);
+    // 60: array element via reference-to-array
+    int arr[2] = {1, 2};
+    int (&ra)[2] = arr;
+    if (!((ra <=> arr + 1) < 0)) return 60;
+    return 42;
+}

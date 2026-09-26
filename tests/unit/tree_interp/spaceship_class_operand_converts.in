@@ -1,0 +1,22 @@
+// #1685 — [over.match.oper]/3 + [over.built]/19: with no user `<=>`,
+// a class operand reaches the built-in `<=>` through its conversion
+// function (value side AND type side: `decltype(c <=> 1)` is
+// strong_ordering, `c <=> 1.5` partial_ordering). 50/51 class on either
+// side, 52 against a double, 53 two classes, 54 double- vs int-class.
+#include <compare>
+#include <type_traits>
+struct C { int v; operator int() const { return v; } };
+struct D { double v; operator double() const { return v; } };
+int main() {
+    C c{3};
+    if (!((c <=> 1) > 0)) return 50;
+    if (!((1 <=> c) < 0)) return 51;
+    static_assert(std::is_same_v<decltype(c <=> 1), std::strong_ordering>);
+    static_assert(std::is_same_v<decltype(c <=> 1.5), std::partial_ordering>);
+    if (!((c <=> 3.5) < 0)) return 52;
+    C d{3};
+    if ((c <=> d) != 0) return 53;
+    D e{2.5};
+    if (!((e <=> c) < 0)) return 54;
+    return 42;
+}

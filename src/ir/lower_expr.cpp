@@ -2103,10 +2103,34 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             }
             auto lhs = eval_int_constexpr(*expr.children[0], vars,
                                             active_calls, depth + 1);
-            if (!lhs) return std::nullopt;
-            auto rhs = eval_int_constexpr(*expr.children[1], vars,
-                                            active_calls, depth + 1);
-            if (!rhs) return std::nullopt;
+            std::optional<std::int64_t> rhs;
+            if (lhs) {
+                rhs = eval_int_constexpr(*expr.children[1], vars,
+                                         active_calls, depth + 1);
+            }
+            if (!lhs || !rhs) {
+                // #1683 — an operand that is not an integer here may be
+                // a comparison-category value: `(a <=> b) > 0` is a
+                // call of the category's pinned friend `operator>`.
+                // The ONE model of that is the AST folder's
+                // (`try_fold_constant`, fold_constants.cpp), which
+                // reads the category's constants; ask it rather than
+                // grow a second copy here. Anything it cannot fold
+                // stays unfolded, as before.
+                if (expr.resolved_decl
+                    && expr.resolved_decl->kind == DeclKind::Function) {
+                    if (NodePtr f = semantics::try_fold_constant(expr)) {
+                        if (f->kind == NodeKind::IntegerLit) {
+                            return static_cast<std::int64_t>(f->int_value);
+                        }
+                        if (f->kind == NodeKind::BoolLit) {
+                            return f->keyword_id == KeywordId::True
+                                ? std::int64_t{1} : std::int64_t{0};
+                        }
+                    }
+                }
+                return std::nullopt;
+            }
             switch (expr.punct_id) {
                 case PunctuatorId::Plus:         return *lhs + *rhs;
                 case PunctuatorId::Minus:        return *lhs - *rhs;

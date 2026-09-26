@@ -12,6 +12,7 @@
 #include "ir/ir.h"
 #include "ir/require_typed.h"
 #include "parser/ast.h"
+#include "semantics/builtin_operand_conversion.h"
 #include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
@@ -4067,26 +4068,25 @@ private:
             Class* cls, TypePtr other, bool allow_explicit = true,
             Function** blocked = nullptr, bool src_const = false) {
         if (!cls) return nullptr;
-        if (is_scalar_kind(other)
-            && find_scalar_conversion_op(cls, other, allow_explicit,
-                                         src_const)) {
-            return other;
-        }
-        TypePtr only = nullptr;
-        for (Function* m : cls->methods) {
-            if (!m || m->owning_class != cls) continue;
-            if (!is_conversion_op(m)) continue;
-            if (!viable_on_object(m, src_const)) continue;
-            if (!is_scalar_kind(m->return_type)) continue;
-            if (!allow_explicit && m->is_explicit) {
-                if (blocked && !*blocked) *blocked = m;
-                continue;
-            }
-            if (!only) { only = m->return_type; continue; }
-            if (!same_scalar_type(only, m->return_type)) return nullptr;
-        }
-        if (only && blocked) *blocked = nullptr;
-        return only;
+        // #1685 — the rule is `builtin_operand_conversion::pick`, the
+        // ONE implementation the type side (`infer_type`'s built-in
+        // `<=>`) shares; this supplies the IR representation only.
+        auto target_of = [&](Function* m) -> TypePtr {
+            if (!m || m->owning_class != cls) return nullptr;
+            if (!is_conversion_op(m)) return nullptr;
+            if (!viable_on_object(m, src_const)) return nullptr;
+            return is_scalar_kind(m->return_type) ? m->return_type
+                                                  : nullptr;
+        };
+        auto p = builtin_operand_conversion::pick<TypePtr, Function*>(
+            cls->methods, is_scalar_kind(other) ? other : TypePtr{},
+            allow_explicit, target_of,
+            [](Function* m) { return m->is_explicit; },
+            [](const TypePtr& a, const TypePtr& b) {
+                return same_scalar_type(a, b);
+            });
+        if (blocked) *blocked = p.blocked ? *p.blocked : nullptr;
+        return p.target;
     }
 
     // User-defined conversion: run `expr`'s class conversion

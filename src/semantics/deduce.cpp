@@ -2,6 +2,7 @@
 
 #include "semantics/adl.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/builtin_operand_conversion.h"
 #include "semantics/fold_constants.h"
 
 #include "parser/ast.h"
@@ -2335,6 +2336,113 @@ const Declaration* class_decl_for_type(const Node& type_node,
     return resolve_class_decl_for_type(&type_node, st, scope, registry);
 }
 
+// #1685 — the TYPE side of [over.match.oper]/3's built-in candidates
+// for a CLASS operand: replace `t` (a class type) by the scalar type its
+// conversion function yields. The RULE is `builtin_operand_conversion::
+// pick` — the one implementation the IR's #619 funnel
+// (`pick_builtin_operand_conversion`) runs too; this supplies the AST
+// representation of a target only: the conversion function's declared
+// target with cv peeled (a reference target is not a scalar, as in the
+// IR) and every alias chased
+// (`peel_alias_by_name`, looked up from the class's own scope — the
+// scope the conversion function was declared in), accepted when it
+// bottoms out in a non-void builtin, a pointer or an ENUMERATION (what
+// the IR's `is_scalar_kind` holds after lowering). Identity is the one
+// conversion-name speller (`spell_conversion_target`) over that peeled
+// target. Declines (leaves `t` alone) on no / an ambiguous pick.
+static const Node* builtin_scalar_target(const Node* ty, SymbolTable& st,
+                                         const Scope* scope,
+                                         const InstanceRegistry* registry) {
+    for (int i = 0; ty && i < 16; ++i) {
+        // cv is not part of the IR type; a REFERENCE target is not a
+        // scalar there (`is_scalar_kind`), so it is not one here either
+        // — `operator const int&()` stays unconverted on both sides.
+        if (ty->kind == NodeKind::QualifiedType && !ty->children.empty()) {
+            ty = ty->children[0].get();
+            continue;
+        }
+        if (ty->kind == NodeKind::PointerType) return ty;
+        if (ty->kind == NodeKind::BuiltinType) {
+            return ty->keyword_id == KeywordId::Void ? nullptr : ty;
+        }
+        if (ty->kind != NodeKind::NameRef
+            && ty->kind != NodeKind::QualifiedName) {
+            return nullptr;
+        }
+        const Declaration* d = ty->resolved_decl;
+        if (!d && ty->kind == NodeKind::QualifiedName
+            && !ty->children.empty() && ty->children.back()) {
+            d = ty->children.back()->resolved_decl;
+        }
+        if (!d && ty->kind == NodeKind::NameRef) {
+            d = lookup_single_decl(ty->text, st, scope, ty);
+        }
+        if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
+            return ty;
+        }
+        const Node* u = peel_alias_by_name(ty, st, scope, registry);
+        if (!u || u == ty) return nullptr;
+        ty = u;
+    }
+    return nullptr;
+}
+
+static void builtin_operand_class_conversion(
+        NodePtr& t, const Node* other, SymbolTable& st, const Scope* scope,
+        const InstanceRegistry* registry, const Node& loc_src) {
+    if (!t) return;
+    if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
+        && t->kind != NodeKind::TemplateId) {
+        return;
+    }
+    const Declaration* cls =
+        resolve_class_decl_for_type(t.get(), st, scope, registry);
+    if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope) return;
+    const Scope* cs = cls->introduced_scope;
+    std::vector<const Declaration*> cands;
+    for (const auto& [name, decls] : cs->by_name) {
+        if (name.substr(0, 9) != "operator ") continue;
+        for (const Declaration* d : decls) {
+            if (d && d->kind == DeclKind::Function && d->ast_node) {
+                cands.push_back(d);
+            }
+        }
+    }
+    auto target_of = [&](const Declaration* d) -> const Node* {
+        for (const auto& c : d->ast_node->children) {
+            if (c && c->kind == NodeKind::OperatorName) {
+                const Node* tgt = conv_target_of_operator_name(*c);
+                return tgt ? builtin_scalar_target(tgt, st, cs, registry)
+                           : nullptr;
+            }
+        }
+        return nullptr;
+    };
+    auto same = [](const Node* a, const Node* b) {
+        std::string sa, sb;
+        return spell_conversion_target(*a, sa)
+            && spell_conversion_target(*b, sb) && sa == sb;
+    };
+    const Node* other_t =
+        other ? builtin_scalar_target(other, st, scope, registry) : nullptr;
+    const bool other_arith = other_t
+        && other_t->kind != NodeKind::PointerType;
+    auto p = builtin_operand_conversion::pick<const Node*,
+                                              const Declaration*>(
+        cands, other_t,
+        builtin_operand_conversion::allows_explicit(false, other_arith),
+        target_of, [](const Declaration* d) { return d->is_explicit; },
+        same);
+    if (!p.target) return;
+    t = deep_copy(*p.target);
+    // The converted operand is an operand like any other: the same
+    // promotion ([conv.prom]/3 — an unscoped-enumeration target) and
+    // alias / cv peel the arithmetic ladder ran on the originals.
+    promote_unscoped_enum_operand(t, loc_src, loc_src);
+    peel_arith_operand_type(t, loc_src);
+    reduce_arith_alias_template_ids(t, st, loc_src);
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
@@ -3900,8 +4008,27 @@ NodePtr infer_type(const Node& expr,
                 // `operator<=>` was pinned for — has no built-in
                 // candidate, and stays untyped.
                 if (expr.punct_id == PunctuatorId::Spaceship) {
-                    const bool lp = l->kind == NodeKind::PointerType;
-                    const bool rp = r->kind == NodeKind::PointerType;
+                    // #1685 — [over.match.oper]/3 + [over.built]/19: no
+                    // user `operator<=>` was pinned (that is answered
+                    // above), so a CLASS operand reaches the built-in
+                    // candidates through its conversion function — the
+                    // type-side twin of the IR's #619 funnel, with the
+                    // same two rules (exact match to the other operand,
+                    // else the unique scalar target).
+                    // Both destinations from the ORIGINAL operand types,
+                    // as the funnel picks them.
+                    {
+                        NodePtr lc = deep_copy(*l);
+                        builtin_operand_class_conversion(lc, r.get(), st, scope, registry, expr);
+                        builtin_operand_class_conversion(r, l.get(), st, scope, registry, expr);
+                        l = std::move(lc);
+                    }
+                    // #1684 — [expr.spaceship]/3: array-to-pointer
+                    // conversion first, so an array operand is a pointer.
+                    const bool lp = l->kind == NodeKind::PointerType
+                        || l->kind == NodeKind::ArrayType;
+                    const bool rp = r->kind == NodeKind::PointerType
+                        || r->kind == NodeKind::ArrayType;
                     if (lp || rp) {
                         if (!(lp && rp)) return nullptr;
                         return std_comparison_category_type(st, false, expr);

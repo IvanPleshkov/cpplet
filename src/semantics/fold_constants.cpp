@@ -28,8 +28,16 @@ namespace semantics {
 
 namespace {
 
+// `Ordering` (#1683) is a comparison-category VALUE — what a built-in
+// `<=>` over integral constants yields ([expr.spaceship]/5): `int_val`
+// is the named constant's exposition-only value, READ from the
+// category class's own definition of that constant (`strong_ordering::
+// less{-1}` in the program's <compare>), `bool_val` whether it is
+// ordered (a `partial_ordering` initializer's second element). It only
+// ever reaches a comparison with literal 0 ([cmp.categories.pre]/3);
+// nothing else consumes it, so it never folds to a literal itself.
 struct FoldedValue {
-    enum Kind { None, Int, Bool };
+    enum Kind { None, Int, Bool, Ordering };
     Kind kind = None;
     std::int64_t int_val = 0;
     bool bool_val = false;
@@ -58,6 +66,13 @@ struct EvalCtx {
     const std::vector<const Node*>* siblings = nullptr;
     const std::vector<FoldedValue>* sibling_vals = nullptr;
     std::size_t declared = 0;
+    // #1683 — the global scope, where `std::strong_ordering` is looked
+    // up for a built-in `<=>`. Known only below a comparison the
+    // resolver PINNED to an operator function (the category's friend
+    // `operator<(strong_ordering, int)`): that pin is the proof that
+    // <compare> declared the class, and its Declaration's scope chain
+    // reaches the root. Null elsewhere, and a `<=>` then does not fold.
+    const Scope* root = nullptr;
 };
 
 // `depth` guards the #1186 constant-variable splice below against a
@@ -71,8 +86,174 @@ FoldedValue eval(const Node& expr, int depth = 0, const EvalCtx& ctx = {});
 // below and `lower_for_fold` must agree on what "a constant object" is.
 const Node* constant_var_initializer(const Node& name);
 
+// #1683 — the named constant `std::<category>::<name>` as a FoldedValue
+// Ordering, read from its defining declaration's initializer (`less{-1}`
+// / `unordered{0, false}`), never a hard-coded value. None when the
+// class, the constant or a foldable initializer is missing.
+FoldedValue category_constant(const Scope* root, std::string_view category,
+                              std::string_view name) {
+    auto member = [](const Scope* s, std::string_view nm,
+                     DeclKind want) -> const Declaration* {
+        if (!s) return nullptr;
+        const auto* hit = s->find_direct(nm);
+        if (!hit) return nullptr;
+        for (const Declaration* d : *hit) {
+            if (d && d->kind == want) return d;
+        }
+        return nullptr;
+    };
+    const Declaration* ns = member(root, "std", DeclKind::Namespace);
+    const Declaration* cls = member(ns ? ns->introduced_scope : nullptr,
+                                    category, DeclKind::Type);
+    const Declaration* c = member(cls ? cls->introduced_scope : nullptr,
+                                  name, DeclKind::Variable);
+    const Node* var = c ? c->ast_node : nullptr;
+    if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3
+        || !var->children[2]) {
+        return {};
+    }
+    const Node& init = *var->children[2];
+    if (init.kind != NodeKind::InitList || init.children.empty()
+        || !init.children[0]) {
+        return {};
+    }
+    const FoldedValue v = eval(*init.children[0]);
+    if (v.kind != FoldedValue::Int) return {};
+    bool ordered = true;
+    if (init.children.size() > 1 && init.children[1]) {
+        const FoldedValue o = eval(*init.children[1]);
+        if (o.kind != FoldedValue::Bool) return {};
+        ordered = o.bool_val;
+    }
+    return {FoldedValue::Ordering, v.int_val, ordered};
+}
+
+// #1683 — a comparison-category value against literal 0
+// ([cmp.categories.pre]/3, [cmp.partialord]/4): an ordered value
+// compares its exposition-only value with 0; an unordered one is
+// unequal to 0 and neither less nor greater. `cat_on_left` says which
+// side the category value was on (`0 > c` is `c < 0`).
+FoldedValue compare_category_with_zero(PunctuatorId op,
+                                       const FoldedValue& c,
+                                       bool cat_on_left) {
+    const std::int64_t v = c.int_val;
+    if (!cat_on_left) {
+        switch (op) {
+            case PunctuatorId::Less:         op = PunctuatorId::Greater; break;
+            case PunctuatorId::Greater:      op = PunctuatorId::Less; break;
+            case PunctuatorId::LessEqual:    op = PunctuatorId::GreaterEqual; break;
+            case PunctuatorId::GreaterEqual: op = PunctuatorId::LessEqual; break;
+            default: break;
+        }
+    }
+    const bool ord = c.bool_val;
+    switch (op) {
+        case PunctuatorId::Equal:        return {FoldedValue::Bool, 0, ord && v == 0};
+        case PunctuatorId::NotEqual:     return {FoldedValue::Bool, 0, !(ord && v == 0)};
+        case PunctuatorId::Less:         return {FoldedValue::Bool, 0, ord && v < 0};
+        case PunctuatorId::LessEqual:    return {FoldedValue::Bool, 0, ord && v <= 0};
+        case PunctuatorId::Greater:      return {FoldedValue::Bool, 0, ord && v > 0};
+        case PunctuatorId::GreaterEqual: return {FoldedValue::Bool, 0, ord && v >= 0};
+        default: return {};
+    }
+}
+
+// #1683 r2 — is `e` (an operand of a built-in `<=>` the folder is about
+// to order) PROVABLY of a signed integral type after the integral
+// promotions, so its `int64_t` fold is its value? Syntactic and
+// one-sided: a literal without the `u` suffix that `int` holds, a
+// character / boolean literal, an enumerator whose promoted type (the
+// ONE `enum_underlying_type` answer) is a signed builtin, a variable or
+// parameter declared with a signed builtin type, and the operators over
+// those whose result keeps the operands' type (or is `bool`). Anything
+// else — an unsigned literal, `sizeof`, a cast, `auto`, an alias-typed
+// name, a call — is not proven, and the caller declines.
+bool signed_builtin_type(const Node* ty) {
+    while (ty && ty->kind == NodeKind::QualifiedType && !ty->children.empty()) {
+        ty = ty->children[0].get();
+    }
+    if (!ty || ty->kind != NodeKind::BuiltinType) return false;
+    if (ty->type_modifiers & kTypeModUnsigned) return false;
+    switch (ty->keyword_id) {
+        case KeywordId::Int: case KeywordId::Long: case KeywordId::Short:
+        case KeywordId::Char: case KeywordId::Bool:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool provably_signed_operand(const Node& e, int depth = 0) {
+    if (depth > 64) return false;
+    auto kid = [&](std::size_t i) {
+        return i < e.children.size() && e.children[i]
+            && provably_signed_operand(*e.children[i], depth + 1);
+    };
+    switch (e.kind) {
+        case NodeKind::IntegerLit:
+            return (e.type_modifiers & kTypeModUnsigned) == 0
+                && e.int_value >= 0
+                && e.int_value <= std::int64_t{2147483647};
+        case NodeKind::CharLit:
+        case NodeKind::BoolLit:
+            return true;
+        case NodeKind::ParenExpr:
+            return kid(0);
+        case NodeKind::UnaryOp:
+            if (e.punct_id == PunctuatorId::LogicalNot) return true;
+            return kid(0);
+        case NodeKind::BinaryOp:
+            switch (e.punct_id) {
+                case PunctuatorId::Less: case PunctuatorId::Greater:
+                case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+                case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+                case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
+                    return true;   // `bool`
+                case PunctuatorId::Spaceship:
+                    return false;  // a category, not an integer
+                default:
+                    return kid(0) && kid(1);
+            }
+        case NodeKind::TernaryExpr:
+            return kid(1) && kid(2);
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            const Declaration* d = e.resolved_decl;
+            if (!d && e.kind == NodeKind::QualifiedName && !e.children.empty()
+                && e.children.back()) {
+                d = e.children.back()->resolved_decl;
+            }
+            if (!d) return false;
+            if (d->kind == DeclKind::Enumerator) {
+                if (!d->enum_decl_node) return false;
+                NodePtr storage;
+                return signed_builtin_type(
+                    enum_underlying_type(*d->enum_decl_node, storage));
+            }
+            if (d->kind == DeclKind::Variable && d->ast_node
+                && !d->ast_node->children.empty()) {
+                return signed_builtin_type(d->ast_node->children[0].get());
+            }
+            return false;
+        }
+        default:
+            return false;
+    }
+}
+
 FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
                           const FoldedValue& r) {
+    // #1683 — `c OP 0` / `0 OP c` for a category value `c`. The other
+    // operand must be the literal-zero constant; any other value has
+    // no such comparison.
+    if (l.kind == FoldedValue::Ordering && r.kind == FoldedValue::Int
+        && r.int_val == 0) {
+        return compare_category_with_zero(expr.punct_id, l, true);
+    }
+    if (r.kind == FoldedValue::Ordering && l.kind == FoldedValue::Int
+        && l.int_val == 0) {
+        return compare_category_with_zero(expr.punct_id, r, false);
+    }
     if (l.kind == FoldedValue::Int && r.kind == FoldedValue::Int) {
         const std::int64_t li = l.int_val;
         const std::int64_t ri = r.int_val;
@@ -675,11 +856,56 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
         case NodeKind::ParenExpr:
             return expr.children.empty() ? FoldedValue{}
                                           : eval(*expr.children[0], depth, ctx);
-        case NodeKind::BinaryOp:
+        case NodeKind::BinaryOp: {
             if (expr.children.size() != 2) return {};
-            return eval_binary(expr,
-                               eval(*expr.children[0], depth, ctx),
-                               eval(*expr.children[1], depth, ctx));
+            // #1683 — below an operator the resolver pinned (the
+            // category's `operator<(strong_ordering, int)` friend) the
+            // root scope is reachable: hand it to the operands so a
+            // built-in `<=>` among them can read the category class.
+            EvalCtx sub = ctx;
+            if (!sub.root && expr.resolved_decl
+                && expr.resolved_decl->kind == DeclKind::Function) {
+                const Scope* s = expr.resolved_decl->owning_scope;
+                while (s && s->parent) s = s->parent;
+                sub.root = s;
+            }
+            const FoldedValue l = eval(*expr.children[0], depth, sub);
+            const FoldedValue r = eval(*expr.children[1], depth, sub);
+            if (expr.punct_id == PunctuatorId::Spaceship) {
+                // [expr.spaceship]/5: integral (or unscoped-enum,
+                // already an Int here) operands yield
+                // `std::strong_ordering`; the folder has no floating
+                // or pointer constants, so partial_ordering never
+                // arises. Bool operands compare as integers.
+                auto as_int = [](const FoldedValue& v, std::int64_t& out) {
+                    if (v.kind == FoldedValue::Int) { out = v.int_val; return true; }
+                    if (v.kind == FoldedValue::Bool) { out = v.bool_val; return true; }
+                    return false;
+                };
+                std::int64_t a = 0, b = 0;
+                // A `<=>` the resolver pinned to a user operator (an
+                // `operator<=>(E, E)` for an enumeration) is a call,
+                // not the built-in: never folded here.
+                if (expr.resolved_decl || !sub.root || !as_int(l, a)
+                    || !as_int(r, b)) {
+                    return {};
+                }
+                // #1683 r2 — the folder computes in `int64_t` and has no
+                // unsigned model (`~0u` folds to -1, `0xFF…FFull` to
+                // -1, `0u - 1u` never wraps at 32 bits), so an ordering
+                // of two folded values is right only when both operands
+                // are PROVABLY of a signed type. Anything else declines
+                // (the reader stays loud) rather than mis-order.
+                if (!provably_signed_operand(*expr.children[0])
+                    || !provably_signed_operand(*expr.children[1])) {
+                    return {};
+                }
+                return category_constant(
+                    sub.root, "strong_ordering",
+                    a < b ? "less" : (a > b ? "greater" : "equal"));
+            }
+            return eval_binary(expr, l, r);
+        }
         case NodeKind::UnaryOp:
             if (expr.children.empty()) return {};
             return eval_unary(expr, eval(*expr.children[0], depth, ctx));

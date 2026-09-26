@@ -1,0 +1,18 @@
+// #1684 — [expr.spaceship]/3: an ARRAY operand of a built-in `<=>`
+// decays to a pointer before the operands are classified, so
+// `arr <=> arr + 1` is a pointer comparison yielding strong_ordering
+// (value AND type). 50/51 array vs pointer both ways, 52 pointer vs
+// array equal, 53 mixed-cv pointers.
+#include <compare>
+#include <type_traits>
+int main() {
+    int arr[2] = {1, 2};
+    if (!((arr <=> arr + 1) < 0)) return 50;
+    if (!((arr + 1 <=> arr) > 0)) return 51;
+    int* p = arr;
+    if ((p <=> arr) != 0) return 52;
+    static_assert(std::is_same_v<decltype(arr <=> p), std::strong_ordering>);
+    const int* q = arr + 1;
+    if (!((p <=> q) < 0)) return 53;
+    return 42;
+}
