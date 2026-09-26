@@ -3908,6 +3908,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                       PickProbe* probe = nullptr) {
     PickResult none;
     if (functions.empty()) return none;
+    // time6 — one ranking, one spelling per node (canonical_name.h).
+    canonical::SpellMemoScope spell_memo;
     const int n_args = static_cast<int>(args.size());
 
     // #638 — infer each arg's type ONCE per call site and share the

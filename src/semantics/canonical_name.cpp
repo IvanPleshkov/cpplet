@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <deque>
 #include <string>
+#include <cstdlib>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -442,7 +444,17 @@ void spell_alias_depth_marker(const Node& n, std::string& out) {
     out += '>';
 }
 
+// time6 — see `SpellMemoScope` in the header.
+std::uint64_t g_spell_events = 0;
+int g_reductions_in_progress = 0;
+
+void note_spell_event() { ++g_spell_events; }
+
+ReductionInProgress::ReductionInProgress() { ++g_reductions_in_progress; }
+ReductionInProgress::~ReductionInProgress() { --g_reductions_in_progress; }
+
 void note_alias_depth_cut(const char* where, std::string_view name) {
+    note_spell_event();
     if (!keydbg::enabled()) return;
     std::fprintf(stderr,
                  "[alias-depth] cut in %s on `%.*s` — key spells `%s:…>`\n",
@@ -1067,6 +1079,7 @@ MemberExpansionGuard::MemberExpansionGuard(const Node& qname) {
     // a wrong compile error. Loud under CPPLET_DBG_KEYS=1.
     if (!keyed) {
         cycle_ = true;
+        note_spell_event();
         if (keydbg::enabled()) {
             std::fprintf(stderr,
                          "[instance-member] refused `%s` at %zu:%zu — the "
@@ -1110,6 +1123,7 @@ MemberExpansionGuard::MemberExpansionGuard(const Node& qname) {
             rep.column = qname.start_loc.column;
             member_alias_cycle_store().push_back(std::move(rep));
         }
+        note_spell_event();
         if (keydbg::enabled()) {
             std::fprintf(stderr,
                          "[instance-member] cycle cut on `%s` at %zu:%zu — "
@@ -1403,8 +1417,113 @@ bool spell(const Node& n, const Contract& c, std::string& out, Pos pos) {
     return spell_impl(n, out, c, pos);
 }
 
+namespace {
+
+// time6 — the memo behind `SpellMemoScope` (canonical_name.h).
+struct SpellMemo {
+    std::unordered_map<std::uint64_t, std::pair<bool, std::string>> spelled;
+    // A null entry is a remembered "no reduction".
+    std::unordered_map<std::uint64_t, NodePtr> reduced;
+};
+SpellMemo* g_spell_memo = nullptr;
+
+bool spell_memo_verify() {
+    static const bool v = [] {
+        const char* e = std::getenv("CPPLET_SPELL_MEMO_VERIFY");
+        return e && *e == '1';
+    }();
+    return v;
+}
+
+// The memo's answers are a function of the AST and the declarations
+// only while no guard or reduction state is live.
+bool spell_memo_usable() {
+    return g_spell_memo && g_reductions_in_progress == 0
+           && alias_expansion_active().empty()
+           && member_expansion_active().empty();
+}
+
+[[noreturn]] void spell_memo_mismatch(const char* what, const Node& n) {
+    std::fprintf(stderr,
+                 "internal error: time6 spell memo disagrees (%s) on node "
+                 "serial %llu at %zu:%zu\n",
+                 what, static_cast<unsigned long long>(n.serial),
+                 static_cast<std::size_t>(n.start_loc.line),
+                 static_cast<std::size_t>(n.start_loc.column));
+    std::abort();
+}
+
+// The environment's alias-template reduction of `a`, through the memo
+// when it is usable. The returned tree is borrowed: from the scope's
+// `owned` store (released by the outermost spelling entry, as before)
+// or from the memo (released when the memo scope closes).
+const Node* reduce_arg_memo(InstanceLookupState& env, const Node& a) {
+    if (!spell_memo_usable()) {
+        return keep_reduced(env, env.reduce_arg(env.ctx, a));
+    }
+    auto it = g_spell_memo->reduced.find(a.serial);
+    if (it != g_spell_memo->reduced.end()) {
+        if (spell_memo_verify()) {
+            NodePtr again = env.reduce_arg(env.ctx, a);
+            std::string s1, s2;
+            if (bool(again) != bool(it->second)
+                || (again
+                    && (spell_impl(*again, s1, registry_key(), Pos::Arg)
+                            != spell_impl(*it->second, s2, registry_key(),
+                                          Pos::Arg)
+                        || s1 != s2))) {
+                spell_memo_mismatch("reduce_arg", a);
+            }
+        }
+        return it->second.get();
+    }
+    const std::uint64_t events = g_spell_events;
+    NodePtr r = env.reduce_arg(env.ctx, a);
+    if (g_spell_events != events) return keep_reduced(env, std::move(r));
+    const Node* p = r.get();
+    g_spell_memo->reduced.emplace(a.serial, std::move(r));
+    return p;
+}
+
+}  // namespace
+
+SpellMemoScope::SpellMemoScope() {
+    if (g_spell_memo) return;
+    g_spell_memo = new SpellMemo();
+    owner_ = true;
+}
+
+SpellMemoScope::~SpellMemoScope() {
+    if (!owner_) return;
+    delete g_spell_memo;
+    g_spell_memo = nullptr;
+}
+
 bool spell(const Node& n, std::string& out) {
-    return spell_impl(n, out, registry_key(), Pos::Arg);
+    if (instance_lookup().spell_depth != 0 || !spell_memo_usable()) {
+        return spell_impl(n, out, registry_key(), Pos::Arg);
+    }
+    auto it = g_spell_memo->spelled.find(n.serial);
+    if (it != g_spell_memo->spelled.end()) {
+        if (spell_memo_verify()) {
+            std::string again;
+            const bool ok = spell_impl(n, again, registry_key(), Pos::Arg);
+            if (ok != it->second.first || again != it->second.second) {
+                spell_memo_mismatch("spell", n);
+            }
+        }
+        out += it->second.second;
+        return it->second.first;
+    }
+    const std::uint64_t events = g_spell_events;
+    std::string mine;
+    const bool ok = spell_impl(n, mine, registry_key(), Pos::Arg);
+    out += mine;
+    if (g_spell_events == events) {
+        g_spell_memo->spelled.emplace(n.serial,
+                                      std::make_pair(ok, std::move(mine)));
+    }
+    return ok;
 }
 
 namespace {
@@ -1475,8 +1594,7 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
     // function so a nested alias-template arg keeps reducing.
     SpellEntry entry;
     if (InstanceLookupState& env = instance_lookup(); env.reduce_arg) {
-        if (const Node* reduced =
-                keep_reduced(env, env.reduce_arg(env.ctx, a))) {
+        if (const Node* reduced = reduce_arg_memo(env, a)) {
             const std::size_t pre = out.size();
             if (spell_impl(*reduced, out, c, pos) && out.size() > pre) {
                 return true;
@@ -2427,6 +2545,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 ref_spelling = "&&";
             }
             if (!ref_spelling) {
+                note_spell_event();
                 if (keydbg::enabled()) {
                     std::fprintf(stderr,
                                  "[unstamped-ref] ReferenceType with no "
@@ -2639,8 +2758,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // reduction that is itself a `decltype` is not an answer.
             if (InstanceLookupState& env = instance_lookup();
                 env.reduce_arg) {
-                const Node* reduced =
-                    keep_reduced(env, env.reduce_arg(env.ctx, n));
+                const Node* reduced = reduce_arg_memo(env, n);
                 if (reduced && reduced->kind != NodeKind::DecltypeExpr) {
                     const std::size_t pre = out.size();
                     if (spell_impl(*reduced, out, c, pos)

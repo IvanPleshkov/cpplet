@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -152,6 +153,15 @@ public:
 private:
     // Phase 0: linear-search storage. Phase 1 swaps in dedup maps.
     std::vector<std::unique_ptr<Type>> owned_;
+    // time6 — the dedup maps for the three kinds `lower_to_ir` asks for
+    // most (each a linear scan over `owned_` before: 2.8 % + 1.8 % self
+    // of a src/compiler.cpp run). A Type is immutable once interned and
+    // only these methods create one of its kind, so each key has at most
+    // one Type and the map answers exactly what the scan found first.
+    std::unordered_map<TypePtr, TypePtr> pointer_index_;
+    std::unordered_map<TypePtr, TypePtr> lref_index_;
+    std::unordered_map<TypePtr, TypePtr> rref_index_;
+    std::unordered_map<const Class*, TypePtr> struct_index_;
 };
 
 // =============================================================================

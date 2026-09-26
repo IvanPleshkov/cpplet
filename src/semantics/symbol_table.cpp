@@ -185,6 +185,15 @@ Declaration* SymbolTable::clone_declaration(const Declaration& src,
 
 void SymbolTable::bind_node_scope(const Node* ast_node, Scope* scope) {
     node_to_scope_[NodeKey{ast_node}] = scope;
+    if (ast_node) {
+        const std::uint64_t s = ast_node->serial;
+        const std::size_t w = static_cast<std::size_t>(s >> 6);
+        if (w >= bound_serials_.size()) {
+            bound_serials_.resize(std::max(w + 1, bound_serials_.size() * 2),
+                                  0);
+        }
+        bound_serials_[w] |= std::uint64_t(1) << (s & 63u);
+    }
 }
 
 void SymbolTable::unbind_node_scope(const Node* ast_node) {
@@ -208,6 +217,15 @@ Node* SymbolTable::adopt_synth_node(NodePtr node) {
 }
 
 Scope* SymbolTable::scope_for(const Node* ast_node) const {
+    if (ast_node) {
+        // time6 — a serial never bound has no entry (see the header).
+        const std::uint64_t s = ast_node->serial;
+        const std::size_t w = static_cast<std::size_t>(s >> 6);
+        if (w >= bound_serials_.size()
+            || !(bound_serials_[w] & (std::uint64_t(1) << (s & 63u)))) {
+            return nullptr;
+        }
+    }
     auto it = node_to_scope_.find(NodeKey{ast_node});
     return it == node_to_scope_.end() ? nullptr : it->second;
 }

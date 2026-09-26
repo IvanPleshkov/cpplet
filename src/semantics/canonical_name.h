@@ -691,6 +691,57 @@ private:
 // (it is a no-op there, and with no scope installed).
 void release_instance_lookup_pass();
 
+// time6 — the RANKING memo. `pick_best` ranks every candidate against
+// the same argument types, and `conversion_rank`'s canonical-identity
+// questions (`same_canonical_type`, `provably_different_canonical_type`,
+// `structural_equality_is_type_identity`) spell the SAME nodes once per
+// candidate — 65 % of the top-level `spell(n, out)` calls and 76 % of
+// the alias-template argument reductions on a src/compiler.cpp run
+// repeat a node already spelled inside the same ranking. Within one
+// `pick_best` nothing can change a spelling's inputs (the caller
+// materialises a template win AFTER the pick; the arg-type cache of
+// #638 rests on the same fact), so while a scope is alive the engine
+// remembers, per node SERIAL (never an address — a freed node's
+// address is reused, its serial never is):
+//   * the answer of `spell(n, out)` (registry key, `Pos::Arg`) asked
+//     outside any spelling, and
+//   * the environment's alias-template reduction of an argument
+//     (`spell_arg_via_hook`), the tree owned by the memo until the
+//     scope closes (mem2: nothing it lends outlives the scope).
+// Both are consulted only when NO reduction and no alias / member
+// expansion is in progress (their answers depend on those guards),
+// and an answer is stored only when computing it raised no side
+// effect (`note_spell_event`: a depth cut, a member-alias cycle or
+// refusal, an unstamped reference — each of which prints or records
+// something a skipped recomputation would not). Nested scopes share
+// the outermost one. CPPLET_SPELL_MEMO_VERIFY=1 recomputes every hit
+// and aborts on a disagreement.
+class SpellMemoScope {
+public:
+    SpellMemoScope();
+    ~SpellMemoScope();
+    SpellMemoScope(const SpellMemoScope&) = delete;
+    SpellMemoScope& operator=(const SpellMemoScope&) = delete;
+
+private:
+    bool owner_ = false;
+};
+
+// time6 — a spelling or reduction did something observable besides
+// producing its answer (see `SpellMemoScope`): its answer is not
+// memoised.
+void note_spell_event();
+
+// time6 — RAII: a reduction (the alias-template hook, the member-alias
+// reduction) is running; the memo stays out of its way.
+class ReductionInProgress {
+public:
+    ReductionInProgress();
+    ~ReductionInProgress();
+    ReductionInProgress(const ReductionInProgress&) = delete;
+    ReductionInProgress& operator=(const ReductionInProgress&) = delete;
+};
+
 // #657 — enclosing-CLASS qualification for a nested type. When `d`
 // is declared directly inside a class (or a chain of classes),
 // appends `Outer::[Inner::…]` — outermost first — and returns true.

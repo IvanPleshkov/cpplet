@@ -3848,6 +3848,7 @@ NodePtr try_reduce_alias_nameref_arg(const Node& a, SymbolTable& st) {
 // (~240 small type nodes per TU) in a compiler whose ladder already
 // sits at 39 GB.
 NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st) {
+    canonical::ReductionInProgress reducing;   // time6
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (!args_are_concrete(qname)) return nullptr;
     NodePtr rep = try_reduce_qname_member(qname, st);
@@ -4292,6 +4293,7 @@ NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
 // held at the top of `try_reduce_qname_member`. See canonical_name.h.
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
     return [&st](const Node& a) -> NodePtr {
+        canonical::ReductionInProgress reducing;   // time6
         canonical::AliasExpansionGuard guard(a.resolved_decl);
         if (!guard.entered()) return nullptr;
         g_alias_tid_depth_cut = false;
@@ -4304,6 +4306,7 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
             // shared marker would file every over-budget chain under
             // ONE key (round-2 review). The node carries the alias's
             // own name; the speller adds the marker wrapper.
+            canonical::note_spell_event();   // time6: not memoised
             static std::deque<std::string> markers;
             std::string m;
             canonical::spell_alias_depth_marker(a, m);

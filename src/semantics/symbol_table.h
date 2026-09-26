@@ -257,6 +257,16 @@ private:
     // entry; a new Node at the same address has a different serial,
     // so `find` correctly misses the stale entry.
     std::unordered_map<NodeKey, Scope*, NodeKeyHash> node_to_scope_;
+    // time6 — every serial `bind_node_scope` has ever bound, one bit per
+    // serial. `scope_for` is asked for EVERY node each resolve walk
+    // visits (18 % of a resolve_overloads round on src/compiler.cpp)
+    // and almost every answer is "none"; a clear bit proves it without
+    // the hash probe, because every key of `node_to_scope_` carries the
+    // serial it was bound under and serials are never reused. Bits are
+    // never cleared (an unbind leaves a stale bit, which only costs the
+    // probe), so the set is a superset of the map's serials and the
+    // fast "none" is exact.
+    std::vector<std::uint64_t> bound_serials_;
     // Owns synthesised AST nodes registered through
     // `adopt_synth_node` — compiler-builtin declarations
     // (`__builtin_va_list`, etc.) that don't live in the parsed AST.

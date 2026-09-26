@@ -83,13 +83,12 @@ TypePtr TypeArena::pointer_to(TypePtr pointee) {
                              "the caller must propagate the null\n");
         std::abort();
     }
-    for (const auto& t : owned_) {
-        if (t->kind == TypeKind::Pointer && t->pointee == pointee) {
-            return t.get();
-        }
+    if (auto it = pointer_index_.find(pointee); it != pointer_index_.end()) {
+        return it->second;
     }
     Type* t = fresh_type(owned_, TypeKind::Pointer);
     t->pointee = pointee;
+    pointer_index_.emplace(pointee, t);
     return t;
 }
 
@@ -115,15 +114,12 @@ TypePtr TypeArena::reference_to(TypePtr pointee, RefKind rk) {
                              "the declaration must refuse instead\n");
         std::abort();
     }
-    for (const auto& t : owned_) {
-        if (t->kind == TypeKind::Reference && t->pointee == pointee
-            && t->ref_is_rvalue == want_rvalue) {
-            return t.get();
-        }
-    }
+    auto& index = want_rvalue ? rref_index_ : lref_index_;
+    if (auto it = index.find(pointee); it != index.end()) return it->second;
     Type* t = fresh_type(owned_, TypeKind::Reference);
     t->pointee = pointee;
     t->ref_is_rvalue = want_rvalue;
+    index.emplace(pointee, t);
     return t;
 }
 
@@ -143,13 +139,12 @@ TypePtr TypeArena::array_of(TypePtr elem, std::uint32_t size) {
 }
 
 TypePtr TypeArena::struct_of(Class* cls) {
-    for (const auto& t : owned_) {
-        if (t->kind == TypeKind::Struct && t->class_def == cls) {
-            return t.get();
-        }
+    if (auto it = struct_index_.find(cls); it != struct_index_.end()) {
+        return it->second;
     }
     Type* t = fresh_type(owned_, TypeKind::Struct);
     t->class_def = cls;
+    struct_index_.emplace(cls, t);
     return t;
 }
 
