@@ -96,6 +96,24 @@ makes answers depend on the open expansions). So the six resolve rounds'
 ~5 s each are NOT the reductions — that is the time milestone's first
 question, not this one's.
 
+## 3a. The time cuts (2026-09-26 afternoon, owner: «раунды resolve_overloads»)
+
+The first memory measurement had shown the six `resolve_overloads` rounds
+at ~4.6 s each on src/compiler.cpp, unchanged by the memory cuts. perf on
+the server's `-g` build, then a whole-program bisection, found four
+mechanisms; each landed with byte-identical dumps and the full unit suite.
+
+| cut | mechanism | effect |
+|---|---|---|
+| time1 e5a32e8c | `Scope::find_direct_inline_children` scanned ALL of a scope's children for the inline-namespace flag on every lookup MISS — `std::` (inline `literals`) and the global scope (every TU's `namespace { }`) host thousands; 54 % self time of the whole compile. Now a registered `inline_namespace_children` list, remapped in `remap_scope_links`. | src/compiler.cpp 32.4 → 16.1 s; rounds 4.7 → 1.8 s |
+| time3 8c1f9f5a | `drain_pending_instances` rebuilt the whole-root template index on every late drain from the lowerer (84 + 90 drains per lowering); `InstanceRegistry::RootTemplateIndex` cached beside `root_ast_`, dropped by `set_root_ast`, verified by a rebuild-and-compare over 2950 inputs (0 stale). | lower_to_ir −20…50 % |
+| time2 2566831a | [over.match.oper]/1: a BinaryOp whose operands are provably neither class nor enum (through cv / ref / alias chains) needs no operator lookup — 24 K of 28 K BinaryOps per round were re-ranked against every visible user `operator@` (std/'s `decltype(sizeof …)` size_t made every size_t operand do it). The other half of the patch — skipping already-pinned sites — was REJECTED with a valid program: a hidden friend of an instance created by round 1's own pick joins ADL only in round 3 and must replace the pin (now tests/unit/tree_interp/adl_hidden_friend_late_instance_repin). | rounds −55 % |
+| time4 0b988d13 | the whole-program regression: the server ladder went from ~50 min to 3 h 35 min (killed) with 97 % self time in `walk_chain` — c3 round 3's `append_denoted_entries` union loop allocated a vector per direct entry and scanned the union quadratically with a test that never matches; under `--program` every lookup reaching the global scope (the parser TUs' `using namespace rules;`) took that path. A gate `may_denote_other_entry` appends plain entries directly. The brief's premise (c7's directive closure O(D²)) was measured false — the merged global scope holds ONE deduplicated directive. | 25-TU `--program` rounds 2.65 → 1.72 s (pre-chain 0.73 s: the remaining 2.3× is being counted, time5) |
+
+Whole-program BEFORE the memory cuts: 38.1 GB peak RSS (sampled on the
+server during job 1171's ladder of 8bb0e6e2). The AFTER comes from job
+1180's ladder on 0b988d13 with `CPPLET_PHASE_TIMING=1`.
+
 ## 4. What is left after the cuts (to measure, not to guess)
 
 - The whole-program ladder on the server with the new columns: which pass
