@@ -143,7 +143,10 @@ runs at a flat ~100–240 MB (one TU's tree plus the merged root). Day total:
 one TU 6.9 GB → 696 MB and 34.7 → 9.1 s; whole-program **38.1 → 5.55 GB**
 (6.9×) and ~50 min → 7 min. With mem5 (job 1220 on 9bcf4472): **3.06 GB**
 (12.5× from the morning's 38.1), ladder 419 s, placeholders 31 = 27 + 4 with
-0 functions gaining.
+0 functions gaining. The evening wave's four further server jobs (1220–1250,
+main 9bcf4472 → 117f0493: the parser / lookup / IR fixes) held the peak at
+**3.06 GB** and the ladder at ~419 s — a correctness landing is expected to
+be memory-neutral, and the traced ladder now says so per job.
 
 ## 4. What is left after the cuts (to measure, not to guess)
 
