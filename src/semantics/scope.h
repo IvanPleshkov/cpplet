@@ -62,16 +62,17 @@ struct Scope {
     // sets this on the inline body scope; lookup folds an inline
     // child's `by_name` into its parent's direct-find result.
     bool is_inline_namespace = false;
-    // Fast-path gate for `find_direct`: the inline-namespace
-    // transparency loop scans `children` for inline subscopes. For
-    // a namespace like `std::` with hundreds of children that scan
-    // dominates the miss path. scope_builder flips this on any
-    // scope that hosts at least one inline-namespace child so
-    // `find_direct` can skip the iteration entirely when the flag
-    // is false (the common case). The walk inside `find_direct`
-    // is unchanged when the flag is true — preserves original
-    // child-order semantics.
-    bool has_inline_namespace_children = false;
+    // The inline-namespace (and unnamed-namespace) children of this
+    // scope, in declaration order — what `find_direct_inline_children`
+    // walks. It used to be a bool gate over a scan of ALL `children`:
+    // `std::` hosts `inline namespace literals` and thousands of class
+    // and function scopes, and the global scope hosts every TU's
+    // `namespace { … }`, so every lookup MISS in either scanned
+    // thousands of scopes testing a flag — 54 % of the whole compile of
+    // src/compiler.cpp under `resolve_overloads` (perf, 2026-09-26).
+    // scope_builder appends here where it sets `is_inline_namespace`;
+    // a Scope* link, so `remap_scope_links` maps it.
+    std::vector<Scope*> inline_namespace_children;
     // [namespace.unnamed]/1 — the unnamed namespace of a given enclosing
     // scope is ONE namespace: every `namespace { … }` block written in
     // this scope RE-OPENS it, exactly as a named namespace is re-opened.
@@ -153,12 +154,13 @@ void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
 #if defined(__clang__) || defined(__GNUC__)
     static_assert(sizeof(void*) != 8
                       || sizeof(Scope) - sizeof(decltype(Scope::by_name))
-                             == 168,
+                             == 192,
                   "Scope changed: map its new link fields in "
                   "remap_scope_links, then update this size");
 #endif
     if (Declaration* t = decl(src.owning_decl)) s.owning_decl = t;
     for (auto& p : s.using_directives) p = scope(p);
+    for (auto& p : s.inline_namespace_children) p = scope(p);
     s.anon_namespace_scope = scope(src.anon_namespace_scope);
     s.lambda_enclosing = scope(src.lambda_enclosing);
 }

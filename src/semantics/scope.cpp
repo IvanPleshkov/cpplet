@@ -24,13 +24,8 @@ const std::vector<Declaration*>* Scope::find_direct(std::string_view name) const
 // the inline children alone.
 const std::vector<Declaration*>* Scope::find_direct_inline_children(
     std::string_view name) const {
-    if (!has_inline_namespace_children) return nullptr;
-    for (const Scope* c : children) {
-        if (c && c->is_inline_namespace) {
-            if (const auto* hit = c->find_direct(name)) {
-                return hit;
-            }
-        }
+    for (const Scope* c : inline_namespace_children) {
+        if (const auto* hit = c->find_direct(name)) return hit;
     }
     return nullptr;
 }

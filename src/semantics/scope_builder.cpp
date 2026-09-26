@@ -898,7 +898,7 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
             // Declaration instead (`tu_local_index`, tagged in
             // `make_declaration` off this flag) and enforced by lookup.
             body_scope->is_unnamed_namespace = true;
-            parent->has_inline_namespace_children = true;
+            parent->inline_namespace_children.push_back(body_scope);
             parent->anon_namespace_scope = body_scope;
         }
         st.bind_node_scope(&nd, body_scope);
@@ -942,11 +942,10 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     // namespace heads.
     if (nd.keyword_id == KeywordId::Inline) {
         body_scope->is_inline_namespace = true;
-        // Flip the parent's fast-path gate so its `find_direct`
-        // knows there's an inline child to fold; lets the common
-        // miss case bail O(1) instead of scanning all children.
+        // Register with the parent so its `find_direct` folds this
+        // child in without scanning every child scope.
         if (Scope* parent = body_scope->parent) {
-            parent->has_inline_namespace_children = true;
+            parent->inline_namespace_children.push_back(body_scope);
         }
     }
 
