@@ -76,6 +76,10 @@ struct WalkScratch {
     std::vector<const Scope*> ud_pending;
     std::vector<const Scope*> ud_seen;
     std::vector<const Scope*> ud_here;
+    // time4 — `collect_using_nominees`'s DFS stack, reused so a lookup
+    // that passes a directive-holding scope (under `--program`, EVERY
+    // lookup that reaches the merged global scope) allocates nothing.
+    std::vector<const Scope*> ud_work;
 };
 
 // #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
@@ -640,14 +644,25 @@ bool map_using_primary_member_to_instance(
 // CHAIN (`R2<T> : D<T>`, `using D<T>::v_`, D itself `using
 // Base<T>::v_`) reached the union as `Base<long>::v_` from R2 and as
 // the primary's `v_` from D<long>: two candidates for one member.
+//
+// time4 — `may_denote_other_entry` is that rule's gate on its own: when
+// it is false the entry denotes itself, so a caller on a hot path can
+// append `d` without the temporary vector (walk_chain's direct union ran
+// a heap allocation and a scan of the whole union per entry, for the
+// one data-member shape that is ever mapped).
+bool may_denote_other_entry(const Scope* s, const Declaration* owner,
+                            const Declaration* d) {
+    return d && owner && !owner->bases.empty()
+           && d->kind == DeclKind::Variable
+           && d->owning_scope != s
+           && scope_pred::is_class(d->owning_scope)
+           && scope_pred::is_template_params(d->owning_scope->parent);
+}
+
 void append_denoted_entries(const Scope* s, const Declaration* owner,
                             Declaration* d,
                             std::vector<Declaration*>& out) {
-    if (d && owner && !owner->bases.empty()
-        && d->kind == DeclKind::Variable
-        && d->owning_scope != s
-        && scope_pred::is_class(d->owning_scope)
-        && scope_pred::is_template_params(d->owning_scope->parent)) {
+    if (may_denote_other_entry(s, owner, d)) {
         std::vector<Declaration*> mapped;
         std::unordered_set<const Declaration*> mseen;
         if (map_using_primary_member_to_instance(owner, d, mapped, mseen)) {
@@ -896,8 +911,8 @@ bool capture_filtered(const Scope* s) {
 // is still pending, so no nominee is dropped. Two nominees declaring the
 // same name land in one union — the ambiguity of /6 stays visible.
 void collect_using_nominees(const Scope* t, WalkScratch& scratch) {
-    std::vector<const Scope*> work(t->using_directives.begin(),
-                                   t->using_directives.end());
+    std::vector<const Scope*>& work = scratch.ud_work;
+    work.assign(t->using_directives.begin(), t->using_directives.end());
     while (!work.empty()) {
         const Scope* n = work.back();
         work.pop_back();
@@ -1124,6 +1139,18 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                 // c3-r3 — the entry as the entity it denotes, by the
                 // SAME rule collect_from_bases applies to a base's
                 // entries (append_denoted_entries).
+                //
+                // time4 — an entry that denotes itself is appended as
+                // is: the dedup below never fires for `e == d`, so the
+                // temporary vector (a heap allocation) and the scan of
+                // the union so far (quadratic in the bucket) were pure
+                // cost, per entry of every union-path lookup — on the
+                // 25-TU `--program` run, walk_chain's self time fell
+                // from ~50 % of the resolve rounds' samples to ~4 %.
+                if (!may_denote_other_entry(s, s->owning_decl, d)) {
+                    scratch.uni.push_back(d);
+                    continue;
+                }
                 std::vector<Declaration*> denoted;
                 append_denoted_entries(s, s->owning_decl, d, denoted);
                 for (Declaration* e : denoted) {

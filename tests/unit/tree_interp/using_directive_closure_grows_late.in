@@ -1,0 +1,20 @@
+// time4 — a pin for any future caching of the transitive using-directive
+// closure ([namespace.udir]/4): it must see a directive added to a
+// NOMINEE after the nominating scope's closure was first needed.
+// `using namespace b;` is in place (and the global scope's closure is
+// walked by the lookups of `a` / `c` below) before `namespace b` is
+// re-opened with `using namespace a;`, so a closure cached at the first
+// walk would miss `a::x` and `a::c::y`.
+namespace a { int x = 7; }
+namespace b { int z = 3; }
+using namespace b;
+namespace b { using namespace a; }
+namespace a { namespace c { int y = 5; } }
+namespace a { using namespace c; }
+
+int main() {
+    if (z != 3) return 50;   // 50: direct nominee
+    if (x != 7) return 51;   // 51: nominee's nominee, added late
+    if (y != 5) return 52;   // 52: two hops, added later still
+    return 42;
+}
