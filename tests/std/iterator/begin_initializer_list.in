@@ -1,0 +1,24 @@
+// #1612 — std::begin / end / data / size / empty on an
+// initializer_list and on a C array. `std::begin(il)` used to be left
+// unresolved: the by-value `begin(initializer_list<E>)` was not ordered
+// above the generic `begin(C&)` (partial ordering at a
+// reference-vs-value position, [temp.deduct.partial]/5).
+#include <iterator>
+#include <initializer_list>
+int main() {
+  std::initializer_list<int> il = {8, 9, 10};
+  // 50: begin
+  const int* b = std::begin(il);
+  if (b[0] != 8) return 50;
+  // 51: end
+  if (std::end(il) - b != 3) return 51;
+  // 52: data
+  if (std::data(il)[2] != 10) return 52;
+  // 53: size / empty
+  if (std::size(il) != 3 || std::empty(il)) return 53;
+  // 54: a C array through the reference-to-array overloads
+  int a[4] = {1, 2, 3, 4};
+  if (*std::begin(a) != 1 || std::end(a) - std::begin(a) != 4) return 54;
+  if (std::data(a)[3] != 4 || std::size(a) != 4) return 55;
+  return 42;
+}

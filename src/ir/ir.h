@@ -288,6 +288,14 @@ enum class IrKind {
                      // `Int8` cells (one per byte + null terminator) and
                      // returns a pointer to element 0; subsequent evals
                      // of the same node return the cached pointer.
+                     // #1696 — a literal is an LVALUE of array type
+                     // ([lex.string]/10); where that array object is
+                     // the operand (a reference to array bound to it,
+                     // `bind_ref`) the node is typed `Array(char, N)`
+                     // and evaluates only as a PLACE: the static array
+                     // object holding the same cells, so `s[i]`,
+                     // `sizeof`, range-for and a decay through the
+                     // reference all see an array.
     VarRef,          // payload: var_ref (lvalue)
     GlobalRef,       // payload: global_ref (lvalue)
     FieldAccess,     // children: [object], payload: field_index (lvalue)

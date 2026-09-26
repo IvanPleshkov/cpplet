@@ -1,0 +1,44 @@
+// #1612 (remainder) — function-template partial ordering at a position
+// where ONE template takes a reference and the other a class by value
+// ([temp.deduct.partial]/5 and /7: the reference is replaced by its
+// referent and top-level cv dropped). `bg(IL<E>)` is more specialised
+// than `bg(C&)` / `bg(const C&)`, so an lvalue `IL<int>` picks it — the
+// shape of std::begin(initializer_list<E>) next to std::begin(C&).
+// Before the fix the call was left unresolved (a Placeholder).
+// (A CONST lvalue `IL<int>` is a separate ranking gap — see the #1612
+// follow-up: a by-value class parameter ranks a const argument as a
+// cv adjustment, so `bg(C&)` wins before ordering is consulted.)
+template<class E> struct IL {
+  const E* b;
+  const E* begin() const { return b; }
+};
+template<class C> constexpr auto bg(C& c) -> decltype(c.begin()) { return nullptr; }
+template<class C> constexpr auto bg(const C& c) -> decltype(c.begin()) { return nullptr; }
+template<class E> constexpr const E* bg(IL<E> il) noexcept { return il.begin(); }
+
+template<class C> int pick(C&) { return 1; }
+template<class E> int pick(IL<E>) { return 2; }
+
+template<class C> int pick2(const C&, int) { return 1; }
+template<class E> int pick2(IL<E>, int) { return 2; }
+
+struct Other { const int* b; const int* begin() const { return b; } };
+
+int main() {
+  int a[2] = {8, 9};
+  IL<int> il{a};
+  // 50: non-const lvalue — the by-value IL<E> overload is the most specialised
+  const int* p = bg(il);
+  if (!p || *p != 8) return 50;
+  // 51: rvalue (bg(C&) is not viable)
+  const int* r = bg(IL<int>{a});
+  if (!r || r[1] != 9) return 51;
+  // 52: two candidates only, T& vs by-value class pattern
+  if (pick(il) != 2) return 52;
+  // 53: the non-IL argument still takes the generic reference overload
+  Other o{a};
+  if (pick(o) != 1) return 53;
+  // 54: a second, identical position does not disturb the ordering
+  if (pick2(il, 0) != 2 || pick2(o, 0) != 1) return 54;
+  return 42;
+}

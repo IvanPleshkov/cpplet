@@ -556,6 +556,10 @@ struct Shared {
     std::unordered_map<std::size_t, std::vector<std::size_t>> heap_free;
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
     std::unordered_map<const IrNode*, Value*> string_pool_index;
+    // #1696 — array-typed literals (a reference to array bound to a
+    // string literal): the literal's array OBJECT, one per node.
+    std::vector<std::unique_ptr<Value>> string_array_pool;
+    std::unordered_map<const IrNode*, Value*> string_array_index;
     // #626 — interned per-type `std::type_info` cells, keyed by the
     // type's identity spelling (IrNode::text for the static form, the
     // dynamic class's name for the runtime form). Pointer identity of
@@ -2061,15 +2065,52 @@ private:
         auto it = shared_->string_pool_index.find(&n);
         if (it != shared_->string_pool_index.end())
             return ptr_val(n.type, it->second);
+        // #1696 — an `Array`-typed literal is an lvalue array object and
+        // is reached only through `eval_place` (`string_const_array`).
+        if (n.type && n.type->kind == TypeKind::Array)
+            boom("StringConst: array-typed literal evaluated as a value");
         auto cells = std::make_unique<std::vector<Value>>();
-        TypePtr char_t = (n.type && n.type->pointee) ? n.type->pointee : nullptr;
+        string_const_cells(n, n.type ? n.type->pointee : nullptr, *cells);
+        Value* base = cells->data();
+        // #452 — the NUL cell is part of the object, so walking a
+        // literal until `*s == 0` stays in bounds.
+        shared_->block_extent[base] = cells->size();
+        shared_->string_pool.push_back(std::move(cells));
+        shared_->string_pool_index.emplace(&n, base);
+        return ptr_val(n.type, base);
+    }
+
+    // #1696 — the literal as the ARRAY OBJECT it is ([lex.string]/10):
+    // one static `Value` of the node's `Array(charT, N)` type whose
+    // `ValueList` holds the same cells `eval_string_const` builds, so a
+    // reference bound to it subscripts, iterates and decays like any
+    // array. One object per node, created on first use.
+    Value* string_const_array(const IrNode& n) {
+        auto it = shared_->string_array_index.find(&n);
+        if (it != shared_->string_array_index.end()) return it->second;
+        auto arr = std::make_unique<Value>();
+        arr->type = n.type;
+        ValueList cells;
+        string_const_cells(n, n.type->array.elem, cells);
+        arr->payload = std::move(cells);
+        Value* raw = arr.get();
+        auto& list = std::get<ValueList>(raw->payload);
+        shared_->block_extent[list.data()] = list.size();
+        shared_->string_array_pool.push_back(std::move(arr));
+        shared_->string_array_index.emplace(&n, raw);
+        return raw;
+    }
+
+    // The literal's code units plus the NUL, one `char_t` cell each.
+    template <class Cells>
+    void string_const_cells(const IrNode& n, TypePtr char_t, Cells& out) {
         int elem_bits = 8;
         if (char_t && char_t->kind == TypeKind::Int) elem_bits = char_t->int_.bits;
         else if (n.field_index > 0) elem_bits = static_cast<int>(n.field_index);
         const std::size_t eb = static_cast<std::size_t>(elem_bits / 8);
         if (eb == 0 || eb > 8) boom("StringConst: invalid element width");
         const std::size_t count = n.text.size() / eb;
-        cells->reserve(count + 1);
+        out.reserve(count + 1);
         for (std::size_t i = 0; i < count; ++i) {
             std::uint64_t code = 0;
             for (std::size_t b = 0; b < eb; ++b)
@@ -2077,17 +2118,10 @@ private:
                     static_cast<std::uint8_t>(n.text[i * eb + b])) << (8 * b);
             Value cell; cell.type = char_t;
             cell.payload = static_cast<std::int64_t>(code);
-            cells->push_back(std::move(cell));
+            out.push_back(std::move(cell));
         }
         Value term; term.type = char_t; term.payload = std::int64_t{0};
-        cells->push_back(std::move(term));
-        Value* base = cells->data();
-        // #452 — the NUL cell is part of the object, so walking a
-        // literal until `*s == 0` stays in bounds.
-        shared_->block_extent[base] = count + 1;
-        shared_->string_pool.push_back(std::move(cells));
-        shared_->string_pool_index.emplace(&n, base);
-        return ptr_val(n.type, base);
+        out.push_back(std::move(term));
     }
 
     // `most_derived` mirrors the callsite's `IrNode::ctor_subobject_call`
@@ -4905,6 +4939,14 @@ private:
             case IrKind::GlobalRef: {
                 Value* g = global_slot(n.global_ref);
                 reg_place_ = Place{g, g, 0}; return;
+            }
+            case IrKind::StringConst: {
+                // #1696 — a string literal is an lvalue array; only its
+                // `Array`-typed form (from `bind_ref`) is a place.
+                if (!n.type || n.type->kind != TypeKind::Array)
+                    boom(unsupported_kind_msg(n, "lvalue"));
+                Value* arr = string_const_array(n);
+                reg_place_ = Place{arr, arr, 0}; return;
             }
             case IrKind::FieldAccess: {
                 Ctrl k = mk(Ctrl::KFieldBase); k.node = &n;

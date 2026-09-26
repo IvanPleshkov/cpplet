@@ -3700,12 +3700,51 @@ private:
     // storage to bind to). If the source is already a reference-
     // typed rvalue (e.g. a call returning `T&`), keep it — the
     // payload is already `Value*`.
+    // #1696 — is `expr` a string literal (still in its decayed
+    // `StringConst : Pointer(charT)` form) that a reference to ARRAY
+    // binds as the lvalue array it is ([lex.string]/10)?
+    static bool string_literal_binds_as_array(const IrNode* expr,
+                                              const TypePtr& ref_type) {
+        if (!expr || expr->kind != IrKind::StringConst) return false;
+        if (!ref_type || ref_type->kind != TypeKind::Reference
+            || !ref_type->pointee
+            || ref_type->pointee->kind != TypeKind::Array) return false;
+        if (!expr->type || expr->type->kind != TypeKind::Pointer
+            || !expr->type->pointee
+            || expr->type->pointee->kind != TypeKind::Int) return false;
+        const std::size_t eb = expr->type->pointee->int_.bits / 8;
+        return eb > 0 && expr->text.size() % eb == 0;
+    }
+
     IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src) {
         if (!expr) return expr;
         const bool is_lv = is_lvalue_kind(expr->kind)
                               || (expr->kind == IrKind::UnaryOp
                                    && expr->un_op == UnOp::Deref);
         if (is_lv) {
+            auto addr = make_node(IrKind::UnaryOp, src);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = ref_type;
+            addr->children.push_back(std::move(expr));
+            return addr;
+        }
+        // #1696 — a string literal is an LVALUE of type `const charT[N]`
+        // ([lex.string]/10, [basic.lval]/1.1). Its lowered form is the
+        // DECAYED pointer (`StringConst` : `Pointer(charT)`), which is
+        // right for every other use; but a reference to ARRAY binds to
+        // the array object itself, so materialising that pointer into
+        // an `Array`-typed temp (the prvalue fallback below) left a
+        // pointer where `s[i]` / range-for / a decay expect an array.
+        // Retype the node to the literal's own array type — the
+        // interpreter then evaluates it as a place: the static array
+        // object holding the literal's cells — and bind its address
+        // like any other lvalue. A reference to a non-array (`const
+        // char* const&`) still binds a materialised pointer.
+        if (string_literal_binds_as_array(expr.get(), ref_type)) {
+            const TypePtr char_t = expr->type->pointee;
+            expr->type = module_->types.array_of(
+                char_t, static_cast<std::uint32_t>(
+                            expr->text.size() / (char_t->int_.bits / 8) + 1));
             auto addr = make_node(IrKind::UnaryOp, src);
             addr->un_op = UnOp::AddrOf;
             addr->type = ref_type;
@@ -3742,6 +3781,10 @@ private:
         // Ternary needs.
         auto arm_binds_directly = [&](const IrNode* arm) {
             if (arm_is_glvalue(arm)) return true;
+            // #1696 — `c ? "ab" : "cd"`: two literals of ONE array
+            // type make an lvalue ternary ([expr.cond]/4); each arm
+            // binds its own array object.
+            if (string_literal_binds_as_array(arm, ref_type)) return true;
             return arm && arm->kind == IrKind::Construct && arm->var_ref;
         };
         if (expr->kind == IrKind::Ternary

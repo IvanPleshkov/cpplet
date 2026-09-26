@@ -7670,7 +7670,8 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
                     const std::unordered_set<std::string_view>& b_type_params,
                     bool a_trailing_pack = false,
                     bool b_trailing_pack = false,
-                    bool func_partial_order = false) {
+                    bool func_partial_order = false,
+                    bool one_sided_ref_strip = false) {
     // A trailing pack absorbs any number of surplus positions, so the
     // two lists may legitimately differ in length (`f(T)` vs
     // `f(T, R...)`). Only the fixed prefixes have to line up; the
@@ -7782,6 +7783,29 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
                 }
                 bp = p_ref->children[0].get();
                 ap = a_ref->children[0].get();
+            } else if (one_sided_ref_strip && (p_ref || a_ref)) {
+                // #1612 — /5 and /7 at a REFERENCE-vs-VALUE position
+                // (`bg(C&)` vs `bg(IL<E>)`): the reference is replaced
+                // by its referent and top-level cv is dropped from both
+                // sides, so the by-value class pattern is compared with
+                // the bare `C` it is more specialised than. Only the
+                // second tier of `is_more_specialized` asks for this —
+                // see the note there.
+                auto uncv = [](const Node* n) {
+                    while (n && n->kind == NodeKind::QualifiedType
+                           && !n->children.empty() && n->children[0]) {
+                        n = n->children[0].get();
+                    }
+                    return n;
+                };
+                auto referent = [&](const Node* ref) -> const Node* {
+                    if (ref->children.empty() || !ref->children[0])
+                        return nullptr;
+                    return uncv(ref->children[0].get());
+                };
+                bp = p_ref ? referent(p_ref) : uncv(bp);
+                ap = a_ref ? referent(a_ref) : uncv(ap);
+                if (!bp || !ap) return false;
             }
         }
         if (!deduce_pattern(*bp, *ap,
@@ -7870,7 +7894,28 @@ bool is_more_specialized(const Node& a, const Node& b) {
     const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp,
                                             b_var, a_var,
                                             /*func_partial_order=*/true);
-    return b_absorbs_a && !a_absorbs_b;
+    if (b_absorbs_a || a_absorbs_b) return b_absorbs_a && !a_absorbs_b;
+    // #1612 — second tier: neither template absorbs the other under the
+    // rule above, whose /5 is scoped to positions where BOTH sides are
+    // references (#895). [temp.deduct.partial]/5 and /7 apply at every
+    // position, so a reference-vs-value position is compared on the
+    // referent with top-level cv dropped: `bg(IL<E>)` is then strictly
+    // more specialised than `bg(C&)` / `bg(const C&)` (clang picks it
+    // for an lvalue `IL<int>` — `std::begin(initializer_list)`). The
+    // tier is consulted ONLY when the first found no relation at all,
+    // so a pair it already orders keeps its answer (the #895 trade:
+    // `f(T)` vs `f(T&)` stays resolved, where the unrestricted rule
+    // would make it mutually absorbing), and a pair it leaves mutually
+    // absorbing stays unordered.
+    const bool b_absorbs_a2 = patterns_match(a_params, b_params, b_tp,
+                                             a_var, b_var,
+                                             /*func_partial_order=*/true,
+                                             /*one_sided_ref_strip=*/true);
+    const bool a_absorbs_b2 = patterns_match(b_params, a_params, a_tp,
+                                             b_var, a_var,
+                                             /*func_partial_order=*/true,
+                                             /*one_sided_ref_strip=*/true);
+    return b_absorbs_a2 && !a_absorbs_b2;
 }
 
 bool patterns_more_specialized(

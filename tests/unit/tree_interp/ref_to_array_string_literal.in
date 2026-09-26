@@ -1,0 +1,48 @@
+// #1696 — a string literal is an LVALUE of array type ([lex.string]/10),
+// so a reference to array binds to the literal's array object, not to
+// its decayed pointer. Before the fix every `s[i]` through such a
+// reference trapped `Subscript base isn't an array value`.
+using A3 = const char[3];
+A3& ret_lit() { return "hi"; }
+struct S { const char (&r)[3]; };
+template<unsigned long N> unsigned long len(const char (&)[N]) { return N; }
+template<class T, unsigned long N> constexpr const T* first(const T (&a)[N]) { return a; }
+template<class T, unsigned long N> constexpr const T* last(const T (&a)[N]) { return a + N; }
+int main() {
+  const char (&s)[3] = "hi";
+  // 50: subscript through the reference
+  if (s[1] != 'i') return 50;
+  // 51: the terminating NUL is part of the array object
+  if (s[2] != 0) return 51;
+  // 52: sizeof names the referenced array
+  if (sizeof(s) != 3) return 52;
+  // 53: N deduced from a literal argument
+  if (len("four") != 5) return 53;
+  // 54: range-for over the referenced array visits all three elements
+  int n = 0; for (char c : s) { (void)c; ++n; }
+  if (n != 3) return 54;
+  // 55: the plain decay `const char* p = "hi"` is unchanged
+  const char* p = "hi";
+  if (p[1] != 'i' || p[2] != 0) return 55;
+  // 56: decaying the reference yields the first element
+  const char* q = s;
+  if (q[0] != 'h' || q[1] != 'i') return 56;
+  // 57: a literal passed to `const T (&)[N]` and decayed inside
+  const char (&x)[4] = "xyz";
+  if (first(x)[2] != 'z' || last(x) - first(x) != 4) return 57;
+  // 58: a reference returned from a function names static storage
+  if (ret_lit()[1] != 'i' || sizeof(ret_lit()) != 3) return 58;
+  // 59: an aggregate's reference member bound to a literal
+  S st{"yo"};
+  if (st.r[0] != 'y' || st.r[2] != 0) return 59;
+  // 60: a glvalue ternary over two literals of one array type
+  bool t = s[0] == 'h';
+  const char (&c)[3] = t ? "ab" : "cd";
+  if (c[1] != 'b') return 60;
+  // 61: wide and UTF-16 literals keep their element width
+  const wchar_t (&w)[3] = L"hi";
+  if (w[1] != L'i' || sizeof(w) != 3 * sizeof(wchar_t)) return 61;
+  const char16_t (&u)[3] = u"hi";
+  if (u[1] != u'i' || u[2] != 0) return 62;
+  return 42;
+}
