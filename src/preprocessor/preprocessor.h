@@ -300,6 +300,8 @@ private:
     // entered and pops when its EOF is reached.
     std::vector<Source> all_sources_;
     std::vector<std::size_t> active_stack_;
+    // Frees a popped source's token vector (its `spliced_source` stays).
+    static void release_tokens(Source& s);
 
     std::unordered_map<std::string_view, MacroDefinition> macros_;
     std::vector<ConditionalFrame> conditional_stack_;

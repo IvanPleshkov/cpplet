@@ -2158,6 +2158,20 @@ void Preprocessor::expand_at_to_preprocessed(
     }
 }
 
+// mem5: a Source's token vector is read ONLY while the source is on
+// `active_stack_` (every reader goes through `top()`); its lexemes are
+// views into `spliced_source`, which stays — `all_sources_` is append-only
+// for the buffers, not for the tokens. Every consumer that outlives the
+// pop holds a COPY of the PreprocessingToken (`out` via `to_preprocessed`,
+// a macro's `replacement`, `expression_tokens`) and views the same buffer.
+// Kept until the pop, the 198-TU ladder held 2.55 GB of these (47 % of
+// its peak, heaptrack 2026-09-26), ~48 bytes per token of every header of
+// every TU, for nothing.
+void Preprocessor::release_tokens(Source& s) {
+    std::vector<PreprocessingToken>().swap(s.tokens);
+    s.position = 0;
+}
+
 std::vector<PreprocessedToken> Preprocessor::run() {
     std::vector<PreprocessedToken> out;
 
@@ -2172,6 +2186,7 @@ std::vector<PreprocessedToken> Preprocessor::run() {
                        == active_stack_.size()) {
                 end_record_frame(out);
             }
+            release_tokens(s);
             active_stack_.pop_back();
             continue;
         }
@@ -2198,6 +2213,7 @@ std::vector<PreprocessedToken> Preprocessor::run() {
                 // spliced_source buffers owned by active_stack_; popping
                 // would dangle them.
                 out.push_back(to_preprocessed(token));
+                release_tokens(s);
                 return out;
             }
             // An included file reached its EOF: finalize its recording
@@ -2209,6 +2225,7 @@ std::vector<PreprocessedToken> Preprocessor::run() {
                        == active_stack_.size()) {
                 end_record_frame(out);
             }
+            release_tokens(s);
             active_stack_.pop_back();
             continue;
         }
