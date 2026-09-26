@@ -125,8 +125,11 @@ merger folds them into one root (3.4 M nodes left); the allocator keeps the
 pages, so the RSS never comes back. That is the third mechanism, and it is
 whole-program only: merge each TU as it is parsed (or share the headers'
 tokens / declarations across TUs, docs/build-system.md "Header sharing")
-so the peak is one TU's parse plus the merged root. The server's rungs got
-the time cuts too: parser 1238 → 270 s, scopes 3876 → 626 s.
+so the peak is one TU's parse plus the merged root (mem3, in progress). With
+time5 (job 1190 on 3a29f06f): the 198-TU ladder runs in **760 s = 12.7 min**
+(pre-chain ~50 min; 3.5 h+ on 8bb0e6e2), the rungs parser 1238 → 135 s and
+scopes 3876 → 262 s, placeholders 31 = 27 + 4 with 0 functions gaining and 0
+new sites; unit and the FULL std suite pass under `CPPLET_UNTYPED_STRICT=1`.
 
 ## 4. What is left after the cuts (to measure, not to guess)
 
