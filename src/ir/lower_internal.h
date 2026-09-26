@@ -1212,6 +1212,9 @@ private:
     // block, an `[over.match.list]` prvalue, a value-initialised zero,
     // or nullptr = "not mine, take your generic path". Definition and
     // the route table: lower_call.cpp.
+    void build_deferred_brace_args(std::vector<IrNodePtr>& arg_irs,
+                                   const std::vector<const Node*>& arg_asts,
+                                   const Function& ctor);
     IrNodePtr build_brace_list_for_param(const Node& list,
                                          TypePtr param_full);
 
@@ -1798,6 +1801,10 @@ private:
     // overload applies the default-arg window + per-arg scoring.
     Function* pick_constructor(Class* cls, std::size_t arg_count);
     Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types);
+    Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types,
+                               const std::vector<const Node*>& arg_asts);
+    static std::vector<std::size_t> brace_elem_counts(
+        const std::vector<const Node*>& arg_asts);
 
     // #544 — last-resort retry of the type-scored pick that also
     // accepts a class-typed parameter reachable through ONE

@@ -1368,6 +1368,31 @@ Function* Lowerer::pick_constructor(Class* cls,
     return callable_select::pick_constructor_by_types(cls, arg_types);
 }
 
+// #1731 — the same pick, told which arguments are braced-init-lists
+// and how many elements each holds: [over.ics.list]/10 makes a list of
+// two or more elements unviable at a scalar / pointer parameter, which
+// the untyped list slot cannot say by its type.
+std::vector<std::size_t> Lowerer::brace_elem_counts(
+        const std::vector<const Node*>& arg_asts) {
+    std::vector<std::size_t> out;
+    out.reserve(arg_asts.size());
+    for (const Node* a : arg_asts) {
+        out.push_back(a && a->kind == NodeKind::InitList
+                          ? a->children.size() : 0);
+    }
+    return out;
+}
+
+Function* Lowerer::pick_constructor(Class* cls,
+                            const std::vector<TypePtr>& arg_types,
+                            const std::vector<const Node*>& arg_asts) {
+    const std::vector<std::size_t> elems = brace_elem_counts(arg_asts);
+    return callable_select::pick_constructor_by_types(
+        cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
+        /*arg_is_null=*/nullptr,
+        elems.size() == arg_types.size() ? &elems : nullptr);
+}
+
 Function* Lowerer::pick_constructor_via_conversion(
         Class* cls, const std::vector<TypePtr>& arg_types) {
     return callable_select::pick_constructor_by_types(cls, arg_types,
@@ -3271,9 +3296,23 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     for (const auto& a : arg_irs) {
         arg_is_null.push_back(a && a->kind == IrKind::NullPtrConst);
     }
+    // #1731 — the element count of each braced-init-list argument, for
+    // [over.ics.list]/10 in the picker. Every caller builds `arg_types`
+    // from the non-null children of `args_holder` in order; a holder
+    // that does not line up that way passes no counts.
+    std::vector<std::size_t> arg_brace_elems;
+    for (const auto& c : args_holder.children) {
+        if (!c) continue;
+        arg_brace_elems.push_back(c->kind == NodeKind::InitList
+                                      ? c->children.size()
+                                      : 0);
+    }
+    const std::vector<std::size_t>* brace_elems =
+        arg_brace_elems.size() == arg_types.size() ? &arg_brace_elems
+                                                   : nullptr;
     const bool allow_explicit = init_ctx == ConvInit::Direct;
     out.ctor = callable_select::pick_constructor_by_types(
-        cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null);
+        cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null, brace_elems);
     // The ctor the unfiltered pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // program is diagnosed rather than silently falling through to the
@@ -3298,7 +3337,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // report for `C c = nullptr;`.
         out.blocked_explicit = callable_select::pick_constructor_by_types(
             cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
-            &arg_is_null);
+            &arg_is_null, brace_elems);
         if (out.blocked_explicit && !out.blocked_explicit->is_explicit) {
             out.blocked_explicit = nullptr;
         }
@@ -3360,7 +3399,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // more reachable from copy-initialisation than a direct match.
         out.ctor = callable_select::pick_constructor_by_types(
             cls, arg_types, /*allow_udc=*/true, allow_explicit,
-            &arg_is_null);
+            &arg_is_null, brace_elems);
         out.needs_conversion = out.ctor != nullptr;
     }
     return out;
@@ -3528,7 +3567,17 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     std::vector<const Node*> arg_asts;
     for (const auto& c : args_holder.children) {
         if (!c) continue;
-        IrNodePtr ir = lower_expr(*c);
+        // #1731 — a braced-init-list of two or more elements has no
+        // expression value either: `lower_expr` answers it with the
+        // `Placeholder "multi-element brace-init not yet supported"`,
+        // which the call then carried to run time (`C c(1, {2, 3});`
+        // over `C(int, std::vector<int>)`). Like the empty list below,
+        // it list-initialises whatever the chosen parameter is
+        // ([dcl.init.list]/3), so it is deferred to the binding loop
+        // and built there by the ONE builder the call route uses.
+        const bool braced_arg =
+            c->kind == NodeKind::InitList && c->children.size() != 1;
+        IrNodePtr ir = braced_arg ? nullptr : lower_expr(*c);
         // #751 — an EMPTY braced argument (`C c({});`) has no type of
         // its own: `{}` value-initialises whatever the chosen
         // parameter turns out to be ([dcl.init.list]/3.4), so it
@@ -3541,9 +3590,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         // instead (the pickers score a null arg type as a
         // conservative accept) and build the argument from the picked
         // parameter's type in the binding loop below.
-        const bool empty_braced_arg =
-            !ir && c->kind == NodeKind::InitList && c->children.empty();
-        if (!ir && !empty_braced_arg) return nullptr;
+        if (!ir && !braced_arg) return nullptr;
         // #1506 — [expr.ref]/6.2: `E1.E2` with an XVALUE E1 and a
         // plain data member E2 is an xvalue, so `C d(std::move(s).m)`
         // must pick the MOVE constructor. The proof of "plain data
@@ -3765,6 +3812,12 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     call->callee = ctor;
     call->type = ctor->return_type;
     call->children.push_back(std::move(this_addr));
+    // #751 / #1731 — the braced arguments deferred above, now that the
+    // ctor (hence each parameter's type) is known: an
+    // `initializer_list<E>` parameter takes the list as an il, a class
+    // one as `T{...}`, and `{}` at a scalar is its zero — the one
+    // builder the written call route asks (#1290).
+    build_deferred_brace_args(arg_irs, arg_asts, *ctor);
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
         TypePtr param_type = nullptr;
         const std::size_t pidx = i + 1;  // +1 for synth `this`
@@ -3772,39 +3825,11 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
             const Variable* p = ctor->params[pidx].get();
             if (p) param_type = p->type;
         }
-        // #751 — the deferred empty-braced argument: now that the
-        // ctor is known, `{}` value-initialises THIS parameter's
-        // type. A class parameter goes through the same builder
-        // `C c(S{})` uses (default ctor, or aggregate value-init when
-        // the class has none); a scalar one gets its zero.
-        if (!arg_irs[i] && arg_asts[i]
-            && arg_asts[i]->kind == NodeKind::InitList
-            && arg_asts[i]->children.empty()) {
-            TypePtr vt = param_type;
-            if (vt && vt->kind == TypeKind::Reference && vt->pointee) {
-                vt = vt->pointee;
-            }
-            if (vt && vt->kind == TypeKind::Struct && vt->class_def) {
-                arg_irs[i] = build_class_init_prvalue(
-                    *arg_asts[i], *arg_asts[i], vt);
-            } else if (vt && (vt->kind == TypeKind::Int
-                              || vt->kind == TypeKind::Pointer
-                              || vt->kind == TypeKind::Bool
-                              || vt->kind == TypeKind::Float)) {
-                auto z = make_node(vt->kind == TypeKind::Float
-                                       ? IrKind::FloatConst
-                                       : (vt->kind == TypeKind::Bool
-                                              ? IrKind::BoolConst
-                                              : IrKind::IntConst),
-                                   *arg_asts[i]);
-                z->int_value = 0;
-                z->float_value = 0.0;
-                z->bool_value = false;
-                z->type = vt;
-                arg_irs[i] = std::move(z);
-            }
-            if (!arg_irs[i]) return nullptr;
-        }
+        // #751 / #1731 — a deferred braced argument (`{}`, or two or
+        // more elements) was built against THIS ctor's parameter by
+        // `build_deferred_brace_args` above; a `{}` no builder could
+        // value-initialise leaves the route.
+        if (!arg_irs[i]) return nullptr;
         // #544 — run the parameter class's converting ctor into a
         // temp when that is how this candidate was crowned. The
         // converted temp is a prvalue this lowering owns, so it still
@@ -3884,14 +3909,19 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
         const Node* pd = param_decls[k];
         if (!pd || pd->children.size() < 3 || !pd->children[2]) break;
         const Node& init_ast = *pd->children[2];
-        auto lowered = lower_expr(init_ast);
-        if (!lowered) break;
         TypePtr pt;
         const std::size_t pidx = k + 1;
         if (pidx < ctor.params.size()) {
             const Variable* p = ctor.params[pidx].get();
             if (p) pt = p->type;
         }
+        // #1322 — a braced default argument (`C(int, std::vector<int> k
+        // = {2, 3})`) list-initialises the parameter exactly like a
+        // written braced argument does (#1290 / #1731).
+        IrNodePtr lowered = init_ast.kind == NodeKind::InitList
+            ? build_brace_list_for_param(init_ast, pt) : nullptr;
+        if (!lowered) lowered = lower_expr(init_ast);
+        if (!lowered) break;
         // D3 (lower_byval.cpp) — one funnel for every argument child.
         // A default argument is evaluated in the CALLER's
         // full-expression ([intro.execution]/5), so a by-value class
@@ -4046,7 +4076,9 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
         arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));
     }
-    Function* ctor = pick_constructor(member_cls, arg_types);
+    // #1731 — a braced argument (its probe is the Placeholder) is told
+    // to the pick and built against the chosen parameter below.
+    Function* ctor = pick_constructor(member_cls, arg_types, arg_asts);
     // #544 / #564 — a ctor whose class-typed parameter the argument
     // only reaches through that class's own converting ctor (e.g.
     // `pair<int, string>{1, "one"}` — `const string&` param, `const
@@ -4096,6 +4128,7 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     call->callee = ctor;
     call->type = ctor->return_type;
     call->children.push_back(std::move(addr));
+    build_deferred_brace_args(arg_irs, arg_asts, *ctor);
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
         TypePtr param_type = nullptr;
         const std::size_t pidx = i + 1;  // +1 for synth `this`

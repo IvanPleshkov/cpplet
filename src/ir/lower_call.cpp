@@ -1082,8 +1082,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 arg_asts.push_back(c.get());
                 arg_irs.push_back(std::move(ir));
             }
+            // #1731 — [over.ics.list]/10 for a braced argument (the
+            // probe above lowered it to a Placeholder), and the list is
+            // built against the picked ctor's parameter below.
             Function* ctor = ok
-                ? pick_constructor(cls, arg_types) : nullptr;
+                ? pick_constructor(cls, arg_types, arg_asts) : nullptr;
             // #1265 — see the placement twin above; the heap form
             // (`new T(a, B(7))`) had the same missing leg.
             if (ok && ctor) {
@@ -1242,6 +1245,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 }
                 out->int_value = 3;       // class-with-ctor marker
                 out->callee = ctor;
+                build_deferred_brace_args(arg_irs, arg_asts, *ctor);
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
                     TypePtr pt = nullptr;
                     const std::size_t pidx = i + 1;  // skip `this`
@@ -1377,6 +1381,39 @@ IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
     return out;
 }
 
+// #1731 — the deferred braced-init-list arguments of a ctor call
+// (`C(1, {2, 3})`, `C c(1, {2, 3})`): each null slot whose AST is an
+// InitList is built against the PICKED constructor's parameter through
+// `build_brace_list_for_param`, the one builder the written call route
+// asks (#1290). A list the builder declines keeps the historical
+// `lower_expr` answer (the Placeholder), so no shape loses ground.
+void Lowerer::build_deferred_brace_args(
+        std::vector<IrNodePtr>& arg_irs,
+        const std::vector<const Node*>& arg_asts, const Function& ctor) {
+    for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+        // A slot is deferred when it is empty (the var-decl / prvalue
+        // routes skip the list) or still holds `lower_expr`'s
+        // Placeholder for it (the new-expression route probes first).
+        if (i >= arg_asts.size() || !arg_asts[i]
+            || arg_asts[i]->kind != NodeKind::InitList
+            || arg_asts[i]->children.size() == 1
+            || (arg_irs[i] && arg_irs[i]->kind != IrKind::Placeholder)) {
+            continue;
+        }
+        const std::size_t pidx = i + 1;  // +1 for synth `this`
+        TypePtr param_type = nullptr;
+        if (pidx < ctor.params.size() && ctor.params[pidx]) {
+            param_type = ctor.params[pidx]->type;
+        }
+        if (IrNodePtr built =
+                build_brace_list_for_param(*arg_asts[i], param_type)) {
+            arg_irs[i] = std::move(built);
+        } else if (!arg_irs[i]) {
+            arg_irs[i] = lower_expr(*arg_asts[i]);
+        }
+    }
+}
+
 // `T{args}` / `T(args)` class-init prvalue builder. Shared by the
 // functional-cast form in `lower_call_expr` (`f(P{2, 3})`) and by
 // the call-argument site in `lower_args` (`f({2, 3})`, #112) —
@@ -1418,6 +1455,17 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
         bool args_ok = true;
         for (const auto& c : args.children) {
             if (!c) continue;
+            // #1731 — a braced-init-list of two or more elements has
+            // no value of its own (`lower_expr` answers a Placeholder):
+            // it list-initialises the parameter the ctor pick chooses,
+            // so it is built below (`build_deferred_brace_args`), once
+            // that parameter is known.
+            if (c->kind == NodeKind::InitList && c->children.size() >= 2) {
+                arg_types.push_back(nullptr);
+                arg_asts.push_back(c.get());
+                arg_irs.push_back(nullptr);
+                continue;
+            }
             IrNodePtr ir = lower_expr(*c);
             if (!ir) { args_ok = false; break; }
             // #1381 — the SAME probe the var-decl route builds
@@ -1615,6 +1663,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 ctor = nullptr;
             }
             if (ctor && current_fn_) {
+                build_deferred_brace_args(arg_irs, arg_asts, *ctor);
                 // #630 — this slot backs a materialised temporary
                 // (`f(T(41))`), not a named local: `is_temp` is what
                 // tells lower_stmt's VarDecl full-expression frame to
@@ -5281,7 +5330,12 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             const Variable* p = callee->params[pidx].get();
             if (p) p_type = p->type;
         }
-        auto lowered = lower_expr(init_ast);
+        // #1322 — a braced default argument (`P p = {2, 3}`)
+        // list-initialises the parameter exactly like a written braced
+        // argument does (#1290).
+        IrNodePtr lowered = init_ast.kind == NodeKind::InitList
+            ? build_brace_list_for_param(init_ast, p_type) : nullptr;
+        if (!lowered) lowered = lower_expr(init_ast);
         if (!lowered) return;
         // A default argument is evaluated in the CALLER's
         // full-expression ([intro.execution]/5), so its temporaries —

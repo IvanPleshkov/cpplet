@@ -2879,6 +2879,14 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     std::vector<TypePtr>   arg_types;
     for (const Node* a : args) {
         if (!a) return nullptr;
+        // #1731 — a braced-init-list of two or more elements
+        // list-initialises the parameter the pick chooses; it is built
+        // against that parameter below (`build_deferred_brace_args`).
+        if (a->kind == NodeKind::InitList && a->children.size() >= 2) {
+            arg_types.push_back(nullptr);
+            arg_irs.push_back(nullptr);
+            continue;
+        }
         IrNodePtr ir = lower_expr(*a);
         if (!ir || ir->kind == IrKind::Placeholder) return nullptr;
         // #1506 — same [expr.ref]/6.2 datum as the in-body route:
@@ -3016,6 +3024,12 @@ IrNodePtr Lowerer::build_global_ctor_construct(
                 site, callable_select::declared_only_ctor_reason(cls, ctor));
         }
         if (cb.kind != NodeKind::CtorDef || cb.is_defaulted) return nullptr;
+    }
+    // #1731 — the deferred braced arguments, against the picked ctor's
+    // parameters; a list no builder takes leaves this route as before.
+    build_deferred_brace_args(arg_irs, args, *ctor);
+    for (const auto& ir : arg_irs) {
+        if (!ir || ir->kind == IrKind::Placeholder) return nullptr;
     }
     Variable* tmp = mint_temp(
         type, site, SlotPolicy::ModuleStatic,

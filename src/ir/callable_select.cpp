@@ -684,7 +684,8 @@ int ctor_param_score(const Function& ctor,
 Function* pick_constructor_by_types(Class* cls,
                             const std::vector<TypePtr>& arg_types,
                             bool allow_udc, bool allow_explicit,
-                            const std::vector<bool>* arg_is_null) {
+                            const std::vector<bool>* arg_is_null,
+                            const std::vector<std::size_t>* arg_brace_elems) {
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;
@@ -720,6 +721,28 @@ Function* pick_constructor_by_types(Class* cls,
         for (std::size_t i = 0; i < arg_types.size(); ++i) {
             const bool is_null_arg =
                 arg_is_null && i < arg_is_null->size() && (*arg_is_null)[i];
+            // #1731 — [over.ics.list]/10: a braced-init-list of two or
+            // more elements has NO implicit conversion sequence to a
+            // non-class, non-array parameter (only `{}` and `{x}` do),
+            // so such a candidate is not viable. The braced argument
+            // carries no type (it is built once the ctor is picked),
+            // which `ctor_param_score` reads as an accept — without
+            // this, `C(int, int)` tied `C(int, std::vector<int>)` for
+            // `C c(1, {2, 3})` and the tie dropped the ctor route.
+            if (arg_brace_elems && i < arg_brace_elems->size()
+                && (*arg_brace_elems)[i] >= 2 && i + 1 < m->params.size()
+                && m->params[i + 1] && m->params[i + 1]->type) {
+                const Type* pty = m->params[i + 1]->type;
+                if (pty->kind == TypeKind::Reference && pty->pointee) {
+                    pty = pty->pointee;
+                }
+                if (pty->kind == TypeKind::Int || pty->kind == TypeKind::Float
+                    || pty->kind == TypeKind::Bool
+                    || pty->kind == TypeKind::Pointer
+                    || pty->kind == TypeKind::Function) {
+                    reject = true; break;
+                }
+            }
             int s = ctor_param_score(*m, i, arg_types[i], allow_udc,
                                      is_null_arg);
             if (s < 0) { reject = true; break; }

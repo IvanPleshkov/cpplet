@@ -1,0 +1,70 @@
+// #1731 (and the #1322 default-argument shape) — a braced-init-list
+// ARGUMENT of a constructor call list-initialises the PARAMETER the
+// ctor pick chooses ([dcl.init.list]/3, [over.ics.list]). Every
+// spelling below used to lower `{…}` to the Placeholder "multi-element
+// brace-init not yet supported" (or refuse the ctor route); each now
+// builds the list against the parameter through the one builder the
+// written call route uses. Returns 42 on success.
+#include <initializer_list>
+#include <utility>
+#include <vector>
+
+struct V { int s; V(int a, std::vector<int> k) : s(a) { for (int x : k) s += x; } };
+struct VR { int s; VR(int a, const std::vector<int>& k) : s(a) { for (int x : k) s += x; } };
+struct PR { int s; PR(int a, std::pair<int, int> p) : s(a + p.first + p.second) {} };
+struct Agg { int a, b; };
+struct AG { int s; AG(int x, Agg p) : s(x + p.a + p.b) {} };
+struct L { int s = 0; L(std::initializer_list<int> il) { for (int x : il) s += x; } };
+struct IL { int s; IL(int a, L l) : s(a + l.s) {} };
+struct Ov {
+    int s; int which;
+    Ov(int a, int b) : s(a + b), which(1) {}
+    Ov(int a, std::vector<int> k) : s(a), which(2) { for (int x : k) s += x; }
+};
+struct Holder { V m; Holder() : m(1, {2, 3}) {} };
+struct Nsdmi { V m{1, {2, 3}}; V n = V(1, {2, 3, 4}); };
+struct Def { int s; Def(int a, std::vector<int> k = {2, 3}) : s(a) { for (int x : k) s += x; } };
+int fdef(int x, Agg p = {2, 3}) { return x + p.a + p.b; }
+
+template <class T> struct Tree {
+    T v; std::vector<Tree> kids;
+    Tree(T x) : v(x) {}
+    Tree(T x, std::vector<Tree> k) : v(x), kids(k) {}
+    T sum() const { T s = v; for (const auto& t : kids) s += t.sum(); return s; }
+};
+
+V g(1, {2, 3});
+
+int main() {
+    V a(1, {2, 3});
+    if (a.s != 6) return 50;                       // 50: vector<int> by value
+    VR b(1, {2, 3});
+    if (b.s != 6) return 51;                       // 51: const vector<int>&
+    PR c(1, {2, 3});
+    if (c.s != 6) return 52;                       // 52: std::pair<int, int>
+    AG d(1, {2, 3});
+    if (d.s != 6) return 53;                       // 53: user aggregate
+    IL e(1, {2, 3, 4});
+    if (e.s != 10) return 54;                      // 54: class with an il ctor
+    Ov f(1, {2, 3});
+    if (f.which != 2) return 55;                   // 55: [over.ics.list]/10 picks the vector arm
+    if (f.s != 6) return 56;                       // 56: ... and builds the list
+    V* p = new V(1, {2, 3});
+    int ps = p->s;
+    delete p;
+    if (ps != 6) return 57;                        // 57: new-expression
+    Holder h;
+    if (h.m.s != 6) return 58;                     // 58: mem-initializer
+    Tree<int> t(1, {Tree<int>(2), Tree<int>(3)});
+    if (t.sum() != 6) return 59;                   // 59: class template, vector<Tree>
+    Nsdmi n;
+    if (n.m.s != 6) return 60;                     // 60: NSDMI brace-init
+    if (n.n.s != 10) return 61;                    // 61: NSDMI functional cast
+    if (g.s != 6) return 62;                       // 62: namespace-scope object
+    V q = V(1, {2, 3});
+    if (q.s != 6) return 63;                       // 63: functional cast prvalue
+    Def r(1);
+    if (r.s != 6) return 64;                       // 64: braced default ctor argument (#1322)
+    if (fdef(1) != 6) return 65;                   // 65: braced default call argument (#1322)
+    return 42;
+}

@@ -369,12 +369,18 @@ int ctor_param_score(const Function& ctor, std::size_t param_idx,
 // `ctor_param_score` needs (#1157). Null, or shorter than `arg_types`,
 // means "not a null constant" for the positions it does not cover — a
 // caller that has no IR nodes to look at simply omits it.
+// `arg_brace_elems` (#1731) is the per-argument element count of a
+// braced-init-list argument (0 for any other argument, and for `{}`):
+// a list of two or more elements rejects a scalar / pointer parameter
+// ([over.ics.list]/10). Omitted, or shorter, means "not a list".
 Function* pick_constructor_by_types(Class* cls,
                                     const std::vector<TypePtr>& arg_types,
                                     bool allow_udc = false,
                                     bool allow_explicit = true,
                                     const std::vector<bool>* arg_is_null
-                                        = nullptr);
+                                        = nullptr,
+                                    const std::vector<std::size_t>*
+                                        arg_brace_elems = nullptr);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later

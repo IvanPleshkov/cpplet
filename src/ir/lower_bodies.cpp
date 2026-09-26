@@ -1437,8 +1437,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 arg_asts.push_back(ac.get());
                 arg_irs.push_back(std::move(ir));
             }
+            // #1731 — a braced argument is told to the pick and built
+            // against the chosen parameter below.
             Function* fctor = args_ok
-                ? pick_constructor(field_cls, arg_types) : nullptr;
+                ? pick_constructor(field_cls, arg_types, arg_asts) : nullptr;
             // Templated-ctor fallback — when no concrete ctor matches,
             // try the picker against the field class's ctor templates.
             // Required for the canonical
@@ -1524,6 +1526,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 call->callee = fctor;
                 call->type = module_->types.void_t();
                 call->children.push_back(build_field_addr());
+                build_deferred_brace_args(arg_irs, arg_asts, *fctor);
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
                     TypePtr pt;
                     const std::size_t pidx = i + 1;
