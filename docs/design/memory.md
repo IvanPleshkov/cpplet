@@ -112,9 +112,21 @@ mechanisms; each landed with byte-identical dumps and the full unit suite.
 
 | time5 3a29f06f | time1's own bug, found by COUNTING (an Opus task with the same counters on three binaries): the inline-namespace list was pushed on every RE-OPENING of `std`'s `inline namespace literals`, so `Scope::find_direct` ran 83.5 M times per round against 2.09 M before the chain — the one counter that grew; push once. | src/compiler.cpp 34.7 s (morning) → **9.1 s**, rounds 0.8 s; the 25-TU program's rounds below the pre-chain number; the server's parser rung 1238 → 270 s already on 0b988d13 |
 
-Whole-program BEFORE the memory cuts: 38.1 GB peak RSS (sampled on the
-server during job 1171's ladder of 8bb0e6e2). The AFTER comes from job
-1180's ladder on 0b988d13 with `CPPLET_PHASE_TIMING=1`.
+Whole-program (the 198-TU ladder on the server), BEFORE the cuts: 38.1 GB
+peak RSS (sampled during job 1171's ladder of 8bb0e6e2, killed at 3 h 35
+min). AFTER (job 1180 on 0b988d13, `CPPLET_PHASE_TIMING=1` on the ladder):
+**19.9 GB**, 43 min (pre-chain: ~50 min), placeholders 31 = 27 + 4 with 0
+functions gaining; nodes alive 3.40 M = 1.72 M reachable + 1.57 M in 6 242
+instance trees + 22 K unaccounted — the AST is honest now. What the trace
+shows next: the peak is reached DURING THE PARSE — each of the 198 TUs
+re-lexes and re-parses its std headers (+105 MB and +140 K nodes per TU,
+198 times ≈ 20 GB and 28 M nodes) and all 198 trees are held until the
+merger folds them into one root (3.4 M nodes left); the allocator keeps the
+pages, so the RSS never comes back. That is the third mechanism, and it is
+whole-program only: merge each TU as it is parsed (or share the headers'
+tokens / declarations across TUs, docs/build-system.md "Header sharing")
+so the peak is one TU's parse plus the merged root. The server's rungs got
+the time cuts too: parser 1238 → 270 s, scopes 3876 → 626 s.
 
 ## 4. What is left after the cuts (to measure, not to guess)
 
