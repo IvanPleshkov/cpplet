@@ -1,0 +1,32 @@
+// #1689 — a comma expression inside a trailing-return `decltype`:
+// `decltype(((c, gp)->m))` left the function undeclared. Same root as
+// #1722: the `(c, gp)` group sits in the FIRST slot of its paren,
+// followed by `->` / `[` / `.`, and comma-expr refused that slot.
+// Neighbours: a subscript after the group, the comma expression as the
+// whole decltype operand, a declaration's type, and the issue's own
+// `(c, ga).m` shape in a function body.
+//
+// Not asserted here: the issue's exact probe `-> decltype(((c, ga).m))`
+// PARSES now and runs (42), but its type is the built-in comma over a
+// CLASS operand, which `infer_type` deliberately declines for an unpinned
+// comma (deduce.cpp, the c6f7 arm) — so CPPLET_UNTYPED_STRICT rejects the
+// call as untyped. That is a typing gap, not this parser one.
+struct S { int m; };
+S ga{42};
+S* gp = &ga;
+bool c = true;
+
+auto g() -> decltype(((c, gp)->m)) { return gp->m; }
+auto h() -> decltype((c, ga.m)) { return ga.m; }
+auto s() -> decltype(((c, gp)[0].m)) { return gp[0].m; }
+
+int main() {
+    if (g() != 42) return 50;                    // 50: `->` after the group
+    if (h() != 42) return 51;                    // 51: comma as the whole operand
+    if (s() != 42) return 52;                    // 52: `[` after the group
+    if (((c, ga).m) != 42) return 53;            // 53: the issue's shape in a body
+    int n = 5;
+    decltype(((c, gp)->m)) k = n;
+    if (k != 5) return 54;                       // 54: in a declaration's type
+    return 42;
+}

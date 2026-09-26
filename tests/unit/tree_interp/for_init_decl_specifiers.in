@@ -1,0 +1,38 @@
+// #1710 — decl-specifier keywords (`constexpr`, `static`) in the
+// simple-declaration of an init-statement: the keyword used to stay a raw
+// TokenKw inside the `for` header and the loop never folded. The same
+// init-statement in `if` / `switch` headers ([stmt.if], [stmt.switch])
+// and the neighbours that already worked (`const`, `auto`, `const auto&`)
+// must keep their meaning.
+int counter() {
+    int s = 0;
+    // a static in a for-init is initialised ONCE, so a second call starts
+    // where the first stopped (k == 2) and runs no iteration.
+    for (static int k = 0; k < 2; ++k) s += 1;
+    return s;
+}
+
+int main() {
+    int s = 0;
+    for (constexpr int k = 2; s < 42;) s += k;
+    if (s != 42) return 50;                       // 50: the issue's probe
+    s = 0;
+    for (constexpr int a = 1, b = 2; s < 9;) s += a + b;
+    if (s != 9) return 51;                        // 51: two declarators
+    s = 0;
+    for (constexpr auto k = 3; s < 6;) s += k;
+    if (s != 6) return 52;                        // 52: constexpr auto
+    if (counter() != 2) return 53;                // 53: static, first call
+    if (counter() != 0) return 54;                // 54: static, once-only init
+    s = 0;
+    for (const int k = 2; s < 4;) s += k;
+    if (s != 4) return 55;                        // 55: const (worked before)
+    int arr[2] = {1, 2};
+    for (const auto& r = arr[1]; s < 10;) s += r;
+    if (s != 10) return 56;                       // 56: const auto& (worked before)
+    if (constexpr int k = 2; k > 1) s += k;
+    if (s != 12) return 57;                       // 57: if init-statement
+    switch (static int q = 3; q) { case 3: s += 30; break; default: break; }
+    if (s != 42) return 58;                       // 58: switch init-statement
+    return 42;
+}

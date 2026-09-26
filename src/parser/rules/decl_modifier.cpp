@@ -75,10 +75,22 @@ public:
         // weren't visible as compile-time constants, so a
         // surrounding `static_assert` that reads them failed with
         // "access to uninitialised variable".
+        //
+        // `ParenGroup` is the init-statement of a `for` / `if` /
+        // `switch` header (#1710): `for (constexpr int k = 2; ...)` —
+        // its simple-declaration takes the same decl-specifiers as a
+        // block-scope one, and without the wrapper the keyword stays a
+        // raw TokenKw the header rules cannot place. Only the KEYWORD
+        // form over a variable enters a ParenGroup (see `apply`): an
+        // `[[...]]` before a declaration inside parentheses is a
+        // parameter's attribute (param-list owns it), and a
+        // decl-modifier keyword before a VarDecl in parentheses is
+        // valid nowhere but an init-statement.
         return k == NodeKind::Root
             || k == NodeKind::NamespaceBody
             || k == NodeKind::ClassBody
-            || k == NodeKind::Block;
+            || k == NodeKind::Block
+            || k == NodeKind::ParenGroup;
     }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
@@ -88,6 +100,8 @@ public:
         const bool m_is_kw = (m->kind == NodeKind::TokenKw
                                && is_decl_modifier_kw(m->keyword_id));
         if (!m_is_attr && !m_is_kw) return {};
+        const bool in_parens = (p.kind == NodeKind::ParenGroup);
+        if (in_parens && !m_is_kw) return {};
 
         // Detect `explicit ( expr )` conditional-explicit form. The
         // parenthesised expression sits immediately after the keyword
@@ -122,6 +136,9 @@ public:
 
         const Node* d = peek(p, cur);
         if (!d || !is_decl_kind(d->kind)) return {};
+        // In an init-statement only a variable is declared.
+        if (in_parens && d->kind != NodeKind::VarDecl
+            && !is_modified_var_decl(d)) return {};
 
         // If the existing decl is already a modifier list, prepend onto
         // its children rather than nesting.

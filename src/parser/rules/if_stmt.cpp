@@ -79,7 +79,7 @@ public:
             cond_expr = cond->children[0].get();
         } else if (cond->kind == NodeKind::ParenGroup
                     && cond->children.size() == 2
-                    && is_stmt_kind(cond->children[0]->kind)
+                    && is_header_stmt(cond->children[0].get())
                     && is_expr_kind(cond->children[1]->kind)) {
             init_stmt = cond->children[0].get();
             cond_expr = cond->children[1].get();

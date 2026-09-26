@@ -222,7 +222,14 @@ bool comma_is_call_separator(const Node& p, std::size_t close_idx) {
 
 bool in_argument_slot(const Node& p, std::size_t i) {
     const Node* left = i > 0 ? peek(p, i, -1) : nullptr;
-    if (!left) return is_punct(peek(p, i, 1), PunctuatorId::Comma);
+    // The FIRST slot of an expression paren has no callee in front of
+    // it at this level, whatever follows: `((a, b), 3)`, `((a, b) != 2)`
+    // (#1722), `((c, ga).m)` (#1689), `((a, b)[0])` — the group is an
+    // operand in every one. It used to require a `,` on the right,
+    // which left the comparison / member-access operand forms as a
+    // `ParenGroup{ArgList}` nothing else can fold, and took the
+    // enclosing `if` / declaration / declarator down with it.
+    if (!left) return true;
     if (is_punct(left, PunctuatorId::Comma)) return true;
     return left->kind == NodeKind::TokenPunct && operand_follows(left->punct_id);
 }

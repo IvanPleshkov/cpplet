@@ -1,0 +1,25 @@
+// #1741 — [dcl.enum]/1: `enumerator: identifier attribute-specifier-seq(opt)`.
+// An attribute between an enumerator's name and its `=` (or its `,`) used
+// to leave the whole enum body unfolded, so every enumerator was
+// "undeclared". Neighbours: the attribute on a valueless enumerator, a
+// stack of two attribute lists, a compound initializer after the
+// attribute, a scoped enum with a base, an enum-specifier with a
+// declarator, and the plain forms (which must keep folding the same).
+enum E { A [[maybe_unused]] = 40, B };
+enum F { P, Q [[deprecated]], R [[maybe_unused]] [[deprecated("x")]] = 1 + 2 * 3, T };
+enum class G : int { X [[maybe_unused]] = -5, Y };
+enum { U [[maybe_unused]] = 9 } v = U;
+enum H { K = 3, L, M [[maybe_unused]] };
+
+int main() {
+    if (A + B + 1 != 82) return 50;              // 50: the issue's probe
+    if (B != 41) return 51;                      // 51: numbering after an attributed init
+    if (Q != 1) return 52;                       // 52: attribute, no initializer
+    if (R != 7) return 53;                       // 53: two attribute lists + compound init
+    if (T != 8) return 54;                       // 54: numbering continues after R
+    if (static_cast<int>(G::X) != -5) return 55; // 55: scoped, based, unary init
+    if (static_cast<int>(G::Y) != -4) return 56; // 56
+    if (v != 9) return 57;                       // 57: enum-specifier + declarator
+    if (M != 5) return 58;                       // 58: attribute on the LAST enumerator
+    return 42;
+}

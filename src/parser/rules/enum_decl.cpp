@@ -108,6 +108,55 @@ bool starts_declarator(const Node* n) {
 }
 }  // namespace
 
+namespace {
+// One enumerator of an enum body, [dcl.enum]/1:
+//   enumerator-definition: enumerator | enumerator = constant-expression
+//   enumerator:            identifier attribute-specifier-seq(opt)
+// Accepted shapes, starting at `j` (a non-comma child):
+//   NameRef                                  — the common plain form
+//   BinaryOp(=, NameRef, init)               — binary-op folded `A = 1`
+//   NameRef AttributeList+ [= init]          — #1741: the attribute
+//     sits between the name and the `=`, so binary-op never pairs them
+//     and the `=` / init stay separate children. The init must already
+//     be ONE node (every other expression rule has finished with it);
+//     more than one node before the next `,` means "not folded yet" —
+//     decline and let the fixpoint come back.
+// `end` is the index one past the enumerator; `value` the init's index
+// in the third shape (SIZE_MAX otherwise).
+struct EnumeratorShape { std::size_t end = 0; std::size_t value = SIZE_MAX; };
+
+bool scan_enumerator(const ChildList& bc, std::size_t j, EnumeratorShape& out) {
+    const Node* c = bc[j].get();
+    if (!c) return false;
+    if (c->kind == NodeKind::BinaryOp
+        && c->punct_id == PunctuatorId::Assign
+        && c->children.size() == 2
+        && c->children[0]
+        && c->children[0]->kind == NodeKind::NameRef
+        && c->children[1]) {
+        out.end = j + 1;
+        return true;
+    }
+    if (c->kind != NodeKind::NameRef) return false;
+    std::size_t k = j + 1;
+    while (k < bc.size() && bc[k] && bc[k]->kind == NodeKind::AttributeList) {
+        ++k;
+    }
+    auto at_boundary = [&](std::size_t x) {
+        return x >= bc.size() || is_punct(bc[x].get(), PunctuatorId::Comma);
+    };
+    if (at_boundary(k)) { out.end = k; return true; }
+    if (k == j + 1) return false;            // no attribute: not our shape
+    if (!is_punct(bc[k].get(), PunctuatorId::Assign)) return false;
+    const std::size_t v = k + 1;
+    if (v >= bc.size() || !bc[v] || !is_expr_kind(bc[v]->kind)) return false;
+    if (!at_boundary(v + 1)) return false;
+    out.end = v + 1;
+    out.value = v;
+    return true;
+}
+}  // namespace
+
 std::optional<Match> try_match(Node& p, std::size_t i) {
     const Node* k = peek(p, i);
     if (!is_kw(k, KeywordId::Enum)) return std::nullopt;
@@ -180,18 +229,13 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
 
     // Dry-run body validation before any moves.
     auto& bc_ref = p.children[cur]->children;
-    for (std::size_t jj = 0; jj < bc_ref.size(); ++jj) {
+    for (std::size_t jj = 0; jj < bc_ref.size();) {
         const Node* c = bc_ref[jj].get();
         if (!c) return std::nullopt;
-        if (is_punct(c, PunctuatorId::Comma)) continue;
-        if (c->kind == NodeKind::NameRef) continue;
-        if (c->kind == NodeKind::BinaryOp
-            && c->punct_id == PunctuatorId::Assign
-            && c->children.size() == 2
-            && c->children[0]
-            && c->children[0]->kind == NodeKind::NameRef
-            && c->children[1]) continue;
-        return std::nullopt;
+        if (is_punct(c, PunctuatorId::Comma)) { ++jj; continue; }
+        EnumeratorShape sh;
+        if (!scan_enumerator(bc_ref, jj, sh)) return std::nullopt;
+        jj = sh.end;
     }
 
     auto rep = fresh(NodeKind::EnumDecl, *k,
@@ -221,18 +265,28 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     std::size_t j = 0;
     while (j < bc.size()) {
         if (is_punct(bc[j].get(), PunctuatorId::Comma)) { ++j; continue; }
+        EnumeratorShape sh;
+        scan_enumerator(bc, j, sh);   // validated by the dry run above
         const Node* c = bc[j].get();
         NodePtr enumerator;
-        if (c->kind == NodeKind::NameRef) {
+        if (c->kind == NodeKind::NameRef && sh.value == SIZE_MAX) {
             enumerator = fresh(NodeKind::Enumerator, *c, *c);
             enumerator->children.push_back(std::move(bc[j]));
+        } else if (c->kind == NodeKind::NameRef) {
+            enumerator = fresh(NodeKind::Enumerator, *c, *bc[sh.value]);
+            enumerator->children.push_back(std::move(bc[j]));
+            enumerator->children.push_back(std::move(bc[sh.value]));
         } else {
             enumerator = fresh(NodeKind::Enumerator,
                                 *c->children[0], *c->children[1]);
             enumerator->children.push_back(std::move(bc[j]->children[0]));
             enumerator->children.push_back(std::move(bc[j]->children[1]));
         }
-        ++j;
+        // The enumerator's attribute-specifier-seq (and the `=`) are
+        // dropped: no enumerator attribute changes what the program
+        // means (`[[deprecated]]` / `[[maybe_unused]]` only steer
+        // diagnostics), the same policy as a statement's attributes.
+        j = sh.end;
         rep->children.push_back(std::move(enumerator));
         if (j < bc.size() && is_punct(bc[j].get(), PunctuatorId::Comma)) {
             ++j;

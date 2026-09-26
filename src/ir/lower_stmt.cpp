@@ -785,7 +785,7 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
     const Node* init_ast = nullptr;
     const Node* cond_ast = n.children[0].get();
     std::size_t then_i = 1;
-    if (cond_ast && rules::is_stmt_kind(cond_ast->kind)) {
+    if (rules::is_header_stmt(cond_ast)) {
         init_ast = cond_ast;
         cond_ast = nullptr;
         if (n.children.size() >= 3 && n.children[1]
@@ -1615,6 +1615,11 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
 IrNodePtr Lowerer::lower_for_init(const Node& n) {
     if (n.kind == NodeKind::VarDecl) return lower_var_decl(n);
     if (n.kind == NodeKind::ExprStmt) return lower_expr_stmt(n);
+    // `for (constexpr int k = 2; …)` / `for (static int k = 0; …)` —
+    // the decl-specifier keywords fold into a DeclModifierList
+    // (#1710); `lower_stmt` owns that wrapper (the static-local
+    // promotion and once-guard included), exactly as in a Block.
+    if (n.kind == NodeKind::DeclModifierList) return lower_stmt(n);
     // Multi-declarator init `for (int i = 0, j = 10; …; …)` —
     // the for-stmt rule wraps the N VarDecls in a `Block` so
     // ForStmt stays at 4 children. Lower each VarDecl into the
@@ -1630,6 +1635,8 @@ IrNodePtr Lowerer::lower_for_init(const Node& n) {
                 block->children.push_back(lower_var_decl(*c));
             } else if (c->kind == NodeKind::ExprStmt) {
                 block->children.push_back(lower_expr_stmt(*c));
+            } else if (c->kind == NodeKind::DeclModifierList) {
+                block->children.push_back(lower_stmt(*c));
             }
         }
         return block;

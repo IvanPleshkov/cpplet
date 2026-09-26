@@ -527,8 +527,8 @@ bool in_expression_paren(const Node& p);
 // fold the two comparisons, or nothing folds at all.
 bool comma_is_call_separator(const Node& p, std::size_t close_idx);
 
-// #274 / #634 — is slot `i` of `p` a position that can ONLY hold a
-// call ARGUMENT? True when it is the first live slot, when the live
+// #274 / #634 / #1722 — is slot `i` of `p` a position that can ONLY
+// hold a call ARGUMENT? True when it is the first live slot, when the live
 // slot in front of it is a `,`, or when that slot is an operator token
 // that no callee could ever end with (the `:` of `(c ? 0 : (0, 1))`,
 // the `+` of `(1 + (0, 1))`). A callee — or a declarator's `(*g)` —

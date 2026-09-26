@@ -189,7 +189,8 @@ public:
             for (std::size_t kk = 0; kk < end; ++kk) {
                 Node* c = hc[kk].get();
                 if (c->kind != NodeKind::VarDecl
-                    && c->kind != NodeKind::ExprStmt) return {};
+                    && c->kind != NodeKind::ExprStmt
+                    && !is_modified_var_decl(c)) return {};
             }
         }
 

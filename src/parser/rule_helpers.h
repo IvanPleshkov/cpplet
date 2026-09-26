@@ -129,6 +129,17 @@ inline bool is_sequence_kind(NodeKind k) {
     }
 }
 
+// A block-scope variable declaration carrying decl-specifier keywords:
+// `DeclModifierList(constexpr|static|..., VarDecl)` (decl-modifier's
+// fold). The init-statement slots of `for` / `if` / `switch` accept it
+// next to a bare VarDecl (#1710). Deliberately NOT a member of
+// `is_stmt_kind`, which also answers "is this a loop / if BODY".
+inline bool is_modified_var_decl(const Node* n) {
+    return n && n->kind == NodeKind::DeclModifierList
+        && !n->children.empty() && n->children.back()
+        && n->children.back()->kind == NodeKind::VarDecl;
+}
+
 inline bool is_stmt_kind(NodeKind k) {
     switch (k) {
         case NodeKind::ReturnStmt:
@@ -164,6 +175,16 @@ inline bool is_stmt_kind(NodeKind k) {
         default:
             return false;
     }
+}
+
+// The header-slot question of `if` / `switch` / `while`: is slot 0 a
+// STATEMENT (an init-statement or a condition declaration) rather than
+// the controlling expression? `is_stmt_kind` plus the modified variable
+// declaration above (#1710) -- the one predicate the parser rules, the
+// scope builder and the lowering share, so the three can never
+// classify one header differently.
+inline bool is_header_stmt(const Node* n) {
+    return n && (is_stmt_kind(n->kind) || is_modified_var_decl(n));
 }
 
 // True for any builtin-type-shaped keyword. Includes both "primary"

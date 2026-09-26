@@ -30,7 +30,7 @@ public:
         // Mirrors the if-stmt branch.
         const bool init_form = (cond->kind == NodeKind::ParenGroup
             && cond->children.size() == 2
-            && is_stmt_kind(cond->children[0]->kind)
+            && is_header_stmt(cond->children[0].get())
             && is_expr_kind(cond->children[1]->kind));
         const bool plain_form = (cond->kind == NodeKind::ParenExpr
             && cond->children.size() == 1);

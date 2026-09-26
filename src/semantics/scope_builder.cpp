@@ -3097,8 +3097,8 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // reusing one name collide and the second use resolves to
             // the first declaration (#715) — exactly the collision the
             // ForStmt case below exists to avoid.
-            if (!node.children.empty() && node.children[0]
-                && rules::is_stmt_kind(node.children[0]->kind)) {
+            if (!node.children.empty()
+                && rules::is_header_stmt(node.children[0].get())) {
                 Scope* if_scope = st.make_scope(ScopeKind::Block, current,
                                                  &node);
                 st.bind_node_scope(&node, if_scope);
@@ -3124,8 +3124,8 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // name collide and the second use resolves to the first
             // declaration — the #715 shape, which the switch
             // init-statement form had too (#820).
-            if (!node.children.empty() && node.children[0]
-                && rules::is_stmt_kind(node.children[0]->kind)) {
+            if (!node.children.empty()
+                && rules::is_header_stmt(node.children[0].get())) {
                 Scope* hdr_scope = st.make_scope(ScopeKind::Block, current,
                                                  &node);
                 st.bind_node_scope(&node, hdr_scope);
