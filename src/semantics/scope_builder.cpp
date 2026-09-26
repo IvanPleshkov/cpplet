@@ -941,10 +941,18 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     // there. The parser stamps `keyword_id = Inline` on inline
     // namespace heads.
     if (nd.keyword_id == KeywordId::Inline) {
-        body_scope->is_inline_namespace = true;
         // Register with the parent so its `find_direct` folds this
-        // child in without scanning every child scope.
-        if (Scope* parent = body_scope->parent) {
+        // child in without scanning every child scope — ONCE: a
+        // re-opened inline namespace reuses its scope, and `std`'s
+        // `inline namespace literals` is re-opened in every header
+        // that adds a literal suffix (and once more per TU under
+        // `--program`), so pushing on every head made every lookup
+        // MISS in `std` probe the same child scope dozens of times —
+        // 83.5 M `find_direct` calls per resolve round on a 25-TU
+        // program against 2.1 M before time1 (time5's count).
+        const bool first = !body_scope->is_inline_namespace;
+        body_scope->is_inline_namespace = true;
+        if (Scope* parent = body_scope->parent; parent && first) {
             parent->inline_namespace_children.push_back(body_scope);
         }
     }
