@@ -3,21 +3,88 @@
 #include "diagnostics/diagnostics.h"
 
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <sstream>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace driver {
 
-bool parse_command_line(int argc, char** argv,
+namespace {
+
+// `@file` response files: the file's whitespace-separated tokens replace
+// the argument (clang / gcc convention). A TU list of a few hundred paths
+// does not fit the argument line of every tool a run may be wrapped in
+// (heaptrack's record buffer is 4 KB; the whole-program ladder's list is
+// 6.6 KB). Nested `@file`s expand recursively with a small depth cap; a
+// token that starts with `@` past the `--` separator belongs to the
+// guest program and is never expanded (the loop below stops at `--`).
+bool expand_response_file(const std::string& path, int depth,
+                          std::vector<std::string>& into) {
+    if (depth > 8) {
+        Diagnostics::emit_tool_error(
+            std::cerr, "response file '" + path + "' nests too deeply");
+        return false;
+    }
+    std::ifstream in(path);
+    if (!in) {
+        Diagnostics::emit_tool_error(
+            std::cerr, "cannot read response file '" + path + "'");
+        return false;
+    }
+    std::string tok;
+    while (in >> tok) {
+        if (tok == "--") {
+            // The rest of the file is the guest tail; copy it verbatim.
+            into.push_back(tok);
+            while (in >> tok) into.push_back(tok);
+            break;
+        }
+        if (tok.size() > 1 && tok[0] == '@') {
+            if (!expand_response_file(tok.substr(1), depth + 1, into))
+                return false;
+        } else {
+            into.push_back(tok);
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool parse_command_line(int argc, char** argv_in,
                         CommandLine& out, int& exit_code) {
+    // Expand `@file` arguments first so the option loop sees one flat
+    // list; everything past `--` is copied untouched.
+    std::vector<std::string> args;
+    args.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        std::string_view a = argv_in[i];
+        if (i > 0 && a.size() > 1 && a[0] == '@') {
+            if (!expand_response_file(std::string(a.substr(1)), 0, args)) {
+                exit_code = 2;
+                return false;
+            }
+        } else if (a == "--") {
+            for (; i < argc; ++i) args.emplace_back(argv_in[i]);
+            break;
+        } else {
+            args.emplace_back(a);
+        }
+    }
+    argc = static_cast<int>(args.size());
+    auto argv = [&args](int i) { return args[static_cast<size_t>(i)].c_str(); };
+
     // `cpplet build [dir]` (manifest v0, docs/build-system.md): the
     // subcommand must be argv[1]; everything after it is parsed by the
     // same option loop, with the one positional argument meaning the
     // project directory instead of an input file.
-    out.build_mode = argc >= 2 && std::string_view(argv[1]) == "build";
+    out.build_mode = argc >= 2 && std::string_view(argv(1)) == "build";
 
     for (int i = out.build_mode ? 2 : 1; i < argc; ++i) {
-        std::string_view arg = argv[i];
+        std::string_view arg = argv(i);
         if (arg == "--") {
             // #843 — the ONE separator: everything past it belongs to the
             // GUEST program, not to cpplet. Option parsing stops here
@@ -25,13 +92,13 @@ bool parse_command_line(int argc, char** argv,
             // look like cpplet flags (`cpplet --execute self.cpp -- -I std
             // prog.cpp`). Under --execute the tail lands in the entry
             // point's argv[1..]; every other mode ignores it.
-            for (++i; i < argc; ++i) out.guest_args.emplace_back(argv[i]);
+            for (++i; i < argc; ++i) out.guest_args.emplace_back(argv(i));
             break;
         }
         if (arg == "-o" && i + 1 < argc) {
-            out.output = argv[++i];
+            out.output = argv(++i);
         } else if (arg == "-I" && i + 1 < argc) {
-            out.include_paths.emplace_back(argv[++i]);
+            out.include_paths.emplace_back(argv(++i));
         } else if (arg.size() > 2 && arg.substr(0, 2) == "-I") {
             out.include_paths.emplace_back(std::string(arg.substr(2)));
         } else if (arg == "--dump-pp-tokens") {
@@ -79,22 +146,22 @@ bool parse_command_line(int argc, char** argv,
         } else if (arg.size() > 26
                     && arg.substr(0, 26) == "--max-instantiation-depth=") {
             // argv strings are null-terminated, so we can read from
-            // the original `argv[i]` past the prefix safely.
-            out.max_instantiation_depth = std::atoi(argv[i] + 26);
+            // the original `argv(i)` past the prefix safely.
+            out.max_instantiation_depth = std::atoi(argv(i) + 26);
             if (out.max_instantiation_depth < 1) out.max_instantiation_depth = 1;
         } else if (arg.size() > 20 && arg.substr(0, 20) == "--max-overload-hops=") {
             // Runaway backstop for the auto/overload chain fixpoint (#446).
             // Lowering it is how a test reaches the non-convergence error.
-            out.max_overload_hops = std::atoi(argv[i] + 20);
+            out.max_overload_hops = std::atoi(argv(i) + 20);
             if (out.max_overload_hops < 1) out.max_overload_hops = 1;
         } else if (arg.size() > 21 && arg.substr(0, 21) == "--max-resolve-rounds=") {
-            out.max_resolve_rounds = std::atoi(argv[i] + 21);
+            out.max_resolve_rounds = std::atoi(argv(i) + 21);
             if (out.max_resolve_rounds < 1) out.max_resolve_rounds = 1;
         } else if (arg.size() > 19 && arg.substr(0, 19) == "--max-parse-passes=") {
             // Same idea one phase earlier (#316): the parser's outer rule
             // fixpoint. Lowering it is how a test reaches its
             // non-convergence fatal.
-            out.max_parse_passes = std::atoi(argv[i] + 19);
+            out.max_parse_passes = std::atoi(argv(i) + 19);
             if (out.max_parse_passes < 1) out.max_parse_passes = 1;
         } else if (arg == "-std=c++23") {
             out.cpp_standard = CppStandard::Cpp23;
@@ -144,7 +211,7 @@ bool parse_command_line(int argc, char** argv,
             }
         } else {
             Diagnostics::emit_tool_error(std::cerr,
-                                         std::string("unknown option ") + argv[i]);
+                                         std::string("unknown option ") + argv(i));
             exit_code = 2;
             return false;
         }

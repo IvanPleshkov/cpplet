@@ -232,6 +232,10 @@ now a parser fatal instead of a silent partially-reduced AST — #316) ·
 `<unknown>` — opt-in because ~50 goldens pin the `<unknown>` spelling;
 single-TU: whole-run default file, `--program`: per-TU stamp on the
 ProgramMerger ODR diagnostics — #481 slice, docs/build-system.md) ·
+`@file` (a response file: its whitespace-separated tokens replace the
+argument, clang/gcc style, nested `@` allowed, everything after a `--` in it
+copied verbatim as the guest tail — for TU lists longer than a tool's argv
+buffer, e.g. the 198-TU ladder under heaptrack) ·
 `-- <guest args>` (end of cpplet options; under `--execute` the rest
 becomes the guest program's `argv[1..]`, with `argv[0]` = the primary
 input path. `int main()` and `int main(int, char**)` both work; any

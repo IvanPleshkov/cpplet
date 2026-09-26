@@ -63,8 +63,8 @@ struct CommandLine {
     bool build_dir_given = false;
 };
 
-// Parse `argv` into `out`. PURE over the command line: opens no file and
-// touches no global state, so the harness can call it per test in a
+// Parse `argv` into `out`. PURE over the command line — opens no file
+// except a `@file` response file named on it — and touches no global state, so the harness can call it per test in a
 // forked child without ordering hazards.
 //
 // Returns false when the command line is rejected; the diagnostic has

@@ -1,0 +1,2 @@
+// placeholder: the invocation lives in .args
+int main() { return 0; }

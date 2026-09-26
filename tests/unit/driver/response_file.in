@@ -1,0 +1,8 @@
+// #driver: `@file` response files — the whole invocation comes from
+// fixtures/response_file.rsp (two lines: --execute and this path), the
+// guest tail after `--` is copied verbatim.
+int main(int argc, char** argv) {
+    if (argc != 3) return 50;
+    if (argv[1][0] != 'a' || argv[2][0] != '@') return 51;  // "@x" past -- is a guest arg
+    return 42;
+}
