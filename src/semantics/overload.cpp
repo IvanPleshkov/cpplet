@@ -7896,6 +7896,10 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
 }
 
 thread_local int resolve_overloads_change_count = 0;
+// time2 — per-walk census under CPPLET_DBG_CHAIN: how many binary
+// operators were decided built-in without lookup (`builtin`,
+// `operand_provably_non_class`).
+thread_local int g_builtin_binops = 0;
 
 // #782 — [over.match.oper]/2-3: the comma is an overloadable binary
 // operator. When an operand has class or enumeration type, a member
@@ -8023,6 +8027,54 @@ void resolve_comma_operators(SymbolTable& st, InstanceRegistry& registry,
     if (dispatched) ++resolve_overloads_change_count;
 }
 
+
+// time2 — [over.match.oper]/1: "If no operand of an operator in an
+// expression has a type that is a class or an enumeration, the operator
+// is assumed to be a built-in operator", so there is nothing to look up
+// or rank. The profile of src/compiler.cpp put ~1.4 s of every ~2.4 s
+// resolve round on binary operators whose operands are integers or
+// pointers (24 K of the 28 K sites a round that end unpinned), each
+// ranked against every visible user `operator@` in every round. ONE-
+// SIDED: only a type we can SEE is a fundamental (never the `auto`
+// placeholder), a pointer, or `decltype(sizeof …)` — how std/ spells
+// `size_t` ([expr.sizeof]/6) — through ref / cv wrappers and alias
+// chains answers yes; an unknown type, a name, a template-id or an
+// array keeps the full resolution.
+static bool operand_provably_non_class(const Node& expr, SymbolTable& st,
+                                       const Scope* scope,
+                                       const InstanceRegistry* registry) {
+    NodePtr t = infer_type(expr, st, scope, registry);
+    const Node* p = t.get();
+    for (int hops = 0; p && hops < 8; ++hops) {
+        if (p->kind == NodeKind::ReferenceType
+            || p->kind == NodeKind::QualifiedType) {
+            if (p->children.empty() || !p->children[0]) return false;
+            p = p->children[0].get();
+            continue;
+        }
+        // A `using` / `typedef` to a fundamental (`uint32_t`) is that
+        // fundamental; an alias to a class peels to nothing (nullptr).
+        if (p->kind == NodeKind::NameRef) {
+            if (const Node* q = canonical::peel_alias_target(*p)) {
+                p = q;
+                continue;
+            }
+        }
+        break;
+    }
+    if (!p) return false;
+    if (p->kind == NodeKind::PointerType) return true;
+    if (p->kind == NodeKind::DecltypeExpr && p->children.size() == 1
+        && p->children[0]
+        && (p->children[0]->kind == NodeKind::SizeofExpr
+            || p->children[0]->kind == NodeKind::SizeofType
+            || p->children[0]->kind == NodeKind::SizeofPack)) {
+        return true;
+    }
+    return p->kind == NodeKind::BuiltinType
+           && p->keyword_id != KeywordId::Auto;
+}
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -8083,8 +8135,17 @@ void walk(SymbolTable& st,
             node.children[0].get(), node.children[1].get()
         };
         const Declaration* before = node.resolved_decl;
-        resolve_operator(st, registry, diagnostics, node, here, args,
-                          op_name_for_punct(node.punct_id));
+        if (!before
+            && operand_provably_non_class(*node.children[0], st, here,
+                                          &registry)
+            && operand_provably_non_class(*node.children[1], st, here,
+                                          &registry)) {
+            // Built-in operator ([over.match.oper]/1): nothing to pick.
+            ++g_builtin_binops;
+        } else {
+            resolve_operator(st, registry, diagnostics, node, here, args,
+                              op_name_for_punct(node.punct_id));
+        }
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     } else if (node.kind == NodeKind::CommaExpr
                 && node.children.size() >= 2) {
@@ -9010,7 +9071,10 @@ bool can_assign_type(const Node& target_type,
 // Forward decl to refer to the change counter defined inside the
 // anonymous namespace above. The counter is `thread_local`; reading
 // it before each pass and after walk gives a transition count.
-namespace { extern thread_local int resolve_overloads_change_count; }
+namespace {
+extern thread_local int resolve_overloads_change_count;
+extern thread_local int g_builtin_binops;
+}
 
 // The per-entry half of the registry walk, shared by the two callers
 // below (#855). Every materialised instance body is resolved in ITS
@@ -9059,6 +9123,7 @@ bool resolve_overloads(SymbolTable& st,
                        Diagnostics& diagnostics,
                        Node& root) {
     resolve_overloads_change_count = 0;
+    g_builtin_binops = 0;
     // #638 — the dedup memo must not survive across passes:
     // instantiation between rounds changes the candidate buckets, and
     // nothing may dangle into a later compilation stage.
@@ -9092,8 +9157,9 @@ bool resolve_overloads(SymbolTable& st,
     const std::size_t created = registry.entries().size() - pre_instances;
     if (std::getenv("CPPLET_DBG_CHAIN")) {
         std::fprintf(stderr, "[DBG-CHAIN] resolve_overloads pins=%d"
-                             " inst_created=%d\n",
-                     resolve_overloads_change_count, (int)created);
+                             " inst_created=%d builtin=%d\n",
+                     resolve_overloads_change_count, (int)created,
+                     g_builtin_binops);
     }
     // Progress is "this pass changed something the next pass can build
     // on" — a newly pinned callsite OR a newly materialised instance.
@@ -9139,6 +9205,7 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
                                         Diagnostics& diagnostics,
                                         std::size_t first_entry) {
     resolve_overloads_change_count = 0;
+    g_builtin_binops = 0;
     // Same reason as `resolve_overloads` (#638): the dedup memo must
     // not survive across passes — instantiation between rounds changes
     // the candidate buckets.
@@ -9156,9 +9223,10 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
     const std::size_t created = registry.entries().size() - pre_instances;
     if (std::getenv("CPPLET_DBG_CHAIN")) {
         std::fprintf(stderr, "[DBG-CHAIN] resolve_overloads_in_new_instances"
-                             " from=%d pins=%d inst_created=%d\n",
+                             " from=%d pins=%d inst_created=%d"
+                             " builtin=%d\n",
                      (int)first_entry, resolve_overloads_change_count,
-                     (int)created);
+                     (int)created, g_builtin_binops);
     }
     return resolve_overloads_change_count > 0 || created > 0;
 }

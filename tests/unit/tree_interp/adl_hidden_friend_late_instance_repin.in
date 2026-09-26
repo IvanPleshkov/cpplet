@@ -1,0 +1,32 @@
+// Pins the re-resolution of an ALREADY-PINNED call once a class-template
+// instance created late in the resolve chain brings a hidden friend into
+// ADL ([basic.lookup.argdep]/4.2, [class.friend]/7). In round 1 `Box<Tag>`
+// does not exist yet — `make_box<Tag>` is created BY the round-1 pick — so
+// `f(make_box(t))` pins the global `f(int)` through `operator int`; once
+// the instance exists, a later round must replace that pin with the exact-
+// match hidden friend `f(Box)`. A "settled pin" skip that treats a pin to
+// a plain global function as final (time2 round 1, cut (B)) keeps `f(int)`
+// and returns 50. Same shape for a TU-root operator+ and a nested instance.
+// Success is 42; failures from 50:
+//   50 — call(g) picked f(int) through the conversion, not the friend
+//   51 — add(g) did not use the hidden friend operator+(Box, int)
+//   52 — call2(3.5) (Box<Box<double>>) picked f(int), not the friend
+template<class T> struct Box {
+    T v;
+    operator int() const { return 1; }
+    friend int f(Box b) { return 2; }
+    friend int operator+(Box b, int n) { return 40 + n; }
+};
+int f(int) { return 1; }
+template<class T> Box<T> make_box(T t) { return Box<T>{t}; }
+struct Tag { int k; };
+template<class T> int call(T t) { return f(make_box(t)); }
+template<class T> int add(T t) { return make_box(t) + 2; }
+template<class T> int call2(T t) { return f(make_box(make_box(t))); }
+int main() {
+    Tag g{0};
+    if (call(g) != 2) return 50;
+    if (add(g) != 42) return 51;
+    if (call2(3.5) != 2) return 52;
+    return 42;
+}
