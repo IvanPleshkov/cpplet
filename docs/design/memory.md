@@ -88,7 +88,7 @@ back to its author.
 | mem2 391dc38f | the engine's callbacks return OWNING trees; an RAII `SpellEntry` at `spell_impl` / `spell_arg_via_hook` releases everything pushed during the outermost entry; `release_instance_lookup_pass()` at every pass start takes the rest; `InstanceLookupCtx::owned` deleted | 6140 → **1629 MB**, resolve rounds flat | 4.25 M → **802 K** | LANDED 09-26 (review: no pointer outlives its release; ASAN clean on 150 alias-heavy tests with their .args) |
 | **both** | | **6.9 GB → 696 MB** (`peak=` on src/compiler.cpp, main be44968e) — 10× | **804 K** | server job 1180: whole-program 38.1 → 19.9 GB |
 | mem3 ab6844b4 | `--program`: each TU is merged as soon as it is parsed and its tree freed (the ODR verdict reads records, never trees; `merge_into` drops by "first observing TU"; the alias representative is moved, not dropped) — the 198 parse trees were the whole-program peak | 25 TUs: 2165 → 1533 MB; **198 TUs: 19.9 → 12.2 GB** (job 1200; peak now in lower_to_ir#2) | live nodes flat during the parse | LANDED 09-26 (review: 252 + 96 + 558 runs over 6 argv orders, 0 diffs, 0 ASAN) |
-| mem4 8bd19d1a | each TU's four token VECTORS freed right after their consumer (the parser copies tokens into leaf nodes; only the three character owners stay) | 25 TUs: 1021 → 742 MB (fixer's paired run); the day's 25-TU peak 2361 → 775 MB | | LANDED 09-26 (review: 11 modes, fatals, header cache; its ASAN pass exposed #1781, an older use-after-free in the c8 owner walk, fixed 27ca640e) |
+| mem4 8bd19d1a | each TU's four token VECTORS freed right after their consumer (the parser copies tokens into leaf nodes; only the three character owners stay) | 25 TUs: 1021 → 742 MB (fixer's paired run); the day's 25-TU peak 2361 → 775 MB; **198 TUs: 12.2 → 5.55 GB** (job 1210; peak still in lower_to_ir#2, i.e. the merged program itself now) | nodes alive 3.40 M unchanged | LANDED 09-26 (review: 11 modes, fatals, header cache; its ASAN pass exposed #1781, an older use-after-free in the c8 owner walk, fixed 27ca640e) |
 
 A memo for the reductions (the same argument reduced once per pass) was
 built and dropped: no measurable time gain (28.5 / 30.3 / 33.1 / 32.5 s
@@ -132,13 +132,25 @@ time5 (job 1190 on 3a29f06f): the 198-TU ladder runs in **760 s = 12.7 min**
 (pre-chain ~50 min; 3.5 h+ on 8bb0e6e2), the rungs parser 1238 → 135 s and
 scopes 3876 → 262 s, placeholders 31 = 27 + 4 with 0 functions gaining and 0
 new sites; unit and the FULL std suite pass under `CPPLET_UNTYPED_STRICT=1`.
+With mem3 + mem4 (jobs 1200 / 1210 on ab6844b4 / 27ca640e): the whole-program
+peak is **19.9 → 12.2 → 5.55 GB** (`peak=` on the traced ladder, reached in
+lower_to_ir#2 — the merged program's own instances and IR, not the parse
+any more), the ladder **423 s ≈ 7 min**, placeholders 31 = 27 + 4 with 0
+functions gaining and 0 new sites on both jobs, rungs 115 / 176 s, sweep
+198/198, unit 2679/0/4 and std 928/0/2 under STRICT. The 198-TU parse now
+runs at a flat ~100–240 MB (one TU's tree plus the merged root). Day total:
+one TU 6.9 GB → 696 MB and 34.7 → 9.1 s; whole-program **38.1 → 5.55 GB**
+(6.9×) and ~50 min → 7 min.
 
 ## 4. What is left after the cuts (to measure, not to guess)
 
-- The whole-program ladder on the server with the new columns: which pass
-  peaks, and whether the 39 GB is the same two mechanisms × 198 TUs or a
-  third one that only the merged program shows (instances shared across
-  TUs, the ProgramMerger's copies).
+- The whole-program ladder measured (jobs 1180 → 1210): the 39 GB WAS the
+  198 parse trees (mem3) plus their token vectors (mem4); what is left is
+  5.55 GB peaking in lower_to_ir#2 — the merged program: 3.40 M live nodes
+  (1.57 M of them in 6 238 instance trees), the IR of ~51 K functions, the
+  198 TUs' character buffers (still alive, the views point into them —
+  sharing headers across TUs, docs/build-system.md "Header sharing", would
+  cut them). A census by object class on the ladder is the next step.
 - `NodePayload` 168 bytes × ~800 K live nodes on one TU: the strings in it
   (`std::string` is 24 bytes each, SSO) — a second-order item.
 - The IR: 256 bytes per `IrNode`, 179 MB on one TU — third order.
