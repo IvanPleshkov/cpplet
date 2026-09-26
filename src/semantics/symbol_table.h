@@ -77,6 +77,44 @@ public:
     // the source region; the caller moves them with
     // `remap_scope_links` / `remap_declaration_links` once every twin
     // exists.
+    // #1779 / #1759 — TU-scoped namespace names under `--program`. On
+    // only while build_scopes registers the merged tree of a multi-TU
+    // link (compiler.cpp): every namespace-scope registration then notes
+    // which TU declared the name (`Declaration::ns_name_tus`), and lookup
+    // hides a declaration from a TU that does not declare its name.
+    // `shared` are the merged tree's nodes that stand for SEVERAL TUs'
+    // definitions (the ProgramMerger dropped the other TUs' identical
+    // copies): a name registered from one of them is declared by all.
+    // `dropped` is the merger's other record: `<namespace path>::<name>`
+    // -> the TUs whose copy of such a definition the merge dropped.
+    void begin_tu_name_tracking(
+        std::unordered_set<const Node*> shared,
+        std::unordered_map<std::string, std::vector<std::uint32_t>> dropped) {
+        track_tu_names_ = true;
+        tu_shared_nodes_ = std::move(shared);
+        tu_dropped_names_ = std::move(dropped);
+    }
+    void end_tu_name_tracking() {
+        track_tu_names_ = false;
+        tu_shared_nodes_.clear();
+        tu_dropped_names_.clear();
+    }
+    // Note that `node`'s TU declares `name` in `s`; returns the name's
+    // TU set, or null when `s` is not a tracked (shared namespace)
+    // scope or tracking is off. Called by `make_declaration` and by
+    // every scope_builder site that folds a redeclaration into an
+    // existing Declaration instead of making one.
+    const TuSet* note_tu_declares(Scope* s, std::string_view name,
+                                  const Node* node);
+    // `d` turned out TU-LOCAL after `make_declaration` noted it (a
+    // namespace-scope `static`, a namespace alias): an internal-linkage
+    // entity declares nothing another TU's same-named entity could be,
+    // so its TU no longer declares the NAME through it. Lookup keeps
+    // `d` itself visible to its own TU through `tu_local_index`.
+    void unnote_tu_declares(Declaration* d);
+    // Stamp directive `index` of `s->using_directives` with `node`'s TU.
+    void note_tu_directive(Scope* s, std::size_t index, const Node* node);
+
     Scope* clone_scope(const Scope& src, Scope* parent,
                        const Node* ast_node);
     Declaration* clone_declaration(const Declaration& src,
@@ -231,6 +269,14 @@ private:
     // the same source location (instances synthesised at the same
     // call site, etc.).
     std::uint32_t next_creation_order_ = 0;
+    // #1779 / #1759 — see `begin_tu_name_tracking`. The TuSets are
+    // node-stable (unordered_map), so a Declaration can point at one.
+    bool track_tu_names_ = false;
+    std::unordered_set<const Node*> tu_shared_nodes_;
+    std::unordered_map<std::string, std::vector<std::uint32_t>>
+        tu_dropped_names_;
+    std::unordered_map<const Scope*, std::unordered_map<std::string, TuSet>>
+        ns_name_tus_;
     // Each interned string lives in its own heap allocation so the
     // string_view returned from `intern` stays valid even as the pool
     // grows. The set keys reference the same storage.

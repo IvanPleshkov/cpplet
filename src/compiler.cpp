@@ -1086,7 +1086,17 @@ int Compiler::run_pipeline(Stage stop) {
     // element value at fold time.
     STEP("expand_template_for", semantics::expand_template_for(*root));
     STEP("synth_coroutine_frames", synth_coroutine_frames(st, *root));
+    // #1779 / #1759 — a multi-TU link registers every namespace-scope
+    // name with the TU that declares it, so lookup from TU i never finds
+    // a name only ANOTHER TU declares. Only the initial build of the
+    // merged tree is tracked: what later passes synthesise is never
+    // filtered.
+    if (linking) {
+        st.begin_tu_name_tracking(std::move(merger.shared_nodes),
+                                  std::move(merger.dropped_names));
+    }
     STEP("build_scopes", build_scopes(st, *root));
+    st.end_tu_name_tracking();
     STEP("rewrite_array_range_fors", rewrite_array_range_fors(st, *root));
     STEP("bind_capture_types", bind_capture_types(st, *root));
     STEP("expand_structured_binding_packs", expand_structured_binding_packs(st, *root));

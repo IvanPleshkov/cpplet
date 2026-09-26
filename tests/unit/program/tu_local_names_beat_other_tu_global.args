@@ -1,0 +1,4 @@
+# #1779 — TU 1 (a static k) and TU 3 (the global k / S); this .in is TU 2.
+--program
+tests/unit/program/aux_1779_static_k.cpp
+tests/unit/program/aux_1779_global_k.cpp

@@ -10,6 +10,45 @@
 struct Declaration;
 struct Node;
 
+// #1779 / #1759 — which translation units DECLARE a name under
+// `--program`. The link step merges every TU's namespace-scope
+// declarations into ONE scope tree, but lookup from TU i may only find
+// what TU i itself declares ([basic.lookup]/1, [basic.scope.declarative]):
+// another TU's definition of `::k` is the linkage-time definition of a
+// `k` TU i declares, never a declaration IN TU i. `all` is the
+// stand-down ("every TU", or "not known") — a header entity the merger
+// deduplicated across TUs, a node with no TU stamp, anything registered
+// outside the initial scope build — so the set can only ever HIDE a
+// declaration that provably came from other TUs alone.
+struct TuSet {
+    // A bitset indexed by TU ordinal (`NodePayload::tu_index`, 1-based):
+    // `has` is O(1). A name a header declares in N TUs has a bucket of
+    // N Declarations sharing ONE set, and every lookup tests each of
+    // them — a linear `has` made that O(N^2) per lookup (w1 review).
+    bool all = false;
+    std::vector<std::uint64_t> bits;
+    bool has(std::uint32_t tu) const {
+        if (all) return true;
+        const std::size_t w = tu >> 6;
+        return w < bits.size() && ((bits[w] >> (tu & 63u)) & 1u) != 0;
+    }
+    void add(std::uint32_t tu) {
+        if (all) return;
+        if (tu == 0) {
+            all = true;
+            bits.clear();
+            return;
+        }
+        const std::size_t w = tu >> 6;
+        if (bits.size() <= w) bits.resize(w + 1, 0);
+        bits[w] |= std::uint64_t{1} << (tu & 63u);
+    }
+    void remove(std::uint32_t tu) {
+        const std::size_t w = tu >> 6;
+        if (w < bits.size()) bits[w] &= ~(std::uint64_t{1} << (tu & 63u));
+    }
+};
+
 // Kinds of lexical scope we recognise. Step 6 actively builds Global,
 // Namespace, Function, and Block; Class is created (empty) for struct
 // bodies so future member-access lookup has a place to populate fields.
@@ -56,6 +95,13 @@ struct Scope {
     // visits a `UsingDirective` (`using namespace X;`); a
     // using-DECLARATION is a `UsingDecl` and never lands here.
     std::vector<Scope*> using_directives;
+    // #1759 — parallel to `using_directives`: the TUs that WROTE each
+    // directive, when this is a namespace / global scope that `--program`
+    // shares between TUs. `using namespace a;` in TU 1's file scope
+    // nominates `a` for TU 1's lookups only. An entry past the end of
+    // this vector (a directive filed by a site that does not stamp it)
+    // reads as "every TU" — the pre-#1759 behaviour.
+    std::vector<TuSet> using_directive_tus;
     // `inline namespace Foo { … }` — names declared inside `Foo` are
     // visible from the enclosing namespace as if they had been
     // declared there directly ([namespace.def]/8). scope_builder
@@ -154,7 +200,7 @@ void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
 #if defined(__clang__) || defined(__GNUC__)
     static_assert(sizeof(void*) != 8
                       || sizeof(Scope) - sizeof(decltype(Scope::by_name))
-                             == 192,
+                             == 216,
                   "Scope changed: map its new link fields in "
                   "remap_scope_links, then update this size");
 #endif

@@ -1,0 +1,17 @@
+// w1-r2 — a C-style opaque-handle program across two TUs. This TU never
+// sees `struct Handle`'s definition: `handle_value` / `handle_add` are
+// declared with an elaborated-type-specifier PARAMETER
+// (`int handle_value(struct Handle* h);`), which the parser left as loose
+// tokens, so this TU never declared them. Main then reached them only
+// through the other TU's leaked `::handle_value`; with TU-scoped
+// namespace names (#1779) that leak is gone and the call trapped.
+#include "aux_w1r2_handle.h"
+
+int main() {
+    struct Handle* h = make_handle(20);
+    if (!h) return 50;                            // 50: make_handle
+    if (handle_value(h) != 20) return 51;         // 51: struct param
+    if (handle_add(h, Double) != 40) return 52;   // 52: struct + enum params
+    if (handle_add(h, Plain) != 20) return 53;    // 53: second enumerator
+    return 42;
+}

@@ -371,9 +371,11 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
                     auto it = defs_.find(e.key);
                     drop = it != defs_.end()
                            && it->second.occurrences.front().tu < cur_tu_;
+                    if (drop) note_drop(it->second.first_node, path, e.name);
                     break;
                 }
                 KeyRecord& rec = defs_[std::move(e.key)];
+                if (rec.occurrences.empty()) rec.first_node = child.get();
                 std::uint32_t idx = 0;
                 while (idx < rec.spellings.size()
                        && rec.spellings[idx] != e.spelling) {
@@ -402,24 +404,64 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
                                && it->second.decl
                                && alias_decls_equivalent(*it->second.decl,
                                                          *e.alias_node);
+                        if (drop) {
+                            note_drop(it->second.first_node, path, e.name);
+                        }
                         break;
                     }
-                    opaque_alias_.emplace(std::move(e.key),
-                                          AliasRec{cur_tu_, e.alias_node});
+                    opaque_alias_.emplace(
+                        std::move(e.key),
+                        AliasRec{cur_tu_, e.alias_node, child.get()});
                     break;
                 }
                 if (merging) {
                     auto it = opaque_.find(e.key);
-                    drop = it != opaque_.end() && it->second < cur_tu_;
+                    drop = it != opaque_.end() && it->second.tu < cur_tu_;
+                    if (drop) note_drop(it->second.first_node, path, e.name);
                     break;
                 }
-                opaque_.emplace(std::move(e.key), cur_tu_);
+                opaque_.emplace(std::move(e.key),
+                                OpaqueRec{cur_tu_, child.get()});
                 break;
             }
         }
         if (merging && !drop) kept.push_back(std::move(child));
     }
     if (merging) scope.children = std::move(kept);
+}
+
+namespace {
+// The nodes a Declaration may be registered from: the entity node, its
+// modifier / template wrappers, its declarator and name, an enum's
+// enumerators. Bodies are skipped — what they declare is not at
+// namespace scope.
+void mark_declaring_nodes(const Node* n, int depth,
+                          std::unordered_set<const Node*>& out) {
+    if (!n) return;
+    out.insert(n);
+    if (depth == 0) return;
+    for (const NodePtr& c : n->children) {
+        if (!c || c->kind == NodeKind::ClassBody || c->kind == NodeKind::Block
+            || c->kind == NodeKind::NamespaceBody) {
+            continue;
+        }
+        mark_declaring_nodes(c.get(), depth - 1, out);
+    }
+}
+}  // namespace
+
+// #1779 / #1759 — TU `cur_tu_` defined this entity too; its copy is being
+// dropped in favour of `kept`, so the declarations `kept` registers are
+// this TU's as well.
+void ProgramMerger::note_drop(const Node* kept, const std::string& path,
+                              std::string_view name) {
+    if (kept && shared_nodes.find(kept) == shared_nodes.end()) {
+        mark_declaring_nodes(kept, 3, shared_nodes);
+    }
+    if (name.empty() || name == "?") return;
+    std::vector<std::uint32_t>& tus = dropped_names[path + std::string(name)];
+    const std::uint32_t tu = cur_tu_ + 1;  // `stamp_tu_index` is 1-based
+    if (std::find(tus.begin(), tus.end(), tu) == tus.end()) tus.push_back(tu);
 }
 
 void ProgramMerger::observe(Node& tu_root, std::string_view tu_path) {

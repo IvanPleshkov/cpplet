@@ -1,0 +1,4 @@
+# #1779 — the argv-flipped twin: TU 3 (the global k / S) BEFORE TU 1.
+--program
+tests/unit/program/aux_1779_global_k.cpp
+tests/unit/program/aux_1779_static_k.cpp

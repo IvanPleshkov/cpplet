@@ -644,6 +644,9 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     Scope* class_scope;
     if (existing) {
         decl = existing;
+        // #1779 — this TU declares the name too (a forward declaration
+        // of, or the definition for, another TU's class).
+        st.note_tu_declares(parent, nm, &sd);
         if (has_body) {
             // Upgrade forward → body: re-point ast_node to the body
             // so member walks / aggregate field enumeration see the
@@ -1163,6 +1166,9 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
             }
         }
         if (prev) {
+            // #1779 — the entity is ONE, but this TU declares its name
+            // too, whichever TU's spelling the Declaration keeps.
+            st.note_tu_declares(parent, nm, &vd);
             if (is_pure_extern_decl) {
                 // Re-declaring what is already declared adds nothing.
                 return;
@@ -2387,6 +2393,7 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
                     && (current->kind == ScopeKind::Global
                         || current->kind == ScopeKind::Namespace)) {
                     alias->tu_local_index = node.tu_index;
+                    st.unnote_tu_declares(alias);
                 }
                 return true;
             }
@@ -2402,14 +2409,23 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
                 && d->introduced_scope) {
                 // Dedup — re-opening `using namespace std;` in
                 // the same scope shouldn't accumulate copies.
-                bool dup = false;
-                for (Scope* s : current->using_directives) {
-                    if (s == d->introduced_scope) { dup = true; break; }
+                // #1759 — under `--program` the directive is TU 1's
+                // even when the global scope is shared: stamp the TU
+                // on the (possibly re-used) entry.
+                std::size_t at = current->using_directives.size();
+                for (std::size_t i = 0; i < current->using_directives.size();
+                     ++i) {
+                    if (current->using_directives[i]
+                        == d->introduced_scope) {
+                        at = i;
+                        break;
+                    }
                 }
-                if (!dup) {
+                if (at == current->using_directives.size()) {
                     current->using_directives.push_back(
                         d->introduced_scope);
                 }
+                st.note_tu_directive(current, at, &node);
                 return true;
             }
         }
@@ -2856,6 +2872,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                             && (d->kind == DeclKind::Function
                                 || d->kind == DeclKind::Variable)) {
                             d->tu_local_index = inner.tu_index;
+                            st.unnote_tu_declares(d);
                         }
                         if (mod_inline) d->is_inline = true;
                         if (mod_constexpr) d->is_constexpr = true;
@@ -2927,6 +2944,8 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         // D7 — the ONE predicate, shared with
                         // merge_program's cross-TU Opaque dedup.
                         if (alias_decls_equivalent(*prev->ast_node, node)) {
+                            // #1779 — this TU declares the name too.
+                            st.note_tu_declares(current, nm, &node);
                             return;
                         }
                         // Same name, different target: ill-formed, but

@@ -80,22 +80,48 @@ struct WalkScratch {
     // that passes a directive-holding scope (under `--program`, EVERY
     // lookup that reaches the merged global scope) allocates nothing.
     std::vector<const Scope*> ud_work;
+    // #1759 — the asking TU, for the per-directive TU stamp
+    // (`Scope::using_directive_tus`); 0 = no TU context, no filter.
+    std::uint32_t tu = 0;
 };
 
 // #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
 // the contract): `--program` merges every TU's declarations into ONE
 // scope tree, so TU 3's unnamed-namespace `helper` shares a bucket with
 // TU 5's. Each is visible only to the TU that wrote it.
+//
+// #1779 / #1759 — and the same merge puts every TU's NAMESPACE-scope
+// names in one bucket: TU 3's `int k()` sat next to nothing of TU 2's
+// and answered TU 2's `k()` over TU 2's own unnamed-namespace `k`; TU 2's
+// `::g` beat TU 1's using-directive nominee `a::g` in TU 1, which never
+// declares `::g`. A declaration whose name the asking TU does not
+// declare in that scope (`Declaration::ns_name_tus`) is another TU's
+// entity: it reaches the asker at link time, through a declaration the
+// asker writes itself, never by name. Same one-sided stand-downs.
 bool visible_in_tu(const Declaration* d, std::uint32_t tu) {
-    return decl_visible_in_tu(d, tu);
+    if (!decl_visible_in_tu(d, tu)) return false;
+    // A declaration WRITTEN in the asking TU is its own, whatever the
+    // set says (a TU-local `static` of the same name took its TU out).
+    return !d || tu == 0 || !d->ns_name_tus || d->ns_name_tus->has(tu)
+           || (d->ast_node && d->ast_node->tu_index == tu);
 }
 
 // True when `bucket` holds at least one declaration `tu` may not see.
 bool has_foreign_tu_local(const std::vector<Declaration*>& bucket,
                           std::uint32_t tu) {
     if (tu == 0) return false;
+    // Every namespace-scope Declaration of one (scope, name) shares ONE
+    // TuSet (a header function redeclared by N TUs is a bucket of N), so
+    // the set is tested once per distinct set, not once per Declaration.
+    const TuSet* passed = nullptr;
     for (const Declaration* d : bucket) {
-        if (!visible_in_tu(d, tu)) return true;
+        if (!decl_visible_in_tu(d, tu)) return true;
+        if (!d || !d->ns_name_tus || d->ns_name_tus == passed) continue;
+        if (d->ns_name_tus->has(tu)) {
+            passed = d->ns_name_tus;
+            continue;
+        }
+        if (!(d->ast_node && d->ast_node->tu_index == tu)) return true;
     }
     return false;
 }
@@ -994,9 +1020,24 @@ bool capture_filtered(const Scope* s) {
 // no parent that is not a namespace (a detached chain) attaches whatever
 // is still pending, so no nominee is dropped. Two nominees declaring the
 // same name land in one union — the ambiguity of /6 stays visible.
+// #1759 — a directive another TU wrote in a scope `--program` shares
+// nominates nothing for the asking TU.
+void push_tu_directives(const Scope* t, std::uint32_t tu,
+                        std::vector<const Scope*>& work) {
+    const std::size_t n = t->using_directives.size();
+    const std::size_t stamped = t->using_directive_tus.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (tu != 0 && i < stamped && !t->using_directive_tus[i].has(tu)) {
+            continue;
+        }
+        work.push_back(t->using_directives[i]);
+    }
+}
+
 void collect_using_nominees(const Scope* t, WalkScratch& scratch) {
     std::vector<const Scope*>& work = scratch.ud_work;
-    work.assign(t->using_directives.begin(), t->using_directives.end());
+    work.clear();
+    push_tu_directives(t, scratch.tu, work);
     while (!work.empty()) {
         const Scope* n = work.back();
         work.pop_back();
@@ -1007,7 +1048,7 @@ void collect_using_nominees(const Scope* t, WalkScratch& scratch) {
         }
         scratch.ud_seen.push_back(n);
         scratch.ud_pending.push_back(n);
-        for (const Scope* m : n->using_directives) work.push_back(m);
+        push_tu_directives(n, scratch.tu, work);
     }
 }
 
@@ -1068,6 +1109,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
     LambdaEdgeWalk edge;
     scratch.ud_pending.clear();
     scratch.ud_seen.clear();
+    scratch.tu = tu;
     for (const Scope* s = from; s != nullptr; s = edge.next(s)) {
         const auto* direct = s->find_direct(name);
         if (edge.skips(s)) continue;

@@ -79,6 +79,10 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
         if (ast_node && scope_inside_unnamed_namespace(owning_scope)) {
             d->tu_local_index = ast_node->tu_index;
         }
+        if (track_tu_names_ && d->tu_local_index == 0
+            && kind != DeclKind::Namespace) {
+            d->ns_name_tus = note_tu_declares(owning_scope, name, ast_node);
+        }
     }
     Declaration* raw = d.get();
     if (owning_scope) {
@@ -86,6 +90,69 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
     }
     decls_.push_back(std::move(d));
     return raw;
+}
+
+const TuSet* SymbolTable::note_tu_declares(Scope* s, std::string_view name,
+                                          const Node* node) {
+    if (!track_tu_names_ || !s) return nullptr;
+    if (s->kind != ScopeKind::Global && s->kind != ScopeKind::Namespace) {
+        return nullptr;
+    }
+    // An unnamed namespace's members are TU-local already (#798's
+    // `tu_local_index`); their scope is never shared by name.
+    if (scope_inside_unnamed_namespace(s)) return nullptr;
+    auto& names = ns_name_tus_[s];
+    auto found = names.find(std::string(name));
+    if (found == names.end()) {
+        found = names.emplace(std::string(name), TuSet{}).first;
+        // First sight of the name here: fold in the TUs whose copy of a
+        // definition of it the merge dropped. The key spells the scope
+        // the way the merger's walk does (`a::b::` + name).
+        if (!tu_dropped_names_.empty()) {
+            std::vector<std::string_view> path;
+            for (const Scope* p = s; p && p->kind == ScopeKind::Namespace;
+                 p = p->parent) {
+                path.push_back(p->name);
+            }
+            std::string key;
+            for (auto it = path.rbegin(); it != path.rend(); ++it) {
+                key += *it;
+                key += "::";
+            }
+            key += name;
+            auto d = tu_dropped_names_.find(key);
+            if (d != tu_dropped_names_.end()) {
+                for (std::uint32_t tu : d->second) found->second.add(tu);
+            }
+        }
+    }
+    TuSet& set = found->second;
+    const bool shared = !node || tu_shared_nodes_.count(node) != 0;
+    set.add(shared ? 0 : node->tu_index);
+    return &set;
+}
+
+void SymbolTable::unnote_tu_declares(Declaration* d) {
+    if (!d || !d->ns_name_tus || !d->ast_node) return;
+    // The set lives in `ns_name_tus_`, which this table owns.
+    const_cast<TuSet*>(d->ns_name_tus)->remove(d->ast_node->tu_index);
+    d->ns_name_tus = nullptr;
+}
+
+void SymbolTable::note_tu_directive(Scope* s, std::size_t index,
+                                    const Node* node) {
+    if (!track_tu_names_ || !s || index >= s->using_directives.size()) return;
+    if (s->kind != ScopeKind::Global && s->kind != ScopeKind::Namespace) {
+        return;
+    }
+    // Earlier directives filed without a stamp (tracking was off) read
+    // as "every TU" — pad them explicitly so `index` lines up.
+    while (s->using_directive_tus.size() <= index) {
+        TuSet every;
+        every.all = s->using_directive_tus.size() < index;
+        s->using_directive_tus.push_back(std::move(every));
+    }
+    s->using_directive_tus[index].add(node ? node->tu_index : 0);
 }
 
 Scope* SymbolTable::clone_scope(const Scope& src, Scope* parent,

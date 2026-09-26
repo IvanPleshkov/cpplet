@@ -179,6 +179,21 @@ Consequences and deliberate edges:
   without initializers) never conflict and pass through untouched;
 - TU-local entities — `static` definitions, anonymous-namespace
   contents — never participate: each TU keeps its own;
+- a merged tree is ONE scope tree, but name lookup stays per TU
+  (#1779 / #1759): the initial scope build notes, for every name in a
+  shared namespace scope, which TUs declare it
+  (`Declaration::ns_name_tus`, filled by `SymbolTable::note_tu_declares`
+  — `make_declaration` plus every scope_builder site that folds a
+  redeclaration into an existing Declaration), and lookup hides a
+  declaration from a TU that does not declare its name — another TU's
+  `::k` is a link-time definition of a `k` the asker declares, never a
+  declaration in the asker's scope. A definition this merge dropped
+  still counts for its TU: the merger hands over the kept nodes of
+  every deduplicated key (declared by all TUs) and the dropped
+  `<path>::<name>` pairs. A namespace-scope `using namespace` is
+  stamped with its TU the same way (`Scope::using_directive_tus`).
+  Everything unstamped — single-TU runs, declarations synthesised after
+  the scope build — stands down;
 - named namespaces merge recursively (their members are the entities,
   keyed under the namespace path); the namespace node itself never
   conflicts;

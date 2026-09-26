@@ -1,0 +1,13 @@
+// #1759 — under `--program` TU 1's unqualified `g()` (aux_1759_directive.cpp,
+// under `using namespace a;`) bound THIS TU's global `::g`, which TU 1
+// never declares: the prefix exited 82 in either argv order, clang 42.
+// And TU 1's file-scope directive must not reach this TU either: here
+// `g()` is `::g` alone, not ambiguous with `a::g`.
+#include "aux_1759_ns_g.h"
+int g() { return 41; }
+int t1();
+int main() {
+    if (t1() != 1) return 50;  // TU 1: a::g through its own directive
+    if (g() != 41) return 51;  // this TU: ::g, no directive here
+    return 42;
+}

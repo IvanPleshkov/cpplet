@@ -1,0 +1,39 @@
+// w1-r2 — elaborated-type-specifiers at the start of every kind of
+// parenthesised slot: function-pointer, qualified, cv-qualified reference,
+// lambda and generic-lambda parameters, a C cast, a for-init, sizeof /
+// alignof, a catch clause. Before the fix a `struct` / `enum` class-key in
+// a paren stayed a raw token (by_ref was never declared).
+namespace ns { struct T { int v; }; enum class K { A = 3, B = 9 }; }
+struct S { int a; };
+enum E { E0, E1 = 5 };
+int take_fp(int (*fp)(struct S*), struct S* s) { return fp(s); }
+int getA(struct S* s) { return s->a; }
+int qual(struct ns::T* t) { return t->v; }
+int qual2(enum ns::K k) { return (int)k; }
+int by_ref(struct S& s, const struct S& c) { return s.a + c.a; }
+template <class F> int call(F f, struct S* s) { return f(s); }
+int main() {
+    S s{4};
+    void* vp = &s;
+    struct S* sp = (struct S*)vp;                          // C cast
+    if (sp->a != 4) return 50;
+    if (take_fp(getA, &s) != 4) return 51;                 // fn-pointer param with elaborated
+    ns::T t{7};
+    if (qual(&t) != 7) return 52;                          // qualified elaborated param
+    if (qual2(ns::K::B) != 9) return 53;
+    if (by_ref(s, s) != 8) return 54;
+    auto lam = [](struct S* p, enum E e) { return p->a + e; };
+    if (lam(&s, E1) != 9) return 55;                       // lambda params
+    if (call([](struct S* p) { return p->a * 2; }, &s) != 8) return 56;
+    int n = 0;
+    for (struct S* p = &s; p; p = nullptr) n += p->a;      // for-init
+    if (n != 4) return 57;
+    if (sizeof(struct S) != sizeof(int)) return 58;
+    if (alignof(struct S) != alignof(int)) return 59;
+    enum E e = (enum E)5;
+    if (e != E1) return 60;
+    try { throw S{3}; } catch (struct S& c) { if (c.a != 3) return 61; }
+    struct S* arr[2] = {&s, nullptr};
+    if (arr[0]->a != 4) return 62;
+    return 42;
+}

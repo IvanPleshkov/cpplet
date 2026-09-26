@@ -23,7 +23,12 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override {
         return kid == KeywordId::Class
             || kid == KeywordId::Struct
-            || kid == KeywordId::Union;
+            || kid == KeywordId::Union
+            // w1-r2 — `enum E e` is the same elaborated-type-specifier
+            // ([dcl.type.elab]/1 `enum nested-name-specifier(opt)
+            // identifier`); `enum class` / `enum E : T` / `enum E { … }`
+            // / `enum E;` are refused below exactly like the class forms.
+            || kid == KeywordId::Enum;
     }
     // Allowed parents cover declaration-style contexts where C-style
     // elaborated-type-specifiers naturally show up:
@@ -32,21 +37,26 @@ public:
     //   * ClassBody — `struct Tag member;` as a field type.
     //   * ParamList — `void f(struct Tag p)` after the param list
     //     has been built.
-    // ParenGroup is intentionally excluded: `sizeof(struct Tag)` /
-    // `alignof(struct Tag)` / cast arguments go through their own
-    // rules with the bare class-key preserved, and folding the
-    // elaborated spec there leaves the surrounding paren in a
-    // tombstone-laden shape that crashes downstream rules. Function-
-    // declaration paths handle the elaborated spec through the
-    // ParamList path instead (the param-list rule's pre-fold sees
-    // the still-raw paren; but the elab rule doesn't fire there —
-    // it fires on the ParamList post-fold).
+    //   * ParenGroup — a function declarator's still-raw parameter
+    //     paren, `int get(struct W* w)` (w1-r2). This rule is
+    //     SKELETON-ONLY (spike_rules.cpp) and the skeleton runs before
+    //     any ParamList exists, so the ParamList arm above never
+    //     fires: the leftover class-key made `param-list` bail (its
+    //     first child was a TokenKw, not a type), `W * w` folded as a
+    //     BinaryOp and the declaration stayed loose tokens — the TU
+    //     never declared `get` at all. Inside a paren the rule fires
+    //     only at the START of a comma-separated slot, the one place a
+    //     type-specifier can begin there (`f(struct W* p, enum E e)`,
+    //     `sizeof(struct W)`, `(struct W*)q`), and folds only the
+    //     class-key away, so the paren has exactly the shape
+    //     `f(W* p, E e)` has.
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root
             || k == NodeKind::NamespaceBody
             || k == NodeKind::Block
             || k == NodeKind::ClassBody
-            || k == NodeKind::ParamList;
+            || k == NodeKind::ParamList
+            || k == NodeKind::ParenGroup;
     }
     std::size_t lookforward() const override { return 8; }
     RuleResult apply(Node& p, std::size_t i) const override {
@@ -54,7 +64,23 @@ public:
         if (!kw || kw->kind != NodeKind::TokenKw) return {};
         if (kw->keyword_id != KeywordId::Class
             && kw->keyword_id != KeywordId::Struct
-            && kw->keyword_id != KeywordId::Union) return {};
+            && kw->keyword_id != KeywordId::Union
+            && kw->keyword_id != KeywordId::Enum) return {};
+        const bool in_paren = p.kind == NodeKind::ParenGroup;
+        // In a paren: only at the start of a slot (see
+        // accepts_parent_kind), after the slot's leading cv-qualifiers
+        // or attributes (`const struct S& c`, `[[maybe_unused]] enum E`).
+        if (in_paren) {
+            for (long k = -1; static_cast<long>(i) + k >= 0; --k) {
+                const Node* b = peek(p, i, k);
+                if (!b || is_punct(b, PunctuatorId::Comma)) break;
+                if (is_kw(b, KeywordId::Const) || is_kw(b, KeywordId::Volatile)
+                    || b->kind == NodeKind::AttributeList) {
+                    continue;
+                }
+                return {};
+            }
+        }
         const Node* name = peek(p, i, 1);
         if (!name) return {};
         if (name->kind != NodeKind::NameRef
@@ -93,6 +119,8 @@ public:
         // template arg, …) is a type-spec context and we collapse.
         if (after) {
             if (after->kind == NodeKind::ClassBody) return {};
+            // `enum E { … }` before enum-decl folded it.
+            if (after->kind == NodeKind::Block) return {};
             if (is_punct(after, PunctuatorId::Semicolon)) return {};
             if (is_punct(after, PunctuatorId::Colon)) return {};
             if (after->kind == NodeKind::BaseSpec
@@ -119,7 +147,11 @@ public:
         if (i > 0) {
             const Node* before = peek(p, i, -1);
             if (is_punct(before, PunctuatorId::Less)) return {};
-            if (is_punct(before, PunctuatorId::Comma)) return {};
+            // A comma in a PAREN separates parameters (the slot-start
+            // rule above); elsewhere it is a template-parameter list.
+            if (!in_paren && is_punct(before, PunctuatorId::Comma)) {
+                return {};
+            }
             if (is_kw(before, KeywordId::Friend)) return {};
             // `enum class Name` / `enum struct Name` — the `class` /
             // `struct` here is part of the enum-key, not an

@@ -1,0 +1,39 @@
+// w1-r2 — an elaborated-type-specifier in a PARAMETER ([dcl.type.elab]):
+// `int get(struct W* w)` with W not yet declared is the first declaration
+// of W; before the fix the class-key stayed a raw token in the parameter
+// paren, the declaration never folded and `get` was never declared. Also
+// `enum E e` (which folded nowhere), a later slot, an unnamed parameter, a
+// block-scope and a return-type use, and a class named ONLY by an
+// elaborated-type-specifier (Z, never defined).
+enum Color { Red, Green = 7 };
+
+int get(struct W* w);
+int two(int a, struct W* w, enum Color c);
+int unnamed(struct W*, enum Color) { return 5; }
+int only_named(struct Z* z) { return 9; }
+struct V* make_v() { return nullptr; }
+int col(enum Color c) { return c == Green ? 3 : 4; }
+int size_of_s() {
+    struct S { int a; int b; };
+    return sizeof(struct S) == 2 * sizeof(int) ? 6 : 0;
+}
+
+struct W { int v; };
+struct V { int u; };
+int get(W* w) { return w ? w->v : 2; }
+int two(int a, W* w, Color c) { return a + (w ? 100 : 0) + c; }
+
+int main() {
+    struct W* p = nullptr;
+    if (get(p) != 2) return 50;                 // 50: struct-param call
+    W w{11};
+    if (get(&w) != 11) return 51;               // 51: the same get, defined later
+    if (two(1, nullptr, Green) != 8) return 52; // 52: struct + enum in later slots
+    if (unnamed(nullptr, Red) != 5) return 53;  // 53: unnamed elaborated params
+    if (only_named(nullptr) != 9) return 54;    // 54: never-defined elaborated class
+    if (make_v() != nullptr) return 55;         // 55: elaborated return type
+    enum Color c = Green;
+    if (col(c) != 3) return 56;                 // 56: enum param + block-scope enum
+    if (size_of_s() != 6) return 57;            // 57: sizeof(struct S)
+    return 42;
+}

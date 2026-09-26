@@ -1,0 +1,17 @@
+// #1779 — under `--program` an unqualified name in this TU must find
+// this TU's own unnamed-namespace `k` / `S`, never TU 3's GLOBAL `k` /
+// `S` (aux_1779_global_k.cpp): this TU does not declare `::k` or `::S`,
+// so TU 3's entities are not visible here by name ([basic.lookup]/1).
+// And TU 1's `k()` (aux_1779_static_k.cpp) must keep its own `static k`
+// whatever the argv order — the `_flipped` twin lists TU 3 first.
+// The prefix exited 133 / 77 (and 95 / 151 with `S`); clang 42.
+namespace { int k() { return 2; } struct S { int v = 4; }; }
+int d1(); int d3();
+int main() {
+    S s;
+    if (d1() != 1) return 50;   // TU 1's own static k
+    if (k() != 2) return 51;    // this TU's unnamed-namespace k
+    if (s.v != 4) return 52;    // this TU's unnamed-namespace S
+    if (d3() != 12) return 53;  // TU 3's ::k (3) + ::S (9)
+    return 42;
+}

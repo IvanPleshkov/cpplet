@@ -2,15 +2,16 @@
 // because the elaborated-type-specifier rule fired inside the
 // sizeof's argument paren, leaving the surrounding ParenGroup
 // in a tombstone-laden shape that downstream rules misread. The
-// fix excludes ParenGroup from the rule's `accepts_parent_kind`,
-// so the class-key `struct` stays put inside the paren and the
-// sizeof rule sees the canonical raw shape.
+// first fix excluded ParenGroup from the rule's
+// `accepts_parent_kind`, which left the whole declaration as loose
+// tokens (the golden pinned that). w1-r2 lets the rule fire at the
+// START of a paren slot (parameters: `int get(struct W* w)`), so
+// the class-key folds away and the paren reads `sizeof(Probe)`:
+// the golden now pins a folded `VarDecl` with a `SizeofExpr`, and
+// still no crash.
 //
-// We don't try to evaluate sizeof (cpplet's tree-interp doesn't
-// realise sizeof-of-class) — this is a parser-only test. The
-// expected AST shows the `(struct Probe)` paren-group with its
-// TokenKw still present, which is exactly what downstream
-// sizeof / cast rules expect.
+// We don't try to evaluate sizeof here — this is a parser-only test
+// (tests/unit/tree_interp/elaborated_type_specifier_param runs one).
 
 struct Probe { int field; };
 

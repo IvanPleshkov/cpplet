@@ -1,0 +1,3 @@
+# w1-r2 — TU 2 defines the handle; this .in is TU 1.
+--program
+tests/unit/program/aux_w1r2_handle_impl.cpp

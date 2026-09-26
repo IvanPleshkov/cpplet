@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "parser/ast.h"
@@ -72,8 +73,27 @@ public:
     // is left an empty Root the caller may release.
     void merge_into(Node& program_root, Node& tu_root);
 
+    // #1779 / #1759 — what the drops erased: a definition dropped from
+    // TU k because an earlier TU holds its key is STILL declared by TU k,
+    // and name lookup from TU k must find the kept copy
+    // (SymbolTable::begin_tu_name_tracking). Two records, because a
+    // Declaration can come from the kept node itself or from a node a
+    // pre-scope pass wrapped around it:
+    //   - `shared_nodes`: the kept node and its declaring descendants
+    //     (wrappers, declarator, enumerators — not bodies) of every key
+    //     some later TU dropped; a name registered from one of them is
+    //     declared by every TU;
+    //   - `dropped_names`: `<namespace path>::<name>` -> the dropped
+    //     TUs' `tu_index` values (1-based, as `stamp_tu_index` writes).
+    // Both are complete after the last `merge_into`; the caller moves
+    // them out.
+    std::unordered_set<const Node*> shared_nodes;
+    std::unordered_map<std::string, std::vector<std::uint32_t>> dropped_names;
+
 private:
     enum class Mode { Observe, Merge };
+    void note_drop(const Node* kept, const std::string& path,
+                   std::string_view name);
     void walk_scope(Node& scope, const std::string& path, Mode mode);
 
     // One observation of a keyed definition: which TU held it, which of
@@ -100,13 +120,18 @@ private:
         std::vector<std::string> spellings;   // distinct, first-seen order
         std::vector<Occurrence> occurrences;  // TU-ascending
         std::string name;                     // for the diagnostic
+        const Node* first_node = nullptr;     // the kept definition
     };
     std::unordered_map<std::string, KeyRecord> defs_;
     // Bucket B — identical-only dedup (enums, aliases, typedefs,
     // concepts, whose decl-vs-def split the parse tree can't pin): the
     // key IS the full spelling, so a differing sibling never collides
     // and nothing here ever diagnoses. Value = first observing TU.
-    std::unordered_map<std::string, std::uint32_t> opaque_;
+    struct OpaqueRec {
+        std::uint32_t tu = 0;
+        const Node* first_node = nullptr;  // the kept declaration
+    };
+    std::unordered_map<std::string, OpaqueRec> opaque_;
     // D7 (C-5, docs/design/consolidation/dups.md item 7) — aliases and
     // typedefs left bucket B's spelling key: two TUs spelling the SAME
     // type differently (`using P = Cell*;` vs `using P = ::Cell *;`)
@@ -123,6 +148,7 @@ private:
     struct AliasRec {
         std::uint32_t tu = 0;
         const Node* decl = nullptr;
+        const Node* first_node = nullptr;  // the kept top-level child
     };
     std::unordered_map<std::string, AliasRec> opaque_alias_;
 

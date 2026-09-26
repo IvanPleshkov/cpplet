@@ -11,6 +11,7 @@
 
 struct Node;
 struct Scope;
+struct TuSet;
 class SymbolTable;
 
 // What category a declaration falls into for lookup purposes. This is the
@@ -79,6 +80,15 @@ struct Declaration {
     // Scope this declaration *introduces* (namespace body, class body,
     // function body, ...). null for declarations that don't open a scope.
     Scope* introduced_scope = nullptr;
+
+    // #1779 / #1759 — for a NAMESPACE-scope declaration registered by the
+    // initial scope build of a `--program` link: the TUs that declare
+    // this NAME in this scope (SymbolTable-owned, shared by every
+    // Declaration of the bucket). Lookup from TU t hides this
+    // declaration when t is not in the set: it then belongs to other TUs
+    // only, and reaches TU t at link time, never by name. Null (every
+    // single-TU run, every later-synthesised declaration) = no filter.
+    const TuSet* ns_name_tus = nullptr;
 
     // #798 — TU-locality under `--program`. Nonzero means "this name is
     // visible ONLY to translation unit N" (N = `NodePayload::tu_index`):
@@ -350,7 +360,7 @@ void remap_declaration_links(Declaration& d, const Declaration& src,
     // own src/ lays the struct out over its own std/, so the number
     // means nothing there and the check is compiled out.
 #if defined(__clang__) || defined(__GNUC__)
-    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 384,
+    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 392,
                   "Declaration changed: map its new link fields in "
                   "remap_declaration_links, then update this size");
 #endif
