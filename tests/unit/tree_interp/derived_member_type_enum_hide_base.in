@@ -1,0 +1,24 @@
+// #1757 family — a derived class's own member TYPE alias and enumerator hide
+// the base's same-named ones inside member bodies ([class.member.lookup]);
+// prefix: `sizeof(T)` saw {D::T, B::T} and Placeholdered. Checks from 50.
+struct B { using T = int; static int s; enum E { k = 1 }; int f() { return 1; } };
+int B::s = 5;
+struct D : B {
+    using T = long;
+    enum E { k = 40 };
+    T big() { return sizeof(T); }
+    int g() { return s + k + f(); }
+};
+template<class U> struct TB { U x = 1; int h() { return 2; } };
+template<class U> struct TD : TB<U> {
+    int h() { return 20; }
+    int g() { return this->x + h() + TB<U>::h(); }
+};
+int main() {
+    D d;
+    if (d.big() != 8) return 50;
+    if (d.g() != 46) return 51;
+    TD<int> t;
+    if (t.g() != 23) return 52;
+    return 42;
+}

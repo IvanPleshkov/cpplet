@@ -1,0 +1,75 @@
+// w2-r2 (#1757 follow-up) — a using-declaration of a CLASS-TEMPLATE
+// base's member function brings the base INSTANCE's whole overload set
+// into the derived class's own lookup set, next to the derived class's
+// own overloads ([namespace.udecl]/15: a derived member with the same
+// signature hides the using-introduced one; different signatures
+// coexist). The derived set is the whole answer of unqualified lookup
+// ([class.member.lookup]/4-5), so an entry that stood for the PRIMARY
+// template's `f` alone left `f(7)` binding the derived `f(double)`.
+
+// 1: dependent base, both base overloads reached, one hidden by signature
+template<class T> struct B1 { int f(int) { return 40; } int f(double) { return 1; } };
+template<class T> struct D1 : B1<T> {
+    using B1<T>::f;
+    int f(double) { return 2; }
+    int g() { return f(7) + f(1.5); }            // 40 + 2
+};
+
+// 2: dependent base, derived overload of a different signature
+template<class T> struct B2 { int f(double) { return 40; } int f(int, int) { return 1; } };
+template<class T> struct D2 : B2<T> {
+    using B2<T>::f;
+    int f(const char*) { return 2; }
+    int g() { return f(1.5) + f("s"); }          // 40 + 2
+};
+
+// 3: non-dependent template-id base (`Base<int>`), const char* twin
+template<class T> struct B3 { int f(double) { return 40; } };
+struct D3 : B3<int> {
+    using B3<int>::f;
+    int f(const char*) { return 2; }
+    int g() { return f(1.5); }                   // 40
+};
+
+// 4: base named through a member alias
+template<class T> struct B4 { int f(double) { return 40; } };
+template<class T> struct D4 : B4<T> {
+    using B = B4<T>;
+    using B::f;
+    int f(const char*) { return 2; }
+    int g() { return f(1.5); }                   // 40
+};
+
+// 5: non-dependent base, SAME signature — the derived f(int) hides
+template<class T> struct B5 { int f(int) { return 3; } int f(const char*) { return 30; } };
+struct D5 : B5<int> {
+    using B5<int>::f;
+    int f(int) { return 12; }
+    int g() { return f(1) + f("s"); }            // 12 + 30
+};
+
+// 6: static member functions
+template<class T> struct B6 { static int s(int) { return 40; } };
+template<class T> struct D6 : B6<T> {
+    using B6<T>::s;
+    static int s(const char*) { return 2; }
+    int g() { return s(7) + s("x"); }            // 40 + 2
+};
+
+// 7: one level down — R7 inherits D7<int>, whose own set (the using-
+//    declaration + f(double)) hides B7's `f`: the base walk must read the
+//    using-declared entries as B7<int>'s overload set too
+template<class T> struct B7 { int f(int) { return 40; } int f(double) { return 1; } };
+template<class T> struct D7 : B7<T> { using B7<T>::f; int f(double) { return 2; } };
+struct R7 : D7<int> { int g() { return f(7) + f(1.5); } };   // 40 + 2
+
+int main() {
+    D1<int> d1; if (d1.g() != 42) return 50;
+    D2<int> d2; if (d2.g() != 42) return 51;
+    D3 d3;      if (d3.g() != 40) return 52;
+    D4<int> d4; if (d4.g() != 40) return 53;
+    D5 d5;      if (d5.g() != 42) return 54;
+    D6<int> d6; if (d6.g() != 42) return 55;
+    R7 r7;      if (r7.g() != 42) return 56;
+    return 42;
+}

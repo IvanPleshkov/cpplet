@@ -1,0 +1,28 @@
+// #1728 — [class.pre]/2 + [class.member.lookup]: a class's own name is
+// declared in its own scope (the injected-class-name), so a base's
+// member of that name — here a member ALIAS of a class-template
+// instance base — is hidden, both in a member declaration's type and
+// inside a member body. cpplet let `TB<int>::Holder` (= long) win, so
+// `Holder* nx` became a `long*`.
+template<class T> struct TB { using Holder = long; using Other = int; };
+struct Holder : TB<int> {
+    int h;
+    Holder(int a) : h(a) {}
+    Holder* nx = nullptr;
+    int twice() { Holder* self = this; return self->h * 2; }
+    Other o = 3;                                   // non-hidden alias still inherited
+};
+
+struct Base { using Derived = long; };
+struct Derived : Base { int k = 42; Derived* self = nullptr; };  // non-template twin
+
+int main() {
+    Holder a(1), b(2);
+    a.nx = &b;
+    if (a.nx->h != 2) return 50;       // 50: member-declaration type is the class
+    if (b.twice() != 4) return 51;     // 51: same name inside a member body
+    if (a.o != 3) return 52;           // 52: an inherited alias still found
+    Derived d; d.self = &d;
+    if (d.self->k != 42) return 53;    // 53: non-template base twin
+    return 42;
+}

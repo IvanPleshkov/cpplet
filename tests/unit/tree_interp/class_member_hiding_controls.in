@@ -1,0 +1,29 @@
+// #1757 controls — what class-scope hiding must NOT break.
+// A derived f(int) hides EVERY base f ([class.member.lookup]); a
+// using-declaration re-introduces the base's set next to the own one;
+// a hidden member FUNCTION; a non-template base's injected-class-name
+// inside the derived.
+struct A { int f(double) { return 1; } int m() { return 5; } };
+struct E : A { int f(int) { return 42; } int g() { return f(2.5); } };
+struct U : A { using A::f; int f(int) { return 7; } int g() { return f(2.5) + f(1); } };
+struct R : A { int m() { return 6; } int g() { return m() + A::m(); } };
+
+struct TB { int v = 42; };
+struct F : TB { int g() { TB* p = this; return p->v; } };
+
+struct P { int x = 3; };
+struct Q : P { using P::x; int g() { return x; } };
+
+int main() {
+    E e;
+    if (e.g() != 42) return 50;   // 50: E::f(int) hides A::f(double), 2.5 -> 2
+    U u;
+    if (u.g() != 8) return 51;    // 51: using A::f brings f(double) back: 1 + 7
+    R r;
+    if (r.g() != 11) return 52;   // 52: hidden member function, qualified base call
+    F f;
+    if (f.g() != 42) return 53;   // 53: base's injected-class-name in the derived
+    Q q;
+    if (q.g() != 3) return 54;    // 54: using-declaration of a data member
+    return 42;
+}

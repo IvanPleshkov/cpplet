@@ -673,6 +673,62 @@ void append_denoted_entries(const Scope* s, const Declaration* owner,
     out.push_back(d);
 }
 
+// w2-r2 — the FUNCTION half of the c3-r3 rule. A using-declaration
+// naming a member function of a class-template base (`using
+// Base<T>::f;`, `using Base<int>::f;`) is registered by scope_builder
+// with the PRIMARY's entries — no instance exists at scope-build time
+// — so the class's own set holds the primary's `f`s, which the
+// overload machinery cannot bind in an instance context. Before #1757
+// that was invisible: walk_chain unioned the bases in unconditionally,
+// and the base INSTANCE's overload set arrived that way. Now that the
+// own set is the whole answer whenever it is non-empty
+// ([class.member.lookup]/4-5), the using-declaration's entries must
+// denote the instance's overload set themselves — else `f(7)` in
+// `using Base<T>::f; int f(double);` silently binds the derived
+// `f(double)`. Unlike the data-member mapping these are APPENDED AFTER
+// the class's own entries, never spliced into the using-declaration's
+// slot: [namespace.udecl]/15 — a derived member with the same
+// signature hides the using-introduced one — is read by position
+// (overload.cpp's same-signature dedup keeps the FIRST; see the c3-r3
+// note on `may_denote_other_entry`), so the derived declarations must
+// stay ahead of the instance's. `own` is the scope's direct bucket;
+// each instance entry is appended once.
+bool is_using_primary_function_entry(const Scope* s,
+                                     const Declaration* owner,
+                                     const Declaration* d) {
+    return d && owner && !owner->bases.empty()
+           && d->kind == DeclKind::Function
+           && d->owning_scope != s
+           && scope_pred::is_class(d->owning_scope)
+           && scope_pred::is_template_params(d->owning_scope->parent);
+}
+
+void append_using_function_instances(const Scope* s,
+                                     const Declaration* owner,
+                                     const std::vector<Declaration*>& own,
+                                     std::vector<Declaration*>& out) {
+    const Scope* mapped_from = nullptr;
+    for (Declaration* d : own) {
+        if (!is_using_primary_function_entry(s, owner, d)) continue;
+        // Every entry of one using-declaration maps to the same
+        // instance bucket; map each distinct primary class once.
+        if (d->owning_scope == mapped_from) continue;
+        std::vector<Declaration*> mapped;
+        std::unordered_set<const Declaration*> mseen;
+        if (!map_using_primary_member_to_instance(owner, d, mapped, mseen)) {
+            continue;
+        }
+        mapped_from = d->owning_scope;
+        for (Declaration* e : mapped) {
+            bool dup = false;
+            for (Declaration* q : out) {
+                if (q == e) { dup = true; break; }
+            }
+            if (!dup) out.push_back(e);
+        }
+    }
+}
+
 // Walk the (transitive) public bases of a Class scope's `owning_decl`,
 // collecting any direct hits for `name` from each base's class scope.
 // `out` is appended in declaration order. `seen` guards against
@@ -698,6 +754,8 @@ void collect_from_bases(const Declaration* cls,
         // the loop instead would flag the second member of a plain
         // inherited overload set exactly like a diamond conflict (#386).
         const bool prior_path_hit = !out.empty();
+        // Whether `base` itself declares `name` (#1757, used below).
+        bool base_declares = base->name == name;
         if (Scope* base_scope = base->introduced_scope) {
             // A class-template base (`struct TD : TBase<int>`) is
             // recorded as the PRIMARY template's Declaration
@@ -741,6 +799,13 @@ void collect_from_bases(const Declaration* cls,
                 }
             }
             if (const auto* hit = base_scope->find_direct(name)) {
+                for (const Declaration* d : *hit) {
+                    if (d && !is_invisible_dtor_entry(d)
+                        && !is_inherited_invisible_ctor_entry(d)) {
+                        base_declares = true;
+                        break;
+                    }
+                }
                 // c3-r3 — each entry as the entity it denotes
                 // (append_denoted_entries, the rule the direct union
                 // applies too); the owner is the class whose scope
@@ -756,6 +821,13 @@ void collect_from_bases(const Declaration* cls,
                     }
                     append_denoted_entries(base_scope, owner, d, denoted);
                 }
+                // w2-r2 — a using-declared member FUNCTION of this
+                // base's own class-template base denotes that base
+                // instance's overload set, after the base's own entries
+                // (append_using_function_instances): the descent below
+                // is cut now that this base declares the name.
+                append_using_function_instances(base_scope, owner, *hit,
+                                                denoted);
                 for (Declaration* d : denoted) {
                     // #1192 — the base's own constructors are not
                     // inherited names (see the predicate above). The
@@ -781,7 +853,19 @@ void collect_from_bases(const Declaration* cls,
                 }
             }
         }
-        collect_from_bases(base, name, out, seen, ambiguous);
+        // #1757 — [class.member.lookup]/5, one level down: a base that
+        // declares the name itself hides its OWN bases' members of that
+        // name, exactly as the start class does in `walk_chain`. Before,
+        // `struct C : B` with `B::x` hiding `A::x` collected BOTH, and
+        // the snapshot rule above (a prior path HAD contributed — B's
+        // own `x`) flagged the pair ambiguous. "Declares" is read
+        // before any filter: a data member of a class-template PRIMARY
+        // is not contributed (see above) but still hides; a ctor / dtor
+        // entry is not a name; the injected-class-name is ([class.pre]
+        // /2) and is not in `by_name`, so the base's own name counts.
+        if (!base_declares) {
+            collect_from_bases(base, name, out, seen, ambiguous);
+        }
     }
 }
 
@@ -1162,6 +1246,13 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                 }
             }
         }
+        // w2-r2 — the using-declared member FUNCTIONS of a
+        // class-template base, as the base instance's overload set,
+        // after every own entry (append_using_function_instances).
+        if (direct) {
+            append_using_function_instances(s, s->owning_decl, *direct,
+                                            scratch.uni);
+        }
         if (inject_candidate) {
             Declaration* cls = const_cast<Declaration*>(s->owning_decl);
             bool dup = false;
@@ -1181,17 +1272,33 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                 if (!dup) scratch.uni.push_back(d);
             }
         }
-        if (has_bases) {
-            const std::size_t before = scratch.uni.size();
+        // #1757 / #1728 — [class.member.lookup]/4-5: the lookup set of
+        // a class for a name is the class's OWN declarations whenever
+        // it has any; the bases are merged ONLY when it has none. That
+        // is the rule the qualified step of `lookup()` (`D::x`) already
+        // applies (bases only on a `find_direct` miss); this arm used
+        // to union the bases in regardless, so a derived data member
+        // `x` used inside a member body answered {D::x, B::x} — two
+        // candidates, a Placeholder — while a derived member FUNCTION
+        // survived only because overload.cpp's same-signature dedup
+        // keeps the first. The class's own name is always one of its
+        // own declarations too — the injected-class-name
+        // ([class.pre]/2) — even at `s == from`, where it is not put
+        // into the set (see `inject_candidate`) and the walk reaches
+        // the same entity one scope further out: the bases must not be
+        // consulted for it either, or a base's member alias of that
+        // name (`TB<int>::Holder` in `struct Holder : TB<int>`) beats
+        // the class itself.
+        const bool own_scope_declares =
+            !scratch.uni.empty()
+            || (scope_pred::is_class(s) && s->owning_decl
+                && s->owning_decl->name == name);
+        if (has_bases && !own_scope_declares) {
             std::unordered_set<const Declaration*> seen;
             bool base_ambiguous = false;
             collect_from_bases(s->owning_decl, name, scratch.uni,
                                 seen, base_ambiguous);
-            // Ambiguity rule: the class's own direct hit always
-            // wins over inherited ones (a derived member hides a
-            // base member). Only flag ambiguous when no own member
-            // was present AND distinct base paths disagreed.
-            if (before == 0 && base_ambiguous) ambiguous_out = true;
+            if (base_ambiguous) ambiguous_out = true;
         }
         // Same invisibility rule for the union path — a base class's
         // dtor entry (collect_from_bases) must not surface either, and

@@ -1,0 +1,38 @@
+// #1757 — [class.member.lookup]/4-5: a name the class declares itself
+// HIDES the bases' members of that name, for the unqualified use inside
+// a member body too (the implicit-`this` lookup walks the class scope
+// first and must stop there). cpplet used to union D::x with B::x —
+// "x (2 candidates)", a Placeholder — and, one level down, a base that
+// declares the name did not hide ITS base's member either (C : B : A).
+struct B { int x; };
+struct D : B { int x; int g() { return x; } };
+
+struct N0 { int v = 1; };
+struct N1 : N0 { int v = 42; int get() { return v; } };   // with NSDMIs
+
+struct A { int x = 1; };
+struct M : A { int x = 42; };
+struct C : M { int g() { return x; } };                   // M::x hides A::x
+struct CC : C { int g2() { return x + A::x; } };          // 42 + 1
+
+struct G { int x = 5; };
+struct H : G { int x = 6; int g() { return x + G::x; } }; // qualified base still reachable
+
+template<class T> struct TB { T v = 7; };
+template<class T> struct TD : TB<T> { T v = 9; int g() { return v; } };
+
+int main() {
+    D d; d.x = 42; d.B::x = 1;
+    if (d.g() != 42) return 50;          // 50: own data member hides the base's
+    N1 n;
+    if (n.get() != 42) return 51;        // 51: same, with NSDMIs
+    C c;
+    if (c.g() != 42) return 52;          // 52: an intermediate base hides its base
+    CC cc;
+    if (cc.g2() != 43) return 53;        // 53: two levels down, plus A::x qualified
+    H h;
+    if (h.g() != 11) return 54;          // 54: G::x still reachable qualified
+    TD<int> td;
+    if (td.g() != 9) return 55;          // 55: template's own member over its base's
+    return 42;
+}
