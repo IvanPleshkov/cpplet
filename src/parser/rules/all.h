@@ -225,3 +225,13 @@ void reset_anon_class_names();
 // Same scheme for unnamed enum-specifiers with a declarator
 // (`enum { RED } e;` → `__anon_enum_N`, rules/enum_decl.cpp, #584).
 void reset_anon_enum_names();
+// #1738 — the `--program` spelling of an unnamed class / enum: when the
+// head keyword `kw` carries an identity (ParserOptions::
+// anon_tag_identity, recorded by `parse_tokens_spike`), the name is
+// `<prefix>h<identity>` — the hash of what the definition expands to,
+// `_<k>` for the k-th repeat of one expansion in one TU — so equal
+// expansions in two TUs name one type and different ones two. Empty
+// when `kw` has none (every single-TU run); the caller keeps its
+// per-parse counter.
+std::string_view source_anon_tag_name(std::string_view prefix,
+                                      const Node& kw);

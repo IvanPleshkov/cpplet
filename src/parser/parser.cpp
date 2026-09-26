@@ -9,6 +9,8 @@
 #include "parser/skeleton.h"
 
 #include <algorithm>
+#include <unordered_map>
+#include <deque>
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
@@ -1171,6 +1173,58 @@ void report_no_convergence(const ParserOptions& opts,
 
 }  // namespace
 
+// #1738 — per-parse side table: the head-keyword LEAF of an unnamed
+// class/enum → its expansion identity (see ParserOptions::
+// anon_tag_identity). Keyed by the leaf's address: the rules consume the
+// original leaf (`peek(p, i)`), never a copy, and the recorded location
+// is re-checked on lookup so a recycled address can never match.
+namespace {
+struct AnonTagIdentity {
+    std::string identity;
+    SourceLocation loc;
+    std::string_view name;  // minted once, on the first lookup
+};
+std::unordered_map<const Node*, AnonTagIdentity>& anon_tag_identities() {
+    static std::unordered_map<const Node*, AnonTagIdentity> table;
+    return table;
+}
+// Stable storage — `Node::text` is a non-owning view (a deque: element
+// addresses never move). Never cleared, like the counters' storage.
+std::deque<std::string>& anon_tag_name_storage() {
+    static std::deque<std::string> storage;
+    return storage;
+}
+void reset_anon_tag_identities() {
+    anon_tag_identities().clear();
+}
+void note_anon_tag_identity(const Node* leaf, const std::string& identity) {
+    anon_tag_identities()[leaf] =
+        AnonTagIdentity{identity, leaf->start_loc, {}};
+}
+}  // namespace
+
+std::string_view source_anon_tag_name(std::string_view prefix,
+                                      const Node& kw) {
+    auto& table = anon_tag_identities();
+    const auto it = table.find(&kw);
+    if (it == table.end()) return {};
+    const SourceLocation& at = it->second.loc;
+    if (kw.kind != NodeKind::TokenKw || at.offset != kw.start_loc.offset
+        || at.line != kw.start_loc.line
+        || at.column != kw.start_loc.column) {
+        return {};
+    }
+    if (it->second.name.empty()) {
+        std::string nm(prefix);
+        nm += 'h';
+        nm += it->second.identity;
+        auto& storage = anon_tag_name_storage();
+        storage.push_back(std::move(nm));
+        it->second.name = storage.back();
+    }
+    return it->second.name;
+}
+
 NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
                             ParserOptions opts) {
     // Per-parse rule state (see parser/rules/all.h) — reset up front so a
@@ -1183,9 +1237,18 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
         root->start_loc = tokens.front().location;
         root->end_loc = tokens.back().location;
     }
-    for (const Token& tok : tokens) {
+    reset_anon_tag_identities();
+    for (std::size_t ti = 0; ti < tokens.size(); ++ti) {
+        const Token& tok = tokens[ti];
         if (tok.kind == TokenKind::EndOfFile) continue;
         root->children.push_back(wrap_token_as_node(tok));
+        if (opts.anon_tag_identity != nullptr) {
+            const auto it = opts.anon_tag_identity->find(ti);
+            if (it != opts.anon_tag_identity->end()) {
+                note_anon_tag_identity(root->children.back().get(),
+                                       it->second);
+            }
+        }
     }
 
     // #298 — refuse over-nested input up front and hand back the flat

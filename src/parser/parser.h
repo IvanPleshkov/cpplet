@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // Maximum structural nesting the front end will parse (#298). Both the
@@ -57,6 +58,18 @@ struct ParserOptions {
     std::size_t max_parse_passes = 0;
     // Path reported in that diagnostic's location. Purely cosmetic.
     std::string input_path;
+    // #1738 — `--program` only (null in a single-TU run): the identity
+    // of every unnamed class/enum definition, keyed by its head keyword's
+    // index in the parser's token vector. The identity is a hash of the
+    // definition's EXPANDED token text (compiler.cpp
+    // `anon_tag_identities`), so a header's unnamed `enum : char {} m;` /
+    // `struct { int a; } s;` spells the SAME in every TU that includes
+    // it — one declaration, part of the enclosing class's ODR definition
+    // — while two .cpp files' tags, or one header tag a macro configures
+    // differently per TU, differ. The per-parse counter `__anon_*_N`
+    // restarted in every TU and made two TUs' first unnamed tags ONE type.
+    const std::unordered_map<std::size_t, std::string>* anon_tag_identity =
+        nullptr;
 
     // ---- per-rule probe knobs (#322) ---------------------------------
     // All three default to "off"; the compiler driver never sets them,

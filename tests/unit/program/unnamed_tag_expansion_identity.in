@@ -1,0 +1,22 @@
+// #1738 round 3 — under --program an unnamed class / enum is named by
+// what its definition EXPANDS to. The same header (or macro) expanded
+// differently in two TUs defines two types, never one merged type.
+#define FIELD char v;
+#define VAR s1
+#include "aux_1738_cfg.h"
+#include "aux_1738_mac.h"
+ANON(char, a)
+MKE(x1, char)
+MKE(x2, long long)
+int main() {
+  s1.v = 'a';
+  a.v = 'x';
+  if (sizeof(s1) != 1) return 50;              // 50: TU1's FIELD is char
+  if (tu2_cfg() != 8 + 3) return 51;           // 51: TU2's FIELD is double
+  if (sizeof(a) != 1) return 52;               // 52: ANON(char, a)
+  if (tu2_mac() != 8 + 5 + 200) return 53;     // 53: ANON(double) + MKE(short)
+  if (sizeof(x1) != 1) return 54;              // 54: MKE(x1, char)
+  if (sizeof(x2) != 8) return 55;              // 55: MKE(x2, long long)
+  if (s1.v != 'a' || a.v != 'x') return 56;    // 56: TU1's objects intact
+  return 42;
+}

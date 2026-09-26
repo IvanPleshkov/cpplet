@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1738_empty_enum.cpp
+-I
+tests/unit/program

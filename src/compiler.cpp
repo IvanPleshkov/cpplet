@@ -1,5 +1,8 @@
 #include "compiler.h"
 
+#include <cstdint>
+#include <unordered_map>
+
 #include "runtime/default_runtime_host.h"
 #include "file_system/virtual_file_system.h"
 #include "lexer/lexer.h"
@@ -746,6 +749,140 @@ int Compiler::dump_instance_symbols(){ return run_pipeline(Stage::InstanceSymbol
 int Compiler::dump_tree_ir()         { return run_pipeline(Stage::TreeIr); }
 int Compiler::execute()              { return run_pipeline(Stage::Execute); }
 
+namespace {
+
+// #1738 — the identity of every unnamed class / enum definition of one
+// `--program` TU (`struct {`, `struct : B {`, `struct alignas(8) {`,
+// `struct [[a]] {`, `enum {`, `enum : char {`), keyed by the head
+// keyword's index in the concatenated stream — `TokenLexer::run` maps it
+// one-to-one onto the parser's tokens, and this is the last stage whose
+// tokens still carry their spelling. The identity is WHAT THE
+// DEFINITION EXPANDS TO: an FNV-1a hash of the post-preprocessing token
+// spellings from the keyword through the matching `}` and on through
+// its declarator list to the `;` that ends it. A header's unnamed tag
+// expands to the same tokens in every TU that includes it (under any
+// include path, spliced from the header cache or not) and so names ONE
+// type there — it is one declaration, part of an enclosing class's ODR
+// definition; a header whose tag is configured by a macro (`static
+// struct { FIELD } VAR;`, `ANON(T, n)`) expands differently per TU and
+// names two types, as two .cpp files' own unnamed tags do. The
+// enclosing constructs' heads are folded in too (see `ctx`); the k-th
+// repeat of one expansion in one context inside ONE TU (a macro expanded
+// twice in one scope) gets `_k`: those are distinct types.
+std::unordered_map<std::size_t, std::string> anon_tag_identities(
+        const std::vector<PreprocessedToken>& toks) {
+    using K = PreprocessedTokenKind;
+    const std::size_t n = toks.size();
+    auto punct = [&](std::size_t j, std::string_view a,
+                     std::string_view b = {}) {
+        return j < n && toks[j].kind == K::Punctuator
+               && (toks[j].lexeme == a
+                   || (!b.empty() && toks[j].lexeme == b));
+    };
+    auto opens = [&](std::size_t j) {
+        return punct(j, "(") || punct(j, "[", "<:") || punct(j, "{", "<%");
+    };
+    auto closes = [&](std::size_t j) {
+        return punct(j, ")") || punct(j, "]", ":>") || punct(j, "}", "%>");
+    };
+    // Index one past the balanced group opening at `j`, or `n`.
+    auto skip_group = [&](std::size_t j) {
+        std::size_t depth = 0;
+        for (; j < n; ++j) {
+            if (opens(j)) {
+                ++depth;
+            } else if (closes(j) && --depth == 0) {
+                return j + 1;
+            }
+        }
+        return n;
+    };
+    std::unordered_map<std::size_t, std::string> out;
+    auto fold = [](std::uint64_t h, std::string_view text) {
+        for (const unsigned char c : text) {
+            h ^= c;
+            h *= 1099511628211ull;
+        }
+        h ^= 0x1f;  // token separator: `a b` never hashes as `ab`
+        return h * 1099511628211ull;
+    };
+    // The enclosing context: one hash per open `{`, folding its parent's
+    // with the tokens of the construct it opens (`struct B`, `namespace
+    // n`, `int f()` — back to the previous `;` / `{` / `}`). It is part
+    // of the identity, so the same spelling in two contexts (`struct A {
+    // struct { int x; } m; };` next to a header's `struct B { struct {
+    // int x; } m; };`) is two identities, never an ordinal that depends
+    // on what else the TU wrote before the header.
+    std::vector<std::uint64_t> ctx{1469598103934665603ull};
+    std::size_t head_start = 0;
+    std::unordered_map<std::uint64_t, std::size_t> repeats;
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        const PreprocessedToken& t = toks[i];
+        if (punct(i, "{", "<%")) {
+            std::uint64_t c = ctx.back();
+            for (std::size_t q = head_start; q < i; ++q) {
+                c = fold(c, toks[q].lexeme);
+            }
+            ctx.push_back(fold(c, "{"));
+            head_start = i + 1;
+        } else if (punct(i, "}", "%>")) {
+            if (ctx.size() > 1) ctx.pop_back();
+            head_start = i + 1;
+        } else if (punct(i, ";")) {
+            head_start = i + 1;
+        }
+        if (t.kind != K::Identifier) continue;
+        if (t.lexeme != "enum" && t.lexeme != "struct"
+            && t.lexeme != "class" && t.lexeme != "union") {
+            continue;
+        }
+        // The head: attribute-specifiers and `alignas(…)` may sit
+        // between the key and the `{` / `:` of an unnamed tag.
+        std::size_t j = i + 1;
+        for (;;) {
+            if (punct(j, "[", "<:") && punct(j + 1, "[", "<:")) {
+                j = skip_group(j);
+            } else if (j + 1 < n && toks[j].kind == K::Identifier
+                       && (toks[j].lexeme == "alignas"
+                           || toks[j].lexeme == "__attribute__")
+                       && punct(j + 1, "(")) {
+                j = skip_group(j + 1);
+            } else {
+                break;
+            }
+        }
+        if (punct(j, ":")) {
+            // A base clause / enum-base: on to the body's `{`.
+            while (j < n && !punct(j, "{", "<%") && !punct(j, ";")
+                   && !closes(j)) {
+                j = (punct(j, "(") || punct(j, "[", "<:")) ? skip_group(j)
+                                                            : j + 1;
+            }
+        }
+        if (!punct(j, "{", "<%")) continue;
+        std::size_t end = skip_group(j);
+        if (end >= n) continue;
+        // The declarator list, to the `;` / enclosing close that ends it.
+        while (end < n && !punct(end, ";") && !closes(end)) {
+            end = opens(end) ? skip_group(end) : end + 1;
+        }
+        std::uint64_t h = ctx.back();
+        for (std::size_t q = i; q < end; ++q) h = fold(h, toks[q].lexeme);
+        char hex[17];
+        std::snprintf(hex, sizeof hex, "%016llx",
+                      static_cast<unsigned long long>(h));
+        std::string id = hex;
+        if (const std::size_t k = repeats[h]++; k != 0) {
+            id += '_';
+            id += std::to_string(k);
+        }
+        out.emplace(i, std::move(id));
+    }
+    return out;
+}
+
+}  // namespace
+
 int Compiler::run_pipeline(Stage stop) {
     // #291 — a multi-input process runs one Compiler per input; the
     // instantiation module keeps process-lifetime mutable state that
@@ -976,6 +1113,7 @@ int Compiler::run_pipeline(Stage stop) {
         // consumer (see the TuFrontEnd comment: they hold views into the
         // owners above, nothing holds a view into them).
         std::vector<Token> tokens;
+        std::unordered_map<std::size_t, std::string> anon_ids;
         {
             std::vector<PreprocessedToken> preprocessed =
                 tu->preprocessor->run();
@@ -990,6 +1128,9 @@ int Compiler::run_pipeline(Stage stop) {
             std::vector<PreprocessedToken> concatenated =
                 tu->concatenator->run(resolved);
             std::vector<PreprocessedToken>().swap(resolved);
+            if (linking) {
+                anon_ids = anon_tag_identities(concatenated);
+            }
             TokenLexer token_lexer(diagnostics_, path);
             tokens = token_lexer.run(concatenated);
         }  // `concatenated` freed here
@@ -998,9 +1139,10 @@ int Compiler::run_pipeline(Stage stop) {
         // merged `root`, which doesn't exist yet — dump this TU's tree
         // instead (in program mode that means the first TU, then stop).
         timed("parse_tokens_spike", [&] {
-            tu->root = parse_tokens_spike(
-                tokens, parser_options(step_trace.get(), diagnostics_,
-                                       path, max_parse_passes_));
+            ParserOptions popts = parser_options(
+                step_trace.get(), diagnostics_, path, max_parse_passes_);
+            if (linking) popts.anon_tag_identity = &anon_ids;
+            tu->root = parse_tokens_spike(tokens, popts);
         });
         // Every Token is now a leaf Node's copy; the vector is dead.
         std::vector<Token>().swap(tokens);

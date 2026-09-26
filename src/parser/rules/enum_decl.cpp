@@ -61,7 +61,7 @@ std::string_view next_anon_enum_name() {
 // reserved `__` prefix keeps it out of the user's name space. Only an
 // enum with NO enumerator has nothing to name it by and falls back to
 // the per-parse sequence.
-std::string_view unnamed_enum_name(const Node& body) {
+std::string_view unnamed_enum_name(const Node& body, const Node& kw) {
     for (const auto& c : body.children) {
         const Node* nm = nullptr;
         if (c && c->kind == NodeKind::NameRef) {
@@ -76,6 +76,16 @@ std::string_view unnamed_enum_name(const Node& body) {
         auto& storage = anon_enum_name_storage();
         storage.push_back("__enum_" + std::string(nm->text));
         return storage.back();
+    }
+    // #1738 — under `--program` the fallback is the definition's identity
+    // (a hash of its EXPANDED token text), never the per-parse counter: the counter restarts in every TU, so two .cpp
+    // files' first empty enums were one type, and a TU-ordinal spelling
+    // is wrong the other way — an empty enum written in a HEADER is one
+    // declaration in every TU (inside `struct S { enum : char {} m; };`
+    // it is part of S's ODR definition). A single-TU run has no identity
+    // and keeps the `__anon_enum_N` every golden pins.
+    if (auto src = source_anon_tag_name("__anon_enum_", kw); !src.empty()) {
+        return src;
     }
     return next_anon_enum_name();
 }
@@ -251,7 +261,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         // type slot names it too: ONE site feeds both the EnumDecl's
         // name child and the trailing type NameRef, so the two can
         // never drift (#584).
-        enum_name = unnamed_enum_name(*p.children[cur]);
+        enum_name = unnamed_enum_name(*p.children[cur], *k);
         auto nm = fresh(NodeKind::NameRef, *k, *k);
         nm->text = enum_name;
         rep->children.push_back(std::move(nm));

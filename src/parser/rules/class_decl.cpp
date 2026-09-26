@@ -72,6 +72,18 @@ std::string_view next_anon_class_name() {
     return storage.back();
 }
 
+// #1738 — the same expansion-identity spelling as an empty unnamed
+// enum's (rules/enum_decl.cpp): under `--program` a header's
+// `struct { … } s;` names ONE class in every TU, two .cpp files' unnamed
+// classes (or one header tag a macro configures differently) are two; a
+// single-TU run keeps the per-parse `__anon_class_N`.
+std::string_view anon_class_name(const Node& kw) {
+    if (auto src = source_anon_tag_name("__anon_class_", kw); !src.empty()) {
+        return src;
+    }
+    return next_anon_class_name();
+}
+
 namespace {
 
 // True when `n` starts an init-declarator this rule can hand a type to:
@@ -290,7 +302,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     if (declarator_form) {
         const std::string_view nm = (name_idx != SIZE_MAX)
                                       ? p.children[name_idx]->text
-                                      : next_anon_class_name();
+                                      : anon_class_name(*k);
         type_ref = fresh(NodeKind::NameRef, *k, *b);
         type_ref->text = nm;
         if (name_idx == SIZE_MAX) {

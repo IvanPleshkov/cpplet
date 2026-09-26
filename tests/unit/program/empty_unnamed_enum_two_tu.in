@@ -1,0 +1,46 @@
+// #1738 — an EMPTY unnamed enum has no name for linkage purposes
+// ([dcl.enum]/11 needs a first enumerator), so each .cpp file's is its
+// own type; the parser's per-parse `__anon_enum_N` fallback restarted in
+// every `--program` TU and the two TUs' first empty enums collided (a
+// `sizeof: type unresolved` trap). The same held for `__anon_class_N`.
+// The controls are the opposite case: an unnamed tag written in the
+// shared HEADER is ONE declaration in both TUs (a class member's, a
+// typedef'd one, a `static` variable's) and must keep merging as one.
+#include "aux_1738_empty_enum.h"
+
+enum : int {};
+enum {} ev1;
+enum : unsigned char {} ev4;
+struct { int a; int b; } s1;
+
+int main() {
+    // 50: this TU's enums keep their own underlying types.
+    if (sizeof(ev1) != sizeof(int)) return 50;
+    // 51
+    if (sizeof(ev4) != 1) return 51;
+    // 52: the other TU's first two empty enums are `char` and
+    // `long long`, not this TU's `int` / plain enum.
+    if (tu2_sizes() != 108) return 52;
+    // 53: the typedef'd empty enum is one type across the TUs.
+    Shared1738 s = static_cast<Shared1738>(2);
+    if (take_shared(s) != 42) return 53;
+    // 54
+    if (sizeof(Shared1738) != sizeof(short)) return 54;
+    // 55: a header class holding an empty unnamed enum member is one
+    // class in both TUs; the header's `static` one is per-TU but one type.
+    Holder1738 h;
+    h.v = 40;
+    if (tu2_holder(h) != 42) return 55;
+    // 56
+    if (sizeof(hs1738) != 1) return 56;
+    // 57: a header class holding an unnamed struct member.
+    Outer1738 o;
+    o.in.a = 10; o.in.b = 20; o.c = 12;
+    if (tu2_outer(o) != 42) return 57;
+    // 58: each TU's own unnamed struct is its own class.
+    s1.a = 3; s1.b = 4;
+    if (sizeof(s1) != 2 * sizeof(int) || s1.a + s1.b != 7) return 58;
+    // 59
+    if (tu2_anon_struct() != 17) return 59;
+    return 42;
+}

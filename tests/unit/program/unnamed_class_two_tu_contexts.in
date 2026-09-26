@@ -1,0 +1,18 @@
+// #1807 (the class twin of #1738) — two TUs' own unnamed classes are two
+// types; a header's unnamed member class is one type in every TU even
+// when the TU spells an identical unnamed member in another class first.
+struct A { struct { int x; } m; };
+#include "aux_1807_ctx.h"
+#define DECL struct { int v; } one, two;
+DECL
+int main() {
+  A a; a.m.x = 3;
+  B b; b.m.x = 7; b.y = 30;
+  one.v = 1; two.v = 2;
+  if (tu2_b(b) != 37) return 50;               // 50: B::m is one type
+  if (a.m.x != 3) return 51;                   // 51: A::m untouched
+  if (tu2_own() != 5 + 80) return 52;          // 52: TU2's { long w; }
+  if (sizeof(one) != 4) return 53;             // 53: TU1's { int v; }
+  if (one.v + two.v != 3) return 54;           // 54
+  return 42;
+}
