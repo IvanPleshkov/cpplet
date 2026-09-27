@@ -5361,6 +5361,44 @@ static const Node* peel_object_type_alias(const Node* t, SymbolTable& st,
     return un ? un : t;
 }
 
+// w31 — [temp.spec.partial.general]/7 + [temp.expl.spec]: the class a
+// TemplateId `Tmpl<args>` names is the explicit / partial specialisation
+// whose pattern matches `args` when one does, and then the PRIMARY's
+// members are not its members. Returns that specialisation (or null when
+// the primary is the pattern). The requested list is filled with the
+// primary's trailing defaults first — what `build_mapping` does at
+// instantiation time — so the pick matches the instantiator's. One
+// helper for the two member searches that start at a TemplateId's head
+// (the object-call collector and `try_member_operator`).
+static const Declaration* specialization_for_template_id(
+        SymbolTable& st, const Declaration& cls, const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList
+        || !cls.is_template || !cls.template_decl_node) {
+        return nullptr;
+    }
+    std::vector<const Node*> requested;
+    for (const auto& c : tid.children[1]->children) {
+        if (c) requested.push_back(c.get());
+    }
+    const Node& tdecl = *cls.template_decl_node;
+    if (tdecl.kind == NodeKind::TemplateDecl && !tdecl.children.empty()
+        && tdecl.children[0]
+        && tdecl.children[0]->kind == NodeKind::TemplateParamList) {
+        const Node& params = *tdecl.children[0];
+        for (std::size_t k = requested.size(); k < params.children.size();
+             ++k) {
+            const Node* defv =
+                ast_helpers::template_param_default(*params.children[k]);
+            if (!defv) break;
+            requested.push_back(defv);
+        }
+    }
+    SpecMatch sm = select_specialization(st, cls, requested);
+    return (sm.spec && sm.spec->introduced_scope) ? sm.spec : nullptr;
+}
+
 // c6f4b — [over.call.object]/1: the `operator()` overloads a call
 // THROUGH the variable `d` (an object of class type — a lambda, a
 // function object, a CPO / niebloid like `ranges::begin`) considers.
@@ -5538,39 +5576,9 @@ bool collect_object_call_operators(SymbolTable& st,
     // `operator()(const T&, const T&)`). Falls back to the
     // primary's scope when no spec matches.
     const Declaration* class_decl = cls;
-    if (t->kind == NodeKind::TemplateId
-        && t->children.size() >= 2
-        && t->children[1]->kind == NodeKind::TemplateArgList
-        && cls->is_template
-        && cls->template_decl_node) {
-        // Build the requested args list, filling trailing
-        // defaults from the primary template's parameter list.
-        // Mirrors what `build_mapping` does at instantiation
-        // time so the lookup matches the spec the
-        // instantiator picked.
-        std::vector<const Node*> requested;
-        const Node& args = *t->children[1];
-        for (const auto& c : args.children) {
-            if (c) requested.push_back(c.get());
-        }
-        const Node& tdecl = *cls->template_decl_node;
-        if (tdecl.kind == NodeKind::TemplateDecl
-            && !tdecl.children.empty()) {
-            const Node& params = *tdecl.children[0];
-            if (params.kind == NodeKind::TemplateParamList) {
-                for (std::size_t k = requested.size();
-                     k < params.children.size(); ++k) {
-                    const Node* defv =
-                        ast_helpers::template_param_default(
-                            *params.children[k]);
-                    if (!defv) break;
-                    requested.push_back(defv);
-                }
-            }
-        }
-        SpecMatch sm = select_specialization(st, *cls, requested);
-        if (sm.spec && sm.spec->introduced_scope) {
-            class_decl = sm.spec;
+    if (t->kind == NodeKind::TemplateId) {
+        if (const Declaration* spec = specialization_for_template_id(st, *cls, *t)) {
+            class_decl = spec;
         }
     }
 
@@ -7069,6 +7077,34 @@ const Declaration* try_member_operator(SymbolTable& st,
                 if (d && d->kind == DeclKind::Type) { class_d = d; break; }
             }
         }
+        // w31 — the operand is a call of a MEMBER function (`b[2]`
+        // pinned to `B<3>::operator[]`, `v.front()`) whose declared
+        // return type `infer_type` hands back as written: a bare
+        // `reference` names the member class of the function's OWN
+        // class ([basic.lookup.general] — names in a member's
+        // declarator are looked up in its class), not anything visible
+        // at the operator. Retry from the function's scope, once, on
+        // the first hop only (later hops already look up from the
+        // alias's own scope).
+        if (!class_d && hop == 0 && args[0]->resolved_decl
+            && args[0]->resolved_decl->kind == DeclKind::Function
+            && args[0]->resolved_decl->owning_scope
+            && args[0]->resolved_decl->owning_scope->kind
+                   == ScopeKind::Class) {
+            LookupRequest member_req = class_req;
+            member_req.from_scope =
+                const_cast<Scope*>(args[0]->resolved_decl->owning_scope);
+            LookupResult member_res = lookup(st, member_req);
+            if (member_res.found_any() && !member_res.is_ambiguous) {
+                for (const Declaration* d : member_res.candidates) {
+                    if (d && d->kind == DeclKind::Type) { class_d = d; break; }
+                }
+            }
+            if (class_d) {
+                lookup_from =
+                    const_cast<Scope*>(args[0]->resolved_decl->owning_scope);
+            }
+        }
         // Fallback: when ordinary path lookup couldn't find the class
         // (the receiver type is a NameRef pinned to a nested Type
         // inside a class-template primary — `auto b = l.begin();`
@@ -7227,6 +7263,24 @@ const Declaration* try_member_operator(SymbolTable& st,
                     registry_inst = inst->decl;
                 }
             }
+        }
+    }
+    // w31 — a receiver `Tmpl<args>` that an explicit / partial
+    // specialisation matches is an object of THAT class, not of the
+    // primary: the walk above landed on the primary's head, whose
+    // members belong to a different class ([temp.spec.partial.general]/7).
+    // `v[1] = true` on `vector<bool>` pinned the primary's `T&
+    // operator[]`, so the `=` read a `bool&` LHS and stayed a builtin
+    // assignment onto the `reference` proxy the instance really returns
+    // (a trap). Root the search at the materialised instance when there
+    // is one (its members carry the substituted types), else at the
+    // specialisation's own pattern.
+    if (probe->kind == NodeKind::TemplateId) {
+        if (const Declaration* spec =
+                specialization_for_template_id(st, *class_d, *probe)) {
+            const Declaration* inst = tid_inst ? tid_inst : registry_inst;
+            class_d = inst ? inst : spec;
+            if (inst) tid_inst = inst;
         }
     }
     std::vector<const Declaration*> member_fns;

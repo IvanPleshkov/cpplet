@@ -885,7 +885,16 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // assignment — so the shape now lowers like every other
         // assignment: construct the temporary, assign it, destroy it.
         auto out = make_node(IrKind::Assign, n);
-        out->children.push_back(lower_expr(*n.children[0]));
+        // w31 — [class.temporary]/2 + [over.match.oper]: a class PRVALUE
+        // left operand (`f() = s`, the implicit copy assignment on a
+        // by-value return) is the object expression of the class's own
+        // `operator=`, so it is materialised like every other member
+        // call's prvalue receiver — the store then lands in (and dies
+        // with) that temporary instead of trapping on a value-returning
+        // call used as a place. A scalar prvalue is left alone.
+        out->children.push_back(
+            materialize_if_class_prvalue(lower_expr(*n.children[0]),
+                                         *n.children[0]));
         // #1050 — the class this assignment assigns to, and the RHS's
         // value category, for the funnel's assignment leg at the tail.
         Class* assign_cls = nullptr;

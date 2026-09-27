@@ -1,0 +1,66 @@
+// w31 — assignment THROUGH a class prvalue: the left operand of `=` is
+// a proxy returned BY VALUE, whose `operator=` must run on the
+// materialised temporary ([over.match.oper], [class.temporary]/2).
+// Three routes that used to trap with 'non-reference call used as
+// lvalue':
+//   * a partial specialisation's own proxy — the member-operator search
+//     rooted at the PRIMARY template and pinned its `T& operator[]`, so
+//     the `=` read a builtin `bool&` store (the `vector<bool>` shape);
+//   * a proxy that is a member class of a class template — the call's
+//     declared return type `reference` was looked up at the operator
+//     instead of in the member function's own class (the `bitset` shape);
+//   * `f() = s` on a by-value class return — the implicit copy
+//     assignment's prvalue receiver was never materialised.
+template<class T, class A = int> struct V {
+    using reference = T&;
+    T a[3];
+    reference operator[](int i) { return a[i]; }
+};
+template<class A> struct V<bool, A> {
+    struct reference {
+        bool* p;
+        reference& operator=(bool b) { *p = b; return *this; }
+        reference& operator=(const reference& o) { *p = *o.p; return *this; }
+        operator bool() const { return *p; }
+    };
+    bool a[3];
+    reference operator[](int i) { return reference{a + i}; }
+};
+
+template<int N> struct Bits {
+    bool a[N];
+    struct reference {
+        Bits* b; int i;
+        reference& operator=(bool x) { b->a[i] = x; return *this; }
+    };
+    reference operator[](int i) { return reference{this, i}; }
+};
+
+struct P { bool* p; P& operator=(bool b) { *p = b; return *this; } };
+struct W { bool a[3]; P operator[](int i) { return P{a + i}; } };
+
+struct S { int m; };
+int made = 0;
+S f() { ++made; return S{1}; }
+
+int main() {
+    V<bool> v{};
+    v[1] = true;
+    if (!v.a[1]) return 50;                 // 50: partial-spec proxy
+    v[0] = v[1];
+    if (!v.a[0]) return 51;                 // 51: proxy = proxy
+    if (!(v[2] = true)) return 52;          // 52: the returned reference
+    V<int> vi{};
+    vi[1] = 7;
+    if (vi.a[1] != 7) return 53;            // 53: primary unchanged
+    Bits<3> b{};
+    b[2] = true;
+    if (!b.a[2]) return 54;                 // 54: member-class proxy
+    W w{};
+    w[1] = true;
+    if (!w.a[1]) return 55;                 // 55: plain proxy
+    S s{5};
+    f() = s;
+    if (made != 1 || s.m != 5) return 56;   // 56: f() = s assigns a temporary
+    return 42;
+}

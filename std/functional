@@ -234,7 +234,7 @@ template<class R, class F, class... Args>
 class __fn_holder : public __fn_base<R, Args...> {
 public:
     F f;
-    __fn_holder(F fn) : f(fn) {}
+    __fn_holder(const F& fn) : f(fn) {}
     // Every INVOKE target goes through `__fn_invoker`: the
     // member-pointer arm needs `(args0.*f)(rest...)`, which cannot be
     // spelled here without splitting the pack. #856 unblocked the
@@ -256,22 +256,31 @@ public:
     function(nullptr_t) noexcept : p_(nullptr) {}
     function(const function& o) : p_(o.p_ ? o.p_->clone() : nullptr) {}
     function(function&& o) noexcept : p_(o.p_) { o.p_ = nullptr; }
-    template<class F> function(F f) : p_(new __fn_holder<R, F, Args...>(f)) {}
+    // [func.wrap.func.con]: the converting constructor does not
+    // participate when `F` is `function` itself — the copy and move
+    // constructors are the only ways to build a `function` from a
+    // `function` (otherwise a same-signature copy would wrap `o` in a
+    // holder instead of cloning its target). The second constraint,
+    // "`F` is Lvalue-Callable for `R(Args...)`", is NOT spelled: std's
+    // `is_invocable_r` is `false_type` for every instantiation (see
+    // type_traits), so requiring it would drop every callable.
+    template<class F>
+        requires (!is_same_v<remove_cvref_t<F>, function>)
+    function(F f) : p_(new __fn_holder<R, F, Args...>(f)) {}
     ~function() { delete p_; }
 
+    // [func.wrap.func.con]: every assignment is copy-and-swap —
+    // `function(x).swap(*this)` — so self-assignment and an argument
+    // that aliases `*this` (`f = f`, and `F = function&` binding
+    // `operator=(F&&)` better than `operator=(const function&)` for a
+    // non-const lvalue, [over.ics.rank]/3.2.6) build the new target
+    // BEFORE the old one is released.
     function& operator=(const function& o) {
-        if (this != &o) {
-            delete p_;
-            p_ = o.p_ ? o.p_->clone() : nullptr;
-        }
+        function(o).swap(*this);
         return *this;
     }
     function& operator=(function&& o) noexcept {
-        if (this != &o) {
-            delete p_;
-            p_ = o.p_;
-            o.p_ = nullptr;
-        }
+        function(static_cast<function&&>(o)).swap(*this);
         return *this;
     }
     function& operator=(nullptr_t) noexcept {
@@ -279,10 +288,10 @@ public:
         p_ = nullptr;
         return *this;
     }
+    // Constraint "`decay_t<F>` is Lvalue-Callable" not spelled — see
+    // the converting constructor above.
     template<class F> function& operator=(F&& f) {
-        delete p_;
-        p_ = new __fn_holder<R, typename remove_reference<F>::type, Args...>(
-            static_cast<F&&>(f));
+        function(static_cast<F&&>(f)).swap(*this);
         return *this;
     }
     template<class F> function& operator=(reference_wrapper<F>) noexcept { throw 0; }

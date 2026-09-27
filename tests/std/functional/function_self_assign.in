@@ -1,0 +1,72 @@
+// std::function assignment and copy construction per [func.wrap.func.con]:
+// every assignment is copy-and-swap (self-assignment and aliasing are
+// safe), and the converting constructor never takes a `function` of the
+// same type — a copy CLONES the target (one functor copy), it does not
+// wrap the source function in a second holder.
+#include <functional>
+#include <utility>
+#include <vector>
+#include <map>
+
+static int live = 0;
+static int copies = 0;
+struct Add {
+    int k;
+    Add(int k) : k(k) { ++live; }
+    Add(const Add& o) : k(o.k) { ++live; ++copies; }
+    ~Add() { --live; }
+    int operator()(int x) const { return x + k; }
+};
+
+int run() {
+    std::function<int(int)> f;
+    std::function<int(int)> g = Add(1);
+    std::function<int(int)> h2 = Add(100);
+    f = g;
+    if (f(1) != 2) return 50;                 // 50: copy-assign from a non-const lvalue
+    f = f;
+    if (f(1) != 2) return 51;                 // 51: self-assign
+    std::function<int(int)>& alias = f;
+    f = alias;
+    if (f(2) != 3) return 52;                 // 52: assign through an alias of *this
+    // (a self-MOVE leaves `f` valid but unspecified — libc++ empties it —
+    // so 53/54 are not asserted)
+    int before = copies;
+    std::function<int(int)> h = g;
+    if (copies - before != 1) return 55; // 55: copy ctor clones once (not the converting ctor)
+    if (h(5) != 6) return 56;                 // 56
+    before = copies;
+    f = h2;
+    if (copies - before != 1) return 57;      // 57: copy-assign clones once, no double wrap
+    if (f(1) != 101) return 58;               // 58
+    for (int i = 0; i < 10; ++i) { f = g; f = h2; }
+    if (f(0) != 100) return 59;               // 59: repeated assignment stays one level deep
+    std::function<int(int)> m = std::move(g);
+    if (g) return 60;                         // 60: moved-from is empty
+    f = g;
+    if (f) return 61;                         // 61: assigning an empty function empties
+    f = m;
+    f = nullptr;
+    if (f) return 62;                         // 62: nullptr assignment
+    std::function<long(long)> k = m;          // converting ctor: m is callable as long(long)
+    if (k(4) != 5) return 63;                 // 63
+    std::vector<std::function<int(int)>> v;
+    v.push_back(m);
+    v.push_back(h2);
+    v[0] = v[1];
+    std::function<int(int)>& e0 = v[0];     // (`v[0](1)` directly: a separate call-shape gap)
+    if (e0(1) != 101) return 64;            // 64: vector element assignment
+    std::map<int, std::function<int(int)>> mp;
+    mp[1] = m;
+    mp[1] = mp[1];
+    std::function<int(int)>& e1 = mp[1];
+    if (e1(1) != 2) return 65;             // 65: map element self-assign
+    return 0;
+}
+
+int main() {
+    int r = run();
+    if (r != 0) return r;
+    if (live != 0) return 66;                 // 66: every functor copy destroyed exactly once
+    return 42;
+}

@@ -111,12 +111,12 @@
               (IntegerLit 3)))))
       (ExprStmt
         (BinaryOp =
-          (SubscriptExpr
+          (SubscriptExpr -> operator[]@41:5
             (NameRef a -> a@45:5)
             (IntegerLit 0))
           (IntegerLit 42)))
       (ReturnStmt
-        (SubscriptExpr
+        (SubscriptExpr -> operator[]@41:5
           (NameRef a -> a@45:5)
           (IntegerLit 0))))))
 
