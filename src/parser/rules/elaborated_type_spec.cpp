@@ -170,6 +170,16 @@ public:
         const std::size_t name_idx = index_alive_offset(p, i, 1);
         auto out = std::move(p.children[name_idx]);
         out->start_loc = kw->start_loc;
+        // #1825 — the ONE marker the fold leaves: an unqualified NameRef
+        // keeps its class-key in `keyword_id` (unused on a NameRef
+        // otherwise), so scope_builder can apply [dcl.type.elab]/2 +
+        // [basic.scope.pdecl]/7 — `struct W` that names no visible type
+        // DECLARES the class. `enum` is not marked: an opaque enum
+        // cannot be declared by an elaborated-type-specifier.
+        if (out->kind == NodeKind::NameRef
+            && kw->keyword_id != KeywordId::Enum) {
+            out->keyword_id = kw->keyword_id;
+        }
         return {name_idx + 1 - i, std::move(out)};
     }
 };

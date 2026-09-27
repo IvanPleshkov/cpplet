@@ -1,0 +1,3 @@
+# #1825 — TU 2 defines the class TU 1 declared by the specifier.
+--program
+tests/unit/program/aux_1825_define.cpp

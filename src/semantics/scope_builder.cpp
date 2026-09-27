@@ -114,9 +114,339 @@ std::string_view name_of(const Node& n, SymbolTable& st) {
 
 void visit(SymbolTable& st, const Node& node, Scope* current);
 
+// #1825 — [dcl.type.elab]/2 + [basic.scope.pdecl]/7: an elaborated-
+// type-specifier `struct W` in the decl-specifier-seq or the parameter-
+// declaration-clause of a namespace-scope declaration that names no
+// visible TYPE declares `W` as a class in that namespace. The parser's
+// elaborated-type-spec rule folds `struct W` to a NameRef carrying the
+// class-key in `keyword_id` (the one marker); here, before the
+// declaration is visited, each such name that ordinary lookup finds no
+// type for gets a synthesized forward declaration `struct W;` INSERTED
+// into the namespace's children right before the declaration — the
+// shape `struct W; int get(W* w);` has, so a later `struct W { … };` in
+// this or another TU merges with it exactly as with a written forward
+// declaration, and the Lowerer's collect_classes sees the class.
+// Function bodies, class bodies and initialisers are NOT walked: an
+// elaborated specifier there declares into the block / is out of this
+// step's scope.
+void collect_elaborated_names(const Node& n, std::vector<const Node*>& out) {
+    switch (n.kind) {
+        case NodeKind::Block:
+        case NodeKind::ClassBody:
+        case NodeKind::LambdaExpr:
+        case NodeKind::InitList:
+        case NodeKind::TemplateParamList:
+            return;
+        case NodeKind::NameRef:
+            if (n.keyword_id == KeywordId::Struct
+                || n.keyword_id == KeywordId::Class
+                || n.keyword_id == KeywordId::Union) {
+                out.push_back(&n);
+            }
+            return;
+        default:
+            break;
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_elaborated_names(*c, out);
+    }
+}
+
+// The member-declaration arm of `declare_elaborated_classes`: the
+// elaborated names of `cls`'s member declarations (not their bodies,
+// not friends), recursing into nested classes, minus every type name
+// the class subtree declares itself. Empty for a class with a base.
+void collect_type_names_declared(const Node& n,
+                                 std::vector<std::string_view>& out) {
+    switch (n.kind) {
+        case NodeKind::Block:
+        case NodeKind::LambdaExpr:
+            return;
+        case NodeKind::ClassDecl:
+        case NodeKind::EnumDecl:
+            if (!n.children.empty() && n.children[0]
+                && n.children[0]->kind == NodeKind::NameRef) {
+                out.push_back(n.children[0]->text);
+            }
+            break;
+        case NodeKind::TypedefDecl:
+        case NodeKind::UsingAliasDecl:
+            if (const Node* nm = ast_helpers::alias_name_of(n)) {
+                if (nm->kind == NodeKind::NameRef) out.push_back(nm->text);
+            }
+            break;
+        default:
+            break;
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_type_names_declared(*c, out);
+    }
+}
+
+void collect_member_elaborated_names(const Node& cls,
+                                     std::vector<const Node*>& out) {
+    const Node* body = nullptr;
+    for (const auto& c : cls.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec
+            || c->kind == NodeKind::BaseSpecList) return;
+        if (c->kind == NodeKind::ClassBody) body = c.get();
+    }
+    if (!body) return;
+    std::vector<const Node*> found;
+    for (const auto& m : body->children) {
+        const Node* inner = m.get();
+        bool is_friend = false;
+        while (inner) {
+            if (inner->kind == NodeKind::DeclModifierList) {
+                for (const auto& k : inner->children) {
+                    if (k && k->kind == NodeKind::TokenKw
+                        && k->keyword_id == KeywordId::Friend) {
+                        is_friend = true;
+                    }
+                }
+                inner = inner->children.empty()
+                          ? nullptr : inner->children.back().get();
+                continue;
+            }
+            if (inner->kind == NodeKind::TemplateDecl) {
+                inner = template_wrapped_decl(*inner);
+                continue;
+            }
+            break;
+        }
+        if (!inner || is_friend) continue;
+        switch (inner->kind) {
+            case NodeKind::FuncDef:
+            case NodeKind::FuncDecl:
+            case NodeKind::CtorDef:
+            case NodeKind::CtorDecl:
+                for (const auto& c : inner->children) {
+                    if (c && c->kind != NodeKind::Block
+                        && c->kind != NodeKind::MemInitList) {
+                        collect_elaborated_names(*c, found);
+                    }
+                }
+                break;
+            case NodeKind::VarDecl:
+            case NodeKind::TypedefDecl:
+            case NodeKind::UsingAliasDecl:
+                if (!inner->children.empty() && inner->children[0]) {
+                    collect_elaborated_names(*inner->children[0], found);
+                }
+                break;
+            case NodeKind::ClassDecl:
+                collect_member_elaborated_names(*inner, found);
+                break;
+            default:
+                break;
+        }
+    }
+    if (found.empty()) return;
+    std::vector<std::string_view> own;
+    collect_type_names_declared(*body, own);
+    for (const Node* f : found) {
+        if (std::find(own.begin(), own.end(), f->text) == own.end()) {
+            out.push_back(f);
+        }
+    }
+}
+
+// #1825 round 2 — [class.mem]/7: a member-function body (and a lambda
+// or local class in it) defined inside its class is a COMPLETE-CLASS
+// context, so `struct W` there names a member class `W` declared LATER
+// in the class — one this source-order scope build has not registered
+// yet, so `lookup` alone cannot see it. True when some enclosing CLASS
+// scope of `s` may declare a type `name`: its whole body (later members
+// included, read from the AST) declares one, or it has a base (`W` may
+// be an inherited member type, possibly of a dependent base), or its
+// AST is not a shape this walk can read. Then no block-scope class is
+// synthesized — the elaborated specifier NAMES that class, it does not
+// declare one ([dcl.type.elab]/2 declares only when lookup finds none).
+bool enclosing_class_may_declare_type(const Scope* s, std::string_view name) {
+    for (; s; s = s->parent) {
+        if (s->kind != ScopeKind::Class) continue;
+        const Node* cls = s->ast_node;
+        if (!cls) return true;
+        const Node* body = nullptr;
+        for (const auto& c : cls->children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::BaseSpec
+                || c->kind == NodeKind::BaseSpecList) return true;
+            if (c->kind == NodeKind::ClassBody) body = c.get();
+        }
+        if (!body) return true;
+        std::vector<std::string_view> own;
+        collect_type_names_declared(*body, own);
+        if (std::find(own.begin(), own.end(), name) != own.end()) return true;
+    }
+    return false;
+}
+
+// #1825 round 2 — BLOCK-scope synthesis is DEFERRED to the end of
+// `build_scopes`, where every lookup it needs is complete: an inline
+// member-function body is a complete-class context ([class.mem]/7), so
+// `struct W` there must see a member class `W` declared LATER in the
+// class, and a hoisted lambda body (lower_lambdas parks the closure at
+// namespace scope before this walk) reaches its enclosing block and
+// class only through the `lambda_enclosing` edge, which is set at the
+// end of the walk. A source-order decision made mid-walk synthesized a
+// block-local `struct W;` shadowing S::W. Namespace-scope synthesis
+// stays in source order: there, lookup at the point of the declaration
+// is exactly what [dcl.type.elab]/2 asks. Outside `build_scopes` (a
+// late `register_declaration`) the pointer is null and the decision is
+// immediate — every class is complete by then.
+struct PendingBlockElaborated {
+    const Node* block;
+    const Node* decl;
+    std::vector<const Node*> names;
+    Scope* current;
+};
+std::vector<PendingBlockElaborated>* g_pending_block_elaborated = nullptr;
+
+void synthesize_elaborated_classes(SymbolTable& st, const Node& parent,
+                                   std::size_t idx, const Node* decl,
+                                   const std::vector<const Node*>& names,
+                                   Scope* current);
+
+void declare_elaborated_classes(SymbolTable& st, const Node& parent,
+                                std::size_t idx, Scope* current) {
+    const Node* decl = parent.children[idx].get();
+    if (!decl) return;
+    const Node* inner = decl;
+    while (inner) {
+        if (inner->kind == NodeKind::DeclModifierList) {
+            inner = inner->children.empty()
+                      ? nullptr : inner->children.back().get();
+            continue;
+        }
+        if (inner->kind == NodeKind::TemplateDecl) {
+            inner = template_wrapped_decl(*inner);
+            continue;
+        }
+        break;
+    }
+    if (!inner) return;
+    std::vector<const Node*> names;
+    switch (inner->kind) {
+        case NodeKind::FuncDef:
+        case NodeKind::FuncDecl:
+            for (const auto& c : inner->children) {
+                if (c && c->kind != NodeKind::Block) {
+                    collect_elaborated_names(*c, names);
+                }
+            }
+            break;
+        case NodeKind::VarDecl:
+        case NodeKind::TypedefDecl:
+        case NodeKind::UsingAliasDecl:
+            if (!inner->children.empty() && inner->children[0]) {
+                collect_elaborated_names(*inner->children[0], names);
+            }
+            break;
+        case NodeKind::ClassDecl:
+            // A MEMBER declaration's `struct W` declares `W` in the
+            // nearest enclosing namespace (or block) too — the scope
+            // this class definition sits in — unless the class itself
+            // declares a type `W` (`struct A { struct T {}; void
+            // f(class T*); }` names A::T). A class with a base is left
+            // alone: `W` may be an inherited member type.
+            if (parent.kind == NodeKind::Block) return;
+            collect_member_elaborated_names(*inner, names);
+            break;
+        default:
+            return;
+    }
+    if (names.empty()) return;
+    if (parent.kind == NodeKind::Block && g_pending_block_elaborated) {
+        g_pending_block_elaborated->push_back(
+            {&parent, decl, std::move(names), current});
+        return;
+    }
+    synthesize_elaborated_classes(st, parent, idx, decl, names, current);
+}
+
+void synthesize_elaborated_classes(SymbolTable& st, const Node& parent,
+                                   std::size_t idx, const Node* decl,
+                                   const std::vector<const Node*>& names,
+                                   Scope* current) {
+    std::size_t at = idx;
+    for (const Node* nm : names) {
+        // The decision is made ONCE, here, at the first scope build and
+        // in the specifier's SOURCE context: the marker is consumed
+        // whatever the outcome. A later rebuild sees the tree in a
+        // context that is no longer the source one — lower_lambdas
+        // hoists a closure body out of its member function to a
+        // namespace-scope `__lambda_N`, where the enclosing class's `W`
+        // is out of reach — and must not decide again (a synthesized
+        // declaration, when there is one, is already in the tree).
+        const KeywordId class_key = nm->keyword_id;
+        const_cast<Node*>(nm)->keyword_id = KeywordId::Invalid;
+        LookupRequest req;
+        req.path = {nm->text};
+        req.from_scope = current;
+        req.kind = LookupKind::Ordinary;
+        req.tu = decl->tu_index;
+        const LookupResult res = lookup(st, req);
+        bool has_type = false;
+        for (const Declaration* d : res.candidates) {
+            if (d && d->kind == DeclKind::Type) { has_type = true; break; }
+        }
+        if (has_type) continue;
+        // A NON-type of that name is visible (`int W; … struct W*`):
+        // C++ would declare the class and let the variable hide it
+        // ([basic.scope.hiding]/2), but this tree's lookup reports a
+        // class + variable pair in one scope as ambiguous, so a
+        // synthesized class would break every later `W` (the variable).
+        // Declared nothing here — the pre-existing untyped behaviour —
+        // until lookup applies the hiding rule (see the w14 report).
+        if (res.found_any()) continue;
+        // A block inside an inline member function: the enclosing
+        // classes' LATER members are visible here too (see above).
+        if (parent.kind == NodeKind::Block
+            && enclosing_class_may_declare_type(current, nm->text)) {
+            continue;
+        }
+        auto fwd = std::make_unique<Node>();
+        fwd->kind = NodeKind::ClassDecl;
+        fwd->keyword_id = class_key;
+        fwd->start_loc = nm->start_loc;
+        fwd->end_loc = nm->end_loc;
+        fwd->tu_index = decl->tu_index;
+        fwd->tu_order = decl->tu_order;
+        auto name = std::make_unique<Node>();
+        name->kind = NodeKind::NameRef;
+        name->text = nm->text;
+        name->start_loc = nm->start_loc;
+        name->end_loc = nm->end_loc;
+        name->tu_index = decl->tu_index;
+        name->tu_order = decl->tu_order;
+        fwd->children.push_back(std::move(name));
+        Node& mut = const_cast<Node&>(parent);
+        mut.children.insert(mut.children.begin()
+                                + static_cast<std::ptrdiff_t>(at),
+                            std::move(fwd));
+        // Register it now, so a second `struct W` in the same
+        // declaration finds it instead of synthesizing a twin.
+        visit(st, *mut.children[at], current);
+        ++at;
+    }
+}
+
 void visit_children(SymbolTable& st, const Node& node, Scope* current) {
-    for (const auto& c : node.children) {
-        visit(st, *c, current);
+    // [basic.scope.pdecl]/7: the smallest enclosing namespace or BLOCK.
+    const bool ns_level = node.kind == NodeKind::Root
+                          || node.kind == NodeKind::NamespaceBody
+                          || node.kind == NodeKind::Block;
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (ns_level) {
+            const std::size_t before = node.children.size();
+            declare_elaborated_classes(st, node, i, current);
+            // Each synthesized forward declaration was inserted AT `i`
+            // and already visited; skip past them to the declaration.
+            i += node.children.size() - before;
+        }
+        visit(st, *node.children[i], current);
     }
 }
 
@@ -3584,6 +3914,10 @@ int type_structured_binding_names(const Node& sbd, SymbolTable& st,
 }
 
 void build_scopes(SymbolTable& st, const Node& root) {
+    std::vector<PendingBlockElaborated> pending_elaborated;
+    std::vector<PendingBlockElaborated>* const saved_pending =
+        g_pending_block_elaborated;
+    g_pending_block_elaborated = &pending_elaborated;
     inject_compiler_builtins(st);
     st.bind_node_scope(&root, &st.root());
     std::vector<PendingUsing> pending;
@@ -3629,6 +3963,33 @@ void build_scopes(SymbolTable& st, const Node& root) {
         if (cs && bs && cs->kind == ScopeKind::Class) {
             cs->lambda_enclosing = bs;
         }
+    }
+    // #1825 round 2 — the deferred block-scope elaborated specifiers,
+    // now that every class is complete and every closure reaches its
+    // enclosing block (see PendingBlockElaborated).
+    g_pending_block_elaborated = saved_pending;
+    // In SOURCE order, not walk order: a hoisted closure is walked
+    // before the function it was written in, but its `struct Z` must
+    // find the block-local `Z` an earlier `struct Z* p;` of that
+    // function declares ([basic.scope.pdecl]/7). `tu_order` is stamped
+    // before lower_lambdas, so a closure body keeps its source position.
+    std::stable_sort(pending_elaborated.begin(), pending_elaborated.end(),
+                     [](const PendingBlockElaborated& a,
+                        const PendingBlockElaborated& b) {
+                         if (a.decl->tu_index != b.decl->tu_index) {
+                             return a.decl->tu_index < b.decl->tu_index;
+                         }
+                         return a.decl->tu_order < b.decl->tu_order;
+                     });
+    for (const PendingBlockElaborated& pe : pending_elaborated) {
+        std::size_t idx = 0;
+        while (idx < pe.block->children.size()
+               && pe.block->children[idx].get() != pe.decl) {
+            ++idx;
+        }
+        if (idx == pe.block->children.size()) continue;
+        synthesize_elaborated_classes(st, *pe.block, idx, pe.decl,
+                                      pe.names, pe.current);
     }
     // C-1a (#1067) / C-1b (#992) — an alias, nested type or member
     // declared inside a template's scope chain whose meaning depends on

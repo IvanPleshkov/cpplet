@@ -100,6 +100,19 @@ std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
     // an IR type is never Reference-of-Reference today, but the peel
     // stays right if one ever shows up.
     while (t && t->kind == TypeKind::Reference) t = t->pointee;
+    // [expr.sizeof]/1: `sizeof` of an INCOMPLETE class is ill-formed.
+    // A class that is only forward-declared (`struct W;`, or #1825's
+    // `int get(struct W* w)` that declares it) has an ir::Class whose
+    // ClassDecl has no body; `type_byte_size` would call it 1 byte.
+    if (t && t->kind == TypeKind::Struct && t->class_def
+        && t->class_def->ast_back
+        && t->class_def->ast_back->kind == NodeKind::ClassDecl) {
+        bool has_body = false;
+        for (const auto& c : t->class_def->ast_back->children) {
+            if (c && c->kind == NodeKind::ClassBody) { has_body = true; break; }
+        }
+        if (!has_body) return -1;
+    }
     return type_byte_size(t);
 }
 

@@ -1,0 +1,15 @@
+// #1825 — this TU names `Wp1825` ONLY through elaborated-type-specifiers
+// ([dcl.type.elab]/2 declares it: an incomplete class, a forward
+// declaration in effect); TU 2 (aux_1825_define.cpp) defines it. The
+// declared class and the definition are ONE entity program-wide.
+struct Wp1825* make_wp1825(int v);
+int read_wp1825(struct Wp1825* w);
+int is_null1825(struct Wp1825* w) { return w ? 0 : 1; }
+int main() {
+    Wp1825* p = make_wp1825(40);
+    if (!p) return 50;                        // 1
+    if (read_wp1825(p) != 40) return 51;      // 2: TU 2 reads the object
+    if (is_null1825(p) != 0) return 52;       // 3
+    if (is_null1825(nullptr) != 1) return 53; // 4
+    return 42;
+}

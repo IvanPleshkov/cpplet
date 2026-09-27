@@ -1,0 +1,61 @@
+// #1825 round 2 — an elaborated-type-specifier at BLOCK scope declares a
+// block-local class ([dcl.type.elab]/2, [basic.scope.pdecl]/7) ONLY when
+// lookup finds no class of that name; inside an inline member-function
+// body — a complete-class context, [class.mem]/7 — that lookup sees
+// member classes declared LATER in the class, also from a lambda in
+// the body (hoisted to namespace scope by lower_lambdas) and from a
+// class template. Round 1 synthesized a block-local `struct W;` there
+// in source order and shadowed S::W ('cannot convert W* to W*').
+struct A {
+    int f() { struct W* p = &w; return p->v; }
+    struct W { int v; };
+    W w{42};
+};
+template<class T> struct B {
+    T f() { struct W* p = &w; return p->v; }
+    struct W { T v; };
+    W w{42};
+};
+struct C {
+    int f() { auto g = [this]() { struct W* p = &w; return p->v; }; return g(); }
+    struct W { int v; };
+    W w{42};
+};
+struct D {
+    int f() { class W* p = &w; return p->v; }
+    class W { public: int v; };
+    W w{42};
+};
+struct O {
+    struct In { int f(O& o) { struct W* p = &o.w; return p->v; } };
+    struct W { int v; };
+    W w{42};
+};
+// ...and where nothing names a class, the specifier still declares one
+// in the block (opaque handles), also through a lambda.
+int opaque_free() { struct Z* p = nullptr; return p ? 1 : 42; }
+struct E { int f() { struct Z* p = nullptr; return p ? 1 : 42; } };
+int opaque_lambda() {
+    struct Z* p = nullptr;
+    auto g = [&]() { struct Z* q = p; return q ? 1 : 42; };
+    return g();
+}
+// the closure (hoisted and walked FIRST) names the function's own Z
+int same_local_class() {
+    struct Z* p = nullptr;
+    auto g = [&]() { struct Z* q = p; return q; };
+    struct Z* r = g();
+    return r == p ? 42 : 1;
+}
+int main() {
+    A a; if (a.f() != 42) return 50;          // 50: later member class
+    B<int> b; if (b.f() != 42) return 51;     // 51: ... of a class template
+    C c; if (c.f() != 42) return 52;          // 52: ... from a lambda
+    D d; if (d.f() != 42) return 53;          // 53: `class` key
+    O o; O::In in; if (in.f(o) != 42) return 54;  // 54: enclosing class's
+    if (opaque_free() != 42) return 55;       // 55: block-local opaque
+    E e; if (e.f() != 42) return 56;          // 56: in a member body
+    if (opaque_lambda() != 42) return 57;     // 57: through a lambda
+    if (same_local_class() != 42) return 58;  // 58: one Z, not two
+    return 42;
+}

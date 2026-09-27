@@ -1,0 +1,58 @@
+// #1825 — [dcl.type.elab]/2 + [basic.scope.pdecl]/7: an elaborated-type-
+// specifier `struct W` in a namespace-scope declaration that names no
+// visible type DECLARES `W` as a class in that namespace. It used to be
+// folded to a bare `W` that named nothing, so the parameter `w` had no
+// type (untyped under CPPLET_UNTYPED_STRICT) and `n::W` was "no type".
+int get(struct W* w) { return w ? 1 : 42; }   // W is never defined
+struct V* make_v() { return nullptr; }         // V is never defined
+
+struct D* make_d();                            // declared here ...
+struct D { int v; };                           // ... defined later
+D* make_d() { static D d{7}; return &d; }
+
+namespace n {
+int get(struct Nw* w) { return w ? 1 : 42; }  // declares n::Nw
+}
+struct n::Nw { int k; };                       // completes n::Nw
+
+struct Outer { int v; };
+namespace m {
+int read(struct Outer* o) { return o ? o->v : 42; }  // finds ::Outer
+}
+
+int both(struct P* a, struct P* b) { return a == b ? 42 : 50; }
+
+struct T { int x; };
+struct A {
+    struct T { int y; };
+    int get(class T* t) { return t ? t->y : 42; }  // the nested A::T
+};
+
+struct M {
+    int f(struct Mw* w) { return w ? 1 : 42; }   // declares ::Mw
+};
+Mw* no_mw() { return nullptr; }                   // ... visible here
+
+int local() {
+    struct Lq* q = nullptr;                       // declares a local Lq
+    return q ? 1 : 42;
+}
+
+int main() {
+    if (make_v() != nullptr) return 50;                 // 1
+    if (get(nullptr) != 42) return 51;                  // 2
+    if (make_d()->v != 7) return 52;                    // 3: one entity
+    if (sizeof(D) != sizeof(int)) return 53;            // 4: complete
+    n::Nw w{3};
+    if (n::get(&w) != 1 || n::get(nullptr) != 42) return 54;  // 5
+    Outer o{9};
+    if (m::read(&o) != 9) return 55;                    // 6
+    if (both(nullptr, nullptr) != 42) return 56;        // 7
+    A a;
+    A::T t{5};
+    if (a.get(&t) != 5 || a.get(nullptr) != 42) return 57;  // 8
+    M mm;
+    if (mm.f(no_mw()) != 42) return 58;                 // 9
+    if (local() != 42) return 59;                       // 10
+    return 42;
+}
