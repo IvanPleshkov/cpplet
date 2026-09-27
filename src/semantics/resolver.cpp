@@ -457,6 +457,85 @@ bool is_defining_name_slot(NodeKind parent_kind, std::size_t idx) {
 // name slot, etc.) — those are not name uses and binding them
 // just produces self-references.
 //
+// #1660 — [basic.scope.pdecl]/3: an enumerator's point of declaration
+// is immediately AFTER its enumerator-definition. While `mark_walk` is
+// inside the `index`-th child of `list` (an EnumDecl), the enumerators
+// of that list at `index` and later are not declared yet — in
+// `constexpr int B = 100; namespace N { enum E { A = B, B = 1 }; }` the
+// `B` in A's initialiser names `::B`. The scope builder registers the
+// whole list up front (scopes carry no positions), so the ordinary walk
+// finds the later sibling; the correction is here, at the one site that
+// pins a name in an enumerator initialiser. Restored on exit, so a
+// nested walk (a lambda in an initialiser, another enum) sees its own.
+struct EnumeratorInProgress {
+    const Node* list = nullptr;
+    std::size_t index = 0;
+};
+thread_local EnumeratorInProgress g_enumerator_in_progress;
+
+// True when `name` is spelled by an enumerator of the list being
+// defined at or after the one being defined — i.e. not declared yet.
+bool names_undeclared_sibling(std::string_view name) {
+    const EnumeratorInProgress& e = g_enumerator_in_progress;
+    if (!e.list) return false;
+    for (std::size_t k = e.index; k < e.list->children.size(); ++k) {
+        const Node* c = e.list->children[k].get();
+        if (!c || c->kind != NodeKind::Enumerator || c->children.empty()
+            || !c->children[0]) {
+            continue;
+        }
+        if (c->children[0]->text == name) return true;
+    }
+    return false;
+}
+
+// `d` is an enumerator OF the list being defined (the name test above
+// has already placed it at or after the current one): its enumerator
+// node is one of the list's children, or its EnumDecl is the list.
+bool is_enumerator_of_list_in_progress(const Declaration* d) {
+    const EnumeratorInProgress& e = g_enumerator_in_progress;
+    if (!d || d->kind != DeclKind::Enumerator || !e.list) return false;
+    if (d->enum_decl_node == e.list) return true;
+    for (const auto& c : e.list->children) {
+        if (c.get() == d->ast_node) return true;
+    }
+    return false;
+}
+
+// The lookup of an unqualified name inside an enumerator initialiser:
+// when every candidate is an enumerator the list has not declared yet
+// (the one being defined or a later one — all in one scope), the walk
+// goes on from that scope's parent, exactly as if the list stopped at
+// the current enumerator. An enumerator cannot share its scope with
+// any other declaration of its name, so nothing between is skipped. A
+// miss further out keeps the ordinary answer (the fold refuses the
+// forward pin loudly — enum_forward_sibling_refused).
+LookupResult lookup_before_enumerator(const SymbolTable& st,
+                                      const LookupRequest& req,
+                                      LookupResult res) {
+    if (req.path.size() != 1 || !names_undeclared_sibling(req.path[0])) {
+        return res;
+    }
+    LookupRequest up = req;
+    LookupResult cur = res;
+    // Each hop strictly climbs one scope; 64 is a nesting backstop.
+    for (int hop = 0; hop < 64; ++hop) {
+        if (cur.is_ambiguous || cur.candidates.empty()) return res;
+        const Scope* home = nullptr;
+        for (const Declaration* d : cur.candidates) {
+            if (!is_enumerator_of_list_in_progress(d)) return cur;
+            if (!d->owning_scope || (home && home != d->owning_scope)) {
+                return res;
+            }
+            home = d->owning_scope;
+        }
+        if (!home || !home->parent) return res;
+        up.from_scope = home->parent;
+        cur = lookup(st, up);
+    }
+    return res;
+}
+
 // Tracks the scope cursor the same way `walk` does. Operates after
 // `resolve_ambiguous` so the tree shape is stable.
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
@@ -464,6 +543,17 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                const Node* parent_node = nullptr) {
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
+    // #1660 — entering an enumerator-definition: its initialiser sees
+    // only the enumerators before it (restored when this walk returns).
+    const EnumeratorInProgress saved_enumerator = g_enumerator_in_progress;
+    struct RestoreEnumerator {
+        const EnumeratorInProgress& saved;
+        ~RestoreEnumerator() { g_enumerator_in_progress = saved; }
+    } restore_enumerator{saved_enumerator};
+    if (node.kind == NodeKind::Enumerator && parent_node
+        && parent_node->kind == NodeKind::EnumDecl) {
+        g_enumerator_in_progress = {parent_node, index_in_parent};
+    }
 
     bool defining = is_defining_name_slot(parent_kind, index_in_parent);
     // EnumDecl slot 0 is the NAME only when the enum is named: in
@@ -556,7 +646,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // namespace and nowhere else, so the enclosing class / block
         // never gets a say.
         apply_global_qualifier(st, node, req);
-        LookupResult res = lookup(st, req);
+        LookupResult res =
+            lookup_before_enumerator(st, req, lookup(st, req));
         if (res.found_any() && !res.is_ambiguous) {
             // Dependent flag: every candidate must be dependent for
             // the NameRef to be classified dependent. A mixed set

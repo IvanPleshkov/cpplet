@@ -406,6 +406,32 @@ NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st);
 // Declaration whose body contains as-yet-unresolved TemplateIds /
 // implicit-deduction calls; orchestration of transitive
 // instantiation is the caller's responsibility.
+// #1701 — the depth of an ON-DEMAND request. Every request funnels
+// through one materialiser, which files it at
+// max(passed depth, enclosing instance depth + 1) and refuses it past
+// min(passed cap, the run cap). `EnclosingInstanceDepth` is held while
+// an instance BODY is resolved (overload.cpp's registry walk), so a
+// body that requests itself at `N + 1` without end climbs one level
+// per instance and stops LOUDLY at `--max-instantiation-depth`
+// ("instantiation depth exceeded") instead of filing every `f<k>` at
+// depth 1 forever. `set_instantiation_depth_cap` is set once per run
+// from the flag (compiler.cpp run_pipeline).
+void set_instantiation_depth_cap(int cap);
+// True once a request raised from an instance BODY (under an
+// `EnclosingInstanceDepth`) was refused for depth in this run; the
+// resolve fixpoints stop on it (that chain can only re-request the same
+// refused instance every pass — compiler.cpp run_pipeline).
+bool instantiation_depth_exceeded();
+class EnclosingInstanceDepth {
+public:
+    explicit EnclosingInstanceDepth(int depth);
+    ~EnclosingInstanceDepth();
+    EnclosingInstanceDepth(const EnclosingInstanceDepth&) = delete;
+    EnclosingInstanceDepth& operator=(const EnclosingInstanceDepth&) = delete;
+private:
+    int prev_;
+};
+
 Declaration* instantiate_on_demand(
     const Node& template_decl,
     const SubstitutionMap& mapping,

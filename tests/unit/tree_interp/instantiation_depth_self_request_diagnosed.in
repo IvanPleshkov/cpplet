@@ -1,0 +1,8 @@
+// #1701 — a true infinite self-request through decltype is stopped LOUDLY
+// by --max-instantiation-depth (it used to file every instance at depth 1
+// and never end).
+template<int N> struct I { };
+struct Nx { template<int N> auto operator()(I<N>) const; };
+inline constexpr Nx nx{};
+template<int N> auto Nx::operator()(I<N>) const { using T = decltype(nx(I<N + 1>{})); return T{}; }
+int main() { auto r = nx(I<0>{}); return r == 0 ? 42 : 50; }

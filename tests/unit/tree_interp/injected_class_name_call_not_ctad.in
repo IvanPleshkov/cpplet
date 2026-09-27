@@ -1,0 +1,48 @@
+// w16 review (#1727 follow-up) — [temp.local]/1: inside a class
+// template, the injected-class-name `W(x)` / `W{x}` names the CURRENT
+// specialisation; it is never a CTAD context. A decoy
+// `W<decltype(x)>` instance would fire its static_assert (float / int
+// are not 8 bytes) and run its static member initialiser (bump()
+// counted for a W<int> nobody asked for).
+int counter = 0;
+int bump() { return ++counter; }
+
+template <class T> struct W {
+  static_assert(sizeof(T) == 8, "T must be 8 bytes");
+  T v;
+  W(T a) : v(a) {}
+  static W zero() { return W(0); }          // not W<int>
+  static W one() { return W(1.0f); }        // not W<float>
+  W twice() const { return W{v + v}; }
+  W copy() const { W other = *this; return other; }
+  W* make() const { return new W(v); }
+  struct In { W get() const { return W(7); } };
+  W viaLambda() const { auto f = [](int x) { return W(x); }; return f(3); }
+};
+
+// Only U<long> is ever named; `U(1)` must not file a decoy U<int>
+// whose `reg` initialiser would bump the counter a second time.
+template <class T> struct U {
+  static int reg;
+  T v;
+  U(T a) : v(a) {}
+  static U one() { return U(1); }
+};
+template <class T> int U<T>::reg = bump();
+
+int main() {
+  if (W<double>::zero().v != 0) return 50;
+  if (W<double>::one().v != 1.0) return 51;
+  if (W<double>(1.5).twice().v != 3.0) return 52;
+  if (W<long>(4).copy().v != 4) return 53;
+  W<long>* p = W<long>(5).make();
+  if (p->v != 5) return 54;
+  delete p;
+  if (W<long>::In().get().v != 7) return 56;
+  if (W<long>(0).viaLambda().v != 3) return 57;
+  if (U<long>::one().v != 1) return 58;
+  int r = U<long>::reg;
+  if (r != 1) return 59;
+  if (counter != 1) return 60;              // only U<long>::reg is odr-used
+  return 42;
+}

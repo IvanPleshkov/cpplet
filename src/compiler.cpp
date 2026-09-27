@@ -899,6 +899,8 @@ int Compiler::run_pipeline(Stage stop) {
     reset_deduce_process_state();
     // n1-r2 — and for the enumerator fold's per-EnumDecl list memo.
     semantics::reset_fold_constants_process_state();
+    // #1701 — the on-demand materialiser's cap is this run's flag.
+    set_instantiation_depth_cap(max_instantiation_depth_);
 
     // Per-phase timing, opt-in via `CPPLET_PHASE_TIMING=1`. Now uniform
     // across every mode (previously only dump_tree_ir/execute); when the
@@ -1417,6 +1419,15 @@ int Compiler::run_pipeline(Stage stop) {
             const std::string cap_name =
                 "resolve_capture_auto_types#hop" + std::to_string(hop);
             STEP(ro_name.c_str(), progress = resolve_overloads(st, registry, diagnostics_, *root));
+            // #1701 — a chain an instance BODY kept requesting was
+            // refused for depth; every later pass would re-request it
+            // and be refused again: stop here, loud. (A depth refusal
+            // of `instantiate_all`'s own worklist is not this flag —
+            // that chain ends by itself and the run goes on as before.)
+            if (instantiation_depth_exceeded()) {
+                diagnostics_.emit_to(std::cerr);
+                return 1;
+            }
             // The mirror runs after the FIRST resolve pass whether or
             // not that pass pinned anything new: the capture inits it
             // copies were pinned by the pre-loop passes, so a program
@@ -1497,6 +1508,10 @@ int Compiler::run_pipeline(Stage stop) {
             timed(("resolve_overloads#chain3" + suffix).c_str(), [&] {
                 ro_progress = resolve_overloads(st, registry, diagnostics_, *root);
             });
+            if (instantiation_depth_exceeded()) {   // #1701, as above
+                diagnostics_.emit_to(std::cerr);
+                return 1;
+            }
             // #577 — RE-LANDED (2026-08-21): the first landing of this
             // term was non-convergent (night-7: 325/832 std failures
             // under libstdc++) and got reverted, but the real culprit

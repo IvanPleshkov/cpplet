@@ -1,0 +1,33 @@
+// #1660 — [basic.scope.pdecl]/3: an enumerator is declared right AFTER its
+// enumerator-definition, so a name in an initialiser never finds the
+// enumerator being defined or a later one of the same list.
+constexpr int B = 100;
+namespace N { enum E { A = B, B = 1 }; }
+constexpr int C = 7;
+namespace M { enum class F { P = C + 1, C = 3, Q = C + 1 }; }
+enum G { G0 = 1, G1 = G0 + 1, G2 = G1 * 3 };
+enum O { K = 5 };
+namespace R { enum H { J = K, K = 9, L = K + 1 }; }
+struct S {
+    static constexpr int D = 20;
+    enum { X = D, D2 = X + 1 };
+    int f() const { return D2; }
+};
+struct T {
+    enum I { U = 4, V = U * 2 };
+    int g() const { return V + U; }
+};
+template<class Q> struct TT { enum { W = sizeof(Q), W2 = W + 1 }; };
+int main() {
+    if (N::A != 100) return 50;          // 50: outer B, not the later enumerator
+    if (N::B != 1) return 51;            // 51
+    if ((int)M::F::P != 8) return 52;    // 52: scoped enum, outer C
+    if ((int)M::F::Q != 4) return 53;    // 53: earlier sibling C
+    if (G2 != 6) return 54;              // 54: earlier siblings keep working
+    if (R::J != 5) return 55;            // 55: outer enumerator K, not the later sibling
+    if (R::L != 10) return 56;           // 56
+    S s; if (s.f() != 21) return 57;     // 57: class scope
+    T t; if (t.g() != 12) return 58;     // 58: class-scope enum from a member
+    if (TT<int>::W2 != 5) return 59;     // 59: template
+    return 42;
+}

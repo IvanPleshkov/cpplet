@@ -175,6 +175,35 @@ const Declaration* resolved_class_template_primary(const Node& type_n) {
     return d;
 }
 
+// True when `type_n` is a bare NameRef naming class template `d` (or
+// one of its specialisations) from inside that class's own scope —
+// the injected-class-name (a closure's body counts as written where
+// the lambda was). A QUALIFIED `::W` / `ns::W` names the template
+// itself and stays a CTAD context.
+bool names_injected_class(const Node& type_n, const Declaration* d,
+                          const Scope* scope) {
+    if (type_n.kind != NodeKind::NameRef || !d) return false;
+    const Declaration* pinned = type_n.resolved_decl;
+    // Lexical enclosure: a closure class hoisted to Root by
+    // lower_lambdas is still written inside the member it came from —
+    // follow its `lambda_enclosing` edge (#1397) instead of `parent`.
+    auto outward = [](const Scope* s) -> const Scope* {
+        if (s->kind == ScopeKind::Class && s->lambda_enclosing)
+            return s->lambda_enclosing;
+        return s->parent;
+    };
+    for (const Scope* s = scope; s; s = outward(s)) {
+        if (s->kind != ScopeKind::Class || !s->owning_decl) continue;
+        const Declaration* owner = s->owning_decl;
+        if (owner->name != type_n.text) continue;
+        if (owner == d || owner == pinned
+            || owner->specialization_of == d) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Extract the call args from a VarDecl's init slot. Returns the
 // pointer to the children-bearing node and `is_brace` true for
 // brace-init shapes (InitList). Supported shapes:
@@ -1322,6 +1351,19 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
     }
     const Declaration* d = resolved_class_template_primary(type_n);
     if (!d) return nullptr;
+    // [temp.local]/1 — an UNQUALIFIED use of a class template's own
+    // name inside its scope (a member body, a nested class, a lambda in
+    // a member, a default member initialiser; a partial
+    // specialisation's body names ITS specialisation) is the
+    // injected-class-name: the current specialisation, never a
+    // placeholder for a deduced class type, so it is not a CTAD
+    // context ([dcl.type.class.deduct]/1 names a template-name).
+    // `substitute` rewrites it into the instance's own TemplateId
+    // (InjectedClassNameMap); deducing here instead rewrote the
+    // PATTERN into `W<decltype(arg)>` and filed a decoy instance
+    // (w16 review: `W(0)` in `W<double>` materialised `W<int>`, whose
+    // static_assert and static initialisers then ran).
+    if (names_injected_class(type_n, d, scope)) return nullptr;
 
     // After any deduction-guide path produces a deduced TemplateId,
     // the synthetic head NameRef may have lost the original

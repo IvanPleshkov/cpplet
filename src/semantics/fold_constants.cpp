@@ -1483,6 +1483,12 @@ void unbind_scopes_rec(Node& n, SymbolTable& st) {
 // tree got several fold passes, but a CHAIN-materialised instance now
 // gets exactly one (`evaluate_if_constexpr#final`) — and `std/numeric`
 // dispatches through an `else if constexpr` chain.
+// #1701 — set by `evaluate_if_constexpr_literal_conditions`: the
+// constant-expression half of the fold only (no concept-id verdict),
+// with `st` still passed so the discarded arm's scope bindings die
+// with it (CB-215).
+thread_local bool g_if_constexpr_literals_only = false;
+
 bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
                                  const Scope* scope) {
     Node& c = *slot;
@@ -1496,7 +1502,7 @@ bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
         } else if (folded->kind == NodeKind::IntegerLit) {
             taken = (folded->int_value != 0);
         }
-    } else if (!st) {
+    } else if (!st || g_if_constexpr_literals_only) {
         return false;
     } else {
         // The condition scope is the IfStmt's own when it opened one
@@ -1560,6 +1566,16 @@ void evaluate_if_constexpr(Node& n, SymbolTable* st) {
     const Scope* start = nullptr;
     if (st) start = &st->root();
     evaluate_if_constexpr_rec(n, st, start);
+}
+
+void evaluate_if_constexpr_literal_conditions(Node& tree,
+                                              SymbolTable* st) {
+    struct LiteralsOnly {
+        bool prev = g_if_constexpr_literals_only;
+        LiteralsOnly() { g_if_constexpr_literals_only = true; }
+        ~LiteralsOnly() { g_if_constexpr_literals_only = prev; }
+    } literals_only;
+    evaluate_if_constexpr_rec(tree, st, nullptr);
 }
 
 void evaluate_if_constexpr_with_instances(Node& root,

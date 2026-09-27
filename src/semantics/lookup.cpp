@@ -1258,7 +1258,23 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // class WITHOUT constructors, and finds the class's own
         // declaration (or, for a specialization, the primary) one
         // scope further out.
-        const bool strip_own_ctors = s == from && scope_pred::is_class(s);
+        //
+        // #1727 — the same rule from a NESTED scope (a member body, a
+        // nested class, a lambda in a member): an unqualified use of
+        // the class's own name reaches the class scope and finds the
+        // constructors there next to the injected-class-name the arm
+        // below adds — {ctor…, class}, a tie no `sizeof` operand or
+        // template argument breaks. A constructor is never found by
+        // name ([class.ctor.general]/1); only the QUALIFIED `X::X`
+        // names it ([class.qual]/2), and that goes through the
+        // component loop's `find_direct`, not here. Gated on the
+        // class's own name exactly as the injection is, so an instance
+        // scope (owner `W<int>`, ctors filed under `W`) is unchanged.
+        const bool names_own_class = s != from && scope_pred::is_class(s)
+                                     && s->owning_decl
+                                     && s->owning_decl->name == name;
+        const bool strip_own_ctors =
+            (s == from && scope_pred::is_class(s)) || names_own_class;
         if (direct) {
             bool any_dtor = false;
             for (Declaration* d : *direct) {

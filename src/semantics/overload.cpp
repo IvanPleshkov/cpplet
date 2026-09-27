@@ -7,6 +7,7 @@
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
@@ -9288,6 +9289,12 @@ static void resolve_one_instance_tree(SymbolTable& st,
         InstanceBody() { ++g_instance_body_depth; }
         ~InstanceBody() { --g_instance_body_depth; }
     } instance_body;
+    // #1701 — the discarded arm of an `if constexpr` whose condition
+    // is already a constant is removed BEFORE the walk can pick (and
+    // instantiate) through it ([stmt.if]/2).
+    semantics::evaluate_if_constexpr_literal_conditions(*tree, &st);
+    // #1701 — what this body requests is one level deeper than it.
+    EnclosingInstanceDepth enclosing_depth(entry->depth);
     walk(st, registry, diagnostics, *tree,
           tree_scope ? tree_scope : &st.root());
 }

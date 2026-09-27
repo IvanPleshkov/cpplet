@@ -1,0 +1,22 @@
+// #1727 follow-on — a delegating constructor of a class TEMPLATE. With
+// the class's constructors no longer found by its own name, the
+// primary's mem-initializer `Box` is pinned to the class and the
+// instance spells it `Box<int>`; the written `Box<T>(...)` is the same
+// delegation ([class.base.init]/6) and a same-named BASE
+// specialization (`B<N - 1>(...)`) is still a base initializer.
+template <class T>
+struct Box {
+    T v;
+    int tag;
+    Box(T x, int t) : v(x), tag(t) {}
+    Box(T x) : Box(x, 9) {}
+    Box() : Box<T>(T(3)) {}
+};
+template <int N> struct B : B<N - 1> { int k; B(int x) : B<N - 1>(x + 1), k(N) {} B() : B(10) {} };
+template <> struct B<0> { int base; B(int x) : base(x) {} };
+int main() {
+    Box<int> b(4); if (b.v != 4 || b.tag != 9) return 50;   // 50: injected name
+    Box<long> c; if (c.v != 3 || c.tag != 9) return 51;     // 51: written Box<T>(...)
+    B<2> d; if (d.k != 2 || d.base != 12) return 52;        // 52: same-named base
+    return 42;
+}

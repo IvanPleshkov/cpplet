@@ -841,15 +841,33 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (!c || c->kind != NodeKind::MemInit) continue;
         if (c->children.size() < 2 || !c->children[0]) continue;
         const Node& name_n = *c->children[0];
-        if (name_n.kind != NodeKind::NameRef) continue;
-        if (!names_own_class(name_n.text)) continue;
+        // #1727 — in a class-template instance the injected-class-name
+        // arrives as the instance's TemplateId (`Box<int>`): the
+        // primary's `Box` is pinned to the class since a constructor
+        // is no longer found by that name, and substitute spells a
+        // pinned injected-class-name as the specialization. The
+        // written `Box<T>(…)` is the same delegation. Spelled like a
+        // base mem-init (#547) and compared against the instance's
+        // own leaf exactly; a same-named BASE specialization
+        // (`B<N - 1>(…)`) is ruled out below.
+        std::string tid_buf;
+        std::string_view spelled;
+        if (name_n.kind == NodeKind::NameRef) {
+            if (!names_own_class(name_n.text)) continue;
+            spelled = name_n.text;
+        } else if (name_n.kind == NodeKind::TemplateId) {
+            spelled = meminit_target_name(*c, tid_buf);
+            if (spelled.empty() || spelled != cls->leaf) continue;
+        } else {
+            continue;
+        }
         // #1037 — a base whose name shadows the injected class name
         // ([class.base.init]/2). Same rule as the matcher above:
         // identity when the AST pinned it, leaf-unique name otherwise;
         // NEVER the qualified `Class::name` against the source text.
         const bool shadowed_by_base =
             direct_base_by_decl(name_n) != nullptr
-            || direct_base_by_name(name_n.text) != nullptr;
+            || direct_base_by_name(spelled) != nullptr;
         if (shadowed_by_base) continue;
         delegating_mi = c.get();
         break;

@@ -49,6 +49,30 @@ NodePtr try_reduce_alias_nameref_arg(const Node& a, SymbolTable& st);
 // live one level in (c6f1p-k2 reads it in the member-alias reducer).
 const Scope* class_scope_of(const Declaration& cls);
 
+// #1701 — see instantiate.h `EnclosingInstanceDepth` /
+// `set_instantiation_depth_cap`; read by `materialize_one`.
+namespace {
+thread_local int g_enclosing_instance_depth = 0;
+thread_local int g_instantiation_depth_cap = 1024;
+thread_local bool g_instantiation_depth_exceeded = false;
+}  // namespace
+
+void set_instantiation_depth_cap(int cap) {
+    g_instantiation_depth_cap = cap > 0 ? cap : 1024;
+    g_instantiation_depth_exceeded = false;
+}
+
+bool instantiation_depth_exceeded() { return g_instantiation_depth_exceeded; }
+
+EnclosingInstanceDepth::EnclosingInstanceDepth(int depth)
+    : prev_(g_enclosing_instance_depth) {
+    if (depth > g_enclosing_instance_depth) g_enclosing_instance_depth = depth;
+}
+
+EnclosingInstanceDepth::~EnclosingInstanceDepth() {
+    g_enclosing_instance_depth = prev_;
+}
+
 namespace {
 
 // CB-212: build a PreSpellHook over `st` that reduces alias-template
@@ -6544,7 +6568,16 @@ Instance* materialize_one(const Node& template_decl,
                           int max_depth,
                           const Declaration* outer_class_inst = nullptr,
                           bool find_only = false) {
+    // #1701 — a request raised while resolving an instance BODY is one
+    // level deeper than that instance, whatever depth the raising site
+    // passed (the overload picker passes the default 1), and the cap is
+    // the run's `--max-instantiation-depth`, not the parameter default.
+    // Without both, a body that names itself at `N + 1` filed every
+    // `f<k>` at depth 1 and the registry walk never ended.
+    depth = std::max(depth, g_enclosing_instance_depth + 1);
+    max_depth = std::min(max_depth, g_instantiation_depth_cap);
     if (depth > max_depth) {
+        if (g_enclosing_instance_depth > 0) g_instantiation_depth_exceeded = true;
         diagnostics.error({},
             "instantiation depth exceeded (max=" + std::to_string(max_depth)
             + "); aborting expansion of further requests in this chain");

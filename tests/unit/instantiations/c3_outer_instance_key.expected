@@ -20,7 +20,7 @@
                 (NameRef O dependent)
                 (NameRef tag_ dependent))
               (CtorDef
-                (NameRef Box)
+                (NameRef Box dependent)
                 (ParamList
                   (ParamDecl
                     (NameRef It dependent)

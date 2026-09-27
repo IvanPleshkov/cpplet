@@ -1,0 +1,56 @@
+// #1701 — [stmt.if]/2: in an instantiated template the discarded
+// substatement is not instantiated. A member-template `operator()`
+// whose `if constexpr (N < 1)` arm names ITSELF at `N + 1` through the
+// global object used to hang: the registry walk resolved every new
+// instance body before the `if constexpr` fold ran, so `<1>`'s
+// discarded arm requested `<2>`, and so on without end.
+template<int N> struct I { };
+
+struct Nx { template<int N> auto operator()(I<N>) const; };
+inline constexpr Nx nx{};
+template<int N> auto Nx::operator()(I<N>) const {
+    if constexpr (N < 1) { using T = decltype(nx(I<N + 1>{})); return T{}; }
+    else return 0;
+}
+
+// the else twin: the recursion lives in the ELSE arm
+struct Ny { template<int N> auto operator()(I<N>) const; };
+inline constexpr Ny ny{};
+template<int N> auto Ny::operator()(I<N>) const {
+    if constexpr (N >= 1) return N;
+    else { using T = decltype(ny(I<N + 1>{})); return T{}; }
+}
+
+// a free function template, base case by if constexpr
+template<int N> auto f(I<N>) {
+    if constexpr (N < 1) { using T = decltype(f(I<N + 1>{})); return T{}; }
+    else return 10;
+}
+
+// a direct self-call chain three deep
+template<int N> auto k(I<N>) {
+    if constexpr (N < 3) { return k(I<N + 1>{}) + 1; }
+    else return 10;
+}
+
+// mutual recursion of two operator()s with a base case
+struct Pa { template<int N> auto operator()(I<N>) const; };
+struct Pb { template<int N> auto operator()(I<N>) const; };
+inline constexpr Pa pa{};
+inline constexpr Pb pb{};
+template<int N> auto Pa::operator()(I<N>) const {
+    if constexpr (N < 4) { return pb(I<N + 1>{}) + 1; } else return 100;
+}
+template<int N> auto Pb::operator()(I<N>) const {
+    if constexpr (N < 4) { return pa(I<N + 1>{}) + 2; } else return 200;
+}
+
+int main() {
+    auto r = nx(I<0>{});
+    if (r != 0) return 50;                        // 50: the #1701 repro
+    if (ny(I<0>{}) != 0) return 51;               // 51: else twin
+    if (f(I<0>{}) != 0) return 52;                // 52: free function template
+    if (k(I<0>{}) != 13) return 53;               // 53: direct self-call chain
+    if (pa(I<0>{}) != 1 + 2 + 1 + 2 + 100) return 54;  // 54: mutual recursion
+    return 42;
+}

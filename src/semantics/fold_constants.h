@@ -159,6 +159,18 @@ void fold_noexcept_operator(Node& root);
 // nullptr` keeps the literals-only behaviour.
 void evaluate_if_constexpr(Node& root, SymbolTable* st = nullptr);
 
+// #1701 — [stmt.if]/2: in an instantiated template the discarded
+// substatement is NOT instantiated. The registry walk of
+// `resolve_overloads` visits every instance body the moment it is
+// appended, BEFORE the next `evaluate_if_constexpr` pass, so a body
+// whose discarded arm names the template at `N + 1` (`if constexpr
+// (N < 1) { ... decltype(nx(I<N + 1>{})) ... }`) materialised `<N + 2>`
+// from there, and so on without end. This folds, in ONE instance
+// tree, exactly the conditions that are constant expressions already
+// (the substituted `1 < 1`) -- never a concept-id verdict, which
+// stays with the full pass above -- so the walk never sees the arm.
+void evaluate_if_constexpr_literal_conditions(Node& tree, SymbolTable* st);
+
 // Same, plus every instance body in `registry`. Instance trees live
 // in the registry, NOT under the root AST, so the root-only walk
 // above leaves their `if constexpr` intact — both branches then
