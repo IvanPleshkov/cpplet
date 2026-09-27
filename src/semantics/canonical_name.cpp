@@ -1499,6 +1499,14 @@ SpellMemoScope::~SpellMemoScope() {
     g_spell_memo = nullptr;
 }
 
+std::uint64_t spell_event_count() { return g_spell_events; }
+
+bool spell_state_quiescent() {
+    return g_reductions_in_progress == 0
+           && alias_expansion_active().empty()
+           && member_expansion_active().empty();
+}
+
 bool spell(const Node& n, std::string& out) {
     if (instance_lookup().spell_depth != 0 || !spell_memo_usable()) {
         return spell_impl(n, out, registry_key(), Pos::Arg);

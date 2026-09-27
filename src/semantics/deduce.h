@@ -40,6 +40,69 @@ NodePtr infer_type(const Node& expr,
                     const Scope* scope,
                     const InstanceRegistry* registry = nullptr);
 
+// time7 — the OPERAND-TYPE memo of one operator site. `resolve_operator`
+// asks its operand classifiers (`operand_provably_non_class` in the walk,
+// `try_member_operator`, `operand_is_class_typed`, `operand_is_enum_typed`,
+// `associated_entities`) for the type of the SAME operand five to eight
+// times per operator per round, each a full `infer_type` (lookup + deep
+// copy) — 15 % of a src/compiler.cpp resolve round. While a scope is
+// alive `infer_type_memo` remembers each answer per (node SERIAL — never
+// an address — scope, registry) and lends the tree, owned by the memo.
+//
+// `infer_type` only READS the AST, the symbol table and the registry (it
+// writes fresh nodes only), so its answer changes only when one of those
+// does: the operator site calls `operand_type_memo_invalidate()` after
+// every step that can instantiate or pin (`try_member_operator`,
+// `pick_best`, `materialise_pick`, …), and the memo is consulted only
+// while no canonical reduction / alias / member expansion is running
+// (`canonical::spell_state_quiescent`), and an answer is stored only when
+// computing it raised no spelling side effect. A scope belongs to ONE
+// operator site (the node): a nested scope for the SAME site (the walk's
+// built-in precheck, then `resolve_operator`) shares it; one for another
+// site (a walk nested inside an instantiation) gets its own and restores
+// the outer one when it closes, so no site sees another's answers.
+// CPPLET_INFER_MEMO_VERIFY=1 recomputes every hit and aborts on a
+// disagreement.
+class OperandTypeMemoScope {
+public:
+    explicit OperandTypeMemoScope(const Node& site);
+    ~OperandTypeMemoScope();
+    OperandTypeMemoScope(const OperandTypeMemoScope&) = delete;
+    OperandTypeMemoScope& operator=(const OperandTypeMemoScope&) = delete;
+
+private:
+    bool owner_ = false;
+};
+
+// RAII: hide the current memo (if any) for the scope's lifetime — the
+// ranking / instantiation steps an operator site calls run in contexts of
+// their own and must never be served (or fill) the site's answers. The
+// entries stay alive, so a tree the memo lent out stays valid.
+class OperandTypeMemoSuspend {
+public:
+    OperandTypeMemoSuspend();
+    ~OperandTypeMemoSuspend();
+    OperandTypeMemoSuspend(const OperandTypeMemoSuspend&) = delete;
+    OperandTypeMemoSuspend& operator=(const OperandTypeMemoSuspend&) = delete;
+
+private:
+    void* prev_;
+};
+
+// Forget every remembered answer (a step that can change `infer_type`'s
+// inputs ran). A no-op without a scope.
+void operand_type_memo_invalidate();
+
+// `infer_type(expr, st, scope, registry)`, through the memo when one is
+// alive and usable. The returned tree is borrowed: from `hold` (always
+// set when the memo is not used) or from the memo (valid until the next
+// invalidation or the scope's end — so the caller must not keep it
+// across a step that invalidates).
+const Node* infer_type_memo(const Node& expr, SymbolTable& st,
+                            const Scope* scope,
+                            const InstanceRegistry* registry,
+                            NodePtr& hold);
+
 // #1203 — the ONE authority for "what type does this `decltype(expr)`
 // denote". Takes the `DecltypeExpr` NODE (parentheses included: they
 // change the answer) and returns a freshly built type node, or null

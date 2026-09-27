@@ -732,6 +732,13 @@ private:
 // memoised.
 void note_spell_event();
 
+// time7 — the count of `note_spell_event` calls so far, and whether no
+// reduction / alias / member expansion is running: what a memo of an
+// answer computed THROUGH the speller (the operand-type memo,
+// deduce.h `OperandTypeMemoScope`) needs to know to store / consult.
+std::uint64_t spell_event_count();
+bool spell_state_quiescent();
+
 // time6 — RAII: a reduction (the alias-template hook, the member-alias
 // reduction) is running; the memo stays out of its way.
 class ReductionInProgress {

@@ -1,6 +1,7 @@
 #include "semantics/deduce.h"
 
 #include "semantics/adl.h"
+#include "semantics/canonical_name.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_operand_conversion.h"
 #include "semantics/fold_constants.h"
@@ -23,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -5857,6 +5859,146 @@ NodePtr infer_type(const Node& expr,
     }
 }
 
+
+// time7 — see `OperandTypeMemoScope` in deduce.h.
+namespace {
+struct OperandTypeMemoEntry {
+    std::uint64_t serial;
+    const Scope* scope;
+    const InstanceRegistry* registry;
+    NodePtr type;  // null = a remembered "uninferable"
+};
+struct OperandTypeMemo {
+    const Node* site = nullptr;
+    std::uint64_t site_serial = 0;
+    OperandTypeMemo* prev = nullptr;
+    std::uint64_t gen = 0;
+    std::vector<OperandTypeMemoEntry> entries;
+};
+thread_local OperandTypeMemo* t_operand_type_memo = nullptr;
+
+bool operand_type_memo_verify() {
+    static const bool v = [] {
+        const char* e = std::getenv("CPPLET_INFER_MEMO_VERIFY");
+        return e && *e == '1';
+    }();
+    return v;
+}
+
+// Two inferred types are the same answer: the same printed tree and the
+// same pins at every node.
+bool same_inferred_tree(const Node& a, const Node& b) {
+    if (a.resolved_decl != b.resolved_decl
+        || a.children.size() != b.children.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.children.size(); ++i) {
+        const Node* x = a.children[i].get();
+        const Node* y = b.children[i].get();
+        if (!x || !y) {
+            if (x != y) return false;
+            continue;
+        }
+        if (!same_inferred_tree(*x, *y)) return false;
+    }
+    return true;
+}
+
+bool same_inferred_type(const Node* a, const Node* b) {
+    if (!a || !b) return a == b;
+    std::ostringstream sa, sb;
+    print_ast(*a, sa);
+    print_ast(*b, sb);
+    return sa.str() == sb.str() && same_inferred_tree(*a, *b);
+}
+}  // namespace
+
+OperandTypeMemoScope::OperandTypeMemoScope(const Node& site) {
+    OperandTypeMemo* cur = t_operand_type_memo;
+    if (cur && cur->site == &site && cur->site_serial == site.serial) {
+        return;  // the same operator site: share its memo
+    }
+    auto* m = new OperandTypeMemo();
+    m->site = &site;
+    m->site_serial = site.serial;
+    m->prev = cur;
+    t_operand_type_memo = m;
+    owner_ = true;
+}
+
+OperandTypeMemoScope::~OperandTypeMemoScope() {
+    if (!owner_) return;
+    OperandTypeMemo* m = t_operand_type_memo;
+    t_operand_type_memo = m->prev;
+    delete m;
+}
+
+OperandTypeMemoSuspend::OperandTypeMemoSuspend()
+    : prev_(t_operand_type_memo) {
+    t_operand_type_memo = nullptr;
+}
+
+OperandTypeMemoSuspend::~OperandTypeMemoSuspend() {
+    t_operand_type_memo = static_cast<OperandTypeMemo*>(prev_);
+}
+
+void operand_type_memo_invalidate() {
+    if (OperandTypeMemo* m = t_operand_type_memo) {
+        m->entries.clear();
+        ++m->gen;
+    }
+}
+
+const Node* infer_type_memo(const Node& expr, SymbolTable& st,
+                            const Scope* scope,
+                            const InstanceRegistry* registry,
+                            NodePtr& hold) {
+    OperandTypeMemo* m = t_operand_type_memo;
+    if (!m || !canonical::spell_state_quiescent()) {
+        hold = infer_type(expr, st, scope, registry);
+        return hold.get();
+    }
+    // An index loop, not a range-for: under VERIFY the recompute below can
+    // recurse into this memo (a CallExpr arm → associated_entities →
+    // infer_type_memo) and push_back into `m->entries`, which would leave a
+    // range-for's reference dangling on reallocation (time7 review, N2).
+    for (std::size_t i = 0; i < m->entries.size(); ++i) {
+        const OperandTypeMemoEntry& e = m->entries[i];
+        if (e.serial != expr.serial || e.scope != scope
+            || e.registry != registry) {
+            continue;
+        }
+        if (operand_type_memo_verify()) {
+            const Node* const remembered = m->entries[i].type.get();
+            NodePtr again = infer_type(expr, st, scope, registry);
+            if (!same_inferred_type(again.get(), remembered)) {
+                std::fprintf(stderr,
+                             "internal error: time7 operand-type memo "
+                             "disagrees on node serial %llu at %zu:%zu\n",
+                             static_cast<unsigned long long>(expr.serial),
+                             static_cast<std::size_t>(expr.start_loc.line),
+                             static_cast<std::size_t>(
+                                 expr.start_loc.column));
+                std::abort();
+            }
+            return m->entries[i].type.get();
+        }
+        return e.type.get();
+    }
+    const std::uint64_t events = canonical::spell_event_count();
+    const std::uint64_t gen = m->gen;
+    NodePtr t = infer_type(expr, st, scope, registry);
+    // An answer whose computation did something observable, or that
+    // invalidated the memo underneath us, is not remembered.
+    if (canonical::spell_event_count() != events
+        || t_operand_type_memo != m || m->gen != gen) {
+        hold = std::move(t);
+        return hold.get();
+    }
+    const Node* p = t.get();
+    m->entries.push_back({expr.serial, scope, registry, std::move(t)});
+    return p;
+}
 
 // c6-r2 (#1657) — see deduce.h. The innermost template-parameter list
 // whose template-template parameters the ttp arm of `deduce_pattern`

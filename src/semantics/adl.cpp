@@ -292,7 +292,9 @@ AdlAssociated associated_entities(
     std::unordered_set<const Declaration*> seen_decls;
     for (const Node* arg : args) {
         if (!arg) continue;
-        NodePtr ty = infer_type(*arg, st, call_scope, registry);
+        NodePtr hold;  // time7 — through the operator site's memo
+        const Node* ty = infer_type_memo(*arg, st, call_scope, registry,
+                                         hold);
         if (!ty) continue;
         collect_from_type(*ty, st, call_scope,
                            out.namespaces, out.classes, seen_decls);

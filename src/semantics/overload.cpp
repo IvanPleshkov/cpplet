@@ -3811,6 +3811,8 @@ const Declaration* materialise_pick(PickResult& pick,
                                      InstanceRegistry& registry,
                                      Diagnostics& diagnostics) {
     if (pick.concrete) return pick.concrete;
+    // time7 — an instantiation is no operator site's business.
+    OperandTypeMemoSuspend operand_memo_off;
     if (pick.template_decl && pick.template_decl->template_decl_node) {
         // #1201 — the picker is the request root that raised 75 701 of
         // the 75 701 refused requests on the unit corpus: this call is
@@ -3910,6 +3912,9 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     if (functions.empty()) return none;
     // time6 — one ranking, one spelling per node (canonical_name.h).
     canonical::SpellMemoScope spell_memo;
+    // time7 — the ranking (deduction, constraints, on-demand folds) runs
+    // in contexts of its own: no operator site's memo reaches into it.
+    OperandTypeMemoSuspend operand_memo_off;
     const int n_args = static_cast<int>(args.size());
 
     // #638 — infer each arg's type ONCE per call site and share the
@@ -6668,9 +6673,10 @@ std::string_view op_name_for_punct(PunctuatorId p) {
 bool operand_is_class_typed(const Node& expr, SymbolTable& st,
                              const Scope* scope,
                              const InstanceRegistry* registry) {
-    NodePtr t = infer_type(expr, st, scope, registry);
+    NodePtr hold;
+    const Node* t = infer_type_memo(expr, st, scope, registry, hold);
     if (!t) return false;
-    const Node* probe = t.get();
+    const Node* probe = t;
     // Peel `ReferenceType` / `QualifiedType` wrappers to reach
     // the leaf NameRef / TemplateId / BuiltinType.
     while (probe
@@ -6759,9 +6765,10 @@ bool operand_is_class_typed(const Node& expr, SymbolTable& st,
 bool operand_is_enum_typed(const Node& expr, SymbolTable& st,
                            const Scope* scope,
                            const InstanceRegistry* registry) {
-    NodePtr t = infer_type(expr, st, scope, registry);
+    NodePtr hold;
+    const Node* t = infer_type_memo(expr, st, scope, registry, hold);
     if (!t) return false;
-    const Node* probe = t.get();
+    const Node* probe = t;
     while (probe
            && (probe->kind == NodeKind::ReferenceType
                || probe->kind == NodeKind::QualifiedType)) {
@@ -6821,13 +6828,18 @@ const Declaration* try_member_operator(SymbolTable& st,
     // class of a member call on a class-template INSTANCE, so a
     // prvalue receiver (`r.begin() == …`) reaches its class scope here
     // the same way an lvalue one does.
-    NodePtr lhs_type = infer_type(*args[0], st, scope, registry);
+    NodePtr lhs_hold;
+    const Node* lhs_type =
+        infer_type_memo(*args[0], st, scope, registry, lhs_hold);
     if (!lhs_type) return nullptr;
     // Peel one ReferenceType / QualifiedType wrapper — `v = u` where
     // `v` is `vector<int>&` (an lvalue param) should still find
     // `vector<int>::operator=`. Mirrors the peel in
     // `operand_is_class_typed` / `resolve_member_call`.
-    const Node* probe = lhs_type.get();
+    const Node* probe = lhs_type;
+    // time7 — the rest (member lookup, `pick_best`, materialisation) does
+    // not see the site's memo; `lhs_type` stays owned by it meanwhile.
+    OperandTypeMemoSuspend operand_memo_off;
     // Remember the receiver's cv-qualification while peeling — the
     // const/non-const member-overload narrowing below needs it.
     bool lhs_is_const = false;
@@ -7319,9 +7331,15 @@ void resolve_operator(SymbolTable& st,
                        const std::vector<const Node*>& args,
                        std::string_view name) {
     if (name.empty()) return;
+    // time7 — one memo of the operands' types for this site; every step
+    // below that can instantiate or pin (`try_member_operator`,
+    // `pick_best`, `materialise_pick`) is followed by an invalidation.
+    OperandTypeMemoScope operand_memo(op_node);
 
-    if (const Declaration* m = try_member_operator(st, args, scope, name,
-                                                      &registry, &diagnostics)) {
+    const Declaration* m = try_member_operator(st, args, scope, name,
+                                               &registry, &diagnostics);
+    operand_type_memo_invalidate();
+    if (m) {
         const Declaration* freer =
             better_free_operator(st, *m, args, scope, name, &registry);
         op_node.resolved_decl = freer ? freer : m;
@@ -7478,11 +7496,11 @@ void resolve_operator(SymbolTable& st,
     auto find_eq_target =
             [&](const std::vector<const Node*>& eq_args)
             -> const Declaration* {
-        if (const Declaration* mem_eq =
-                try_member_operator(st, eq_args, scope, "operator==",
-                                      &registry, &diagnostics)) {
-            return mem_eq;
-        }
+        const Declaration* mem_eq =
+            try_member_operator(st, eq_args, scope, "operator==",
+                                &registry, &diagnostics);
+        operand_type_memo_invalidate();
+        if (mem_eq) return mem_eq;
         LookupRequest eq_req;
         eq_req.path = {"operator=="};
         eq_req.from_scope = scope;
@@ -7501,7 +7519,11 @@ void resolve_operator(SymbolTable& st,
         }
         if (eq_fns.empty()) return nullptr;
         PickResult eq_pick = pick_best(eq_fns, eq_args, st, scope, nullptr, &registry);
-        return materialise_pick(eq_pick, st, registry, diagnostics);
+        operand_type_memo_invalidate();
+        const Declaration* eq_picked =
+            materialise_pick(eq_pick, st, registry, diagnostics);
+        operand_type_memo_invalidate();
+        return eq_picked;
     };
 
     auto try_ne_rewrite = [&]() -> bool {
@@ -7560,9 +7582,11 @@ void resolve_operator(SymbolTable& st,
         if (args.size() != 2) return false;
         if (!operand_is_class_typed(*args[0], st, scope, &registry)
             && !operand_is_class_typed(*args[1], st, scope, &registry)) return false;
-        if (const Declaration* mem_cmp =
-                try_member_operator(st, args, scope, "operator<=>",
-                                      &registry, &diagnostics)) {
+        const Declaration* mem_cmp =
+            try_member_operator(st, args, scope, "operator<=>",
+                                &registry, &diagnostics);
+        operand_type_memo_invalidate();
+        if (mem_cmp) {
             op_node.resolved_decl = mem_cmp;
             op_node.is_rewritten_spaceship = true;
             return true;
@@ -7585,8 +7609,11 @@ void resolve_operator(SymbolTable& st,
         }
         if (cmp_fns.empty()) return false;
         PickResult cmp_pick = pick_best(cmp_fns, args, st, scope, nullptr, &registry);
-        if (const Declaration* picked = materialise_pick(
-                cmp_pick, st, registry, diagnostics)) {
+        operand_type_memo_invalidate();
+        const Declaration* cmp_picked =
+            materialise_pick(cmp_pick, st, registry, diagnostics);
+        operand_type_memo_invalidate();
+        if (const Declaration* picked = cmp_picked) {
             op_node.resolved_decl = picked;
             op_node.is_rewritten_spaceship = true;
             return true;
@@ -7599,7 +7626,11 @@ void resolve_operator(SymbolTable& st,
         return;
     }
     PickResult pick = pick_best(functions, args, st, scope, nullptr, &registry);
-    if (const Declaration* picked = materialise_pick(pick, st, registry, diagnostics)) {
+    operand_type_memo_invalidate();
+    const Declaration* main_picked =
+        materialise_pick(pick, st, registry, diagnostics);
+    operand_type_memo_invalidate();
+    if (const Declaration* picked = main_picked) {
         op_node.resolved_decl = picked;
         op_node.is_reversed_operands = false;  // in-order wins (#404)
         return;
@@ -8045,8 +8076,8 @@ void resolve_comma_operators(SymbolTable& st, InstanceRegistry& registry,
 static bool operand_provably_non_class(const Node& expr, SymbolTable& st,
                                        const Scope* scope,
                                        const InstanceRegistry* registry) {
-    NodePtr t = infer_type(expr, st, scope, registry);
-    const Node* p = t.get();
+    NodePtr hold;
+    const Node* p = infer_type_memo(expr, st, scope, registry, hold);
     for (int hops = 0; p && hops < 8; ++hops) {
         if (p->kind == NodeKind::ReferenceType
             || p->kind == NodeKind::QualifiedType) {
@@ -8137,6 +8168,7 @@ void walk(SymbolTable& st,
             node.children[0].get(), node.children[1].get()
         };
         const Declaration* before = node.resolved_decl;
+        OperandTypeMemoScope operand_memo(node);  // time7
         if (!before
             && operand_provably_non_class(*node.children[0], st, here,
                                           &registry)
