@@ -2752,6 +2752,27 @@ private:
     bool ast_pointer_deref_is_const(const Node& ptr_expr);
     int ast_pointer_deref_const(const Node& ptr_expr);
     const Node* ast_expr_type_node(const Node& e);
+    // w21 r5 — [conv] at the AST level, ONE predicate for both legs of
+    // [expr.cond]/4.3 (the converting-constructor parameter and the
+    // conversion function's return type): the IR types an enum as Int,
+    // so "is there a standard conversion sequence from A to B" is asked
+    // of the AST spelling, with the lowered type used only where the IR
+    // kind itself proves the category (Bool / Float are never an enum,
+    // Pointer is a pointer). `enum_decl` is the EnumDecl node of an
+    // Enum category — its identity is the enum's.
+    struct AstScalarCat {
+        enum Kind { Unknown, Arith, Enum, Pointer, NullPtr } kind = Unknown;
+        const Node* enum_decl = nullptr;
+        bool scoped = false;
+    };
+    enum class StdConv { No, Yes, Unknown };
+    static AstScalarCat enum_category(const Node* enum_decl);
+    AstScalarCat ast_type_scalar_category(const Node* ty, TypePtr ir);
+    AstScalarCat ast_operand_scalar_category(const Node& e, const IrNode& ir);
+    static StdConv standard_conversion_between(const AstScalarCat& from,
+                                               TypePtr from_ir,
+                                               const AstScalarCat& to,
+                                               TypePtr to_ir);
     TypePtr ast_named_expr_type(const Node& e);
     const Field* ast_member_field(const Node& e);
 
@@ -3509,11 +3530,35 @@ private:
     // it changes NOTHING else (the structural gates below keep reading
     // the un-promoted `probe_t`). Default `AsWritten` = "read the
     // category off the argument as every argument site always has".
+    //
+    // w21 — `probe` non-null = a SILENT probe ([expr.cond]/4.3 asks
+    // whether an implicit conversion sequence to `class_t` CAN be
+    // formed before it forms one): the same candidate set and gates,
+    // but no diagnostic, no ctor-template instantiation and no rewrite
+    // of `arg`. `*probe` (initialised by the caller to NotFormable) is
+    // set to Formable when a non-explicit converting constructor is
+    // selected (a deleted one included — the sequence is formed, its
+    // use is what is ill-formed), and to Unknown when only a ctor
+    // TEMPLATE could answer, which needs deduction the probe must not
+    // run. The return value is always false.
+    enum class CtorProbe { NotFormable, Formable, Unknown };
     bool convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                               TypePtr ref_type, const Node& src,
                               ConvInit init_ctx = ConvInit::Copy,
                               const Node* arg_ast = nullptr,
-                              InitCategory cat = InitCategory::AsWritten);
+                              InitCategory cat = InitCategory::AsWritten,
+                              CtorProbe* probe = nullptr);
+    // w21 r4 — [expr.cond]/4.3's ctor leg answers Formable only on a
+    // PROVABLE whitelist read from the AST (the IR types an enum as
+    // Int and drops cv): (a) a non-enum arithmetic parameter by value,
+    // `const T&` or `T&&` (the last from a literal prvalue only) fed a
+    // provably non-enum arithmetic argument; (b) a pointer parameter by
+    // value fed a null pointer constant or a provably unqualified
+    // pointee of the same lowered pointer type. Everything else — an
+    // enum, a non-const lvalue reference, a class, an alias the AST
+    // does not spell as a builtin — is Unknown (false).
+    bool ctor_probe_provably_formable(const Function& cand,
+                                      const IrNode& arg, const Node& src);
 
     // #1488 — the SOURCE side of a class-to-class initialisation: a
     // conversion function of `arg`'s class whose return type IS

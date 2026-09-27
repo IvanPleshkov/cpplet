@@ -1,0 +1,11 @@
+// [expr.cond]/4.3: `A` converts from int (non-explicit ctor) AND to int
+// (non-explicit conversion function), so both implicit conversion
+// sequences can be formed and the conditional is ill-formed — clang:
+// "conditional expression is ambiguous". Never runs.
+struct A { int v; A(int x) : v(x) {} operator int() const { return v; } };
+int main() {
+    bool k = false;
+    A a(1);
+    int r = k ? a : 5;
+    return r == 5 ? 42 : 50;
+}

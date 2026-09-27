@@ -1445,6 +1445,140 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // Nested glvalue-ternaries also count as glvalue arms.
             auto then_lv = lower_expr(*n.children[1]);
             auto else_lv = lower_expr(*n.children[2]);
+            // w21 — [expr.cond]/4.3: when exactly one operand has class
+            // type `T` and the other a NON-class type `S`, an implicit
+            // conversion sequence is attempted in BOTH directions: the
+            // scalar operand to a prvalue `T` (copy-initialisation —
+            // NON-explicit converting constructors, [over.match.copy])
+            // and the class operand to `S` after [conv.lval] /
+            // [conv.array] (NON-explicit conversion functions,
+            // [over.match.conv]). Both formable is ill-formed ("the
+            // conditional expression is ambiguous"), exactly one is
+            // applied, neither leaves the arms as they were. Both legs
+            // are asked SILENTLY first: the constructor leg through
+            // `convert_arg_via_ctor`'s probe mode (no #1062 report, no
+            // template instantiation), the conversion-function leg
+            // through `pick_builtin_operand_conversion`, the class-
+            // operand rule the built-in operators already use. Before
+            // this nothing converted either arm: the funnel copied the
+            // class arm next to a raw scalar (`c ? std::move(p) :
+            // nullptr` over a move-only class was a loud "no callable
+            // copy constructor", `k ? w : 5` bound a struct as an int).
+            if (!then_throws && !else_throws && then_lv && else_lv
+                && then_lv->type && else_lv->type) {
+                const auto class_of = [](TypePtr t) -> TypePtr {
+                    if (t && t->kind == TypeKind::Reference) t = t->pointee;
+                    return t && t->kind == TypeKind::Struct && t->class_def
+                               ? t : nullptr;
+                };
+                TypePtr tc = class_of(then_lv->type);
+                TypePtr ec = class_of(else_lv->type);
+                if ((tc != nullptr) != (ec != nullptr)) {
+                    const bool cls_then = tc != nullptr;
+                    IrNodePtr& cls_arm = cls_then ? then_lv : else_lv;
+                    IrNodePtr& sc_arm = cls_then ? else_lv : then_lv;
+                    const Node& cls_ast = *n.children[cls_then ? 1 : 2];
+                    const Node& sc_ast = *n.children[cls_then ? 2 : 1];
+                    TypePtr cls_t = cls_then ? tc : ec;
+                    // `S`: the scalar operand's type after [conv.lval]
+                    // and [conv.array].
+                    TypePtr sc_t = sc_arm->type;
+                    if (sc_t->kind == TypeKind::Reference && sc_t->pointee)
+                        sc_t = sc_t->pointee;
+                    if (sc_t->kind == TypeKind::Array && sc_t->array.elem)
+                        sc_t = module_->types.pointer_to(sc_t->array.elem);
+                    if (sc_t->kind != TypeKind::Void) {
+                        CtorProbe ctor_leg = CtorProbe::NotFormable;
+                        convert_arg_via_ctor(sc_arm, cls_t, nullptr, sc_ast,
+                                             ConvInit::Copy, nullptr,
+                                             InitCategory::AsWritten,
+                                             &ctor_leg);
+                        // The conversion-function leg: the class's
+                        // non-explicit, object-viable scalar conversion
+                        // `via`, then a standard conversion `via` -> `S`.
+                        // w21 r5 — that step is asked of the AST
+                        // (`standard_conversion_between`, the predicate
+                        // the ctor leg's probe shares): the IR types an
+                        // enum as Int, and `operator int` never reaches
+                        // an ENUM operand (int -> E is not implicit).
+                        // `pick_builtin_operand_conversion` returns null
+                        // for two distinct candidate targets with no
+                        // exact match — that leg then reads "not
+                        // formed" (the pre-w21 behaviour).
+                        StdConv conv_leg = StdConv::No;
+                        TypePtr via = nullptr;
+                        if (is_scalar_kind(sc_t)) {
+                            const bool src_const =
+                                ast_receiver_is_const(cls_ast);
+                            via = pick_builtin_operand_conversion(
+                                cls_t->class_def, sc_t,
+                                /*allow_explicit=*/false, nullptr,
+                                src_const);
+                            Function* conv_fn = via
+                                ? find_scalar_conversion_op(
+                                      cls_t->class_def, via,
+                                      /*allow_explicit=*/false, src_const)
+                                : nullptr;
+                            if (via) {
+                                conv_leg = standard_conversion_between(
+                                    ast_type_scalar_category(
+                                        conv_fn ? conv_fn->ret_type_ast
+                                                : nullptr,
+                                        via),
+                                    via,
+                                    ast_operand_scalar_category(sc_ast,
+                                                                *sc_arm),
+                                    sc_t);
+                            }
+                            // No constructor leg: [expr.cond]/4.3 forms
+                            // nothing (or, Unknown, only this leg can),
+                            // the operands stay as they are and /6 hands
+                            // them to overload resolution over the
+                            // built-in `operator?:` candidates
+                            // ([over.built]/27: every pair of promoted
+                            // arithmetic types), which reaches the class
+                            // operand's conversion function exactly as
+                            // the built-in operators do — `k ? r : e`
+                            // with `explicit R(int)` + `operator int`
+                            // and an enum `e` is an int.
+                            if (conv_leg != StdConv::Yes
+                                && ctor_leg == CtorProbe::NotFormable
+                                && (same_scalar_type(via, sc_t)
+                                    || (is_arithmetic_kind(via)
+                                        && is_arithmetic_kind(sc_t))
+                                    || (sc_t->kind == TypeKind::Bool
+                                        && via->kind
+                                               == TypeKind::Pointer))) {
+                                conv_leg = StdConv::Yes;
+                            }
+                        }
+                        if (conv_leg == StdConv::Yes
+                            && ctor_leg == CtorProbe::Formable) {
+                            std::string msg =
+                                "conditional expression is ambiguous: '";
+                            msg.append(cls_t->class_def->name.data(),
+                                       cls_t->class_def->name.size());
+                            msg += "' can be converted to the other operand's"
+                                   " type and vice versa";
+                            report_lowering_error(diag_loc(n), std::move(msg));
+                        } else if (conv_leg == StdConv::Yes) {
+                            // [over.best.ics]/3: the user-defined
+                            // sequence ends in the SECOND standard
+                            // conversion `via` -> `S` (`operator int` at
+                            // a bool operand yields true, not the int).
+                            cls_arm = promote_integral_if_needed(
+                                sc_t,
+                                apply_user_conversion(
+                                    std::move(cls_arm), sc_t, cls_ast,
+                                    ConvInit::Copy, &cls_ast),
+                                cls_ast);
+                        } else if (ctor_leg != CtorProbe::NotFormable) {
+                            maybe_convert_arg_via_ctor(sc_arm, cls_t, sc_ast,
+                                                       /*bind_reference=*/false);
+                        }
+                    }
+                }
+            }
             auto arm_is_glvalue = [](const IrNode* arm) {
                 if (!arm) return false;
                 // #965 (now in the shared leaf rule, #1890) — a

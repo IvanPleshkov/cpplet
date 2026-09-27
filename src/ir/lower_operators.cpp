@@ -2539,6 +2539,166 @@ const Node* Lowerer::ast_expr_type_node(const Node& e) {
     return nullptr;
 }
 
+// w21 r5 — the EnumDecl a type-name node names (the pin lower_type.cpp's
+// CB-132 arm reads: the NameRef itself, or a QualifiedName's leaf).
+static const Node* ast_enum_decl_of_type_name(const Node& t) {
+    auto enum_of = [](const Node* n) -> const Node* {
+        return n && n->resolved_decl && n->resolved_decl->ast_node
+                && n->resolved_decl->ast_node->kind == NodeKind::EnumDecl
+            ? n->resolved_decl->ast_node : nullptr;
+    };
+    if (const Node* d = enum_of(&t)) return d;
+    if (t.kind == NodeKind::QualifiedName && !t.children.empty()) {
+        return enum_of(t.children.back().get());
+    }
+    return nullptr;
+}
+
+Lowerer::AstScalarCat Lowerer::enum_category(const Node* enum_decl) {
+    Lowerer::AstScalarCat c;
+    c.kind = Lowerer::AstScalarCat::Enum;
+    c.enum_decl = enum_decl;
+    c.scoped = enum_decl->keyword_id == KeywordId::Class;
+    return c;
+}
+
+// The category of a TYPE: the spelled type node first (through aliases,
+// a reference and top-level cv), the lowered kind only where the IR
+// kind alone proves it. Unknown otherwise — never a guess.
+Lowerer::AstScalarCat Lowerer::ast_type_scalar_category(const Node* ty,
+                                                        TypePtr ir) {
+    AstScalarCat c;
+    if (ir && ir->kind == TypeKind::Reference) ir = ir->pointee;
+    for (int hop = 0; ty && hop < 4; ++hop) {
+        ty = peel_ast_type_alias(ty);
+        if (ty && (ty->kind == NodeKind::ReferenceType
+                   || ty->kind == NodeKind::QualifiedType)
+            && !ty->children.empty()) {
+            ty = ty->children[0].get();
+            continue;
+        }
+        break;
+    }
+    if (ty) {
+        if (const Node* ed = ast_enum_decl_of_type_name(*ty)) {
+            return enum_category(ed);
+        }
+        if (ty->kind == NodeKind::BuiltinType && ir
+            && (ir->kind == TypeKind::Int || ir->kind == TypeKind::Bool
+                || ir->kind == TypeKind::Float)) {
+            c.kind = AstScalarCat::Arith;
+            return c;
+        }
+        if (ty->kind == NodeKind::PointerType) {
+            c.kind = AstScalarCat::Pointer;
+            return c;
+        }
+    }
+    if (ir && (ir->kind == TypeKind::Bool || ir->kind == TypeKind::Float)) {
+        c.kind = AstScalarCat::Arith;
+    } else if (ir && ir->kind == TypeKind::Pointer) {
+        c.kind = AstScalarCat::Pointer;
+    }
+    return c;
+}
+
+// The category of an OPERAND expression: a literal's own, an
+// enumerator's enum, the type the source spells for it
+// (`ast_expr_type_node`), and a BUILT-IN arithmetic operator's result —
+// which is never an enum ([expr.arith.conv]: the operands are promoted).
+Lowerer::AstScalarCat Lowerer::ast_operand_scalar_category(const Node& e0,
+                                                           const IrNode& ir) {
+    AstScalarCat c;
+    const Node* e = &e0;
+    while (e->kind == NodeKind::ParenExpr && e->children.size() == 1
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    TypePtr it = ir.type;
+    if (it && it->kind == TypeKind::Reference) it = it->pointee;
+    switch (e->kind) {
+        case NodeKind::IntegerLit: case NodeKind::FloatLit:
+        case NodeKind::CharLit: case NodeKind::BoolLit:
+            c.kind = AstScalarCat::Arith;
+            return c;
+        case NodeKind::NullPtrLit:
+            c.kind = AstScalarCat::NullPtr;
+            return c;
+        default:
+            break;
+    }
+    const Node* leaf = e;
+    if (e->kind == NodeKind::QualifiedName && !e->children.empty()
+        && e->children.back()) {
+        leaf = e->children.back().get();
+    }
+    const Declaration* d = leaf->resolved_decl ? leaf->resolved_decl
+                                               : e->resolved_decl;
+    if ((e->kind == NodeKind::NameRef || e->kind == NodeKind::QualifiedName)
+        && d && d->kind == DeclKind::Enumerator) {
+        if (d->enum_decl_node) return enum_category(d->enum_decl_node);
+        return c;
+    }
+    if (const Node* ty = ast_expr_type_node(*e)) {
+        c = ast_type_scalar_category(ty, it);
+        if (c.kind != AstScalarCat::Unknown) return c;
+    }
+    if ((ir.kind == IrKind::BinaryOp || ir.kind == IrKind::UnaryOp) && it
+        && (it->kind == TypeKind::Int || it->kind == TypeKind::Bool
+            || it->kind == TypeKind::Float)) {
+        c.kind = AstScalarCat::Arith;
+        return c;
+    }
+    return ast_type_scalar_category(nullptr, it);
+}
+
+// [conv] for a copy-initialisation `to t = from-expression;` between two
+// scalar categories: [conv.prom] / [conv.integral] / [conv.double] /
+// [conv.fpint] / [conv.bool] run arithmetic and UNSCOPED enum to
+// arithmetic, never anything to an enum but the same enum, never a
+// scoped enum anywhere else; a pointer converts to bool and to its own
+// type (anything else — base, void*, qualification — is Unknown here);
+// `nullptr_t` converts to a pointer (to bool only under direct-init).
+Lowerer::StdConv Lowerer::standard_conversion_between(
+        const AstScalarCat& from, TypePtr from_ir, const AstScalarCat& to,
+        TypePtr to_ir) {
+    using K = AstScalarCat;
+    if (from.kind == K::Unknown || to.kind == K::Unknown) {
+        return StdConv::Unknown;
+    }
+    if (to_ir && to_ir->kind == TypeKind::Reference) to_ir = to_ir->pointee;
+    if (from_ir && from_ir->kind == TypeKind::Reference) {
+        from_ir = from_ir->pointee;
+    }
+    switch (to.kind) {
+        case K::Enum:
+            return from.kind == K::Enum && from.enum_decl == to.enum_decl
+                ? StdConv::Yes : StdConv::No;
+        case K::Arith:
+            if (from.kind == K::Arith) return StdConv::Yes;
+            if (from.kind == K::Enum) {
+                return from.scoped ? StdConv::No : StdConv::Yes;
+            }
+            if (from.kind == K::Pointer) {
+                return to_ir && to_ir->kind == TypeKind::Bool
+                    ? StdConv::Yes : StdConv::No;
+            }
+            return StdConv::No;  // nullptr_t -> bool: direct-init only
+        case K::Pointer:
+            if (from.kind == K::NullPtr) return StdConv::Yes;
+            if (from.kind == K::Pointer) {
+                return from_ir && to_ir && same_scalar_type(from_ir, to_ir)
+                    ? StdConv::Yes : StdConv::Unknown;
+            }
+            return StdConv::No;
+        case K::NullPtr:
+            return from.kind == K::NullPtr ? StdConv::Yes : StdConv::No;
+        case K::Unknown:
+            break;
+    }
+    return StdConv::Unknown;
+}
+
 // #1887 — ONE rule, [expr.unary.op]/1 + [over.ref]: the object reached
 // through a pointer has the POINTEE's cv, never the pointer's own (a
 // `T* const` / a pointer member of a const object points at a non-const

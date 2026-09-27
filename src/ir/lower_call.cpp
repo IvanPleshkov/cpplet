@@ -4700,10 +4700,108 @@ bool Lowerer::convert_via_source_conversion_fn(IrNodePtr& arg,
     return converted;
 }
 
+// w21 r4 — see the declaration (lower_internal.h). ONE-SIDED: every
+// shape not spelled out below answers false (Unknown), never a guess.
+bool Lowerer::ctor_probe_provably_formable(const Function& cand,
+                                           const IrNode& arg,
+                                           const Node& src) {
+    if (cand.params.size() < 2 || !cand.params[1]) return false;
+    const Variable& pv = *cand.params[1];
+    TypePtr pt = pv.type;
+    const Node* pd = pv.ast_back;
+    if (!pt || !pd || pd->kind != NodeKind::ParamDecl
+        || pd->children.empty() || !pd->children[0]) {
+        return false;
+    }
+    const Node* ty = pd->children[0].get();
+    const auto is_arith = [](TypePtr t) {
+        return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+                     || t->kind == TypeKind::Float);
+    };
+    // The argument expression with its parentheses peeled.
+    const Node* a = &src;
+    while (a->kind == NodeKind::ParenExpr && a->children.size() == 1
+           && a->children[0]) {
+        a = a->children[0].get();
+    }
+    const bool arg_is_literal = a->kind == NodeKind::IntegerLit
+        || a->kind == NodeKind::FloatLit || a->kind == NodeKind::CharLit
+        || a->kind == NodeKind::BoolLit;
+    TypePtr at = arg.type;
+    if (at && at->kind == TypeKind::Reference) at = at->pointee;
+    // The type node the source spells for the argument, top-level cv
+    // and reference peeled. Null = not spelled (never guessed).
+    const Node* aty = arg_is_literal ? nullptr : ast_expr_type_node(src);
+    if (aty && aty->kind == NodeKind::ReferenceType) {
+        aty = aty->children.empty() ? nullptr : aty->children[0].get();
+    }
+    if (aty && aty->kind == NodeKind::QualifiedType) {
+        aty = aty->children.empty() ? nullptr : aty->children[0].get();
+    }
+    // (b) a pointer parameter taken by value.
+    if (ty->kind == NodeKind::PointerType) {
+        if (pt->kind != TypeKind::Pointer) return false;
+        if (arg.kind == IrKind::NullPtrConst) return true;
+        if (a->kind == NodeKind::IntegerLit && a->int_value == 0
+            && arg.kind == IrKind::IntConst && arg.int_value == 0) {
+            return true;
+        }
+        return aty && aty->kind == NodeKind::PointerType
+            && !aty->children.empty() && aty->children[0]
+            && aty->children[0]->kind != NodeKind::QualifiedType
+            && at && at == pt;
+    }
+    // (a) a non-enum arithmetic parameter: a BuiltinType by value,
+    // under `const &`, or under `&&` (the last binds a prvalue only).
+    bool need_prvalue = false;
+    const Node* core = ty;
+    if (core->kind == NodeKind::ReferenceType) {
+        if (core->children.empty() || !core->children[0]) return false;
+        const Node* in = core->children[0].get();
+        if (core->punct_id == PunctuatorId::Amp) {
+            if (in->kind != NodeKind::QualifiedType
+                || in->keyword_id != KeywordId::Const
+                || in->children.empty() || !in->children[0]) {
+                return false;
+            }
+            core = in->children[0].get();
+        } else if (core->punct_id == PunctuatorId::LogicalAnd) {
+            need_prvalue = true;
+            core = in;
+        } else {
+            return false;
+        }
+    } else if (core->kind == NodeKind::QualifiedType) {
+        // `const int` by value.
+        if (core->keyword_id != KeywordId::Const || core->children.empty()
+            || !core->children[0]) {
+            return false;
+        }
+        core = core->children[0].get();
+    }
+    TypePtr pcore = pt->kind == TypeKind::Reference ? pt->pointee : pt;
+    if (!is_arith(pcore) || !is_arith(at)) return false;
+    // w21 r5 — the argument -> parameter step is the ONE AST-level
+    // standard-conversion predicate the conversion-function leg asks
+    // too: arithmetic and unscoped enum to arithmetic, an enum only to
+    // itself ([conv.prom] / [conv.integral]; nothing converts TO an
+    // enum implicitly).
+    const AstScalarCat pcat = ast_type_scalar_category(core, pcore);
+    if (pcat.kind != AstScalarCat::Arith && pcat.kind != AstScalarCat::Enum) {
+        return false;
+    }
+    // `T&&` binds a prvalue: a literal is one; anything else is not
+    // proven here.
+    if (need_prvalue && !arg_is_literal) return false;
+    return standard_conversion_between(
+               ast_operand_scalar_category(src, arg), at, pcat, pcore)
+        == StdConv::Yes;
+}
+
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
                                    ConvInit init_ctx, const Node* arg_ast,
-                                   InitCategory cat) {
+                                   InitCategory cat, CtorProbe* probe) {
     // #1086 — the ctor-template rescue below DEDUCES against this node,
     // so it must be the argument EXPRESSION. At an argument site that is
     // `src` itself; the RETURN route's site node is the `return`
@@ -4829,6 +4927,15 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // and the `blocked_explicit` machinery below is what reports the
     // second.
     const bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
+    // w21 r3 — under the probe a class that declares a constructor
+    // TEMPLATE is Unknown unless a non-template ctor below proves the
+    // sequence: a gate rejecting the non-template pick says nothing
+    // about the template, which only deduction could vet.
+    if (probe && class_t->class_def->ast_back
+        && callable_select::class_declares_ctor_template(
+               class_t->class_def)) {
+        *probe = CtorProbe::Unknown;
+    }
     const bool allow_explicit = init_ctx == ConvInit::Direct;
     const std::vector<bool> null_args{arg_is_null_constant};
     // #1381 — [class.copy.elision]/3. The probe the PICK sees, and only
@@ -4892,7 +4999,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // aggregate route, whose positional field assignment reached here
     // with the wrong target class). Both fixed the same day; re-armed
     // with the full self-interp sweep clean under it.
-    if (!ctor && !allow_explicit && !type_unusable(*arg)) {
+    if (!ctor && !allow_explicit && !type_unusable(*arg) && !probe) {
         // #1157 — the same null-constant bit, or this unfiltered probe
         // would score an `explicit C(nullptr_t)` -1 and find nothing to
         // report for `f(nullptr)` at a `C` parameter.
@@ -4931,6 +5038,12 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     if (!ctor && class_t->class_def->ast_back
         && callable_select::class_declares_ctor_template(
                class_t->class_def)) {
+        // w21 — the probe stops here: only deduction could say whether
+        // the template forms the sequence, and deduction instantiates.
+        if (probe) {
+            *probe = CtorProbe::Unknown;
+            return false;
+        }
         // #1500 (1) - [over.match.copy]/1: the candidate set of a
         // copy-initialisation holds BOTH the converting constructors of
         // the target AND the conversion functions of the SOURCE, ranked
@@ -5124,6 +5237,46 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         if (pp && pp->kind == TypeKind::Reference) pp = pp->pointee;
         if (pp != probe_t) return false;
     }
+    // w21 r3 — [conv.ptr]/1: an ARITHMETIC argument converts to a
+    // POINTER parameter only as a null pointer constant. The pick
+    // scores every builtin pair 30 (`ctor_param_score`'s tail), so a
+    // non-null `5` / `false` used to reach `R(int*)` / `R(bool*)` and
+    // the raw integer was passed as the pointer (a silent wrong
+    // conversion — and, under the [expr.cond]/4.3 probe, a false
+    // "ambiguous" next to a real `operator int`). A literal `0` is
+    // still a null pointer constant ([conv.ptr]/1), so an `IntConst`
+    // zero keeps the pre-w21 path.
+    {
+        TypePtr pp = ctor_param_t;
+        if (pp && pp->kind == TypeKind::Reference) pp = pp->pointee;
+        const bool arith_arg = probe_t->kind == TypeKind::Int
+            || probe_t->kind == TypeKind::Bool
+            || probe_t->kind == TypeKind::Float;
+        const bool null_int_literal = probe_t->kind == TypeKind::Int
+            && arg->kind == IrKind::IntConst && arg->int_value == 0;
+        if (arith_arg && pp && pp->kind == TypeKind::Pointer
+            && !null_int_literal) {
+            return false;
+        }
+        // Under the probe only — [over.best.ics]/4: the parameter of a
+        // converting constructor selected for a copy-initialisation by
+        // user-defined conversion takes no second user-defined
+        // conversion, so a scalar argument never forms a sequence to a
+        // CLASS parameter (the implicit `W(const W&)` the pick's
+        // AST-fallback arm scores for an `int`). The real pick keeps
+        // its behaviour: its direct-initialisation callers may need
+        // that nested conversion.
+        if (probe && arith_arg && pp && pp->kind == TypeKind::Struct) {
+            return false;
+        }
+        // A parameter type the lowering could not produce (the
+        // AST-fallback arm's accept) proves nothing about the sequence:
+        // the probe answers Unknown, never Formable.
+        if (probe && !pp) {
+            *probe = CtorProbe::Unknown;
+            return false;
+        }
+    }
     // #516 — likewise for a class argument: only a ctor that actually
     // names the argument's class converts it. `pick_constructor` scores
     // loosely enough to hand back e.g. a single-`int` ctor for a struct
@@ -5146,6 +5299,17 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // "FieldAccess parent is not a struct value" trap).
     // Report the blocked explicit ctor only when the rescue found no
     // other candidate either.
+    if (probe) {
+        // `blocked_explicit` is never computed under a probe, so
+        // `cand` is the non-explicit pick that passed every gate.
+        // w21 r4 — the pick is not an [over.best.ics] check, so it
+        // answers Formable only on a PROVABLE whitelist read from the
+        // AST (the IR has dropped enum-ness and cv), Unknown otherwise.
+        *probe = ctor_probe_provably_formable(*cand, *arg, src)
+                     ? CtorProbe::Formable
+                     : CtorProbe::Unknown;
+        return false;
+    }
     if (cand_deleted || (blocked_explicit && !ctor)) {
         if (!deleted_call_reported_.count(NodeKey{&src})) {
             deleted_call_reported_.insert(NodeKey{&src});

@@ -1,0 +1,152 @@
+// [expr.cond]/4.3: one operand of class type T, the other a non-class
+// value — the other operand is implicitly converted to a prvalue T, so
+// `c ? std::move(u) : nullptr` over a move-only class MOVES the class
+// arm (src/semantics/overload.cpp's alias lambda returns exactly this).
+// Both directions are tried: the scalar operand to T through a
+// NON-explicit converting ctor, the class operand to the scalar
+// through a NON-explicit conversion function; exactly one applies
+// (both = ambiguous, conditional_class_scalar_ambiguous_diagnosed).
+struct U {
+    int* p;
+    U() : p(nullptr) {}
+    U(decltype(nullptr)) : p(nullptr) {}
+    explicit U(int* q) : p(q) {}
+    U(U&& o) : p(o.p) { o.p = nullptr; }
+    U(const U&) = delete;
+    ~U() {}
+};
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v + 100) {}
+};
+struct Id {                    // explicit ctor: only class -> int applies
+    int v;
+    explicit Id(int x) : v(x) {}
+    operator int() const { return v; }
+};
+struct W { int v; operator int() const { return v; } };
+struct L { long v; L(long x) : v(x) {} };
+enum E { E0, E1, E2 };
+struct EW { E e; operator E() const { return e; } };
+struct X { int v; X(int x) : v(x) {} operator int() { return v * 100; } };
+struct R { int v; operator int() const { return v; } };
+template<class T> T tpick(bool c, T t) { return c ? t : 11; }
+template<class T> int tpick2(bool c, T t) { return c ? t : 12; }
+W&& wx(W& w) { return static_cast<W&&>(w); }
+int g = 7;
+U ret(bool c, U& u) { return c ? static_cast<U&&>(u) : nullptr; }
+U ret_flip(bool c, U& u) { return c ? nullptr : static_cast<U&&>(u); }
+U decl(bool c, U& u) { U r = c ? static_cast<U&&>(u) : nullptr; return r; }
+// w21 r3 — a POINTER-parameter ctor is not reachable from a non-null
+// arithmetic arm ([conv.ptr]/1: only a null pointer constant converts),
+// so only the conversion function applies (the no-std twin of
+// std::vector<bool>::reference, `reference(bool*)` + `operator bool`).
+struct RP { int v; RP(int*) : v(1) {} operator int() const { return 9; } };
+struct RB { RB(bool*) {} operator bool() const { return true; } };
+// w21 r4 — an int never converts implicitly to an ENUM ([conv.integral]
+// runs enum -> int only), scoped or not, and a non-const `int&` cannot
+// bind the prvalue 5 ([dcl.init.ref]/5.2): only the conversion function
+// applies to each of these.
+enum EE { EE0, EE1 };
+enum class EF { A, B };
+struct RE { int v; RE(EE e) : v(e) {} operator int() const { return 9; } };
+struct RF { int v; RF(EF f) : v((int)f) {} operator int() const { return 8; } };
+struct RL { int v; RL(int& x) : v(x) {} operator int() const { return 7; } };
+// w21 r5 — the other way round: an ENUM operand next to `R(E)` +
+// `operator int`. int -> E is not implicit, so the conversion function
+// cannot reach the enum; E -> R through the ctor is the one sequence
+// and the result is an R ([expr.cond]/4.3). With neither leg (an
+// explicit ctor) the operands go to the built-in candidates
+// ([expr.cond]/6, [over.built]/27): R -> int, and an `operator int`
+// at a bool operand ends in int -> bool.
+struct RQ { int v; RQ(EE e) : v(e * 10 + 1) {} operator int() const { return 7; } };
+struct RS { int v; RS(EF f) : v((int)f * 10 + 2) {} operator int() const { return 7; } };
+struct RX { int v; explicit RX(int x) : v(x) {} operator int() const { return 3; } };
+int use_rq(RQ q) { return q.v; }
+
+int main() {
+    U a(&g);
+    U r = ret(true, a);
+    if (!r.p || *r.p != 7) return 50;      // 50: class arm moved out
+    if (a.p) return 51;                    // 51: source emptied
+    U b(&g);
+    U s = ret(false, b);
+    if (s.p) return 52;                    // 52: nullptr arm -> U(nullptr)
+    if (!b.p) return 53;                   // 53: unchosen arm untouched
+    U c(&g);
+    U t = ret_flip(false, c);
+    if (!t.p || c.p) return 54;            // 54: flipped arms
+    U d(&g);
+    U w = decl(true, d);
+    if (!w.p || *w.p != 7 || d.p) return 55;  // 55: declaration init
+    U e(&g);
+    U x = decl(false, e);
+    if (x.p || !e.p) return 56;            // 56: declaration, scalar arm
+    S s1(3);
+    bool k = false;
+    S y = k ? s1 : 5;
+    if (y.v != 5) return 57;               // 57: int arm -> S(int)
+    S z = !k ? s1 : 5;
+    if (z.v != 103) return 58;             // 58: lvalue class arm copied
+    int n = (k ? S(1) : 9).v;
+    if (n != 9) return 59;                 // 59: prvalue class arm
+    Id i1(7);
+    int r1 = !k ? i1 : 2;
+    if (r1 != 7) return 60;                // 60: explicit ctor, operator int
+    int r2 = k ? i1 : 2;
+    if (r2 != 2) return 61;                // 61: same, scalar arm chosen
+    W w1{8};
+    int r3 = !k ? w1 : 5;
+    if (r3 != 8) return 62;                // 62: class -> int (no ctor)
+    double r4 = !k ? w1 : 2.5;
+    if (r4 != 8.0) return 63;              // 63: operator int, then int -> double
+    int r5 = !k ? wx(w1) : 3;
+    if (r5 != 8) return 64;                // 64: xvalue class arm
+    L l1(9);
+    int i4 = 4;
+    L r6 = k ? l1 : i4;
+    if (r6.v != 4) return 65;              // 65: L(long) from an int lvalue
+    EW ew{E2};
+    E ex = E1;
+    E r7 = !k ? ew : ex;
+    if (r7 != E2) return 66;               // 66: operator E()
+    const X cx(3);
+    X r8 = k ? cx : 5;
+    if (r8.v != 5) return 67;              // 67: non-const operator int not
+                                           //     viable on a const lvalue
+    if (tpick<int>(false, 1) != 11) return 68;       // 68: T = int
+    if (tpick<S>(false, S(1)).v != 11) return 69;    // 69: T = class, ctor
+    if (tpick2<R>(true, R{8}) != 8) return 70;       // 70: T = class, operator
+    if (tpick2<R>(false, R{8}) != 12) return 71;     // 71: same, scalar arm
+    RP rp(nullptr);
+    if ((!k ? rp : 5) != 9) return 72;     // 72: RP -> int, not 5 -> RP(int*)
+    if ((k ? rp : 5) != 5) return 73;      // 73: same, scalar arm
+    RB rb(nullptr);
+    if (!(!k ? rb : false)) return 74;     // 74: RB -> bool, not RB(bool*)
+    if (k ? rb : false) return 75;         // 75: same, scalar arm
+    RE re(EE1);
+    if ((!k ? re : 5) != 9) return 76;     // 76: RE -> int, int -/-> EE
+    RF rf(EF::B);
+    if ((!k ? rf : 5) != 8) return 77;     // 77: RF -> int, int -/-> EF
+    int zl = 1;
+    RL rl(zl);
+    if ((!k ? rl : 5) != 7) return 78;     // 78: RL -> int, `int&` -/-> 5
+    RQ rq(EE0);
+    EE ee = EE1;
+    RQ q1 = !k ? rq : ee;
+    if (q1.v != 1) return 79;              // 79: E -> RQ, class arm kept
+    RQ q2 = k ? rq : ee;
+    if (q2.v != 11) return 80;             // 80: E -> RQ(EE)
+    if (use_rq(!k ? rq : ee) != 1) return 81;   // 81: same, as an argument
+    RS rs(EF::A);
+    RS rs1 = k ? rs : EF::B;
+    if (rs1.v != 12) return 82;            // 82: scoped enumerator -> RS(EF)
+    RX rx(1);
+    EE eex = EE1;
+    int xi = k ? rx : eex;
+    if (xi != 1) return 83;                // 83: [over.built]: RX -> int, EE -> int
+    bool xb = true;
+    if ((!k ? rx : xb) != true) return 84; // 84: operator int then int -> bool
+    return 42;
+}
