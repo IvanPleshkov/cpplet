@@ -1,0 +1,15 @@
+// w30 — [ostream.unformatted]: the members `flush` / `put` / `write`
+// on std::cout / std::cerr, and `std::flush` going through the member.
+#include <iostream>
+
+int main() {
+    std::cout << "a";
+    if (&std::cout.flush() != &std::cout) return 50;    // 50: flush returns *this
+    std::cerr << "b\n";
+    std::cerr.flush();
+    std::cout << "c" << std::flush;
+    if (&std::cout.put('d') != &std::cout) return 51;   // 51: put returns *this
+    if (&std::cout.write("ef", 2) != &std::cout) return 52; // 52: write returns *this
+    std::cout.put('\n').flush();
+    return 42;
+}

@@ -38,11 +38,35 @@ struct __ostream {
     // (`hex`, `oct`, precision, width) can land here too.
     bool is_stderr;
     bool boolalpha_flag;
+
+    // [ostream.unformatted] — the members `put` / `write` / `flush`.
+    // Defined out of line below `__write` (a namespace-scope name
+    // declared after the class is not visible from an in-class body).
+    // `tellp` needs `pos_type`, which this minimal stream does not
+    // model; it stays absent.
+    __ostream& put(char c);
+    __ostream& write(const char* s, long n);
+    __ostream& flush();
 };
 
 inline void __write(const __ostream& os, const char* p, long n) {
     if (os.is_stderr) __cpplet_write_stderr(p, n);
     else              __cpplet_write_stdout(p, n);
+}
+
+inline __ostream& __ostream::put(char c) {
+    __write(*this, &c, 1);
+    return *this;
+}
+inline __ostream& __ostream::write(const char* s, long n) {
+    __write(*this, s, n);
+    return *this;
+}
+// [ostream.unformatted]/7 — the ONE flush; the `std::flush`
+// manipulator below calls it. Tree-interp's `__cpplet_write_*`
+// already flushes after every call, so there is no buffer to sync.
+inline __ostream& __ostream::flush() {
+    return *this;
 }
 
 // `int → decimal char[]`. Writes into a stack buffer back-to-front,
@@ -182,9 +206,8 @@ inline __ostream& endl(__ostream& os) {
     return os;
 }
 inline __ostream& flush(__ostream& os) {
-    // Tree-interp's `__cpplet_write_*` already flushes after every
-    // call, so `flush` is a no-op marker.
-    return os;
+    // [ostream.manip]/8 — `os.flush()`, the member above.
+    return os.flush();
 }
 inline __ostream& boolalpha(__ostream& os) {
     os.boolalpha_flag = true;  return os;

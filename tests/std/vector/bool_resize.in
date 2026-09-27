@@ -1,0 +1,26 @@
+// w30 — [vector.bool] `resize(size_type sz, bool c = false)`.
+#include <vector>
+
+int main() {
+    std::vector<bool> v;
+    v.resize(5);
+    if (v.size() != 5) return 50;                       // 50: grow from empty
+    for (int i = 0; i < 5; ++i) if (v[i]) return 51;    // 51: default false
+    v.resize(8, true);
+    if (v.size() != 8) return 52;                       // 52: grow with value
+    if (v[4] || !v[5] || !v[7]) return 53;              // 53: only the tail is c
+    if (v.capacity() < 8) return 54;                    // 54: capacity >= size
+    v.resize(3);
+    if (v.size() != 3) return 55;                       // 55: shrink
+    if (v[0] || v[1] || v[2]) return 56;                // 56: shrink keeps the head
+    v.push_back(true);
+    v.resize(6, false);
+    if (v.size() != 6 || !v[3] || v[4] || v[5]) return 57; // 57: resize after push_back
+    v.resize(0);
+    if (v.size() != 0 || !v.empty()) return 58;         // 58: resize(0)
+    std::vector<bool> w(2, true);
+    w.resize(100, true);                                 // larger than 2*capacity
+    if (w.size() != 100 || w.capacity() < 100) return 59; // 59: big grow
+    for (int i = 0; i < 100; ++i) if (!w[i]) return 60; // 60: every element true
+    return 42;
+}

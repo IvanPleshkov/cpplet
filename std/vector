@@ -917,6 +917,18 @@ public:
     }
     constexpr void pop_back() { --_size; }
     constexpr void clear() noexcept { _size = 0; }
+    // [vector.bool] `resize(size_type sz, bool c = false)`: shrink by
+    // dropping the tail, grow by appending copies of `c`. Capacity
+    // grows geometrically like `push_back` (at least to `sz`).
+    constexpr void resize(size_type sz, bool c = false) {
+        if (sz > _cap) {
+            size_type nc = _cap * 2;
+            if (nc < sz) nc = sz;
+            _grow(nc);
+        }
+        for (size_type i = _size; i < sz; ++i) _data[i] = c;
+        _size = sz;
+    }
 
     // [vector.bool] — the `assign` family, which this specialization
     // did not have at all. Every call that reached it lowered to a
