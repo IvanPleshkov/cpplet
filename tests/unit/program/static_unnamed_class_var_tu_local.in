@@ -1,0 +1,35 @@
+// #1828 — `static struct { ... } v;` / `static enum { ... } v;` declare
+// TU-LOCAL variables ([basic.link]/3): the `static` belongs to the
+// declarators, not to the class-specifier. Under `--program` the parser
+// used to leave it on the class (or loose), so the token-identical `sv`
+// of the two TUs merged into ONE object (TU 2 read TU 1's write) and the
+// differently-bodied `sv2` pair was a "redefinition of 'sv2'".
+#include "aux_1828_hdr.h"
+static struct { int b; } sv;        // token-identical to TU 2
+static struct { int q; } first;
+static struct { char c; } sv2;      // TU 2's is { double d; }
+static enum { EA, EB } ev;
+int tu2_sv();
+int tu2_sv2();
+int tu2_hsv();
+int tu2_hev();
+int tu2_ev();
+int tu2_write();
+int main() {
+    sv.b = 2;
+    sv2.c = 5;
+    first.q = 1;
+    hsv1828.h = 9;
+    hev1828 = HB1828;
+    ev = EB;
+    if (tu2_sv() != 0) return 50;   // 1: TU 2 reads its OWN sv
+    if (tu2_sv2() != 0) return 51;  // 2: and its own sv2
+    if (tu2_hsv() != 0) return 52;  // 3: the header's static is per TU
+    if (tu2_hev() != 0) return 53;  // 4: the header's static enum too
+    if (tu2_ev() != 0) return 54;   // 5: the unnamed-enum variable
+    tu2_write();
+    if (sv.b != 2 || sv2.c != 5 || hsv1828.h != 9) return 55;      // 6
+    if (hev1828 != HB1828 || ev != EB || first.q != 1) return 56;  // 7
+    if (sizeof(sv2) != 1) return 57;  // 8: TU 1's sv2 is { char }
+    return 42;
+}

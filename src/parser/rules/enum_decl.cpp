@@ -21,7 +21,9 @@ namespace enum_decl_logic {
 
 // Keep this layout in sync with the duck-typed re-declaration in
 // skeleton_decls.cpp.
-struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; };
+// `trailing_lead`: #1828 -- see class_decl_logic::Match.
+struct Match { NodePtr node; std::size_t consumed; NodePtr trailing;
+               std::vector<NodePtr> trailing_lead; };
 
 // Synthetic names for unnamed enum-specifiers that carry a declarator —
 // the same per-parse sequence + stable-storage scheme as class-decl's
@@ -207,7 +209,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             rep->int_value = 1;   // has an enum-base (ast.h EnumDecl)
             rep->children.push_back(std::move(p.children[under_idx]));
         }
-        return Match{std::move(rep), cur + 1 - i, nullptr};
+        return Match{std::move(rep), cur + 1 - i, nullptr, {}};
     }
     const Node* body = peek(p, cur);
     if (!body || body->kind != NodeKind::Block) return std::nullopt;
@@ -347,9 +349,11 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         // back — var-decl / multi-decl / typedef-decl fold the rest.
         auto tn = fresh(NodeKind::NameRef, *body, *body);
         tn->text = enum_name;
-        return Match{std::move(rep), cur + 1 - i, std::move(tn)};
+        std::vector<NodePtr> lead = take_leading_declarator_specifiers(p, i);
+        return Match{std::move(rep), cur + 1 - i, std::move(tn),
+                     std::move(lead)};
     }
-    return Match{std::move(rep), cur + 2 - i, nullptr};
+    return Match{std::move(rep), cur + 2 - i, nullptr, {}};
 }
 
 }  // namespace enum_decl_logic
@@ -377,8 +381,9 @@ public:
         if (auto m = enum_decl_logic::try_match(p, i)) {
             // Declarator form (#584): the type name rides back as
             // `trailing`, spliced right after the folded EnumDecl.
-            return {m->consumed, std::move(m->node),
-                    std::move(m->trailing), {}};
+            return trailing_with_lead(m->consumed, std::move(m->node),
+                                      std::move(m->trailing),
+                                      std::move(m->trailing_lead));
         }
         return {};
     }

@@ -42,6 +42,25 @@ struct RuleResult {
     std::vector<NodePtr> trailing_extra;
 };
 
+// #1828: a RuleResult whose trailing sequence is `lead...` then
+// `trailing` (see `commit_trailing_seq` below for the skeleton twin).
+inline RuleResult trailing_with_lead(std::size_t consumed, NodePtr rep,
+                                     NodePtr trailing,
+                                     std::vector<NodePtr> lead) {
+    RuleResult r;
+    r.consumed = consumed;
+    r.replacement = std::move(rep);
+    if (lead.empty()) {
+        r.trailing = std::move(trailing);
+        return r;
+    }
+    r.trailing = std::move(lead.front());
+    for (std::size_t k = 1; k < lead.size(); ++k)
+        r.trailing_extra.push_back(std::move(lead[k]));
+    if (trailing) r.trailing_extra.push_back(std::move(trailing));
+    return r;
+}
+
 // Splice a rule's `trailing` node back into `parent` right after a
 // match committed at `i` that consumed `consumed` children. ONE
 // spelling of the "reuse the first tombstone the commit just opened,
@@ -59,6 +78,30 @@ inline void commit_trailing_node(Node& parent, std::size_t i,
     }
     parent.children.insert(parent.children.begin() + i + 1,
                            std::move(trailing));
+}
+
+// #1828: splice `lead...` then `trailing` right after a match committed
+// at `i` — the class-/enum-specifier-with-declarator form hands back the
+// declaration's leading specifiers (`static`, `const`, ...) together
+// with the type name, so the remaining declaration reads `static T v;`.
+inline void commit_trailing_seq(Node& parent, std::size_t i,
+                                std::size_t consumed,
+                                std::vector<NodePtr> lead, NodePtr trailing) {
+    if (lead.empty()) {
+        commit_trailing_node(parent, i, consumed, std::move(trailing));
+        return;
+    }
+    commit_trailing_node(parent, i, consumed, std::move(lead.front()));
+    std::size_t pos = i + 2;
+    for (std::size_t k = 1; k < lead.size(); ++k) {
+        parent.children.insert(parent.children.begin() + pos,
+                               std::move(lead[k]));
+        ++pos;
+    }
+    if (trailing) {
+        parent.children.insert(parent.children.begin() + pos,
+                               std::move(trailing));
+    }
 }
 
 // Install a fired rule's result at `parent.children[i]`: replace the

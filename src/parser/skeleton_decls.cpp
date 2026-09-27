@@ -22,7 +22,7 @@ namespace func_decl_logic          { struct Match { NodePtr node; std::size_t co
 // with-declarator form (`struct { int x; } s;`) folds only the class and
 // hands the type name back for the declarator (#566). Keep this layout
 // identical to the definition in rules/class_decl.cpp.
-namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace ctor_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace ctor_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace namespace_decl_logic     { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
@@ -31,7 +31,7 @@ namespace linkage_spec_logic       { struct Match { NodePtr node; std::size_t co
 // enum-specifier-with-declarator form (#584), same design as
 // class_decl_logic (#566). Keep the layout identical to the definition
 // in rules/enum_decl.cpp.
-namespace enum_decl_logic          { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace enum_decl_logic          { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace template_param_list_logic {
     struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; };
     std::optional<Match> try_match(Node& p, std::size_t i);
@@ -128,12 +128,15 @@ bool try_decl_at(Node& parent, std::size_t i) {
                     if (auto m = class_decl_logic::try_match(parent, i)) {
                         const std::size_t consumed = m->consumed;
                         NodePtr trailing = std::move(m->trailing);
+                        std::vector<NodePtr> lead =
+                            std::move(m->trailing_lead);
                         commit_match(parent, i, *m, "class_decl_logic");
                         // `struct { … } s;` — the type name goes back
                         // into the scope so the walk's next position
                         // sees a plain `T decl-list ;` (#566).
-                        commit_trailing_node(parent, i, consumed,
-                                             std::move(trailing));
+                        commit_trailing_seq(parent, i, consumed,
+                                            std::move(lead),
+                                            std::move(trailing));
                         return true;
                     }
                     return false;
@@ -141,12 +144,15 @@ bool try_decl_at(Node& parent, std::size_t i) {
                     if (auto m = enum_decl_logic::try_match(parent, i)) {
                         const std::size_t consumed = m->consumed;
                         NodePtr trailing = std::move(m->trailing);
+                        std::vector<NodePtr> lead =
+                            std::move(m->trailing_lead);
                         commit_match(parent, i, *m, "enum_decl_logic");
                         // `enum { … } e;` — the type name goes back into
                         // the scope so the walk's next position sees a
                         // plain `T decl-list ;` (#584).
-                        commit_trailing_node(parent, i, consumed,
-                                             std::move(trailing));
+                        commit_trailing_seq(parent, i, consumed,
+                                            std::move(lead),
+                                            std::move(trailing));
                         return true;
                     }
                     return false;

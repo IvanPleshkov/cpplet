@@ -1,0 +1,32 @@
+// #1828 — the decl-specifiers written BEFORE a class- / enum-specifier
+// that has declarators (`static struct { ... } c;`) belong to the
+// declaration: the variable is static (block scope: one object across
+// calls; class scope: a static data member), exactly as for
+// `static S c;`. The parser used to fold `static` onto the class alone.
+struct Holder {
+    static enum { Off, On } mode;   // a static data member of enum type
+    int x;
+};
+decltype(Holder::mode) Holder::mode = Holder::On;
+
+int bump() {
+    static struct { int n; } c;     // one object for every call
+    return ++c.n;
+}
+
+int bump_enum() {
+    static enum { A0, A1, A2 } e;   // zero-initialised once
+    e = e == A0 ? A1 : A2;
+    return static_cast<int>(e);
+}
+
+int main() {
+    bump();
+    bump();
+    if (bump() != 3) return 50;          // 1: block-scope static struct
+    bump_enum();
+    if (bump_enum() != 2) return 51;     // 2: block-scope static enum
+    if (sizeof(Holder) != sizeof(int)) return 52;  // 3: not a member slot
+    if (Holder::mode != Holder::On) return 53;     // 4: the static member
+    return 42;
+}

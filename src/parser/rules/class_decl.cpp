@@ -32,6 +32,10 @@ struct Match {
     // Keep this field in sync with the duck-typed re-declaration in
     // skeleton_decls.cpp.
     NodePtr trailing;
+    // #1828: the declaration's leading `static` / `const` / ... moved out
+    // of the parent (`take_leading_declarator_specifiers`), spliced back
+    // IN FRONT of `trailing` so the declarators keep them.
+    std::vector<NodePtr> trailing_lead;
 };
 
 // ---- Synthetic names for unnamed class-specifiers -------------------------
@@ -320,7 +324,10 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     rep->children.push_back(std::move(p.children[body_idx]));  // ClassBody
     const std::size_t consumed =
         (declarator_form ? body_idx : s_idx) + 1 - i;
-    return Match{std::move(rep), consumed, std::move(type_ref)};
+    std::vector<NodePtr> lead;
+    if (declarator_form) lead = take_leading_declarator_specifiers(p, i);
+    return Match{std::move(rep), consumed, std::move(type_ref),
+                 std::move(lead)};
 }
 
 }  // namespace class_decl_logic
@@ -343,7 +350,9 @@ public:
     std::size_t lookforward() const override { return 32; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (auto m = class_decl_logic::try_match(p, i)) {
-            return {m->consumed, std::move(m->node), std::move(m->trailing), {}};
+            return trailing_with_lead(m->consumed, std::move(m->node),
+                                      std::move(m->trailing),
+                                      std::move(m->trailing_lead));
         }
         return {};
     }

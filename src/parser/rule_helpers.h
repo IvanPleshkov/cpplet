@@ -1970,4 +1970,75 @@ inline std::string_view spell_operator_punct(PunctuatorId p) {
     }
 }
 
+// [dcl.spec]/[dcl.stc] #1828 — in `static struct { … } v;` /
+// `static const enum { A } e;` the storage-class, cv and constexpr
+// specifiers written BEFORE a class- / enum-specifier belong to the
+// DECLARATION, i.e. to its init-declarators, not to the type. The
+// class-decl and enum-decl rules fold only the specifier and hand the
+// type name back as `trailing` (#566 / #584), so without this the
+// leading `static` wrapped the ClassDecl (or stayed a loose token) and
+// the VarDecl that follows lost it: under `--program` two TUs' TU-local
+// `sv` became ONE object (or a "redefinition"). This MOVES the run of
+// such keywords immediately before `p.children[i]` (the class-key /
+// `enum`) out of the parent — tombstoning their slots — and returns
+// them in source order, to be spliced back in front of the trailing
+// type name so the rest reads `static const T v;`. One-sided: only a
+// run that starts a declaration (preceded by nothing, `;`, `{`, `}`,
+// `:` or an already-folded node) moves; `typedef`, `friend`, attributes
+// and anything else stop the run and stay where they are.
+inline bool is_declarator_specifier_kw(const Node* n) {
+    if (!n || n->kind != NodeKind::TokenKw) return false;
+    switch (n->keyword_id) {
+        case KeywordId::Static:
+        case KeywordId::Extern:
+        case KeywordId::ThreadLocal:
+        case KeywordId::Const:
+        case KeywordId::Volatile:
+        case KeywordId::Constexpr:
+        case KeywordId::Constinit:
+        case KeywordId::Inline:
+        case KeywordId::Mutable:
+        case KeywordId::Register:
+            return true;
+        default:
+            return false;
+    }
+}
+inline std::vector<NodePtr> take_leading_declarator_specifiers(Node& p,
+                                                               std::size_t i) {
+    std::vector<std::size_t> idx;
+    std::size_t j = i;
+    std::size_t boundary = static_cast<std::size_t>(-1);
+    while (j > 0) {
+        --j;
+        const Node* n = p.children[j].get();
+        if (!n) continue;  // tombstone
+        if (is_declarator_specifier_kw(n)) {
+            idx.push_back(j);
+            continue;
+        }
+        boundary = j;
+        break;
+    }
+    if (idx.empty()) return {};
+    if (boundary != static_cast<std::size_t>(-1)) {
+        const Node* b = p.children[boundary].get();
+        const bool raw_token = static_cast<int>(b->kind)
+                               <= static_cast<int>(NodeKind::TokenEof);
+        const bool ok_punct = b->kind == NodeKind::TokenPunct
+            && (b->punct_id == PunctuatorId::Semicolon
+                || b->punct_id == PunctuatorId::LeftBrace
+                || b->punct_id == PunctuatorId::RightBrace
+                || b->punct_id == PunctuatorId::Colon);
+        if (raw_token && !ok_punct) return {};
+    }
+    std::vector<NodePtr> out;
+    for (auto it = idx.rbegin(); it != idx.rend(); ++it) {
+        out.push_back(std::move(p.children[*it]));
+        p.children.erase_tomb(*it);
+    }
+    return out;
+}
+
 }  // namespace rules
+

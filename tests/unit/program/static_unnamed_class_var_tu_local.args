@@ -1,0 +1,3 @@
+# #1828 — TU 2 declares its own TU-local sv / sv2 / ev.
+--program
+tests/unit/program/aux_1828_static_anon.cpp
