@@ -71,7 +71,10 @@ void walk(Node& n, SymbolTable& st) {
             n.int_value = static_cast<std::int64_t>(
                 st.register_builtin_reflection(
                     static_cast<std::uint32_t>(operand.keyword_id),
-                    static_cast<std::uint32_t>(operand.type_modifiers)));
+                    // #1872: `^^int == ^^signed int` — key the
+                    // IDENTITY bits, never the written ones.
+                    static_cast<std::uint32_t>(builtin_identity_modifiers(
+                        operand.keyword_id, operand.type_modifiers))));
         } else {
             // Other Declaration-less operand shapes (`^^::`,
             // unresolved names) keep id 0 — the null-reflection

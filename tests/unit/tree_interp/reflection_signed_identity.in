@@ -1,0 +1,12 @@
+// #1872 — `^^int` and `^^signed int` reflect the SAME type; `signed char`
+// and `char` stay distinct ([basic.fundamental]/1).
+int main() {
+    if (!(^^int == ^^signed int)) return 50;             // 50
+    if (!(^^long == ^^signed long int)) return 51;       // 51
+    if (!(^^unsigned == ^^unsigned int)) return 52;      // 52
+    if (^^signed char == ^^char) return 53;              // 53
+    if (^^unsigned char == ^^char) return 54;            // 54
+    if (^^short == ^^unsigned short) return 55;          // 55
+    if (!(^^short == ^^signed short int)) return 56;     // 56
+    return 42;
+}

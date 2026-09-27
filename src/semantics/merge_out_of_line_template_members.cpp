@@ -323,7 +323,13 @@ void spell_type(const Node& n, const std::vector<std::string_view>& from,
     out += ':';
     out += std::to_string(static_cast<int>(n.punct_id));
     out += ':';
-    out += std::to_string(static_cast<int>(n.type_modifiers));
+    // #1872: a BuiltinType spells its IDENTITY bits, so an in-class
+    // `f(T, int)` matches an out-of-line `f(T, signed)`; `signed char`
+    // keeps its bit.
+    out += std::to_string(static_cast<int>(
+        n.kind == NodeKind::BuiltinType
+            ? builtin_identity_modifiers(n.keyword_id, n.type_modifiers)
+            : n.type_modifiers));
     out += ':';
     out += std::to_string(static_cast<long long>(n.int_value));
     out += ':';

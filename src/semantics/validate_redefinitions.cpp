@@ -56,7 +56,10 @@ bool spell_type(const Node* t, std::string& out) {
             out += "b";
             out += std::to_string(static_cast<int>(t->keyword_id));
             out += ".";
-            out += std::to_string(static_cast<int>(t->type_modifiers));
+            // #1872: the IDENTITY bits — `f(int)` / `f(signed int)` are
+            // one function, `f(char)` / `f(signed char)` two.
+            out += std::to_string(static_cast<int>(
+                builtin_identity_modifiers(t->keyword_id, t->type_modifiers)));
             return true;
         case NodeKind::NameRef:
             if (t->text.empty()) return false;

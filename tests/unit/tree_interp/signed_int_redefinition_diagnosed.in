@@ -1,0 +1,10 @@
+// #1872 — `int f(int)` and `int f(signed int)` declare ONE function
+// ([basic.fundamental]/1), so the second definition is a redefinition.
+// `f(char)` / `f(signed char)` / `f(unsigned char)` are three functions
+// and must NOT be diagnosed.
+int f(int) { return 1; }
+int f(signed int) { return 2; }
+int g(char) { return 1; }
+int g(signed char) { return 2; }
+int g(unsigned char) { return 3; }
+int main() { return 42; }

@@ -1,0 +1,28 @@
+// #1872 — an out-of-line member definition of a class template matches its
+// in-class declaration by type IDENTITY: `signed long int` IS `long`,
+// `signed` IS `int`, `unsigned` IS `unsigned int` ([basic.fundamental]/1),
+// while `signed char` stays a type distinct from `char`.
+template <class T> struct M {
+    int f(T, int);
+    int f(T, long);
+    int g(char);
+    int g(signed char);
+    int h(unsigned);
+};
+template <class T> int M<T>::f(T, signed long int) { return 2; }
+template <class T> int M<T>::f(T, signed) { return 1; }
+template <class T> int M<T>::g(char) { return 3; }
+template <class T> int M<T>::g(signed char) { return 4; }
+template <class T> int M<T>::h(unsigned int) { return 5; }
+
+int main() {
+    M<int> m;
+    if (m.f(0, 0) != 1) return 50;          // 50: f(T, int) via `signed`
+    if (m.f(0, 0L) != 2) return 51;         // 51: f(T, long) via `signed long int`
+    char c = 0;
+    signed char s = 0;
+    if (m.g(c) != 3) return 52;             // 52: g(char)
+    if (m.g(s) != 4) return 53;             // 53: g(signed char)
+    if (m.h(0u) != 5) return 54;            // 54: h(unsigned) via `unsigned int`
+    return 42;
+}

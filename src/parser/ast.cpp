@@ -924,8 +924,12 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     if (t->kind != NodeKind::BuiltinType) return false;
     // Same modifier order `scope_builder`'s builtin arm uses, so
     // `operator const unsigned long*` and `operator unsigned long*`
-    // differ only by the leading `const `.
-    const std::uint8_t m = t->type_modifiers;
+    // differ only by the leading `const `. The NAME is an identity (an
+    // in-class `operator signed int` and its out-of-line `operator int`
+    // definition are one function), so it spells the IDENTITY bits:
+    // [basic.fundamental]/1 keeps `signed` only on `char` (#1872).
+    const std::uint8_t m =
+        builtin_identity_modifiers(t->keyword_id, t->type_modifiers);
     if (m & kTypeModUnsigned) out += "unsigned ";
     else if (m & kTypeModSigned) out += "signed ";
     if (m & kTypeModShort) out += "short ";
@@ -944,7 +948,7 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         case KeywordId::Char32T:  out += "char32_t"; return true;
         case KeywordId::Auto:
             // #1223 r3 — see the DecltypeExpr arm above.
-            if (m != 0) return false;
+            if (t->type_modifiers != 0) return false;
             out += "auto";
             return true;
         default: break;

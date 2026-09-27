@@ -1,0 +1,51 @@
+// #1872 — a builtin conversion-function target is ONE name whatever
+// redundant `signed` it is written with ([basic.fundamental]/1: only
+// `signed char` is a distinct type), while `signed char` vs `char`
+// stays two functions.
+struct A { operator signed int() const; };
+A::operator int() const { return 7; }
+
+struct B { operator int() const; };
+B::operator signed int() const { return 8; }
+
+struct C { operator signed long() const; };
+C::operator long() const { return 9; }
+
+struct D { operator unsigned() const; };
+D::operator unsigned int() const { return 10u; }
+
+struct E { operator long int() const; };
+E::operator long() const { return 11; }
+
+struct F { operator short() const; };
+F::operator signed short int() const { return 12; }
+
+struct G {
+    operator signed char() const;
+    operator char() const;
+};
+G::operator signed char() const { return 13; }
+G::operator char() const { return 14; }
+
+int main() {
+    A a; int ia = a;
+    if (ia != 7) return 50;                 // 50: A's conversion
+    B b; int ib = b;
+    if (ib != 8) return 51;                 // 51: B's conversion
+    C c; long lc = c;
+    if (lc != 9) return 52;                 // 52: C's conversion
+    D d; unsigned ud = d;
+    if (ud != 10u) return 53;               // 53: D's conversion
+    E e; long le = e;
+    if (le != 11) return 54;                // 54: E's conversion
+    F f; short sf = f;
+    if (sf != 12) return 55;                // 55: F's conversion
+    G g;
+    // The two out-of-line definitions above must stay two functions.
+    // (`char ch = g;` picking `operator char` is a separate, pre-existing
+    // conversion-ranking bug — it picks `operator signed char` on main
+    // too — so only the signed char route is asserted here.)
+    signed char sc = g;
+    if (sc != 13) return 56;                // 56: G::operator signed char
+    return 42;
+}
