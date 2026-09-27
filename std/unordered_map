@@ -490,6 +490,31 @@ public:
         }
         return 0;
     }
+
+    // #1714 — [unord.req] `a.erase(q)` / `a.erase(q1, q2)`: erase the
+    // element(s) the iterator(s) denote and return the iterator that
+    // followed. The header used to offer only `erase(Key)`, so
+    // `it = m.erase(it)` (cpplet's own instantiate.cpp) resolved to the
+    // KEY overload and converted the iterator into a key. One overload
+    // on `const_iterator` covers `iterator` too — they are one type
+    // here (a second `erase(iterator)` would be a redeclaration).
+    iterator erase(const_iterator pos) {
+        Node* n = pos._n;
+        if (!n) return pos;
+        Node* next = n->tnext;
+        size_t bi = _hash(n->kv.first) % _bcap;
+        Node** link = &_buckets[bi].head;
+        while (*link && *link != n) link = &(*link)->bnext;
+        if (*link) *link = n->bnext;
+        _chain_unlink(n);
+        delete n;
+        --_size;
+        return _make_it(next);
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        while (first != last) first = erase(first);
+        return _make_it(last._n);
+    }
     void clear() noexcept {
         Node* p = _head;
         while (p) { Node* nx = p->tnext; delete p; p = nx; }
@@ -772,6 +797,31 @@ public:
             }
         }
         return removed;
+    }
+
+    // #1714 — [unord.req] `a.erase(q)` / `a.erase(q1, q2)`: erase the
+    // element(s) the iterator(s) denote and return the iterator that
+    // followed. The header used to offer only `erase(Key)`, so
+    // `it = m.erase(it)` (cpplet's own instantiate.cpp) resolved to the
+    // KEY overload and converted the iterator into a key. One overload
+    // on `const_iterator` covers `iterator` too — they are one type
+    // here (a second `erase(iterator)` would be a redeclaration).
+    iterator erase(const_iterator pos) {
+        Node* n = pos._n;
+        if (!n) return pos;
+        Node* next = n->tnext;
+        size_t bi = _hash(n->kv.first) % _bcap;
+        Node** link = &_buckets[bi].head;
+        while (*link && *link != n) link = &(*link)->bnext;
+        if (*link) *link = n->bnext;
+        _chain_unlink(n);
+        delete n;
+        --_size;
+        return _make_it(next);
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        while (first != last) first = erase(first);
+        return _make_it(last._n);
     }
 
     void clear() noexcept {

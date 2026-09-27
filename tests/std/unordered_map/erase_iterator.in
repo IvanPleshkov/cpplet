@@ -1,0 +1,68 @@
+// #1714 — [unord.req] `a.erase(q)` / `a.erase(q1, q2)` return the
+// iterator following the erased element(s). cpplet's own
+// instantiate.cpp does `it = cand.erase(it)` over an
+// `unordered_map<std::string_view, Declaration*>`; with only
+// `erase(Key)` in the header the iterator was converted into a KEY.
+#include <string_view>
+#include <unordered_map>
+
+struct Decl { int x; };
+
+int main() {
+    Decl a{1}, b{2}, c{3};
+    std::unordered_map<std::string_view, Decl*> cand;
+    cand.emplace(std::string_view("a"), &a);
+    cand.emplace(std::string_view("bb"), &b);
+    cand.emplace(std::string_view("ccc"), &c);
+    // The self-host loop shape: drop every entry whose key is not "bb".
+    int visited = 0;
+    for (auto it = cand.begin(); it != cand.end();) {
+        ++visited;
+        if (it->first != "bb") {
+            it = cand.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (visited != 3) return 50;
+    if (cand.size() != 1) return 51;
+    if (cand.count(std::string_view("bb")) != 1) return 52;
+    if (cand.find(std::string_view("a")) != cand.end()) return 53;
+    // The returned iterator follows the erased element.
+    auto last = cand.erase(cand.begin());
+    if (last != cand.end()) return 54;
+    if (!cand.empty()) return 55;
+    // The key overload is still the one a key picks.
+    cand.emplace(std::string_view("k"), &a);
+    if (cand.erase(std::string_view("k")) != 1) return 56;
+    if (cand.erase(std::string_view("k")) != 0) return 57;
+    // Range form, and the table stays usable afterwards.
+    std::unordered_map<int, int> m;
+    for (int i = 0; i < 40; ++i) m[i] = i * 2;
+    auto r = m.erase(m.begin(), m.end());
+    if (r != m.end()) return 58;
+    if (m.size() != 0) return 59;
+    m[7] = 14;
+    if (m.at(7) != 14) return 60;
+    // erase(it) on a table with collisions (more keys than buckets).
+    for (int i = 0; i < 40; ++i) m[i] = i;
+    int kept = 0;
+    for (auto it = m.begin(); it != m.end();) {
+        if (it->first % 3 == 0) it = m.erase(it);
+        else { ++kept; ++it; }
+    }
+    if (m.size() != 26 || kept != 26) return 61;
+    for (int i = 0; i < 40; ++i) {
+        if ((m.count(i) == 1) != (i % 3 != 0)) return 62;
+    }
+    // unordered_multimap has the same form.
+    std::unordered_multimap<int, int> mm;
+    mm.insert(std::pair<int, int>(1, 10));
+    mm.insert(std::pair<int, int>(1, 11));
+    mm.insert(std::pair<int, int>(2, 20));
+    auto f = mm.find(2);
+    mm.erase(f);
+    if (mm.size() != 2) return 63;
+    if (mm.count(1) != 2 || mm.count(2) != 0) return 64;
+    return 42;
+}
