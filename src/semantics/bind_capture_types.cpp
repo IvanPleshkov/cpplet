@@ -1,6 +1,7 @@
 #include "semantics/bind_capture_types.h"
 
 #include "parser/ast.h"
+#include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -312,6 +313,16 @@ void collect_member_decls(const Scope* cls, std::string_view name,
     if (!cls) return;
     if (const auto* hit = cls->find_direct(name)) {
         for (const Declaration* d : *hit) {
+            // #1889 — a constructor is never found by name lookup
+            // ([class.ctor.general]/1): the class's own name inside a
+            // member body is the injected-class-name ([class.pre]/2), a
+            // TYPE, never a member access. The ctors are filed under
+            // the class's name all the same, so a bare `M` in a member
+            // lambda (`M sub{k};`, `M(*this, …)`) read as a member
+            // function and was rewritten into `this->__this->M`. The
+            // same rule lookup.cpp's walk_chain applies (#1727) and
+            // the base walk below already obeys (#1192).
+            if (d->ast_node && semantics::is_ctor_node(*d->ast_node)) continue;
             if (d->kind == DeclKind::Variable
                 || d->kind == DeclKind::Function) {
                 out.push_back(d);

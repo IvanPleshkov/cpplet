@@ -1,0 +1,72 @@
+// #1889 — the enclosing class's own name used as a TYPE inside a
+// member-function lambda is the injected-class-name, never a member
+// access: the capture rewrite must not turn it into `this->__this->M`
+// (the class's constructors are filed under its name, and a
+// constructor is never found by name lookup, [class.ctor.general]/1).
+struct M {
+    struct In { int v = 7; };
+    using Self = M;
+    int depth = 0;
+    static int count;
+    M() {}
+    M(int k) : depth(k) {}
+    M(M& parent, In) : depth(parent.depth + 1) {}
+    int get() const { return depth; }
+
+    int go() {
+        // 50: brace-init of the own class under [&]
+        auto a = [&](int k) { M sub{k}; return sub.depth; };
+        if (a(5) != 5) return 50;
+        // 51: direct-init that also uses *this
+        auto b = [&](int d) { M sub(*this, In{}); return sub.depth + d; };
+        if (b(10) != depth + 1 + 10) return 51;
+        // 52: [this] with new / static_cast / sizeof
+        auto c = [this]() {
+            M* p = new M(depth + 2);
+            int r = static_cast<M*>(p)->depth;
+            delete p;
+            return r + (sizeof(M) >= sizeof(int) ? 0 : 100);
+        };
+        if (c() != depth + 2) return 52;
+        // 53: [=] with a functional cast and a data member use
+        auto d = [=]() { return M(depth * 3).get() + depth; };
+        if (d() != depth * 4) return 53;
+        // 54: static member through the class name
+        auto e = [&]() { return M::count + 1; };
+        if (e() != 4) return 54;
+        // 55: nested class and member alias
+        auto f = [&]() { In in{}; Self s(9); return in.v + s.depth; };
+        if (f() != 16) return 55;
+        // 56: nested lambda
+        auto g = [&]() { return [&]() { M m{depth + 20}; return m.depth; }(); };
+        if (g() != depth + 20) return 56;
+        // 57: generic lambda
+        auto h = [&](auto x) { M m(x); return m.depth; };
+        if (h(8) != 8) return 57;
+        return 42;
+    }
+};
+int M::count = 3;
+
+// 59: a class TEMPLATE's injected-class-name inside a member lambda
+template <class T> struct TM {
+    T depth{};
+    TM() {}
+    TM(T k) : depth(k) {}
+    T go() { auto f = [&](T k) { TM sub{k}; return sub.depth + depth; }; return f(40); }
+};
+
+struct Other { int v = 1; };
+int free_fn() {
+    // 58: a free function's lambda naming a class stays as it is
+    auto l = [&]() { Other o{}; return o.v; };
+    return l();
+}
+
+int main() {
+    M m(2);
+    if (free_fn() != 1) return 58;
+    TM<int> t; t.depth = 2;
+    if (t.go() != 42) return 59;
+    return m.go();
+}
