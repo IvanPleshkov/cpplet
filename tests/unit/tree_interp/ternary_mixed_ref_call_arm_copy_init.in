@@ -1,0 +1,16 @@
+// #1890 — `N x = c ? bx.get() : *p;` (a call returning N& against a
+// deref arm) is an lvalue conditional: x is COPY-constructed from the
+// chosen operand (the prefix made a bitwise image and ran no copy ctor).
+struct N { int k; static int copies; N(int v) : k(v) {} N(const N& o) : k(o.k + 10) { ++copies; } };
+int N::copies = 0;
+struct Box { N* p; N& get() { return *p; } };
+static const N* peek(const N* q) { return q; }
+int main() {
+    N a(1), b(2); Box bx{&a}; bool c = true;
+    N x = c ? bx.get() : *peek(&b);              // copy-init from the lvalue
+    if (x.k != 11) return 50;
+    if (N::copies != 1) return 51;
+    N y = !c ? bx.get() : *peek(&b);
+    if (y.k != 12 || N::copies != 2) return 52;
+    return 42;
+}

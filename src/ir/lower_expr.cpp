@@ -1447,11 +1447,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             auto else_lv = lower_expr(*n.children[2]);
             auto arm_is_glvalue = [](const IrNode* arm) {
                 if (!arm) return false;
-                if (is_lvalue_kind(arm->kind)) return true;
-                if (arm->kind == IrKind::UnaryOp
-                    && arm->un_op == UnOp::Deref) return true;
-                if (arm->kind == IrKind::Ternary) return true;
-                // #965 — a REFERENCE-typed arm is a glvalue too: a
+                // #965 (now in the shared leaf rule, #1890) — a
+                // REFERENCE-typed arm is a glvalue too: a
                 // call returning `C&` / `C&&` (`r1()`, `std::move(a)`)
                 // yields the bound storage as a `Value*`. Left out,
                 // `c ? r1() : r2()` fell into the rvalue path below,
@@ -1463,8 +1460,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // unchanged as an "already a Value*" rvalue and the
                 // copy constructor was handed a struct where it
                 // expected a reference).
-                if (arm->type && arm->type->kind == TypeKind::Reference)
-                    return true;
+                if (is_glvalue_ternary_arm_leaf(*arm)) return true;
+                if (arm->kind == IrKind::Ternary) return true;
                 return false;
             };
             const bool then_is_lv =
@@ -1504,7 +1501,13 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // The AST-type half is the value-category authority's one
                 // predicate, the same one its own TernaryExpr arm asks.
                 && !value_category::ternary_arms_provably_differ_in_type(n);
-            if (then_is_lv && else_is_lv && same_type) {
+            // #1890 r2 — and of the SAME value category ([expr.cond]/4–5):
+            // `c ? a : std::move(b)` is a PRVALUE, built below with a
+            // copy from `a` and a move from `b` (see
+            // `ternary_arm_category`).
+            const bool same_category = !ternary_arms_differ_in_glvalue_category(
+                then_lv.get(), else_lv.get());
+            if (then_is_lv && else_is_lv && same_type && same_category) {
                 auto out = make_node(IrKind::Ternary, n);
                 out->type = then_lv->type == else_lv->type
                                 ? then_lv->type

@@ -1,0 +1,79 @@
+// #1890 — [expr.cond]/4: two lvalue arms of one class type (cv aside)
+// make an LVALUE conditional, even when one arm is a call returning
+// `C&` and the other a `*p` deref. Node's copy ctor is DELETED, so a
+// copy can never sneak back in: binding the result must name the
+// chosen operand itself.
+struct Node {
+    int k;
+    Node(int v) : k(v) {}
+    Node(const Node&) = delete;
+    int f() { return 1; }
+    int f() const { return 2; }
+};
+struct Box {
+    Node* p;
+    Node& get() { return *p; }
+    const Node& cget() { return *p; }
+};
+static const Node* peek(const Node* q) { return q; }
+static Node* mpeek(Node* q) { return q; }
+// #1890 r2 — the SAME value category too ([expr.cond]/4–5): an lvalue
+// arm against an XVALUE arm (`mv(b)` returns `M&&`) makes a PRVALUE,
+// copy-initialised from the lvalue arm and move-initialised from the
+// xvalue arm — never a glvalue whose move ctor empties the live lvalue.
+struct M {
+    int k;
+    M(int v) : k(v) {}
+    M(const M& o) : k(o.k) {}
+    M(M&& o) : k(o.k) { o.k = -1; }
+};
+static M&& mv(M& t) { return static_cast<M&&>(t); }
+static M& id(M& t) { return t; }
+static int take(M m) { return m.k; }
+static M ret(bool c, M& a, M& b) { return c ? a : mv(b); }
+static int mixed_categories() {
+    M a(1), b(2);
+    bool c = true;
+    M x = c ? id(a) : mv(b);                      // lvalue call + xvalue
+    if (x.k != 1 || a.k != 1 || b.k != 2) return 61;   // 61: a copied, intact
+    M x2 = c ? a : mv(b);                         // lvalue VarRef + xvalue
+    if (x2.k != 1 || a.k != 1) return 62;              // 62: a copied, intact
+    M y = c ? a : M(3);
+    if (y.k != 1 || a.k != 1) return 63;               // 63: lvalue + prvalue
+    const M& r = c ? a : mv(b);                   // a prvalue: a temporary
+    if (&r == &a || r.k != 1 || a.k != 1) return 64;   // 64: not bound to a
+    const M& r2 = !c ? a : mv(b);
+    if (&r2 == &b || r2.k != 2 || b.k != -1) return 65; // 65: moved into temp
+    b.k = 2;
+    if (take(c ? a : mv(b)) != 1 || a.k != 1) return 66;  // 66: by-value param
+    M z = ret(true, a, b);
+    if (z.k != 1 || a.k != 1) return 67;               // 67: return copies a
+    M&& rr = c ? mv(a) : mv(b);                   // two xvalues: an xvalue
+    if (&rr != &a || a.k != 1) return 68;              // 68: no temporary
+    return 0;
+}
+template <class T> const T& pick(bool c, Box& bx, T* q) { return c ? bx.get() : *q; }
+int main() {
+    Node a(1), b(2);
+    Box bx{&a};
+    bool c = true;
+    const Node& h1 = c ? bx.get() : *peek(&b);    // cv-differing arms
+    const Node& t1 = !c ? bx.get() : *peek(&b);
+    const Node& h2 = c ? bx.get() : *mpeek(&b);   // same cv
+    const Node& h3 = c ? bx.cget() : *peek(&b);   // both const
+    if (h1.k != 1) return 50;                     // 50: taken call arm
+    if (t1.k != 2) return 51;                     // 51: taken deref arm
+    if (&h1 != &a) return 52;                     // 52: no temporary
+    if (&t1 != &b) return 53;                     // 53: no temporary
+    if (&h2 != &a) return 54;                     // 54: same-cv arms
+    if (&h3 != &a) return 55;                     // 55: const call arm
+    (c ? bx.get() : *mpeek(&b)).k = 5;            // write through the lvalue
+    if (a.k != 5) return 56;                      // 56: write reached a
+    if ((c ? bx.get() : *mpeek(&b)).f() != 1) return 57;  // 57: member call on the lvalue
+    if (&pick<Node>(false, bx, &b) != &b) return 58;          // 58: template, T = Node
+    if (&pick<const Node>(true, bx, &b) != &a) return 59;     // 59: template, T = const Node
+    auto lam = [&](bool cc) -> const Node& { return cc ? bx.get() : *peek(&b); };
+    if (&lam(true) != &a || &lam(false) != &b) return 60;     // 60: in a lambda
+    if (int e = mixed_categories()) return e;              // 61..68
+    return 42;
+}

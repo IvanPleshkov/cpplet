@@ -148,6 +148,43 @@ bool to_rvalue_wraps(const IrNode& n);
 // land in the chosen operand.
 bool is_glvalue_ternary(const IrNode& n);
 
+// #1890 — the ONE leaf rule for "this conditional ARM is a glvalue"
+// ([expr.cond]/4): an lvalue kind, a `Deref`, or a REFERENCE-typed
+// node (a call returning `C&` / `C&&` yields the bound storage as a
+// `Value*`, #965). `lower_expr`'s TernaryExpr arm, `bind_ref`'s
+// distribution and `is_glvalue_ternary` each ask it and add only their
+// own nested-Ternary policy. Before it they were three hand copies and
+// only the first knew the reference arm, so `c ? bx.get() : *p` — an
+// lvalue Ternary built by `lower_expr` — was MATERIALISED when bound
+// to a `const Node&` (a copy of a class whose copy ctor may even be
+// deleted; the self-interp trap of mechanism 9).
+bool is_glvalue_ternary_arm_leaf(const IrNode& arm);
+
+// #1890 r2 — the arm's VALUE CATEGORY, the half the leaf above is
+// blind to. [expr.cond]/4–5: a conditional is a glvalue only when both
+// arms are glvalues of the SAME category — two lvalues make an lvalue,
+// two xvalues an xvalue; an lvalue arm against an xvalue arm (`c ? a :
+// std::move(b)`) fails /4 both ways and is a PRVALUE (/6), whose
+// result object is copy-initialised from the lvalue arm and
+// move-initialised from the xvalue arm. The AST authority says the
+// same (`value_category::is_lvalue_expr_shape`'s TernaryExpr arm), so
+// overload resolution picks `N(N&&)` for it; calling it a glvalue here
+// handed the move constructor the live lvalue's ADDRESS. The rule: an
+// lvalue kind or a `Deref` is an lvalue; a REFERENCE-typed node is an
+// xvalue iff its type is `T&&` (`Type::ref_is_rvalue` — a call
+// returning `N&&`; a named `N&&` variable is a `VarRef`, an lvalue
+// kind, and answers first); a nested `Ternary` has its arms' common
+// category, PRValue when they differ; anything else is a prvalue.
+enum class TernaryArmCategory { PRValue, LValue, XValue };
+TernaryArmCategory ternary_arm_category(const IrNode& arm);
+
+// True iff both arms are glvalues and their categories DIFFER (lvalue
+// against xvalue) — the one test every "is this conditional a glvalue"
+// site (`lower_expr`'s builder, `bind_ref`'s distribution,
+// `is_glvalue_ternary`) adds to its own glvalue-arm policy.
+bool ternary_arms_differ_in_glvalue_category(const IrNode* then_arm,
+                                             const IrNode* else_arm);
+
 // #965 — can the Value this node produces still ALIAS a live object?
 // `LValueToRValue` of a glvalue yields a bitwise copy of the object's
 // Value, heap pointers included; a `Ternary` does so if either result
@@ -3805,9 +3842,7 @@ private:
         // and `clamp`'s nested form `a < lo ? lo : (hi < a ? hi : a)`.
         auto arm_is_glvalue = [](const IrNode* arm) {
             if (!arm) return false;
-            if (is_lvalue_kind(arm->kind)) return true;
-            if (arm->kind == IrKind::UnaryOp
-                && arm->un_op == UnOp::Deref) return true;
+            if (is_glvalue_ternary_arm_leaf(*arm)) return true;
             if (arm->kind == IrKind::Ternary) return true;
             return false;
         };
@@ -3834,7 +3869,9 @@ private:
         if (expr->kind == IrKind::Ternary
             && expr->children.size() == 3
             && arm_binds_directly(expr->children[1].get())
-            && arm_binds_directly(expr->children[2].get())) {
+            && arm_binds_directly(expr->children[2].get())
+            && !ternary_arms_differ_in_glvalue_category(
+                   expr->children[1].get(), expr->children[2].get())) {
             auto then_addr = bind_ref(std::move(expr->children[1]),
                                        ref_type, src);
             auto else_addr = bind_ref(std::move(expr->children[2]),

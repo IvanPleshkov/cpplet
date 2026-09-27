@@ -68,13 +68,42 @@ bool to_rvalue_wraps(const IrNode& n) {
            && n.type && n.type->kind == TypeKind::Reference;
 }
 
+TernaryArmCategory ternary_arm_category(const IrNode& arm) {
+    if (is_lvalue_kind(arm.kind)) return TernaryArmCategory::LValue;
+    if (arm.kind == IrKind::UnaryOp && arm.un_op == UnOp::Deref)
+        return TernaryArmCategory::LValue;
+    if (arm.type && arm.type->kind == TypeKind::Reference)
+        return arm.type->ref_is_rvalue ? TernaryArmCategory::XValue
+                                       : TernaryArmCategory::LValue;
+    if (arm.kind == IrKind::Ternary && arm.children.size() == 3
+        && arm.children[1] && arm.children[2]) {
+        const TernaryArmCategory a = ternary_arm_category(*arm.children[1]);
+        const TernaryArmCategory b = ternary_arm_category(*arm.children[2]);
+        return a == b ? a : TernaryArmCategory::PRValue;
+    }
+    return TernaryArmCategory::PRValue;
+}
+
+bool is_glvalue_ternary_arm_leaf(const IrNode& arm) {
+    // A nested conditional is each site's own policy (see the header).
+    if (arm.kind == IrKind::Ternary) return false;
+    return ternary_arm_category(arm) != TernaryArmCategory::PRValue;
+}
+
+bool ternary_arms_differ_in_glvalue_category(const IrNode* then_arm,
+                                             const IrNode* else_arm) {
+    if (!then_arm || !else_arm) return false;
+    const TernaryArmCategory a = ternary_arm_category(*then_arm);
+    const TernaryArmCategory b = ternary_arm_category(*else_arm);
+    return a != TernaryArmCategory::PRValue
+        && b != TernaryArmCategory::PRValue && a != b;
+}
+
 bool is_glvalue_ternary(const IrNode& n) {
     if (n.kind != IrKind::Ternary || n.children.size() != 3) return false;
     auto arm_is_glvalue = [](const IrNode* arm) {
         if (!arm) return false;
-        if (is_lvalue_kind(arm->kind)) return true;
-        if (arm->kind == IrKind::UnaryOp
-            && arm->un_op == UnOp::Deref) return true;
+        if (is_glvalue_ternary_arm_leaf(*arm)) return true;
         // A nested ternary arm is a glvalue only if IT satisfies the
         // same rule — a mixed nested ternary is a prvalue, and
         // counting it as a glvalue here makes the OUTER ternary skip
@@ -82,10 +111,20 @@ bool is_glvalue_ternary(const IrNode& n) {
         if (arm->kind == IrKind::Ternary) return is_glvalue_ternary(*arm);
         return false;
     };
+    // #1890 — the same-type test `lower_expr` builds the node by: one
+    // object type whether an arm is spelled through a reference or not
+    // (#1337's `peel_ref`), so `c ? bx.get() : *p` — `(Reference
+    // (Struct N))` against `(Struct N)` — is the glvalue it was built as.
+    auto peel_ref = [](TypePtr t) -> TypePtr {
+        return t && t->kind == TypeKind::Reference && t->pointee ? t->pointee
+                                                                 : t;
+    };
     return arm_is_glvalue(n.children[1].get())
         && arm_is_glvalue(n.children[2].get())
-        && n.children[1]->type
-        && n.children[1]->type == n.children[2]->type;
+        && !ternary_arms_differ_in_glvalue_category(n.children[1].get(),
+                                                    n.children[2].get())
+        && n.children[1]->type && n.children[2]->type
+        && peel_ref(n.children[1]->type) == peel_ref(n.children[2]->type);
 }
 
 bool value_aliases_glvalue(const IrNode& n) {
