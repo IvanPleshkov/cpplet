@@ -1,7 +1,7 @@
 #include <functional>
 #include <string>
 #include <utility>
-std::function<std::string()> g;
+struct Surrogate { using P = std::string (*)(); operator P() const { return nullptr; } } g;  // the producer is #1482: re-target when #1482 lands (surrogate call, [over.call.object]/2)
 struct Base { int a; int b; };
 struct D : Base { int c; };
 int main() { D d{ g(), 5 }; return d.c == 5 ? 42 : 50; }

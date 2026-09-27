@@ -7,7 +7,7 @@
 // refuses it. The producer used to be `std::move(g)` on the same `g`,
 // which was untyped because a `std::function<std::string()>` GLOBAL was
 // dropped whole; #1311 fixed that, so the call — still unresolved — is
-// the producer now. The IR is otherwise byte-identical: the base slot
+// the producer (#1888 fixed that too: now a surrogate call). The IR is otherwise byte-identical: the base slot
 // refuses, the Placeholder is discarded as an ExprStmt, and `tag` still
 // lands at its own slot instead of being shifted. Before this commit the
 // two base-slot consumers DROPPED that refusal on the floor: the
@@ -28,7 +28,7 @@
 #include <string>
 #include <utility>
 
-std::function<std::string()> g;
+struct Surrogate { using P = std::string (*)(); operator P() const { return nullptr; } } g;  // the producer is #1482: re-target when #1482 lands (surrogate call, [over.call.object]/2)
 
 struct Base { std::function<std::string()> prev; };
 struct Guard : Base { int tag; };

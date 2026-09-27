@@ -2814,6 +2814,11 @@ private:
     // ambiguous. #609.
     Function* repick_call_operator(Class* cls, const Node& n);
 
+    // The variable a QualifiedName callee names (local or global),
+    // walked by name; #1888. lower_call.cpp.
+    void find_qualified_receiver(const Node& callee, Variable*& recv_var,
+                                 GlobalVar*& recv_global);
+
     // `class_of` was replaced by the three-valued
     // `ir::detail::class_of_operand` (require_typed.h, C1 of #1051): a
     // `Class*` return could not say "this operand has no usable type",

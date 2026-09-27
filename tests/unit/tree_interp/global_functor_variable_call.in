@@ -1,0 +1,92 @@
+// #1888 — a call through a NAMESPACE-SCOPE variable of class-template
+// type (`Fn<int> g; g()`) was lowered to `Placeholder "call target
+// unresolved"`: the functor dispatch found the receiver only among
+// LOCAL variables. The variable's declared type decides the dispatch,
+// wherever it is stored and however it is spelled. Round 2: the receiver
+// is the declaration unqualified lookup finds ([basic.lookup.unqual]/1) —
+// a data member, a capture, a parameter or a nearer
+// namespace member HIDES the global of the same name.
+template <class R> struct Fn {
+    R v;
+    R operator()() const { return v; }
+    R operator()(R a) const { return v + a; }
+    R operator()(R a, double) const { return v + a + 100; }
+};
+template <class R> struct Counter {
+    R n;
+    R operator()() { return ++n; }
+    R operator()() const { return -1; }
+};
+template <class R> struct CFn {
+    R v;
+    constexpr R operator()() const { return v; }
+};
+
+Fn<int> g{1};
+static Fn<int> gs{2};
+inline Fn<int> gi{3};
+Fn<int>& gr = g;
+Counter<int> gc{10};
+const Counter<int> gcc{0};
+constexpr CFn<int> gce{7};
+
+namespace ns {
+Fn<int> h{4};
+int call_inside() { return h(); }
+}
+
+struct S {
+    static Fn<int> fn;
+    int member() { return fn(); }
+};
+Fn<int> S::fn{5};
+
+Fn<int> fn{1000};                          // the hidden global in every check below
+struct M {
+    Fn<int> fn{40};
+    int direct() { return fn() + 2; }                          // member hides ::fn
+    int via_lambda() { return [this]() -> int { return fn() + 2; }(); } // this->fn in a closure
+};
+template <class T> struct MT {
+    Fn<T> fn{40};
+    T direct() { return fn(2); }                               // template member hides ::fn
+};
+int by_param(Fn<int> fn) { return fn(); }                      // parameter hides ::fn
+namespace inner {
+Fn<int> fn{7};
+int call() { return fn(); }                                    // inner::fn hides ::fn
+}
+
+int main() {
+    if (g() != 1) return 50;               // 50: bare global
+    if (g(10) != 11) return 51;            // 51: overload by arity
+    if (g(10, 1.0) != 111) return 52;      // 52: third overload
+    if (gs() != 2) return 53;              // 53: `static` global
+    if (gi() != 3) return 54;              // 54: `inline` global
+    if (gr() != 1) return 55;              // 55: global reference
+    gc();
+    if (gc() != 12) return 56;             // 56: non-const operator() mutates the global
+    if (gcc() != -1) return 57;            // 57: const global picks the const overload
+    if (gce() != 7) return 58;             // 58: constexpr global
+    if (ns::h() != 4) return 59;           // 59: qualified namespace member
+    if (ns::call_inside() != 4) return 60; // 60: unqualified inside its namespace
+    if (S::fn() != 5) return 61;           // 61: qualified static data member
+    S s;
+    if (s.member() != 5) return 62;        // 62: static data member from a member function
+    Fn<int> g{40};
+    if (g(2) != 42) return 63;             // 63: a local still shadows the global
+    M m;
+    if (m.direct() != 42) return 64;       // 64: a data member hides the global
+    if (m.via_lambda() != 42) return 65;   // 65: ... also from a [this] lambda
+    MT<int> mt;
+    if (mt.direct() != 42) return 66;      // 66: a class-template data member
+    Fn<int> fn{40};
+    if ([fn] { return fn() + 2; }() != 42) return 68;          // 68: by-copy capture
+    if ([&fn] { return fn() + 2; }() != 42) return 69;         // 69: by-reference capture
+    if ([f = fn] { return f() + 2; }() != 42) return 70;       // 70: init-capture
+    if ([&] { return fn() + 2; }() != 42) return 71;           // 71: implicit [&] capture
+    if (by_param(Fn<int>{42}) != 42) return 72;                // 72: a parameter
+    if (inner::call() != 7) return 73;                         // 73: nearer namespace member
+    if (::fn() != 1000) return 74;                             // 74: the global itself, qualified
+    return 42;
+}

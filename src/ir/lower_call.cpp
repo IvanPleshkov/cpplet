@@ -2084,6 +2084,92 @@ IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
     return inner;
 }
 
+// The VARIABLE a qualified callee `A::B::v` names, walked through the
+// symbol table by NAME (the QualifiedName's own `resolved_decl` is the
+// functor's `operator()`, not the variable). Fills `recv_var` for a
+// local and `recv_global` for a namespace-scope / static-member one;
+// both stay null when the path does not end at a lowered variable.
+// Shared by the pinned-target receiver synthesis and the functor
+// dispatch of an unresolved target (#1888).
+void Lowerer::find_qualified_receiver(const Node& callee,
+                                      Variable*& recv_var,
+                                      GlobalVar*& recv_global) {
+    // Walk the QualifiedName path through the symbol-
+    // table to find the receiver Variable. The leaf
+    // NameRef's `resolved_decl` would normally point at
+    // the variable, but for CPO callable-object dispatch
+    // (`ns::func(args)` where `func`'s `operator()` is
+    // the target) the leaf intentionally stays unbound
+    // so the implicit `this` arg synthesis here can
+    // recover `&func`. CB-102.
+    //
+    // CB-202: a member of a class in namespace `outer`
+    // can refer to `inner::func(...)` when `inner` is
+    // visible from `outer` (inline child, parent
+    // namespace, etc.). Anchoring the walk at the
+    // global root only matches absolutely-qualified
+    // paths and misses these. Anchor instead at the
+    // first scope along the parent chain that contains
+    // a direct match for the first NameRef.
+    Scope* cur = nullptr;
+    if (!callee.children.empty()
+        && callee.children.front()
+        && callee.children.front()->kind == NodeKind::NameRef) {
+        std::string_view head =
+            callee.children.front()->text;
+        for (Scope* s = current_scope_; s != nullptr;
+             s = s->parent) {
+            if (s->find_direct(head)) {
+                cur = s;
+                break;
+            }
+        }
+        if (!cur) {
+            cur = const_cast<Scope*>(&st_.root());
+        }
+    }
+    for (std::size_t i = 0; i + 1 < callee.children.size(); ++i) {
+        const Node* c = callee.children[i].get();
+        if (!c || c->kind != NodeKind::NameRef) {
+            cur = nullptr;
+            break;
+        }
+        const auto* hit = cur->find_direct(c->text);
+        if (!hit) { cur = nullptr; break; }
+        Scope* next = nullptr;
+        for (const Declaration* cand : *hit) {
+            if (cand && cand->introduced_scope) {
+                next = cand->introduced_scope;
+                break;
+            }
+        }
+        if (!next) { cur = nullptr; break; }
+        cur = next;
+    }
+    if (cur && !callee.children.empty()
+        && callee.children.back()
+        && callee.children.back()->kind == NodeKind::NameRef) {
+        const auto* hit = cur->find_direct(
+            callee.children.back()->text);
+        if (hit) {
+            for (Declaration* cand : *hit) {
+                if (!cand) continue;
+                if (cand->kind != DeclKind::Variable) continue;
+                auto it = var_map_.find(cand);
+                if (it != var_map_.end()) {
+                    recv_var = it->second;
+                    break;
+                }
+                auto git = global_var_map_.find(cand);
+                if (git != global_var_map_.end()) {
+                    recv_global = git->second;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
     // CB-214: `static_cast<D&&>(name)(args)` — the rvalue-D
@@ -2351,22 +2437,94 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // the implicit-`this` member call directly. Same
             // shape the dedicated lambda lowering uses when
             // `auto f = lambda; f(args);`.
-            if (callee.kind == NodeKind::NameRef && current_scope_) {
+            if ((callee.kind == NodeKind::NameRef
+                 || callee.kind == NodeKind::QualifiedName)
+                && current_scope_) {
+                // The receiver is the VARIABLE the name denotes — a
+                // local (`var_map_`) or a namespace-scope / static-
+                // member one (`global_var_map_`), spelled bare (`g()`,
+                // the nearest one) or qualified (`ns::g()`, `S::fn()`,
+                // walked by name). #1888: a global `Fn<int> g; g()`
+                // used to miss this walk and land at "call target
+                // unresolved". Its DECLARED type decides the dispatch
+                // below, whichever storage holds it.
                 Variable* recv_var = nullptr;
-                for (Scope* s = current_scope_; s != nullptr; s = s->parent) {
-                    if (!s) break;
-                    const auto* decls = s->find_direct(callee.text);
-                    if (!decls) continue;
-                    for (Declaration* d : *decls) {
-                        if (d->kind != DeclKind::Variable) continue;
+                GlobalVar* recv_global = nullptr;
+                if (callee.kind == NodeKind::QualifiedName) {
+                    find_qualified_receiver(callee, recv_var, recv_global);
+                }
+                // A bare name's receiver is the declaration UNQUALIFIED
+                // LOOKUP finds ([basic.lookup.unqual]/1): the nearest
+                // one hides every outer one. `lookup()` owns name
+                // hiding, the class-member and base-class scopes and
+                // the closure's `lambda_enclosing` edge, so a data
+                // member (`Fn<int> fn` of the enclosing class) or a
+                // captured local (`[g]`, `[&g]`) that shadows a same-
+                // named global is found FIRST. That one variable is
+                // then mapped to its storage — a lowered local
+                // (`var_map_`) or a namespace-scope variable
+                // (`global_var_map_`); a member, a capture, or any
+                // declaration this body holds no Variable for gives NO
+                // receiver here, and the member / capture routes below
+                // take it. Never a climb past it to a hidden outer
+                // variable (#1888 round 2).
+                // [basic.scope.pdecl]: a block-scope variable declared
+                // AFTER the call is not visible yet — `g(); Fn<int> g;`
+                // calls the outer `g` — so a later local steps the walk
+                // out of its block; `lookup_visible_at` applies the same
+                // rule at namespace scope (#1601).
+                Scope* from = current_scope_;
+                for (int hop = 0; callee.kind == NodeKind::NameRef && from
+                                  && hop < 64; ++hop) {
+                    LookupRequest req;
+                    req.path = {callee.text};
+                    req.from_scope = from;
+                    req.kind = LookupKind::Ordinary;
+                    req.tu = callee.tu_index;
+                    // `::fn()` — the parser stripped the `::` onto the
+                    // name; the walk starts at the global namespace.
+                    apply_global_qualifier(st_, callee, req);
+                    const LookupResult res =
+                        lookup_visible_at(st_, req, callee.tu_order);
+                    from = nullptr;
+                    for (const Declaration* d : res.candidates) {
+                        if (!d || d->kind != DeclKind::Variable) continue;
+                        const Scope* os = d->owning_scope;
+                        if (os && (os->kind == ScopeKind::Block
+                                   || os->kind == ScopeKind::Function)
+                            && d->ast_node && d->ast_node->tu_order
+                            && callee.tu_order
+                            && d->ast_node->tu_order > callee.tu_order) {
+                            from = os->parent;   // not declared yet
+                            break;
+                        }
                         auto it = var_map_.find(d);
                         if (it != var_map_.end()) {
                             recv_var = it->second;
-                            break;
+                        } else {
+                            auto gv = global_var_map_.find(d);
+                            if (gv != global_var_map_.end()) {
+                                recv_global = gv->second;
+                            }
                         }
+                        break;
                     }
-                    if (recv_var) break;
                 }
+                const TypePtr recv_decl_t = recv_var ? recv_var->type
+                                          : recv_global ? recv_global->type
+                                                        : nullptr;
+                auto make_recv_ref = [&]() -> IrNodePtr {
+                    if (recv_var) {
+                        auto r = make_node(IrKind::VarRef, n);
+                        r->var_ref = recv_var;
+                        r->type = recv_var->type;
+                        return r;
+                    }
+                    auto r = make_node(IrKind::GlobalRef, n);
+                    r->global_ref = recv_global;
+                    r->type = recv_global->type;
+                    return r;
+                };
                 // CB-139: peel a single Reference wrapper so a
                 // `URBG& g` (typed `Reference(W<int>)`) callable-
                 // object dispatch reaches `W<int>::operator()`.
@@ -2378,14 +2536,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 // unsubstituted form, and the instance's
                 // operator() has a different ast_node) so we
                 // land here with `target == nullptr`.
-                TypePtr recv_t_peeled = recv_var ? recv_var->type
-                                                  : nullptr;
+                TypePtr recv_t_peeled = recv_decl_t;
                 if (recv_t_peeled
                     && recv_t_peeled->kind == TypeKind::Reference
                     && recv_t_peeled->pointee) {
                     recv_t_peeled = recv_t_peeled->pointee;
                 }
-                if (recv_var && recv_t_peeled
+                if (recv_t_peeled
                     && recv_t_peeled->kind == TypeKind::Struct
                     && recv_t_peeled->class_def) {
                     Class* cls = recv_t_peeled->class_def;
@@ -2416,9 +2573,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         return out;
                     }
                     if (method) {
-                        auto var_ref = make_node(IrKind::VarRef, n);
-                        var_ref->var_ref = recv_var;
-                        var_ref->type = recv_var->type;
+                        auto var_ref = make_recv_ref();
                         // When the receiver is a Reference, the
                         // `this` arg needs a Pointer to the
                         // referent class, not a Pointer to the
@@ -2853,81 +3008,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             && current_scope_) {
             Variable* recv_var = nullptr;
             if (callee.kind == NodeKind::QualifiedName) {
-                // Walk the QualifiedName path through the symbol-
-                // table to find the receiver Variable. The leaf
-                // NameRef's `resolved_decl` would normally point at
-                // the variable, but for CPO callable-object dispatch
-                // (`ns::func(args)` where `func`'s `operator()` is
-                // the target) the leaf intentionally stays unbound
-                // so the implicit `this` arg synthesis here can
-                // recover `&func`. CB-102.
-                //
-                // CB-202: a member of a class in namespace `outer`
-                // can refer to `inner::func(...)` when `inner` is
-                // visible from `outer` (inline child, parent
-                // namespace, etc.). Anchoring the walk at the
-                // global root only matches absolutely-qualified
-                // paths and misses these. Anchor instead at the
-                // first scope along the parent chain that contains
-                // a direct match for the first NameRef.
-                Scope* cur = nullptr;
-                if (!callee.children.empty()
-                    && callee.children.front()
-                    && callee.children.front()->kind == NodeKind::NameRef) {
-                    std::string_view head =
-                        callee.children.front()->text;
-                    for (Scope* s = current_scope_; s != nullptr;
-                         s = s->parent) {
-                        if (s->find_direct(head)) {
-                            cur = s;
-                            break;
-                        }
-                    }
-                    if (!cur) {
-                        cur = const_cast<Scope*>(&st_.root());
-                    }
-                }
-                for (std::size_t i = 0; i + 1 < callee.children.size(); ++i) {
-                    const Node* c = callee.children[i].get();
-                    if (!c || c->kind != NodeKind::NameRef) {
-                        cur = nullptr;
-                        break;
-                    }
-                    const auto* hit = cur->find_direct(c->text);
-                    if (!hit) { cur = nullptr; break; }
-                    Scope* next = nullptr;
-                    for (const Declaration* cand : *hit) {
-                        if (cand && cand->introduced_scope) {
-                            next = cand->introduced_scope;
-                            break;
-                        }
-                    }
-                    if (!next) { cur = nullptr; break; }
-                    cur = next;
-                }
                 GlobalVar* recv_global = nullptr;
-                if (cur && !callee.children.empty()
-                    && callee.children.back()
-                    && callee.children.back()->kind == NodeKind::NameRef) {
-                    const auto* hit = cur->find_direct(
-                        callee.children.back()->text);
-                    if (hit) {
-                        for (Declaration* cand : *hit) {
-                            if (!cand) continue;
-                            if (cand->kind != DeclKind::Variable) continue;
-                            auto it = var_map_.find(cand);
-                            if (it != var_map_.end()) {
-                                recv_var = it->second;
-                                break;
-                            }
-                            auto git = global_var_map_.find(cand);
-                            if (git != global_var_map_.end()) {
-                                recv_global = git->second;
-                                break;
-                            }
-                        }
-                    }
-                }
+                find_qualified_receiver(callee, recv_var, recv_global);
                 if (recv_global) {
                     auto gref = make_node(IrKind::GlobalRef, n);
                     gref->global_ref = recv_global;
