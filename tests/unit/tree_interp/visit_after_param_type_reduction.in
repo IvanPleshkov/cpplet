@@ -1,0 +1,17 @@
+// #1846 review guard — reducing EVERY substituted parameter type before
+// ranking re-spelled std/variant's `vrun(V&, storage<Head, Tail...>&, …)`
+// parameters and std::visit's call resolved to nothing (a Placeholder at
+// run time, seen on src/compiler.cpp's token printer). Only a member of a
+// class-template id or an alias-template id is reduced.
+#include <variant>
+#include <string>
+enum class KW { A, B };
+int main() {
+  std::variant<std::monostate, KW, std::string, long> v{std::string("abc")};
+  std::string out;
+  std::visit([&out](const auto& value) {
+    using T = std::decay_t<decltype(value)>;
+    if constexpr (std::is_same_v<T, std::string>) out = value;
+  }, v);
+  return out == "abc" ? 42 : 50;
+}

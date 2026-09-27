@@ -3666,6 +3666,46 @@ int rank_template_candidate(const Declaration& cand,
 
         SubstitutionResult sub = substitute(pattern, out_mapping, out_pack_mapping);
         if (!sub.ok || !sub.tree) return kRankIncompat;
+        // #1846 — the substituted parameter type is the type the
+        // instance will have ([temp.deduct]/7): `typename tr<int*>::type`
+        // is read through whichever specialisation `tr<int*>` selects.
+        // As written, `conversion_rank` could read it only through a
+        // MATERIALISED instance (`resolve_qname_member`) — none exists
+        // before the pick — so the position ranked incompatible and the
+        // CB-55 fallback below made it a user-defined conversion:
+        // `f(T, tr_t<T>)` lost an exact match to `f(T, long)`. When the
+        // parameter's core (below cv / reference / pointer) IS such a
+        // member of a class-template id, or an alias-template id, reduce
+        // it through the one instance-free walker
+        // (`reduce_inferred_alias_ids`), whose member leg selects the
+        // specialisation with `select_specialization` over the
+        // default-COMPLETED argument list — the list and the selector
+        // the materialising path uses, so the answer is the instance's
+        // (void_t detection partials and explicit specialisations
+        // included). It commits only a fully reduced shape; anything
+        // else stays as written and ranks as before. Other parameters
+        // are not touched — reducing every parameter re-spelled
+        // `storage<…, std::string, …>&` and lost std::visit's `vrun`.
+        {
+            const Node* core = sub.tree.get();
+            while (core
+                   && (core->kind == NodeKind::QualifiedType
+                       || core->kind == NodeKind::ReferenceType
+                       || core->kind == NodeKind::PointerType)
+                   && !core->children.empty()) {
+                core = core->children[0].get();
+            }
+            const bool member_of_tid =
+                core && core->kind == NodeKind::QualifiedName
+                && core->children.size() >= 2
+                && core->children[core->children.size() - 2]
+                && core->children[core->children.size() - 2]->kind
+                       == NodeKind::TemplateId;
+            if (member_of_tid
+                || (core && template_id_names_alias_template(*core))) {
+                reduce_inferred_alias_ids(sub.tree, st);
+            }
+        }
 
         NodePtr inferred = infer_type(*args[arg_i], st, scope);
         // [temp.deduct.call]/2 — an array-reference parameter

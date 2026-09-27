@@ -749,6 +749,7 @@ bool is_default_filled(const Node& n) {
 // arg's canonical form in the registry and the surrounding class
 // instance never lands. CB-74.
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st);
+bool tree_is_fully_reduced(const Node& n, SymbolTable* reducible_st);
 
 void reduce_typename_member_aliases(Node& n, SymbolTable& st) {
     for (auto& c : n.children) {
@@ -912,6 +913,8 @@ void collect_class_scope_alias_targets(const Node& body,
 // "alias-template-id leaks into IR without a fully-substituted
 // underlying type" shape std/ranges' `reverse_view` documents in place
 // (tests/std/ranges/reverse_view).
+}  // namespace
+
 bool template_id_names_alias_template(const Node& tid) {
     if (tid.kind != NodeKind::TemplateId || tid.children.empty()) {
         return false;
@@ -926,6 +929,8 @@ bool template_id_names_alias_template(const Node& tid) {
            && d->ast_node->kind == NodeKind::UsingAliasDecl
            && d->template_decl_node;
 }
+
+namespace {
 
 // #707 — the name a (possibly modifier-wrapped) local alias node
 // declares, or empty. Same two shapes `collect_class_scope_alias_
@@ -1786,8 +1791,57 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     // (rare ~15% failure rate, dependent on allocator reuse)
     // trace back here.
     std::vector<NodePtr> mapping_storage;
+    // #1846 — [temp.arg]/9: the specialisation is selected for the
+    // COMPLETED argument list, the one the materialising path hands
+    // `select_specialization` (its canonical `synth` id is built from
+    // `build_mapping`'s default-filled bindings). A head written short
+    // (`dt<HasX>` against `template<class T, class = void>` with a
+    // `dt<T, void_t<typename T::x>>` partial) matched no spec here —
+    // arity differs — and the member was read from the PRIMARY, a
+    // second answer disagreeing with the instance. Complete the TOP
+    // level only, with the matcher's own filler; the written
+    // arguments stay as they are.
+    std::vector<const Node*> spec_requested = requested_args;
+    NodePtr completed_head;
+    if (!st.specializations_of(primary).empty()
+        && head.children.size() >= 2 && head.children[1]
+        && head.children[1]->kind == NodeKind::TemplateArgList) {
+        Node probe;
+        probe.kind = NodeKind::TemplateId;
+        probe.children.push_back(deep_copy(*head.children[0]));
+        auto list_copy = std::make_unique<Node>();
+        list_copy->kind = NodeKind::TemplateArgList;
+        for (const Node* a : requested_args) {
+            list_copy->children.push_back(a ? deep_copy(*a) : nullptr);
+        }
+        probe.children.push_back(std::move(list_copy));
+        completed_head = complete_defaulted_template_args(probe);
+        if (completed_head && completed_head->children.size() >= 2
+            && completed_head->children[1]
+            && completed_head->children[1]->children.size()
+                   > requested_args.size()) {
+            // A filled default is read as the TYPE it names, like the
+            // instance's own binding: `A = typename T::alloc` filled for
+            // `S1` is `int`, not `S1::alloc` (which no `tr<T, int>`
+            // pattern matches). Reduced by the one inferred-type walker;
+            // a default it cannot reduce fully leaves the selection
+            // UNPROVEN, and the member is then not read at all (null —
+            // every caller keeps the spelling as written) rather than
+            // read from a primary the instance might not use.
+            auto& full = completed_head->children[1]->children;
+            for (std::size_t k = requested_args.size(); k < full.size();
+                 ++k) {
+                if (!full[k]) return nullptr;
+                reduce_inferred_alias_ids(full[k], st);
+                if (!full[k] || !tree_is_fully_reduced(*full[k], &st)) {
+                    return nullptr;
+                }
+                spec_requested.push_back(full[k].get());
+            }
+        }
+    }
     if (!st.specializations_of(primary).empty()) {
-        SpecMatch sm = select_specialization(st, *primary, requested_args);
+        SpecMatch sm = select_specialization(st, *primary, spec_requested);
         if (sm.spec && sm.spec->ast_node
             && sm.spec->ast_node->kind == NodeKind::ClassDecl) {
             body_decl = sm.spec;

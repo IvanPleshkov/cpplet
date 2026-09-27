@@ -221,6 +221,11 @@ NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st);
 // Pure read of `st`; doesn't mutate `tid`.
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
 
+// True when `tid` is a TemplateId whose head names an ALIAS TEMPLATE
+// (a `template<…> using X = …;`). Exported for #1846 (overload.cpp's
+// template-candidate ranker asks it before reducing a parameter type).
+bool template_id_names_alias_template(const Node& tid);
+
 // #1618 — the declared-type sweep of the resolve fixpoint: every
 // non-dependent `decltype` and alias-template id in the program (the
 // root once, then each registry instance once) is typed the way the

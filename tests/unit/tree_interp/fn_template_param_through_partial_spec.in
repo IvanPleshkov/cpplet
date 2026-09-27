@@ -1,0 +1,55 @@
+// #1846 — a function template's parameter type written through a
+// class template member (`typename tr<T>::type`, or an alias template
+// over it) is ranked as the type it SUBSTITUTES to, read through the
+// specialisation the class template-id selects — the partial one
+// included, with the id's DEFAULTED arguments completed first
+// ([temp.arg]/9) exactly as the instance would be — even though no
+// instance exists before the pick.
+template<class T> struct tr { using type = T; };
+template<class T> struct tr<T*> { using type = char; };   // differs from the primary
+template<class T> using tr_t = typename tr<T>::type;
+
+template<class T> int f(T, tr_t<T>) { return 1; }
+template<class T> int f(T, long) { return 2; }
+
+template<class T> int g(T, typename tr<T>::type) { return 1; }
+template<class T> int g(T, long) { return 2; }
+
+template<class T> struct id { using type = T; };
+template<class T> int h(T, typename id<T>::type) { return 1; }
+template<class T> int h(T, long) { return 2; }
+
+template<class T> int m(long, tr_t<T*>) { return 1; }      // only the SECOND
+template<class T> int m(long, long) { return 2; }          // parameter differs
+
+// The detection idiom: a defaulted `void` argument selects the partial
+// specialisation when `T::x` exists (review round 1's r_50).
+template<class...> using vd_t = void;
+template<class T, class = void> struct dt { using type = char; };
+template<class T> struct dt<T, vd_t<typename T::x>> { using type = long; };
+template<class T> int k(T, typename dt<T>::type) { return 1; }
+template<class T> int k(T, int) { return 2; }
+struct HasX { using x = int; };
+struct NoX { };
+
+// An explicit specialisation.
+template<class T> struct E { using type = char; };
+template<> struct E<HasX> { using type = long; };
+template<class T> int e(T, typename E<T>::type) { return 1; }
+template<class T> int e(T, int) { return 2; }
+
+int main() {
+  int* p = nullptr;
+  char c = 'c';
+  if (f(p, c) != 1) return 50;        // 50: tr_t<int*> = char, exact
+  if (g(p, c) != 1) return 51;        // 51: same without the alias
+  int i = 3;
+  if (h(i, 3) != 1) return 52;        // 52: primary member, exact int
+  if (f(i, 3) != 1) return 53;        // 53: tr_t<int> = int (primary)
+  if (m<int>(1L, c) != 1) return 54;  // 54: explicit T, second parameter
+  if (k(HasX{}, c) != 2) return 55;   // 55: dt<HasX>::type = long (partial): int promotes
+  if (k(NoX{}, c) != 1) return 56;    // 56: dt<NoX>::type = char (primary): exact
+  if (e(HasX{}, c) != 2) return 57;   // 57: E<HasX>::type = long (explicit spec)
+  if (e(NoX{}, c) != 1) return 58;    // 58: E<NoX>::type = char
+  return 42;
+}
