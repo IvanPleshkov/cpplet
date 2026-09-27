@@ -1,0 +1,32 @@
+// #1938 — the ` no-body-called` token. A body the lowering silently
+// DROPS is no Placeholder: the Function exists, has no body, and traps
+// "function 'g' has no body" only when a run reaches the call — so the
+// ladder, the sweep and the per-function judge were blind to the whole
+// #1922 / #1874 family. `--dump-tree-ir` now marks such a Function on its
+// header line, and tools/placeholder-census.sh (`nobody=N`) and
+// tools/ladder-judge.py (view 1n) count it.
+//
+// The shape is #1874's: an out-of-line member of a class nested in a
+// class TEMPLATE, still dropped (clang: 42). The load-bearing line is
+// `(Function F::g no-body-called`. When #1874 is fixed, this golden
+// changes to a real body — re-bless it then, it is the point.
+//
+// The other two tokens are pinned beside it: `h` is declared, never
+// defined and never called (` no-body`), and the deleted / defaulted /
+// pure-virtual members, body-less by design, carry no token at all.
+
+template <class T> struct P { struct F { int g(); }; };
+template <class T> int P<T>::F::g() { return 42; }
+
+int h(int);
+
+struct B {
+    virtual int v() = 0;
+    B() = default;
+    B(const B&) = delete;
+};
+
+int main() {
+    P<int>::F pf;
+    return pf.g();
+}

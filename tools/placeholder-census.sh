@@ -155,7 +155,7 @@ sites=$(awk '
     # none — the name itself carries spaces, so they are matched as a suffix.
     function quals_of(fn,   q) {
         q = ""
-        if (match(fn, /( (constexpr|consteval|inline|virtual|deleted|dependent-key))+$/))
+        if (match(fn, /( (constexpr|consteval|inline|virtual|deleted|dependent-key|no-body-called|no-body-extern|no-body))+$/))
             q = substr(fn, RSTART, RLENGTH)
         return q
     }
@@ -268,8 +268,31 @@ dep=$(printf '%s\n' "$sites" | grep -c '^dep' || true)
 dead=$(printf '%s\n' "$sites" | grep -c '^dead' || true)
 total=$((con + dep + dead))
 fnstat=$(awk '/\(Function /{fn++; hit=0} /\(Placeholder/{if(fn&&!hit){withph++;hit=1}} END{printf "functions=%d with_placeholders=%d", fn, withph}' "$dump")
-echo "placeholders=$total concrete=$con dependent=$dep dead=$dead $fnstat"
+# #1938 — the silently DROPPED body, which is no Placeholder at all: a
+# Function `--dump-tree-ir` marks ` no-body-called` (no body, nothing
+# explains why — not deleted / defaulted / pure / an intrinsic — and some
+# IR node of the module names it as its callee, by pointer, src/ir/dump.cpp
+# `unexpectedly_bodyless`) traps "function 'X' has no body" when reached.
+# `nobody` is the debt. `nobody_extern` (` no-body-extern`) is a CALLED
+# body-less function of a single TU with no `main`, whose definition may
+# legitimately live in a sibling TU (every `tools/self-interp-tu.sh` dump
+# calls dozens) — it is debt only when a pre-existing function GAINS it,
+# which is what the judge compares. `nobody_uncalled` (` no-body`:
+# redeclarations, `--program` declarations whose definition merged into
+# another Function, functions nothing calls) is context only.
+# tools/ladder-judge.py view 1n reads the same tokens. A body-less Function
+# with no params and no return type closes on its header line, hence the
+# optional `)`. The classification itself lives in ONE place, the dump.
+nobody=$(grep -cE '^  \(Function .* no-body-called\)?$' "$dump" || true)
+nobody_extern=$(grep -cE '^  \(Function .* no-body-extern\)?$' "$dump" || true)
+nobody_uncalled=$(grep -cE '^  \(Function .* no-body\)?$' "$dump" || true)
+echo "placeholders=$total concrete=$con dependent=$dep dead=$dead nobody=$nobody nobody_extern=$nobody_extern nobody_uncalled=$nobody_uncalled $fnstat"
 [ "$counts_only" = 1 ] && exit 0
+if [ "$nobody" != 0 ]; then
+    echo; echo "--- CALLED functions with no body (#1938; top $N) — each traps 'has no body' when reached"
+    grep -E '^  \(Function .* no-body-called\)?$' "$dump" \
+        | sed -E 's/^  \(Function //; s/ no-body-called\)?$//' | sort | uniq -c | sort -rn | head -"$N"
+fi
 conly=$(printf '%s\n' "$sites" | grep '^con' | cut -f2-)
 # `printf` on an empty list still emits one empty line — since #1398 a dump
 # CAN have zero concrete sites (all of them dead), so say so instead of

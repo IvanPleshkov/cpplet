@@ -12,6 +12,9 @@ own code, attributed). Three views, all from the same two dumps:
   2. the multiset of Placeholder REASONS inside all closures: a reason with
      MORE occurrences in NEW than in BASE is a real gain, a "+N __lambda_K"
      row in view 1 with an unchanged multiset is renumbering;
+  1n. functions that GAIN ` no-body-called` or ` no-body-extern` (#1938: a CALLED Function with
+     no body — a silently dropped body, which no Placeholder shows); a
+     REJECT like view 1, closures judged on their total;
   3. NEW sites by (reason, file:line:col) absent from BASE — line shifts show
      up as a NEW/GONE pair at neighbouring lines; filter the `stderr (no
      decl)` and STEP-lambda `call target unresolved: ir::/semantics::`
@@ -63,7 +66,7 @@ import re, sys, collections
 DEAD_REASON = re.compile(
     r'^(?:.* of )?(?P<cls>.+): (?:no callable copy constructor|deleted copy assignment)$')
 QUALIFIERS = re.compile(
-    r'(?: (?:constexpr|consteval|inline|virtual|deleted|dependent-key))+$')
+    r'(?: (?:constexpr|consteval|inline|virtual|deleted|dependent-key|no-body-called|no-body-extern|no-body))+$')
 
 
 def owner_of(fn):
@@ -154,6 +157,8 @@ def param_type(text):
 
 def load(path):
     cur = None; dep = False; params = []; dele = False
+    nobody = collections.Counter()  # #1938 — CALLED functions with no body
+    nb_tokens = [0]                 # any ` no-body*` token at all (a #1938-aware dump)
     per_fn = collections.defaultdict(collections.Counter)
     dead_fn = collections.defaultdict(collections.Counter)
     lam = collections.Counter()
@@ -191,6 +196,8 @@ def load(path):
             quals = q.group(0) if q else ''
             cur = QUALIFIERS.sub('', raw)
             dep = 'dependent-key' in quals
+            if re.search(r' no-body(?:-called|-extern)?\)?\s*$', line): nb_tokens[0] += 1
+            if re.search(r' no-body-(?:called|extern)\)?\s*$', line): nobody[cur] += 1
             dele = ' deleted' in quals
             params = []
             continue
@@ -211,13 +218,13 @@ def load(path):
         per_fn[fn][reason] += 1
         if '__lambda_' in fn: lam[reason] += 1
         if loc: sites.setdefault((reason, loc), []).append(fn)
-    return per_fn, lam, sites, dead_fn
+    return per_fn, lam, sites, dead_fn, (nobody, nb_tokens[0] > 0)
 
 def main():
     if len(sys.argv) != 3:
         print(__doc__); sys.exit(2)
-    a_fn, a_lam, a_sites, a_dead = load(sys.argv[1])
-    b_fn, b_lam, b_sites, b_dead = load(sys.argv[2])
+    a_fn, a_lam, a_sites, a_dead, (a_nb, a_aware) = load(sys.argv[1])
+    b_fn, b_lam, b_sites, b_dead, (b_nb, b_aware) = load(sys.argv[2])
     tot = lambda d: sum(sum(c.values()) for c in d.values())
     print("concrete Placeholders: base=%d new=%d" % (tot(a_fn), tot(b_fn)))
     print("[temp.inst]/3-dead (excluded from the verdict): base=%d new=%d"
@@ -252,7 +259,32 @@ def main():
     print("\n== 3. new sites: %d (gone: %d); excluding the line-shift noise: %d" % (len(new), len(gone), len(subst)))
     for (reason, loc), fns in sorted(subst)[:30]:
         print("  NEW %s | %s | in %s" % (loc, reason[:70], ",".join(f[:50] for f in fns[:2])))
-    sys.exit(1 if non_lambda or up else 0)
+    # 1n (#1938) — a body the lowering silently DROPPED is no Placeholder;
+    # the dump marks the Function ` no-body-called` / ` no-body-extern` instead (src/ir/dump.cpp
+    # `unexpectedly_bodyless` + a callee walk by pointer). A function that
+    # GAINS it is a landing REJECT exactly like a gained Placeholder.
+    # Closures renumber, so they are judged on their total, like view 2.
+    nb_gain = b_nb - a_nb
+    nb_non_lambda = sorted(fn for fn in nb_gain if '__lambda_' not in fn)
+    nb_lam = lambda c: sum(v for fn, v in c.items() if '__lambda_' in fn)
+    nb_lam_up = nb_lam(b_nb) > nb_lam(a_nb)
+    print("\n== 1n. CALLED functions with no body (#1938): base=%d new=%d;"
+          " gaining: %d non-lambda, closures %d -> %d"
+          % (sum(a_nb.values()), sum(b_nb.values()), len(nb_non_lambda),
+             nb_lam(a_nb), nb_lam(b_nb)))
+    for fn in nb_non_lambda[:30]:
+        print("  +%d  %s" % (nb_gain[fn], fn[:120]))
+    # A BASE dumped by a binary older than #1938 carries no token at all, so
+    # every called body-less function would read as a gain. Say so and keep
+    # 1n out of the verdict instead of failing every first comparison.
+    # (Any real dump of cpplet's own src/ carries dozens of ` no-body`
+    # redeclarations, so a token-free BASE there means an old binary.)
+    nb_judged = a_aware or not b_aware
+    if not nb_judged:
+        print("  (BASE carries no ` no-body*` token — dumped by a binary"
+              " older than #1938; view 1n NOT judged: re-dump BASE)")
+    nb_fail = nb_judged and (nb_non_lambda or nb_lam_up)
+    sys.exit(1 if non_lambda or up or nb_fail else 0)
 
 if __name__ == '__main__':
     main()

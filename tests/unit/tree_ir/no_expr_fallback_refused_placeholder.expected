@@ -1,8 +1,8 @@
 (Module
-  (Function f
+  (Function f no-body
     (Returns (Int 32 signed))
     (Param  (Int 32 signed)))
-  (Function f
+  (Function f no-body
     (Returns (Float 64))
     (Param  (Float 64)))
   (Function main

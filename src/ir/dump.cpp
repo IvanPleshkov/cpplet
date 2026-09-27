@@ -5,10 +5,43 @@
 #include "ir/callable_select.h"
 
 #include <ostream>
+#include <unordered_set>
 
 namespace ir {
 
 namespace {
+
+// #1938 — the functions some IR node of the module being dumped names as
+// its `callee` (a `Call`, `VirtualCall`, `Construct`, `New`, `FuncAddr`):
+// set by `dump_module` for the duration of one dump, null otherwise (a
+// bare `dump_function` has no module to walk, so it prints the uncalled
+// spelling of the token).
+const std::unordered_set<const Function*>* g_callees = nullptr;
+
+void collect_callees(const IrNode& n,
+                     std::unordered_set<const Function*>& out) {
+    if (n.callee) out.insert(n.callee);
+    for (const auto& c : n.children) if (c) collect_callees(*c, out);
+    for (const auto& c : n.cleanup)  if (c) collect_callees(*c, out);
+}
+
+// #1938 — a Function the lowering left WITHOUT a body although nothing
+// says it legitimately has none. The legitimate body-less shapes are the
+// ones the interpreter serves (or refuses by design) without a body: an
+// intrinsic stub (hidden from the dump anyway), a deleted function, an
+// explicitly defaulted special member (the interpreter's memberwise /
+// trivial route), a pure virtual, and a `consteval` reflection primitive
+// (`try_dispatch_meta`, interp_ops.cpp). Everything else — a function
+// declared and never defined, or an out-of-line definition the binder
+// DROPPED (#1922 / #1874) — traps "function 'X' has no body" the moment
+// it is entered, and before this token no instrument saw it.
+bool unexpectedly_bodyless(const Function& f) {
+    if (f.body || f.is_intrinsic_stub || f.is_consteval) return false;
+    if (detail::callable_select::is_deleted_function(&f)) return false;
+    if (detail::callable_select::is_explicitly_defaulted(&f)) return false;
+    if (f.ast_back && f.ast_back->is_pure_virtual) return false;
+    return true;
+}
 
 void indent_to(std::ostream& out, int indent) {
     for (int i = 0; i < indent; ++i) out.put(' ');
@@ -426,6 +459,35 @@ void dump_function(std::ostream& out, const Function& f, int indent,
     // enough for that predicate; the WHY (`implicit_deleted_reason`) is not
     // printed because nothing else in this dump prints it.
     if (detail::callable_select::is_deleted_function(&f)) out << " deleted";
+    // #1938 — measurement annotation: a body-less Function nothing
+    // explains (`unexpectedly_bodyless`). ` no-body-called` when some IR
+    // node of this module names it as its callee — the shape that traps
+    // "function 'X' has no body" at run time, counted as `nobody=N` by
+    // tools/placeholder-census.sh --counts and judged as view 1n by
+    // tools/ladder-judge.py (a gain is a landing REJECT like a gained
+    // Placeholder); ` no-body` when nothing names it (`nobody_uncalled`).
+    // A CALLED one splits once more, on whether its definition may
+    // legitimately live in a TU this module does not contain: never in a
+    // complete program (`--program` over several TUs, or any module with
+    // a `main`), and never for an entity every TU that uses it must define
+    // itself — an inline / constexpr function ([basic.def.odr]/11) or a
+    // template instance, whose body only this lowering can produce. The
+    // rest of a single TU without `main` (`tools/self-interp-tu.sh`) calls
+    // functions defined in its sibling TUs by design: ` no-body-extern`,
+    // `nobody_extern`, context for a per-function comparison only.
+    if (unexpectedly_bodyless(f)) {
+        if (!g_callees || !g_callees->count(&f)) {
+            out << " no-body";
+        } else {
+            const bool complete_program =
+                m && (m->tu_paths.size() > 1 || m->entry);
+            const bool defined_only_here =
+                f.is_inline || f.is_constexpr || f.is_template_instance
+                || f.name.find('<') != std::string_view::npos;
+            out << ((complete_program || defined_only_here)
+                        ? " no-body-called" : " no-body-extern");
+        }
+    }
     // #1179 — measurement annotation: this body is an instance whose
     // registry KEY still contains a dependent argument (a decoy clang
     // never instantiates). tools/placeholder-census.sh and the two
@@ -504,6 +566,32 @@ void dump_module(std::ostream& out, const Module& m) {
     }
     out << '\n';
     bool first = true;
+
+    // #1938 — who is called, by pointer identity (the dump prints a
+    // callee by its bare name, which cannot tell `O::F::g` from `P::g`).
+    std::unordered_set<const Function*> callees;
+    for (const auto& f : m.functions)
+        if (f && f->body) collect_callees(*f->body, callees);
+    for (const auto& g : m.globals)
+        if (g && g->init) collect_callees(*g->init, callees);
+    for (const auto& c : m.classes) {
+        if (!c) continue;
+        for (const auto& fi : c->field_init_ir)
+            if (fi) collect_callees(*fi, callees);
+        // A `VirtualCall`'s `callee` is the BASE's function; the override
+        // that actually runs is reached through the vtable, so every
+        // vtable entry counts as called — a body-less override in a slot
+        // is a trap for any virtual call through the base (the w56
+        // review's N1).
+        for (Function* v : c->vtable)
+            if (v) callees.insert(v);
+    }
+    struct CalleesScope {
+        explicit CalleesScope(const std::unordered_set<const Function*>* s) {
+            g_callees = s;
+        }
+        ~CalleesScope() { g_callees = nullptr; }
+    } callees_scope(&callees);
 
     for (const auto& c : m.classes) {
         if (!c) continue;

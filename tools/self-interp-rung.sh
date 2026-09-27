@@ -10,8 +10,11 @@
 #
 # Exit-code convention (#901): 42 = the probe ran to the end and every assert
 # held; 50,51,... = a numbered assert failed; 1 = a cpplet diagnostic or an
-# interpreter trap.  Every probe is first built and run on the HOST so its
-# expected value is established independently of cpplet.
+# interpreter trap.  With HOST=1 the probe is first built by the host
+# compiler, linked against build/'s objects of the same TU set and run;
+# it must return 42 there before the cpplet run starts, so the expected
+# value is established independently of cpplet (#1938 — this header used
+# to claim that step unconditionally although the script never did it).
 #
 # Env pass-through worth knowing: CPPLET_TRACE_CALLS=1 prints every entered
 # function to stderr — keep the log, an earlier trap line can be an ADVANCE
@@ -226,6 +229,31 @@ esac
 
 [ -x ./cpplet ] || { echo "no ./cpplet — run make first" >&2; exit 2; }
 mkdir -p "$outdir" || exit 1
+
+# HOST=1 (#1938) — the host oracle: compile the probe with the host compiler
+# and link it against build/'s objects of EXACTLY the rung's TU set (the
+# probe is its own `main`, so build/main.o is never linked), then run it.
+# It must print rc=42 — the probe's asserts hold on the real compiler — or
+# the rung's verdict under cpplet means nothing; a link error here also
+# means the TU list is not the link closure; HOST=only stops after it.
+# Opt-in because it needs a
+# current `make` (build/ must match src/) and adds a link.
+if [ "${HOST:-0}" = 1 ] || [ "${HOST:-0}" = only ]; then
+    objs=()
+    for tu in "${tus[@]}"; do
+        o=build/${tu#src/}; o=${o%.cpp}.o
+        [ -f "$o" ] || { echo "HOST=1: missing $o — run make first" >&2; exit 2; }
+        objs+=("$o")
+    done
+    ${CXX:-c++} -std=c++17 -O1 -Isrc -c "$probe" -o "$outdir/$rung.host.o" \
+        && ${CXX:-c++} -o "$outdir/$rung.host" "$outdir/$rung.host.o" "${objs[@]}" \
+        || { echo "rung=$rung HOST build FAILED" >&2; exit 2; }
+    "$outdir/$rung.host" > "$outdir/$rung.host.out" 2>&1
+    hrc=$?
+    echo "rung=$rung host rc=$hrc  (42 = the probe holds on the host)"
+    [ "$hrc" -eq 42 ] || exit "$hrc"
+    [ "$HOST" = only ] && exit 42
+fi
 
 t0=$(date +%s)
 ./cpplet --program --execute -I std -I src "$probe" "${tus[@]}" \

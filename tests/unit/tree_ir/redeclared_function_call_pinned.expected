@@ -7,19 +7,19 @@
   (Class Owner
     (Field secret (Int 32 signed))
     (Methods run ~Owner))
-  (Function probe
+  (Function probe no-body-extern
     (Returns (Int 32 signed))
     (Param lo (Reference (Struct Owner)))
     (Param operand (Reference (Struct Val))))
-  (Function probe
+  (Function probe no-body
     (Returns (Int 32 signed))
     (Param lo (Reference (Struct Owner)))
     (Param operand (Reference (Struct Val))))
-  (Function other
+  (Function other no-body-extern
     (Returns (Int 32 signed))
     (Param lo (Reference (Struct Owner)))
     (Param operand (Reference (Struct Val))))
-  (Function other
+  (Function other no-body
     (Returns (Int 32 signed))
     (Param lo (Reference (Struct Owner)))
     (Param operand (Reference (Struct Val))))

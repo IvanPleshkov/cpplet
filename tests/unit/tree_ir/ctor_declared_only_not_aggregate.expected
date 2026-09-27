@@ -6,7 +6,7 @@
   (Class D
     (Field v (Int 32 signed))
     (Methods D ~D))
-  (Function P::P
+  (Function P::P no-body
     (Returns (Void))
     (Param this (Pointer (Struct P)))
     (Param x (Int 32 signed))

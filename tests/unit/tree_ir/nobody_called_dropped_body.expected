@@ -1,0 +1,57 @@
+(Module
+  (Class B
+    (Methods v B B ~B)
+    (Vtable B::v))
+  (Class P<int>
+    (Methods ~P<int>))
+  (Class F
+    (Methods g ~F))
+  (Function h no-body
+    (Returns (Int 32 signed))
+    (Param  (Int 32 signed)))
+  (Function B::v virtual
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct B))))
+  (Function B::B
+    (Returns (Void))
+    (Param this (Pointer (Struct B)))
+    (Local __most_derived (Bool)))
+  (Function B::B deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct B)))
+    (Param  (Reference (Struct B)))
+    (Local __most_derived (Bool)))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local pf (Struct F))
+    (Body
+      (Block
+        (VarDecl pf)
+        (Return
+          (Call g
+            (UnaryOp AddrOf
+              (VarRef pf))))
+        (Cleanup
+          (ExprStmt
+            (Call ~F
+              (UnaryOp AddrOf
+                (VarRef pf))))))))
+  (Function F::g no-body-called
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct F))))
+  (Function B::~B
+    (Returns (Void))
+    (Param this (Pointer (Struct B)))
+    (Body
+      (Block)))
+  (Function P<int>::~P<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct P<int>)))
+    (Body
+      (Block)))
+  (Function F::~F
+    (Returns (Void))
+    (Param this (Pointer (Struct F)))
+    (Body
+      (Block)))
+  (Entry main))

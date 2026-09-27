@@ -24,7 +24,7 @@
               (UnaryOp Deref
                 (VarRef this)))
             (IntConst 2))))))
-  (Function S::S
+  (Function S::S no-body
     (Returns (Void))
     (Param this (Pointer (Struct S)))
     (Param o (RvalueReference (Struct S)))
