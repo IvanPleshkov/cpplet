@@ -532,8 +532,33 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
     if (param_t && param_t->kind == TypeKind::Struct && param_t->class_def) {
         return init_by_value_param(std::move(arg), param_t, src, cat);
     }
+    if (IrNodePtr fp = closure_to_fn_ptr_arg(arg, param_t, src)) return fp;
     peel_forwarded_addrof(arg);
     return to_rvalue(std::move(arg));
+}
+
+IrNodePtr Lowerer::closure_to_fn_ptr_arg(const IrNodePtr& arg,
+                                         const TypePtr& param_t,
+                                         const Node& src) {
+    if (!arg || !param_t || param_t->kind != TypeKind::Pointer
+        || !param_t->pointee
+        || param_t->pointee->kind != TypeKind::Function) {
+        return nullptr;
+    }
+    if (!arg->type || arg->type->kind != TypeKind::Struct
+        || !arg->type->class_def || !arg->type->class_def->fields.empty()
+        || (arg->kind != IrKind::VarRef && arg->kind != IrKind::Construct)) {
+        return nullptr;
+    }
+    bool ambig = false;
+    Function* method = find_method(arg->type->class_def,
+                                   std::string_view("operator()"), ambig,
+                                   /*receiver_is_const=*/false);
+    if (!method) return nullptr;
+    auto out = make_node(IrKind::FuncAddr, src);
+    out->callee = method;
+    out->type = param_t;
+    return out;
 }
 
 namespace {

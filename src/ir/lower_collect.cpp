@@ -2940,7 +2940,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     // `template<class T> V(const T&)` crowned the explicit ctor while
     // every in-body and argument route picked the template.
     //
-    // `allow_udc_leg=false`: the #544 leg's conversion is run for real
+    // The #544 `allow_udc` leg: its conversion is run for real
     // by `maybe_convert_arg_via_ctor`, and this route used to be unable
     // to run it at all, because that funnel refused outright when
     // `current_fn_` is null — so crowning a ctor that needs a
@@ -2948,8 +2948,12 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     // unconverted. #1251 removed that refusal (the builder emits one
     // self-contained `ExprBlock` and `commit_temp` already parks a
     // function-less temp with the module), so the leg is no longer
-    // BLOCKED here; it stays off because opening it is a widening of
-    // the declared-object selector that nothing has measured yet.
+    // BLOCKED here. #1873 opens it: without it `O o(lam, 1);` at
+    // namespace scope (the closure → function-pointer conversion, a
+    // user-defined conversion scored only in that leg, after the
+    // ctor-template leg) matched no constructor, while the same
+    // declaration in a function body converted. The conversion runs in
+    // the argument loop below, as on every other route.
     Node synth_holder;
     synth_holder.kind = NodeKind::ArgList;
     synth_holder.start_loc = site.start_loc;
@@ -2958,8 +2962,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         if (a) synth_holder.children.push_back(deep_copy(*a));
     }
     InitCtorPick pick = select_init_ctor(cls, arg_types, arg_irs,
-                                         synth_holder, site, init_ctx,
-                                         /*allow_udc_leg=*/false);
+                                         synth_holder, site, init_ctx);
     Function* ctor = pick.ctor;
     // #1071's diagnosis reaches the declared-object sites too: a global
     // or NSDMI whose only viable ctor is `explicit` is ill-formed, and
@@ -3060,6 +3063,10 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         // readable. NOTE: at namespace scope `mint_temp` parks the
         // temp in `Module::init_temps`, which nothing destroys today
         // (D5 §4) — a leak, not a use-after-free.
+        if (pick.needs_conversion) {                      // #544 / #1873
+            maybe_convert_arg_via_ctor(arg_irs[i], pt, site,
+                                       /*bind_reference=*/true);
+        }
         cn->children.push_back(
             pass_arg(std::move(arg_irs[i]), pt,
                      args[i] ? *args[i] : site));
@@ -3529,6 +3536,82 @@ void Lowerer::own_assign_trivial(IrNode& assign, Class* cls,
     // 2 = the move operator's selection, 1 = the copy operator's (an
     // lvalue or a const rvalue) — the census re-asks with the same one.
     assign.trivial_bitwise = rhs == AssignRhsCategory::Rvalue ? 2 : 1;
+}
+
+// [namespace.udecl]/3 — the direct base whose constructors the member
+// using-declaration `ud` (`using A::A;`, `using A<int>::A;`) inherits
+// into `c`, or null when `ud` names no constructor / no unique base.
+// ONE reader for both the concrete forwarder synthesis
+// (`synthesize_implicit_constructors`) and the ctor-TEMPLATE leg
+// (`try_instantiate_ctor_template`, #1873).
+Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
+    const Node* ch = &ud;
+    if (!c || ch->kind != NodeKind::UsingDecl) return nullptr;
+    if (ch->keyword_id == KeywordId::Enum) return nullptr;
+    if (ch->children.empty() || !ch->children[0]) return nullptr;
+    const Node& tgt = *ch->children[0];
+    if (tgt.kind != NodeKind::QualifiedName) return nullptr;
+    if (tgt.children.size() < 2) return nullptr;
+    const Node* qual = tgt.children[tgt.children.size() - 2].get();
+    const Node* nm   = tgt.children[tgt.children.size() - 1].get();
+    if (!qual || !nm) return nullptr;
+    if (nm->kind != NodeKind::NameRef) return nullptr;
+    // `using A<int>::A;` — a class-template base spells its
+    // qualifier as a TemplateId. The template-name child is
+    // what the ctor name has to match.
+    const Node* qual_name = qual;
+    if (qual->kind == NodeKind::TemplateId) {
+        if (qual->children.empty() || !qual->children[0]) return nullptr;
+        qual_name = qual->children[0].get();
+    }
+    if (qual_name->kind != NodeKind::NameRef) return nullptr;
+    // `using A::A;` — the last two components spell the same
+    // name. `using A::f;` (an ordinary member) never does.
+    if (qual_name->text != nm->text) return nullptr;
+    // A base's `Class` name is either the plain class name or
+    // an instance spelling `Name<args>`; both name the ctor
+    // `Name`.
+    auto base_named = [](std::string_view bn,
+                         std::string_view want) {
+        if (bn == want) return true;
+        return bn.size() > want.size()
+               && bn.compare(0, want.size(), want) == 0
+               && bn[want.size()] == '<';
+    };
+    // #559 — an instantiated base `Class` carries its arguments
+    // in its name (`A<char>`), so spell the qualifier the same
+    // way and match exactly. Matching on the head component
+    // alone would attribute `using A<char>::A;` to whichever
+    // `A<…>` base comes first, inheriting the wrong
+    // specialization's constructors and leaving the named base
+    // subobject default-initialized. Same hazard, same cure as
+    // the mem-init matcher (#547, lower_bodies.cpp).
+    std::string qual_canon;
+    Class* base = nullptr;
+    if (qual->kind == NodeKind::TemplateId
+        && canonicalize_template_id(*qual, qual_canon)) {
+        for (Class* b : c->bases) {
+            if (b && b->name == qual_canon) { base = b; break; }
+        }
+    }
+    if (!base) {
+        // No exact spelling to match on: a plain NameRef
+        // qualifier (a non-template base, or the injected
+        // class name inside the template), or a TemplateId
+        // whose arguments don't spell the same as the
+        // instance's (an alias argument, an unfolded NTTP).
+        // Fall back to the bare template name, but only when
+        // it picks out exactly one base — so two
+        // specializations of one template can never swap.
+        for (Class* b : c->bases) {
+            // #1037 — `nm->text` is the name as written in
+            // `using Base::Base;`.
+            if (!b || !base_named(b->leaf, nm->text)) continue;
+            if (base) return nullptr;  // two candidates → none
+            base = b;
+        }
+    }
+    return base;
 }
 
 void Lowerer::synthesize_implicit_constructors() {
@@ -4984,70 +5067,7 @@ void Lowerer::synthesize_implicit_constructors() {
         if (!class_body) return;
         for (const auto& ch : class_body->children) {
             if (!ch || ch->kind != NodeKind::UsingDecl) continue;
-            if (ch->keyword_id == KeywordId::Enum) continue;
-            if (ch->children.empty() || !ch->children[0]) continue;
-            const Node& tgt = *ch->children[0];
-            if (tgt.kind != NodeKind::QualifiedName) continue;
-            if (tgt.children.size() < 2) continue;
-            const Node* qual = tgt.children[tgt.children.size() - 2].get();
-            const Node* nm   = tgt.children[tgt.children.size() - 1].get();
-            if (!qual || !nm) continue;
-            if (nm->kind != NodeKind::NameRef) continue;
-            // `using A<int>::A;` — a class-template base spells its
-            // qualifier as a TemplateId. The template-name child is
-            // what the ctor name has to match.
-            const Node* qual_name = qual;
-            if (qual->kind == NodeKind::TemplateId) {
-                if (qual->children.empty() || !qual->children[0]) continue;
-                qual_name = qual->children[0].get();
-            }
-            if (qual_name->kind != NodeKind::NameRef) continue;
-            // `using A::A;` — the last two components spell the same
-            // name. `using A::f;` (an ordinary member) never does.
-            if (qual_name->text != nm->text) continue;
-            // A base's `Class` name is either the plain class name or
-            // an instance spelling `Name<args>`; both name the ctor
-            // `Name`.
-            auto base_named = [](std::string_view bn,
-                                 std::string_view want) {
-                if (bn == want) return true;
-                return bn.size() > want.size()
-                       && bn.compare(0, want.size(), want) == 0
-                       && bn[want.size()] == '<';
-            };
-            // #559 — an instantiated base `Class` carries its arguments
-            // in its name (`A<char>`), so spell the qualifier the same
-            // way and match exactly. Matching on the head component
-            // alone would attribute `using A<char>::A;` to whichever
-            // `A<…>` base comes first, inheriting the wrong
-            // specialization's constructors and leaving the named base
-            // subobject default-initialized. Same hazard, same cure as
-            // the mem-init matcher (#547, lower_bodies.cpp).
-            std::string qual_canon;
-            Class* base = nullptr;
-            if (qual->kind == NodeKind::TemplateId
-                && canonicalize_template_id(*qual, qual_canon)) {
-                for (Class* b : c->bases) {
-                    if (b && b->name == qual_canon) { base = b; break; }
-                }
-            }
-            if (!base) {
-                // No exact spelling to match on: a plain NameRef
-                // qualifier (a non-template base, or the injected
-                // class name inside the template), or a TemplateId
-                // whose arguments don't spell the same as the
-                // instance's (an alias argument, an unfolded NTTP).
-                // Fall back to the bare template name, but only when
-                // it picks out exactly one base — so two
-                // specializations of one template can never swap.
-                for (Class* b : c->bases) {
-                    // #1037 — `nm->text` is the name as written in
-                    // `using Base::Base;`.
-                    if (!b || !base_named(b->leaf, nm->text)) continue;
-                    if (base) { base = nullptr; break; }
-                    base = b;
-                }
-            }
+            Class* base = inherited_ctor_base(c, *ch);
             if (!base) continue;
             if (base_slot_of(c, base) == SIZE_MAX) continue;
             // Snapshot: the loop appends to `c->methods`.

@@ -410,6 +410,8 @@ static bool is_nullptr_t_type_ast(const Node* pty) {
     return is_decltype_nullptr(d->ast_node->children[1].get());
 }
 
+bool closure_matches_function_type(const Class* cls, const Type* fnt);
+
 // Per-arg compatibility score against a ctor's user param at
 // index `param_idx` (skipping the synth `this`). Higher = better.
 // Returns -1 to reject (param's type is known and incompatible).
@@ -567,6 +569,36 @@ int ctor_param_score(const Function& ctor,
             return 0;
         }
         return -1;
+    }
+    // #1873 — [expr.prim.lambda.closure]/8: a captureless closure
+    // converts to a pointer to the function type of its `operator()`,
+    // through a non-explicit conversion function. The member-call
+    // scorer (`closure_matches_function_type` below, #591) already
+    // takes that conversion; this scorer rejected every class argument
+    // at a non-class parameter, so `Oracle o([](void*, const Node&) {
+    // ... }, &ctx)` matched no constructor and fell into the P0960
+    // paren-aggregate route. Same predicate, a conversion rank (below
+    // every exact / promotion tier).
+    //
+    // That conversion function makes it a USER-DEFINED conversion
+    // sequence ([over.best.ics]/2, [over.ics.user]), which
+    // [over.ics.rank]/2 ranks below every standard one — in
+    // particular below the identity / reference binding a constructor
+    // TEMPLATE `template<class F> T(F)` / `T(F&&)` deduces for the
+    // same closure argument ([temp.deduct.call] never considers a
+    // conversion function, so a deduced parameter at that position is
+    // the closure type itself). The deduced candidates are not in
+    // `cls->methods` until `try_instantiate_ctor_template` runs, which
+    // every route asks only once this concrete pick found nothing; so
+    // for a class that declares a ctor template the conversion is the
+    // user-defined tier like #544's converting-ctor arm above — scored
+    // only in the `allow_udc` retry that runs AFTER the template leg.
+    // A class without one has nothing to outrank it.
+    if (at->kind == TypeKind::Struct && at->class_def
+        && pt->kind == TypeKind::Pointer && pt->pointee
+        && pt->pointee->kind == TypeKind::Function
+        && closure_matches_function_type(at->class_def, pt->pointee)) {
+        return allow_udc ? 40 : -1;
     }
     if (at->kind == TypeKind::Struct
         && pt->kind != TypeKind::Struct) {
@@ -903,6 +935,11 @@ std::string declared_only_ctor_reason(const Class* cls, const Function* ctor) {
 // "non-virtual inheritance yields multiple subobjects" diagnostic.
 bool closure_matches_function_type(const Class* cls, const Type* fnt) {
     if (!cls || !fnt || fnt->kind != TypeKind::Function) return false;
+    // #1873 — only a CAPTURELESS closure has the conversion function
+    // ([expr.prim.lambda.closure]/8); a capture is a field of the
+    // hoisted closure class, and the lowering-side conversion
+    // (`Lowerer::closure_to_fn_ptr_arg`) asks the same `fields.empty()`.
+    if (!cls->fields.empty()) return false;
     for (const Function* m : cls->methods) {
         if (!m || m->name != "operator()") continue;
         if (m->params.size() != fnt->param_types.size() + 1) continue;

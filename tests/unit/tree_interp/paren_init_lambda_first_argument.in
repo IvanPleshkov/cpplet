@@ -1,0 +1,135 @@
+// #1873 — a captureless lambda as a CONSTRUCTOR argument converts to
+// the function-pointer parameter ([expr.prim.lambda.closure]/8), in
+// every direct-initialisation route. The constructor scorer rejected
+// any class argument at a non-class parameter, so `Oracle o(lambda,
+// &ctx)` matched no constructor and fell into the P0960 paren-
+// aggregate route: field stores of the closure object, a null fn-ptr
+// at the first call (the src/compiler.cpp TernaryArmTypeOracleScope
+// shape).
+struct Node { int k; };
+struct Oracle {
+    Oracle(bool (*fn)(void*, const Node&), void* ctx) : f(fn), c(ctx) {}
+    bool (*f)(void*, const Node&);
+    void* c;
+};
+struct Pair {
+    int (*f)(int);
+    int (*g)(int);
+    Pair(int (*a)(int), int (*b)(int)) : f(a), g(b) {}
+};
+struct Tail {
+    int c;
+    int (*f)(int);
+    Tail(int cc, int (*g)(int)) : c(cc), f(g) {}
+};
+struct Pick {
+    int k;
+    Pick(int (*g)(int)) : k(g(41)) {}
+    Pick(double) : k(7) {}
+};
+struct Holder {
+    Oracle o;
+    Holder(int* p)
+        : o([](void* ctx, const Node& n) { return n.k == *static_cast<int*>(ctx); }, p) {}
+};
+// #1873 r2 — the closure -> fn-ptr conversion is USER-DEFINED; a ctor
+// template deducing the closure type is an exact match and wins.
+struct TT {
+    int k;
+    TT(int (*)(int)) : k(1) {}
+    template <class F> TT(F) : k(2) {}
+};
+struct TU {
+    int k;
+    TU(int (*)(int)) : k(1) {}
+    template <class F> TU(F&&) : k(2) {}
+};
+struct TH { TT t; TH() : t([](int v) { return v; }) {} };
+TT g_tt([](int v) { return v; });
+int take_tt(TT t) { return t.k; }
+TT ret_tt() { return [](int v) { return v; }; }
+int g_ctx = 5;
+Oracle g_oracle([](void* ctx, const Node& n) -> bool { return n.k < *static_cast<int*>(ctx); },
+                &g_ctx);
+// Round 3: the closure -> function-pointer conversion is a USER-DEFINED
+// conversion, scored only in the `allow_udc` retry every route runs
+// after the ctor-template leg — an abbreviated ctor template and one
+// INHERITED through `using B::B` ([namespace.udecl]/13) outrank it; a
+// non-viable template (not deducible / SFINAE'd) leaves the fn-ptr ctor
+// to the retry on every route, member initialiser and namespace scope
+// included.
+struct TA { int k; TA(int (*)(int)) : k(1) {} TA(auto) : k(2) {} };
+struct IB { int k; IB(int (*)(int)) : k(1) {} template <class F> IB(F) : k(2) {} };
+struct IX : IB { using IB::IB; };
+struct IO { int k; template <class F> IO(F) : k(2) {} };
+struct IY : IO { int m = 7; using IO::IO; };
+struct FB { int k; FB(int (*)(int)) : k(1) {} };
+struct FX : FB { using FB::FB; };
+struct ND { int k; ND(int (*)(int)) : k(1) {} template <class F> ND(F*) : k(2) {} };
+struct SF { int k; SF(int (*)(int)) : k(1) {} template <class F, class = typename F::nope> SF(F) : k(2) {} };
+struct MND { ND a; SF b; IY c; MND() : a([](int v) { return v; }), b([](int v) { return v; }), c([](int v) { return v; }) {} };
+ND g_nd([](int v) { return v; });
+SF g_sf([](int v) { return v; });
+FX g_fx([](int v) { return v; });
+int main() {
+    int ctx = 3;
+    Node n{5};
+    Oracle o([](void* ctx, const Node& n) { return n.k > *static_cast<int*>(ctx); }, &ctx);
+    if (!o.f) return 50;                                   // 50: block-scope paren-init
+    if (!o.f(o.c, n)) return 51;                           // 51: the converted closure runs
+    Pair p([](int v) { return v + 1; }, [](int v) { return v * 2; });
+    if (p.f(20) + p.g(10) != 41) return 52;                // 52: two lambda arguments
+    Tail t(1, [](int v) { return v + 1; });
+    if (t.f(40) + t.c != 42) return 53;                    // 53: lambda as the SECOND argument
+    Pick k([](int v) { return v + 1; });
+    if (k.k != 42) return 54;                              // 54: fn-ptr ctor, not the double one
+    int five = 5;
+    Holder h(&five);
+    if (!h.o.f || !h.o.f(h.o.c, n)) return 55;             // 55: member initializer
+    Node four{4};
+    if (!g_oracle.f || !g_oracle.f(g_oracle.c, four)) return 56;  // 56: namespace scope
+    Oracle* q = new Oracle([](void*, const Node& m) { return m.k == 5; }, nullptr);
+    const bool ok = q->f && q->f(q->c, n);
+    delete q;
+    if (!ok) return 57;                                    // 57: `new T(lambda, ...)`
+    TT ta([](int v) { return v; });
+    if (ta.k != 2) return 58;                              // 58: paren, template wins
+    TU tu([](int v) { return v; });
+    if (tu.k != 2) return 59;                              // 59: forwarding template wins
+    auto lam = [](int v) { return v; };
+    TT tl(lam);
+    if (tl.k != 2) return 60;                              // 60: lvalue closure
+    TT tb{lam};
+    if (tb.k != 2) return 61;                              // 61: brace
+    TT* tn = new TT(lam);
+    const int nk = tn->k;
+    delete tn;
+    if (nk != 2) return 62;                                // 62: new
+    TH th;
+    if (th.t.k != 2) return 63;                            // 63: mem-init
+    if (g_tt.k != 2) return 64;                            // 64: namespace scope
+    if (take_tt(lam) != 2) return 65;                      // 65: by-value parameter
+    TT tc = lam;
+    if (tc.k != 2) return 66;                              // 66: copy-init
+    if (ret_tt().k != 2) return 67;                        // 67: return
+    TA t_a([](int v) { return v; });
+    if (t_a.k != 2) return 68;                             // 68: abbreviated ctor template wins
+    IX i_x([](int v) { return v; });
+    if (i_x.k != 2) return 69;                             // 69: inherited ctor template wins
+    IX* i_p = new IX([](int v) { return v; });
+    const int ipk = i_p->k;
+    delete i_p;
+    if (ipk != 2) return 70;                               // 70: inherited template, `new`
+    IY i_y([](int v) { return v; });
+    if (i_y.k != 2 || i_y.m != 7) return 71;               // 71: inherited template only, NSDMI kept
+    FX f_x([](int v) { return v; });
+    if (f_x.k != 1 || g_fx.k != 1) return 72;              // 72: inherited fn-ptr ctor only
+    ND n_d([](int v) { return v; });
+    if (n_d.k != 1 || g_nd.k != 1) return 73;              // 73: non-deducible template -> fn-ptr
+    SF s_f([](int v) { return v; });
+    if (s_f.k != 1 || g_sf.k != 1) return 74;              // 74: SFINAE'd template -> fn-ptr
+    MND mnd;
+    if (mnd.a.k != 1 || mnd.b.k != 1) return 75;           // 75: the same two, member initialiser
+    if (mnd.c.k != 2 || mnd.c.m != 7) return 76;           // 76: inherited template, member initialiser
+    return 42;
+}

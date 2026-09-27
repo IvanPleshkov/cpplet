@@ -5429,39 +5429,15 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             TargetTypeScope tts(*this, pt);
             lowered = lower_expr(*a);
         }
-        // Captureless lambda → function-pointer conversion at
-        // the argument site. Mirrors the same conversion in
-        // `lower_var_decl`: when the param wants a
-        // `Pointer(Function)` and the arg is a closure lvalue
-        // with no fields, emit the closure's `operator()` as a
-        // FuncAddr instead of the struct value. Indirect-call
-        // dispatch then routes args directly to the body.
-        TypePtr param_ptr_type = nullptr;
-        if (callee && pidx < callee->params.size()) {
-            const Variable* p = callee->params[pidx].get();
-            if (p && p->type
-                && p->type->kind == TypeKind::Pointer
-                && p->type->pointee
-                && p->type->pointee->kind == TypeKind::Function) {
-                param_ptr_type = p->type;
-            }
-        }
-        if (param_ptr_type && lowered && lowered->type
-            && lowered->type->kind == TypeKind::Struct
-            && lowered->type->class_def
-            && lowered->type->class_def->fields.empty()
-            && (lowered->kind == IrKind::VarRef
-                 || lowered->kind == IrKind::Construct)) {
-            Class* cls = lowered->type->class_def;
-            bool ambig = false;
-            Function* method = find_method(
-                cls, std::string_view("operator()"),
-                ambig, /*receiver_is_const=*/false);
-            if (method) {
-                auto out_addr = make_node(IrKind::FuncAddr, *a);
-                out_addr->callee = method;
-                out_addr->type = param_ptr_type;
-                call_out.children.push_back(std::move(out_addr));
+        // Captureless lambda → function-pointer conversion at the
+        // argument site — #1873: the ONE rule `pass_arg` also asks
+        // (`closure_to_fn_ptr_arg`, lower_byval.cpp), so the call and
+        // the constructor routes convert alike.
+        if (callee && pidx < callee->params.size()
+            && callee->params[pidx]) {
+            if (IrNodePtr fp = closure_to_fn_ptr_arg(
+                    lowered, callee->params[pidx]->type, *a)) {
+                call_out.children.push_back(std::move(fp));
                 ++i;
                 continue;
             }

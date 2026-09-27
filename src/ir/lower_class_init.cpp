@@ -2788,6 +2788,63 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
 Function* Lowerer::try_instantiate_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints) {
+    if (Function* f = try_instantiate_own_ctor_template(
+            cls, args_holder, loc_src, constraints)) {
+        return f;
+    }
+    return try_instantiate_inherited_ctor_template(cls, args_holder,
+                                                   loc_src, constraints);
+}
+
+// #1873 — [namespace.udecl]/13: `using B::B;` makes B's constructor
+// TEMPLATES candidates of the derived class too. Only B's concrete
+// ctors had forwarders (`synthesize_implicit_constructors`), so a
+// derived class never saw the template leg and — once the concrete
+// pick learned the closure → function-pointer conversion — crowned an
+// inherited `B(int (*)(int))` over the deduced `B(F)`. Deduce and
+// instantiate on B (the same leg B's own construction runs), then let
+// the synthesis add the forwarder for the new B ctor exactly as for a
+// declared one (its hiding rule keeps the set duplicate-free) and
+// return the derived class's forwarder to it.
+Function* Lowerer::try_instantiate_inherited_ctor_template(
+        Class* cls, const Node& args_holder, const Node& loc_src,
+        CtorTemplateConstraints constraints) {
+    if (!cls || !cls->ast_back) return nullptr;
+    const Node* class_body = nullptr;
+    for (const auto& c : cls->ast_back->children) {
+        if (c && c->kind == NodeKind::ClassBody) {
+            class_body = c.get(); break;
+        }
+    }
+    if (!class_body) return nullptr;
+    for (const auto& ch : class_body->children) {
+        if (!ch || ch->kind != NodeKind::UsingDecl) continue;
+        Class* base = inherited_ctor_base(cls, *ch);
+        if (!base || base == cls) continue;
+        Function* bc = try_instantiate_ctor_template(base, args_holder,
+                                                     loc_src, constraints);
+        if (!bc) continue;
+        synthesize_implicit_constructors();
+        for (Function* m : cls->methods) {
+            if (!m || m->owning_class != cls || !m->is_constructor) continue;
+            if (m->params.size() != bc->params.size()) continue;
+            bool same = true;
+            for (std::size_t i = 1; i < m->params.size(); ++i) {
+                if (!m->params[i] || !bc->params[i]
+                    || m->params[i]->type != bc->params[i]->type) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return m;
+        }
+    }
+    return nullptr;
+}
+
+Function* Lowerer::try_instantiate_own_ctor_template(
+        Class* cls, const Node& args_holder, const Node& loc_src,
+        CtorTemplateConstraints constraints) {
     if (!cls || !cls->ast_back) return nullptr;
     const Node& cd = *cls->ast_back;
     const Node* class_body = nullptr;
@@ -3307,7 +3364,7 @@ Function* Lowerer::prefer_forwarding_ctor_template(
 Lowerer::InitCtorPick Lowerer::select_init_ctor(
         Class* cls, const std::vector<TypePtr>& arg_types,
         const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
-        const Node& loc_src, ConvInit init_ctx, bool allow_udc_leg) {
+        const Node& loc_src, ConvInit init_ctx, bool forwarding_tiebreak) {
     InitCtorPick out;
     if (!cls) return out;
     // Type-aware picker: filters by arity AND scores each
@@ -3414,9 +3471,11 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // #1265 — the leg lives in `prefer_forwarding_ctor_template` below
     // so the placement-new route can ask the SAME question; keeping a
     // second copy of it there is exactly what #1052 forbids.
-    out.ctor = prefer_forwarding_ctor_template(
-        cls, out.ctor, arg_types, /*arg_asts=*/nullptr, args_holder,
-        loc_src, allow_explicit);
+    if (forwarding_tiebreak) {
+        out.ctor = prefer_forwarding_ctor_template(
+            cls, out.ctor, arg_types, /*arg_asts=*/nullptr, args_holder,
+            loc_src, allow_explicit);
+    }
     // Member-template ctor fallback: when no concrete ctor
     // matches, walk the class's AST for `template<…> Cls(…)`
     // ctors, deduce template args from the arg expressions,
@@ -3437,7 +3496,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // var-decl fell through to the bare-init path and the local held
     // the raw pointer where a struct belongs ("FieldAccess parent is
     // not a struct value" at the first member access).
-    if (!out.ctor && allow_udc_leg) {
+    if (!out.ctor) {
         // #1071 — the explicit filter follows the candidate here too;
         // a user-defined conversion feeding an `explicit` ctor is no
         // more reachable from copy-initialisation than a direct match.

@@ -2279,6 +2279,21 @@ private:
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints =
             CtorTemplateConstraints::Decide);
+    // #1873 — the two halves of the above: a ctor template the class
+    // declares ITSELF, and one it INHERITS through `using B::B;`
+    // ([namespace.udecl]/13 — B's constructor templates are candidates
+    // of the derived class). The inherited half instantiates B's
+    // template for the arguments, re-runs the forwarder synthesis so
+    // the derived class gets its forwarding ctor, and returns that.
+    Function* try_instantiate_own_ctor_template(
+        Class* cls, const Node& args_holder, const Node& loc_src,
+        CtorTemplateConstraints constraints);
+    Function* try_instantiate_inherited_ctor_template(
+        Class* cls, const Node& args_holder, const Node& loc_src,
+        CtorTemplateConstraints constraints);
+    // [namespace.udecl]/3 — the direct base a `using A::A;` member
+    // declaration inherits constructors from (lower_collect.cpp).
+    Class* inherited_ctor_base(Class* c, const Node& using_decl);
     // Deduction-free half of the above (shared with #783): instantiate
     // `member` under `mapping`, drain/resolve/collect, return the method.
     Function* instantiate_member_template_late(
@@ -2327,17 +2342,21 @@ private:
         bool needs_conversion = false;
     };
     // `arg_irs` is read only for the #801 `nullptr` exception.
-    // `allow_udc_leg` is false at namespace scope: `convert_arg_via_ctor`
-    // gates on `current_fn_` and there is none there, so crowning a ctor
-    // that needs a user-defined conversion would pass the argument
-    // unconverted into a class slot.
+    // The #544 `allow_udc` leg runs on every route since #1873 (the
+    // namespace-scope one included — #1251 made its conversion
+    // runnable without a `current_fn_`). `forwarding_tiebreak` is false
+    // on the member-initialiser route only: #1128's tiebreak
+    // MATERIALISES the class's ctor template to ask its question, and
+    // that route never ran it (a decoy instance per member of a class
+    // with a converting ctor template — `allocator(const allocator<U>&)`
+    // — is what switching it on costs; not measured as a win).
     InitCtorPick select_init_ctor(Class* cls,
                                   const std::vector<TypePtr>& arg_types,
                                   const std::vector<IrNodePtr>& arg_irs,
                                   const Node& args_holder,
                                   const Node& loc_src,
                                   ConvInit init_ctx,
-                                  bool allow_udc_leg = true);
+                                  bool forwarding_tiebreak = true);
     // #1128 / #1265 — [over.ics.rank]/3.2.3: an rvalue argument binds
     // an rvalue reference BETTER than an lvalue reference, so a
     // forwarding constructor TEMPLATE outranks a concrete
@@ -2905,6 +2924,16 @@ private:
     // neither. `AsWritten` keeps every real callsite on the AST.
     IrNodePtr pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
                        InitCategory cat = InitCategory::AsWritten);
+    // #1873 — [expr.prim.lambda.closure]/8 at a function-pointer
+    // parameter: a captureless closure argument (a `VarRef` or the
+    // closure's `Construct`) becomes the `FuncAddr` of its
+    // `operator()`, typed `param_t`. Returns null when `arg` is not
+    // such a closure or `param_t` is not `Pointer(Function)`; `arg`
+    // is untouched then. `pass_arg` asks it, so every argument route
+    // (call, constructor, `new`) converts the same way.
+    IrNodePtr closure_to_fn_ptr_arg(const IrNodePtr& arg,
+                                    const TypePtr& param_t,
+                                    const Node& src);
     // The D2 table for a class-typed by-value parameter: elision for a
     // prvalue, copy/move construction into a fresh full-expression
     // temp for a glvalue, a copy for an aliasing value image; yields

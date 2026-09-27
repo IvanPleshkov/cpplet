@@ -1457,8 +1457,27 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
             // #1731 — a braced argument is told to the pick and built
             // against the chosen parameter below.
-            Function* fctor = args_ok
-                ? pick_constructor(field_cls, arg_types, arg_asts) : nullptr;
+            //
+            // #1873 — the ONE selector every other construction route
+            // runs (`select_init_ctor`: concrete non-UDC pick → the
+            // ctor-template leg, own and inherited → the #544
+            // `allow_udc` retry; the #1128 tiebreak stays off here, as
+            // before — see the declaration).
+            // This route had its own copy of the first and third steps
+            // only, so a member initialised from a captureless closure
+            // (`: x(lam)`) never reached the retry that scores the
+            // closure → function-pointer conversion when the class's
+            // ctor template was not viable (non-deducible / SFINAE'd).
+            // Direct-initialisation ([dcl.init.general]/16.6.2): the
+            // `explicit` constructors are candidates.
+            const std::size_t methods_before = field_cls->methods.size();
+            InitCtorPick mem_pick;
+            if (args_ok) {
+                mem_pick = select_init_ctor(field_cls, arg_types, arg_irs,
+                                            args_n, *c, ConvInit::Direct,
+                                            /*forwarding_tiebreak=*/false);
+            }
+            Function* fctor = mem_pick.ctor;
             // Templated-ctor fallback — when no concrete ctor matches,
             // try the picker against the field class's ctor templates.
             // Required for the canonical
@@ -1481,10 +1500,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // ctor instance keyed against the closure type produced
             // here.
             bool fctor_is_freshly_instantiated = false;
-            if (!fctor && args_ok && field_cls && field_cls->ast_back) {
-                fctor = try_instantiate_ctor_template(
-                    field_cls, args_n, *c);
-                fctor_is_freshly_instantiated = (fctor != nullptr);
+            for (std::size_t mi = methods_before;
+                 fctor && mi < field_cls->methods.size(); ++mi) {
+                if (field_cls->methods[mi] == fctor) {
+                    fctor_is_freshly_instantiated = true;
+                    break;
+                }
             }
             // Skip BODY-LESS defaulted / declared-only ctors — the
             // runtime's "function has no body" guard would fail the
@@ -1551,6 +1572,13 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     if (pidx < fctor->params.size()) {
                         const Variable* pv = fctor->params[pidx].get();
                         if (pv) pt = pv->type;
+                    }
+                    // #544 — the pick came from the `allow_udc` retry:
+                    // run the parameter class's converting ctor first,
+                    // as every other route does.
+                    if (mem_pick.needs_conversion) {
+                        maybe_convert_arg_via_ctor(arg_irs[i], pt, *c,
+                                                   /*bind_reference=*/true);
                     }
                     // D3 (lower_byval.cpp) — one funnel replacing the
                     // `bind_ref` / `to_rvalue` fork; the member ctor's

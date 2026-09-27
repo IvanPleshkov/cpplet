@@ -7,14 +7,25 @@ using namespace rules;
 
 namespace {
 
-// True when some comma-separated position inside `p` holds a literal.
-// A parameter-declaration-clause never can (see the #933 note in
-// `apply`), so this is a proof that `p` is an argument list.
-bool any_literal_at_arg_position(const Node& p) {
+// True when some comma-separated position inside `p` holds a node
+// that no parameter-declaration can be. A parameter-declaration-clause
+// never has one (see the #933 note in `apply`), so this is a proof that
+// `p` is an argument list. A parameter-declaration begins with a
+// decl-specifier (a type name, a keyword, an attribute `[[`), so a
+// whole element that is a LITERAL (#933), a lambda-expression (its
+// `[` introducer is never `[[` — #1873), a prefix / postfix operator
+// applied to an operand (`&x`, `-1`, `x++`), a member access `a.b` or
+// `this` is an expression. NOT a name, a call-shaped `U(u)` or a
+// binary-operator shape `U * u`: each of those can still be a
+// declarator ([dcl.ambig.res]) and needs the lookup this phase lacks.
+bool any_non_parameter_at_arg_position(const Node& p) {
     auto is_literal = [](NodeKind k) {
         return k == NodeKind::IntegerLit || k == NodeKind::FloatLit
             || k == NodeKind::StringLit  || k == NodeKind::CharLit
-            || k == NodeKind::BoolLit    || k == NodeKind::NullPtrLit;
+            || k == NodeKind::BoolLit    || k == NodeKind::NullPtrLit
+            || k == NodeKind::LambdaExpr || k == NodeKind::UnaryOp
+            || k == NodeKind::PostfixUnaryOp
+            || k == NodeKind::MemberAccess || k == NodeKind::ThisExpr;
     };
     // Positions 0, 2, 4, … are the elements; the odd ones must be the
     // separating commas for this to be a comma chain at all.
@@ -82,7 +93,7 @@ public:
         // Deliberately NOT extended to a NAME argument: `V g(x, y);`
         // IS a function declaration per [dcl.ambig.res], and deciding
         // otherwise needs the lookup this phase does not have.
-        if (p.is_pack && !any_literal_at_arg_position(p)) return {};
+        if (p.is_pack && !any_non_parameter_at_arg_position(p)) return {};
         const Node* first = peek(p, 0);
         // Type-trait intrinsics like `__is_trivially_constructible(T,
         // const T&)` take type arguments, not expressions. Accept
