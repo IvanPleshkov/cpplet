@@ -3619,8 +3619,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         // it list-initialises whatever the chosen parameter is
         // ([dcl.init.list]/3), so it is deferred to the binding loop
         // and built there by the ONE builder the call route uses.
-        const bool braced_arg =
-            c->kind == NodeKind::InitList && c->children.size() != 1;
+        const bool braced_arg = is_deferred_brace_arg(*c);
         IrNodePtr ir = braced_arg ? nullptr : lower_expr(*c);
         // #751 — an EMPTY braced argument (`C c({});`) has no type of
         // its own: `{}` value-initialises whatever the chosen

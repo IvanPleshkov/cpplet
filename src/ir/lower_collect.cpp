@@ -2884,7 +2884,9 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         // #1731 — a braced-init-list of two or more elements
         // list-initialises the parameter the pick chooses; it is built
         // against that parameter below (`build_deferred_brace_args`).
-        if (a->kind == NodeKind::InitList && a->children.size() >= 2) {
+        // #1831 — `{}` too (`is_deferred_brace_arg`): `lower_expr`
+        // answers null for it, which declined the whole route.
+        if (is_deferred_brace_arg(*a)) {
             arg_types.push_back(nullptr);
             arg_irs.push_back(nullptr);
             continue;
@@ -3194,6 +3196,32 @@ void Lowerer::lower_global_initializers() {
                     continue;
                 }
             }
+            // #1831 — C++20 [dcl.init.general]/16.6.2.2 (P0960): the
+            // PARENTHESISED form of an aggregate with no constructor
+            // chosen is aggregate initialisation from the argument
+            // list, `A g(1, {2, 3})` ≡ `A g{1, {2, 3}}` — the brace arm
+            // below, fed the ArgList (the block-scope route's
+            // `paren_aggregate`, lower_stmt.cpp). Before this the
+            // generic tail stored the first element only.
+            if (try_ctor && init && gv->type->class_def->is_aggregate()) {
+                const Node* holder = nullptr;
+                if (init->kind == NodeKind::ParenExpr) {
+                    holder = init;
+                } else if (init->kind == NodeKind::ParenGroup
+                           && init->children.size() == 1
+                           && init->children[0]
+                           && init->children[0]->kind
+                                  == NodeKind::ArgList) {
+                    holder = init->children[0].get();
+                }
+                if (holder) {
+                    if (auto out = lower_class_construct(
+                            *holder, gv->type->class_def, gv->type)) {
+                        gv->init = std::move(out);
+                        continue;
+                    }
+                }
+            }
         }
         if (vd.children.size() < 3 || !vd.children[2]) continue;
         const Node& init_ast = *vd.children[2];
@@ -3283,7 +3311,11 @@ void Lowerer::lower_global_initializers() {
             TargetTypeScope tts(*this, gv->type);
             init_ir = lower_expr(init_ast);
         }
-        auto ir = to_rvalue(std::move(init_ir));
+        // #1834 — `float g = 0.1;` / `float S::s = 0.1;`: the
+        // variable's implicit arithmetic conversion.
+        auto ir = promote_integral_if_needed(
+            gv->type, to_rvalue(std::move(init_ir)), init_ast,
+            ArithConv::FloatWidthOnly);
         // #1106 — a HARD Placeholder (`hard_placeholder`) is kept: `P g
         // = P(7, 3);` on a declared-only ctor must trap at startup, not
         // zero-fill.
@@ -5524,14 +5556,22 @@ void Lowerer::lower_member_initializers() {
                 arr->class_ref = nullptr;
                 for (const auto& elem : ast->children) {
                     if (!elem) continue;
-                    auto elem_ir = to_rvalue(lower_expr(*elem));
+                    // #1834 — the element's implicit arithmetic
+                    // conversion (`float a[2] = {0.1, 0.2};`).
+                    auto elem_ir = promote_integral_if_needed(
+                        field_t->array.elem, to_rvalue(lower_expr(*elem)),
+                        *elem, ArithConv::FloatWidthOnly);
                     if (!elem_ir) { arr.reset(); break; }
                     arr->children.push_back(std::move(elem_ir));
                 }
                 if (arr) ir = std::move(arr);
             }
             if (!ir) {
-                ir = to_rvalue(lower_expr(*ast));
+                // #1834 — `float m = 0.1;` / `float m{0.1};`: the
+                // member's implicit arithmetic conversion.
+                ir = promote_integral_if_needed(
+                    field_t, to_rvalue(lower_expr(*ast)), *ast,
+                    ArithConv::FloatWidthOnly);
             }
             current_scope_ = saved;
             current_fn_ = saved_fn;

@@ -667,6 +667,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             }
             if ((target_is_fp && inner_is_int)
                 || (target_is_int && inner_is_fp)
+                // #1834 — fp -> fp of another width
+                // (`static_cast<float>(d)`, `(float)d`): the Convert
+                // is where the backend rounds to single precision.
+                || (target_is_fp && inner_is_fp
+                    && inner->type->float_.bits
+                           != target_type->float_.bits)
                 || (target_is_int_strict && inner_is_bool_strict)
                 || (target_is_bool_strict && inner_is_int_strict)) {
                 // Bool ↔ Int crossings need the Convert too —

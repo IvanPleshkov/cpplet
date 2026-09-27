@@ -1339,9 +1339,15 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 compound_op == BinOp::BitAnd || compound_op == BinOp::BitOr
                 || compound_op == BinOp::BitXor || compound_op == BinOp::BitShl
                 || compound_op == BinOp::BitShr || compound_op == BinOp::Mod;
-            if (!integral_only && rhs_t->kind == TypeKind::Float
-                && elem_t->kind != TypeKind::Float) {
-                op_t = rhs_t;
+            // [expr.ass]/7 + [expr.arith.conv]/1.3: with a floating
+            // operand the operation runs in the operands' COMMON type —
+            // the floating one, or the wider of two floating types
+            // (`float op= double` computes in double; the result is
+            // narrowed to E1's type only at the store below). Typing it
+            // with E1's `float` rounded the RHS before the operation.
+            if (!integral_only && (rhs_t->kind == TypeKind::Float
+                                   || elem_t->kind == TypeKind::Float)) {
+                op_t = usual_arith_type(module_->types, elem_t, rhs_t);
             }
         }
 

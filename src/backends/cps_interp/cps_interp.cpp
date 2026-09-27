@@ -1270,8 +1270,17 @@ private:
         }
         if (t->kind == TypeKind::Bool) { out.payload = to_bool(v); return out; }
         if (t->kind == TypeKind::Float) {
-            if (auto* d = std::get_if<double>(&v.payload)) out.payload = *d;
-            else out.payload = static_cast<double>(to_int(v));
+            double d = 0.0;
+            if (auto* dp = std::get_if<double>(&v.payload)) d = *dp;
+            else d = static_cast<double>(to_int(v));
+            // #1834 — every floating Value is carried as a host double,
+            // so a conversion TO `float` ([conv.double]/[conv.fpint])
+            // is where the value is rounded to single precision; without
+            // it `double(float(0.1)) == 0.1` held. `double` and
+            // `long double` keep the host double as they always did.
+            if (t->float_.bits == 32)
+                d = static_cast<double>(static_cast<float>(d));
+            out.payload = d;
             return out;
         }
         if (t->kind == TypeKind::Int) {
@@ -1335,11 +1344,21 @@ private:
     // proper / structs / arrays never hold these payload alternatives.
     // Leaves the value (and its type) untouched when the rule doesn't
     // apply, so the non-arithmetic binding paths keep their own typing.
+    //
+    // #1834 — the same rule for a `float` slot: the evaluator computes
+    // in host double, and an implicit double -> float conversion
+    // (`float f = d;`, a `float` parameter, a `float` return, `f = d`)
+    // carries no IR node, so the value is rounded to single precision
+    // here. Only a double payload is touched; `double` / `long double`
+    // slots are left as they are.
     Value narrow_arith(Value v, TypePtr t) {
         if (t && t->kind == TypeKind::Int
             && (std::holds_alternative<std::int64_t>(v.payload)
                 || std::holds_alternative<bool>(v.payload)
                 || std::holds_alternative<double>(v.payload)))
+            return convert(v, t);
+        if (t && t->kind == TypeKind::Float && t->float_.bits == 32
+            && std::holds_alternative<double>(v.payload))
             return convert(v, t);
         return v;
     }
@@ -3511,12 +3530,10 @@ private:
                     // also stops the bogus Reference type from being written
                     // into the referent's slot). Pointers, references proper,
                     // structs and arrays never hold these payloads.
-                    if (c.type && c.type->kind == TypeKind::Int
-                        && (std::holds_alternative<std::int64_t>(v.payload)
-                            || std::holds_alternative<bool>(v.payload)
-                            || std::holds_alternative<double>(v.payload))) {
-                        v = convert(v, c.type);
-                    }
+                    // #1834 — `narrow_arith` is that one owner, the
+                    // `float` destination's single-precision rounding
+                    // included.
+                    v = narrow_arith(std::move(v), c.type);
                     // #685 — a store through a union member makes that
                     // member the active one, so the shared slot must
                     // end up holding the MEMBER's declared type: a read

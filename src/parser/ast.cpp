@@ -351,6 +351,14 @@ NodePtr wrap_token_as_node(const Token& token) {
             switch (fv.width) {
                 case FloatingValue::Width::Float:
                     node->keyword_id = KeywordId::Float;
+                    // #1834 — [lex.fcon]/1: an `f`-suffixed literal
+                    // has type `float`, so its VALUE is the float
+                    // nearest the spelling. The lexer parses every
+                    // magnitude as a host double; round it here, the
+                    // one place the leaf is built, so `0.1f` compares
+                    // equal to `float(0.1)` and unequal to `0.1`.
+                    node->float_value = static_cast<double>(
+                        static_cast<float>(node->float_value));
                     break;
                 case FloatingValue::Width::LongDouble:
                     node->keyword_id = KeywordId::Double;

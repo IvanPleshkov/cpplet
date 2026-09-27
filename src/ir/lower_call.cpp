@@ -1071,6 +1071,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 deref->children.push_back(std::move(init_ir));
                 init_ir = to_rvalue(std::move(deref));
             }
+            // #1834 — `new float(0.1)`: the heap object is initialised
+            // as a `float`, the implicit conversion's one producer.
+            init_ir = promote_integral_if_needed(pointee, std::move(init_ir),
+                                                 *init_expr,
+                                                 ArithConv::FloatWidthOnly);
             out->int_value = 2;  // scalar-with-init marker
             out->children.push_back(std::move(init_ir));
         }
@@ -1109,6 +1114,19 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             bool ok = true;
             for (const auto& c : args_holder->children) {
                 if (!c) continue;
+                // #1831 — a braced argument that is not one element has
+                // no value before the pick: `lower_expr` answers null for
+                // `{}` (`new C(1, {})`), which dropped the whole route to a
+                // bare `(New)`, and a throwaway Placeholder for `{a, b}`.
+                // Deferred like the var-decl route's (`is_deferred_brace_
+                // arg`) and built against the picked parameter by
+                // `build_deferred_brace_args` below.
+                if (is_deferred_brace_arg(*c)) {
+                    arg_types.push_back(nullptr);
+                    arg_asts.push_back(c.get());
+                    arg_irs.push_back(nullptr);
+                    continue;
+                }
                 IrNodePtr ir = lower_expr(*c);
                 if (!ir) { ok = false; break; }
                 // #983 — see the placement twin above.
@@ -1242,7 +1260,18 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // matching ctor. Build the aggregate prvalue and reuse
             // the implicit-copy marker: eval_new allocates the slot
             // and copies the built value in.
-            if (!ctor && ok && args_n.kind == NodeKind::InitList) {
+            // #1831 — and the PARENTHESISED form of an aggregate,
+            // C++20 [dcl.init.general]/16.6.2.2 (P0960): `new A(1, {4,
+            // 5})` with no constructor chosen means what `new A{1, {4,
+            // 5}}` means, the block-scope route's `paren_aggregate`.
+            // Gated on the class's own aggregate verdict — a class
+            // with constructors none of which fit is a miss, not an
+            // aggregate.
+            const bool paren_aggregate =
+                args_holder->kind != NodeKind::InitList
+                && cls->is_aggregate();
+            if (!ctor && ok
+                && (args_n.kind == NodeKind::InitList || paren_aggregate)) {
                 // `allow_il_ctor=false` (#853): `int_value = 5` copies
                 // the built VALUE into the freshly allocated slot, so
                 // an initializer_list-ctor temp would hand the heap
@@ -1282,6 +1311,16 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 out->int_value = 3;       // class-with-ctor marker
                 out->callee = ctor;
                 build_deferred_brace_args(arg_irs, arg_asts, *ctor);
+                // #1831 — a deferred `{}` no builder could value-
+                // initialise: say so rather than hand `pass_arg` a hole.
+                for (const auto& a : arg_irs) {
+                    if (!a) {
+                        return placeholder(
+                            n, "new: braced argument of "
+                                   + std::string(cls->name)
+                                   + " not built for its parameter");
+                    }
+                }
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
                     TypePtr pt = nullptr;
                     const std::size_t pidx = i + 1;  // skip `this`
@@ -1496,7 +1535,9 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             // it list-initialises the parameter the ctor pick chooses,
             // so it is built below (`build_deferred_brace_args`), once
             // that parameter is known.
-            if (c->kind == NodeKind::InitList && c->children.size() >= 2) {
+            // #1831 — and `{}` (`is_deferred_brace_arg`), whose null
+            // `lower_expr` answer dropped the whole route.
+            if (is_deferred_brace_arg(*c)) {
                 arg_types.push_back(nullptr);
                 arg_asts.push_back(c.get());
                 arg_irs.push_back(nullptr);
@@ -2027,7 +2068,11 @@ IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
         || (to_bool && kind_is(from, TypeKind::Pointer))
         || (to_int && from_int
             && (from->int_.bits != target->int_.bits
-                || from->int_.sgn != target->int_.sgn));
+                || from->int_.sgn != target->int_.sgn))
+        // #1834 — fp -> fp of another width: `float(d)` rounds to
+        // single precision at the backend's Convert (a relabel kept
+        // every bit of the double).
+        || (to_fp && from_fp && from->float_.bits != target->float_.bits);
     if (needs_convert) {
         auto cv = make_node(IrKind::Convert, n);
         cv->type = target;

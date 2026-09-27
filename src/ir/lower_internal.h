@@ -1213,6 +1213,16 @@ private:
     // block, an `[over.match.list]` prvalue, a value-initialised zero,
     // or nullptr = "not mine, take your generic path". Definition and
     // the route table: lower_call.cpp.
+    // #1731 / #1831 — which ctor-route arguments are DEFERRED to
+    // `build_deferred_brace_args`: a braced-init-list that is not a
+    // single element — `{}` ([dcl.init.list]/3.4, value-initialises
+    // whatever the picked parameter is) and two or more elements (list-
+    // initialises it). Neither has a value of its own before the pick
+    // (`lower_expr` answers null / a Placeholder). One predicate for
+    // every route: var-decl, prvalue `T(…)`, `new T(…)`, namespace scope.
+    static bool is_deferred_brace_arg(const Node& c) {
+        return c.kind == NodeKind::InitList && c.children.size() != 1;
+    }
     void build_deferred_brace_args(std::vector<IrNodePtr>& arg_irs,
                                    const std::vector<const Node*>& arg_asts,
                                    const Function& ctor);
@@ -3552,12 +3562,27 @@ private:
     // implicit `int x = 7.9;` keeps a `double` payload in an int slot
     // (which `to_int` flattens to 0), `double d = 3;` keeps an int, and
     // `bool b = 5;` keeps an int (CB-37). Applied at the var-init,
-    // assignment and return conversion points.
+    // assignment and return conversion points, and (#1834, width rule
+    // only — see below) at every other store of a scalar initialiser
+    // into a typed slot: the value
+    // funnel's `OwnedValue::as_value` (aggregate element, new-init,
+    // array element), a default member initialiser and a namespace-
+    // scope variable's generic initialiser.
     //
-    // Same-category conversions (int->int width/sign, float->float) are
-    // left to the explicit-cast and store paths — the int64 / double
-    // payloads already round-trip there.
-    IrNodePtr promote_integral_if_needed(TypePtr target_t, IrNodePtr expr, const Node& src) {
+    // Same-category INTEGER conversions (width/sign) are left to the
+    // explicit-cast and store paths — the int64 payload already round-
+    // trips there. A floating conversion of another width is not.
+    //
+    // `FloatWidthOnly` is the store routes' form (#1834): they emitted
+    // no arithmetic Convert before, and a category crossing there reads
+    // the SLOT's IR type, which is not yet trusted everywhere — the
+    // #1496 alias-shadowing field of `qualified_alias_member_shadowed_
+    // namespace` is lowered `(Bool)` in `Val<int>`, and an int -> bool
+    // Convert turned its 7 into 1. The width rule only fires between
+    // two floating types, where no such mis-typing is known.
+    enum class ArithConv { All, FloatWidthOnly };
+    IrNodePtr promote_integral_if_needed(TypePtr target_t, IrNodePtr expr, const Node& src,
+                                         ArithConv which = ArithConv::All) {
         if (!expr || !target_t || !expr->type) return expr;
         const bool target_is_bool  = target_t->kind == TypeKind::Bool;
         const bool target_is_int   = target_t->kind == TypeKind::Int;
@@ -3565,10 +3590,20 @@ private:
         const bool expr_is_bool  = expr->type->kind == TypeKind::Bool;
         const bool expr_is_int   = expr->type->kind == TypeKind::Int;
         const bool expr_is_float = expr->type->kind == TypeKind::Float;
-        const bool cross =
+        // #1834 — a floating conversion to ANOTHER width ([conv.double]:
+        // `float f = d;`, `float m = 0.1;`, `new float(0.1)`) changes the
+        // value too: every floating payload is a host double, and the
+        // backend's Convert to a 32-bit Float is where it is rounded to
+        // single precision. An implicit conversion has no node of its
+        // own, so this is its one producer, as for int <-> fp.
+        const bool fp_width =
+            target_is_float && expr_is_float
+            && target_t->float_.bits != expr->type->float_.bits;
+        const bool cross = which == ArithConv::FloatWidthOnly ? fp_width :
             (target_is_int   && (expr_is_bool || expr_is_float))
             || (target_is_bool  && (expr_is_int  || expr_is_float))
-            || (target_is_float && (expr_is_int  || expr_is_bool));
+            || (target_is_float && (expr_is_int  || expr_is_bool))
+            || fp_width;
         if (cross) {
             auto cv = make_node(IrKind::Convert, src);
             cv->type = target_t;
