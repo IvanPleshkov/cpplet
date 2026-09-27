@@ -688,6 +688,8 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         // downstream can tell `C m;` from `const C cm;`
                         // and `static_cast<W&&>(w).cm` MOVED out of a
                         // live object's const member.
+                        f.is_mutable = saw_mutable;
+                        f.type_ast = m->children[0].get();
                         f.is_const =
                             !saw_mutable
                             && value_category::is_const_qualified_type(

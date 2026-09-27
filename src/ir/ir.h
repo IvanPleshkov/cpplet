@@ -859,6 +859,12 @@ struct Field {
     // propagates into the flattened layout by construction, and
     // `dump.cpp` reads only `name`, so no golden moves.
     bool is_const = false;
+    // #1887 — declared `mutable` ([dcl.stc]/9): a const object's mutable
+    // member is NOT a const receiver. Read by `ast_receiver_is_const`.
+    bool is_mutable = false;
+    // #1887 — the member's declared type node (null for base / vbase
+    // slots): a pointer member's POINTEE cv lives only there.
+    const ::Node* type_ast = nullptr;
 };
 
 struct Class {

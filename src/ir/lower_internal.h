@@ -2694,6 +2694,10 @@ private:
     // top-level `const`. Used by the `p->method()` shape to decide
     // whether `*p` resolves to the `T m()` or `T m() const` overload.
     bool ast_pointer_deref_is_const(const Node& ptr_expr);
+    int ast_pointer_deref_const(const Node& ptr_expr);
+    const Node* ast_expr_type_node(const Node& e);
+    TypePtr ast_named_expr_type(const Node& e);
+    const Field* ast_member_field(const Node& e);
 
     // Receiver-const probe for the AST-side. The IR strips cv-
     // qualifiers, so we walk the source-level shape to ask "is this

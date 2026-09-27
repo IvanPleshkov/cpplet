@@ -2337,33 +2337,243 @@ bool Lowerer::decl_ast_type_is_const(const Node& decl_ast) {
         && ty->keyword_id == KeywordId::Const;
 }
 
-// Pointee-const probe for an AST pointer expression: returns
-// true when the static type of the pointed-to object carries a
-// top-level `const`. Used by the `p->method()` shape to decide
-// whether `*p` resolves to the `T m()` or `T m() const` overload.
+// #1887 / #1542 — the DECLARED type node of an expression that names an
+// entity: a variable (NameRef), a data member (the member NameRef of a
+// MemberAccess) or a call (its callee's declared return type). Null
+// when the expression names nothing with a declared type in the AST.
+static const Node* declared_type_ast_of(const Node& e) {
+    if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
+        && e.children[0]) {
+        return declared_type_ast_of(*e.children[0]);
+    }
+    const Declaration* d = nullptr;
+    if (e.kind == NodeKind::NameRef) {
+        d = e.resolved_decl;
+    } else if (e.kind == NodeKind::MemberAccess && e.children.size() >= 2
+               && e.children[1] && e.children[1]->kind == NodeKind::NameRef) {
+        d = e.children[1]->resolved_decl;
+    } else if (e.kind == NodeKind::CallExpr && !e.children.empty()
+               && e.children[0]) {
+        const Node& callee = *e.children[0];
+        if (callee.kind == NodeKind::NameRef) {
+            d = callee.resolved_decl;
+        } else if (callee.kind == NodeKind::MemberAccess
+                   && callee.children.size() >= 2 && callee.children[1]) {
+            d = callee.children[1]->resolved_decl;
+        }
+    }
+    if (!d || !d->ast_node || d->ast_node->children.empty()) return nullptr;
+    return d->ast_node->children[0].get();
+}
+
+// #1887 — through a type alias spelled in the AST (`using P = const T*;`
+// / `typedef T* P;`), to the aliased type node; any other node as is.
+static const Node* peel_ast_type_alias(const Node* ty) {
+    for (int hop = 0; ty && hop < 8; ++hop) {
+        if (ty->kind != NodeKind::NameRef || !ty->resolved_decl
+            || !ty->resolved_decl->ast_node) {
+            return ty;
+        }
+        const Node& a = *ty->resolved_decl->ast_node;
+        if (a.kind == NodeKind::UsingAliasDecl && a.children.size() >= 2) {
+            ty = a.children[1].get();
+        } else if (a.kind == NodeKind::TypedefDecl && !a.children.empty()) {
+            ty = a.children[0].get();
+        } else {
+            return ty;
+        }
+    }
+    return ty;
+}
+
+// #1887 — `const U*` (at any top-level cv of the pointer itself, and
+// through a reference to a pointer): the pointee cv of a pointer TYPE.
+// Tri-state: 1 = const pointee, 0 = non-const pointee, -1 = not a
+// pointer type.
+static int pointer_type_pointee_const(const Node* ty) {
+    ty = peel_ast_type_alias(ty);
+    if (ty && ty->kind == NodeKind::ReferenceType && !ty->children.empty()) {
+        ty = peel_ast_type_alias(ty->children[0].get());
+    }
+    if (ty && ty->kind == NodeKind::QualifiedType && !ty->children.empty()) {
+        ty = peel_ast_type_alias(ty->children[0].get());
+    }
+    if (!ty || ty->kind != NodeKind::PointerType || ty->children.empty()
+        || !ty->children[0]) {
+        return -1;
+    }
+    const Node* in = ty->children[0].get();
+    return in->kind == NodeKind::QualifiedType
+        && in->keyword_id == KeywordId::Const;
+}
+
+// #1887 — the lowered (cv-free) type of an AST expression that names a
+// variable or a data member, or null. A local's slot type first (`const
+// auto& x` has no class in its spelling), then the declared type.
+TypePtr Lowerer::ast_named_expr_type(const Node& e) {
+    if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
+        && e.children[0]) {
+        return ast_named_expr_type(*e.children[0]);
+    }
+    if (e.kind == NodeKind::NameRef && e.resolved_decl) {
+        auto it = var_map_.find(e.resolved_decl);
+        if (it != var_map_.end() && it->second && it->second->type) {
+            return it->second->type;
+        }
+    }
+    if (e.kind == NodeKind::MemberAccess) {
+        if (const Field* f = ast_member_field(e)) return f->type;
+    }
+    const Node* ty = declared_type_ast_of(e);
+    return ty ? lower_type(*ty) : nullptr;
+}
+
+// #1887 — the collected Field a `x.m` / `p->m` names, when `m` is a
+// DIRECT member of the base's class (a one-step layout path), or null.
+const Field* Lowerer::ast_member_field(const Node& e) {
+    if (e.kind != NodeKind::MemberAccess || e.children.size() < 2
+        || !e.children[0] || !e.children[1]
+        || e.children[1]->kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    // `this->m` (r2): the class `this` points at is the current member
+    // function's own — the same Field lookup as the unqualified `m`.
+    Class* cls = nullptr;
+    if (e.children[0]->kind == NodeKind::ThisExpr) {
+        if (e.punct_id == PunctuatorId::Arrow && current_fn_) {
+            cls = current_fn_->owning_class;
+        }
+    } else {
+        TypePtr t = ast_named_expr_type(*e.children[0]);
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (t && e.punct_id == PunctuatorId::Arrow) {
+            t = t->kind == TypeKind::Pointer ? t->pointee : nullptr;
+        }
+        if (t && t->kind == TypeKind::Struct) cls = t->class_def;
+    }
+    if (!cls) return nullptr;
+    std::vector<std::size_t> path;
+    bool ambig = false;
+    if (!find_field(cls, e.children[1]->text, path, ambig)
+        || ambig || path.size() != 1
+        || path[0] >= cls->fields.size()) {
+        return nullptr;
+    }
+    return &cls->fields[path[0]];
+}
+
+// Pointee-const probe for an AST pointer expression: true only when
+// the tri-state `ast_pointer_deref_const` below KNOWS the pointee is
+// const (an UNKNOWN reads non-const here — callers that had a better
+// reading for it call the tri-state form).
 bool Lowerer::ast_pointer_deref_is_const(const Node& ptr_expr) {
+    return ast_pointer_deref_const(ptr_expr) == 1;
+}
+
+// #1887 r2 — the pointee node of a pointer TYPE node (through an alias,
+// one reference layer and the pointer's own cv), or null when `ty` is
+// not a pointer type.
+static const Node* pointer_type_pointee_node(const Node* ty) {
+    ty = peel_ast_type_alias(ty);
+    if (ty && ty->kind == NodeKind::ReferenceType && !ty->children.empty()) {
+        ty = peel_ast_type_alias(ty->children[0].get());
+    }
+    if (ty && ty->kind == NodeKind::QualifiedType && !ty->children.empty()) {
+        ty = peel_ast_type_alias(ty->children[0].get());
+    }
+    if (!ty || ty->kind != NodeKind::PointerType || ty->children.empty()) {
+        return nullptr;
+    }
+    return ty->children[0].get();
+}
+
+// #1887 r2 — the AST type node of an expression, when the source spells
+// it: a named entity (variable, data member, a call's declared return
+// type), a cast's target type, `*p` (the pointee of p's type), `p[i]`
+// (the element of a pointer / array, or the return type of the
+// `operator[]` [over.match.oper] selects for the base's cv). Null =
+// UNKNOWN; never a guess.
+const Node* Lowerer::ast_expr_type_node(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::ParenExpr:
+            return e.children.size() == 1 && e.children[0]
+                ? ast_expr_type_node(*e.children[0]) : nullptr;
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
+            return e.children.size() == 2 && e.children[0]
+                ? e.children[0].get() : nullptr;
+        case NodeKind::UnaryOp:
+            if (e.punct_id != PunctuatorId::Star || e.children.size() != 1
+                || !e.children[0]) {
+                return nullptr;
+            }
+            return pointer_type_pointee_node(ast_expr_type_node(*e.children[0]));
+        case NodeKind::SubscriptExpr: {
+            if (e.children.size() < 2 || !e.children[0]) return nullptr;
+            const Node& b = *e.children[0];
+            const Node* bt = ast_expr_type_node(b);
+            if (const Node* pe = pointer_type_pointee_node(bt)) return pe;
+            const Node* at = peel_ast_type_alias(bt);
+            if (at && at->kind == NodeKind::ReferenceType && !at->children.empty()) {
+                at = peel_ast_type_alias(at->children[0].get());
+            }
+            if (at && at->kind == NodeKind::QualifiedType && !at->children.empty()) {
+                at = peel_ast_type_alias(at->children[0].get());
+            }
+            if (at && at->kind == NodeKind::ArrayType && !at->children.empty()) {
+                return at->children[0].get();
+            }
+            TypePtr t = ast_named_expr_type(b);
+            if (t && t->kind == TypeKind::Reference) t = t->pointee;
+            if (!t || t->kind != TypeKind::Struct || !t->class_def) return nullptr;
+            bool ambig = false;
+            Function* op = find_method(t->class_def, "operator[]", ambig,
+                                       ast_receiver_is_const(b), 1);
+            return op && !ambig ? op->ret_type_ast : nullptr;
+        }
+        default:
+            break;
+    }
+    if (const Node* ty = declared_type_ast_of(e)) return ty;
+    if (const Field* f = ast_member_field(e)) return f->type_ast;
+    return nullptr;
+}
+
+// #1887 — ONE rule, [expr.unary.op]/1 + [over.ref]: the object reached
+// through a pointer has the POINTEE's cv, never the pointer's own (a
+// `T* const` / a pointer member of a const object points at a non-const
+// T), and through a class with `operator->` it is whatever that
+// operator RETURNS (`const unique_ptr<T>&` → `T*`, a const
+// `optional<T>` → `const T*`). TRI-STATE (r2): 1 const, 0 non-const,
+// -1 UNKNOWN — the expression's type is not spelled anywhere the AST
+// can see. An UNKNOWN never decides an overload pick: each caller keeps
+// its own pre-existing reading for it.
+int Lowerer::ast_pointer_deref_const(const Node& ptr_expr) {
     if (ptr_expr.kind == NodeKind::ParenExpr
         && ptr_expr.children.size() == 1
         && ptr_expr.children[0]) {
-        return ast_pointer_deref_is_const(*ptr_expr.children[0]);
+        return ast_pointer_deref_const(*ptr_expr.children[0]);
     }
     if (ptr_expr.kind == NodeKind::ThisExpr) {
-        // `this->m()` inside a const method — the implicit
-        // `this` is `const T*`, so the pointee is const.
-        return current_fn_ && current_fn_->is_const_method;
+        // `this` is `const T*` in a const member function.
+        return current_fn_ && current_fn_->is_const_method ? 1 : 0;
     }
-    if (ptr_expr.kind != NodeKind::NameRef) return false;
-    if (!ptr_expr.resolved_decl
-        || !ptr_expr.resolved_decl->ast_node) return false;
-    const Node& d = *ptr_expr.resolved_decl->ast_node;
-    if (d.children.empty() || !d.children[0]) return false;
-    const Node* ty = d.children[0].get();
-    if (!ty || ty->kind != NodeKind::PointerType) return false;
-    if (ty->children.empty() || !ty->children[0]) return false;
-    const Node* in = ty->children[0].get();
-    return in
-        && in->kind == NodeKind::QualifiedType
-        && in->keyword_id == KeywordId::Const;
+    if (const Node* ty = ast_expr_type_node(ptr_expr)) {
+        const int pc = pointer_type_pointee_const(ty);
+        if (pc >= 0) return pc;
+    }
+    // Not a pointer type: a class whose `operator->` is the one [over.ref]
+    // selects for this object's own cv. The class comes from the lowered
+    // type (a local's slot type first — `const auto& up` has no class in
+    // its AST spelling).
+    TypePtr t = ast_named_expr_type(ptr_expr);
+    if (t && t->kind == TypeKind::Reference) t = t->pointee;
+    if (!t || t->kind != TypeKind::Struct || !t->class_def) return -1;
+    bool ambig = false;
+    Function* op = find_method(t->class_def, "operator->", ambig,
+                               ast_receiver_is_const(ptr_expr), 0);
+    if (!op || ambig || !op->ret_type_ast) return -1;
+    return pointer_type_pointee_const(op->ret_type_ast);
 }
 
 // Receiver-const probe for the AST-side. The IR strips cv-
@@ -2422,25 +2632,47 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
             }
             return false;
         case NodeKind::MemberAccess:
-            // `x.f` — propagate the base's const-ness (a const
-            // object's non-const data member is still accessed
-            // as const) and union with the field's own declared
-            // type.
+            // #1887 — ONE rule, [expr.ref]/6: `x.m` is const when `x`
+            // is, unless `m` is `mutable` ([dcl.stc]/9) or a reference
+            // (the const reaches the member, not its referent); `p->m`
+            // takes the POINTEE's cv (`ast_pointer_deref_is_const`),
+            // never the pointer object's. Unioned with the member's own
+            // declared const (#1542 — `const S cs; h.cs`).
             if (expr.children.size() >= 2
                 && expr.children[0] && expr.children[1]) {
-                if (ast_receiver_is_const(*expr.children[0])) return true;
-                // #1239 — `p->m` reads the POINTEE's const, not the
-                // pointer's: `const Box* p; p->m` is a const receiver
-                // even though `p` itself is a non-const pointer.
-                if (expr.punct_id == PunctuatorId::Arrow
-                    && ast_pointer_deref_is_const(*expr.children[0])) {
+                const Node& f = *expr.children[1];
+                const Declaration* fd =
+                    f.kind == NodeKind::NameRef ? f.resolved_decl : nullptr;
+                if (fd && fd->ast_node && decl_ast_type_is_const(*fd->ast_node)) {
                     return true;
                 }
-                const Node& f = *expr.children[1];
-                if (f.kind == NodeKind::NameRef
-                    && f.resolved_decl && f.resolved_decl->ast_node) {
-                    return decl_ast_type_is_const(*f.resolved_decl->ast_node);
+                // No declaration on a data-member NameRef: the member's
+                // declared const / `mutable` / reference-ness come from
+                // the base class's collected Field instead.
+                const Field* fld = fd ? nullptr : ast_member_field(expr);
+                if (fld && fld->is_const) return true;
+                // An UNKNOWN pointee (r2) keeps the pre-existing reading:
+                // the base object's own const.
+                int pointee = expr.punct_id == PunctuatorId::Arrow
+                    ? ast_pointer_deref_const(*expr.children[0]) : -1;
+                const bool base_const = pointee >= 0
+                    ? pointee == 1
+                    : ast_receiver_is_const(*expr.children[0]);
+                if (!base_const) return false;
+                if (fld && (fld->is_mutable
+                            || (fld->type
+                                && fld->type->kind == TypeKind::Reference))) {
+                    return false;
                 }
+                if (fd && fd->kind == DeclKind::Variable) {
+                    if (fd->is_mutable_member) return false;
+                    if (fd->ast_node && !fd->ast_node->children.empty()
+                        && fd->ast_node->children[0]) {
+                        TypePtr mt = lower_type(*fd->ast_node->children[0]);
+                        if (mt && mt->kind == TypeKind::Reference) return false;
+                    }
+                }
+                return true;
             }
             return false;
         case NodeKind::SubscriptExpr:
@@ -2467,11 +2699,10 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                        && callee.children.size() >= 2 && callee.children[1]) {
                 fd = callee.children[1]->resolved_decl;
             }
-            if (fd && fd->ast_node && !fd->ast_node->children.empty()
-                && fd->ast_node->children[0]) {
-                const Node* rt = fd->ast_node->children[0].get();
-                return rt->kind == NodeKind::QualifiedType
-                    && rt->keyword_id == KeywordId::Const;
+            // #1542 — and a `const S&` return: the referent is const
+            // (`decl_ast_type_is_const` peels the one reference layer).
+            if (fd && fd->ast_node && fd->kind == DeclKind::Function) {
+                return decl_ast_type_is_const(*fd->ast_node);
             }
             return false;
         }

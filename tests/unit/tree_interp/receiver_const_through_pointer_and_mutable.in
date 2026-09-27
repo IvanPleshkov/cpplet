@@ -1,0 +1,69 @@
+#include <vector>
+#include <memory>
+#include <optional>
+#include <map>
+struct S { int g() { return 1; } int g() const { return 2; } };
+struct H { S s; mutable S ms; S* p; S* const cp; const S* pc; };
+struct W { S n; };
+template <class T> struct V {
+    T a[1];
+    const T& operator[](int) const { return a[0]; }
+    T& operator[](int) { return a[0]; }
+};
+// r2: the pointee's cv of a pointer EXPRESSION that names no entity
+int deref2(const W* const* pp) { return (*pp)->n.g(); }        // 2
+int elem_c(const V<const W*>& v) { return v[0]->n.g(); }       // 2
+int elem_n(const V<W*>& v) { return v[0]->n.g(); }             // 1
+int vec_c(const std::vector<const W*>& v) { return v[0]->n.g(); } // 2
+const W* idw(const W* w) { return w; }
+int call_c(const W* w) { return idw(w)->n.g(); }               // 2
+struct M {
+    mutable S ms;
+    int via_this() const { return this->ms.g(); }             // 1: mutable
+};
+int main() {
+    S s0;
+    const std::vector<S> cv{S{}};
+    if (cv[0].g() != 2) return 50;             // const element stays const
+    std::vector<S> v{S{}};
+    if (v[0].g() != 1) return 51;
+    const std::shared_ptr<S> sp = std::make_shared<S>();
+    if (sp->g() != 1) return 52;               // shared_ptr is shallow-const
+    const std::unique_ptr<S> up = std::make_unique<S>();
+    if (up->g() != 1) return 53;
+    const std::optional<S> o = S{};
+    if (o->g() != 2) return 54;                // optional is deep-const
+    const H h{S{}, S{}, &s0, &s0, &s0};
+    if (h.ms.g() != 1) return 55;              // mutable
+    if (h.p->g() != 1) return 56;              // pointer member of const object
+    if (h.cp->g() != 1) return 57;             // T* const
+    if (h.pc->g() != 2) return 58;             // const T*
+    if (h.s.g() != 2) return 59;
+    const H& hr = h;
+    if (hr.ms.g() != 1) return 60;
+    S* const rp = &s0;
+    if (rp->g() != 1) return 61;
+    const S* pcs = &s0;
+    if (pcs->g() != 2) return 62;
+    std::map<int, std::unique_ptr<S>> m; m[1] = std::make_unique<S>();
+    const auto& cm = m;
+    if (cm.at(1)->g() != 1) return 63;
+    if (const_cast<S&>(h.s).g() != 1) return 64;
+    W w; const W* pw = &w;
+    if (deref2(&pw) != 2) return 65;
+    V<const W*> vc{{&w}};
+    if (elem_c(vc) != 2) return 66;
+    V<W*> vn{{&w}};
+    if (elem_n(vn) != 1) return 67;
+    std::vector<const W*> vv{&w};
+    if (vec_c(vv) != 2) return 68;
+    if (call_c(&w) != 2) return 69;
+    const M mm{};
+    if (mm.via_this() != 1) return 70;
+    const S* carr[1] = {&s0};
+    if (carr[0]->g() != 2) return 71;
+    S* narr[1] = {&s0};
+    const auto& nar = narr;
+    if (nar[0]->g() != 1) return 72;                         // S* const element
+    return 42;
+}
