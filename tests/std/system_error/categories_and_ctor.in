@@ -1,0 +1,58 @@
+// std::generic_category / system_category ([syserr.errcat.objects]),
+// the error_code / error_condition observers and comparisons
+// ([syserr.compare]), make_error_code(errc), and
+// `system_error(int, const error_category&, const string&)`
+// ([syserr.syserr.members]). 42 = passed.
+
+#include <system_error>
+#include <string>
+#include <cerrno>
+#include <cstring>
+
+int main() {
+    const std::error_category& g = std::generic_category();
+    const std::error_category& s = std::system_category();
+    if (&g != &std::generic_category()) return 50;      // one object
+    if (&s != &std::system_category()) return 51;
+    if (g == s) return 52;
+    if (std::strcmp(g.name(), "generic") != 0) return 53;
+    if (std::strcmp(s.name(), "system") != 0) return 54;
+
+    std::error_code ec;
+    if (ec || ec.value() != 0) return 55;
+    if (!(ec.category() == s)) return 56;
+    ec.assign(ENOENT, g);
+    if (!ec || ec.value() != ENOENT) return 57;
+    if (!(ec.category() == g)) return 58;
+    if (ec.message() != g.message(ENOENT)) return 59;
+    ec.clear();
+    if (ec) return 60;
+
+    std::error_code a(EIO, g), b(EIO, g), c(EIO, s);
+    if (!(a == b)) return 61;
+    if (a == c) return 62;                               // other category
+    const std::error_code& m = std::make_error_code(std::errc::io_error);
+    if (!(m == a)) return 63;
+
+    // error_code vs error_condition: equivalence through the category.
+    std::error_condition cond(EIO, g);
+    if (!(a == cond)) return 64;
+    if (!(c == cond)) return 65;     // system EIO maps to generic EIO
+    std::error_condition other(ENOENT, g);
+    if (a == other) return 66;
+    if (!(std::make_error_condition(std::errc::io_error) == cond)) return 67;
+    if (!(c.default_error_condition() == cond)) return 68;
+
+    std::system_error e(ENOENT, g, std::string("open failed"));
+    if (e.code().value() != ENOENT) return 69;
+    if (!(e.code().category() == g)) return 70;
+    std::string w(e.what());
+    if (w.find("open failed") == std::string::npos) return 71;
+    try {
+        throw std::system_error(EACCES, s, std::string("denied"));
+    } catch (const std::system_error& x) {
+        if (x.code().value() != EACCES) return 72;
+        if (std::string(x.what()).find("denied") == std::string::npos) return 73;
+    }
+    return 42;
+}

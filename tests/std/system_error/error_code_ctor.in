@@ -1,0 +1,25 @@
+// `system_error(error_code, const string&)` and
+// `filesystem_error(const string&, const path&, error_code)`
+// ([syserr.syserr.members], [fs.filesystem.error.members]): `code()`
+// equals the error_code passed, `what()` contains the what_arg.
+// 42 = passed.
+
+#include <system_error>
+#include <filesystem>
+#include <string>
+#include <cerrno>
+
+int main() {
+    std::error_code ec(ENOENT, std::generic_category());
+    std::system_error e(ec, std::string("boom"));
+    if (!(e.code() == ec)) return 50;
+    std::string w(e.what());
+    if (w.find("boom") == std::string::npos) return 51;
+
+    std::filesystem::filesystem_error fe(std::string("op"),
+                                         std::filesystem::path("p"), ec);
+    if (fe.code().value() != ENOENT) return 52;
+    std::string fw(fe.what());
+    if (fw.find("op") == std::string::npos) return 53;
+    return 42;
+}

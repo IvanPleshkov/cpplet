@@ -1,0 +1,48 @@
+// `path` constructed from its Source types ([fs.path.construct],
+// [fs.path.req]): `const string&`, `string&&`, `string_view`,
+// `const char*`, each with the optional `format` argument, and through
+// `vector<path>::emplace_back(std::string)` (allocator_traits'
+// placement new — the shape of cpplet's own
+// src/driver/command_line.cpp). 42 = passed.
+
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+#include <utility>
+
+namespace fs = std::filesystem;
+
+int main() {
+    std::string s = "dir/file.txt";
+    fs::path a(s);
+    if (a.string() != "dir/file.txt") return 50;
+    if (s != "dir/file.txt") return 51;             // copied, not moved from
+    fs::path b(std::string("x/y"));
+    if (b.string() != "x/y") return 52;
+    std::string m = "moved/away";
+    fs::path c(std::move(m));
+    if (c.string() != "moved/away") return 53;
+    std::string_view sv = "view/only";
+    fs::path d(sv);
+    if (d.string() != "view/only") return 54;
+    fs::path e("lit", fs::path::generic_format);
+    if (e.string() != "lit") return 55;
+    fs::path f(s, fs::path::native_format);
+    if (f.filename().string() != "file.txt") return 56;
+    fs::path g = s;                                  // copy-initialisation
+    if (g.parent_path().string() != "dir") return 57;
+
+    std::vector<fs::path> v;
+    v.emplace_back(std::string("one"));
+    v.emplace_back("two");
+    v.emplace_back(s);
+    v.push_back(fs::path(sv));
+    if (v.size() != 4) return 58;
+    if (v[0].string() != "one" || v[1].string() != "two") return 59;
+    if (v[2].string() != "dir/file.txt" || v[3].string() != "view/only") return 60;
+
+    fs::path joined = fs::path(std::string("base")) / fs::path(std::string("leaf"));
+    if (joined.string() != "base/leaf") return 61;
+    return 42;
+}

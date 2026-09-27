@@ -1,0 +1,55 @@
+// `directory_iterator(const path&, error_code&)` and
+// `increment(error_code&)` ([fs.dir.itr.members]): a directory that
+// opens clears `ec` and walks every entry; a missing path or a
+// non-directory sets `ec` and yields the end iterator. The shape of
+// cpplet's own src/runtime/default_runtime_host.cpp (`auto it =
+// fs::directory_iterator(p, ec); … it.increment(ec);`). 42 = passed.
+
+#include <filesystem>
+#include <fstream>
+#include <system_error>
+#include <string>
+#include <cerrno>
+
+namespace fs = std::filesystem;
+
+int main() {
+    const fs::path base("test_output/cpplet_fs_ec_diriter");
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    if (!fs::create_directory(base)) return 50;
+    if (!fs::create_directory(base / fs::path("a"))) return 51;
+    if (!fs::create_directory(base / fs::path("b"))) return 52;
+    {
+        std::ofstream out(base / fs::path("c"));
+        out.close();
+    }
+
+    auto it = fs::directory_iterator(base, ec);
+    if (ec) return 53;
+    fs::directory_iterator end;
+    int a = 0, b = 0, c = 0, total = 0;
+    while (it != end) {
+        const std::string name = it->path().filename().string();
+        if (name == "a") ++a;
+        else if (name == "b") ++b;
+        else if (name == "c") ++c;
+        ++total;
+        it.increment(ec);
+        if (ec) return 54;
+        if (total > 10) return 55;
+    }
+    if (a != 1 || b != 1 || c != 1 || total != 3) return 56;
+
+    auto missing = fs::directory_iterator(base / fs::path("nope"), ec);
+    if (!ec || ec.value() != ENOENT) return 57;
+    if (missing != end) return 58;
+
+    auto file = fs::directory_iterator(base / fs::path("c"), ec);
+    if (!ec || ec.value() != ENOTDIR) return 59;
+    if (file != end) return 60;
+
+    fs::remove_all(base, ec);
+    if (ec || fs::exists(base)) return 61;
+    return 42;
+}

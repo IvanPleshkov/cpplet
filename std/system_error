@@ -7,6 +7,7 @@
 #include "type_traits"
 #include "string"
 #include "compare"
+#include "cstring"
 
 namespace std {
 
@@ -123,9 +124,32 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/error/generic_category
-const error_category& generic_category() noexcept { throw 0; }
+// [syserr.errcat.objects]: each call returns a reference to the SAME
+// object — a function-local static. `name()` is "generic" / "system"
+// as in libstdc++ and libc++; `message(ev)` is strerror(ev) (std/cstring's
+// strerror has no errno table yet — it returns one generic text).
+class __generic_category_impl : public error_category {
+public:
+    const char* name() const noexcept override { return "generic"; }
+    string message(int ev) const override { return string(strerror(ev)); }
+};
+inline const error_category& generic_category() noexcept {
+    static __generic_category_impl cat;
+    return cat;
+}
 // https://en.cppreference.com/w/cpp/error/system_category
-const error_category& system_category() noexcept { throw 0; }
+// [syserr.errcat.objects]/4: on POSIX a system error value maps to the
+// generic condition with the same value.
+class __system_category_impl : public error_category {
+public:
+    const char* name() const noexcept override { return "system"; }
+    string message(int ev) const override { return string(strerror(ev)); }
+    error_condition default_error_condition(int ev) const noexcept override;
+};
+inline const error_category& system_category() noexcept {
+    static __system_category_impl cat;
+    return cat;
+}
 
 // https://en.cppreference.com/w/cpp/error/error_code
 class error_code {
@@ -149,7 +173,7 @@ public:
     // https://en.cppreference.com/w/cpp/error/error_code/default_error_condition
     error_condition default_error_condition() const noexcept;
     // https://en.cppreference.com/w/cpp/error/error_code/message
-    string message() const { throw 0; }
+    string message() const { return category().message(val_); }
     // https://en.cppreference.com/w/cpp/error/error_code/operator_bool
     explicit operator bool() const noexcept { return val_ != 0; }
 };
@@ -169,30 +193,66 @@ public:
     void clear() noexcept { val_ = 0; cat_ = &generic_category(); }
     int value() const noexcept { return val_; }
     const error_category& category() const noexcept { return *cat_; }
-    string message() const { throw 0; }
+    string message() const { return category().message(val_); }
     explicit operator bool() const noexcept { return val_ != 0; }
 };
 
 // https://en.cppreference.com/w/cpp/error/error_code/operator_cmp
-bool operator==(const error_code& lhs, const error_code& rhs) noexcept { throw 0; }
-bool operator==(const error_code& lhs, const error_condition& rhs) noexcept { throw 0; }
-bool operator==(const error_condition& lhs, const error_condition& rhs) noexcept { throw 0; }
+// [syserr.compare]
+inline bool operator==(const error_code& lhs, const error_code& rhs) noexcept {
+    return lhs.category() == rhs.category() && lhs.value() == rhs.value();
+}
+inline bool operator==(const error_code& lhs, const error_condition& rhs) noexcept {
+    return lhs.category().equivalent(lhs.value(), rhs)
+        || rhs.category().equivalent(lhs, rhs.value());
+}
+inline bool operator==(const error_condition& lhs, const error_condition& rhs) noexcept {
+    return lhs.category() == rhs.category() && lhs.value() == rhs.value();
+}
+
+// [syserr.errcat.virtuals] — the non-pure virtuals of error_category,
+// defined here because they need the complete error_code /
+// error_condition types.
+inline error_condition error_category::default_error_condition(int ev) const noexcept {
+    return error_condition(ev, *this);
+}
+inline bool error_category::equivalent(int code, const error_condition& condition) const noexcept {
+    return default_error_condition(code) == condition;
+}
+inline bool error_category::equivalent(const error_code& code, int condition) const noexcept {
+    return *this == code.category() && code.value() == condition;
+}
+inline error_condition __system_category_impl::default_error_condition(int ev) const noexcept {
+    return error_condition(ev, generic_category());
+}
+// [syserr.errcode.observers]
+inline error_condition error_code::default_error_condition() const noexcept {
+    return category().default_error_condition(val_);
+}
 auto operator<=>(const error_code& lhs, const error_code& rhs) noexcept { throw 0; }
 auto operator<=>(const error_condition& lhs, const error_condition& rhs) noexcept { throw 0; }
 
 // https://en.cppreference.com/w/cpp/error/errc/make_error_code
-error_code make_error_code(errc e) noexcept { throw 0; }
+// [syserr.errcode.nonmembers]
+inline error_code make_error_code(errc e) noexcept {
+    return error_code(static_cast<int>(e), generic_category());
+}
 // https://en.cppreference.com/w/cpp/error/errc/make_error_condition
-error_condition make_error_condition(errc e) noexcept { throw 0; }
+// [syserr.errcondition.nonmembers]
+inline error_condition make_error_condition(errc e) noexcept {
+    return error_condition(static_cast<int>(e), generic_category());
+}
 
 // https://en.cppreference.com/w/cpp/error/system_error
 class system_error : public runtime_error {
     error_code code_;
 public:
-    system_error(error_code ec, const string& what_arg);
+    // [syserr.syserr.members]: `code() == ec` and `what()` contains
+    // `what_arg` — the same shape as the `const char*` overload below.
+    system_error(error_code ec, const string& what_arg) : runtime_error(what_arg), code_(ec) {}
     system_error(error_code ec, const char* what_arg) : runtime_error(what_arg), code_(ec) {}
     system_error(error_code ec) : runtime_error(""), code_(ec) {}
-    system_error(int ev, const error_category& ecat, const string& what_arg);
+    system_error(int ev, const error_category& ecat, const string& what_arg) : runtime_error(what_arg), code_(ev, ecat) {}
     system_error(int ev, const error_category& ecat, const char* what_arg) : runtime_error(what_arg), code_(ev, ecat) {}
     system_error(int ev, const error_category& ecat) : runtime_error(""), code_(ev, ecat) {}
     // https://en.cppreference.com/w/cpp/error/system_error/code

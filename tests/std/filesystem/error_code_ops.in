@@ -1,0 +1,101 @@
+// The `error_code&` overloads of the std::filesystem free functions
+// ([fs.err.report]): success clears `ec`, failure sets it to the
+// errc the standard names for that failure and returns the
+// documented error value — no exception either way. Hermetic:
+// builds and removes `test_output/cpplet_fs_ec_ops`. 42 = passed.
+
+#include <filesystem>
+#include <fstream>
+#include <system_error>
+#include <string>
+#include <cerrno>
+
+namespace fs = std::filesystem;
+
+int main() {
+    const fs::path base("test_output/cpplet_fs_ec_ops");
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    if (ec) return 50;
+
+    // exists / status on a missing path: exists is not an error,
+    // status reports not_found WITH ec set.
+    if (fs::exists(base, ec)) return 51;
+    if (ec) return 52;
+    fs::file_status st = fs::status(base, ec);
+    if (st.type() != fs::file_type::not_found) return 53;
+    if (!ec || ec.value() != ENOENT) return 54;
+
+    // create_directory / create_directories.
+    if (!fs::create_directory(base, ec)) return 55;
+    if (ec) return 56;
+    if (fs::create_directory(base, ec)) return 57;     // exists: false,
+    if (ec) return 58;                                 // not an error
+    fs::path deep = base / fs::path("x/y/z");
+    if (!fs::create_directories(deep, ec)) return 59;
+    if (ec) return 60;
+    if (!fs::is_directory(deep, ec) || ec) return 61;
+
+    // a regular file
+    fs::path f = base / fs::path("f.txt");
+    {
+        std::ofstream out(f);
+        if (!out.is_open()) return 62;
+        out.write("hello", 5);
+        out.close();
+    }
+    if (!fs::is_regular_file(f, ec) || ec) return 63;
+    if (fs::file_size(f, ec) != 5 || ec) return 64;
+    if (fs::file_size(base / fs::path("nope"), ec) != static_cast<std::uintmax_t>(-1)) return 65;
+    if (ec.value() != ENOENT) return 66;
+
+    // copy_file: success, existing target, skip_existing, missing source.
+    fs::path g = base / fs::path("g.txt");
+    if (!fs::copy_file(f, g, ec) || ec) return 67;
+    if (fs::copy_file(f, g, ec)) return 68;
+    if (ec.value() != EEXIST) return 69;
+    if (fs::copy_file(f, g, fs::copy_options::skip_existing, ec)) return 70;
+    if (ec) return 71;
+    if (!fs::copy_file(f, g, fs::copy_options::overwrite_existing, ec) || ec) return 72;
+    if (fs::copy_file(base / fs::path("nope"), g, ec)) return 73;
+    if (ec.value() != ENOENT) return 74;
+
+    // rename: success, then a missing source.
+    fs::path h = base / fs::path("h.txt");
+    fs::rename(g, h, ec);
+    if (ec || !fs::exists(h) || fs::exists(g)) return 75;
+    fs::rename(g, h, ec);
+    if (ec.value() != ENOENT) return 76;
+
+    // canonical / weakly_canonical / absolute
+    fs::path c = fs::canonical(base / fs::path("x/../f.txt"), ec);
+    if (ec || !c.is_absolute()) return 77;
+    if (c.filename().string() != "f.txt") return 78;
+    fs::path missing = fs::canonical(base / fs::path("nope"), ec);
+    if (ec.value() != ENOENT || !missing.empty()) return 79;
+    fs::path w = fs::weakly_canonical(base / fs::path("x/./y/../nope/q"), ec);
+    if (ec) return 80;
+    fs::path wx = fs::canonical(base / fs::path("x"), ec);
+    if (w.string() != wx.string() + "/nope/q") return 81;
+    fs::path a = fs::absolute(fs::path("rel"), ec);
+    if (ec || !a.is_absolute()) return 82;
+
+    // current_path: read, a failing set leaves it unchanged.
+    fs::path cwd = fs::current_path(ec);
+    if (ec || cwd.empty()) return 83;
+    fs::current_path(base / fs::path("nope"), ec);
+    if (ec.value() != ENOENT) return 84;
+    fs::current_path(f, ec);
+    if (ec.value() != ENOTDIR) return 85;
+    if (fs::current_path(ec).string() != cwd.string()) return 86;
+    fs::current_path(cwd, ec);
+    if (ec) return 87;
+
+    // remove: a missing path is not an error; remove_all counts.
+    if (!fs::remove(h, ec) || ec) return 88;
+    if (fs::remove(h, ec) || ec) return 89;
+    std::uintmax_t n = fs::remove_all(base, ec);
+    if (ec || n != 5) return 90;     // base, f.txt, x, x/y, x/y/z
+    if (fs::exists(base)) return 91;
+    return 42;
+}
