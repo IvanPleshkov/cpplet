@@ -59,6 +59,13 @@ extern "C" void __cpplet_fs_dir_close(long handle);
 
 namespace std::filesystem {
 
+// https://en.cppreference.com/w/cpp/filesystem/file_time_type
+// [fs.filesystem.syn]: `using file_time_type = chrono::time_point<chrono::file_clock>;`
+// cpplet's `file_clock` epoch is the Unix epoch: the host reports a
+// file's modification time as Unix seconds (`__cpplet_fs_last_write_time`),
+// and `last_write_time` builds the time_point from that count.
+using file_time_type = chrono::time_point<chrono::file_clock>;
+
 // Reverse-search helper for the `path` slicing accessors. Would
 // naturally live as a `static` member of `path`, but a `static`
 // method called from a non-static member receives the caller's
@@ -647,8 +654,8 @@ public:
     // uintmax_t file_size(error_code&) const noexcept { throw 0; }
     // uintmax_t hard_link_count() const { throw 0; }
     // uintmax_t hard_link_count(error_code&) const noexcept { throw 0; }
-    // file_time_type last_write_time() const { throw 0; }    // CB-LATER: chrono::file_time
-    // file_time_type last_write_time(error_code&) const noexcept { throw 0; }
+    file_time_type last_write_time() const { return filesystem::last_write_time(path_); }
+    file_time_type last_write_time(error_code& ec) const noexcept { return filesystem::last_write_time(path_, ec); }
     // file_status status(error_code&) const noexcept { throw 0; }
     // file_status symlink_status(error_code&) const noexcept { throw 0; }
     friend bool operator==(const directory_entry& a, const directory_entry& b) noexcept {
@@ -1023,11 +1030,8 @@ public:
     friend bool operator==(const space_info&, const space_info&) = default;
 };
 
-// https://en.cppreference.com/w/cpp/filesystem/file_time_type
-// CB-LATER: `chrono::file_time<chrono::nanoseconds>` requires
-// chrono's file_clock wiring. Phase-1 callers fall back to
-// `long last_write_time(...)` which returns Unix seconds.
-// using file_time_type = chrono::file_time<chrono::nanoseconds>;
+// `file_time_type` is declared at the top of this namespace (the
+// `directory_entry` members need it).
 
 // --- error reporting for the `error_code&` overloads ([fs.err.report]) --
 // The host interface reports success / failure but no errno, so the
@@ -1129,20 +1133,30 @@ inline uintmax_t file_size(const path& p, error_code& ec) noexcept {
     return static_cast<uintmax_t>(r);
 }
 
-// Time as Unix seconds. The full `file_time_type` chrono integration
-// is deferred (see CB-LATER above) — return a plain int64 wrapper.
-inline long last_write_time(const path& p) {
-    return __cpplet_fs_last_write_time(
+// https://en.cppreference.com/w/cpp/filesystem/last_write_time
+// [fs.op.last.write.time]. The host reports Unix seconds (-1 on
+// failure); the time_point is built from that count on file_clock,
+// whose epoch is the Unix epoch here (see file_time_type above).
+// The `error_code&` form returns `file_time_type::min()` on error.
+inline file_time_type last_write_time(const path& p, error_code& ec) noexcept {
+    long r = __cpplet_fs_last_write_time(
         p.c_str(), static_cast<long>(p.native().size()));
+    if (r == -1) {
+        __fs_report_missing_or_io(ec, p);
+        return file_time_type::min();
+    }
+    ec.clear();
+    return file_time_type(chrono::duration_cast<file_time_type::duration>(
+        chrono::seconds(r)));
 }
-// Same Unix-seconds stand-in for `file_time_type` as above; -1 on error.
-inline long last_write_time(const path& p, error_code& ec) noexcept {
-    long r = last_write_time(p);
-    if (r == -1) __fs_report_missing_or_io(ec, p);
-    else ec.clear();
-    return r;
+inline file_time_type last_write_time(const path& p) {
+    error_code ec;
+    file_time_type t = last_write_time(p, ec);
+    if (ec) throw filesystem_error("last_write_time", p, ec);
+    return t;
 }
-// CB-LATER: setter version + error_code overload.
+// The setters need a host intrinsic that sets a file's mtime; there is
+// none (RuntimeHost has no fs_set_last_write_time), so they stay declared.
 // void last_write_time(const path&, file_time_type) { throw 0; }
 
 // --- free functions: mutation (Phase 1) -----------------------------
@@ -1408,7 +1422,7 @@ inline bool status_known(file_status) noexcept { throw 0; }
 
 // The error_code& overloads of copy_file, create_directory(ies),
 // current_path, exists, file_size, is_directory, is_regular_file,
-// last_write_time (Unix-seconds form), remove(_all), rename, status,
+// last_write_time, remove(_all), rename, status,
 // symlink_status, absolute, canonical and weakly_canonical are defined
 // next to their throwing forms above.
 // CB-LATER: every other Phase-1 free function above has an `error_code&`
@@ -1436,7 +1450,7 @@ inline bool status_known(file_status) noexcept { throw 0; }
 // bool is_other(const path&, error_code&) noexcept { throw 0; }
 // bool is_socket(const path&, error_code&) noexcept { throw 0; }
 // bool is_symlink(const path&, error_code&) noexcept { throw 0; }
-// file_time_type last_write_time(const path&, error_code&) noexcept { throw 0; }
+// defined above: file_time_type last_write_time(const path&, error_code&) noexcept
 // void last_write_time(const path&, file_time_type, error_code&) noexcept { throw 0; }
 // void permissions(const path&, perms, error_code&) noexcept { throw 0; }
 // void permissions(const path&, perms, perm_options, error_code&) noexcept { throw 0; }

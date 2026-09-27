@@ -1,0 +1,44 @@
+// #1929: fs::file_time_type = chrono::time_point<chrono::file_clock>,
+// and last_write_time returns it ([fs.op.last.write.time]).
+#include <filesystem>
+#include <chrono>
+#include <system_error>
+namespace fs = std::filesystem;
+int main() {
+    using namespace std::chrono;
+    // (`is_same<fs::file_time_type, time_point<file_clock>>` is not
+    // asserted here: the two spellings are filed under two keys, #1927.)
+    std::error_code ec;
+    // 50: the ec form on an existing path clears ec
+    fs::file_time_type t = fs::last_write_time(fs::path("/"), ec);
+    if (ec) return 50;
+    // 51: a real path's time since the epoch in seconds is positive
+    long s = duration_cast<seconds>(t.time_since_epoch()).count();
+    if (s <= 0) return 51;
+    // 52: milliseconds agree with seconds
+    long ms = duration_cast<milliseconds>(t.time_since_epoch()).count();
+    if (ms / 1000 != s) return 52;
+    // 53: the throwing form gives the same value, into `auto`
+    auto t2 = fs::last_write_time(fs::path("/"));
+    if (!(t2 == t)) return 53;
+    // 54: a default file_time_type is the epoch
+    fs::file_time_type z{};
+    if (z.time_since_epoch().count() != 0) return 54;
+    // 55, 56: comparison
+    if (!(z < t)) return 55;
+    if (t < z) return 56;
+    // 57, 58: a missing path sets ec and returns file_time_type::min()
+    fs::file_time_type m = fs::last_write_time(fs::path("/no/such/cpplet/1929"), ec);
+    if (!ec) return 57;
+    if (m != fs::file_time_type::min()) return 58;
+    // 59: the ec form clears a pre-set ec on success
+    fs::last_write_time(fs::path("/"), ec);
+    if (ec) return 59;
+    // 60: directory_entry::last_write_time
+    fs::directory_entry e(fs::path("/"));
+    if (e.last_write_time() != t) return 60;
+    // 61: arithmetic on the time point
+    fs::file_time_type later = t + seconds(10);
+    if (duration_cast<seconds>(later - t).count() != 10) return 61;
+    return 42;
+}
