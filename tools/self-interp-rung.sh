@@ -1,5 +1,5 @@
 #!/bin/bash
-# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|scopes> [outdir]
+# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|scopes|resolve> [outdir]
 #
 # Execution ladder: run ONE of cpplet's own modules under cpplet's own CPS
 # interpreter.  Each rung is a small driver program (tools/self-interp/probes/)
@@ -94,7 +94,44 @@ scopes) probe=$probes/scopes_build.cpp
              src/lexer/token_lexer.cpp
              src/lexer/named_character_table.cpp
              src/lexer/named_character_table_data.cpp) ;;
-*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|scopes> [outdir]" >&2; exit 2 ;;
+# The resolve segment: the scopes rung's TU set plus resolve_overloads's
+# own link closure (the callable-object selector; extend from the HOST
+# link's unresolved symbols, never from a wish list).
+resolve) probe=$probes/resolve_overloads.cpp
+        tus=(src/parser/*.cpp
+             src/parser/rules/*.cpp
+             src/semantics/adl.cpp
+             src/semantics/aggregate.cpp
+             src/semantics/canonical_name.cpp
+             src/semantics/constraint.cpp
+             src/semantics/declaration.cpp
+             src/semantics/deduce.cpp
+             src/semantics/fold_constants.cpp
+             src/semantics/fold_variable_templates.cpp
+             src/semantics/instantiate.cpp
+             src/semantics/intrinsics.cpp
+             src/semantics/lookup.cpp
+             src/semantics/merge_out_of_line_template_members.cpp
+             src/semantics/object_class.cpp
+             src/semantics/overload.cpp
+             src/semantics/resolver.cpp
+             src/semantics/scope.cpp
+             src/semantics/scope_builder.cpp
+             src/semantics/specialize.cpp
+             src/semantics/substitute.cpp
+             src/semantics/symbol_table.cpp
+             src/ir/ir.cpp
+             src/diagnostics/diagnostics.cpp
+             src/lexer/token_lexer.cpp
+             src/lexer/named_character_table.cpp
+             src/lexer/named_character_table_data.cpp
+             src/ir/callable_select.cpp
+             src/semantics/key_id.cpp
+             src/semantics/abbreviated_templates.cpp
+             src/semantics/resolve_auto.cpp
+             src/semantics/bind_capture_types.cpp
+             src/semantics/lower_lambdas.cpp) ;;
+*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|scopes|resolve> [outdir]" >&2; exit 2 ;;
 esac
 
 [ -x ./cpplet ] || { echo "no ./cpplet — run make first" >&2; exit 2; }
