@@ -3311,11 +3311,20 @@ int rank_template_candidate(const Declaration& cand,
     const Node* wrapped_p = template_wrapped_decl(template_decl);
     if (!wrapped_p) return kRankIncompat;
     const Node& wrapped = *wrapped_p;
-    if (wrapped.kind != NodeKind::FuncDef
+    // #1821 — a member-template CONSTRUCTOR is ranked by the same
+    // code as a function template (`pick_ctor_template` below): its
+    // shape is `(NameRef, ParamList, …)` — no return type, the
+    // ParamList in slot 1.
+    const bool is_ctor = wrapped.kind == NodeKind::CtorDef
+                         || wrapped.kind == NodeKind::CtorDecl;
+    if (!is_ctor
+        && wrapped.kind != NodeKind::FuncDef
         && wrapped.kind != NodeKind::FuncDecl) return kRankIncompat;
-    if (wrapped.children.size() < 3) return kRankIncompat;
-    const Node& param_list = *wrapped.children[2];
+    const std::size_t pl_idx = is_ctor ? 1 : 2;
+    if (wrapped.children.size() <= pl_idx) return kRankIncompat;
+    const Node& param_list = *wrapped.children[pl_idx];
     if (param_list.kind != NodeKind::ParamList) return kRankIncompat;
+    const Node* ret_type = is_ctor ? nullptr : wrapped.children[0].get();
 
     // Pre-seed the mapping from the user's explicit template args
     // (`f<A, B>(x)`). Args bind to the template's params in declared
@@ -3558,8 +3567,8 @@ int rank_template_candidate(const Declaration& cand,
     // spelling above and the trailing-decltype spelling below were
     // inspected, so the disabled arm won on declaration order and a
     // call whose ONLY candidate is disabled was accepted and run.
-    if (!wrapped.children.empty() && wrapped.children[0]
-        && signature_type_prunes(*wrapped.children[0], out_mapping,
+    if (ret_type
+        && signature_type_prunes(*ret_type, out_mapping,
                                  out_pack_mapping, st, scope, &param_list)) {
         return kRankIncompat;
     }
@@ -3588,11 +3597,11 @@ int rank_template_candidate(const Declaration& cand,
     // simple requirements: it rejects only provably-ill-formed member
     // access and passes every shape it can't introspect, so an
     // unrecognised decltype never drops a viable candidate.
-    if (wrapped.children[0]
-        && wrapped.children[0]->kind == NodeKind::DecltypeExpr
-        && wrapped.children[0]->children.size() == 1
-        && wrapped.children[0]->children[0]) {
-        SubstitutionResult sub = substitute(*wrapped.children[0]->children[0],
+    if (ret_type
+        && ret_type->kind == NodeKind::DecltypeExpr
+        && ret_type->children.size() == 1
+        && ret_type->children[0]) {
+        SubstitutionResult sub = substitute(*ret_type->children[0],
                                              out_mapping, out_pack_mapping);
         if (!sub.ok || !sub.tree) return kRankIncompat;
         // The decltype may name the function's own parameters
@@ -3959,10 +3968,14 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     auto pack_position = [](const Declaration& d) -> std::size_t {
         if (!d.ast_node) return SIZE_MAX;
         const Node& nd = *d.ast_node;
-        if (nd.kind != NodeKind::FuncDef
+        // #1821 — a constructor keeps its ParamList in slot 1.
+        const bool ctor = nd.kind == NodeKind::CtorDef
+                          || nd.kind == NodeKind::CtorDecl;
+        if (!ctor && nd.kind != NodeKind::FuncDef
             && nd.kind != NodeKind::FuncDecl) return SIZE_MAX;
-        if (nd.children.size() < 3) return SIZE_MAX;
-        const Node& pl = *nd.children[2];
+        const std::size_t pl_at = ctor ? 1 : 2;
+        if (nd.children.size() <= pl_at) return SIZE_MAX;
+        const Node& pl = *nd.children[pl_at];
         if (pl.kind != NodeKind::ParamList) return SIZE_MAX;
         std::size_t idx = 0;
         for (const auto& c : pl.children) {
@@ -8844,6 +8857,24 @@ bool probe_assign(const Node& target_type,
 }
 
 }  // namespace
+
+const Declaration* pick_ctor_template(
+        const std::vector<const Declaration*>& candidates,
+        const std::vector<const Node*>& args,
+        SymbolTable& st,
+        const Scope* scope,
+        const InstanceRegistry* registry) {
+    for (const Declaration* d : candidates) {
+        if (!d || !d->is_template || !d->ast_node
+            || (d->ast_node->kind != NodeKind::CtorDef
+                && d->ast_node->kind != NodeKind::CtorDecl)) {
+            return nullptr;
+        }
+    }
+    PickResult pick = pick_best(candidates, args, st, scope,
+                                /*explicit_template_args=*/nullptr, registry);
+    return pick.template_decl;
+}
 
 bool function_template_signature_prunes(const Node& template_decl,
                                         const SubstitutionMap& mapping,

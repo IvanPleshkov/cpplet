@@ -6,7 +6,7 @@
 // argument to be convertible. Before the fix `deduce_pattern` demanded
 // structural type equality there, the (It, size_type) ctor dropped out
 // of the candidate set, and the overlapping (It, End) ctor — whose
-// `End` deduces to `int` exactly — won and subtracted a pointer from
+// `End` deduces to `int` exactly — won (see the #1821 note below) and subtracted a pointer from
 // an int.
 
 using size_type = unsigned long;
@@ -17,7 +17,12 @@ struct Box {
     size_type n;
     template<class It> Box(It first, size_type count)
         : p(first), n(count) {}
-    template<class It, class End> Box(It first, End last)
+    // #1821 — `End*`, not `End`: with a bare `End` the (It, End) ctor
+    // deduces `End = int` for `a(arr, 4)` — an EXACT match that beats
+    // the int -> size_type conversion ([over.match.best]), so clang
+    // picks it and rejects its body (`int - int*`). The overlap the
+    // test needs is kept by the pointer pair `c` below.
+    template<class It, class End> Box(It first, End* last)
         : p(first), n((size_type)(last - first)) {}
 };
 

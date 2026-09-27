@@ -1,0 +1,76 @@
+// #1821 — member-template CONSTRUCTORS are decided like function
+// templates: per-argument conversion ranking first, then
+// [temp.func.order] partial ordering, then constraints. The ctor
+// picker used to take the first template that deduced (after the #1309
+// rvalue-binding score), so the more specialised template lost.
+template<class E> struct IL { const E* b; };
+struct S1 {  // lvalue IL<int>: IL<E> is more specialised than C&
+  int k;
+  template<class C> S1(C&) : k(1) {}
+  template<class E> S1(IL<E>) : k(2) {}
+};
+struct S2 {  // lvalue int*: E* is more specialised than const C&
+  int k;
+  template<class C> S2(const C&) : k(1) {}
+  template<class E> S2(E*) : k(2) {}
+};
+struct S3 {  // non-const lvalue: T&& (T = int&) binds less cv than const T&
+  int k;
+  template<class T> S3(const T&) : k(2) {}
+  template<class T> S3(T&&) : k(1) {}
+};
+struct S4 {  // prvalue: C&& vs IL<E> by value — no reference-vs-reference
+  int k;     // rule applies, so partial ordering picks IL<E>
+  template<class C> S4(C&&) : k(1) {}
+  template<class E> S4(IL<E>) : k(2) {}
+};
+struct S5 {  // two parameters, the ordering decided at the first
+  int k;
+  template<class C> S5(C&, int) : k(1) {}
+  template<class E> S5(IL<E>, int) : k(2) {}
+};
+struct S6 {  // a variadic template loses to a non-variadic one
+  int k;
+  template<class... A> S6(A&&...) : k(1) {}
+  template<class E> S6(IL<E>) : k(2) {}
+};
+template<class T> struct W {  // the same inside a class template
+  int k;
+  template<class C> W(C&) : k(1) {}
+  template<class E> W(IL<E>) : k(2) {}
+};
+struct S7 {  // conversion ranking still comes first: C& (less cv) wins
+  int k;
+  template<class C> S7(C&) : k(1) {}
+  template<class E> S7(const IL<E>&) : k(2) {}
+};
+struct S8 {  // a non-template constructor wins a tie
+  int k;
+  template<class T> S8(T) : k(2) {}
+  S8(int) : k(1) {}
+};
+int main() {
+  int a[1] = {0};
+  IL<int> il{a};
+  int* p = a;
+  int x = 0;
+  S1 s1(il);
+  if (s1.k != 2) return 50;            // 50: S1(IL<E>)
+  S2 s2(p);
+  if (s2.k != 2) return 51;            // 51: S2(E*)
+  S3 s3(x);
+  if (s3.k != 1) return 52;            // 52: S3(T&&)
+  S4 s4(IL<int>{a});
+  if (s4.k != 2) return 53;            // 53: S4(IL<E>)
+  S5 s5(il, 3);
+  if (s5.k != 2) return 54;            // 54: S5(IL<E>, int)
+  S6 s6(il);
+  if (s6.k != 2) return 55;            // 55: S6(IL<E>)
+  W<int> w(il);
+  if (w.k != 2) return 56;             // 56: W<int>(IL<E>)
+  S7 s7(il);
+  if (s7.k != 1) return 57;            // 57: S7(C&)
+  S8 s8(x);
+  if (s8.k != 1) return 58;            // 58: S8(int)
+  return 42;
+}

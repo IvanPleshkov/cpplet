@@ -174,6 +174,22 @@ void collapse_function_redeclarations(
     std::vector<const Declaration*>& functions,
     const Node* call_site = nullptr);
 
+// #1821 — [over.match.best] for member-template CONSTRUCTORS: the
+// function-template picker (`pick_best`: per-argument conversion
+// ranking, then [temp.func.order] partial ordering through
+// `is_more_specialized`, then [temp.constr.order]) run over ctor
+// templates of ONE class. Every candidate must be a ctor TEMPLATE
+// Declaration (anything else answers null). Returns the winning
+// template's Declaration, or null when none is viable or no unique
+// best exists — the caller keeps its own fallback for that. Nothing
+// is instantiated.
+const Declaration* pick_ctor_template(
+    const std::vector<const Declaration*>& candidates,
+    const std::vector<const Node*>& args,
+    SymbolTable& st,
+    const Scope* scope,
+    const InstanceRegistry* registry);
+
 const Declaration* call_operator_for_object_call(
     const Declaration& var,
     const std::vector<const Node*>& args,

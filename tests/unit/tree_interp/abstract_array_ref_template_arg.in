@@ -1,0 +1,22 @@
+// #1846 — the abstract pointer / reference-to-ARRAY declarator as a
+// template argument (`dec<T(&)[N]>`, `dec_t<const char(&)[3]>`,
+// `S<int(*)[3]>`, `S<int(&&)[2][3]>`) parses as a type-id, so the
+// partial specialisations are declared and the parameter types exist.
+template<class T> struct P2 { T a; };
+template<class T> struct dec { using type = T; };
+template<class T, unsigned N> struct dec<T(&)[N]> { using type = T*; };
+template<class T, unsigned N> struct dec<T(*)[N]> { using type = int; };
+template<class T> using dec_t = typename dec<T>::type;
+template<class T> struct S { static constexpr int v = 1; };
+template<class T, unsigned N, unsigned M> struct S<T(&&)[N][M]> { static constexpr int v = N * 10 + M; };
+int f(P2<dec_t<const char(&)[3]>>) { return 4; }
+int f(int) { return 3; }
+int g(dec_t<int(*)[3]> x) { return x; }
+int main() {
+  P2<const char*> p{"ab"};
+  if (f(p) != 4) return 50;
+  if (g(7) != 7) return 51;
+  if (S<int(&&)[2][3]>::v != 23) return 52;
+  if (S<int>::v != 1) return 53;
+  return 42;
+}

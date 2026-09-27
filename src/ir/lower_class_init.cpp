@@ -5,6 +5,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/constraint.h"
 #include "semantics/resolve_auto.h"
+#include "semantics/overload.h"
 #include <algorithm>
 #include <functional>
 #include <cstdio>
@@ -3107,6 +3108,49 @@ Function* Lowerer::try_instantiate_ctor_template(
                      [](const Pass1Candidate& a, const Pass1Candidate& b) {
                          return a.score > b.score;
                      });
+    // The ctor-template Declaration scope_builder filed for `member`
+    // in this class's scope (null when there is none).
+    const Scope* class_scope_for_pick = st_.scope_for(cls->ast_back);
+    auto ctor_template_decl = [&](const Node* member) -> const ::Declaration* {
+        if (!class_scope_for_pick) return nullptr;
+        for (const auto& entry : class_scope_for_pick->by_name) {
+            for (const ::Declaration* d : entry.second) {
+                if (d && d->template_decl_node == member) return d;
+            }
+        }
+        return nullptr;
+    };
+    auto pick_pass1_by_ranking = [&]() -> Function* {
+        std::vector<const ::Declaration*> group;
+        for (const Pass1Candidate& cand : pass1) {
+            const ::Declaration* d = ctor_template_decl(cand.member);
+            if (!d) return nullptr;
+            group.push_back(d);
+        }
+        if (group.size() < 2) return nullptr;
+        std::vector<const Node*> call_args;
+        call_args.reserve(args_holder.children.size());
+        for (const auto& c : args_holder.children) {
+            if (c) call_args.push_back(c.get());
+        }
+        const ::Declaration* win = pick_ctor_template(
+            group, call_args, st_, enclosing_scope, &reg_);
+        if (!win || !win->template_decl_node) return nullptr;
+        return instantiate_member(*win->template_decl_node);
+    };
+    // #1821 — [over.match.best] over the candidates this pass takes:
+    // they go through the function-template picker first
+    // (`pick_ctor_template`, overload.cpp — per-argument conversion
+    // ranking, reference binding [over.ics.rank]/3.2.3 included, then
+    // [temp.func.order] via `is_more_specialized`, then constraints),
+    // the same code a free function template call is decided by.
+    // Before, the first candidate that deduced in (score, body) order
+    // won, so `template<class C> S(C&)` took an lvalue `IL<int>` ahead
+    // of the more specialised `template<class E> S(IL<E>)`. No unique
+    // winner (or a winner this selector's own constraint gate
+    // refuses) falls back to that order — the #1309 rvalue-binding
+    // score, then body order — i.e. unchanged.
+    if (Function* f = pick_pass1_by_ranking()) return f;
     for (const Pass1Candidate& cand : pass1) {
         if (Function* f = instantiate_member(*cand.member)) return f;
     }

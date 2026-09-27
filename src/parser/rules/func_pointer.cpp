@@ -1256,6 +1256,76 @@ public:
 // sits OUTSIDE them — `int (&r)[3](x)`), and the left guard keeps the
 // window off an initializer that merely looks like it
 // (`int v = f (&g(1))[2];`).
+// #1846 — the ABSTRACT pointer / reference to ARRAY declarator of a
+// type-id in a template argument list: `S<T(&)[N]>`, `dec_t<const
+// char(&)[3]>`, `S<int(*)[3]>`, `S<int(&&)[2][3]>`. The run survives the
+// skeleton as `[Type, ParenGroup{& | && | *}, BracketGroup…]` — three
+// or more nodes in one argument slot — so template-id-typed's
+// arg-shape loop bailed, the TemplateId never committed, and the whole
+// declaration around it stayed loose tokens (the partial specialisation
+// `template<class T, unsigned N> struct dec<T(&)[N]>` was never
+// declared, and `f(pair<int, decay_t<const char(&)[3]>>)` never
+// existed). Same reasoning as the #1395 function-pointer composers
+// beside it: `(&)` / `(&&)` / `(*)` is not a well-formed expression in
+// ANY context, so no expression reading competes. Fires only BETWEEN
+// template-argument separators (`<` or `,` to the left, `>` / `>>` /
+// `,` to the right) and only on bracket groups holding at most one
+// node (a folded bound or none), so nothing else is claimed.
+class AbstractArrayPtrTemplateArgRule : public Rule {
+public:
+    std::string_view name() const override {
+        return "abstract-array-ptr-template-arg";
+    }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::ParenGroup;
+    }
+    std::size_t lookforward() const override { return 4; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        if (i == 0) return {};
+        const Node* prev = peek(p, i, -1);
+        if (!is_punct(prev, PunctuatorId::Less)
+            && !is_punct(prev, PunctuatorId::Comma)) return {};
+        const Node* g = peek(p, i, 1);
+        if (!g || g->kind != NodeKind::ParenGroup
+            || g->children.size() != 1) return {};
+        const Node* op = g->children[0].get();
+        const bool is_ptr = is_punct(op, PunctuatorId::Star);
+        if (!is_ptr && !is_punct(op, PunctuatorId::Amp)
+            && !is_punct(op, PunctuatorId::LogicalAnd)) return {};
+        std::vector<Node*> dims;
+        int off = 2;
+        for (;; ++off) {
+            const Node* b = peek(p, i, off);
+            if (!b || b->kind != NodeKind::BracketGroup) break;
+            if (b->children.size() > 1) return {};
+            dims.push_back(p.children[index_alive_offset(p, i, off)].get());
+        }
+        if (dims.empty()) return {};
+        const Node* next = peek(p, i, off);
+        if (!is_punct(next, PunctuatorId::Greater)
+            && !is_punct(next, PunctuatorId::RightShift)
+            && !is_punct(next, PunctuatorId::Comma)) return {};
+        // `T (&)[2][3]` is a reference to an array of 2 arrays of 3 T:
+        // the LAST bound is innermost.
+        std::vector<Node*> inner_first(dims.rbegin(), dims.rend());
+        const Node& op_ref = *op;
+        NodePtr arr = wrap_in_array_dims(std::move(p.children[i]), inner_first);
+        NodePtr rep;
+        if (is_ptr) {
+            rep = fresh(NodeKind::PointerType, *arr, op_ref);
+        } else {
+            rep = fresh(NodeKind::ReferenceType, *arr, op_ref);
+            // `&` vs `&&` lives only in `punct_id` (CLAUDE.md landmine).
+            rep->punct_id = op_ref.punct_id;
+        }
+        rep->children.push_back(std::move(arr));
+        return {index_alive_offset(p, i, off - 1) + 1 - i, std::move(rep)};
+    }
+};
+
 class ArrayReturnDeclaratorRule : public Rule {
 public:
     std::string_view name() const override {
@@ -1990,6 +2060,9 @@ RulePtr make_nested_func_pointer_decl_rule() {
 }
 RulePtr make_array_pointer_decl_rule() {
     return std::make_unique<ArrayPointerDeclRule>();
+}
+RulePtr make_abstract_array_ptr_template_arg_rule() {
+    return std::make_unique<AbstractArrayPtrTemplateArgRule>();
 }
 RulePtr make_array_return_declarator_rule() {
     return std::make_unique<ArrayReturnDeclaratorRule>();

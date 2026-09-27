@@ -102,6 +102,7 @@ struct ComposerRules {
     RulePtr func_pointer_type;
     RulePtr member_func_pointer_type;
     RulePtr array_return_declarator;
+    RulePtr abstract_array_ptr_template_arg;
 };
 
 const ComposerRules& composer_rules() {
@@ -127,6 +128,7 @@ const ComposerRules& composer_rules() {
         make_func_pointer_type_composer_rule(),
         make_member_func_pointer_type_composer_rule(),
         make_array_return_declarator_rule(),
+        make_abstract_array_ptr_template_arg_rule(),
     };
     return r;
 }
@@ -275,6 +277,10 @@ void compose_types_at_scope(Node& parent) {
         cr.func_pointer_return_type.get(),
         cr.func_pointer_type.get(),
         cr.member_func_pointer_type.get(),
+        // #1846 — `S<T(&)[N]>` / `S<int(*)[3]>`: the abstract pointer /
+        // reference-to-array argument, before template-id-typed for the
+        // #1395 reason above (func_pointer.cpp).
+        cr.abstract_array_ptr_template_arg.get(),
         cr.template_id_typed.get(),
         // #1694 — `T (&f(params))[N]` / `T (*f(params))[N]`: a function
         // returning a reference / pointer to array. After the head type
