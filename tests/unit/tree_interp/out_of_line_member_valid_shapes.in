@@ -1,0 +1,63 @@
+// #1922 round 2 — out-of-line member definitions that are VALID (clang
+// 42) and must never be turned into a compile-time error by the
+// unbound-definition diagnostic, nor lose their body:
+//   * a static and a non-static overload whose parameter lists differ
+//     only by the implicit object parameter — the `this` offset is a
+//     property of the candidate (`Function::is_static`), never a size
+//     difference;
+//   * a qualifier that names a class through a typedef / alias
+//     (`typedef struct {…} T;`, `typedef R T;`, a chain, a class-scope
+//     `using FF = F;`) — peeled to the class it denotes;
+//   * shapes cpplet cannot bind yet (a member declared through a
+//     function typedef, a class nested in an explicit specialisation)
+//     stay the silent skip they were: uncalled, the program runs.
+struct S {
+    using I = int;
+    int v = 1;
+    int f(I);
+    static int f(S*, I);
+    static int e(long, I);
+    int e(I);
+};
+int S::f(int x) { return v + x; }
+int S::f(S* p, int x) { return p->v + x + 30; }
+int S::e(int x) { return x + 2; }
+int S::e(long, int) { return 99; }
+
+typedef struct { int v; int g(); int h(int); } T;
+int T::g() { return v + h(1); }
+int T::h(int x) { return x + 1; }
+
+struct R { int g(); int k() const; };
+typedef R T1;
+typedef T1 T2;
+int T2::g() { return 40; }
+int T1::k() const { return 2; }
+
+namespace n { struct O { struct F { int g(); }; using FF = F; }; }
+int n::O::FF::g() { return 7; }
+
+typedef int FT();
+struct U { FT f; };
+int U::f() { return 5; }            // uncalled: not bound yet, silent
+
+template<class X> struct A { struct N { int h(); int k(); }; };
+template<> struct A<int> { struct N { int h(); }; };
+int A<int>::N::h() { return 40; }   // uncalled: not bound yet, silent
+template<class X> int A<X>::N::k() { return 2; }
+
+int main() {
+    S s;
+    if (s.f(10) != 11) return 50;
+    if (S::f(&s, 11) != 42) return 51;
+    if (s.e(1) != 3) return 52;
+    if (S::e(1L, 1) != 99) return 53;
+    T t;
+    t.v = 40;
+    if (t.g() != 42) return 54;
+    R r;
+    if (r.g() + r.k() != 42) return 55;
+    n::O::F f;
+    if (f.g() != 7) return 56;
+    return 42;
+}

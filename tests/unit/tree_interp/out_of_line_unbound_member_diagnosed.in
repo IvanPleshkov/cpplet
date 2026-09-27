@@ -1,0 +1,10 @@
+// #1922 — an out-of-line definition whose qualifier names no class
+// (`O::Q` does not exist; clang: "no member named 'Q' in 'n::O'") used
+// to be dropped SILENTLY by the lowering and the program ran. A body
+// that cannot be bound to a declaration is now a loud error, never a
+// silent skip.
+namespace n {
+struct O { int run(); };
+int O::Q::g() { return 1; }
+}
+int main() { return 42; }

@@ -1546,45 +1546,16 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                 && fn_ast.children[3]
                 && fn_ast.children[3]->kind == NodeKind::Block))) {
         // Resolve the class component to a `Class*` we already built.
+        // #1922 — ONE rule for every out-of-line route; see
+        // `out_of_line_owner_class`. The old bare-last-component lookup
+        // plus a path retry from the GLOBAL scope (`current_scope_` is
+        // null at namespace scope) missed `int O::F::g()` written inside
+        // `namespace n`, and the body vanished through the silent exit
+        // below.
         const Node* class_n = name_n.children[name_n.children.size() - 2].get();
         Class* target_class =
-            class_n ? class_for_qualifier(*class_n) : nullptr;
-        // `class_for_qualifier` only ever looks the LAST qualifier
-        // component up by its bare name, so a class nested in a
-        // namespace (`int ns::D::get() { … }`) never resolved from
-        // the global scope this walk runs in. Retry with the whole
-        // qualifier path.
-        if (!target_class && name_n.children.size() >= 3) {
-            LookupRequest req;
-            for (std::size_t i = 0; i + 1 < name_n.children.size(); ++i) {
-                const Node* c = name_n.children[i].get();
-                if (!c || c->kind != NodeKind::NameRef) {
-                    req.path.clear();
-                    break;
-                }
-                req.path.push_back(c->text);
-            }
-            if (!req.path.empty()) {
-                req.from_scope = current_scope_ ? current_scope_
-                                                : &st_.root();
-                req.kind = LookupKind::Ordinary;
-                LookupResult res = lookup(st_, req);
-                if (res.found_any() && !res.is_ambiguous) {
-                    for (const Declaration* d : res.candidates) {
-                        if (!d || d->kind != DeclKind::Type
-                            || !d->ast_node) {
-                            continue;
-                        }
-                        auto it = class_ast_to_ir_.find(
-                            NodeKey{d->ast_node});
-                        if (it != class_ast_to_ir_.end()) {
-                            target_class = it->second;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+            class_n ? out_of_line_owner_class(fn_ast, *class_n, &name_n)
+                    : nullptr;
         if (target_class) {
             const Node& def_name = *name_n.children.back();
             const std::string_view method_name = def_name.text;
@@ -1649,6 +1620,29 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                     if (target_fn) { target_fn = nullptr; break; }
                     target_fn = m;
                 }
+                // #1922 — the spelling comparison cannot see `f(I)` (a
+                // class-scope `using I = int;`) and `S::f(int)` as the
+                // same signature; the lowered types can. Asked only
+                // when the spellings did not decide, among the
+                // candidates the cv / ref qualifiers admit.
+                if (!target_fn) {
+                    std::vector<Function*> quals_ok;
+                    for (Function* m : name_hits) {
+                        if (m->is_const_method != def_is_const) continue;
+                        if (m->ref_qualifier != def_ref) continue;
+                        quals_ok.push_back(m);
+                    }
+                    std::vector<const Node*> dps;
+                    if (def_params) {
+                        for (const auto& pd : def_params->children) {
+                            if (pd && pd->kind == NodeKind::ParamDecl) {
+                                dps.push_back(pd.get());
+                            }
+                        }
+                    }
+                    target_fn = pick_out_of_line_by_param_types(
+                        target_class, quals_ok, dps);
+                }
             }
             if (target_fn) {
                 fn_ast_to_ir_.emplace(NodeKey{&fn_ast}, target_fn);
@@ -1666,9 +1660,14 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                 return;
             }
         }
-        // Couldn't bind — fall through and skip silently so the
-        // existing out-of-line shapes that we don't yet handle
-        // (dtor, ctor, deeper qualifiers) don't regress.
+        // #1922 — a definition that binds to no declaration must never
+        // vanish silently: the body is dropped and the first call traps
+        // `function has no body` far from here (or, for a member nothing
+        // calls, the program is accepted with a definition that names
+        // nothing, which [dcl.meaning]/1 makes ill-formed).
+        if (out_of_line_unbound_is_ill_formed(name_n, target_class)) {
+            report_unbound_out_of_line(fn_ast, name_n, target_class);
+        }
         return;
     }
     std::string_view fn_name;
@@ -2334,6 +2333,170 @@ Class* Lowerer::class_for_qualifier(const Node& class_n) {
     return nullptr;
 }
 
+Class* Lowerer::out_of_line_owner_class(const Node& def,
+                                        const Node& class_n,
+                                        const Node* qn) {
+    // (1) The scope link. `owning_decl` is set on class scopes only, so
+    // a link into a namespace (or none at all) falls through. A link
+    // that names a class IS the answer even when that class has no IR
+    // counterpart: re-deriving the class by name would only find a
+    // DIFFERENT one.
+    if (Scope* fn_scope = st_.scope_for(&def)) {
+        Scope* owner = fn_scope->parent;
+        if (owner && owner->owning_decl && owner->owning_decl->ast_node) {
+            auto it = class_ast_to_ir_.find(
+                NodeKey{owner->owning_decl->ast_node});
+            return it != class_ast_to_ir_.end() ? it->second : nullptr;
+        }
+    }
+    // (2) No link — scope_builder could not resolve the qualifier as a
+    // path of plain names (a `TemplateId` component, #581) or it was
+    // not built for this node. A path of plain names is looked up
+    // WHOLE, from the namespace the definition is written in (never
+    // by its bare last component, which may name an unrelated class).
+    if (qn && qn->kind == NodeKind::QualifiedName
+        && qn->children.size() >= 3) {
+        LookupRequest req;
+        for (std::size_t i = 0; i + 1 < qn->children.size(); ++i) {
+            const Node* c = qn->children[i].get();
+            if (!c || c->kind != NodeKind::NameRef) {
+                req.path.clear();
+                break;
+            }
+            req.path.push_back(c->text);
+        }
+        if (!req.path.empty()) {
+            req.from_scope = collect_ns_scope_ ? collect_ns_scope_
+                                               : &st_.root();
+            req.kind = LookupKind::Ordinary;
+            apply_global_qualifier(st_, *qn, req);
+            LookupResult res = lookup(st_, req);
+            if (!res.found_any() || res.is_ambiguous) return nullptr;
+            for (const Declaration* d : res.candidates) {
+                if (!d || d->kind != DeclKind::Type || !d->ast_node) {
+                    continue;
+                }
+                auto it = class_ast_to_ir_.find(NodeKey{d->ast_node});
+                if (it != class_ast_to_ir_.end()) return it->second;
+            }
+            return nullptr;
+        }
+    }
+    // (3) A one-component qualifier or a template-id one: the
+    // qualifier's own resolver pin (and the #581 template-id route).
+    return class_for_qualifier(class_n);
+}
+
+// The one member of `cands` (all owned by `cls`, same name, body-less)
+// whose LOWERED parameter types equal the definition's `def_params`,
+// or null when none or several do. `TypePtr` is canonical, so pointer
+// equality is type equality — which is what makes `f(I)` with a
+// class-scope `using I = int;` match `S::f(int)` / `S::f(S::I)`, a pair
+// an AST-spelling comparison cannot see as the same signature. Lowered
+// at the owning class scope: a parameter spelled through a class-scope
+// alias resolves nowhere from namespace scope. A member's `params`
+// carry the implicit `this` first unless it is static
+// (`Function::is_static`), so the definition's list is compared
+// against the params after it.
+Function* Lowerer::pick_out_of_line_by_param_types(
+        Class* cls, const std::vector<Function*>& cands,
+        const std::vector<const Node*>& def_params) {
+    Scope* saved = current_scope_;
+    if (cls && cls->ast_back) {
+        if (Scope* cs = st_.scope_for(cls->ast_back)) current_scope_ = cs;
+    }
+    std::vector<TypePtr> want;
+    for (const Node* pd : def_params) {
+        if (pd->children.empty() || !pd->children[0]) break;
+        want.push_back(lower_param_type(*pd->children[0]));
+    }
+    current_scope_ = saved;
+    if (want.size() != def_params.size()) return nullptr;
+    Function* target = nullptr;
+    for (Function* m : cands) {
+        // The implicit object parameter exists iff the member is
+        // non-static — a property of the CANDIDATE, never read off a
+        // size difference (`int f(I); static int f(S*, I);` + `S::f(int)`
+        // would otherwise match both).
+        const std::size_t off = m->is_static ? 0 : 1;
+        if (m->params.size() != want.size() + off) continue;
+        bool same = true;
+        for (std::size_t k = 0; k < want.size(); ++k) {
+            if (!want[k] || m->params[k + off]->type != want[k]) {
+                same = false;
+                break;
+            }
+        }
+        if (!same) continue;
+        if (target) return nullptr;  // still ambiguous
+        target = m;
+    }
+    return target;
+}
+
+// #1922 — the loud exit of the out-of-line member route (the ctor /
+// dtor routes keep theirs silent for now — see the note at the ctor
+// tie). It fires ONLY where the program is provably ill-formed
+// ([class.mfct]/2, [dcl.meaning]/1): either the owner class IS found
+// and declares nothing of that name at all, or the qualifier is a path
+// of plain names that names nothing from the scope the definition is
+// written in. Every other unbound definition — a class cpplet has no
+// IR counterpart for (a class nested in an explicit specialisation), a
+// member declared through a function typedef (`FT f;`, no Function),
+// an operator, a signature the matching cannot decide — is cpplet's
+// own gap, and stays the silent skip it always was: an uncalled such
+// member must not turn a valid program into an error.
+bool Lowerer::out_of_line_unbound_is_ill_formed(const Node& name,
+                                                const Class* cls) {
+    if (name.kind != NodeKind::QualifiedName || name.children.size() < 2) {
+        return false;
+    }
+    const Node* last = name.children.back().get();
+    if (cls) {
+        if (!last || last->kind != NodeKind::NameRef || !cls->ast_back) {
+            return false;
+        }
+        const Scope* cs = st_.scope_for(cls->ast_back);
+        if (!cs || cs->kind != ScopeKind::Class) return false;
+        auto it = cs->by_name.find(last->text);
+        return it == cs->by_name.end() || it->second.empty();
+    }
+    LookupRequest req;
+    for (std::size_t i = 0; i + 1 < name.children.size(); ++i) {
+        const Node* c = name.children[i].get();
+        if (!c || c->kind != NodeKind::NameRef) return false;
+        req.path.push_back(c->text);
+    }
+    req.from_scope = collect_ns_scope_ ? collect_ns_scope_ : &st_.root();
+    req.kind = LookupKind::Ordinary;
+    apply_global_qualifier(st_, name, req);
+    return !lookup(st_, req).found_any();
+}
+
+void Lowerer::report_unbound_out_of_line(const Node& def,
+                                         const Node& name,
+                                         const Class* cls) {
+    std::string spelled;
+    if (name.kind == NodeKind::QualifiedName) {
+        for (std::size_t i = 0; i < name.children.size(); ++i) {
+            const Node* c = name.children[i].get();
+            if (i) spelled += "::";
+            spelled += (c && !c->text.empty()) ? std::string(c->text)
+                                               : std::string("<?>");
+        }
+    } else {
+        spelled = name.text.empty() ? std::string("<?>")
+                                    : std::string(name.text);
+    }
+    report_lowering_error(
+        diag_loc(def),
+        "out-of-line definition of '" + spelled
+            + "' does not bind to a member declaration of "
+            + (cls ? "'" + std::string(cls->name) + "'"
+                   : std::string("any known class"))
+            + "; its body would be dropped");
+}
+
 // Out-of-line destructor definition — `S::~S() { … }` at namespace
 // scope. The parser gives this its own node kind
 // (`OutOfLineDtorDef(Qualifier, NameRef, Block)`, see
@@ -2367,18 +2530,8 @@ void Lowerer::collect_out_of_line_destructor(const Node& n) {
     // of them. scope_builder nested this definition's own scope
     // inside the OWNER's class scope, so that link names the class
     // unambiguously and needs no lookup at all.
-    Class* cls = nullptr;
-    if (Scope* fn_scope = st_.scope_for(&n)) {
-        Scope* owner = fn_scope->parent;
-        // `owning_decl` is set on class scopes only.
-        if (owner && owner->owning_decl && owner->owning_decl->ast_node) {
-            auto it = class_ast_to_ir_.find(
-                NodeKey{owner->owning_decl->ast_node});
-            if (it != class_ast_to_ir_.end()) cls = it->second;
-        }
-    }
-    if (!cls) cls = class_for_qualifier(*class_n);
-    if (!cls) return;
+    Class* cls = out_of_line_owner_class(n, *class_n, nullptr);
+    if (!cls) return;  // #1922 audit: silent, see the ctor route
     // The in-class declaration produced exactly one dtor owned by
     // this class — dtors can't be overloaded, so no signature
     // matching is needed (unlike the ordinary out-of-line method
@@ -2423,18 +2576,8 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
     // lookup starts from the collect walk's scope — null at namespace
     // scope, which is where every out-of-line definition sits, so a
     // class declared inside a `namespace` was never found.
-    Class* cls = nullptr;
-    if (Scope* fn_scope = st_.scope_for(&n)) {
-        Scope* owner = fn_scope->parent;
-        // `owning_decl` is set on class scopes only.
-        if (owner && owner->owning_decl && owner->owning_decl->ast_node) {
-            auto it = class_ast_to_ir_.find(
-                NodeKey{owner->owning_decl->ast_node});
-            if (it != class_ast_to_ir_.end()) cls = it->second;
-        }
-    }
-    if (!cls) cls = class_for_qualifier(*class_n);
-    if (!cls) return;
+    Class* cls = out_of_line_owner_class(n, *class_n, name_n);
+    if (!cls) return;  // #1922 audit: silent, see the tie below
 
     std::vector<const Node*> def_params;
     for (const auto& pd : params_n->children) {
@@ -2455,34 +2598,17 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
         target = by_arity.front();
     } else if (!by_arity.empty()) {
         // A same-arity overload set — compare lowered parameter types.
-        // `TypePtr` is canonical, so pointer equality is type equality.
-        // Anchor at the owning class scope for the same reason
-        // `collect_one_constructor` does: a param spelled through a
-        // class-scope alias resolves nowhere from namespace scope.
-        Scope* saved = current_scope_;
-        if (cls->ast_back) {
-            if (Scope* cs = st_.scope_for(cls->ast_back)) current_scope_ = cs;
-        }
-        std::vector<TypePtr> want;
-        for (const Node* pd : def_params) {
-            if (pd->children.empty() || !pd->children[0]) break;
-            want.push_back(lower_param_type(*pd->children[0]));
-        }
-        current_scope_ = saved;
-        if (want.size() == def_params.size()) {
-            for (Function* m : by_arity) {
-                bool same = true;
-                for (std::size_t k = 0; k < want.size(); ++k) {
-                    if (m->params[k + 1]->type != want[k]) { same = false; break; }
-                }
-                if (!same) continue;
-                if (target) { target = nullptr; break; }  // still ambiguous
-                target = m;
-            }
-        }
+        target = pick_out_of_line_by_param_types(cls, by_arity, def_params);
     }
     // A tie leaves the body unbound rather than attaching it to the
     // wrong constructor.
+    // #1922 audit: this exit is still SILENT. Made loud, it fires
+    // on std/complex's three converting constructors defined out of
+    // line on the explicit specialisations (`complex<float>::
+    // complex(const complex<double>&)`, std/complex:151-153) — a
+    // pre-existing unbound body (a use reads a Placeholder) that
+    // would turn every `#include <complex>` into an error. Filed;
+    // arm this together with that fix.
     if (!target) return;
     fn_ast_to_ir_.emplace(NodeKey{&n}, target);
     // #1053 — `A::A() = default;`. The parser hands this over with the

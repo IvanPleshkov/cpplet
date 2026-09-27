@@ -1039,6 +1039,37 @@ private:
     // built in Phase A. Returns nullptr for shapes we don't handle
     // (deeper qualifier paths, classes with no IR counterpart).
     Class* class_for_qualifier(const Node& class_n);
+    // #1922 — the class an OUT-OF-LINE member definition belongs to
+    // (`int O::F::g() {…}`, `O::F::F() {…}`, `O::F::~F() {…}`), for
+    // every out-of-line route through ONE rule. `def` is the
+    // definition node; `class_n` the last qualifier component; `qn`
+    // the whole QualifiedName when there is one (null for the
+    // destructor's own node shape). The binding scope_builder already
+    // made is the authority: it nested the definition's Function scope
+    // in the OWNER's class scope, looking the qualifier path up from
+    // the scope the definition is WRITTEN in — so a nested class in a
+    // namespace, a same-named class elsewhere, an inline namespace and
+    // a using-directive all resolve exactly as the declaration did.
+    // Only when that link is absent does it look the path up itself,
+    // from the same place: the namespace the collect walk is inside.
+    Class* out_of_line_owner_class(const Node& def, const Node& class_n,
+                                   const Node* qn);
+    // #1922 — the member of `cands` whose LOWERED parameter types equal
+    // the out-of-line definition's; null on none / several. Shared by
+    // the constructor and the ordinary-member routes.
+    Function* pick_out_of_line_by_param_types(
+        Class* cls, const std::vector<Function*>& cands,
+        const std::vector<const Node*>& def_params);
+    // #1922 — the loud exit of the out-of-line member route, asked
+    // only when `out_of_line_unbound_is_ill_formed` holds.
+    void report_unbound_out_of_line(const Node& def, const Node& name,
+                                    const Class* cls);
+    // #1922 — true only where an unbound out-of-line member definition
+    // is PROVABLY ill-formed: the owner class declares nothing of that
+    // name, or the qualifier path names nothing. Every other unbound
+    // shape is cpplet's own gap and stays silent.
+    bool out_of_line_unbound_is_ill_formed(const Node& name,
+                                           const Class* cls);
 
     // =========================================================================
     // Implicit destructor synthesis. Every class needs a dtor Function

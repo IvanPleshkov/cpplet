@@ -1,0 +1,80 @@
+// #1922 — an out-of-line member of a class NESTED in another class,
+// defined INSIDE a namespace (`namespace n { int O::F::g() {…} }`),
+// silently lost its body: the lowering looked the qualifier up from the
+// GLOBAL scope, missed `n::O::F`, and the definition vanished through a
+// silent exit — the first call trapped `function 'g' has no body`.
+// The class is now bound through the scope link scope_builder already
+// made (the one lookup, from the scope the definition is written in).
+// Every shape below: clang 42.
+int g() { return 7; }                 // a global the member name shadows
+struct F { int g(); };                // a same-named class at global scope
+int F::g() { return 1; }
+
+namespace n {
+struct F { int g(); };                // and one in the namespace itself
+struct O {
+    struct F {
+        int v = 0;
+        F();
+        ~F();
+        int g();
+        static int s();
+        int c() const;
+        bool operator==(const F&) const;
+        using I = int;
+        int h(I);
+        int h(double);
+        struct G { int k(); };
+    };
+    struct B { virtual int w(); virtual ~B() {} };
+    struct D : B { int w() override; };
+    int run();
+};
+int F::g() { return 2; }
+int dtor_runs = 0;
+O::F::F() : v(40) {}
+O::F::~F() { ++dtor_runs; }
+int O::F::g() { return v + 2; }
+int O::F::s() { return 5; }
+int O::F::c() const { return v; }
+bool O::F::operator==(const F& o) const { return v == o.v; }
+int O::F::h(int) { return 10; }
+int O::F::h(double) { return 20; }
+int O::F::G::k() { return 3; }
+int O::B::w() { return 1; }
+int O::D::w() { return 9; }
+int O::run() { F f; return f.g(); }
+namespace m { struct P { struct Q { int q(); }; }; int P::Q::q() { return 6; } }
+inline namespace v1 { struct R { struct S { int t(); }; }; }
+int R::S::t() { return 8; }
+}  // namespace n
+
+int main() {
+    n::O o;
+    if (o.run() != 42) return 50;
+    if (g() != 7) return 51;
+    F top;
+    if (top.g() != 1) return 52;
+    n::F nf;
+    if (nf.g() != 2) return 53;
+    {
+        n::O::F a, b;
+        if (n::O::F::s() != 5) return 54;
+        if (a.c() != 40) return 55;
+        if (!(a == b)) return 56;
+        b.v = 1;
+        if (a == b) return 57;
+        if (a.h(1) != 10 || a.h(1.0) != 20) return 58;
+    }
+    if (n::dtor_runs != 3) return 59;   // o.run's f + a + b
+    n::O::F::G gg;
+    if (gg.k() != 3) return 60;
+    n::O::D d;
+    n::O::B& br = d;
+    if (br.w() != 9) return 61;
+    n::m::P::Q q;
+    if (q.q() != 6) return 62;
+    n::R::S rs;
+    if (rs.t() != 8) return 63;
+    return 42;
+}

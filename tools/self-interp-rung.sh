@@ -1,5 +1,5 @@
 #!/bin/bash
-# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate> [outdir]
+# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower> [outdir]
 #
 # Execution ladder: run ONE of cpplet's own modules under cpplet's own CPS
 # interpreter.  Each rung is a small driver program (tools/self-interp/probes/)
@@ -20,6 +20,13 @@
 # Times on an idle machine, 2026-08-26: p1/p2 ~1s, p3/p6/p7 ~7-8s,
 # p4/p5 ~18-20s, parser ~270s (traced or not); scopes is the parser's TU set
 # plus the semantics front's link closure, so expect several times that.
+# lower (2026-09-27, Mac, 157 TUs): ~5 min. It traps on main with
+# "function 'close_around' has no body" — lower_collect.cpp binds an
+# out-of-line definition of a NESTED class's member written inside a
+# namespace (`int O::F::g() {}` in `namespace n`, lower_byval.cpp's
+# `Lowerer::FullExprFrame::*`) by a qualifier lookup from the GLOBAL
+# scope, so the body is dropped silently; with that lookup started
+# from the namespace the rung passes (rc=42, 263 s).
 
 set -u
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -177,7 +184,44 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/resolve_auto.cpp
              src/semantics/bind_capture_types.cpp
              src/semantics/lower_lambdas.cpp) ;;
-*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate> [outdir]" >&2; exit 2 ;;
+# The lowering segment (AST -> Tree IR): the instantiate rung's TU set
+# with src/ir/*.cpp in place of its two ir TUs (ir.cpp, callable_select.cpp
+# are in the glob). The HOST link of the probe against exactly this set
+# resolves every symbol (2026-09-27).
+lower)  probe=$probes/lower_tree_ir.cpp
+        tus=(src/parser/*.cpp
+             src/parser/rules/*.cpp
+             src/semantics/adl.cpp
+             src/semantics/aggregate.cpp
+             src/semantics/canonical_name.cpp
+             src/semantics/constraint.cpp
+             src/semantics/declaration.cpp
+             src/semantics/deduce.cpp
+             src/semantics/fold_constants.cpp
+             src/semantics/fold_variable_templates.cpp
+             src/semantics/instantiate.cpp
+             src/semantics/intrinsics.cpp
+             src/semantics/lookup.cpp
+             src/semantics/merge_out_of_line_template_members.cpp
+             src/semantics/object_class.cpp
+             src/semantics/overload.cpp
+             src/semantics/resolver.cpp
+             src/semantics/scope.cpp
+             src/semantics/scope_builder.cpp
+             src/semantics/specialize.cpp
+             src/semantics/substitute.cpp
+             src/semantics/symbol_table.cpp
+             src/ir/*.cpp
+             src/diagnostics/diagnostics.cpp
+             src/lexer/token_lexer.cpp
+             src/lexer/named_character_table.cpp
+             src/lexer/named_character_table_data.cpp
+             src/semantics/key_id.cpp
+             src/semantics/abbreviated_templates.cpp
+             src/semantics/resolve_auto.cpp
+             src/semantics/bind_capture_types.cpp
+             src/semantics/lower_lambdas.cpp) ;;
+*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower> [outdir]" >&2; exit 2 ;;
 esac
 
 [ -x ./cpplet ] || { echo "no ./cpplet — run make first" >&2; exit 2; }

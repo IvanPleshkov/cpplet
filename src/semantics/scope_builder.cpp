@@ -548,6 +548,53 @@ Scope* scope_for_path(SymbolTable& st, std::vector<std::string_view> path,
             return d->introduced_scope;
         }
     }
+    // #1922 — the LAST component names a typedef / alias of a class
+    // (`typedef struct { int g(); } T; int T::g() {…}`, a class-scope
+    // `using FF = F; int O::FF::g() {…}`): [class.mfct]/[dcl.meaning]
+    // qualify through the class the alias denotes. An alias introduces
+    // no scope, so peel it through the ONE alias-target predicate and
+    // look its target up from the scope the alias is declared in. A
+    // chain of aliases is followed, bounded; a target that is not a
+    // path of plain names (a TemplateId, a builtin) stays null.
+    for (const Declaration* d : res.candidates) {
+        for (int hops = 0; d && hops < 8; ++hops) {
+            if (d->kind != DeclKind::Type || !d->ast_node
+                || !d->owning_scope) {
+                break;
+            }
+            const Node* tgt = ast_helpers::alias_target_of(*d->ast_node);
+            if (!tgt) break;
+            std::vector<std::string_view> tpath;
+            if (tgt->kind == NodeKind::NameRef) {
+                tpath.push_back(tgt->text);
+            } else if (tgt->kind == NodeKind::QualifiedName) {
+                for (const auto& c : tgt->children) {
+                    if (!c || c->kind != NodeKind::NameRef) {
+                        tpath.clear();
+                        break;
+                    }
+                    tpath.push_back(c->text);
+                }
+            }
+            if (tpath.empty()) break;
+            LookupRequest treq;
+            treq.path = std::move(tpath);
+            treq.from_scope = d->owning_scope;
+            treq.kind = LookupKind::Ordinary;
+            apply_global_qualifier(st, *tgt, treq);
+            LookupResult tres = lookup(st, treq);
+            if (!tres.found_any() || tres.is_ambiguous) break;
+            const Declaration* next = nullptr;
+            for (const Declaration* t : tres.candidates) {
+                if (t && t->kind == DeclKind::Type) {
+                    if (t->introduced_scope) return t->introduced_scope;
+                    if (!next) next = t;
+                }
+            }
+            if (next == d) break;
+            d = next;
+        }
+    }
     return nullptr;
 }
 
