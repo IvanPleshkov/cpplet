@@ -1107,9 +1107,26 @@ bool try_match_spec_list(SymbolTable& st,
         // int IntegerLit would bind a `char` parameter as `int`); a
         // SUFFIXED integer literal (`1u`, `type_modifiers != 0`) is
         // still reduced to its bare value for the match.
-        const bool bare_literal =
-            semantics::is_template_arg_literal(a)
-            && !(a.kind == NodeKind::IntegerLit && a.type_modifiers != 0);
+        //
+        // w11-r2 - that reduction is done HERE, as a bare copy of the
+        // value, not by re-folding: the folder types its result
+        // (`make_int_lit` stamps `u` / `l`), so re-folding `0L` gave
+        // `0L` again - a "reduction" that never changed the node. Each
+        // failed match then hopped to `kArgReductionBackstop`, and a
+        // recursive trait whose base case is a literal pattern
+        // (`__static_gcd<A, 0>` over `intmax_t`) multiplied the hops
+        // per level: std/chrono's `ratio` arithmetic never finished.
+        if (a.kind == NodeKind::IntegerLit && a.type_modifiers != 0) {
+            auto bare = std::make_unique<Node>();
+            bare->kind = NodeKind::IntegerLit;
+            bare->int_value = a.int_value;
+            bare->start_loc = a.start_loc;
+            bare->end_loc = a.end_loc;
+            const Node* raw = bare.get();
+            out.mapping_storage.push_back(std::move(bare));
+            return raw;
+        }
+        const bool bare_literal = semantics::is_template_arg_literal(a);
         if (!bare_literal) {
             if (NodePtr folded = semantics::try_fold_constant(a)) {
                 const Node* raw = folded.get();
@@ -1464,6 +1481,19 @@ const Declaration* class_template_primary(const Node& head) {
     return class_template_primary_of(head);
 }
 
+// w11-r2 — a matched specialisation's own non-type parameters carry
+// their declared types into its body ([temp.arg.nontype]/2), exactly as
+// the primary's do (`stamp_nttp_arguments`, instantiate.cpp): `N` of
+// `template<long N> struct P<N, int>` bound to `2147483647` is a `long`.
+static void stamp_spec_nttp_arguments(SpecMatch& m) {
+    const Node* td = m.spec ? m.spec->template_decl_node : nullptr;
+    if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()) {
+        return;
+    }
+    stamp_nttp_arguments({td->children[0].get()}, m.spec_mapping,
+                         m.mapping_storage, &m.spec_pack_mapping);
+}
+
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args) {
@@ -1494,6 +1524,7 @@ SpecMatch select_specialization(SymbolTable& st,
         out.spec_mapping = std::move(matches.front().match.spec_mapping);
         out.spec_pack_mapping = std::move(matches.front().match.spec_pack_mapping);
         out.mapping_storage = std::move(matches.front().match.mapping_storage);
+        stamp_spec_nttp_arguments(out);
         return out;
     }
 
@@ -1549,5 +1580,6 @@ SpecMatch select_specialization(SymbolTable& st,
     out.spec_mapping = std::move(matches[winner].match.spec_mapping);
     out.spec_pack_mapping = std::move(matches[winner].match.spec_pack_mapping);
     out.mapping_storage = std::move(matches[winner].match.mapping_storage);
+    stamp_spec_nttp_arguments(out);
     return out;
 }

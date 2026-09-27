@@ -741,6 +741,9 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
             }
         }
     }
+    // w11-r2 — the inlined body sees each non-type parameter typed as
+    // declared ([temp.arg.nontype]/2); only a caller that owns storage.
+    if (out_owned) stamp_nttp_arguments({&params}, out, *out_owned, out_packs);
     return true;
 }
 
@@ -852,6 +855,14 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             && !args.children.empty()
             && args.children.back()) {
             NodePtr copy = deep_copy(*args.children.back());
+            // w11-r2 — `integral_constant<T, v>::value` is a `T`
+            // ([temp.arg.nontype]/2 converts `v` to the parameter type
+            // `T`): `integral_constant<long, 2147483647>::value + 1`
+            // must not wrap as an `int`.
+            if (nm == "integral_constant" && args.children.size() == 2
+                && args.children[0]) {
+                stamp_literal_as_type(*copy, *args.children[0]);
+            }
             copy->start_loc = loc_from.start_loc;
             copy->end_loc = loc_from.end_loc;
             return copy;

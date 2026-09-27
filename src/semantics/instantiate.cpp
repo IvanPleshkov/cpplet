@@ -1901,6 +1901,16 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
             }
         }
     }
+    // w11-r2 — the member's initialiser is a BODY: its non-type
+    // parameters carry their declared types (`stamp_nttp_arguments`).
+    {
+        const Node* td = body_decl ? body_decl->template_decl_node : nullptr;
+        if (!td && primary) td = primary->template_decl_node;
+        if (td && td->kind == NodeKind::TemplateDecl && !td->children.empty()) {
+            stamp_nttp_arguments({td->children[0].get()}, mapping,
+                                 mapping_storage, &pack_mapping);
+        }
+    }
     return reduce_member_in_class_body(qname, leaf, body_decl,
                                        /*plain_body=*/false, mapping,
                                        pack_mapping, st);
@@ -3391,6 +3401,92 @@ NodePtr synth_template_id(const Node& template_decl,
 }
 
 }  // namespace
+
+// w11-r2 — [temp.arg.nontype]/2: the value a non-type parameter stands
+// for in a substituted BODY is a converted constant expression of the
+// PARAMETER's type. An integer-literal argument is filed as written
+// (`S<2147483647>` for `template<long N>`) and a literal is typed by its
+// suffix and value, so without this the body's `N + 1` read an `int`
+// and wrapped — in the folder and in the IR alike. Rebinds every
+// non-type parameter of `param_lists` (first list wins on a name) whose
+// argument is an IntegerLit to a copy stamped with the parameter's type
+// (fold_constants.cpp `stamp_literal_as_type`), owned by `storage`; an
+// argument of any other folding shape (w11-r3: CharLit, BoolLit,
+// enumerator, constexpr name) is folded first, for an int-or-wider
+// parameter (`fold_nttp_argument_as_type`). A
+// parameter typed by an earlier type parameter (`template<class T, T
+// v>`) reads that parameter's argument from the same mapping. BODY
+// mappings only: the key speller reads a literal's value, never its
+// suffix, and every caller spells its key before calling this.
+// w11-r4: the elements of a non-type template PACK (`template<long...
+// Ns>`) live in `packs`, not in `mapping`; each element is folded and
+// stamped exactly as a scalar argument is (the element type is the pack
+// parameter's declared type, `T` of `template<class T, T... vs>` read
+// from `mapping`), so `(Ns + ... + 0xFFFFFFFFu)` over a `unsigned long`
+// pack does not wrap at 32 bits.
+namespace {
+NodePtr stamp_one_nttp_argument(const Node& arg, const Node& type) {
+    if (arg.kind == NodeKind::IntegerLit) {
+        NodePtr lit = deep_copy(arg);
+        if (!semantics::stamp_literal_as_type(*lit, type)) return nullptr;
+        return lit;
+    }
+    // w11-r3: a CharLit / BoolLit / enumerator / constexpr argument
+    // folds to its value first, then is stamped.
+    return semantics::fold_nttp_argument_as_type(arg, type);
+}
+}  // namespace
+
+void stamp_nttp_arguments(const std::vector<const Node*>& param_lists,
+                          SubstitutionMap& mapping,
+                          std::vector<NodePtr>& storage,
+                          SubstitutionPackMap* packs) {
+    std::unordered_set<std::string_view> seen;
+    for (const Node* params : param_lists) {
+        if (!params || params->kind != NodeKind::TemplateParamList) continue;
+        for (const auto& tp : params->children) {
+            if (!tp || tp->kind != NodeKind::TemplateNonTypeParam
+                || tp->children.size() < 2 || !tp->children[0]
+                || !tp->children[1]
+                || tp->children[1]->kind != NodeKind::NameRef) {
+                continue;
+            }
+            const std::string_view nm = tp->children[1]->text;
+            if (!seen.insert(nm).second) continue;
+            const Node* type = ast_helpers::peel_cv(tp->children[0].get());
+            if (type && type->kind == NodeKind::NameRef) {
+                auto tit = mapping.find(type->text);
+                if (tit != mapping.end() && tit->second) {
+                    type = tit->second;
+                } else if (packs && packs->count(type->text)) {
+                    // `template<class... Ts, Ts... vs>`: a per-element
+                    // type; not rebound here.
+                    continue;
+                }
+            }
+            if (!type) continue;
+            auto it = mapping.find(nm);
+            if (it != mapping.end() && it->second) {
+                NodePtr lit = stamp_one_nttp_argument(*it->second, *type);
+                if (!lit) continue;
+                storage.push_back(std::move(lit));
+                it->second = storage.back().get();
+                continue;
+            }
+            if (!packs || !tp->is_pack) continue;
+            auto pit = packs->find(nm);
+            if (pit == packs->end()) continue;
+            for (const Node*& elem : pit->second) {
+                if (!elem) continue;
+                NodePtr lit = stamp_one_nttp_argument(*elem, *type);
+                if (!lit) continue;
+                storage.push_back(std::move(lit));
+                elem = storage.back().get();
+            }
+        }
+    }
+}
+
 
 // #854 / #1201 — THE predicate. "Would filing this request produce a
 // registry key that still names an unbound template parameter?"
@@ -7523,6 +7619,35 @@ Instance* materialize_one(const Node& template_decl,
         reduced_mapping[kv.first] = v;
     }
     effective_mapping = std::move(reduced_mapping);
+    // w11-r2 — [temp.arg.nontype]/2: the value a non-type parameter
+    // stands for in the BODY is a converted constant expression of the
+    // PARAMETER's type. An integer-literal argument is filed as written
+    // (`S<2147483647>` for `template<long N>`) and a literal is typed
+    // by its suffix and value, so the body's `N + 1` read an `int` and
+    // wrapped — in the folder and in the IR alike. The body gets a copy
+    // stamped with the parameter's type; the KEY is untouched (the
+    // speller reads a literal's value only, and the key was spelled
+    // above). Parameter lists: the matched partial specialisation's (or
+    // the primary's) and, for a member template, the enclosing class
+    // template's; a parameter typed by an earlier type parameter
+    // (`template<class T, T v>`) reads that parameter's argument.
+    {
+        std::vector<const Node*> param_lists;
+        auto add_list = [&](const Node* td) {
+            if (td && td->kind == NodeKind::TemplateDecl
+                && !td->children.empty() && td->children[0]
+                && td->children[0]->kind == NodeKind::TemplateParamList) {
+                param_lists.push_back(td->children[0].get());
+            }
+        };
+        if (spec_match.spec) add_list(spec_match.spec->template_decl_node);
+        else add_list(&template_decl);
+        if (outer_class_inst && outer_class_inst->specialization_of) {
+            add_list(outer_class_inst->specialization_of->template_decl_node);
+        }
+        stamp_nttp_arguments(param_lists, effective_mapping,
+                             mapping_reduced_storage, &combined_pack);
+    }
 
     SubstitutionResult sub_result =
         substitute(*local_body, effective_mapping, combined_pack,

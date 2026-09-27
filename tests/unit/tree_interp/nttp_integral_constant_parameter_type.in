@@ -1,0 +1,18 @@
+// w11-r2 — `std::integral_constant<T, v>::value` is a `T`
+// ([temp.arg.nontype]/2 converts `v` to `T`); the variable-template
+// fold's `integral_constant` short cut copied `v` as written, so a
+// 64-bit `T` with an int-sized `v` wrapped at 32 bits.
+#include <type_traits>
+static_assert(std::integral_constant<long, 2147483647>::value + 1 > 0);
+enum {
+    r1 = (std::integral_constant<unsigned long, 1>::value + 0xFFFFFFFFu)
+             > 0xFFFFFFFFu ? 1 : 0,
+    r2 = (std::integral_constant<long, 2147483647>::value + 1 > 0) ? 1 : 0,
+};
+int main() {
+    if (r1 != 1) return 50;   // unsigned long + unsigned int
+    if (r2 != 1) return 51;   // long + int
+    if (std::integral_constant<long long, 2147483647>::value * 2
+        != 4294967294LL) return 52;   // run time
+    return 42;
+}

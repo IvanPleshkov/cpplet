@@ -36,12 +36,78 @@ namespace {
 // ordered (a `partial_ordering` initializer's second element). It only
 // ever reaches a comparison with literal 0 ([cmp.categories.pre]/3);
 // nothing else consumes it, so it never folds to a literal itself.
+//
+// #1839 — an `Int` carries its TYPE after the integral promotions
+// ([conv.prom]): one of the four widths / signednesses an integral
+// prvalue can have once promoted on this LP64 target (`int`, `unsigned
+// int`, a 64-bit signed `long` / `long long`, a 64-bit unsigned
+// `unsigned long` / `unsigned long long` / `size_t`). `int_val` holds
+// the value NORMALISED to that type: an `I32` value sign-extended, a
+// `U32` value zero-extended, a `U64` value as its bit pattern (so
+// `~0ull` is stored as -1 and READ as 2^64-1 — never compare two
+// `int_val`s without `common_type`). The usual arithmetic conversions
+// ([expr.arith.conv]) pick the operation's type, so `~0u > 1u` is
+// true, `-1 < 1u` false and `0u - 1u` wraps at 32 bits. `I64` is also
+// the default of a value whose source type was never recorded, which
+// is exactly the pre-#1839 signed-int64 model.
+enum class IntTy : std::uint8_t { I32, U32, I64, U64 };
+
 struct FoldedValue {
     enum Kind { None, Int, Bool, Ordering };
     Kind kind = None;
     std::int64_t int_val = 0;
     bool bool_val = false;
+    IntTy ity = IntTy::I64;
 };
+
+constexpr bool ity_unsigned(IntTy t) {
+    return t == IntTy::U32 || t == IntTy::U64;
+}
+constexpr unsigned ity_bits(IntTy t) {
+    return (t == IntTy::I32 || t == IntTy::U32) ? 32 : 64;
+}
+
+// `v` converted to `t` ([conv.integral]/3: modulo 2^N).
+std::int64_t normalise_to(std::int64_t v, IntTy t) {
+    switch (t) {
+        case IntTy::I32:
+            return static_cast<std::int64_t>(static_cast<std::int32_t>(
+                static_cast<std::uint32_t>(static_cast<std::uint64_t>(v))));
+        case IntTy::U32:
+            return static_cast<std::int64_t>(
+                static_cast<std::uint32_t>(static_cast<std::uint64_t>(v)));
+        default:
+            return v;
+    }
+}
+
+FoldedValue int_of(std::int64_t v, IntTy t) {
+    FoldedValue r;
+    r.kind = FoldedValue::Int;
+    r.int_val = normalise_to(v, t);
+    r.ity = t;
+    return r;
+}
+
+// [expr.arith.conv]/1.5 over two PROMOTED operand types: the same
+// signedness takes the wider; an unsigned operand of rank >= the
+// signed one's wins; otherwise the signed (wider) type holds every
+// value of the unsigned one (`long` vs `unsigned int`).
+IntTy common_type(IntTy a, IntTy b) {
+    if (a == b) return a;
+    const bool ua = ity_unsigned(a), ub = ity_unsigned(b);
+    const unsigned wa = ity_bits(a), wb = ity_bits(b);
+    if (ua == ub) return wa >= wb ? a : b;
+    const IntTy u = ua ? a : b, s = ua ? b : a;
+    return ity_bits(u) >= ity_bits(s) ? u : s;
+}
+
+// A bool used as an integer promotes to `int` ([conv.prom]/6).
+FoldedValue bool_as_int(bool b) { return int_of(b ? 1 : 0, IntTy::I32); }
+
+// Defined next to the cast leg below.
+IntTy promoted_ity(const Node& t);
+std::int64_t narrow_to_builtin(std::int64_t v, const Node& t);
 
 // Which enumerators the NAME leg folds. The KEY spelling
 // (`try_fold_constant`, run on template arguments) folds only an
@@ -158,89 +224,6 @@ FoldedValue compare_category_with_zero(PunctuatorId op,
     }
 }
 
-// #1683 r2 — is `e` (an operand of a built-in `<=>` the folder is about
-// to order) PROVABLY of a signed integral type after the integral
-// promotions, so its `int64_t` fold is its value? Syntactic and
-// one-sided: a literal without the `u` suffix that `int` holds, a
-// character / boolean literal, an enumerator whose promoted type (the
-// ONE `enum_underlying_type` answer) is a signed builtin, a variable or
-// parameter declared with a signed builtin type, and the operators over
-// those whose result keeps the operands' type (or is `bool`). Anything
-// else — an unsigned literal, `sizeof`, a cast, `auto`, an alias-typed
-// name, a call — is not proven, and the caller declines.
-bool signed_builtin_type(const Node* ty) {
-    while (ty && ty->kind == NodeKind::QualifiedType && !ty->children.empty()) {
-        ty = ty->children[0].get();
-    }
-    if (!ty || ty->kind != NodeKind::BuiltinType) return false;
-    if (ty->type_modifiers & kTypeModUnsigned) return false;
-    switch (ty->keyword_id) {
-        case KeywordId::Int: case KeywordId::Long: case KeywordId::Short:
-        case KeywordId::Char: case KeywordId::Bool:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool provably_signed_operand(const Node& e, int depth = 0) {
-    if (depth > 64) return false;
-    auto kid = [&](std::size_t i) {
-        return i < e.children.size() && e.children[i]
-            && provably_signed_operand(*e.children[i], depth + 1);
-    };
-    switch (e.kind) {
-        case NodeKind::IntegerLit:
-            return (e.type_modifiers & kTypeModUnsigned) == 0
-                && e.int_value >= 0
-                && e.int_value <= std::int64_t{2147483647};
-        case NodeKind::CharLit:
-        case NodeKind::BoolLit:
-            return true;
-        case NodeKind::ParenExpr:
-            return kid(0);
-        case NodeKind::UnaryOp:
-            if (e.punct_id == PunctuatorId::LogicalNot) return true;
-            return kid(0);
-        case NodeKind::BinaryOp:
-            switch (e.punct_id) {
-                case PunctuatorId::Less: case PunctuatorId::Greater:
-                case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
-                case PunctuatorId::Equal: case PunctuatorId::NotEqual:
-                case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
-                    return true;   // `bool`
-                case PunctuatorId::Spaceship:
-                    return false;  // a category, not an integer
-                default:
-                    return kid(0) && kid(1);
-            }
-        case NodeKind::TernaryExpr:
-            return kid(1) && kid(2);
-        case NodeKind::NameRef:
-        case NodeKind::QualifiedName: {
-            const Declaration* d = e.resolved_decl;
-            if (!d && e.kind == NodeKind::QualifiedName && !e.children.empty()
-                && e.children.back()) {
-                d = e.children.back()->resolved_decl;
-            }
-            if (!d) return false;
-            if (d->kind == DeclKind::Enumerator) {
-                if (!d->enum_decl_node) return false;
-                NodePtr storage;
-                return signed_builtin_type(
-                    enum_underlying_type(*d->enum_decl_node, storage));
-            }
-            if (d->kind == DeclKind::Variable && d->ast_node
-                && !d->ast_node->children.empty()) {
-                return signed_builtin_type(d->ast_node->children[0].get());
-            }
-            return false;
-        }
-        default:
-            return false;
-    }
-}
-
 FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
                           const FoldedValue& r) {
     // #1683 — `c OP 0` / `0 OP c` for a category value `c`. The other
@@ -254,44 +237,96 @@ FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
         && l.int_val == 0) {
         return compare_category_with_zero(expr.punct_id, r, false);
     }
+    // #1833 — a `bool` operand next to an integer (`bool(300) == 1`,
+    // `true + 1`) is promoted to `int` ([conv.prom]/6); `&&` / `||`
+    // convert both operands to `bool` instead ([expr.log.and]/1).
+    const bool logical = expr.punct_id == PunctuatorId::LogicalAnd
+        || expr.punct_id == PunctuatorId::LogicalOr;
+    if ((l.kind == FoldedValue::Int || l.kind == FoldedValue::Bool)
+        && (r.kind == FoldedValue::Int || r.kind == FoldedValue::Bool)
+        && (l.kind != r.kind || (logical && l.kind == FoldedValue::Int))) {
+        if (logical) {
+            const bool lb = l.kind == FoldedValue::Bool ? l.bool_val
+                                                        : l.int_val != 0;
+            const bool rb = r.kind == FoldedValue::Bool ? r.bool_val
+                                                        : r.int_val != 0;
+            return {FoldedValue::Bool, 0,
+                    expr.punct_id == PunctuatorId::LogicalAnd ? (lb && rb)
+                                                              : (lb || rb)};
+        }
+        return eval_binary(
+            expr, l.kind == FoldedValue::Bool ? bool_as_int(l.bool_val) : l,
+            r.kind == FoldedValue::Bool ? bool_as_int(r.bool_val) : r);
+    }
     if (l.kind == FoldedValue::Int && r.kind == FoldedValue::Int) {
-        const std::int64_t li = l.int_val;
-        const std::int64_t ri = r.int_val;
+        // #1839 — shifts: the result has the PROMOTED LEFT operand's
+        // type ([expr.shift]/1); a negative count or one not below the
+        // width is undefined, so no value.
+        if (expr.punct_id == PunctuatorId::LeftShift
+            || expr.punct_id == PunctuatorId::RightShift) {
+            const IntTy t = l.ity;
+            const bool bad_count =
+                ity_unsigned(r.ity)
+                    ? static_cast<std::uint64_t>(r.int_val) >= ity_bits(t)
+                    : (r.int_val < 0 || r.int_val >= ity_bits(t));
+            if (bad_count) return {};
+            const unsigned n = static_cast<unsigned>(r.int_val);
+            const std::uint64_t lu = static_cast<std::uint64_t>(l.int_val);
+            if (expr.punct_id == PunctuatorId::LeftShift) {
+                return int_of(static_cast<std::int64_t>(lu << n), t);
+            }
+            if (ity_unsigned(t)) {
+                return int_of(static_cast<std::int64_t>(lu >> n), t);
+            }
+            return int_of(l.int_val >> n, t);
+        }
+        // Every other operator: both operands converted to the common
+        // type ([expr.arith.conv]); the operation is done modulo 2^N
+        // (exact for an unsigned type; for a signed one a well-formed
+        // constant expression never overflows).
+        const IntTy t = common_type(l.ity, r.ity);
+        const std::int64_t li = normalise_to(l.int_val, t);
+        const std::int64_t ri = normalise_to(r.int_val, t);
+        const std::uint64_t lu = static_cast<std::uint64_t>(li);
+        const std::uint64_t ru = static_cast<std::uint64_t>(ri);
+        const bool uns = ity_unsigned(t);
+        auto wrap = [&](std::uint64_t v) {
+            return int_of(static_cast<std::int64_t>(v), t);
+        };
+        const int ord = uns ? (lu < ru ? -1 : (lu > ru ? 1 : 0))
+                            : (li < ri ? -1 : (li > ri ? 1 : 0));
         switch (expr.punct_id) {
-            case PunctuatorId::Plus:
-                return {FoldedValue::Int, li + ri, false};
-            case PunctuatorId::Minus:
-                return {FoldedValue::Int, li - ri, false};
-            case PunctuatorId::Star:
-                return {FoldedValue::Int, li * ri, false};
+            case PunctuatorId::Plus:  return wrap(lu + ru);
+            case PunctuatorId::Minus: return wrap(lu - ru);
+            case PunctuatorId::Star:  return wrap(lu * ru);
             case PunctuatorId::Slash:
                 if (ri == 0) return {};
-                return {FoldedValue::Int, li / ri, false};
+                if (uns) return wrap(lu / ru);
+                if (li == std::numeric_limits<std::int64_t>::min()
+                    && ri == -1) {
+                    return {};
+                }
+                return int_of(li / ri, t);
             case PunctuatorId::Percent:
                 if (ri == 0) return {};
-                return {FoldedValue::Int, li % ri, false};
+                if (uns) return wrap(lu % ru);
+                if (ri == -1) return int_of(0, t);
+                return int_of(li % ri, t);
             case PunctuatorId::Less:
-                return {FoldedValue::Bool, 0, li <  ri};
+                return {FoldedValue::Bool, 0, ord < 0};
             case PunctuatorId::LessEqual:
-                return {FoldedValue::Bool, 0, li <= ri};
+                return {FoldedValue::Bool, 0, ord <= 0};
             case PunctuatorId::Greater:
-                return {FoldedValue::Bool, 0, li >  ri};
+                return {FoldedValue::Bool, 0, ord > 0};
             case PunctuatorId::GreaterEqual:
-                return {FoldedValue::Bool, 0, li >= ri};
+                return {FoldedValue::Bool, 0, ord >= 0};
             case PunctuatorId::Equal:
-                return {FoldedValue::Bool, 0, li == ri};
+                return {FoldedValue::Bool, 0, ord == 0};
             case PunctuatorId::NotEqual:
-                return {FoldedValue::Bool, 0, li != ri};
-            case PunctuatorId::Amp:
-                return {FoldedValue::Int, li & ri, false};
-            case PunctuatorId::Pipe:
-                return {FoldedValue::Int, li | ri, false};
-            case PunctuatorId::Caret:
-                return {FoldedValue::Int, li ^ ri, false};
-            case PunctuatorId::LeftShift:
-                return {FoldedValue::Int, li << ri, false};
-            case PunctuatorId::RightShift:
-                return {FoldedValue::Int, li >> ri, false};
+                return {FoldedValue::Bool, 0, ord != 0};
+            case PunctuatorId::Amp:   return wrap(lu & ru);
+            case PunctuatorId::Pipe:  return wrap(lu | ru);
+            case PunctuatorId::Caret: return wrap(lu ^ ru);
             default:
                 return {};
         }
@@ -315,11 +350,16 @@ FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
 
 FoldedValue eval_unary(const Node& expr, const FoldedValue& o) {
     if (o.kind == FoldedValue::Int) {
+        // #1839 — in the operand's (promoted) type: `-1u` and `~0u` are
+        // 4294967295, not -1.
+        const std::uint64_t u = static_cast<std::uint64_t>(o.int_val);
         switch (expr.punct_id) {
+            case PunctuatorId::Plus:
+                return o;
             case PunctuatorId::Minus:
-                return {FoldedValue::Int, -o.int_val, false};
+                return int_of(static_cast<std::int64_t>(0 - u), o.ity);
             case PunctuatorId::Tilde:
-                return {FoldedValue::Int, ~o.int_val, false};
+                return int_of(static_cast<std::int64_t>(~u), o.ity);
             case PunctuatorId::LogicalNot:
                 return {FoldedValue::Bool, 0, o.int_val == 0};
             default:
@@ -356,7 +396,11 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx);
 FoldedValue eval_char_literal(const Node& lit) {
     if (!lit.ud_suffix.empty()) return {};
     const std::string_view t = lit.text;
-    if (t.empty()) return {FoldedValue::Int, 0, false};
+    // #1839 — `char32_t` promotes to `unsigned int`, every other
+    // character type of this target to `int` ([conv.prom]/2).
+    const IntTy ct = lit.keyword_id == KeywordId::Char32T ? IntTy::U32
+                                                          : IntTy::I32;
+    if (t.empty()) return int_of(0, ct);
     const unsigned char unit = static_cast<unsigned char>(t[0]);
     if (unit >= 0x80) return {};
     for (std::size_t i = 1; i < t.size(); ++i) {
@@ -367,7 +411,7 @@ FoldedValue eval_char_literal(const Node& lit) {
                          || lit.keyword_id == KeywordId::Char8T)) {
         return {};   // a one-byte unit cannot carry more bytes
     }
-    return {FoldedValue::Int, static_cast<std::int64_t>(unit), false};
+    return int_of(static_cast<std::int64_t>(unit), ct);
 }
 
 const Node* enumerator_init(const Node& e) {
@@ -420,15 +464,36 @@ std::vector<FoldedValue> fold_enumerator_list(
             ctx.sibling_vals = &vals;
             ctx.declared = k;
             v = eval(*init, depth + 1, ctx);
-            if (v.kind == FoldedValue::Bool) {
-                v = {FoldedValue::Int, v.bool_val ? 1 : 0, false};
-            }
+            if (v.kind == FoldedValue::Bool) v = bool_as_int(v.bool_val);
         } else if (k == 0) {
-            v = {FoldedValue::Int, 0, false};
-        } else if (vals[k - 1].kind == FoldedValue::Int
-                   && vals[k - 1].int_val
-                          != std::numeric_limits<std::int64_t>::max()) {
-            v = {FoldedValue::Int, vals[k - 1].int_val + 1, false};
+            v = int_of(0, IntTy::I32);
+        } else if (vals[k - 1].kind == FoldedValue::Int) {
+            // #1839 — [dcl.enum]/5: the predecessor's type, unless the
+            // incremented value does not fit it (then a wider type that
+            // does); no successor of the widest type's maximum.
+            const FoldedValue& p = vals[k - 1];
+            switch (p.ity) {
+                case IntTy::I32:
+                    v = p.int_val == 2147483647LL
+                            ? int_of(p.int_val + 1, IntTy::I64)
+                            : int_of(p.int_val + 1, IntTy::I32);
+                    break;
+                case IntTy::U32:
+                    v = p.int_val == 4294967295LL
+                            ? int_of(p.int_val + 1, IntTy::I64)
+                            : int_of(p.int_val + 1, IntTy::U32);
+                    break;
+                case IntTy::I64:
+                    if (p.int_val == std::numeric_limits<std::int64_t>::max()) {
+                        break;
+                    }
+                    v = int_of(p.int_val + 1, IntTy::I64);
+                    break;
+                case IntTy::U64:
+                    if (p.int_val == -1) break;   // 2^64 - 1
+                    v = int_of(p.int_val + 1, IntTy::U64);
+                    break;
+            }
         }
         if (v.kind != FoldedValue::Int) v = {};
         vals.push_back(v);
@@ -562,9 +627,7 @@ FoldedValue fold_enumerator_in(const Node& decl, const Node& en, int depth,
         ctx.leg = leg;
         const FoldedValue v = eval(*init, depth + 1, ctx);
         if (v.kind == FoldedValue::Int) return v;
-        if (v.kind == FoldedValue::Bool) {
-            return {FoldedValue::Int, v.bool_val ? 1 : 0, false};
-        }
+        if (v.kind == FoldedValue::Bool) return bool_as_int(v.bool_val);
         return {};
     }
     return folded_enumerator_at(decl, es, idx, leg);
@@ -601,7 +664,38 @@ FoldedValue fold_enumerator(const Declaration& ed, int depth, EnumLeg leg) {
             return {};
         }
     }
-    return fold_enumerator_in(*decl, *en, depth, leg);
+    const FoldedValue v = fold_enumerator_in(*decl, *en, depth, leg);
+    if (v.kind != FoldedValue::Int) return v;
+    // #1842 — after the closing brace an enumerator has the ENUM's type
+    // ([dcl.enum]/5), which converts to its underlying type and
+    // promotes to it ([conv.prom]/3-4): `enum { X = ~0u }` is an
+    // `unsigned int` 4294967295, `enum : unsigned char { C = 255 }` an
+    // `int` 255. An underlying type that is not (yet) a builtin — an
+    // alias enum-base, a list that does not fold — keeps the
+    // initialiser's own type.
+    //
+    // The underlying type needs the WHOLE list folded; a list the memo
+    // already holds as incomplete (or is folding right now) has none,
+    // and asking again would refold its None entries at every read —
+    // the exponential chain the memo's `none_read` exists to stop.
+    const bool fixed = ast_helpers::enum_decl_parts(*decl).base
+        || decl->keyword_id == KeywordId::Class
+        || decl->keyword_id == KeywordId::Struct;
+    if (!fixed) {
+        const auto& memo = enum_list_memo(EnumLeg::Any);
+        const auto it = memo.find(NodeKey(decl));
+        if (it != memo.end()
+            && (it->second.in_progress || !it->second.complete)) {
+            return v;
+        }
+    }
+    NodePtr storage;
+    const Node* ut = enum_underlying_type(*decl, storage);
+    while (ut && ut->kind == NodeKind::QualifiedType && !ut->children.empty()) {
+        ut = ut->children[0].get();
+    }
+    if (!ut || ut->kind != NodeKind::BuiltinType) return v;
+    return int_of(narrow_to_builtin(v.int_val, *ut), promoted_ity(*ut));
 }
 
 // The Declaration behind a name that denotes an ENUMERATOR, or null.
@@ -682,6 +776,72 @@ std::int64_t narrow_to_builtin(std::int64_t v, const Node& t) {
         raw |= ~mask;
     }
     return static_cast<std::int64_t>(raw);
+}
+
+// #1839 — the type a value of builtin integral type `t` has after the
+// integral promotions ([conv.prom]): narrower than `int` (bool, char,
+// short, char8_t, char16_t) is `int`; a 32-bit type keeps its
+// signedness (`char32_t` is unsigned); a 64-bit one likewise.
+IntTy promoted_ity(const Node& t) {
+    if (t.keyword_id == KeywordId::Bool) return IntTy::I32;
+    const std::int64_t width = sizeof_of_type_ast(t);
+    const bool uns = (t.type_modifiers & kTypeModUnsigned) != 0
+        || t.keyword_id == KeywordId::Char32T;
+    if (width >= 8) return uns ? IntTy::U64 : IntTy::I64;
+    if (width == 4) return uns ? IntTy::U32 : IntTy::I32;
+    return IntTy::I32;
+}
+
+// #1839 — the type of an integer literal ([lex.icon]/3): the suffix
+// names the first candidate, the value picks the first that holds it.
+// Mirrors the IR's reading (lower_expr.cpp `const_int_bits`) so the
+// folded value and the run-time one agree; the lexer does not keep the
+// literal's BASE, so an unsuffixed hex / octal literal above INT_MAX is
+// typed `long` (a decimal literal's list) rather than `unsigned int`.
+// A magnitude above INT64_MAX is stored wrapped negative (ast.cpp):
+// only an unsigned 64-bit type holds it.
+IntTy literal_ity(const Node& lit) {
+    const bool uns = (lit.type_modifiers & kTypeModUnsigned) != 0;
+    const bool wide =
+        (lit.type_modifiers & (kTypeModLong | kTypeModLongLong)) != 0;
+    const std::int64_t v = lit.int_value;
+    if (v < 0) return IntTy::U64;
+    if (uns) return (wide || v > 4294967295LL) ? IntTy::U64 : IntTy::U32;
+    if (wide || v > 2147483647LL) return IntTy::I64;
+    return IntTy::I32;
+}
+
+// The conversion of an integral / bool constant to the builtin type
+// `t` ([conv.integral], [conv.bool]) — what a C-style, `static_cast`
+// or functional cast yields; `t` peeled through cv wrappers. No value
+// for a non-integral target (float / double / void / auto) or a
+// non-integral operand.
+FoldedValue cast_to_builtin(const Node* t, const FoldedValue& v) {
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || t->kind != NodeKind::BuiltinType) return {};
+    std::int64_t raw = 0;
+    if (v.kind == FoldedValue::Int)       raw = v.int_val;
+    else if (v.kind == FoldedValue::Bool) raw = v.bool_val ? 1 : 0;
+    else                                  return {};
+    if (t->keyword_id == KeywordId::Bool) {
+        return {FoldedValue::Bool, 0, raw != 0};
+    }
+    switch (t->keyword_id) {
+        case KeywordId::Char:
+        case KeywordId::Char8T:
+        case KeywordId::Char16T:
+        case KeywordId::Char32T:
+        case KeywordId::WCharT:
+        case KeywordId::Short:
+        case KeywordId::Int:
+        case KeywordId::Long:
+            break;
+        default:
+            return {};   // float/double/void/auto: not an NTTP value
+    }
+    return int_of(narrow_to_builtin(raw, *t), promoted_ity(*t));
 }
 
 // Well-formed code never nests constant initializers this deep.
@@ -771,12 +931,13 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 }
                 return {};
             }
+            // #1839 — the object's declared type, promoted.
             if (v.kind == FoldedValue::Int) {
-                return {FoldedValue::Int,
-                        narrow_to_builtin(v.int_val, *type), false};
+                return int_of(narrow_to_builtin(v.int_val, *type),
+                              promoted_ity(*type));
             }
             if (v.kind == FoldedValue::Bool) {
-                return {FoldedValue::Int, v.bool_val ? 1 : 0, false};
+                return int_of(v.bool_val ? 1 : 0, promoted_ity(*type));
             }
             return {};
         }
@@ -793,7 +954,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             if (expr.children.size() != 1 || !expr.children[0]) return {};
             const std::int64_t sz = sizeof_of_type_ast(*expr.children[0]);
             if (sz < 0) return {};
-            return {FoldedValue::Int, sz, false};
+            return int_of(sz, IntTy::U64);   // std::size_t
         }
         case NodeKind::NamedCast:
         case NodeKind::CastExpr: {
@@ -817,37 +978,34 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 || !expr.children[1]) {
                 return {};
             }
-            const Node* t = expr.children[0].get();
-            while (t && t->kind == NodeKind::QualifiedType
-                   && !t->children.empty()) {
-                t = t->children[0].get();
+            return cast_to_builtin(expr.children[0].get(),
+                                   eval(*expr.children[1], depth, ctx));
+        }
+        case NodeKind::CallExpr: {
+            // #1833 — a scalar FUNCTIONAL cast `T(x)` / `T{x}` / `T()`
+            // ([expr.type.conv]/2: `T(x)` is `(T)x`; `T()` / `T{}` is
+            // value-initialisation, 0) with a builtin integral `T`: the
+            // same conversion as the cast leg above, so `char(300)` is 44
+            // and `bool(300)` true, never the operand relabelled.
+            if (expr.children.size() != 2 || !expr.children[0]
+                || !expr.children[1]) {
+                return {};
             }
-            if (!t || t->kind != NodeKind::BuiltinType) return {};
-            const FoldedValue v = eval(*expr.children[1], depth, ctx);
-            std::int64_t raw = 0;
-            if (v.kind == FoldedValue::Int)       raw = v.int_val;
-            else if (v.kind == FoldedValue::Bool) raw = v.bool_val ? 1 : 0;
-            else                                  return {};
-            if (t->keyword_id == KeywordId::Bool) {
-                return {FoldedValue::Bool, 0, raw != 0};
+            const Node* callee = expr.children[0].get();
+            const Node& args = *expr.children[1];
+            if (callee->kind != NodeKind::BuiltinType) return {};
+            if (args.kind != NodeKind::ArgList
+                && args.kind != NodeKind::InitList) {
+                return {};
             }
-            switch (t->keyword_id) {
-                case KeywordId::Char:
-                case KeywordId::Char8T:
-                case KeywordId::Char16T:
-                case KeywordId::Char32T:
-                case KeywordId::WCharT:
-                case KeywordId::Short:
-                case KeywordId::Int:
-                case KeywordId::Long:
-                    break;
-                default:
-                    return {};   // float/double/void/auto: not an NTTP value
+            if (args.children.empty()) {
+                return cast_to_builtin(callee, int_of(0, IntTy::I32));
             }
-            return {FoldedValue::Int, narrow_to_builtin(raw, *t), false};
+            if (args.children.size() != 1 || !args.children[0]) return {};
+            return cast_to_builtin(callee, eval(*args.children[0], depth, ctx));
         }
         case NodeKind::IntegerLit:
-            return {FoldedValue::Int, expr.int_value, false};
+            return int_of(expr.int_value, literal_ity(expr));
         case NodeKind::CharLit:
             return eval_char_literal(expr);
         case NodeKind::BoolLit:
@@ -877,12 +1035,15 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // `std::strong_ordering`; the folder has no floating
                 // or pointer constants, so partial_ordering never
                 // arises. Bool operands compare as integers.
-                auto as_int = [](const FoldedValue& v, std::int64_t& out) {
-                    if (v.kind == FoldedValue::Int) { out = v.int_val; return true; }
-                    if (v.kind == FoldedValue::Bool) { out = v.bool_val; return true; }
+                auto as_int = [](const FoldedValue& v, FoldedValue& out) {
+                    if (v.kind == FoldedValue::Int) { out = v; return true; }
+                    if (v.kind == FoldedValue::Bool) {
+                        out = bool_as_int(v.bool_val);
+                        return true;
+                    }
                     return false;
                 };
-                std::int64_t a = 0, b = 0;
+                FoldedValue a, b;
                 // A `<=>` the resolver pinned to a user operator (an
                 // `operator<=>(E, E)` for an enumeration) is a call,
                 // not the built-in: never folded here.
@@ -890,19 +1051,27 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     || !as_int(r, b)) {
                     return {};
                 }
-                // #1683 r2 — the folder computes in `int64_t` and has no
-                // unsigned model (`~0u` folds to -1, `0xFF…FFull` to
-                // -1, `0u - 1u` never wraps at 32 bits), so an ordering
-                // of two folded values is right only when both operands
-                // are PROVABLY of a signed type. Anything else declines
-                // (the reader stays loud) rather than mis-order.
-                if (!provably_signed_operand(*expr.children[0])
-                    || !provably_signed_operand(*expr.children[1])) {
-                    return {};
+                // #1839 — both operands in their COMMON type
+                // ([expr.spaceship]/4 applies the usual arithmetic
+                // conversions), so `~0u <=> 1u` is greater and
+                // `-1 <=> 1u` greater too (the -1 converts to
+                // 4294967295). This retires #1683 r2's decline of every
+                // operand not provably signed: the folder now has the
+                // unsigned model it lacked.
+                const IntTy t = common_type(a.ity, b.ity);
+                const std::int64_t x = normalise_to(a.int_val, t);
+                const std::int64_t y = normalise_to(b.int_val, t);
+                int ord = 0;
+                if (ity_unsigned(t)) {
+                    const auto ux = static_cast<std::uint64_t>(x);
+                    const auto uy = static_cast<std::uint64_t>(y);
+                    ord = ux < uy ? -1 : (ux > uy ? 1 : 0);
+                } else {
+                    ord = x < y ? -1 : (x > y ? 1 : 0);
                 }
                 return category_constant(
                     sub.root, "strong_ordering",
-                    a < b ? "less" : (a > b ? "greater" : "equal"));
+                    ord < 0 ? "less" : (ord > 0 ? "greater" : "equal"));
             }
             return eval_binary(expr, l, r);
         }
@@ -921,17 +1090,44 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             if (c.kind == FoldedValue::Bool)      taken = c.bool_val;
             else if (c.kind == FoldedValue::Int)  taken = c.int_val != 0;
             else                                  return {};
-            return eval(*expr.children[taken ? 1 : 2], depth, ctx);
+            const FoldedValue v = eval(*expr.children[taken ? 1 : 2], depth, ctx);
+            // #1839 — [expr.cond]/7: two integer arms convert to their
+            // COMMON type, so `true ? -1 : 1u` is 4294967295. The other
+            // arm's type is only knowable by folding it, which is done
+            // at the two outermost levels alone (an enumerator list and a
+            // named constant fold their initialiser at depth 1): deeper (depth >
+            // 1) the recursive-trait idiom above would branch into every
+            // not-taken arm of every level. An arm that does not fold
+            // leaves the selected value's own type (the pre-#1839
+            // reading) — a named residue.
+            if (v.kind == FoldedValue::Int && depth <= 1) {
+                const FoldedValue o =
+                    eval(*expr.children[taken ? 2 : 1], depth + 1, ctx);
+                if (o.kind == FoldedValue::Int) {
+                    return int_of(v.int_val, common_type(v.ity, o.ity));
+                }
+            }
+            return v;
         }
         default:
             return {};
     }
 }
 
-NodePtr make_int_lit(std::int64_t v, const Node& src) {
+NodePtr make_int_lit(std::int64_t v, const Node& src,
+                     IntTy t = IntTy::I32) {
     auto n = std::make_unique<Node>();
     n->kind = NodeKind::IntegerLit;
     n->int_value = v;
+    // #1839 — the folded value's type as the literal's suffix, so the
+    // IR (lower_expr.cpp) and a later re-fold read the type the value
+    // HAS: `~0u` is an `unsigned int`, `sizeof(int) * 2` an `unsigned
+    // long`, an `intmax_t` product a `long`. w11-r2: the `l` bit is
+    // stamped too — round 1 left it off because it hung std/chrono;
+    // the hang was specialize.cpp's argument reduction re-folding a
+    // suffixed literal into an identical one (fixed there).
+    if (ity_unsigned(t)) n->type_modifiers |= kTypeModUnsigned;
+    if (ity_bits(t) == 64) n->type_modifiers |= kTypeModLong;
     n->start_loc = src.start_loc;
     n->end_loc = src.end_loc;
     return n;
@@ -994,7 +1190,9 @@ std::int64_t sizeof_of_type_ast(const Node& t) {
 
 NodePtr try_fold_constant(const Node& expr) {
     const FoldedValue v = eval(expr);
-    if (v.kind == FoldedValue::Int)  return make_int_lit(v.int_val, expr);
+    if (v.kind == FoldedValue::Int) {
+        return make_int_lit(v.int_val, expr, v.ity);
+    }
     if (v.kind == FoldedValue::Bool) return make_bool_lit(v.bool_val, expr);
     return nullptr;
 }
@@ -1009,6 +1207,93 @@ bool is_template_arg_literal(const Node& arg) {
 NodePtr fold_template_arg(const Node& arg) {
     if (is_template_arg_literal(arg)) return nullptr;
     return try_fold_constant(arg);
+}
+
+// w11-r2 — [temp.arg.nontype]/2: a non-type template argument is a
+// converted constant expression OF THE PARAMETER'S TYPE. Substitution
+// copies the argument node as written (`S<2147483647>` for
+// `template<long N>`), and a literal is typed by its suffix and value
+// (`literal_ity`), so without this stamp the substituted `N` read as an
+// `int` and `N + 1` wrapped. The parameter type is peeled through cv
+// and pinned aliases (`std::size_t`, `intmax_t`); a non-integral or
+// unresolvable type leaves the literal as it is. The key speller reads
+// only `int_value`, so the stamp never moves an instance key.
+namespace {
+// The integral BUILTIN a non-type parameter's declared type names: cv
+// peeled, pinned aliases chased; null for anything else.
+const Node* nttp_param_builtin(const Node& type) {
+    const Node* t = &type;
+    for (int hop = 0; t && hop < kArgReductionBackstop; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (!t || t->kind == NodeKind::BuiltinType) break;
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName
+            && !t->children.empty() && t->children.back()) {
+            d = t->children.back()->resolved_decl;
+        }
+        t = (d && d->ast_node) ? ast_helpers::alias_target_of(*d->ast_node)
+                               : nullptr;
+    }
+    return (t && t->kind == NodeKind::BuiltinType) ? t : nullptr;
+}
+}  // namespace
+
+bool stamp_literal_as_type(Node& lit, const Node& type) {
+    if (lit.kind != NodeKind::IntegerLit) return false;
+    const Node* t = nttp_param_builtin(type);
+    if (!t) return false;
+    switch (t->keyword_id) {
+        case KeywordId::Char:
+        case KeywordId::Char8T:
+        case KeywordId::Char16T:
+        case KeywordId::Char32T:
+        case KeywordId::WCharT:
+        case KeywordId::Short:
+        case KeywordId::Int:
+        case KeywordId::Long:
+            break;
+        default:
+            return false;   // bool / floating / auto: not stamped
+    }
+    const IntTy ity = promoted_ity(*t);
+    lit.int_value = narrow_to_builtin(lit.int_value, *t);
+    lit.type_modifiers &= static_cast<std::uint8_t>(
+        ~(kTypeModUnsigned | kTypeModLong | kTypeModLongLong));
+    if (ity_unsigned(ity)) lit.type_modifiers |= kTypeModUnsigned;
+    if (ity_bits(ity) == 64) lit.type_modifiers |= kTypeModLong;
+    return true;
+}
+
+// w11-r3 — the same rule for an argument that is NOT an integer
+// literal: a CharLit / BoolLit, an enumerator (any enumerator — this is
+// a VALUE question, `EnumLeg::Any`), a constexpr name, `-1`, `'a' + 1`.
+// Only for a parameter of type int / long / long long (signed or
+// unsigned): the one family an IntegerLit carries EXACTLY. A narrower
+// parameter (char / wchar_t / charN_t / short / bool) keeps the
+// argument as written — an IntegerLit would re-type `C` as `int` and
+// `pick(C)` would pick `pick(int)` (see `is_template_arg_literal`). An
+// argument the folder cannot fold is left as it is (null).
+NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type) {
+    if (arg.kind == NodeKind::IntegerLit) return nullptr;
+    const Node* t = nttp_param_builtin(type);
+    if (!t) return nullptr;
+    if (t->keyword_id != KeywordId::Int && t->keyword_id != KeywordId::Long)
+        return nullptr;
+    if ((t->type_modifiers & kTypeModShort) != 0) return nullptr;
+    if (sizeof_of_type_ast(*t) < 4) return nullptr;
+    EvalCtx ctx;
+    ctx.leg = EnumLeg::Any;
+    const FoldedValue v = eval(arg, 0, ctx);
+    NodePtr lit;
+    if (v.kind == FoldedValue::Int) {
+        lit = make_int_lit(v.int_val, arg, v.ity);
+    } else if (v.kind == FoldedValue::Bool) {
+        lit = make_int_lit(v.bool_val ? 1 : 0, arg);
+    } else {
+        return nullptr;
+    }
+    if (!stamp_literal_as_type(*lit, *t)) return nullptr;
+    return lit;
 }
 
 void reset_fold_constants_process_state() {
@@ -1062,19 +1347,26 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
     if (vals.size() != es.size()) return nullptr;   // a re-entry
     std::int64_t lo = 0, hi = 0;
     bool any = false;
+    bool above_i64 = false;   // a value in (INT64_MAX, UINT64_MAX]
     for (std::size_t k = 0; k < es.size(); ++k) {
-        // A literal above INT64_MAX (`0xFFFFFFFFFFFFFFFF`) is stored
-        // wrapped negative (ast.cpp): its value is not representable
-        // here, so refuse rather than read it as -1.
-        const Node* init = enumerator_init(*es[k]);
-        if (init && init->kind == NodeKind::IntegerLit && init->int_value < 0) {
-            return nullptr;
-        }
         if (vals[k].kind != FoldedValue::Int) return nullptr;
+        // #1842 — the value is read in ITS type: an `unsigned long
+        // long` value above INT64_MAX (`~0ull`, `0xFFFFFFFFFFFFFFFF`) is
+        // stored as its bit pattern, so it is not a negative number.
+        if (vals[k].ity == IntTy::U64 && vals[k].int_val < 0) {
+            above_i64 = true;
+            continue;
+        }
         const std::int64_t v = vals[k].int_val;
         if (!any || v < lo) lo = v;
         if (!any || v > hi) hi = v;
         any = true;
+    }
+    if (above_i64) {
+        // Only `unsigned long` holds it, and only with no negative value
+        // beside it (no type holds both): refuse rather than guess.
+        if (any && lo < 0) return nullptr;
+        return builtin(true, kTypeModLong);
     }
     // An empty enumerator list: [dcl.enum]/8 — values as if a single
     // enumerator 0; `int` holds it.

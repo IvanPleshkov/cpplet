@@ -1,0 +1,30 @@
+// #1842 — [dcl.enum]/5 + [conv.prom]/3: an unscoped enumeration with
+// no fixed type whose enumerators do not all fit `int` has an
+// underlying type that holds them (unsigned int for `~0u`, long for a
+// negative next to 0x80000000, unsigned long for `~0ull`), and each
+// enumerator keeps its VALUE and promotes to that type.
+enum Big { X = ~0u };
+enum E { A = -1, B = 0x80000000 };
+enum Huge { H = ~0ull };
+enum : unsigned char { C = 255 };
+enum class Big2 : unsigned { Y = ~0u };
+enum Next { N0 = 2147483647, N1 };
+int main() {
+    long long l = X;
+    if (l != 4294967295LL) return 50;                     // 50
+    if (!(X > 1)) return 51;                              // 51
+    if (sizeof(Big) != 4) return 52;                      // 52
+    if (sizeof(E) != 8) return 53;                        // 53
+    long long b = B;
+    if (b != 2147483648LL) return 54;                     // 54
+    if (!(B > 0)) return 55;                              // 55
+    if (sizeof(Huge) != 8) return 56;                     // 56
+    if (!(H > 1)) return 57;                              // 57
+    if (C != 255) return 58;                              // 58
+    if (static_cast<unsigned>(Big2::Y) != 4294967295u) return 59;  // 59
+    long long n1 = N1;
+    if (n1 != 2147483648LL) return 60;                    // 60
+    enum { Q = (X > 1u) ? 42 : 61 };                      // 61
+    if (Q != 42) return Q;
+    return 42;
+}

@@ -48,6 +48,20 @@ bool is_template_arg_literal(const Node& arg);
 // (`fw<'a' + 1>`, `fw<(char)97>` for `template<char C>`).
 NodePtr fold_template_arg(const Node& arg);
 
+// w11-r2 — stamp an IntegerLit that stands for a substituted non-type
+// template argument with its PARAMETER's type ([temp.arg.nontype]/2):
+// `type` peeled through cv and pinned aliases to an integral builtin,
+// the value narrowed to it, the `u` / `l` bits set to its promoted
+// type. False (literal untouched) for any other shape.
+bool stamp_literal_as_type(Node& lit, const Node& type);
+
+// w11-r3 — the rule above for a NON-IntegerLit argument (CharLit,
+// BoolLit, enumerator, constexpr name, folded expression): a fresh
+// IntegerLit of the parameter's type, for an int / long / long long
+// parameter only; null when the argument does not fold or the
+// parameter is narrower (the argument is then kept as written).
+NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type);
+
 // The VALUE of an enumerator ([dcl.enum]/2) — the ONE answer every
 // reader asks (the lowerer's IntConst, its constexpr evaluator, the
 // case-label validator; `enum_underlying_type` folds the same list).

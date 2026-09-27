@@ -375,6 +375,17 @@ void print_instances(const InstanceRegistry& registry, std::ostream& out);
 // there is a compiler defect (a raising site that skipped the
 // question), reported like the #298 / #316 parser fatals. One
 // predicate, two roles; never a second notion of "dependent".
+// w11-r2 — [temp.arg.nontype]/2: rebind every non-type parameter of
+// `param_lists` whose argument in `mapping` is an IntegerLit to a copy
+// typed as the PARAMETER (`S<2147483647>` for `template<long N>` binds a
+// `long`), owned by `storage`. For BODY mappings only — the key speller
+// reads a literal's value, never its suffix. w11-r4: with `packs`, every
+// element of a non-type PACK argument is rebound the same way.
+void stamp_nttp_arguments(const std::vector<const Node*>& param_lists,
+                          SubstitutionMap& mapping,
+                          std::vector<NodePtr>& storage,
+                          SubstitutionPackMap* packs = nullptr);
+
 bool request_key_is_dependent(const SubstitutionMap& mapping,
                               const SubstitutionPackMap& pack_mapping);
 

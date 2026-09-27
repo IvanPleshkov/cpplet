@@ -2029,6 +2029,26 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
     std::unordered_set<const Node*>& active_calls,
     int depth) {
     if (depth > 64) return std::nullopt;
+    // #1839 / #1833 — the ONE integer model is the AST folder's
+    // (fold_constants.cpp): it types every value (`~0u > 1u` compares
+    // unsigned, `char(300)` is 44, `unsigned(-1)` is 4294967295). This
+    // evaluator's own arms below compute in a signed int64 with casts
+    // peeled, so a whole constant expression goes to the folder first;
+    // what it cannot fold (a constexpr CALL, a parameter of the frame
+    // being evaluated) falls through to the arms as before. Only at the
+    // outermost level outside any call frame: inside one, a name may be
+    // a parameter bound in `vars`, which the folder does not see.
+    if (depth == 0 && vars.empty()) {
+        if (NodePtr f = semantics::try_fold_constant(expr)) {
+            if (f->kind == NodeKind::IntegerLit) {
+                return static_cast<std::int64_t>(f->int_value);
+            }
+            if (f->kind == NodeKind::BoolLit) {
+                return f->keyword_id == KeywordId::True ? std::int64_t{1}
+                                                        : std::int64_t{0};
+            }
+        }
+    }
     switch (expr.kind) {
         case NodeKind::IntegerLit:
             return static_cast<std::int64_t>(expr.int_value);

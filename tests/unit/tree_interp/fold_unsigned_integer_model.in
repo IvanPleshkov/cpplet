@@ -1,0 +1,51 @@
+// #1839 — the AST constant folder types every integer ([conv.prom],
+// [expr.arith.conv]): an unsigned operand makes the operation unsigned,
+// so `~0u > 1u` is true and `-1 < 1u` false; shifts take the left
+// operand's type; unsigned division / modulo / subtraction wrap at the
+// type's width. Each value reaches a DIFFERENT constant context:
+// enumerator initialisers, an array bound, a template argument,
+// `if constexpr`, `static_assert`, a `constexpr` variable, and the
+// built-in `<=>` whose #1683 r2 decline of unsigned operands this
+// retires (56-58).
+#include <compare>
+enum { A1 = (-1 < 1u) ? 50 : 42 };                     // 50
+enum { A2 = (~0u > 1u) ? 42 : 51 };                    // 51
+enum { A3 = ((1u << 31) == 2147483648u) ? 42 : 52 };   // 52
+enum { A4 = ((~0u / 2u) == 2147483647u) ? 42 : 53 };   // 53
+enum { A5 = ((~0u % 10u) == 5u) ? 42 : 54 };           // 54
+enum { A6 = ((0u - 1u) == 4294967295u) ? 42 : 55 };    // 55
+enum { A7 = ((~0u <=> 1u) > 0) ? 42 : 56 };            // 56
+enum { A8 = ((~0ull <=> 1ull) > 0) ? 42 : 57 };        // 57
+constexpr unsigned big = 4294967295u;
+enum { A9 = ((big <=> 1u) > 0) ? 42 : 58 };            // 58
+enum { A10 = ((~0ull >> 63) == 1) ? 42 : 59 };         // 59
+enum { A11 = ((-8 >> 1) == -4) ? 42 : 60 };            // 60
+enum { A12 = (sizeof(int) * 8 > 0) ? 42 : 61 };        // 61
+enum { A13 = (big > 1) ? 42 : 62 };                    // 62
+enum { A14 = ((true ? -1 : 1u) > 0) ? 42 : 67 };      // 67
+template <unsigned N> struct U { static constexpr unsigned v = N; };
+static_assert(~0u > 1u);
+static_assert(-1 > 1u);
+int arr[(~0u > 1u) ? 3 : 1];
+int main() {
+    if (A1 != 42) return A1;
+    if (A2 != 42) return A2;
+    if (A3 != 42) return A3;
+    if (A4 != 42) return A4;
+    if (A5 != 42) return A5;
+    if (A6 != 42) return A6;
+    if (A7 != 42) return A7;
+    if (A8 != 42) return A8;
+    if (A9 != 42) return A9;
+    if (A10 != 42) return A10;
+    if (A11 != 42) return A11;
+    if (A12 != 42) return A12;
+    if (A13 != 42) return A13;
+    if (A14 != 42) return A14;
+    if (sizeof(arr) != 3 * sizeof(int)) return 63;       // 63
+    if (U<~0u>::v != 4294967295u) return 64;              // 64
+    if constexpr (~0u > 1u) { } else { return 65; }       // 65
+    constexpr bool c = (0u - 1u) > 0u;
+    if (!c) return 66;                                    // 66
+    return 42;
+}

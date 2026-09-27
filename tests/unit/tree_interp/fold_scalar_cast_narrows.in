@@ -1,0 +1,28 @@
+// #1833 — a scalar cast in a constant expression converts to the
+// target's width and signedness ([conv.integral], [conv.bool]) in the
+// AST folder, the ONE integer model the IR's array-bound evaluator now
+// asks first: a FUNCTIONAL cast `char(300)` is 44 (it used to be the
+// operand relabelled), `bool(300)` is true, and a C-style / static_cast
+// in an array bound narrows instead of being peeled.
+constexpr int c4 = char(300);
+constexpr int b1 = bool(300) + 1;
+enum { K1 = (unsigned(-1) == 4294967295u) ? 42 : 52,   // 52
+       K2 = (int(4294967295u) == -1) ? 42 : 53,        // 53
+       K3 = (short(70000) == 4464) ? 42 : 54,          // 54
+       K4 = ((unsigned char)(-1) == 255) ? 42 : 55,    // 55
+       K5 = (static_cast<unsigned>(-1) > 1) ? 42 : 56, // 56
+       K6 = (int() == 0 && int{7} == 7) ? 42 : 57 };   // 57
+int main() {
+    int arr2[c4 - 40];
+    if (sizeof(arr2) != 4 * sizeof(int)) return 50;       // 50
+    int arr3[(unsigned char)300];
+    if (sizeof(arr3) != 44 * sizeof(int)) return 51;      // 51
+    if (b1 != 2) return 58;                               // 58
+    if (K1 != 42) return K1;
+    if (K2 != 42) return K2;
+    if (K3 != 42) return K3;
+    if (K4 != 42) return K4;
+    if (K5 != 42) return K5;
+    if (K6 != 42) return K6;
+    return 42;
+}
