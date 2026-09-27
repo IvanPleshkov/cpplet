@@ -7534,8 +7534,25 @@ Instance* materialize_one(const Node& template_decl,
                 // nested under it. Look the class scope up directly
                 // by its AST node — `register_struct_decl` binds it
                 // via `bind_node_scope(&sd, class_scope)`.
-                if (Scope* class_scope =
-                        st.scope_for(primary->ast_node)) {
+                //
+                // w19 — a PARTIAL specialisation's body (`body_source`
+                // = `spec_match.spec->ast_node`) has its OWN class
+                // scope, not the primary's: its injected-class-name is that scope's
+                // `owning_decl` (the lookup's `inject_candidate` puts
+                // exactly that Declaration into the set, and since
+                // #1727 strips the own ctors it is the ONLY candidate,
+                // so the NameRef pins to it), and its ctors are filed
+                // there. Map both, exactly as the primary's — else a
+                // member's `expected` return type stays the
+                // specialisation's template Declaration and the call's
+                // result is untyped.
+                auto map_class_scope = [&](const Scope* class_scope) {
+                    if (!class_scope) return;
+                    if (const Declaration* own = class_scope->owning_decl;
+                        own && own->kind == DeclKind::Type
+                        && own->name == primary->name) {
+                        injected.decls[own] = synth.get();
+                    }
                     if (const auto* hit =
                             class_scope->find_direct(primary->name)) {
                         for (Declaration* d : *hit) {
@@ -7543,6 +7560,15 @@ Instance* materialize_one(const Node& template_decl,
                                 injected.decls[d] = synth.get();
                             }
                         }
+                    }
+                };
+                const Scope* primary_scope = st.scope_for(primary->ast_node);
+                map_class_scope(primary_scope);
+                if (spec_match.spec && spec_match.spec->ast_node) {
+                    const Scope* spec_scope =
+                        st.scope_for(spec_match.spec->ast_node);
+                    if (spec_scope && spec_scope != primary_scope) {
+                        map_class_scope(spec_scope);
                     }
                 }
             }

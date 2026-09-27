@@ -1,0 +1,43 @@
+// w19 — the injected-class-name of a PARTIAL specialisation, used as a
+// member's return type, names the instance (the std::expected<void, E>
+// transform / or_else shape).
+template<class T, class E> class X { public: T v; };
+template<class E>
+class X<void, E> {
+    E e_;
+    bool h_;
+public:
+    X() : e_(), h_(true) {}
+    explicit X(E e) : e_(e), h_(false) {}
+    bool has() const { return h_; }
+    X self() { return *this; }
+    template<class F> X transform(F&& f) {
+        if (h_) { f(); return X(); }
+        return *this;
+    }
+    template<class F> X or_else(F&& f) {
+        if (h_) return *this;
+        return f(e_);
+    }
+};
+template<class T> struct Y { T t; };
+template<class T> struct Y<T*> {
+    int h_ = 7;
+    Y get() { return *this; }
+};
+int main() {
+    int side = 0;
+    X<void, int> ev;
+    auto r = ev.transform([&]() { side = 1; });
+    if (!r.has()) return 50;            // 50: transform result untyped
+    if (side != 1) return 51;           // 51: lambda not called
+    X<void, int> bad(3);
+    auto r2 = bad.or_else([](int) { return X<void, int>(); });
+    if (!r2.has()) return 52;           // 52: or_else result
+    auto r3 = bad.self();
+    if (r3.has()) return 53;            // 53: plain member returning X
+    Y<int*> y;
+    auto g = y.get();
+    if (g.h_ != 7) return 54;           // 54: no-ctor partial spec
+    return 42;
+}
