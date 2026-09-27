@@ -1,0 +1,74 @@
+// #1788 — [namespace.udecl]/15: a member function the derived class
+// declares ITSELF hides a using-declaration-introduced base member of
+// the same name and parameter-type-list, whatever the order the two
+// are written in; a using-introduced member of a DIFFERENT signature
+// stays a candidate. Before, the class scope's bucket was read in
+// declaration order and the first same-signature entry won, so
+// `using A::f; int f(int);` bound `f(1)` to A::f (3).
+struct A { int f(int) { return 3; } int g(int) { return 40; } };
+
+// using-declaration BEFORE the own declaration.
+struct D1 : A {
+    using A::f;
+    int f(int) { return 42; }
+    int t() { return f(1); }
+};
+// own declaration BEFORE the using-declaration.
+struct D2 : A {
+    int f(int) { return 42; }
+    using A::f;
+    int t() { return f(1); }
+};
+// a different signature: both callable.
+struct D3 : A {
+    using A::g;
+    int g(double) { return 2; }
+    int t() { return g(1) + g(1.5); }
+};
+// the hiding holds one level down: C declares nothing, B's own set is
+// read with the same rule.
+struct B : A { using A::f; int f(int) { return 42; } };
+struct C : B { int t() { return f(1); } };
+// a template derived class over a non-template base.
+template<class T> struct D4 : A {
+    using A::f;
+    int f(int) { return 42; }
+    int t() { return f(1); }
+};
+// the call operator.
+struct F { int operator()(int) { return 3; } };
+struct D5 : F {
+    using F::operator();
+    int operator()(int) { return 42; }
+    int t() { return (*this)(1); }
+};
+// a using-declared call operator of a DIFFERENT signature stays: the
+// using-declaration of an operator-function name was dropped at scope
+// build, so the derived `operator()(double)` hid `operator()(int)`.
+struct G { int operator()(int) { return 40; } int operator()(double) { return 1; } };
+struct D6 : G {
+    using G::operator();
+    int operator()(double) { return 2; }
+};
+
+int main() {
+    D1 d1; D2 d2; D3 d3; C c; D4<int> d4; D5 d5;
+    if (d1.t() != 42) return 50;   // 50: unqualified, using first
+    if (d1.f(1) != 42) return 51;  // 51: member access, using first
+    if (d2.t() != 42) return 52;   // 52: unqualified, own first
+    if (d2.f(1) != 42) return 53;  // 53: member access, own first
+    if (d3.t() != 42) return 54;   // 54: different signature kept
+    if (d3.g(1) + d3.g(1.5) != 42) return 55;  // 55: same, member access
+    if (c.t() != 42) return 56;    // 56: hiding inside a base
+    if (c.f(1) != 42) return 57;   // 57: same, member access
+    if (d4.t() != 42) return 58;   // 58: template derived class
+    if (d4.f(1) != 42) return 59;  // 59: same, member access
+    if (d5.t() != 42) return 60;   // 60: operator() through *this
+    if (d5(1) != 42) return 61;    // 61: operator() on the object
+    D1* p = &d1; A& a = d1;
+    if (p->f(1) != 42) return 62;  // 62: through a pointer
+    if (a.f(1) != 3) return 63;    // 63: through the base subobject
+    D6 d6;
+    if (d6(7) + d6(1.5) != 42) return 64;  // 64: operator() overloads kept
+    return 42;
+}

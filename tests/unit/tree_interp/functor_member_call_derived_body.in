@@ -1,0 +1,20 @@
+// CB-205/CB-214: a functor data member INHERITED from a base, called
+// by its bare name from a derived member body — `fn(1)` is
+// `(*this).HasFn::fn(1)`, reached through the base subobject.
+struct Fn { int k = 0; int operator()(int v) { k += v; return k; } };
+struct HasFn { int a = 1; Fn fn; };
+struct Other { int b = 2; };
+struct D : Other, HasFn { int g() { return fn(1); } };
+struct Fr { Fn& fn; };
+struct DR : Fr { int g() { return fn(2); } };
+int main() {
+  D d;
+  d.fn(40);
+  if (d.g() != 41) return 50;             // 50: bare-name call in derived body
+  if (d.fn.k != 41) return 51;            // 51: it mutated the member object
+  if (d.a != 1 || d.b != 2) return 52;    // 52: neighbours untouched
+  Fn f;
+  DR dr{{f}};
+  if (dr.g() != 2 || f.k != 2) return 53; // 53: inherited reference member
+  return 42;
+}

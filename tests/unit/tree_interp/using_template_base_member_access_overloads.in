@@ -1,0 +1,45 @@
+// #1791 — member ACCESS on a class with `using Base<T>::f;` and an own
+// overload sees the same set unqualified lookup sees (#1757): the
+// base INSTANCE's `f(int)` next to the derived `f(double)`, which hides
+// the base's `f(double)` ([namespace.udecl]/15). Before, the
+// member-call resolver read the class scope's raw bucket — the
+// using-declaration's PRIMARY entries — and every call bound the
+// derived `f(double)`: `d.f(7) + d.f(1.5)` was 4.
+template<class T> struct Base {
+    int f(int) { return 40; }
+    int f(double) { return 1; }
+    int operator()(int) { return 40; }
+    int operator()(double) { return 1; }
+};
+template<class T> struct D : Base<T> {
+    using Base<T>::f;
+    int f(double) { return 2; }
+    using Base<T>::operator();
+    int operator()(double) { return 2; }
+};
+// the name reaches the receiver from a base that declares it.
+template<class T> struct R2 : D<T> {
+    int t() { return this->f(7) + this->f(1.5); }
+    int u() { return D<T>::f(7) + D<T>::f(1.5); }
+};
+struct N : D<int> {
+    int t() { return f(7) + f(1.5); }
+};
+
+int main() {
+    D<int> d;
+    if (d.f(7) + d.f(1.5) != 42) return 50;   // 50: d.f
+    D<int>* p = &d;
+    D<int>& r = d;
+    if (p->f(7) + r.f(1.5) != 42) return 51;  // 51: pointer / reference
+    R2<int> r2;
+    if (r2.f(7) + r2.f(1.5) != 42) return 52; // 52: derived receiver
+    if (r2.t() != 42) return 53;              // 53: this->f in a template
+    if (r2.u() != 42) return 57;              // 57: qualified D<T>::f
+    N n;
+    if (n.t() != 42) return 54;               // 54: unqualified, non-template
+    if (n.f(7) + n.f(1.5) != 42) return 55;   // 55: member access, same
+    Base<int>& b = d;
+    if (b.f(1.5) != 1) return 56;             // 56: the base subobject
+    return 42;
+}

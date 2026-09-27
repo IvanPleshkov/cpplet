@@ -1,0 +1,37 @@
+// #1787 controls — the shapes the "member found in multiple base
+// classes" diagnostic must NOT fire on.
+struct V { int v = 10; };
+struct L : virtual V {};
+struct R : virtual V {};
+// one virtual base subobject: one member.
+struct VD : L, R { int g() { return v; } };
+
+struct B1 { int x = 1; static int s; enum { E = 3 }; };
+int B1::s = 4;
+struct B2 { int x = 2; };
+// the derived declares the name: it hides both.
+struct Own : B1, B2 { int x = 5; int g() { return x; } };
+
+// a static member and an enumerator reached through two subobjects
+// denote one entity.
+struct M1 : B1 {};
+struct M2 : B1 {};
+struct SD : M1, M2 { int g() { return s + E; } };
+
+// a dependent base: nothing is known before instantiation, and the
+// instance's use is qualified.
+template<class T> struct TD : T, B2 { int g() { return this->B2::x; } };
+
+// only one base declares the name.
+struct B3 { int y = 6; };
+struct One : B1, B3 { int g() { return y; } };
+
+int main() {
+    VD vd; Own o; SD sd; TD<B3> td; One one;
+    if (vd.g() != 10) return 50;  // 50: virtual base
+    if (o.g() != 5) return 51;    // 51: own declaration hides
+    if (sd.g() != 7) return 52;   // 52: static + enumerator
+    if (td.g() != 2) return 53;   // 53: dependent base
+    if (one.g() != 6) return 54;  // 54: one base only
+    return 42;
+}

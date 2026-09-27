@@ -729,10 +729,11 @@ bool is_using_primary_function_entry(const Scope* s,
            && scope_pred::is_template_params(d->owning_scope->parent);
 }
 
-void append_using_function_instances(const Scope* s,
-                                     const Declaration* owner,
-                                     const std::vector<Declaration*>& own,
-                                     std::vector<Declaration*>& out) {
+void append_using_function_instances(
+        const Scope* s, const Declaration* owner,
+        const std::vector<Declaration*>& own,
+        std::vector<Declaration*>& out,
+        std::vector<const Scope*>* mapped_primaries = nullptr) {
     const Scope* mapped_from = nullptr;
     for (Declaration* d : own) {
         if (!is_using_primary_function_entry(s, owner, d)) continue;
@@ -745,12 +746,99 @@ void append_using_function_instances(const Scope* s,
             continue;
         }
         mapped_from = d->owning_scope;
+        if (mapped_primaries) mapped_primaries->push_back(d->owning_scope);
         for (Declaration* e : mapped) {
             bool dup = false;
             for (Declaration* q : out) {
                 if (q == e) { dup = true; break; }
             }
             if (!dup) out.push_back(e);
+        }
+    }
+}
+
+// w10 (#1788 #1791) — THE class's own lookup set for a name, built from
+// the class scope's direct bucket `direct` in ONE place for every
+// consumer: walk_chain's class-scope arm, `collect_from_bases` (a base
+// that declares the name), and member ACCESS (overload.cpp's
+// member-call resolver, through the public `class_own_member_set`).
+// Three rules, in order:
+//   1. the class's OWN declarations first, every using-declaration-
+//      introduced member FUNCTION after them. [namespace.udecl]/15: a
+//      derived member with the same name, parameter-type-list,
+//      cv-qualification and ref-qualifier HIDES the using-introduced
+//      one — whatever the order the two were written in. The set is
+//      read by position (overload.cpp's same-signature dedup keeps the
+//      FIRST, see the c3-r3 note on `may_denote_other_entry`), so
+//      putting the own declarations first is what makes the rule hold;
+//      a using-introduced function of a DIFFERENT signature stays.
+//      Before, the bucket's DECLARATION order was the set's order and
+//      `struct D : A { using A::f; int f(int); }` bound `f(1)` to A::f;
+//   2. each entry as the entity it denotes (append_denoted_entries);
+//   3. the using-declared functions of a class-template base as the
+//      base INSTANCE's overload set, after all of the above
+//      (append_using_function_instances), IN PLACE OF the primary's
+//      entries once that instance exists.
+bool is_using_introduced_function(const Scope* s, const Declaration* d) {
+    return d && d->kind == DeclKind::Function
+           && scope_pred::is_class(s)
+           && d->owning_scope && d->owning_scope != s
+           && scope_pred::is_class(d->owning_scope);
+}
+
+void append_class_own_entries(const Scope* s, const Declaration* owner,
+                              const std::vector<Declaration*>& direct,
+                              std::vector<Declaration*>& out) {
+    auto push = [&](Declaration* d) {
+        // time4 — an entry that denotes itself is appended as is: the
+        // dedup below never fires for `e == d`, so the temporary
+        // vector and the scan of the set so far were pure cost.
+        if (!may_denote_other_entry(s, owner, d)) {
+            out.push_back(d);
+            return;
+        }
+        std::vector<Declaration*> denoted;
+        append_denoted_entries(s, owner, d, denoted);
+        for (Declaration* e : denoted) {
+            bool dup = false;
+            for (Declaration* q : out) {
+                if (e != d && q == e) { dup = true; break; }
+            }
+            if (!dup) out.push_back(e);
+        }
+    };
+    bool any_introduced = false;
+    for (Declaration* d : direct) {
+        if (is_using_introduced_function(s, d)) {
+            any_introduced = true;
+            continue;
+        }
+        push(d);
+    }
+    if (!any_introduced) return;
+    // Rule 3 first into its own vector: a using-declared function of a
+    // class-template base whose instance exists DENOTES the instance's
+    // member — the PRIMARY's entry scope_builder registered is no
+    // member of this class, so it leaves the set when its instance
+    // set is known (left in, it tied the instance's same-signature
+    // entry and member access `d.f(7)` pinned nothing, #1791).
+    std::vector<Declaration*> instances;
+    std::vector<const Scope*> mapped_primaries;
+    append_using_function_instances(s, owner, direct, instances,
+                                    &mapped_primaries);
+    for (Declaration* d : direct) {
+        if (!is_using_introduced_function(s, d)) continue;
+        if (is_using_primary_function_entry(s, owner, d)
+            && std::find(mapped_primaries.begin(), mapped_primaries.end(),
+                         d->owning_scope)
+                   != mapped_primaries.end()) {
+            continue;
+        }
+        push(d);
+    }
+    for (Declaration* e : instances) {
+        if (std::find(out.begin(), out.end(), e) == out.end()) {
+            out.push_back(e);
         }
     }
 }
@@ -836,24 +924,30 @@ void collect_from_bases(const Declaration* cls,
                 // (append_denoted_entries, the rule the direct union
                 // applies too); the owner is the class whose scope
                 // this is — the instance once it exists.
+                // w10 — the base's own set by the ONE rule
+                // (append_class_own_entries: own declarations ahead of
+                // the using-introduced functions, each entry as the
+                // entity it denotes, a class-template base's using-
+                // declared functions as its instance's overload set);
+                // the descent below is cut now that this base declares
+                // the name.
                 std::vector<Declaration*> denoted;
                 const Declaration* owner = base_scope->owning_decl
                                                ? base_scope->owning_decl
                                                : base;
-                for (Declaration* d : *hit) {
-                    if (primary_scope
-                        && (!d || d->kind != DeclKind::Function)) {
-                        continue;
+                if (primary_scope) {
+                    std::vector<Declaration*> fns;
+                    for (Declaration* d : *hit) {
+                        if (d && d->kind == DeclKind::Function) {
+                            fns.push_back(d);
+                        }
                     }
-                    append_denoted_entries(base_scope, owner, d, denoted);
+                    append_class_own_entries(base_scope, owner, fns,
+                                             denoted);
+                } else {
+                    append_class_own_entries(base_scope, owner, *hit,
+                                             denoted);
                 }
-                // w2-r2 — a using-declared member FUNCTION of this
-                // base's own class-template base denotes that base
-                // instance's overload set, after the base's own entries
-                // (append_using_function_instances): the descent below
-                // is cut now that this base declares the name.
-                append_using_function_instances(base_scope, owner, *hit,
-                                                denoted);
                 for (Declaration* d : denoted) {
                     // #1192 — the base's own constructors are not
                     // inherited names (see the predicate above). The
@@ -1260,40 +1354,15 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // Union: collect direct + each using-directive's direct +
         // inherited names from class bases (transitively).
         scratch.uni.clear();
+        // c3-r3 / w2-r2 / w10 — the class's own entries as the set the
+        // ONE producer builds (append_class_own_entries): own
+        // declarations ahead of using-introduced functions
+        // ([namespace.udecl]/15), each entry as the entity it denotes,
+        // a class-template base's using-declared functions as the base
+        // instance's overload set after them.
         if (direct) {
-            for (Declaration* d : *direct) {
-                // c3-r3 — the entry as the entity it denotes, by the
-                // SAME rule collect_from_bases applies to a base's
-                // entries (append_denoted_entries).
-                //
-                // time4 — an entry that denotes itself is appended as
-                // is: the dedup below never fires for `e == d`, so the
-                // temporary vector (a heap allocation) and the scan of
-                // the union so far (quadratic in the bucket) were pure
-                // cost, per entry of every union-path lookup — on the
-                // 25-TU `--program` run, walk_chain's self time fell
-                // from ~50 % of the resolve rounds' samples to ~4 %.
-                if (!may_denote_other_entry(s, s->owning_decl, d)) {
-                    scratch.uni.push_back(d);
-                    continue;
-                }
-                std::vector<Declaration*> denoted;
-                append_denoted_entries(s, s->owning_decl, d, denoted);
-                for (Declaration* e : denoted) {
-                    bool dup = false;
-                    for (Declaration* q : scratch.uni) {
-                        if (e != d && q == e) { dup = true; break; }
-                    }
-                    if (!dup) scratch.uni.push_back(e);
-                }
-            }
-        }
-        // w2-r2 — the using-declared member FUNCTIONS of a
-        // class-template base, as the base instance's overload set,
-        // after every own entry (append_using_function_instances).
-        if (direct) {
-            append_using_function_instances(s, s->owning_decl, *direct,
-                                            scratch.uni);
+            append_class_own_entries(s, s->owning_decl, *direct,
+                                     scratch.uni);
         }
         if (inject_candidate) {
             Declaration* cls = const_cast<Declaration*>(s->owning_decl);
@@ -1362,6 +1431,16 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 }
 
 }  // namespace
+
+// w10 — the public face of `append_class_own_entries` (lookup.h).
+void class_own_member_set(const Scope* class_scope, std::string_view name,
+                          std::vector<Declaration*>& out) {
+    if (!class_scope) return;
+    const auto* direct = class_scope->find_direct(name);
+    if (!direct || direct->empty()) return;
+    append_class_own_entries(class_scope, class_scope->owning_decl,
+                             *direct, out);
+}
 
 // #1397 — the crossing rule of the `lambda_enclosing` edge (lookup.h).
 // The three filters are the file-local predicates above
@@ -1604,6 +1683,17 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
                 if (visible_in_tu(d, tu)) tu_hits.push_back(d);
             }
             hit = tu_hits.empty() ? nullptr : &tu_hits;
+        }
+        // w10 (#1788 #1791) — `D::f` names the class's OWN set as the
+        // one producer builds it (append_class_own_entries): own
+        // declarations ahead of using-introduced functions, a
+        // class-template base's using-declared functions as its
+        // instance's overload set.
+        std::vector<Declaration*> own_hits;
+        if (hit && scope_pred::is_class(current)) {
+            append_class_own_entries(current, current->owning_decl, *hit,
+                                     own_hits);
+            hit = own_hits.empty() ? nullptr : &own_hits;
         }
         // Qualified lookup into a class searches the base-class
         // subobject lattice ([class.qual]/[class.member.lookup]):

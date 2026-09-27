@@ -1,0 +1,26 @@
+// CB-214: an OWN class-typed data member called — `h.fn(4)` must pass
+// `&h.fn` as `this`, not `&h`; also reference and static members.
+struct Fn { int k = 0; int operator()(int v) const { return v + k; } };
+struct S { static int operator()(int v) { return v + 38; } };
+struct H { int pad = 1; Fn fn; S s; };
+struct R { Fn& fn; };
+struct St { static Fn fn; };
+Fn St::fn{38};
+struct DSt : St {};
+struct DR : R {};
+int main() {
+  H h; h.fn.k = 38;
+  if (h.fn(4) != 42) return 50;           // 50: own functor member
+  if (h.s(4) != 42) return 51;            // 51: static operator() member
+  if (h.pad != 1) return 52;              // 52: receiver untouched
+  Fn f{38};
+  R r{f};
+  if (r.fn(4) != 42) return 53;           // 53: reference-to-functor member
+  DR dr{{f}};
+  if (dr.fn(4) != 42) return 54;          // 54: inherited reference member
+  St st;
+  if (st.fn(4) != 42) return 55;          // 55: static functor member
+  DSt ds;
+  if (ds.fn(4) != 42) return 56;          // 56: inherited static member
+  return 42;
+}

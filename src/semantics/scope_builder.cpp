@@ -2294,6 +2294,18 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
                 path.push_back(c->children[0]->text);
                 continue;
             }
+            // w10 — `using Base::operator();` (any operator-function
+            // leaf): the member is registered under its operator
+            // spelling (`name_of`), so the using-declaration names that
+            // bucket. Dropped before, the derived class's own
+            // `operator()(double)` hid the base's `operator()(int)`
+            // and `d(7)` called the derived overload.
+            if (c->kind == NodeKind::OperatorName && c == tgt.children.back()) {
+                const std::string_view on = name_of(*c, st);
+                if (on.empty()) return true;
+                path.push_back(on);
+                continue;
+            }
             return true;
         }
     } else {

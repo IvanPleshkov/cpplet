@@ -71,6 +71,20 @@ LookupResult lookup_visible_at(const SymbolTable& st,
                                const LookupRequest& req,
                                std::uint32_t at_order);
 
+// w10 (#1788 #1791) — a class's OWN lookup set for `name` ([class.member.
+// lookup]/4, the set before the bases are consulted), built by the ONE
+// producer unqualified lookup uses (lookup.cpp `append_class_own_entries`):
+// the class's own declarations ahead of using-declaration-introduced
+// member functions ([namespace.udecl]/15 — the set is read by position,
+// overload.cpp's same-signature dedup keeps the first), each entry as the
+// entity it denotes, and a class-template base's using-declared functions
+// as the base INSTANCE's overload set. Appends to `out`; empty when the
+// class scope declares nothing of that name. Member ACCESS reads this
+// instead of the raw bucket so `d.f(7)` and `f(7)` in a member body see
+// one set.
+void class_own_member_set(const Scope* class_scope, std::string_view name,
+                          std::vector<Declaration*>& out);
+
 // The inherited half of [class.member.lookup], for a caller that has
 // already resolved the class `Declaration` itself (so the scope-chain
 // walk `lookup()` performs would be redundant) but must still see

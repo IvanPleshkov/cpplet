@@ -1,0 +1,26 @@
+// CB-214 field-as-callable: `obj.fn(args)` where `fn` is a class-typed
+// DATA member (own or inherited) calls `operator()` on the MEMBER
+// object, never on the receiver (w10 round 2).
+using FP = int (*)(int);
+int add38(int v) { return v + 38; }
+struct Fn { int k = 0; int operator()(int v) const { return v + k; } };
+struct FnP { FP f = add38; int operator()(int v) const { return f(v); } };
+struct Ov { int operator()(int v) const { return v + 38; } int operator()(double) const { return 7; } };
+struct HasFn { Fn fn; FnP fp; Ov ov; };
+struct DerFn : HasFn {};
+struct Inner : HasFn {};
+struct Outer { Inner inner; };
+struct DerOuter : Outer {};
+int main() {
+  DerFn df; df.fn.k = 38;
+  if (df.fn(4) != 42) return 50;          // 50: inherited functor member
+  DerFn* p = &df;
+  if (p->fn(4) != 42) return 51;          // 51: same through a pointer
+  if (df.fp(4) != 42) return 52;          // 52: functor holding a fn-ptr
+  if (df.ov(4) != 42) return 53;          // 53: overloaded operator(), int
+  if (df.ov(2.5) != 7) return 54;         // 54: overloaded operator(), double
+  if (df.fn.operator()(4) != 42) return 55; // 55: explicit operator() spelling
+  DerOuter o; o.inner.fn.k = 38;
+  if (o.inner.fn(4) != 42) return 56;     // 56: member of a member
+  return 42;
+}

@@ -3045,6 +3045,52 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     lower_call_args(n, *out, /*this_arg=*/nullptr);
                     return out;
                 }
+                // The same field INHERITED from a base ([class.member.
+                // lookup]): `struct D : HasFn { int g() { return
+                // fn(4); } }`. Reach it through the base subobject
+                // with the one field-path builder the MemberAccess
+                // branch uses (`find_field` + `build_field_chain`),
+                // then call the pinned `operator()` on it.
+                std::vector<std::size_t> fpath;
+                bool fambig = false;
+                if (!f_val_type
+                    && find_field(current_class_, callee.text, fpath,
+                                  fambig)
+                    && !fambig && !fpath.empty()) {
+                    auto this_vr = make_node(IrKind::VarRef, n);
+                    this_vr->var_ref = this_var_;
+                    this_vr->type = this_var_->type;
+                    auto deref = make_node(IrKind::UnaryOp, n);
+                    deref->un_op = UnOp::Deref;
+                    deref->type = this_var_->type
+                                   && this_var_->type->kind
+                                        == TypeKind::Pointer
+                                      ? this_var_->type->pointee
+                                      : this_var_->type;
+                    deref->children.push_back(std::move(this_vr));
+                    auto fa = build_field_chain(std::move(deref),
+                                                current_class_, fpath,
+                                                /*subobj_after_first=*/false,
+                                                n);
+                    TypePtr fv = fa ? fa->type : nullptr;
+                    if (fv && fv->kind == TypeKind::Reference
+                        && fv->pointee) {
+                        fv = fv->pointee;
+                    }
+                    if (fv && fv->kind == TypeKind::Struct
+                        && fv->class_def == target->owning_class) {
+                        auto this_addr = make_node(IrKind::UnaryOp, n);
+                        this_addr->un_op = UnOp::AddrOf;
+                        this_addr->type = module_->types.pointer_to(fv);
+                        this_addr->children.push_back(std::move(fa));
+                        auto out = make_node(IrKind::Call, n);
+                        out->callee = target;
+                        out->type = target->return_type;
+                        out->children.push_back(std::move(this_addr));
+                        lower_call_args(n, *out, /*this_arg=*/nullptr);
+                        return out;
+                    }
+                }
             }
             // Implicit-`this` call from inside another method body:
             // `m()` resolves to a method of the enclosing class
@@ -3806,7 +3852,31 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             }
             if (!pin_ok) method = nullptr;
         }
-        if (!method) {
+        // CB-214 — a field-as-callable pin. `resolve_member_call`
+        // (overload.cpp, "CB-214 step 2") pins `obj.fn(args)`, where
+        // `fn` is a class-typed DATA member, to `operator()` of the
+        // FIELD's class, and RECORDS that on the member name
+        // (`is_field_callable_pin`, #1788). That function is not
+        // called with the receiver as `this` ([over.call.object]:
+        // the object expression is `obj.fn`) — even when its class is
+        // ALSO a base of the receiver (`struct D : Fn, H {}` with
+        // `H::fn` a `Fn`), so the route is read from the producer's
+        // record, never inferred from the pin's owner class. Keep the
+        // pin aside for the field branch below, which builds `obj.fn`
+        // (through the base subobject when `fn` is inherited, or the
+        // static member object) and calls the pinned `operator()` on
+        // it.
+        Function* field_callable_pin = nullptr;
+        if (method
+            && (method_ast.is_field_callable_pin
+                || (qualified_method_ast
+                    && qualified_method_ast->is_field_callable_pin)
+                || (callee.children[1]
+                    && callee.children[1]->is_field_callable_pin))) {
+            field_callable_pin = method;
+            method = nullptr;
+        }
+        if (!method && !field_callable_pin) {
             // Pass the call's user-arg count so the picker
             // discriminates among same-name overloads on arity
             // (`compare(sv)` vs `compare(p, n, sv)`). Without
@@ -3966,6 +4036,60 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 if (m2 && !m_ambig) method = m2;
             }
         }
+        // CB-214 — call `operator()` on a class-typed member object
+        // `fa` (a field access, a reference field, or a static member
+        // object): the object is the `this` of the call, never the
+        // enclosing receiver. Prefers the semantic pin
+        // (`field_callable_pin`) when it names the member's class —
+        // that is the overload `resolve_member_call` ranked — and
+        // falls back to the arity pick otherwise. Null when `fa` is
+        // not a class object with an `operator()`.
+        auto call_field_functor = [&](IrNodePtr& fa) -> IrNodePtr {
+            if (!fa || !fa->type) return nullptr;
+            TypePtr fv = fa->type;
+            if (fv->kind == TypeKind::Reference && fv->pointee) {
+                fv = fv->pointee;
+            }
+            if (fv->kind != TypeKind::Struct || !fv->class_def) {
+                return nullptr;
+            }
+            Class* fcls = fv->class_def;
+            bool op_ambig = false;
+            int op_arg_count = -1;
+            if (n.children.size() >= 2 && n.children[1]
+                && n.children[1]->kind == NodeKind::ArgList) {
+                op_arg_count = static_cast<int>(
+                    n.children[1]->children.size());
+            }
+            Function* op_call =
+                (field_callable_pin
+                 && field_callable_pin->owning_class == fcls)
+                ? field_callable_pin
+                : find_method(fcls, "operator()", op_ambig,
+                              ast_receiver_is_const(callee),
+                              op_arg_count);
+            if (!op_call) return nullptr;
+            if (op_call->is_static) {
+                // P1169 static `operator()`: no receiver; the member
+                // access is still evaluated.
+                auto out = make_node(IrKind::Call, n);
+                out->callee = op_call;
+                out->type = op_call->return_type;
+                lower_call_args(n, *out, /*this_arg=*/nullptr);
+                return sequence_static_receiver(n, std::move(out),
+                                                std::move(fa));
+            }
+            auto this_addr = make_node(IrKind::UnaryOp, n);
+            this_addr->un_op = UnOp::AddrOf;
+            this_addr->type = module_->types.pointer_to(fv);
+            this_addr->children.push_back(std::move(fa));
+            auto out = make_node(IrKind::Call, n);
+            out->callee = op_call;
+            out->type = op_call->return_type;
+            out->children.push_back(std::move(this_addr));
+            lower_call_args(n, *out, /*this_arg=*/nullptr);
+            return out;
+        };
         if (!method) {
             // No method with this name on `cls` — try a field of
             // function-pointer type. `h.f(21)` where `Holder::f` is
@@ -4005,37 +4129,17 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 // (CB-205 follow-on for the MemberAccess-callee
                 // shape — surfaces in `filter_view::iterator::
                 // operator++`'s `parent_->pred_(*current_)`).
-                if (fa && fa->type
-                    && fa->type->kind == TypeKind::Struct
-                    && fa->type->class_def) {
-                    Class* fcls = fa->type->class_def;
-                    bool op_ambig = false;
-                    int op_arg_count = -1;
-                    if (n.children.size() >= 2 && n.children[1]
-                        && n.children[1]->kind == NodeKind::ArgList) {
-                        op_arg_count = static_cast<int>(
-                            n.children[1]->children.size());
-                    }
-                    Function* op_call = find_method(fcls,
-                                                     "operator()",
-                                                     op_ambig,
-                                                     ast_receiver_is_const(callee),
-                                                     op_arg_count);
-                    if (op_call) {
-                        TypePtr ft = fa->type;
-                        auto this_addr = make_node(IrKind::UnaryOp, n);
-                        this_addr->un_op = UnOp::AddrOf;
-                        this_addr->type =
-                            module_->types.pointer_to(ft);
-                        this_addr->children.push_back(std::move(fa));
-                        auto out = make_node(IrKind::Call, n);
-                        out->callee = op_call;
-                        out->type = op_call->return_type;
-                        out->children.push_back(std::move(this_addr));
-                        lower_call_args(n, *out, /*this_arg=*/nullptr);
-                        return out;
-                    }
-                }
+                if (IrNodePtr out = call_field_functor(fa)) return out;
+            }
+            // A STATIC data member of class type (`struct H { static
+            // Fn fn; }; h.fn(4)`, own or inherited) is not in the
+            // layout, so `find_field` misses it; the semantic pin
+            // still names its class's `operator()`. Lower the member
+            // access itself — it names the static object — and call
+            // the pinned operator on it.
+            if (field_callable_pin) {
+                IrNodePtr sm = lower_expr(callee);
+                if (IrNodePtr out = call_field_functor(sm)) return out;
             }
             return placeholder(n, "method not found");
         }

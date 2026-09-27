@@ -1,0 +1,9 @@
+// #1787 — [class.member.lookup]/6: `x` is declared by neither D nor
+// one base only — it reaches D from two base subobjects as two
+// different members, so the unqualified use is ill-formed. Before,
+// nothing read walk_chain's ambiguity verdict and the program ran and
+// trapped a Placeholder "x (2 candidates)".
+struct B1 { int x = 1; };
+struct B2 { int x = 2; };
+struct D : B1, B2 { int g() { return x; } };
+int main() { D d; return d.g(); }

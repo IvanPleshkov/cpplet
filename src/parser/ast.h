@@ -1060,6 +1060,18 @@ struct NodePayload {
     // than a silent Placeholder. Carried by `deep_copy` / `substitute`
     // so the verdict survives into the instance body that is lowered.
     bool pack_length_mismatch = false;
+    // CB-214 / #1788 — set by `resolve_member_call` (overload.cpp,
+    // "CB-214 step 2") on the MEMBER name of `obj.fn(args)` when the
+    // name found a class-typed DATA member and the call was pinned
+    // to that member's class `operator()` ([over.call.object]). It is
+    // the fact that `resolved_decl` is then NOT a member of `obj`'s
+    // class: the object of the call is `obj.fn`. Rewritten on every
+    // pin, so it always pairs with the current `resolved_decl`; the
+    // lowering (lower_call.cpp) reads it instead of inferring the
+    // field route from the pin's owner class — an owner that is ALSO
+    // a base of `obj` made that inference call the pin on the base
+    // subobject.
+    bool is_field_callable_pin = false;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

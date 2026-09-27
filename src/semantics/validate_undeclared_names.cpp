@@ -5,6 +5,7 @@
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
 #include <cstddef>
@@ -31,6 +32,11 @@ struct Checker {
     // reachability by lookup. The unattached-head shape is kept out of
     // that slot structurally instead — see `decl_children`.
     std::unordered_set<std::string_view> all_names;
+    // #1787 — the second walk: the bodies of classes WITH bases, which
+    // the undeclared-name walk never enters (`decl`, ClassDecl arm),
+    // checked for the ambiguous-member rule ONLY. Every other report
+    // is off in this mode.
+    bool ambiguity_only = false;
 
     DiagnosticLocation loc_of(const Node& n) const {
         DiagnosticLocation loc;
@@ -52,8 +58,95 @@ struct Checker {
         return res.found_any() || res.is_ambiguous;
     }
 
+    // #1787 — [class.member.lookup]/6: an unqualified name that the
+    // class declares nothing of and that reaches it from two base
+    // SUBOBJECTS as two different members is ill-formed ("member 'x'
+    // found in multiple base classes"). walk_chain already computes
+    // that verdict (`collect_from_bases` flags a second path adding a
+    // DIFFERENT Declaration — a static member, an enumerator or a type
+    // reached twice is the same Declaration and never flags, and a
+    // virtual base is one subobject); before, nothing read it and the
+    // lowering left a Placeholder the interpreter trapped on. One-sided
+    // like every validate_* pass — fires only when the verdict is
+    // provably the standard's:
+    //   - not in a template (a dependent base may still supply or hide
+    //     the name per instance), and every candidate a member of a
+    //     plain, non-template class;
+    //   - every candidate a data member or a member function, from at
+    //     least two distinct classes;
+    //   - no candidate's class is a base of another's: that is the
+    //     dominance shape of [class.member.lookup]/6 (a virtual base's
+    //     member hidden by a derived one along every path, #1790),
+    //     which the walk does not model yet, so it stays silent.
+    static bool derives_from(const Declaration* d, const Declaration* b,
+                             int depth = 0) {
+        if (!d || depth > 64) return false;
+        for (const Declaration* x : d->bases) {
+            if (x == b || derives_from(x, b, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    static const Declaration* member_owner(const Declaration* d) {
+        if (!d || !d->owning_scope) return nullptr;
+        if (!scope_pred::is_class(d->owning_scope)) return nullptr;
+        if (scope_inside_template(d->owning_scope)) return nullptr;
+        const Declaration* o = d->owning_scope->owning_decl;
+        if (!o || o->is_template || o->is_specialization) return nullptr;
+        return o;
+    }
+
+    static bool chain_has_derived_class(const Scope* s) {
+        for (; s; s = s->parent) {
+            if (scope_pred::is_class(s) && s->owning_decl
+                && !s->owning_decl->bases.empty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void report_ambiguous_member(const Node& n, Scope* s) {
+        if (n.text.empty() || !s) return;
+        if (scope_inside_template(s)) return;
+        if (!chain_has_derived_class(s)) return;
+        LookupRequest req;
+        req.path.push_back(n.text);
+        req.from_scope = s;
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.is_ambiguous || res.candidates.size() < 2) return;
+        std::vector<const Declaration*> owners;
+        for (const Declaration* d : res.candidates) {
+            if (!d || (d->kind != DeclKind::Variable
+                       && d->kind != DeclKind::Function)) {
+                return;
+            }
+            const Declaration* o = member_owner(d);
+            if (!o) return;
+            bool seen = false;
+            for (const Declaration* q : owners) {
+                if (q == o) { seen = true; break; }
+            }
+            if (!seen) owners.push_back(o);
+        }
+        if (owners.size() < 2) return;
+        for (const Declaration* a : owners) {
+            for (const Declaration* b : owners) {
+                if (a != b && derives_from(a, b)) return;
+            }
+        }
+        diag.error(loc_of(n), "member '" + std::string(n.text)
+                                  + "' found in multiple base classes"
+                                    " of different types");
+    }
+
     void report(const Node& n, Scope* s) {
         if (n.text.empty()) return;
+        if (ambiguity_only) {
+            report_ambiguous_member(n, s);
+            return;
+        }
         if (all_names.count(n.text) != 0) return;
         if (declared(n.text, s)) return;
         diag.error(loc_of(n), "use of undeclared identifier '"
@@ -270,7 +363,7 @@ struct Checker {
     // structurally instead, in `decl_children` below: without that,
     // dropping the gate here turns those valid programs into errors.
     void report_type(const Node& t, Scope* s) {
-        if (t.text.empty()) return;
+        if (ambiguity_only || t.text.empty()) return;
         // Reserved spellings are the compiler's own; nothing declares
         // them (same exemption as an intrinsic callee).
         if (t.text.size() >= 2 && t.text[0] == '_' && t.text[1] == '_') return;
@@ -291,7 +384,7 @@ struct Checker {
     // using-directive, a re-opened namespace, or a template member the
     // walk cannot see stays silent, as on every other position.
     void report_qualified_type(const Node& q, Scope* s) {
-        if (q.children.size() < 2) return;
+        if (ambiguity_only || q.children.size() < 2) return;
         LookupRequest req;
         for (const auto& c : q.children) {
             if (!c || c->kind != NodeKind::NameRef || c->text.empty()) return;
@@ -506,7 +599,18 @@ struct Checker {
                 return;
             case NodeKind::ClassDecl:
                 base_types(n, s);
-                if (has_bases(n)) return;
+                if (has_bases(n)) {
+                    // #1787 — the ambiguous-member walk of the body.
+                    const bool was = ambiguity_only;
+                    ambiguity_only = true;
+                    for (auto& c : n.children) {
+                        if (c && c->kind == NodeKind::ClassBody) {
+                            decl(*c, inner, /*in_class=*/true);
+                        }
+                    }
+                    ambiguity_only = was;
+                    return;
+                }
                 for (auto& c : n.children) {
                     if (c && c->kind == NodeKind::ClassBody) {
                         decl(*c, inner, /*in_class=*/true);

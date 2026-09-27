@@ -1,0 +1,43 @@
+// #1788 (w10 r3) — `obj.fn(args)` where `fn` is a class-typed DATA
+// member is `obj.fn.operator()(args)` ([over.call.object]) even when
+// the functor's class is ALSO a base of `obj`'s class: the call's
+// object is the field, never the base subobject. The resolver records
+// the field route on the member name; the lowering must not infer it
+// from the pin's owner class.
+struct Fn { int k = 0; int operator()(int v) const { return v + k; } };
+struct H { Fn fn; };
+struct D2 : Fn, H {                   // inherited field, class also a base
+  int g() { return fn(4); }
+  int h() { return this->fn(4); }
+};
+struct D : Fn { Fn fn; int g() { return fn(4); } };  // own field, class also a base
+struct DV : virtual Fn, H {};         // class a VIRTUAL base
+struct B { Fn fn; };
+struct DP : B, Fn {};                 // reached through a pointer to base
+struct E : Fn { Fn fn1; Fn fn2; };    // two functor fields
+template <class T> struct TT : Fn { Fn fn; T t{}; };
+template <class T> struct G { T k = 0; T operator()(T v) const { return v + k; } };
+template <class T> struct HG { G<T> fn; };
+template <class T> struct W : G<T>, HG<T> {};
+int main() {
+  D2 e; e.k = 1; e.fn.k = 38;
+  if (e.fn(4) != 42) return 50;                 // 50: inherited field
+  D d; d.k = 1; d.fn.k = 38;
+  if (d.fn(4) != 42) return 51;                 // 51: own field
+  DV v; v.k = 1; v.fn.k = 38;
+  if (v.fn(4) != 42) return 52;                 // 52: virtual base
+  DP p; p.k = 1; p.fn.k = 38; B* bp = &p;
+  if (bp->fn(4) != 42) return 53;               // 53: through B*
+  DP* dp = &p;
+  if (dp->fn(4) != 42) return 54;               // 54: through DP*
+  E x; x.k = 100; x.fn1.k = 10; x.fn2.k = 20;
+  if (x.fn1(4) + x.fn2(4) != 38) return 55;     // 55: the right field each
+  TT<int> t; t.k = 1; t.fn.k = 38;
+  if (t.fn(4) != 42) return 56;                 // 56: class template instance
+  W<int> w; w.k = 1; w.fn.k = 38;
+  if (w.fn(4) != 42) return 57;                 // 57: template functor, also a base
+  if (e.g() != 42) return 58;                   // 58: bare fn(4) in a member
+  if (e.h() != 42) return 59;                   // 59: this->fn(4)
+  if (d.g() != 42) return 60;                   // 60: bare fn(4), own field
+  return 42;
+}

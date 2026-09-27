@@ -5547,10 +5547,16 @@ bool collect_object_call_operators(SymbolTable& st,
             }
         }
     }
-    const auto* hit = class_scope->find_direct(
-        std::string_view("operator()"));
-    if (!hit) return false;
-    for (Declaration* op : *hit) {
+    // w10 (#1791) — the class's OWN set by the one producer
+    // (lookup.h `class_own_member_set`), as member access reads it:
+    // `using Base::operator(); int operator()(double);` keeps the
+    // base's `operator()(int)` a candidate, and a class-template
+    // base's using-declared operators are the instance's.
+    std::vector<Declaration*> own_ops;
+    class_own_member_set(class_scope, std::string_view("operator()"),
+                         own_ops);
+    if (own_ops.empty()) return false;
+    for (Declaration* op : own_ops) {
         if (op->kind == DeclKind::Function) functions.push_back(op);
     }
     return !functions.empty();
@@ -6331,8 +6337,61 @@ void resolve_member_call(SymbolTable& st,
     std::string_view lookup_name = is_dtor_call
         ? class_path.back()
         : method_name_node->text;
-    const auto* hit = class_scope->find_direct(lookup_name);
-    if (!hit || hit->empty()) return;
+    // w10 (#1791 #1788) — the receiver class's OWN set by the one
+    // producer unqualified lookup uses (lookup.h `class_own_member_set`),
+    // not the raw bucket: own declarations ahead of using-introduced
+    // functions ([namespace.udecl]/15) and a class-template base's
+    // using-declared functions as the base INSTANCE's overload set.
+    // Read raw, the bucket held `using Base<T>::f`'s PRIMARY entries
+    // only, so `d.f(7)` pinned the primary's `f(int)` — no method of
+    // the instance — and the IR bound the derived `f(double)`.
+    std::vector<Declaration*> own_set;
+    class_own_member_set(class_scope, lookup_name, own_set);
+    // [class.member.lookup]/5 — the class declares nothing of that
+    // name: the set is the bases' merged set, by the SAME walk
+    // unqualified lookup runs (collect_from_bases, whose declaring
+    // base contributes ITS own set through the producer above — so
+    // `r.f(7)` on `R2<int> : D<int>` sees D's `using Base<T>::f`
+    // unhiding `Base<int>::f(int)`). An ambiguous merge is left
+    // unpinned: the IR's member lookup reports it. Never for a
+    // destructor call — a base's destructor is not the receiver's.
+    if (own_set.empty() && !is_dtor_call && class_scope->owning_decl
+        && !class_scope->owning_decl->bases.empty()) {
+        bool base_ambiguous = false;
+        collect_class_base_members(class_scope->owning_decl, lookup_name,
+                                   own_set, base_ambiguous);
+        if (base_ambiguous) return;
+        // [class.member.lookup] finds ONE declaration set, but calling a
+        // non-static member through it also needs an unambiguous
+        // derived-to-base conversion of the object ([P5c], #528: `D :
+        // L, R` over `L, R : H`, `d.f()`). The Declaration graph does
+        // not record which base edges are virtual, so a candidate
+        // whose class is reached along more than one path is left
+        // unpinned — the IR's member lookup, which counts subobjects,
+        // decides it as before.
+        std::function<int(const Declaration*, const Declaration*, int)>
+            paths = [&](const Declaration* from, const Declaration* to,
+                        int depth) -> int {
+            if (!from || depth > 64) return 0;
+            if (from == to) return 1;
+            int n = 0;
+            for (const Declaration* b : from->bases) {
+                n += paths(b, to, depth + 1);
+                if (n > 1) return n;
+            }
+            return n;
+        };
+        for (const Declaration* d : own_set) {
+            const Declaration* owner =
+                (d && d->owning_scope) ? d->owning_scope->owning_decl
+                                       : nullptr;
+            if (owner && paths(class_scope->owning_decl, owner, 0) > 1) {
+                return;
+            }
+        }
+    }
+    const std::vector<Declaration*>* hit = &own_set;
+    if (hit->empty()) return;
     std::vector<const Declaration*> member_fns;
     std::unordered_set<const Node*> seen;
     for (const Declaration* d : *hit) {
@@ -6516,7 +6575,6 @@ void resolve_member_call(SymbolTable& st,
         }
     }
     if (member_fns.empty()) return;
-    (void)went_field_callable_object;
 
     std::vector<const Node*> args_v;
     if (args.kind == NodeKind::ArgList) {
@@ -6628,8 +6686,11 @@ void resolve_member_call(SymbolTable& st,
         // NameRef (so lookup paths that drill into the TemplateId
         // head see the same target).
         method.resolved_decl = picked;
+        method.is_field_callable_pin = went_field_callable_object;
         if (method_name_node != &method) {
             method_name_node->resolved_decl = picked;
+            method_name_node->is_field_callable_pin =
+                went_field_callable_object;
         }
     }
 }
