@@ -88,6 +88,60 @@ namespace value_category {
 // Returning a null NodePtr means "cannot reduce" — never a guess.
 using AliasReducer = std::function<NodePtr(const Node&)>;
 
+// w12-r2 (#1740 review) — the TYPE half of [expr.cond]/4: a
+// conditional is an lvalue only when its two arms are glvalues of the
+// SAME type (cv aside); `c ? e : i` with `E e; int i;` is a prvalue
+// `int` ([expr.cond]/7.2), and binding `auto&&` to it must bind a
+// TEMPORARY, never `e`. The category classifier below is syntactic and
+// the IR compares LOWERED types (an unscoped enum lowers to its
+// underlying integer), so neither can see that difference alone. The
+// answer needs `infer_type` and the canonical speller, which a
+// header-only classifier cannot have — so, like the alias reducer
+// above, the pipeline supplies the engine: `compiler.cpp` installs a
+// `TernaryArmTypeOracleScope` whose callback is deduce.cpp's
+// `ternary_arm_types_provably_differ`. With nothing installed the
+// answer is "not provably different" and every caller keeps its
+// previous reading. ONE predicate, asked by BOTH consumers — this
+// classifier's TernaryExpr arm and the IR's lvalue-conditional arm
+// (lower_expr.cpp).
+// The callback receives the whole conditional (arms = children 1, 2).
+using TernaryArmTypeOracle = bool (*)(void* ctx, const Node& ternary);
+struct TernaryArmTypeOracleState {
+    TernaryArmTypeOracle fn = nullptr;
+    void* ctx = nullptr;
+};
+inline TernaryArmTypeOracleState& ternary_arm_type_oracle_state() {
+    static TernaryArmTypeOracleState s;
+    return s;
+}
+class TernaryArmTypeOracleScope {
+public:
+    TernaryArmTypeOracleScope(TernaryArmTypeOracle fn, void* ctx)
+        : prev_(ternary_arm_type_oracle_state()) {
+        ternary_arm_type_oracle_state() = {fn, ctx};
+    }
+    ~TernaryArmTypeOracleScope() { ternary_arm_type_oracle_state() = prev_; }
+    TernaryArmTypeOracleScope(const TernaryArmTypeOracleScope&) = delete;
+    TernaryArmTypeOracleScope& operator=(const TernaryArmTypeOracleScope&) = delete;
+private:
+    TernaryArmTypeOracleState prev_;
+};
+// True iff the conditional `e`'s two result arms PROVABLY have
+// different types (cv-qualification and a reference wrapper aside).
+// A throw arm is not a result arm and never differs.
+inline bool ternary_arms_provably_differ_in_type(const Node& e) {
+    if (e.kind != NodeKind::TernaryExpr || e.children.size() < 3
+        || !e.children[1] || !e.children[2]) {
+        return false;
+    }
+    if (e.children[1]->kind == NodeKind::ThrowExpr
+        || e.children[2]->kind == NodeKind::ThrowExpr) {
+        return false;
+    }
+    const TernaryArmTypeOracleState& s = ternary_arm_type_oracle_state();
+    return s.fn && s.fn(s.ctx, e);
+}
+
 // Return the return-type slot of a function declaration node, peeling a
 // `DeclModifierList` wrapper (`constexpr`/`static` etc. ride on the
 // modifier list, not the FuncDef — see the `constexpr` landmine in
@@ -620,9 +674,15 @@ inline bool is_lvalue_expr_shape(const Node& e,
             // a by-value class parameter classified as a prvalue and
             // picked the MOVE constructor, emptying the caller's `a`
             // (#965).
+            //
+            // w12-r2 — and of the SAME type: an unscoped-enum lvalue arm
+            // against an `int` lvalue arm is a prvalue `int`
+            // ([expr.cond]/4 → /7.2), so `take(c ? e : i)` binds
+            // `int&&` (`ternary_arms_provably_differ_in_type`, above).
             return e.children.size() >= 3 && e.children[1] && e.children[2]
                 && is_lvalue_expr_shape(*e.children[1], proof.sibling())
-                && is_lvalue_expr_shape(*e.children[2], proof.sibling());
+                && is_lvalue_expr_shape(*e.children[2], proof.sibling())
+                && !ternary_arms_provably_differ_in_type(e);
         case NodeKind::CommaExpr:
             // #782 — a DISPATCHED `operator,` is a call: its category is
             // its return type's, answered above when provable; an

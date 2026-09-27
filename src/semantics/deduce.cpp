@@ -2828,8 +2828,15 @@ NodePtr infer_type(const Node& expr,
                     NodePtr ot = infer_type(*op, st, scope, registry);
                     peel_arith_operand_type(ot, expr);
                     reduce_arith_alias_template_ids(ot, st, expr);
+                    // #1723 — an ARRAY, a pointer-to-member and a
+                    // function operand are no class or enumeration
+                    // either ([over.match.oper]/1), so no `operator,`
+                    // can take them: `(arr, arr[1])` is decided too.
                     if (!ot || (ot->kind != NodeKind::BuiltinType
-                                && ot->kind != NodeKind::PointerType)) {
+                                && ot->kind != NodeKind::PointerType
+                                && ot->kind != NodeKind::ArrayType
+                                && ot->kind != NodeKind::MemberPointerType
+                                && ot->kind != NodeKind::FunctionType)) {
                         return nullptr;
                     }
                 }
@@ -4214,7 +4221,9 @@ NodePtr infer_type(const Node& expr,
             if (t->kind == NodeKind::BuiltinType
                 && e->kind == NodeKind::BuiltinType
                 && t->keyword_id == e->keyword_id
-                && t->type_modifiers == e->type_modifiers) {
+                && builtin_identity_modifiers(t->keyword_id, t->type_modifiers)
+                       == builtin_identity_modifiers(e->keyword_id,
+                                                     e->type_modifiers)) {
                 return t;
             }
             // #1000 — the same sentence of [expr.cond]/7 for a
@@ -4313,6 +4322,17 @@ NodePtr infer_type(const Node& expr,
             // guessing one arm: `usual_arith_result_type` answers null
             // there, which is exactly the behaviour every
             // non-arithmetic conditional had before this arm existed.
+            //
+            // #1740 — [expr.cond]/7.2: the usual arithmetic conversions
+            // apply to an unscoped-enumeration arm exactly as they do to
+            // a BinaryOp operand ([expr.arith.conv]/1.3: integral
+            // promotion first), so `c ? K : 7` is an `int`. The ladder
+            // knows no enum, and the arm answered null — `decltype(c ?
+            // K : 7) x` declared an untyped `x`. Same helper the BinaryOp
+            // arm runs; a scoped enum does not promote and stays null
+            // (loud). Two arms of the SAME enum returned above, unpromoted.
+            promote_unscoped_enum_operand(t, *expr.children[1], expr);
+            promote_unscoped_enum_operand(e, *expr.children[2], expr);
             return usual_arith_result_type(*t, *e, expr);
         }
         case NodeKind::ParenExpr:
@@ -7802,7 +7822,12 @@ bool types_equal(const Node& a, const Node& b) {
     if (a.keyword_id != b.keyword_id) return false;
     if (a.punct_id != b.punct_id) return false;
     if (a.text != b.text) return false;
-    if (a.type_modifiers != b.type_modifiers) return false;
+    if (a.kind == NodeKind::BuiltinType
+            ? builtin_identity_modifiers(a.keyword_id, a.type_modifiers)
+                  != builtin_identity_modifiers(b.keyword_id, b.type_modifiers)
+            : a.type_modifiers != b.type_modifiers) {
+        return false;
+    }
     // Literal NTTPs inside a type carry their value in `int_value` /
     // `float_value` rather than in `text` (the lexer leaves text
     // empty for synthesised lits and substitution copies the payload
@@ -7823,6 +7848,78 @@ bool types_equal(const Node& a, const Node& b) {
         if (!types_equal(*a.children[i], *b.children[i])) return false;
     }
     return true;
+}
+
+// w12-r2 — see deduce.h. [expr.cond]/4: two glvalue arms make an
+// lvalue conditional only when they have the SAME type, cv aside; for
+// NON-class types nothing else can make one arm bind directly to the
+// other's type (/4.1 needs a class conversion or a cv difference). So
+// the answer is "different" only when both arms are typed, both peeled
+// types are provably non-class (a builtin, a pointer / member pointer,
+// an array, a function, or a name pinned to an ENUMERATION), and the
+// canonical registry-key speller — the one "two spellings, one type"
+// engine, aliases peeled at any depth — spells them differently.
+// Everything else (an untyped arm, a class, an unspellable node)
+// answers false: the caller's previous reading stands.
+bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
+    if (ternary.kind != NodeKind::TernaryExpr || ternary.children.size() < 3
+        || !ternary.children[1] || !ternary.children[2]) {
+        return false;
+    }
+    const Node& a = *ternary.children[1];
+    const Node& b = *ternary.children[2];
+    auto scope_of = [&](const Node& n) -> const Scope* {
+        if (const Scope* sc = st.scope_for(&n)) return sc;
+        return st.scope_for(&ternary);
+    };
+    NodePtr ta = infer_type(a, st, scope_of(a));
+    NodePtr tb = infer_type(b, st, scope_of(b));
+    if (!ta || !tb) return false;
+    auto peel = [](const Node* t) {
+        while (t && (t->kind == NodeKind::ReferenceType
+                     || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty() && t->children[0]) {
+            t = t->children[0].get();
+        }
+        return t;
+    };
+    const Node* pa = peel(ta.get());
+    const Node* pb = peel(tb.get());
+    if (!pa || !pb) return false;
+    auto provably_non_class = [](const Node& t) {
+        switch (t.kind) {
+            case NodeKind::BuiltinType:
+            case NodeKind::PointerType:
+            case NodeKind::MemberPointerType:
+            case NodeKind::ArrayType:
+            case NodeKind::FunctionType:
+                return true;
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName: {
+                const Declaration* d = t.resolved_decl;
+                if (!d && t.kind == NodeKind::QualifiedName
+                    && !t.children.empty() && t.children.back()) {
+                    d = t.children.back()->resolved_decl;
+                }
+                return d && d->ast_node
+                       && d->ast_node->kind == NodeKind::EnumDecl;
+            }
+            default:
+                return false;
+        }
+    };
+    if (!provably_non_class(*pa) || !provably_non_class(*pb)) return false;
+    if (types_equal(*pa, *pb)) return false;
+    std::string sa;
+    std::string sb;
+    if (!canonical::spell(*pa, sa) || sa.empty()) return false;
+    if (!canonical::spell(*pb, sb) || sb.empty()) return false;
+    auto unspellable = [](const std::string& s) {
+        return s.find("<expr>") != std::string::npos
+               || s.find(canonical::kAliasDepthExceeded) != std::string::npos;
+    };
+    if (unspellable(sa) || unspellable(sb)) return false;
+    return sa != sb;
 }
 
 namespace {

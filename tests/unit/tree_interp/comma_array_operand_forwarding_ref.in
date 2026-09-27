@@ -1,0 +1,46 @@
+// #1723 — [expr.comma]/1: a built-in comma has the type and value
+// category of its right operand. An ARRAY left operand is neither a class
+// nor an enumeration ([over.match.oper]/1), so no `operator,` can take
+// it and the comma is decided: `auto&& v = (arr, arr[1]);` deduces
+// `int&` and binds `arr[1]` itself. Before the fix the comma's type was
+// refused for an array operand, `auto&&` stayed undeduced and the
+// program trapped "reference to a type that did not lower".
+#include <type_traits>
+
+int g() { return 7; }
+int hits = 0;
+int touch() { return ++hits; }
+
+int main() {
+    int arr[2] = {1, 20};
+    int x = 5;
+    auto&& v = (arr, arr[1]);
+    if (v != 20) return 50;                                  // 50: value
+    v = 21;
+    if (arr[1] != 21) return 51;                             // 51: binds the lvalue
+    auto& r = (arr, arr[0]);
+    r = 3;
+    if (arr[0] != 3) return 52;                              // 52: auto& binds
+    auto&& w = (1, x);
+    w = 6;
+    if (x != 6) return 53;                                   // 53: (1, x) lvalue
+    auto&& t = (x, 9);
+    t += 1;
+    if (t != 10 || x != 6) return 54;                        // 54: prvalue -> temp
+    auto&& u = (touch(), x);
+    u = 8;
+    if (x != 8 || hits != 1) return 55;                      // 55: side effect once
+    int (&ra)[2] = arr;
+    auto&& q = (ra, arr[1]);
+    if (&q != &arr[1]) return 56;                            // 56: through a reference
+    auto&& f = (g, x);
+    if (&f != &x) return 57;                                 // 57: function operand
+    bool b1 = std::is_same<decltype((arr, arr[1])), int&>::value;
+    bool b2 = std::is_same<decltype((arr, 9)), int>::value;
+    if (!b1) return 58;                                      // 58: decltype lvalue
+    if (!b2) return 59;                                      // 59: decltype prvalue
+    int sum = 0;
+    for (auto&& e : (x, arr)) sum += e;
+    if (sum != 24) return 60;                                // 60: range-for init
+    return 42;
+}

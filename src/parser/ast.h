@@ -1243,6 +1243,25 @@ std::string_view node_kind_name(NodeKind kind);
 std::string_view keyword_spelling(KeywordId id);
 std::string_view punct_spelling(PunctuatorId id);
 
+// w12-r3 — a builtin type's IDENTITY is (primary keyword, these bits).
+// `TypeKeywordRule` already folds every keyword order into one node
+// (`long signed int` / `int signed long` / `signed long` → Int + Long
+// + Signed; `unsigned` → Int + Unsigned; `double long` → Double +
+// Long), so the only redundancy left in the bits is `signed`, which
+// [basic.fundamental]/1 makes type-significant for `char` alone:
+// `signed int` IS `int`, `signed long` IS `long`, while `signed char`
+// is a third character type distinct from `char`. Every identity
+// question — the canonical speller's BuiltinType arm, `types_equal`,
+// the out-of-line member matcher, the traits folds — asks THESE bits,
+// so two spellings of one type can never read as two types.
+inline std::uint8_t builtin_identity_modifiers(KeywordId kw,
+                                               std::uint8_t mods) {
+    if (kw != KeywordId::Char) {
+        mods = static_cast<std::uint8_t>(mods & ~kTypeModSigned);
+    }
+    return mods;
+}
+
 // Return the wrapped declaration of a `TemplateDecl`. Skips the
 // optional `RequiresClause` sitting between the TemplateParamList and
 // the wrapped decl (C++20 trailing template-level requires-clause).

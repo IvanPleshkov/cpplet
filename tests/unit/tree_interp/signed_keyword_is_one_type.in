@@ -1,0 +1,50 @@
+// w12-r3 — [basic.fundamental]/1: `signed` is type-significant only
+// for `char`. `signed int` IS `int`, `long signed int` IS `long`, so
+// they are ONE registry key (one instance, one static) and two glvalue
+// arms of those spellings make an LVALUE conditional ([expr.cond]/4).
+// `signed char` stays a third character type, distinct from `char`.
+template<class T> struct X { static int& n() { static int k = 0; return k; } };
+template<class T> struct S { static int v() { return 1; } };
+template<> struct S<int> { static int v() { return 7; } };
+template<class T> int tag(T) { return 1; }
+template<> int tag<int>(int) { return 7; }
+
+int main() {
+    // 50: X<signed int> is X<int>
+    X<int>::n() = 5;
+    if (X<signed int>::n() != 5) return 50;
+    // 51: `signed` alone and `int signed` are `int` too
+    X<signed>::n() += 1;
+    X<int signed>::n() += 1;
+    if (X<int>::n() != 7) return 51;
+    // 52: `long signed int` / `signed long` are `long`
+    X<long>::n() = 3;
+    if (X<long signed int>::n() != 3 || X<signed long>::n() != 3) return 52;
+    // 53: `signed short` is `short`
+    X<short>::n() = 4;
+    if (X<signed short int>::n() != 4) return 53;
+    // 54: `signed char` is NOT `char`; `char signed` IS `signed char`
+    X<signed char>::n() = 6;
+    if (X<char>::n() != 0) return 54;
+    if (X<char signed>::n() != 6) return 55;
+    // 56: an explicit specialisation for `int` is chosen for `signed int`
+    if (S<signed int>::v() != 7) return 56;
+    signed int a = 3;
+    // 57: deduced T from a `signed int` argument is `int`
+    if (tag(a) != 7) return 57;
+    // 58: `signed int` and `int` arms make an lvalue conditional
+    int b = 1;
+    bool c = true;
+    auto&& r = c ? a : b;
+    r = 9;
+    if (a != 9) return 58;
+    // 59: assignment through the conditional itself
+    (c ? b : a) = 11;
+    if (b != 11) return 59;
+    // 60: `long signed int` vs `long`
+    long signed int la = 1;
+    long lb = 2;
+    (c ? la : lb) = 13;
+    if (la != 13) return 60;
+    return 42;
+}

@@ -179,10 +179,9 @@ bool provably_unrelated(SymbolTable& st, const PtrSpell& a,
     // `signed int` IS `int`, `signed long` IS `long` — one type, two
     // spellings). Drop the redundant bit before comparing, or the pass
     // rejects the legal `signed int* q = p;` (review find, 2026-08-14).
-    std::uint8_t am = a.mods, bm = b.mods;
-    if (a.kw != KeywordId::Char) am &= static_cast<std::uint8_t>(~kTypeModSigned);
-    if (b.kw != KeywordId::Char) bm &= static_cast<std::uint8_t>(~kTypeModSigned);
-    return a.kw != b.kw || am != bm;
+    return a.kw != b.kw
+           || builtin_identity_modifiers(a.kw, a.mods)
+                  != builtin_identity_modifiers(b.kw, b.mods);
 }
 
 std::string spell_text(const PtrSpell& s) {

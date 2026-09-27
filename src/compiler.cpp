@@ -22,6 +22,7 @@
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
 #include "semantics/deduce.h"
+#include "semantics/value_category.h"
 #include "semantics/desugar_range_for.h"
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/expand_structured_binding_packs.h"
@@ -997,6 +998,15 @@ int Compiler::run_pipeline(Stage stop) {
             return c->hook(arg);
         },
         &instance_lookup_ctx);
+    // w12-r2 — [expr.cond]/4's SAME-type half for the value-category
+    // classifier and the IR's lvalue conditional (value_category.h,
+    // `ternary_arms_provably_differ_in_type`).
+    value_category::TernaryArmTypeOracleScope ternary_arm_type_oracle(
+        [](void* ctx, const Node& ternary) -> bool {
+            return ternary_arm_types_provably_differ(
+                ternary, *static_cast<SymbolTable*>(ctx));
+        },
+        &st);
 
     auto finish_ast_dump = [&]() {
         print_ast(*root, std::cout);

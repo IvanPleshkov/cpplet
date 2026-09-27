@@ -1,0 +1,72 @@
+// #1740 — [expr.cond]/7.2: the usual arithmetic conversions apply to an
+// unscoped-enumeration arm of a conditional, so `c ? K : 7` is an `int`
+// (the enum promotes first), `c ? K : 7L` a `long`, and two arms of the
+// SAME enum keep the enum type. Before the fix `decltype(true ? K : 7)`
+// was untyped and `x += 7` trapped "compound-assign: child didn't lower".
+#include <type_traits>
+
+enum { K = 5 };
+enum E { E1 = 1, E2 = 2 };
+enum Wide : unsigned long { W = 3 };
+
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+int pick(E) { return 3; }
+int pick(unsigned long) { return 4; }
+int take(int&&) { return 1; }
+int take(const int&) { return 2; }
+
+int main() {
+    bool c = true;
+    decltype(true ? K : 7) x = 35;
+    x += 7;
+    if (x != 42) return 50;                                        // 50: int arm
+    bool b1 = std::is_same<decltype(c ? K : 7), int>::value;
+    bool b2 = std::is_same<decltype(c ? E1 : 7L), long>::value;
+    bool b3 = std::is_same<decltype(c ? E1 : E2), E>::value;
+    bool b4 = std::is_same<decltype(c ? true : E1), int>::value;
+    bool b5 = std::is_same<decltype(c ? W : 1), unsigned long>::value;
+    if (!b1) return 51;                                            // 51: enum vs int
+    if (!b2) return 52;                                            // 52: enum vs long
+    if (!b3) return 53;                                            // 53: same enum
+    if (!b4) return 54;                                            // 54: bool vs enum
+    if (!b5) return 55;                                            // 55: fixed base
+    if (pick(c ? E1 : 7) != 1) return 56;                          // 56: ranks as int
+    if (pick(c ? E1 : 7L) != 2) return 57;                         // 57: ranks as long
+    if (pick(c ? E1 : E2) != 3) return 58;                         // 58: ranks as E
+    if (pick(!c ? 1 : W) != 4) return 59;                          // 59: ranks as ulong
+    auto y = !c ? 1 : E2;
+    y += 40;
+    if (y != 42) return 60;                                        // 60: auto from enum arm
+    long z = c ? E2 : 9L;
+    if (z != 2) return 61;                                         // 61: value converts
+    // [expr.cond]/4: an enum LVALUE arm against an int LVALUE arm is NOT
+    // the same type, so the conditional is a PRVALUE int — `auto&&` and
+    // `const int&` bind a TEMPORARY, never the arm (w12 review a / a4 / a3).
+    E e = E2; int i = 7;
+    auto&& r1 = c ? e : i;
+    r1 = 9;
+    if (e != E2) return 62;                                        // 62: auto&& e-arm
+    auto&& r2 = c ? i : e;
+    r2 = 5;
+    if (i != 7) return 63;                                         // 63: auto&& i-arm
+    decltype((c ? e : i)) d = i;
+    d = 9;
+    if (i != 7) return 64;                                         // 64: decltype is int
+    const int& cr = c ? e : i;
+    e = E1;
+    if (cr != 2) return 65;                                        // 65: const& temporary
+    if (take(c ? e : i) != 1) return 66;                           // 66: binds int&&
+    // Same-type arms stay lvalues.
+    E f1 = E1, f2 = E2;
+    (c ? f1 : f2) = E2;
+    if (f1 != E2) return 67;                                       // 67: same enum lvalue
+    int j = 1, k = 2;
+    (c ? j : k) = 5;
+    if (j != 5) return 68;                                         // 68: int lvalue
+    const int ci = 3;
+    const int& rc = c ? ci : j;
+    if (&rc != &ci) return 69;                                     // 69: cv-only difference
+    if (take(c ? j : k) != 2) return 70;                           // 70: lvalue ranks const&
+    return 42;
+}

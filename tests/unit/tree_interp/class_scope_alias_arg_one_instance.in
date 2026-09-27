@@ -1,0 +1,34 @@
+// #1572 — a CLASS-scope alias as a template ARGUMENT names the type it
+// aliases, so `X<int, Outer::Inner>` (`using Inner = Wr<int>`) and
+// `X<int, Wr<int>>` are ONE specialization with ONE static
+// ([temp.type]/1). The registry key peels any non-dependent alias in
+// argument position; the scope-walk contract keeps a class-scope alias
+// literal only as a PATH component (cb105). Regression pin: main already
+// answers 42 on every check here (the decoy key was merged earlier).
+template<class W> struct Wr { };
+template<class T, class U = void> struct X {
+    static int bump() { static int n = 0; return ++n; }
+};
+struct Outer { using Inner = Wr<int>; };
+namespace ns {
+struct Outer { using Inner = Wr<int>; struct Deep { using D = Wr<int>; }; };
+}
+template<class Q> struct Tpl { using Inner = Wr<Q>; };
+template<class T> int via() { return X<int, typename Tpl<T>::Inner>::bump(); }
+
+template<class V> struct Box { static int& n() { static int c = 0; return c; } };
+struct O2 { struct Inner { using type = short; }; };
+
+int main() {
+    if (X<int, Wr<int>>::bump() != 1) return 50;             // 50: first use
+    if (X<int, Outer::Inner>::bump() != 2) return 51;        // 51: class-scope alias
+    if (X<int, ns::Outer::Inner>::bump() != 3) return 52;    // 52: in a namespace
+    if (X<int, ns::Outer::Deep::D>::bump() != 4) return 53;  // 53: nested class
+    if (X<int, Tpl<int>::Inner>::bump() != 5) return 54;     // 54: template's member
+    if (via<int>() != 6) return 55;                          // 55: dependent, instantiated
+    using L = ns::Outer::Inner;
+    if (X<int, L>::bump() != 7) return 56;                   // 56: local alias of alias
+    Box<short>::n() = 8;
+    if (Box<O2::Inner::type>::n() != 8) return 57;           // 57: three components
+    return 42;
+}

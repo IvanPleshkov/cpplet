@@ -3446,7 +3446,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             && uref->kind == NodeKind::BuiltinType) {
             return make_bool_lit(
                 refd->keyword_id != uref->keyword_id
-                || refd->type_modifiers != uref->type_modifiers,
+                || builtin_identity_modifiers(refd->keyword_id,
+                                              refd->type_modifiers)
+                       != builtin_identity_modifiers(uref->keyword_id,
+                                                     uref->type_modifiers),
                 call);
         }
         return make_bool_lit(!types_equal(*refd, *uref), call);
@@ -3617,7 +3620,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (from->kind == NodeKind::BuiltinType
                 && to->kind == NodeKind::BuiltinType) {
                 if (from->keyword_id == to->keyword_id
-                    && from->type_modifiers == to->type_modifiers) {
+                    && builtin_identity_modifiers(from->keyword_id,
+                                                  from->type_modifiers)
+                           == builtin_identity_modifiers(
+                                  to->keyword_id, to->type_modifiers)) {
                     return make_bool_lit(true, call);
                 }
                 // Reference destination: no arithmetic conversion, see

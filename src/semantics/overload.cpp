@@ -2481,7 +2481,10 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 && pb->kind == NodeKind::BuiltinType
                 && pb->keyword_id != KeywordId::Void
                 && !(ab->keyword_id == pb->keyword_id
-                      && ab->type_modifiers == pb->type_modifiers)) {
+                      && builtin_identity_modifiers(ab->keyword_id,
+                                                    ab->type_modifiers)
+                             == builtin_identity_modifiers(
+                                    pb->keyword_id, pb->type_modifiers))) {
                 return kRankIncompat;
             }
         }
@@ -4365,7 +4368,12 @@ bool types_equal_modulo_tparams(
     if (a.keyword_id != b.keyword_id) return false;
     if (a.punct_id != b.punct_id) return false;
     if (a.text != b.text) return false;
-    if (a.type_modifiers != b.type_modifiers) return false;
+    if (a.kind == NodeKind::BuiltinType
+            ? builtin_identity_modifiers(a.keyword_id, a.type_modifiers)
+                  != builtin_identity_modifiers(b.keyword_id, b.type_modifiers)
+            : a.type_modifiers != b.type_modifiers) {
+        return false;
+    }
     if (a.kind == NodeKind::IntegerLit && a.int_value != b.int_value) {
         return false;
     }

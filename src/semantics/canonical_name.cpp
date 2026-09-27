@@ -1196,7 +1196,10 @@ bool spell_builtin_type(const Node& n, std::string& out) {
     // template arg used `wchar_t`-family types.
     const std::string_view kw = keyword_spelling(n.keyword_id);
     if (kw.empty()) return false;
-    const std::uint8_t m = n.type_modifiers;
+    // w12-r3 — spell the IDENTITY, not the keyword run: `signed int`
+    // and `int` are one type, so one key (ast.h).
+    const std::uint8_t m =
+        builtin_identity_modifiers(n.keyword_id, n.type_modifiers);
     if (m == 0) {
         out.append(kw.data(), kw.size());
         return true;

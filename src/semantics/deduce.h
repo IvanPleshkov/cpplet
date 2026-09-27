@@ -35,6 +35,15 @@ class InstanceRegistry;
 // registry's own arg trees are compared instead, modulo trailing
 // defaults. Passing nullptr keeps the historical string-only
 // behaviour.
+// w12-r2 — the engine behind `value_category::
+// ternary_arms_provably_differ_in_type` (installed by compiler.cpp):
+// true iff the conditional `ternary`'s two result arms have PROVABLY
+// different types, cv and references aside. Asked only of non-class
+// types — a class arm may convert to an lvalue reference to the other
+// arm's type ([expr.cond]/4.1: `c ? derived : base` IS an lvalue), so a
+// class on either side answers "not provably different".
+bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st);
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,

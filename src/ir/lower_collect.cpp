@@ -1383,7 +1383,9 @@ bool same_type_shape(const Node* a, const Node* b) {
         // declarations of a type-overloaded member both matched every
         // out-of-line definition, the "more than one" guard blanked
         // the pick, and NEITHER got a body.
-        || a->type_modifiers != b->type_modifiers
+        // w12-r3: compared as the IDENTITY bits (`signed int` IS `int`).
+        || builtin_identity_modifiers(a->keyword_id, a->type_modifiers)
+               != builtin_identity_modifiers(b->keyword_id, b->type_modifiers)
         // Same omission one kind over: an array extent's identity is
         // the literal's `int_value`, not its (empty) `text`, so
         // `f(int (&)[3])` and `f(int (&)[4])` compared equal too.

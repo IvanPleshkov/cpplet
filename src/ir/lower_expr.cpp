@@ -1490,7 +1490,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             };
             const bool same_type = then_lv && else_lv
                 && then_lv->type && else_lv->type
-                && peel_ref(then_lv->type) == peel_ref(else_lv->type);
+                && peel_ref(then_lv->type) == peel_ref(else_lv->type)
+                // w12-r2 — the LOWERED types agreeing is not [expr.cond]/4's
+                // "same type": an unscoped enum lowers to its underlying
+                // integer, so `c ? e : i` (`E e; int i;`) compared equal
+                // here and `auto&& r = c ? e : i; r = 9;` wrote into `e`.
+                // The AST-type half is the value-category authority's one
+                // predicate, the same one its own TernaryExpr arm asks.
+                && !value_category::ternary_arms_provably_differ_in_type(n);
             if (then_is_lv && else_is_lv && same_type) {
                 auto out = make_node(IrKind::Ternary, n);
                 out->type = then_lv->type == else_lv->type
