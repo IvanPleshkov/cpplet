@@ -98,12 +98,8 @@
   (NameRef Box<int*>)
   (ClassBody struct
     (VarDecl
-      (QualifiedName
-        (TemplateId
-          (NameRef A -> A@10:20)
-          (TemplateArgList
-            (BuiltinType int)))
-        (NameRef x))
+      (PointerType
+        (BuiltinType int))
       (NameRef v))))
 
 == Instance: A<int> ==

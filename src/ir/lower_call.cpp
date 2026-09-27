@@ -1071,11 +1071,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 deref->children.push_back(std::move(init_ir));
                 init_ir = to_rvalue(std::move(deref));
             }
-            // #1834 — `new float(0.1)`: the heap object is initialised
-            // as a `float`, the implicit conversion's one producer.
+            // #1834 #1862 — `new float(0.1)` / `new double(3)` / `new
+            // bool(7)`: the heap object is initialised as the pointee
+            // type, through the implicit arithmetic conversion's one
+            // producer.
             init_ir = promote_integral_if_needed(pointee, std::move(init_ir),
-                                                 *init_expr,
-                                                 ArithConv::FloatWidthOnly);
+                                                 *init_expr);
             out->int_value = 2;  // scalar-with-init marker
             out->children.push_back(std::move(init_ir));
         }

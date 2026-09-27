@@ -1636,6 +1636,48 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // written where an alias may stand: a request
                     // built from a name node asks the helper.
                     apply_global_qualifier(st_, *cur, req);
+                    // #1861 — [basic.lookup.qual]/1: the FIRST component
+                    // of `a::string::value_type` is looked up
+                    // unqualified from where the name was WRITTEN, and
+                    // the resolver already stamped that answer on it
+                    // (`NameRef a -> b::a`). Substitution copies the
+                    // argument verbatim into an instance body whose
+                    // scope chain is the TEMPLATE's (here: global), so
+                    // re-asking for `a` from `current_scope_` found the
+                    // GLOBAL `::a` and typed `Val<int>`'s field through
+                    // `::a::string` = Str<bool>. Start the walk in the
+                    // scope that OWNS the stamped declaration — the
+                    // same lookup then lands on that declaration by
+                    // construction, and every later component is the
+                    // qualified step. Same rule as #1362 (the manual
+                    // walk above) and #1496 r2 (instantiate.cpp's key
+                    // walk). A `::`-qualified path keeps the root.
+                    if (cur->kind == NodeKind::QualifiedName
+                        && !cur->is_global_qualified
+                        && cur->children.size() >= 2
+                        && cur->children[0]
+                        && cur->children[0]->kind == NodeKind::NameRef) {
+                        const Declaration* stamp =
+                            cur->children[0]->resolved_decl;
+                        // ONE rule for every stamp kind (w18 r3): a
+                        // namespace, a class, a local class, a member
+                        // class, an alias or an enum names ONE entity
+                        // for every instance, so the walk starts where
+                        // that entity lives. The one exclusion is a
+                        // stamp that is (inside) a TEMPLATE — a member
+                        // of a class-template primary, a local class of
+                        // a function template: each instance re-owns
+                        // it, and the by-name walk from the instance
+                        // body is what re-binds the primary's copy to
+                        // the instance's (#535 / CB-214). That question
+                        // is `scope_inside_template`, the predicate
+                        // `substitute` already uses to refuse carrying
+                        // such a pin across the template boundary.
+                        if (stamp && stamp->owning_scope
+                            && !scope_inside_template(stamp->owning_scope)) {
+                            req.from_scope = stamp->owning_scope;
+                        }
+                    }
                     LookupResult res = lookup(st_, req);
                     const Declaration* alias = nullptr;
                     if (res.found_any() && !res.is_ambiguous) {

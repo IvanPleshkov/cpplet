@@ -7620,6 +7620,30 @@ Instance* materialize_one(const Node& template_decl,
                 continue;
             }
         }
+        // #1861 — a QUALIFIED alias-member argument
+        // (`Val<O::al::value_type>`) reaches the body as the type the
+        // KEY already spelled it as (`Val<int>`), reduced ONCE here by
+        // the same reducer the key path uses (`try_reduce_qname_member`,
+        // whose #1496 r2 walk starts at the FIRST component's pin — the
+        // name as the resolver bound it where it was WRITTEN, for every
+        // owner kind: namespace, class, local class, member class).
+        // Without this the body kept the written spelling and the
+        // lowerer's alias chase re-looked `O` up BY NAME from the
+        // instance's scope chain (the template's), where a global
+        // twin `::O` shadows a local / member / nested-namespace `O`,
+        // and typed `Val<int>`'s field through the twin. A dependent
+        // spelling is left alone (the primary's own body), and a
+        // partial reduction is not taken.
+        if (v && v->kind == NodeKind::QualifiedName && args_are_concrete(*v)) {
+            if (NodePtr reduced = try_reduce_qname_member(*v, st)) {
+                if (tree_is_fully_reduced(*reduced)) {
+                    mapping_reduced_storage.push_back(std::move(reduced));
+                    reduced_mapping[kv.first] =
+                        mapping_reduced_storage.back().get();
+                    continue;
+                }
+            }
+        }
         // #1481 - a `decltype(expr)` argument must reach the BODY as
         // the type it DENOTES, not as the DecltypeExpr node. The
         // registry KEY already reduces it (`alias_reduce_hook` ->

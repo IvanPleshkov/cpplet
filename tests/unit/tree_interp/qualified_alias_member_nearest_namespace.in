@@ -1,0 +1,59 @@
+// #1861 — [basic.lookup.qual]/1: the first component of
+// `a::string::value_type`, written inside `namespace b`, is looked up
+// unqualified from the point of use and finds `b::a`, not the global
+// `::a`. The instance `Val<int>` must type its field `V v` as int even
+// though the class template's own scope sees only the global `::a`.
+template<class C> struct Str { using value_type = C; };
+template<class V> struct Val { V v; };
+template<class V> struct Arr { V v[2]; };
+template<class V> struct Nv { V v = 7; };
+template<class V> struct Get { V v; int get() const { return (int)v; } };
+
+// The CLASS-first twin (w18 r2): `Outer::al::value_type` inside
+// `namespace b` names `b::Outer`, not the global `::Outer`.
+struct Outer { using al = Str<bool>; };
+
+// A LOCAL class and a MEMBER class shadowing a global twin (w18 r3): the
+// first component names the class declared where the name is WRITTEN.
+struct O { using al = Str<bool>; using T = bool; };
+struct In { using al = Str<bool>; };
+int u_local() { struct O { using al = Str<int>; using T = int; }; Val<O::al::value_type> v{7}; return v.v + 100 * (int)sizeof(v.v); }
+int u_local2() { struct O { using T = int; }; Val<O::T> v{7}; return v.v + 100 * (int)sizeof(v.v); }
+struct Host { struct In { using al = Str<int>; }; int f() { Val<In::al::value_type> v{7}; return v.v + 100 * (int)sizeof(v.v); } };
+
+namespace a { using string = Str<bool>; }
+namespace b {
+    namespace a { using string = Str<int>; }
+    int size_of() { Val<a::string::value_type> x{7}; return (int)sizeof(x.v); }
+    int stored() { Val<a::string::value_type> x{7}; x.v = x.v * 2 + 1; return x.v; }
+    int arr() { Arr<a::string::value_type> y{{300, 5}}; return y.v[0] + y.v[1]; }
+    int global() { return (int)sizeof(Val<::a::string::value_type>{}.v); }
+
+    struct Outer { using al = Str<int>; };
+    int c_agg() { Val<Outer::al::value_type> v{7}; return v.v; }
+    int c_nsdmi() { Nv<Outer::al::value_type> n; return n.v; }
+    int c_new() { auto* p = new Get<Outer::al::value_type>{7}; int r = p->get(); delete p; return r; }
+    int c_size() { Val<Outer::al::value_type> v{7}; return (int)sizeof(v.v); }
+    template<class T> int c_tmpl(T t) { Val<Outer::al::value_type> v{t}; return v.v; }
+    int u_local() { struct O { using al = Str<int>; }; Val<O::al::value_type> v{7}; return v.v + 100 * (int)sizeof(v.v); }
+    struct Host { struct In { using al = Str<int>; }; int f() { Val<In::al::value_type> v{7}; return v.v + 100 * (int)sizeof(v.v); } };
+}
+
+int main() {
+    if (b::size_of() != 4) return 50;                    // int, not bool
+    if (b::stored() != 15) return 51;
+    if (b::arr() != 305) return 52;
+    if (b::global() != 1) return 53;                     // `::a` is the global one
+    if (sizeof(Val<a::string::value_type>{}.v) != 1) return 54; // outside b: ::a
+    if (b::c_agg() != 7) return 55;                      // b::Outer::al = Str<int>
+    if (b::c_nsdmi() != 7) return 56;
+    if (b::c_new() != 7) return 57;
+    if (b::c_size() != 4) return 58;
+    if (b::c_tmpl(9) != 9) return 59;
+    if (u_local() != 407) return 60;                     // local O, not ::O
+    if (u_local2() != 407) return 61;
+    if (Host{}.f() != 407) return 62;                    // Host::In, not ::In
+    if (b::u_local() != 407) return 63;
+    if (b::Host{}.f() != 407) return 64;
+    return 42;
+}

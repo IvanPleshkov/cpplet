@@ -134,12 +134,8 @@
   (NameRef Box<char*>)
   (ClassBody struct
     (VarDecl
-      (QualifiedName
-        (TemplateId
-          (NameRef Tr -> Tr@26:20)
-          (TemplateArgList
-            (BuiltinType char)))
-        (NameRef p))
+      (PointerType
+        (BuiltinType char))
       (NameRef v))))
 
 == Instance: a::Tr<char> ==
@@ -156,12 +152,9 @@
   (NameRef Box<char**>)
   (ClassBody struct
     (VarDecl
-      (QualifiedName
-        (TemplateId
-          (NameRef Tr -> Tr@31:20)
-          (TemplateArgList
-            (BuiltinType char)))
-        (NameRef p))
+      (PointerType
+        (PointerType
+          (BuiltinType char)))
       (NameRef v))))
 
 == Instance: b::Tr<char> ==

@@ -3311,11 +3311,14 @@ void Lowerer::lower_global_initializers() {
             TargetTypeScope tts(*this, gv->type);
             init_ir = lower_expr(init_ast);
         }
-        // #1834 — `float g = 0.1;` / `float S::s = 0.1;`: the
-        // variable's implicit arithmetic conversion.
-        auto ir = promote_integral_if_needed(
-            gv->type, to_rvalue(std::move(init_ir)), init_ast,
-            ArithConv::FloatWidthOnly);
+        // #1834 #1862 — `float g = 0.1;` / `double gd = 3;` / `bool gb
+        // = 7;` / an out-of-line static data member (`float S::s =
+        // 0.1;`): the variable's implicit arithmetic conversion,
+        // through its one producer.
+        auto ir = to_rvalue(std::move(init_ir));
+        if (ir && ir->kind != IrKind::Placeholder) {
+            ir = promote_integral_if_needed(gv->type, std::move(ir), init_ast);
+        }
         // #1106 — a HARD Placeholder (`hard_placeholder`) is kept: `P g
         // = P(7, 3);` on a declared-only ctor must trap at startup, not
         // zero-fill.
@@ -5556,22 +5559,23 @@ void Lowerer::lower_member_initializers() {
                 arr->class_ref = nullptr;
                 for (const auto& elem : ast->children) {
                     if (!elem) continue;
-                    // #1834 — the element's implicit arithmetic
-                    // conversion (`float a[2] = {0.1, 0.2};`).
+                    // #1834 #1862 — the element's implicit arithmetic
+                    // conversion (`float a[2] = {0.1, 0.2};`, `double
+                    // a[2] = {1, 2};`).
                     auto elem_ir = promote_integral_if_needed(
                         field_t->array.elem, to_rvalue(lower_expr(*elem)),
-                        *elem, ArithConv::FloatWidthOnly);
+                        *elem);
                     if (!elem_ir) { arr.reset(); break; }
                     arr->children.push_back(std::move(elem_ir));
                 }
                 if (arr) ir = std::move(arr);
             }
             if (!ir) {
-                // #1834 — `float m = 0.1;` / `float m{0.1};`: the
-                // member's implicit arithmetic conversion.
+                // #1834 #1862 — `float m = 0.1;` / `double d = 3;` /
+                // `bool b{7};` as an NSDMI: the member's implicit
+                // arithmetic conversion.
                 ir = promote_integral_if_needed(
-                    field_t, to_rvalue(lower_expr(*ast)), *ast,
-                    ArithConv::FloatWidthOnly);
+                    field_t, to_rvalue(lower_expr(*ast)), *ast);
             }
             current_scope_ = saved;
             current_fn_ = saved_fn;

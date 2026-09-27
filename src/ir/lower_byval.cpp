@@ -1241,16 +1241,17 @@ IrNodePtr OwnedValue::as_value(Lowerer& lw, const Node& src) {
         case OwnDecision::Refused:
             return std::move(node_);
         case OwnDecision::Declined:
-            // #1834 — a SCALAR slot (the only kind `own_into` declines
-            // on its first row besides a trivially-copied class): the
-            // value is stored as the slot's type, so an implicit
-            // floating conversion of another width — `R r{0.1}` into a
-            // `float` field — gets its Convert here, the one tail every
-            // value consumer of the funnel shares (the width rule only;
-            // see `ArithConv` in lower_internal.h).
+            // #1834 #1862 — a SCALAR slot (the only kind `own_into`
+            // declines on its first row besides a trivially-copied
+            // class): the value is stored AS the slot's type, so an
+            // implicit arithmetic conversion — between categories
+            // (`R r{3}` into a `double` field, `bool b{7}`) or between
+            // floating types of another width (`R r{0.1}` into a `float`
+            // field) — gets its Convert here, the one tail every value
+            // consumer of the funnel shares (aggregate elements at block
+            // / namespace scope, `new R{…}`, global array elements).
             return lw.promote_integral_if_needed(
-                target_, lw.to_rvalue(std::move(node_)), src,
-                Lowerer::ArithConv::FloatWidthOnly);
+                target_, lw.to_rvalue(std::move(node_)), src);
         case OwnDecision::Elided:
             return lw.to_rvalue(std::move(node_));
         default:

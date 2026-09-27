@@ -1,0 +1,47 @@
+// #1862 — [conv.fpint] / [conv.bool] / [conv.integral]: an implicit
+// conversion between arithmetic categories at every store route that
+// used to keep the source payload — an NSDMI (scalar and array
+// element), a namespace-scope initialiser, scalar `new T(x)`, and the
+// aggregate elements of a namespace-scope / block-scope braced init.
+struct D { double d = 3; float f = 1; bool b = 7; int t = 2.9; long long ll = 5; };
+struct A { double a[2] = {1, 3}; };
+struct P { double x; bool y; int z; };
+template<class T, int N> struct Arr { T v[N]; };
+
+double gd = 3;
+float gf = 1;
+bool gb = 7;
+int gt = 7.9;
+long long gll = 9;
+P gp{3, 1, 2};
+Arr<double, 2> ga{1, 3};
+
+int main() {
+    D x;
+    if (x.d / 2 != 1.5) return 50;             // NSDMI int -> double
+    if (x.f / 2 != 0.5f) return 51;            // NSDMI int -> float
+    if (x.b != true || (int)x.b != 1) return 52;  // NSDMI int -> bool
+    if (x.t != 2) return 53;                   // NSDMI double -> int truncates
+    if (x.ll / 2 != 2) return 54;
+    A a;
+    if (a.a[1] / 2 != 1.5) return 55;          // NSDMI array element
+    if (gd / 2 != 1.5) return 56;              // namespace scope int -> double
+    if (gf / 2 != 0.5f) return 57;
+    if ((int)gb != 1) return 58;               // namespace scope int -> bool
+    if (gt != 7) return 59;                    // namespace scope double -> int
+    if (gll / 2 != 4) return 60;
+    if (gp.x / 2 != 1.5 || (int)gp.y != 1 || gp.z != 2) return 61;
+    if (ga.v[1] / 2 != 1.5) return 62;         // namespace-scope aggregate
+    double* pd = new double(3);
+    if (*pd / 2 != 1.5) return 63;             // scalar new int -> double
+    bool* pb = new bool(7);
+    if ((int)*pb != 1) return 64;              // scalar new int -> bool
+    int* pi = new int(2.5);
+    if (*pi != 2) return 65;
+    delete pd; delete pb; delete pi;
+    P lp{3, 1, 2};
+    if (lp.x / 2 != 1.5 || (int)lp.y != 1 || lp.z != 2) return 66; // block scope
+    Arr<double, 2> la{1, 3};
+    if (la.v[1] / 2 != 1.5) return 67;
+    return 42;
+}

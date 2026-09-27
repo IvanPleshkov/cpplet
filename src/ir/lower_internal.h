@@ -3562,9 +3562,9 @@ private:
     // implicit `int x = 7.9;` keeps a `double` payload in an int slot
     // (which `to_int` flattens to 0), `double d = 3;` keeps an int, and
     // `bool b = 5;` keeps an int (CB-37). Applied at the var-init,
-    // assignment and return conversion points, and (#1834, width rule
-    // only — see below) at every other store of a scalar initialiser
-    // into a typed slot: the value
+    // assignment and return conversion points, and (#1834 #1862) at
+    // every other store of a scalar initialiser into a typed slot: the
+    // value
     // funnel's `OwnedValue::as_value` (aggregate element, new-init,
     // array element), a default member initialiser and a namespace-
     // scope variable's generic initialiser.
@@ -3573,16 +3573,13 @@ private:
     // explicit-cast and store paths — the int64 payload already round-
     // trips there. A floating conversion of another width is not.
     //
-    // `FloatWidthOnly` is the store routes' form (#1834): they emitted
-    // no arithmetic Convert before, and a category crossing there reads
-    // the SLOT's IR type, which is not yet trusted everywhere — the
-    // #1496 alias-shadowing field of `qualified_alias_member_shadowed_
-    // namespace` is lowered `(Bool)` in `Val<int>`, and an int -> bool
-    // Convert turned its 7 into 1. The width rule only fires between
-    // two floating types, where no such mis-typing is known.
-    enum class ArithConv { All, FloatWidthOnly };
-    IrNodePtr promote_integral_if_needed(TypePtr target_t, IrNodePtr expr, const Node& src,
-                                         ArithConv which = ArithConv::All) {
+    // The store routes apply the FULL rule (#1862): the category
+    // crossing reads the SLOT's IR type, and the one known mis-typed
+    // slot — the #1496 alias-shadowing field of `qualified_alias_member_
+    // shadowed_namespace`, lowered `(Bool)` in `Val<int>` — is typed
+    // right since #1861 (lower_type.cpp's namespace-stamped first
+    // component).
+    IrNodePtr promote_integral_if_needed(TypePtr target_t, IrNodePtr expr, const Node& src) {
         if (!expr || !target_t || !expr->type) return expr;
         const bool target_is_bool  = target_t->kind == TypeKind::Bool;
         const bool target_is_int   = target_t->kind == TypeKind::Int;
@@ -3599,7 +3596,7 @@ private:
         const bool fp_width =
             target_is_float && expr_is_float
             && target_t->float_.bits != expr->type->float_.bits;
-        const bool cross = which == ArithConv::FloatWidthOnly ? fp_width :
+        const bool cross =
             (target_is_int   && (expr_is_bool || expr_is_float))
             || (target_is_bool  && (expr_is_int  || expr_is_float))
             || (target_is_float && (expr_is_int  || expr_is_bool))
