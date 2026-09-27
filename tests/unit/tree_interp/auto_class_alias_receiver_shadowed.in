@@ -1,0 +1,39 @@
+// w41 — a receiver whose deduced type is a class-scope ALIAS spelled
+// bare (`auto x = Maker::make();`, `make` returns `Maker::Box`) must
+// bind the class the alias names, whatever that text means at the call
+// site: a using-directive template of the same name (f2, f3) or a
+// LOCAL class `Box` (f6 — main pinned `x.tag()` to the local class's
+// `tag` and returned 55, silently). clang: 42.
+namespace a {
+struct W { int v; int get() const { return v; } };
+template <class T> struct Box { T t; T get() const { return t; } int tag() const { return 1; } };
+struct Maker {
+    using Box = a::Box<W>;                 // alias named like the template
+    typedef a::Box<int> IBox;
+    using Inner = IBox;                     // alias of alias
+    static Box make() { return Box{W{5}}; }
+    static Inner make2() { return Inner{9}; }
+};
+}
+namespace b { template <class T> struct Box { int tag() const { return 2; } }; }
+using S = a::W;
+int f1() { S s{3}; return s.get(); }
+int f2() { using namespace a; auto x = Maker::make(); return x.get().get() + x.tag(); }
+int f3() { using namespace b; auto x = a::Maker::make(); return x.get().get() * 10 + x.tag(); }
+int f4() { using namespace a; auto y = Maker::make2(); return y.get(); }
+int f5() { using L = a::Box<int>; L l{4}; auto z = l; return z.get(); }
+int f6() {
+    struct Box { int tag() const { return 7; } };
+    auto x = a::Maker::make();
+    Box bb;
+    return x.tag() * 100 + bb.tag();
+}
+int main() {
+    if (f1() != 3) return 50;
+    if (f2() != 6) return 51;
+    if (f3() != 51) return 52;
+    if (f4() != 9) return 53;
+    if (f5() != 4) return 54;
+    if (f6() != 107) return 55;
+    return 42;
+}

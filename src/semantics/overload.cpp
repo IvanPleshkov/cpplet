@@ -1,3 +1,4 @@
+#include "semantics/ast_helpers.h"
 #include "semantics/overload.h"
 
 #include "diagnostics/diagnostics.h"
@@ -6213,6 +6214,46 @@ void resolve_member_call(SymbolTable& st,
     // `basic_string` only resolvable from inside std) — after the
     // first hop, look up from there instead of the callsite.
     Scope* lookup_from = scope;
+    // ONE alias hop, shared by the pinned first hop below and the
+    // by-name loop: retarget `base_p` at the alias's target and continue
+    // the lookup from the alias's own scope. False when `d` has no alias
+    // node (the callers then stop, as before).
+    auto hop_alias = [&](const Declaration& d) -> bool {
+        if (!d.ast_node) return false;
+        const Node* tgt = ast_helpers::alias_target_of(*d.ast_node);
+        if (!tgt) return false;
+        base_p = &strip_cv_ref(*tgt);
+        if (d.owning_scope) lookup_from = const_cast<Scope*>(d.owning_scope);
+        return true;
+    };
+    // w41 — identity beats the name for an ALIAS receiver type too. A
+    // pinned alias NameRef means the alias it was pinned to where it
+    // was WRITTEN; the receiver's type node can be a copy carried to a
+    // scope where the same text names something else. `auto t =
+    // Clk::now();` deduces `now`'s declared return type, the
+    // class-scope alias `Clk::time_point` spelled bare, and after
+    // `using namespace ch;` the by-name lookup below found the class
+    // TEMPLATE `ch::time_point` instead: `t.since()` pinned the
+    // PRIMARY's member, whose return type is the dependent `Dur`, so
+    // `auto d = t.since()` stayed untyped (std::chrono's
+    // `system_clock::now().time_since_epoch()`). Take the FIRST hop
+    // from the pin — the same retarget the loop performs for an alias
+    // it found by name — and let the loop continue from the alias's
+    // own scope. A Type pin is left to the by-name lookup (#1367's
+    // note: it also reaches a template INSTANCE's grafted scope).
+    if (!class_d) {
+        const Declaration* pin = base_p->resolved_decl;
+        if (!pin && base_p->kind == NodeKind::QualifiedName
+            && !base_p->children.empty() && base_p->children.back()) {
+            pin = base_p->children.back()->resolved_decl;
+        }
+        // An alias Declaration is a `DeclKind::Type` with no member
+        // scope; `hop_alias` reads which kind of alias from its node.
+        if (pin && pin->kind == DeclKind::Type && !pin->introduced_scope
+            && pin->owning_scope) {
+            hop_alias(*pin);
+        }
+    }
     for (int hop = 0; !class_d && hop < 4; ++hop) {
         class_path.clear();
         if (base_p->kind == NodeKind::NameRef
@@ -6266,21 +6307,7 @@ void resolve_member_call(SymbolTable& st,
         // Alias decl — retarget `base_p` and go around. Only NameRef
         // receivers stay NameRef-shaped here; a TemplateId target
         // also feeds the CB-106 instance lookup below.
-        if (!class_d->ast_node) return;
-        const Node& ad = *class_d->ast_node;
-        const Node* tgt = nullptr;
-        if (ad.kind == NodeKind::UsingAliasDecl
-            && ad.children.size() >= 2) {
-            tgt = ad.children[1].get();
-        } else if (ad.kind == NodeKind::TypedefDecl
-                   && !ad.children.empty()) {
-            tgt = ad.children[0].get();
-        }
-        if (!tgt) return;
-        base_p = &strip_cv_ref(*tgt);
-        if (class_d->owning_scope) {
-            lookup_from = const_cast<Scope*>(class_d->owning_scope);
-        }
+        if (!hop_alias(*class_d)) return;
         class_d = nullptr;
     }
     if (!class_d || !class_d->introduced_scope) return;

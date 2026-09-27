@@ -1,0 +1,64 @@
+// w41 (the std::chrono `system_clock::now().time_since_epoch().count()`
+// shape, cpplet's own src/runtime/default_runtime_host.cpp).
+//
+// (1) `auto t = Clk::now();` deduces `now`'s declared return type, the
+// CLASS-scope alias `Clk::time_point`, spelled bare. After `using
+// namespace ch;` the same text names the class TEMPLATE `ch::time_point`
+// at the use site, and the member call `t.since()` was pinned to the
+// PRIMARY's member (return type the dependent `Dur`): `auto d` stayed
+// untyped and `d.count()` lowered to a Placeholder.
+//
+// (2) The same shape under `namespace std` (the real chrono layout):
+// `Clk2::duration` is written `w41ns::Dur<…>`, so the filled default
+// files `TP<Clk2, w41ns::Dur<…>>` beside the `TP<Clk2, Dur<…>>` a use
+// inside the namespace spells (the doubled key — still open, reported
+// separately); the program must run right either way.
+namespace ch {
+struct D { int v = 42; int count() const { return v; } };
+template <class C, class Dur = typename C::duration>
+class time_point {
+    Dur d_;
+public:
+    Dur since() const { return d_; }
+};
+class Clk {
+public:
+    using duration = D;
+    using time_point = ch::time_point<Clk>;
+    static time_point now() { return time_point{}; }
+};
+}
+
+namespace std { namespace w41ns {
+template <class R, class P> struct Dur { R v = 7; R count() const { return v; } };
+template <class C, class X = typename C::duration> class TP {
+    X d_;
+public:
+    X since() const { return d_; }
+};
+class Clk2 {
+public:
+    using duration = w41ns::Dur<long, int>;
+    using time_point = w41ns::TP<Clk2>;
+    static time_point now() { return time_point{}; }
+};
+} }
+
+int use_ch() {
+    using namespace ch;
+    auto t = Clk::now();
+    auto d = t.since();
+    return d.count();
+}
+
+int main() {
+    if (use_ch() != 42) return 50;
+    using namespace std::w41ns;
+    TP<Clk2, Dur<long, int>> x;
+    auto t = Clk2::now();
+    x = t;                                   // one type, two spellings
+    auto d = x.since();
+    if (d.count() != 7) return 51;
+    if (Clk2::now().since().count() != 7) return 52;
+    return 42;
+}
