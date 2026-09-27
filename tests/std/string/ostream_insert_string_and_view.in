@@ -1,0 +1,33 @@
+// #1942 — [string.io] / [string.view.io]: `operator<<(basic_ostream&,
+// const basic_string&)` and `operator<<(basic_ostream&, basic_string_view)`
+// were declared but never defined; `Diagnostics::emit_to` (a
+// `std::ostream&` parameter) called them and trapped 'no body'.
+// Part 1 prints through `std::cout` (cpplet's own `__ostream`): the
+// characters are written by size, so an embedded NUL is written and an
+// empty string / view writes nothing. Part 2 takes the ADDRESS of two
+// functions over `std::ostream&`, so both inserter bodies (and the shared
+// `__ostream_insert`) are instantiated and lowered; they are not CALLED,
+// because cpplet's `basic_ostream` members are still `throw 0;` stubs and
+// `std::cout` is not a `basic_ostream` (#1515).
+#include <iostream>
+#include <ostream>
+#include <string>
+#include <string_view>
+
+void put_view(std::ostream& out, std::string_view m) { out << m; }
+void put_string(std::ostream& out, const std::string& s) { out << s; }
+
+int main() {
+    std::cout << std::string("ab") << std::string_view("cd") << '\n';
+    std::string z("x\0y", 3);
+    std::cout << '[' << z << ']' << '\n';
+    std::cout << '[' << std::string() << std::string_view() << ']' << '\n';
+    std::string_view part = std::string_view("hello world").substr(6, 3);
+    std::cout << part << '\n';
+
+    void (*pv)(std::ostream&, std::string_view) = &put_view;
+    void (*ps)(std::ostream&, const std::string&) = &put_string;
+    if (!pv) return 50;
+    if (!ps) return 51;
+    return 42;
+}

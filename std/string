@@ -1140,8 +1140,40 @@ constexpr void swap(basic_string<CharT, Traits, Allocator>& x, basic_string<Char
 // https://en.cppreference.com/w/cpp/string/basic_string/operator_ltltgtgt
 template<class CharT, class Traits, class Allocator>
 basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, basic_string<CharT, Traits, Allocator>& str);
+// [string.view.io]/1 — the ONE inserter body behind both
+// `os << basic_string` ([string.io]/5 defers to it) and
+// `os << basic_string_view` (std/string_view): a formatted output of the
+// `n` characters at `s`, padded with `os.fill()` to `os.width()` on the
+// side `adjustfield` does not name, then `os.width(0)`. The characters go
+// out through `os.write` ([ostream.unformatted]), so an embedded NUL is
+// written, never a terminator. `basic_ostream` is only forward-declared
+// here (<iosfwd>); the body is instantiated at the call, where the
+// caller's <ostream> has completed it. NOTE: cpplet's `basic_ostream`
+// members (`write` / `put` / `width` / `fill` / `flags`) are still
+// `throw 0;` stubs, so an insertion into a real `basic_ostream` still
+// terminates there; `std::cout` / `std::cerr` are cpplet's own
+// `__ostream` (std/iostream, #1515), whose inserters write directly.
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& __ostream_insert(basic_ostream<CharT, Traits>& os, const CharT* s, streamsize n) {
+    using __os_t = basic_ostream<CharT, Traits>;
+    streamsize w = os.width();
+    streamsize pad = w > n ? w - n : 0;
+    bool pad_right = (os.flags() & __os_t::adjustfield) == __os_t::left;
+    CharT fill = os.fill();
+    if (!pad_right)
+        for (streamsize i = 0; i < pad; ++i) os.put(fill);
+    os.write(s, n);
+    if (pad_right)
+        for (streamsize i = 0; i < pad; ++i) os.put(fill);
+    os.width(0);
+    return os;
+}
+
+// [string.io]/5 — behaves as `os << basic_string_view(str)`.
 template<class CharT, class Traits, class Allocator>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const basic_string<CharT, Traits, Allocator>& str);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const basic_string<CharT, Traits, Allocator>& str) {
+    return __ostream_insert(os, str.data(), static_cast<streamsize>(str.size()));
+}
 
 // https://en.cppreference.com/w/cpp/string/basic_string/getline
 template<class CharT, class Traits, class Allocator>

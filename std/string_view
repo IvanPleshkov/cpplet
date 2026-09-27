@@ -301,7 +301,10 @@ constexpr auto operator<=>(basic_string_view<CharT, Traits> a,
 
 // https://en.cppreference.com/w/cpp/string/basic_string_view/operator_ltlt
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, basic_string_view<CharT, Traits> v);
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, basic_string_view<CharT, Traits> v) {
+    // [string.view.io]/1 — the shared inserter body lives in std/string.
+    return __ostream_insert(os, v.data(), static_cast<streamsize>(v.size()));
+}
 
 using string_view = basic_string_view<char>;
 using u8string_view = basic_string_view<char8_t>;
