@@ -1,0 +1,7 @@
+// The compiler builtins `__builtin_unreachable()` / `__builtin_trap()`
+// lower to a plain Call of an intrinsic stub (hidden from the dump), not
+// to an AST Block in expression position (was: Placeholder "unsupported
+// expression kind: Block" in every TU including <utility>).
+[[noreturn]] void u() { __builtin_unreachable(); }
+[[noreturn]] void t() { __builtin_trap(); }
+int main() { return 42; }

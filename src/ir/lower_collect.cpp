@@ -30,7 +30,8 @@
 //   collect_one_destructor — per-decl Function* materialisation
 //   collect_globals      — namespace-scope VarDecls
 //   register_cpplet_intrinsic_stubs — synthetic Function*'s for
-//                                     `__cpplet_*` builtins
+//                                     `__cpplet_*` builtins and
+//                                     `__builtin_unreachable` / `_trap`
 //   synthesize_implicit_destructors
 //   flatten_class_methods + build_vtables
 //
@@ -2528,14 +2529,21 @@ void Lowerer::register_cpplet_intrinsic_stubs() {
         for (const Declaration* d : kv.second) {
             if (!d || !d->is_compiler_builtin) continue;
             if (d->kind != DeclKind::Function) continue;
-            if (d->name.size() < 9
-                || d->name.substr(0, 9) != "__cpplet_") continue;
+            // The two GCC / clang builtins that end the program
+            // (`__builtin_unreachable`, `__builtin_trap`) take the same
+            // route: a void stub the interpreter intercepts by name.
+            const bool trap_builtin = d->name == "__builtin_unreachable"
+                                   || d->name == "__builtin_trap";
+            if (!trap_builtin
+                && (d->name.size() < 9
+                    || d->name.substr(0, 9) != "__cpplet_")) continue;
             if (!d->ast_node) continue;
             if (fn_ast_to_ir_.count(NodeKey{d->ast_node})) continue;
             auto fn = std::make_unique<Function>();
             fn->name = d->name;
             fn->return_type = module_->types.void_t();
             fn->ast_back = d->ast_node;
+            fn->is_intrinsic_stub = true;
             fn_ast_to_ir_[NodeKey{d->ast_node}] = fn.get();
             module_->functions.push_back(std::move(fn));
         }

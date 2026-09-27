@@ -2151,15 +2151,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         u->children.push_back(deep_copy(*args.children[0]));
         return u;
     }
-    // `__builtin_unreachable()` — UB if reached. v1 lowers to an
-    // empty Block; later we can wire a terminate-style call.
-    if (name == "__builtin_unreachable") {
-        auto b = std::make_unique<Node>();
-        b->kind = NodeKind::Block;
-        b->start_loc = call.start_loc;
-        b->end_loc = call.end_loc;
-        return b;
-    }
+    // `__builtin_unreachable()` / `__builtin_trap()` are NOT folded
+    // here: they are compiler-builtin FUNCTIONS (scope_builder.cpp's
+    // `inject_compiler_builtins`), so the call resolves and lowers to
+    // an ordinary IR `Call`, and the backend's by-name intrinsic hook
+    // traps loudly when one is actually reached. (An earlier fold to
+    // an empty `Block` — a statement node in expression position —
+    // lowered to a Placeholder in every TU that includes <utility>.)
     // Source-location intrinsics fire even on empty arg lists.
     if (name == "__builtin_LINE") {
         return make_int_lit(

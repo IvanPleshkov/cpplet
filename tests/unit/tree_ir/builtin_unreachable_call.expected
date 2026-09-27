@@ -1,0 +1,20 @@
+(Module
+  (Function u
+    (Returns (Void))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __builtin_unreachable)))))
+  (Function t
+    (Returns (Void))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __builtin_trap)))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (IntConst 42)))))
+  (Entry main))

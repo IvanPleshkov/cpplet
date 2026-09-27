@@ -1,0 +1,16 @@
+// __builtin_trap() (GCC / clang builtin, used by std/thread) is a
+// compiler-builtin function the interpreter intercepts: reaching it
+// traps loudly, naming the builtin and the call site. A not-reached
+// __builtin_unreachable() / __builtin_trap() costs nothing.
+int g = 0;
+void check(int v) {
+    if (v < 0) __builtin_unreachable();
+    if (v == 7) __builtin_trap();
+    g += v;
+}
+int main() {
+    check(1);
+    check(2);
+    check(7);
+    return 50;   // never reached
+}

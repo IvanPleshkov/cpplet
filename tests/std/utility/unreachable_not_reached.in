@@ -1,0 +1,23 @@
+// std::unreachable() (std/utility -> __builtin_unreachable) costs nothing
+// when it is not reached: every path below returns before it.
+// Returns 42 on success; a failing check returns its number (50+).
+#include <utility>
+
+int pick(int k) {
+    switch (k) {
+        case 1: return 10;
+        case 2: return 20;
+    }
+    std::unreachable();
+}
+
+[[noreturn]] void never() { std::unreachable(); }
+
+int main() {
+    if (pick(1) != 10) return 50;
+    if (pick(2) != 20) return 51;
+    bool b = false;
+    if (b) never();
+    if (b) __builtin_unreachable();
+    return 42;
+}

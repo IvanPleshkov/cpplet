@@ -1,0 +1,15 @@
+// __builtin_unreachable() lowers to a call of a compiler-builtin stub
+// (no Placeholder) and costs nothing when it is not reached.
+// Returns 42 on success; failing checks return 50+.
+int sign(int v) {
+    if (v > 0) return 1;
+    if (v < 0) return -1;
+    if (v == 0) return 0;
+    __builtin_unreachable();
+}
+int main() {
+    if (sign(5) != 1) return 50;
+    if (sign(-3) != -1) return 51;
+    if (sign(0) != 0) return 52;
+    return 42;
+}

@@ -3904,6 +3904,13 @@ void inject_compiler_builtins(SymbolTable& st) {
     // whitespace-skipping + number parsing without exposing host
     // line buffering to user code.
     inject_fn("__cpplet_read_stdin_byte");
+    // GCC / clang builtins that end the program when reached:
+    // `__builtin_unreachable()` (std::unreachable, [utility.unreachable]
+    // — reaching it is UB, cpplet traps) and `__builtin_trap()`. Both
+    // are intercepted by name in the tree-interp's `try_intrinsic`,
+    // which raises a loud trap naming the builtin and the call site.
+    inject_fn("__builtin_unreachable");
+    inject_fn("__builtin_trap");
 }
 
 int type_structured_binding_names(const Node& sbd, SymbolTable& st,

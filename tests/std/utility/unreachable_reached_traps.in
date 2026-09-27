@@ -1,0 +1,11 @@
+// Reaching std::unreachable() is undefined behaviour; cpplet must never
+// continue past it. It traps loudly (exit 1) naming __builtin_unreachable
+// and the call site, with the guest call stack. The golden pins that trap.
+#include <utility>
+
+int pick(int k) {
+    switch (k) { case 1: return 42; }
+    std::unreachable();
+}
+
+int main() { return pick(2); }

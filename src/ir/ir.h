@@ -1127,6 +1127,11 @@ struct Function {
     bool is_constexpr = false;
     bool is_consteval = false;
     bool is_inline = false;
+    // A bodyless stub `Lowerer::register_cpplet_intrinsic_stubs` synthesised
+    // for a compiler-builtin function declaration (`__cpplet_*`,
+    // `__builtin_unreachable`, `__builtin_trap`): the interpreter
+    // intercepts it by name, and `--dump-tree-ir` hides it as scaffolding.
+    bool is_intrinsic_stub = false;
     // C++ `virtual` modifier on the method's declaration. Carried to
     // backends so member-call sites can route through dynamic dispatch
     // instead of a static `Call`. Derived overrides retain the slot

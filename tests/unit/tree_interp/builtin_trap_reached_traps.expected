@@ -1,0 +1,3 @@
+cpplet: cps-interp: __builtin_trap() reached (near 8:17)
+  #0 check called from 14:5
+  #1 main called from <entry>

@@ -1380,6 +1380,14 @@ private:
             // prefix so the harness treats it as a real result, not UNSUP.
             throw std::runtime_error("");
         }
+        // `__builtin_unreachable()` (std::unreachable) / `__builtin_trap()`
+        // — reaching either ends the program: undefined behaviour for the
+        // first, an abnormal termination for the second. cpplet never
+        // continues past either; it traps LOUDLY with the builtin's name
+        // and — through `boom` — the call site's line:col.
+        if (nm == "__builtin_unreachable" || nm == "__builtin_trap") {
+            boom(std::string(nm) + "() reached");
+        }
         if (nm == "__cpplet_current_exception") {
             // signature: long __cpplet_current_exception().
             // Captures the exception currently being HANDLED into the
