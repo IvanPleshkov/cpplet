@@ -1,0 +1,45 @@
+// #2017 r2 — [over.ics.list]/5 per-element viability must see E's
+// constructor TEMPLATES: a constructor template is not among E's
+// methods until something instantiates it, so an E whose only
+// converting constructor is `template<class T> E(T)` takes a scalar
+// element ("maybe", the initializer_list<E> candidate stays viable),
+// while an E whose constructor templates all take a class template-id
+// (`template<class U> PairLike(const Q<U>&)`) still provably cannot.
+// r3: an ALIAS template-id is transparent ([temp.alias]/2) — `Id<T>`
+// with `using Id = T` takes an int ("maybe"), `Vec<T>` with
+// `using Vec = Q<T>` names a class template and cannot ("no").
+#include <initializer_list>
+template<class A> struct Q { A a; };
+struct E { int v; template<class T> E(T t) : v((int)t + 1) {} };
+template<class X> struct Et { int v; template<class T> Et(T t) : v((int)t + 1) {} };
+struct PairLike { int v; PairLike() : v(0) {} template<class U> PairLike(const Q<U>& q) : v(q.a) {} };
+template<class T> using Id = T;
+template<class T> using Vec = Q<T>;
+struct EId { int v; template<class T> EId(Id<T> t) : v((int)t + 1) {} };
+struct EVec { int v; EVec() : v(0) {} template<class T> EVec(Vec<T> q) : v(q.a) {} };
+struct P { int a, b; P(int x, int y) : a(x), b(y) {} };
+struct R {
+  int g(std::initializer_list<E> l) { int s = 0; for (const E& e : l) s += e.v; return s; }
+  int g(P p) { return 1000 + p.a + p.b; }
+};
+int gf(std::initializer_list<E> l) { int s = 0; for (const E& e : l) s += e.v; return s; }
+int gf(P p) { return 1000 + p.a + p.b; }
+int h(std::initializer_list<Et<int>> l) { int s = 0; for (const auto& e : l) s += e.v; return s; }
+int h(P p) { return 1000 + p.a + p.b; }
+int k(std::initializer_list<PairLike> l) { return 2000; }
+int k(P p) { return p.a + p.b; }
+int m(std::initializer_list<EId> l) { int s = 0; for (const auto& e : l) s += e.v; return s; }
+int m(P p) { return 1000 + p.a + p.b; }
+int n(std::initializer_list<EVec> l) { return 2000; }
+int n(P p) { return p.a + p.b; }
+int main() {
+  R r; int a = 3, b = 4;
+  if (r.g({a, b}) != 9) return 50;   // il<E>: E(T) takes an int
+  if (gf({a, b}) != 9) return 51;
+  if (h({a, b}) != 9) return 52;     // a class-template E, same answer
+  if (h({1, 2}) != 5) return 53;     // the literal (#797) arm too
+  if (k({a, b}) != 7) return 54;     // PairLike cannot take an int: k(P)
+  if (m({a, b}) != 9) return 55;     // Id<T> IS T: il<EId> viable
+  if (n({a, b}) != 7) return 56;     // Vec<T> IS Q<T>: n(P)
+  return 42;
+}

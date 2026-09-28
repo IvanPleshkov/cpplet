@@ -1,0 +1,39 @@
+// #2017 — `set<pair<const V*, size_t>>::insert({p, i})` with VARIABLE
+// elements inserts ONE pair ([over.ics.list]/5 rules the
+// initializer_list overload out), exactly like the literal spelling.
+#include <set>
+#include <map>
+#include <unordered_map>
+#include <string>
+#include <utility>
+#include <cstddef>
+struct V { int x; };
+int main() {
+    V a{1}, b{2};
+    const V* p = &a;
+    std::size_t i = 3;
+    std::set<std::pair<const V*, std::size_t>> s;
+    s.insert({p, i});
+    s.insert({&a, 0});
+    s.insert({p, 0});                  // duplicate of {&a, 0}
+    s.insert({&b, i});
+    if (s.size() != 3) return 50;
+    if (s.count({p, i}) != 1) return 51;
+    if (s.begin()->first != &a && s.begin()->first != &b) return 52;
+    std::set<std::string> ss;
+    ss.insert({"a", "b"});             // il<string>: two strings
+    if (ss.size() != 2) return 53;
+    int k = 1, v = 10;
+    std::map<int, int> m;
+    m.insert({k, v});
+    m.insert({2, 20});
+    if (m.size() != 2 || m[1] != 10 || m[2] != 20) return 54;
+    std::unordered_map<int, int> um;
+    um.insert({k, v});
+    if (um.size() != 1 || um[1] != 10) return 55;
+    std::map<std::string, int> ms;
+    ms.insert({std::string("k"), 5});
+    ms.insert({"q", 6});
+    if (ms.size() != 2 || ms["k"] != 5 || ms["q"] != 6) return 56;
+    return 42;
+}

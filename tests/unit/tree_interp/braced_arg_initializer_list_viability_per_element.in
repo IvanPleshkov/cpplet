@@ -1,0 +1,47 @@
+// #2017 — [over.ics.list]/5: an `initializer_list<E>` parameter is
+// viable for a braced argument only when EVERY element converts to E.
+// A pointer element against `initializer_list<int>` (or a scalar
+// element against a class E no constructor of which takes it) makes
+// the candidate non-viable, and the braced list goes to the class
+// parameter through its constructor ([over.ics.list]/7). The elements
+// are VARIABLES on purpose: the #797 check judged literals only.
+#include <initializer_list>
+#include <cstddef>
+struct P {
+    int* q; std::size_t n;
+    P(int* a, std::size_t b) : q(a), n(b) {}
+};
+struct Pair { const int* a; std::size_t b; Pair(const int* x, std::size_t y) : a(x), b(y) {} };
+int f(P) { return 1; }
+int f(std::initializer_list<int>) { return 2; }
+struct Q {
+    int r = 0;
+    std::size_t got = 0;
+    void g(P p) { r = 1; got = p.n; }
+    void g(std::initializer_list<int> l) { r = 2; got = l.size(); }
+    void h(Pair&& p) { r = 3; got = p.b; }
+    void h(std::initializer_list<Pair> l) { r = 4; got = l.size(); }
+};
+struct W {
+    int k;
+    W(std::initializer_list<int> l) : k(100 + (int)l.size()) {}
+    W(int, int) : k(7) {}
+};
+int main() {
+    int z = 5; int* p = &z; std::size_t i = 4;
+    if (f({p, i}) != 1) return 50;
+    if (f({1, 2}) != 2) return 51;
+    Q q;
+    q.g({p, i});
+    if (q.r != 1 || q.got != 4) return 52;
+    int a = 3, b = 4;
+    q.g({a, b});                       // two ints: the il candidate is viable and wins
+    if (q.r != 2 || q.got != 2) return 53;
+    q.h({p, i});                       // int* does not convert to Pair: Pair&& wins
+    if (q.r != 3 || q.got != 4) return 54;
+    q.h({{p, i}, {p, 7}});             // nested braced elements: il<Pair> viable
+    if (q.r != 4 || q.got != 2) return 55;
+    W w{a, b};                         // [over.match.list]: the il ctor first
+    if (w.k != 102) return 56;
+    return 42;
+}

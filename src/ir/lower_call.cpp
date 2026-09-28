@@ -1951,13 +1951,35 @@ Function* Lowerer::repick_call_operator(Class* cls, const Node& n) {
     if (hits.size() < 2) return nullptr;
     const Node& args_ast = *n.children[1];
     std::vector<TypePtr> arg_types;
+    std::vector<std::vector<TypePtr>> list_elem_types;
+    prelower_repick_args(args_ast, arg_types, list_elem_types);
+    return callable_select::repick_method_by_score(
+        hits, args_ast, arg_types, /*has_implicit_this=*/true,
+        &list_elem_types);
+}
+
+void Lowerer::prelower_repick_args(
+    const Node& args_ast, std::vector<TypePtr>& arg_types,
+    std::vector<std::vector<TypePtr>>& list_elem_types) {
+    arg_types.clear();
+    list_elem_types.clear();
     arg_types.reserve(args_ast.children.size());
-    for (const auto& a : args_ast.children) {
+    list_elem_types.resize(args_ast.children.size());
+    for (std::size_t i = 0; i < args_ast.children.size(); ++i) {
+        const Node* a = args_ast.children[i].get();
         if (!a) { arg_types.push_back(nullptr); continue; }
         IrNodePtr lowered = lower_expr(*a);
         arg_types.push_back(lowered ? lowered->type : nullptr);
+        if (a->kind != NodeKind::InitList) continue;
+        for (const auto& e : a->children) {
+            TypePtr et = nullptr;
+            if (e && e->kind != NodeKind::InitList) {
+                IrNodePtr le = lower_expr(*e);
+                et = le ? le->type : nullptr;
+            }
+            list_elem_types[i].push_back(et);
+        }
     }
-    return callable_select::repick_method_by_score(hits, args_ast, arg_types);
 }
 
 // #1706 — [expr.type.conv]/2: `T(x)` with ONE operand is the cast
@@ -4133,17 +4155,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // method dispatches against its `(const CharT*)`
             // sibling otherwise.
             std::vector<TypePtr> arg_types;
-            arg_types.reserve(args_ast.children.size());
-            for (const auto& a : args_ast.children) {
-                if (!a) { arg_types.push_back(nullptr); continue; }
-                IrNodePtr lowered = lower_expr(*a);
-                arg_types.push_back(lowered ? lowered->type : nullptr);
-            }
+            std::vector<std::vector<TypePtr>> list_elem_types;
+            prelower_repick_args(args_ast, arg_types, list_elem_types);
             // Ambiguity-recovery re-pick — scoring + arity gate
             // live in callable_select (#471, policies [P1]/[P7]/
             // [P10]).
             if (Function* best = callable_select::repick_method_by_score(
-                    hits, args_ast, arg_types)) {
+                    hits, args_ast, arg_types, /*has_implicit_this=*/true,
+                    &list_elem_types)) {
                 method = best;
                 ambiguous = false;
             }

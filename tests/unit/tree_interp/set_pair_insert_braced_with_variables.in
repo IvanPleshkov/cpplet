@@ -1,0 +1,50 @@
+// #2017 — driver-rung mechanism 18: cpplet's own
+// `Lowerer::mark_ctor_progress` does `ctor_progress_slots_.insert({owner,
+// index})` on a `std::set<std::pair<const ir::Variable*, std::size_t>>`.
+// `insert(initializer_list<value_type>)` is NOT viable for `{owner, index}`
+// ([over.ics.list]/5: a pointer does not convert to the pair), so
+// `insert(value_type&&)` must win with the list initialising ONE pair.
+// It picked the il overload and trapped "FieldAccess parent is not a
+// struct value" building a 2-element pair array from the raw elements.
+#include <set>
+#include <map>
+#include <utility>
+#include <cstddef>
+namespace ir { struct Variable { int x; }; }
+struct Key { const ir::Variable* owner; std::size_t index; };
+struct L {
+    std::set<std::pair<const ir::Variable*, std::size_t>> slots_;
+    void mark(const ir::Variable* owner, std::size_t index) {
+        slots_.insert({owner, index});
+    }
+    void mark_key(const Key& k) { slots_.insert({k.owner, k.index}); }
+};
+int main() {
+    ir::Variable a{1}, b{2};
+    L l;
+    l.mark(&a, 0);
+    l.mark(&b, 1);
+    l.mark(&a, 0);
+    l.mark_key(Key{&b, 1});
+    l.mark_key(Key{&b, 2});
+    if (l.slots_.size() != 3) return 50;
+    if (l.slots_.count({&b, 2}) != 1) return 51;
+    const ir::Variable* p = &a;
+    std::size_t i = 9;
+    l.slots_.insert({p, i});
+    l.slots_.insert({nullptr, i});
+    if (l.slots_.size() != 5) return 52;
+    std::set<std::pair<int, int>> sp;
+    int x = 7, y = 8;
+    sp.insert({x, y});                 // one pair, not two elements
+    if (sp.size() != 1 || !sp.count({7, 8})) return 53;
+    sp.insert({{1, 2}, {3, 4}});       // il<pair> viable: two pairs
+    if (sp.size() != 3) return 54;
+    std::set<int> si;
+    si.insert({x, y});                 // il<int> viable: two ints
+    if (si.size() != 2) return 55;
+    std::map<int, int> m;
+    m.insert({x, y});                  // node_type takes no 2-list: value_type wins
+    if (m.size() != 1 || m[7] != 8) return 56;
+    return 42;
+}

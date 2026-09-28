@@ -1,7 +1,10 @@
 #include "ir/callable_select.h"
 
+#include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/scope.h"
+#include "semantics/specialize.h"
 #include "semantics/value_category.h"
 
 #include <algorithm>
@@ -991,13 +994,175 @@ static const Type* il_element_type(const Type* t) {
     return nullptr;
 }
 
-// #797 — could a single ARITHMETIC argument (`1`, `2.5`, `'c'`,
-// `true`) call any constructor of `cls`? Deliberately biased towards
-// "yes": a parameter whose type didn't lower counts as a match, so
-// only a class whose whole ctor set provably takes something else
-// answers false.
-static bool class_takes_single_arithmetic_arg(Class* cls) {
+// The one shape of an element type this file can reason about without
+// a class: arithmetic (an unscoped enum lowers to Int), a pointer (an
+// array or a function decays to one, [conv.array] / [conv.func]), or
+// anything else — a class, whose conversion functions this file does
+// not model, or an element that did not lower at all.
+enum class ScalarShape { Arithmetic, Pointer, Unknown };
+
+static ScalarShape scalar_shape_of(const Type* t) {
+    if (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+    if (!t) return ScalarShape::Unknown;
+    switch (t->kind) {
+    case TypeKind::Int:
+    case TypeKind::Float:
+    case TypeKind::Bool:
+        return ScalarShape::Arithmetic;
+    case TypeKind::Pointer:
+    case TypeKind::Array:
+    case TypeKind::Function:
+        return ScalarShape::Pointer;
+    default:
+        return ScalarShape::Unknown;
+    }
+}
+
+// #2017 r2 — the member templates `cls` DECLARES, read from its class
+// body: a member template (a constructor template above all) is not in
+// `cls->methods` until something instantiates it, so every predicate
+// here that answers "no constructor of `cls` takes …" from `methods`
+// alone must look at these too. The ONE reader of that fact for both
+// the [over.ics.list]/5 element check and the /7 arity check.
+static std::vector<const Node*> class_member_templates(const Class* cls) {
+    std::vector<const Node*> out;
+    if (!cls || !cls->ast_back) return out;
+    for (const auto& bc : cls->ast_back->children) {
+        if (!bc || bc->kind != NodeKind::ClassBody) continue;
+        for (const auto& mc : bc->children) {
+            if (mc && mc->kind == NodeKind::TemplateDecl) {
+                out.push_back(mc.get());
+            }
+        }
+    }
+    return out;
+}
+
+static bool class_declares_member_template(const Class* cls) {
+    return !class_member_templates(cls).empty();
+}
+
+// Could the constructor TEMPLATE declared by `tmpl` (a TemplateDecl of
+// `cls`'s body) be called with ONE argument of scalar shape `shape`?
+// Read from the declared pattern, because the specialisation that
+// would answer it may not exist yet ([temp.deduct.call]): the
+// argument goes to the first parameter, every other one must be
+// defaulted or a pack. Deliberately biased towards "yes" — the only
+// "no" answers are a template that is not a constructor at all, one
+// whose arity excludes a single argument, and a first parameter whose
+// declared type a scalar can never reach: a CLASS template-id
+// (`pair<U1, U2>`, `in_place_type_t<T>`, `initializer_list<U>` —
+// deduction from a non-class argument fails against a class
+// template-id, and a non-dependent one is a class that would need a
+// second user-defined conversion, [over.best.ics]/4; an ALIAS
+// template-id is read through to what it names, so `Id<T>` = `T` is
+// "yes" and `Vec<T>` = `vector<T>` "no") or `T*` against an
+// arithmetic argument. A bare template parameter (`template<class T> E(T)`,
+// `T&&`, `const T&`, a pack) takes anything: "yes".
+static bool ctor_template_may_take_single_scalar(const Node& tmpl,
+                                                 ScalarShape shape) {
+    const Node* inner = nullptr;
+    for (const auto& c : tmpl.children) {
+        if (c && c->kind != NodeKind::TemplateParamList) inner = c.get();
+    }
+    // `constexpr` / `explicit` / … wrap the declaration:
+    // DeclModifierList [TokenKw…, CtorDef].
+    if (inner && inner->kind == NodeKind::DeclModifierList
+        && !inner->children.empty()) {
+        inner = inner->children.back().get();
+    }
+    if (!inner) return true;
+    if (inner->kind != NodeKind::CtorDef
+        && inner->kind != NodeKind::CtorDecl) {
+        // A member FUNCTION / class / variable / alias template is no
+        // constructor; any other shape is unknown — "yes".
+        return !(inner->kind == NodeKind::FuncDef
+                 || inner->kind == NodeKind::FuncDecl
+                 || inner->kind == NodeKind::ClassDecl
+                 || inner->kind == NodeKind::VarDecl
+                 || inner->kind == NodeKind::UsingAliasDecl);
+    }
+    if (inner->children.size() < 2 || !inner->children[1]
+        || inner->children[1]->kind != NodeKind::ParamList) {
+        return true;
+    }
+    const Node& pl = *inner->children[1];
+    const Node* first = nullptr;
+    std::size_t required_after_first = 0;
+    std::size_t k = 0;
+    for (const auto& pd : pl.children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+        if (k++ == 0) {
+            first = pd.get();
+            continue;
+        }
+        const bool has_default = pd->children.size() >= 3 && pd->children[2];
+        if (!has_default && !pd->is_pack) ++required_after_first;
+    }
+    if (!first) return false;              // a default constructor
+    if (required_after_first > 0) return false;
+    const Node* t = first->children.empty() ? nullptr
+                                            : first->children[0].get();
+    // w84 r3 — an ALIAS template is transparent ([temp.alias]/2):
+    // `Id<T>` with `using Id = T` IS `T` (takes an int), `Vec<T>` with
+    // `using Vec = vector<T>` IS `vector<T>` (does not). So a
+    // template-id answers "no" only when its head names a CLASS
+    // template (`class_template_primary`, the resolver's own reader);
+    // an alias-template head is peeled to its target
+    // (`ast_helpers::alias_target_of`) and the target re-classified; a
+    // head that is neither, or cannot be resolved, answers "maybe".
+    for (int hop = 0; t && hop < 16; ++hop) {
+        while (t && (t->kind == NodeKind::ReferenceType
+                     || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) {
+            t = t->children[0].get();
+        }
+        if (!t) return true;
+        if (t->kind == NodeKind::PointerType) {
+            return shape != ScalarShape::Arithmetic;
+        }
+        if (t->kind != NodeKind::TemplateId) return true;
+        const Node* head = t->children.empty() ? nullptr
+                                               : t->children[0].get();
+        if (!head) return true;
+        if (class_template_primary(*head)) return false;
+        const Declaration* d = head->resolved_decl;
+        if (!d && head->kind == NodeKind::QualifiedName
+            && !head->children.empty() && head->children.back()) {
+            d = head->children.back()->resolved_decl;
+        }
+        if (!d || !d->ast_node) return true;
+        const Node* decl = d->ast_node;
+        if (decl->kind == NodeKind::TemplateDecl) {
+            decl = template_wrapped_decl(*decl);
+            if (!decl) return true;
+        }
+        t = ast_helpers::alias_target_of(*decl);
+    }
+    return true;
+}
+
+// #797 / #2017 — could a single argument of scalar shape `shape` call
+// any constructor of `cls`? That is the converting-constructor half of
+// [over.best.ics] for a class target: a non-class source reaches a
+// class only through a constructor callable with ONE argument
+// ([class.conv.ctor]), and only when that constructor's parameter
+// accepts the source by a standard conversion — an arithmetic source
+// an arithmetic parameter ([conv.integral] / [conv.fpint] /
+// [conv.bool]), a pointer source a pointer parameter or a `bool` one
+// ([conv.ptr], [conv.bool]). A class-typed parameter would need a
+// SECOND user-defined conversion, which [over.best.ics]/4 forbids.
+// Deliberately biased towards "yes": a parameter whose type didn't
+// lower counts as a match, so only a class whose whole ctor set
+// provably takes something else answers false.
+static bool class_takes_single_scalar_arg(Class* cls, ScalarShape shape) {
     if (!cls) return false;
+    // #2017 r2: a constructor TEMPLATE is not in `methods` until
+    // something instantiates it (`std::any`'s `template<class T>
+    // any(T)`), so it is judged from its declared pattern first.
+    for (const Node* tmpl : class_member_templates(cls)) {
+        if (ctor_template_may_take_single_scalar(*tmpl, shape)) return true;
+    }
     for (Function* m : cls->methods) {
         if (!m || !m->is_constructor) continue;
         if (m->owning_class != cls) continue;
@@ -1011,53 +1176,112 @@ static bool class_takes_single_arithmetic_arg(Class* cls) {
         if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
         // Unlowerable parameter — unknown shape, assume it matches.
         if (!pt) return true;
-        if (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float
-            || pt->kind == TypeKind::Bool) {
+        if (pt->kind == TypeKind::Bool) return true;
+        if (shape == ScalarShape::Arithmetic
+            && (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float)) {
+            return true;
+        }
+        if (shape == ScalarShape::Pointer && pt->kind == TypeKind::Pointer) {
             return true;
         }
     }
     return false;
 }
 
-// #797 — is an `initializer_list<E>` parameter PROVABLY not a
-// candidate for this braced list? [over.ics.list]/2 admits the
-// parameter only when every element of the list has a conversion
-// sequence to E, and the one case cpplet can settle without lowering
-// anything is a numeric literal element against a CLASS E that no
-// constructor of E can take. That is `set<pair<K,V>>::insert({1, 2})`:
-// `initializer_list<pair<K,V>>` is not viable at all (pair's only
-// one-argument ctors are its copy/move pair), yet the CB-111 bias
-// below crowned it anyway, and the IL builder then stored the raw
-// `1` / `2` into two `pair` slots.
-// One-sided by construction: a StringLit element is NOT judged here
-// (`const char*` → `basic_string` is exactly the conversion that makes
-// `{"a", "b"}` a legitimate `initializer_list<string>`), nor is any
-// element whose kind needs a type to reason about, nor a nested
-// braced element (which list-initializes E directly).
-// Known side effect on a shape that was ALREADY broken:
-// `map<K,V>::insert({k, v})` used to lose to the IL overload and trap
-// "FieldAccess parent is not a struct value"; it now loses to
-// `insert(node_type&&)` — the node-handle stub whose `&&` param wins
-// the value-category band — and stops at "multi-element brace-init not
-// yet supported" instead. Both are hard errors on the same broken
-// shape; see the "#797, NOT taken" note on the +40 arm below for what
-// it takes to make that one actually work.
-static bool il_param_provably_unviable(const Variable* pv,
-                                       const Node& list_ast) {
+// #797 / #2017 — is an `initializer_list<E>` parameter PROVABLY not a
+// candidate for this braced list? [over.ics.list]/5 admits the
+// parameter only when EVERY element of the list has an implicit
+// conversion sequence to E; one element without one makes the whole
+// candidate non-viable — not worse, gone. The question is asked per
+// element, of the element's own lowered type (`elem_types`, one per
+// list child, pre-lowered by the caller the way the top-level argument
+// types are); a numeric literal is Arithmetic even when no type was
+// handed in.
+// That is `set<pair<K,V>>::insert({1, 2})` (#797) AND
+// `set<pair<const V*, size_t>>::insert({p, i})` (#2017, cpplet's own
+// `Lowerer::mark_ctor_progress`): `initializer_list<pair<…>>` is not
+// viable at all (pair's only one-argument ctors are its copy / move /
+// converting-from-pair set), yet the CB-111 bias below crowned it and
+// the IL builder then stored the raw elements into two `pair` slots.
+// The #797 predicate asked it of LITERAL elements only, so the same
+// list spelled with variables — `{p, i}` against `{&a, 0}` — was
+// judged viable.
+// One-sided by construction: an element E can reach is kept (a
+// `const char*` element against `E = basic_string` — `{"a", "b"}` is a
+// legitimate `initializer_list<string>`); so is every element whose
+// type is unknown or a class (conversion functions are not modelled
+// here), and a nested braced element (which list-initializes E
+// directly). Only a SCALAR element against a CLASS E, or a pointer
+// element against an arithmetic E, is ruled out.
+static bool il_param_provably_unviable(
+    const Variable* pv, const Node& list_ast,
+    const std::vector<TypePtr>* elem_types) {
     if (!pv) return false;
     const Type* elem_t = il_element_type(pv->type);
-    if (!elem_t || elem_t->kind != TypeKind::Struct || !elem_t->class_def) {
-        return false;
-    }
-    if (class_takes_single_arithmetic_arg(elem_t->class_def)) return false;
-    for (const auto& e : list_ast.children) {
-        if (!e) continue;
-        if (e->kind == NodeKind::IntegerLit || e->kind == NodeKind::FloatLit
-            || e->kind == NodeKind::CharLit || e->kind == NodeKind::BoolLit) {
+    if (!elem_t) return false;
+    for (std::size_t k = 0; k < list_ast.children.size(); ++k) {
+        const Node* e = list_ast.children[k].get();
+        if (!e || e->kind == NodeKind::InitList) continue;
+        ScalarShape shape = ScalarShape::Unknown;
+        if (elem_types && k < elem_types->size()) {
+            shape = scalar_shape_of((*elem_types)[k]);
+        }
+        if (shape == ScalarShape::Unknown
+            && (e->kind == NodeKind::IntegerLit
+                || e->kind == NodeKind::FloatLit
+                || e->kind == NodeKind::CharLit
+                || e->kind == NodeKind::BoolLit)) {
+            shape = ScalarShape::Arithmetic;
+        }
+        if (shape == ScalarShape::Unknown) continue;
+        if (elem_t->kind == TypeKind::Struct && elem_t->class_def) {
+            if (!class_takes_single_scalar_arg(elem_t->class_def, shape)) {
+                return true;
+            }
+        } else if (shape == ScalarShape::Pointer
+                   && (elem_t->kind == TypeKind::Int
+                       || elem_t->kind == TypeKind::Float)) {
+            // [conv.integral] / [conv.fpint] take no pointer source.
             return true;
         }
     }
     return false;
+}
+
+// #2017 — [over.ics.list]/7: a braced list of N elements reaches a
+// non-aggregate CLASS parameter only through a constructor of that
+// class callable with N arguments ([over.match.list] — an
+// initializer-list constructor first, then any constructor whose
+// arity admits N). Is that PROVABLY impossible for `cls`? One-sided:
+// answers true only when the class was stamped a non-aggregate by the
+// semantics predicate (#882), declares no member template at all (a
+// constructor template could take anything — it is not in `methods`
+// until something instantiates it), and every constructor it does
+// declare is typed and has an arity window that excludes N. That is
+// `map::node_type` against `{k, v}` — a default and a move
+// constructor only — the node-handle candidate that tied the real
+// `insert(value_type&&)` once the initializer_list candidate was gone.
+static bool class_provably_takes_no_list_of(Class* cls, std::size_t n) {
+    if (!cls || !cls->ast_back) return false;
+    if (cls->aggregate_verdict == 0 || cls->is_aggregate()) return false;
+    if (class_declares_member_template(cls)) return false;
+    bool saw_ctor = false;
+    for (Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls) continue;
+        saw_ctor = true;
+        const std::size_t user_params =
+            m->params.size() >= 1 ? m->params.size() - 1 : 0;
+        for (std::size_t k = 1; k < m->params.size(); ++k) {
+            const Variable* pv = m->params[k].get();
+            if (!pv || !pv->type) return false;
+            if (is_initializer_list_type(pv->type)) return false;
+        }
+        const std::size_t defaults = ctor_trailing_defaults(*m);
+        const std::size_t required =
+            user_params >= defaults ? user_params - defaults : 0;
+        if (n >= required && n <= user_params) return false;
+    }
+    return saw_ctor;
 }
 
 // Site 6's ambiguity-recovery re-pick, moved verbatim from
@@ -1066,7 +1290,9 @@ static bool il_param_provably_unviable(const Variable* pv,
 Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const Node& args_ast,
                                  const std::vector<TypePtr>& arg_types,
-                                 bool has_implicit_this) {
+                                 bool has_implicit_this,
+                                 const std::vector<std::vector<TypePtr>>*
+                                     list_elem_types) {
     // #1420 — the implicit receiver occupies `params[0]` for a member
     // overload set and NOTHING for a free one; every param index below
     // is offset by it and nothing else changes.
@@ -1137,6 +1363,12 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                            : -1,
                          (i < arg_types.size() && arg_types[i])
                              ? static_cast<int>(arg_types[i]->kind) : -1);
+            if (list_elem_types && i < list_elem_types->size()) {
+                for (TypePtr et : (*list_elem_types)[i]) {
+                    std::fprintf(stderr, "[pick]     elem irtype=%d\n",
+                                 et ? static_cast<int>(et->kind) : -1);
+                }
+            }
         }
     }
     Function* best = nullptr;
@@ -1218,7 +1450,10 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                 // overload and the tie re-surfaces as the bogus
                 // "ambiguous member" verdict. Mirrors the -20 the #763
                 // arm just below hands the reverse mismatch.
-                if (il_param_provably_unviable(pv, *a)) {
+                if (il_param_provably_unviable(
+                        pv, *a,
+                        list_elem_types && i < list_elem_types->size()
+                            ? &(*list_elem_types)[i] : nullptr)) {
                     sum -= 20;
                     continue;
                 }
@@ -1311,8 +1546,12 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                 if (pty->kind == TypeKind::Reference && pty->pointee) {
                     pty = pty->pointee;
                 }
-                if (pty && (pty->kind == TypeKind::Struct
-                            || pty->kind == TypeKind::Array)) {
+                if (pty && pty->kind == TypeKind::Struct
+                    && class_provably_takes_no_list_of(
+                           pty->class_def, a->children.size())) {
+                    sum -= 20;
+                } else if (pty && (pty->kind == TypeKind::Struct
+                                   || pty->kind == TypeKind::Array)) {
                     // #797, NOT taken: narrowing this +40 to classes
                     // that can actually receive N elements (a ctor whose
                     // arity window covers N, or >= N members) makes

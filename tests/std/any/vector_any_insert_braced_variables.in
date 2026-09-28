@@ -1,0 +1,15 @@
+// #2017 r2 — vector<any>::insert(pos, {a, b}): std::any's converting
+// constructor is a TEMPLATE, so initializer_list<any> is a viable
+// candidate for a braced list of int variables and of int literals.
+#include <vector>
+#include <any>
+int main() {
+  int a = 3, b = 4;
+  std::vector<std::any> va; va.insert(va.end(), {a, b});
+  if (va.size() != 2) return 50;
+  if (std::any_cast<int>(va[1]) != 4) return 51;
+  va.insert(va.end(), {1, 2});
+  if (va.size() != 4) return 52;
+  if (std::any_cast<int>(va[3]) != 2) return 53;
+  return 42;
+}

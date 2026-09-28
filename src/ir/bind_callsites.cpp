@@ -1699,17 +1699,34 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                 if (all_with_this || all_without_this) {
                     const Node& args_ast = *n.children[1];
                     std::vector<TypePtr> arg_types;
-                    arg_types.reserve(args_ast.children.size());
-                    for (const auto& a : args_ast.children) {
-                        if (!a) { arg_types.push_back(nullptr); continue; }
-                        IrNodePtr lowered = lower_expr(*a);
-                        arg_types.push_back(lowered ? lowered->type
-                                                    : nullptr);
+                    std::vector<std::vector<TypePtr>> list_elem_types;
+                    prelower_repick_args(args_ast, arg_types, list_elem_types);
+                    // #2017 — a braced argument whose elements have no
+                    // IR type yet (a body-block local, the #1089 note)
+                    // cannot be asked [over.ics.list]/5's per-element
+                    // question, so a pick here would be the #1617
+                    // guess: leave the call to the lowering, which
+                    // re-picks with typed elements.
+                    bool untyped_list_elem = false;
+                    for (std::size_t k = 0; k < args_ast.children.size();
+                         ++k) {
+                        const Node* a = args_ast.children[k].get();
+                        if (!a || a->kind != NodeKind::InitList) continue;
+                        for (std::size_t j = 0; j < a->children.size(); ++j) {
+                            const Node* e = a->children[j].get();
+                            if (e && e->kind != NodeKind::InitList
+                                && !list_elem_types[k][j]) {
+                                untyped_list_elem = true;
+                            }
+                        }
                     }
-                    if (Function* best =
+                    if (binding_pass_ && untyped_list_elem) {
+                        // unmemoised: `rescue_decided` stays false
+                    } else if (Function* best =
                             callable_select::repick_method_by_score(
                                 distinct_fns, args_ast, arg_types,
-                                /*has_implicit_this=*/all_with_this)) {
+                                /*has_implicit_this=*/all_with_this,
+                                &list_elem_types)) {
                         target = best;
                         rescue_decided = true;
                     }
@@ -1970,14 +1987,11 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                 callable_select::repick_candidates(current_class_,
                                                    name_node->text);
             std::vector<TypePtr> arg_types;
-            arg_types.reserve(args_ast.children.size());
-            for (const auto& a : args_ast.children) {
-                if (!a) { arg_types.push_back(nullptr); continue; }
-                IrNodePtr lowered = lower_expr(*a);
-                arg_types.push_back(lowered ? lowered->type : nullptr);
-            }
+            std::vector<std::vector<TypePtr>> list_elem_types;
+            prelower_repick_args(args_ast, arg_types, list_elem_types);
             target = callable_select::repick_method_by_score(
-                hits, args_ast, arg_types);
+                hits, args_ast, arg_types, /*has_implicit_this=*/true,
+                &list_elem_types);
         }
     }
     return prefer_definition_over_declaration(target);

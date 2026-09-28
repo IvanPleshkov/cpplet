@@ -455,7 +455,9 @@ bool is_explicitly_defaulted(const Function* f);
 Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const Node& args_ast,
                                  const std::vector<TypePtr>& arg_types,
-                                 bool has_implicit_this = true);
+                                 bool has_implicit_this = true,
+                                 const std::vector<std::vector<TypePtr>>*
+                                     list_elem_types = nullptr);
 
 // Site 6 — candidate gather for the re-pick above (#541). Follows
 // [P5] OwnShadowsInherited: own methods when the receiver class

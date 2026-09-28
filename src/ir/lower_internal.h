@@ -2881,6 +2881,14 @@ private:
     // CallExpr; returns nullptr when the set stays genuinely
     // ambiguous. #609.
     Function* repick_call_operator(Class* cls, const Node& n);
+    // #2017 — the ONE read-only pre-lowering the ambiguity re-pick
+    // (`callable_select::repick_method_by_score`) is fed: each
+    // argument's IR type, and for a braced-list argument each
+    // ELEMENT's, so [over.ics.list]/5's per-element viability of an
+    // `initializer_list<E>` parameter can be asked of the elements.
+    void prelower_repick_args(
+        const Node& args_ast, std::vector<TypePtr>& arg_types,
+        std::vector<std::vector<TypePtr>>& list_elem_types);
 
     // The variable a QualifiedName callee names (local or global),
     // walked by name; #1888. lower_call.cpp.
