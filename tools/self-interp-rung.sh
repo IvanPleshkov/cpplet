@@ -336,8 +336,12 @@ fi
 
 t0=$(date +%s)
 if [ "$rung" = driver ]; then
+    # DRIVER_ARGS: extra INNER cpplet flags (word-split), inserted before
+    # `--execute` — e.g. DRIVER_ARGS='--diag-paths -I /abs/dir'.
+    # shellcheck disable=SC2206
+    dargs=(${DRIVER_ARGS:-})
     cmd=(./cpplet --program --execute -I std -I src "@$outdir/driver.tus"
-         -- --execute -I "$root/std" "$(cd "$outdir" && pwd)/hello.cpp")
+         -- ${dargs[@]+"${dargs[@]}"} --execute -I "$root/std" "$(cd "$outdir" && pwd)/hello.cpp")
     echo "rung=driver start=$(date '+%F %T') cmd: ${cmd[*]}"
     "${cmd[@]}" > "$outdir/$rung.out" 2> "$outdir/$rung.err"
 else
