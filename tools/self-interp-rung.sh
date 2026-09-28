@@ -23,24 +23,22 @@
 # Times on an idle machine, 2026-08-26: p1/p2 ~1s, p3/p6/p7 ~7-8s,
 # p4/p5 ~18-20s, parser ~270s (traced or not); scopes is the parser's TU set
 # plus the semantics front's link closure, so expect several times that.
-# lower (2026-09-27, Mac, 157 TUs): ~5 min. It traps on main with
-# "function 'close_around' has no body" — lower_collect.cpp binds an
-# out-of-line definition of a NESTED class's member written inside a
-# namespace (`int O::F::g() {}` in `namespace n`, lower_byval.cpp's
-# `Lowerer::FullExprFrame::*`) by a qualifier lookup from the GLOBAL
-# scope, so the body is dropped silently; with that lookup started
-# from the namespace the rung passes (rc=42, 263 s).
-# execute (2026-09-27, Mac, 160 TUs; HOST=1 passes, rc=42): 325 s. It
-# traps on main with "FieldAccess parent is not a struct value: field #0
-# (__store_) of class variant<…>" in `variant::operator=` called from
-# interp_ops.cpp:283 (`out.payload = cond ? (lu < ru) : (lc < rc);`):
-# the bool -> ir::Value::payload conversion through variant's converting
-# ctor TEMPLATE is skipped and the raw bool is bound to `const variant&`.
-# Cause: an earlier site in the same TU, `std::less<Value*>{}(L, R)`
-# (a call on a braced functor temporary), fails the AST-side deduction
-# of the ctor template, and lower_call.cpp's `ctor_tmpl_conv_misses_`
-# memoises that miss under the IR key (variant, bool) — every later
-# bool site in the TU inherits it (twin: run/local/w50-twin/t34.cpp).
+# tparser / resolve / instantiate (2026-09-27): the parser on REAL tokens,
+# then `resolve` (run_pipeline up to the overload/instantiation fixpoints)
+# and `instantiate` (143 TUs, ~170 s on the server) — mechanism 9 = #1890.
+# lower (2026-09-27, 157 TUs, ~250 s on the server): lower_to_ir over the
+# whole front end — mechanism 10 = #1922 (an out-of-line definition of a
+# NESTED class's member written inside a namespace was bound by a
+# qualifier lookup from the GLOBAL scope and dropped silently).
+# execute (2026-09-27, 160 TUs, ~270 s on the server, 711–766 s on the Mac;
+# HOST=1 passes, rc=42): the CPS interpreter running a guest program under
+# cpplet — the LAST pipeline segment. Mechanism 11 = #1940 (a call on a
+# braced functor temporary pinned to the class, its deduction miss cached
+# under the IR key so every later bool → variant site of the TU bound the
+# raw scalar), then #1941 and 57fd4cc0 (class values relocated instead of
+# deep-copied along the return / aggregate-element / conditional paths).
+# All six rungs pass since 57fd4cc0 (2026-09-28); the server gate runs them
+# all, so a rung that regresses is a landing REJECT.
 
 set -u
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

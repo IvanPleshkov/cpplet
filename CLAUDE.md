@@ -66,10 +66,15 @@ three separate instruments, NOT by the suites: `tools/self-interp-sweep.sh
 [-j N] [tu…]` (per-TU compile-clean; runs `--dump-tree-ir` first and the
 earlier stages only on failure; ≈6 min at `-j4`), `tools/self-interp-ladder.sh`
 (whole-program Tree IR + Placeholder census; ~50 min and ~39 GB resident on the server as of 2026-09-03 — once per
-wave, orchestrator only) and `tools/self-interp-rung.sh <p1..p7|parser|scopes> [outdir]`
+wave, orchestrator only) and `tools/self-interp-rung.sh <p1..p7|parser|tparser|scopes|resolve|instantiate|lower|execute> [outdir]`
 (`--execute` a module under cpplet itself; `parser` passes since 2026-08-27,
-`scopes` since 2026-09-07 — mechanisms 6 #1140, 7 #1231, 8 #1243 — so a
-rung that regresses is a landing REJECT, the server gate runs both). The INNER loop of a
+`scopes` since 2026-09-07 — mechanisms 6 #1140, 7 #1231, 8 #1243 — and
+since 2026-09-28 ALL SIX rungs pass (mechanisms 9 #1890, 10 #1922,
+11 #1940 + #1941): the whole pipeline of cpplet, through the CPS
+interpreter running a guest program, executes under cpplet; a rung that
+regresses is a landing REJECT, the server gate runs all six. `HOST=1`
+first builds and runs the probe on the host (#1938), `HOST=only` stops
+there). The INNER loop of a
 self-interp fix is `tools/self-interp-tu.sh <tu>` — one TU in seconds,
 prints the Placeholder delta against the previous run of the same TU —
 and `tools/placeholder-census.sh <dump>` clusters any dump's sites by
