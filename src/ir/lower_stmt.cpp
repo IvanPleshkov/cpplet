@@ -4279,63 +4279,26 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // value category read off the operand AST the way every other
     // consumer reads it.
 
-    // CB-146 — copy-init `T a = expr;` where `expr` needs a converting
-    // CONSTRUCTOR `T(U)` (e.g. `std::string s = "abc"` → `string(const
-    // char*)`, or `S a = 5` → `S(int)`). The InitList / paren / empty /
-    // same-class-NameRef shapes were all handled above; what reaches
-    // here is a copy-init from a differently-typed expression. Without
-    // this the init lowered to a bare `VarDecl(StringConst)` (the raw
-    // literal stuffed into the struct slot), which the interpreter then
-    // mis-dispatched into the primary template's `operator=`/ctor body
-    // (unsubstituted `?` param), tripping "FieldAccess parent is not a
-    // struct value". Wrap the init as a 1-arg ArgList and reuse the
-    // ctor-call path; falls through when no ctor matches (so genuine
-    // aggregate / conversion-operator cases keep their existing paths).
-    // Restricted to a LITERAL initialiser (`"abc"`, `5`, `'c'`, …):
-    // those are unambiguous conversion sources with no value-category
-    // subtlety, so routing them through the ctor picker is safe.
-    // Same-class / forwarding-ref copy-init (NameRef / CallExpr inits)
-    // deliberately stays on the existing CB-126 / bare-copy paths —
-    // routing them here would let a greedy `template<U> T(U&&)`
-    // forwarding-ref ctor capture a same-class arg (regressing CB-72).
+    // #1971 — the CB-146 (literal / #801 `nullptr`) copy-init reroute
+    // that stood here was one of five hand-written answers, each keyed
+    // on ONE AST spelling, to the question [dcl.init]/17.6.3 answers by
+    // TYPE: is the initializer an object of the declared class, or must
+    // a converting constructor run? It is answered once now, after the
+    // initializer is lowered, by the NON-class arm next to the #649
+    // class arm at the tail of this function (`T t = e;` with a typed
+    // non-class `e` goes to `convert_arg_via_ctor`, the argument route's
+    // converting-ctor funnel). The #856 (`&X`), CB-183.d (lambda) and
+    // #807 (`U{…}` / `U(…)`) reroutes below went the same way: a pointer
+    // operand takes the non-class arm, a closure or an unrelated class
+    // prvalue the #649 / #516 class arm. CB-183.a (a NAME) stays for now
+    // — see its note.
+    // #1971 — this is the ONE shape reroute left: with it disabled,
+    // tests/std/functional/function_alias_param_types and
+    // function_self_assign trap (a NAME whose declared type is another
+    // `std::function` spelling reaches a converting ctor TEMPLATE here
+    // that the #649 class arm at the tail does not). Folding it into
+    // the type route needs that class arm to answer the same question.
     //
-    // #801 — `nullptr` is a literal too, and it was the one missing
-    // from this list: `Ptr a = nullptr;` with a `Ptr(decltype(nullptr))`
-    // / `Ptr(T*)` converting ctor fell through to the bare
-    // `VarDecl(NullPtrConst)` fallback, i.e. a raw null payload dropped
-    // into the class slot, which then trapped "FieldAccess parent is
-    // not a struct value" on the first member read (`std::unique_ptr<T>
-    // p = nullptr;` is the same shape). The picker is the gate that
-    // keeps this one-sided: `ctor_param_score` rejects an arithmetic
-    // parameter for a pointer-typed argument outright and a class
-    // parameter needs the argument's own class, so a class with no
-    // nullptr-compatible ctor finds none and keeps the old lowering.
-    if (v_ptr->type
-        && v_ptr->type->kind == TypeKind::Struct
-        && v_ptr->type->class_def
-        && n.children.size() >= 3
-        && n.children[2]
-        && (n.children[2]->kind == NodeKind::StringLit
-            || n.children[2]->kind == NodeKind::IntegerLit
-            || n.children[2]->kind == NodeKind::FloatLit
-            || n.children[2]->kind == NodeKind::CharLit
-            || n.children[2]->kind == NodeKind::BoolLit
-            || n.children[2]->kind == NodeKind::NullPtrLit)) {
-        Node args_holder;
-        args_holder.kind = NodeKind::ArgList;
-        args_holder.start_loc = n.start_loc;
-        args_holder.end_loc = n.end_loc;
-        args_holder.children.push_back(deep_copy(*n.children[2]));
-        // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
-        // not candidates ([over.match.copy]/1) and the ctor-template
-        // rescue runs on the filtered miss, exactly as the argument
-        // route does through `convert_arg_via_ctor`.
-        if (auto block = build_class_ctor_call_block(n, v_ptr, args_holder,
-                                                     ConvInit::Copy)) {
-            register_with_frame(v_ptr);
-            return block;
-        }
-    }
     // CB-183.a — copy-init `T t = expr;` where `expr` is a NameRef
     // resolving to a DIFFERENT-typed entity (function name, non-class
     // variable, enumerator). Route through the ctor picker so a
@@ -4427,173 +4390,6 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                                                           ConvInit::Copy)) {
                 register_with_frame(v_ptr);
                 return block;
-            }
-        }
-    }
-    // #856 — copy-init `T t = &X;` where the initializer is an
-    // ADDRESS-OF a named entity: `&C::m` (pointer to member function,
-    // the `std::function<R(C&, Args...)> f = &C::m;` shape) or
-    // `&freefn`. Sibling of CB-183.a one branch up — that one only
-    // matches a BARE name, so the `&`-prefixed spelling fell through
-    // to the bare-init path and the raw member-pointer landed in the
-    // class slot ("FieldAccess parent is not a struct value" on the
-    // first member read). The equivalent `T t(&C::m);` direct-init
-    // already worked, which is what makes this a copy-init-only hole.
-    // One-sided the same way as its siblings: the operand must be a
-    // name pinned to a function or a variable/field (never an
-    // arbitrary expression), the result is a POINTER so it can never
-    // be a same-class value the CB-126 path owns, and the branch
-    // falls through untouched when no ctor of `T` accepts it.
-    if (v_ptr->type
-        && v_ptr->type->kind == TypeKind::Struct
-        && v_ptr->type->class_def
-        && n.children.size() >= 3
-        && n.children[2]
-        && n.children[2]->kind == NodeKind::UnaryOp
-        && n.children[2]->punct_id == PunctuatorId::Amp
-        && n.children[2]->children.size() == 1
-        && n.children[2]->children[0]) {
-        const Node& operand = *n.children[2]->children[0];
-        const Declaration* target = nullptr;
-        if (operand.kind == NodeKind::NameRef
-            || operand.kind == NodeKind::QualifiedName) {
-            target = operand.resolved_decl;
-            if (!target && operand.kind == NodeKind::QualifiedName
-                && !operand.children.empty()
-                && operand.children.back()) {
-                target = operand.children.back()->resolved_decl;
-            }
-        }
-        if (target
-            && (target->kind == DeclKind::Function
-                || target->kind == DeclKind::Variable)) {
-            Node args_holder;
-            args_holder.kind = NodeKind::ArgList;
-            args_holder.start_loc = n.start_loc;
-            args_holder.end_loc = n.end_loc;
-            args_holder.children.push_back(deep_copy(*n.children[2]));
-            // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
-            // not candidates ([over.match.copy]/1) and the ctor-template
-            // rescue runs on the filtered miss, exactly as the argument
-            // route does through `convert_arg_via_ctor`.
-            if (auto block = build_class_ctor_call_block(n, v_ptr,
-                                                          args_holder,
-                                                          ConvInit::Copy)) {
-                register_with_frame(v_ptr);
-                return block;
-            }
-        }
-    }
-    // CB-183.d — copy-init `T t = lambda;` where the lambda is a
-    // closure-class temporary. Route through the ctor picker so a
-    // converting templated ctor like `function<R(Args...)>(F)`
-    // fires (F=closure type) instead of dropping the closure value
-    // directly into the target's slot.
-    //
-    // #1045 — NOT when `T` IS the closure's own class (`auto f =
-    // [x]{…};`). The picker then finds the closure's own COPY
-    // constructor and builds `Call __lambda_0(&f, &Materialize(
-    // Construct __lambda_0 …))` plus a `~__lambda_0` cleanup on the
-    // temporary, where [dcl.init]/16.6.1 says there is no temporary
-    // at all: the prvalue initialises `f` directly. That extra
-    // closure copy runs the copy constructor of every captured
-    // class member — invisible while a by-value capture was still a
-    // bitwise image (it was the only copy that ran at all, so
-    // `lambda_capture_of_reference_variable` counted 1 and passed),
-    // and a second, spurious copy the moment the capture itself
-    // copies properly. Same one-sided shape as #807 right below:
-    // the reroute stays for every OTHER target class, which is the
-    // converting-ctor case it exists for.
-    const bool init_is_own_closure =
-        v_ptr->type && v_ptr->type->class_def
-        && n.children.size() >= 3 && n.children[2]
-        && n.children[2]->kind == NodeKind::LambdaExpr
-        && !n.children[2]->text.empty()
-        // #1037 — the LambdaExpr carries the bare synth closure name;
-        // the closure's `ir::Class` is qualified by its owner since A6.
-        && v_ptr->type->class_def->leaf == n.children[2]->text;
-    if (!init_is_own_closure
-        && v_ptr->type
-        && v_ptr->type->kind == TypeKind::Struct
-        && v_ptr->type->class_def
-        && n.children.size() >= 3
-        && n.children[2]
-        && n.children[2]->kind == NodeKind::LambdaExpr) {
-        Node args_holder;
-        args_holder.kind = NodeKind::ArgList;
-        args_holder.start_loc = n.start_loc;
-        args_holder.end_loc = n.end_loc;
-        args_holder.children.push_back(deep_copy(*n.children[2]));
-        // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
-        // not candidates ([over.match.copy]/1) and the ctor-template
-        // rescue runs on the filtered miss, exactly as the argument
-        // route does through `convert_arg_via_ctor`.
-        if (auto block = build_class_ctor_call_block(n, v_ptr,
-                                                      args_holder,
-                                                      ConvInit::Copy)) {
-            register_with_frame(v_ptr);
-            return block;
-        }
-    }
-    // #807 — copy-init `T t = U{…};` / `T t = U(…);` where the
-    // initializer is a class PRVALUE of an UNRELATED class `U`. The
-    // three copy-init reroutes above cover a literal (CB-146), a
-    // differently-typed NAME (CB-183.a) and a lambda (CB-183.d); a
-    // TEMPORARY of another class fell through to the bare-init path
-    // below, which drops a `Construct U` straight into `t`'s slot —
-    // `T`'s converting ctor never runs and the first member access
-    // reads `U`'s layout ("FieldAccess index out of range").
-    // `std::function<int(int,int)> f = Mul{};` is the canonical
-    // victim; the same `f(Mul{})` / `f = Mul{}` spellings already
-    // worked, which is what makes this a copy-init-only hole.
-    //
-    // Deliberately one-sided in three ways: the initializer must be
-    // a functional-cast/temporary CallExpr whose callee NAMES A TYPE
-    // (so a plain function call keeps the CB-126 / bare-copy path);
-    // `U` must be neither `T` nor related to it by inheritance (so
-    // same-class copy/move and the #475 base-slicing path keep
-    // owning their shapes); and it falls through untouched when no
-    // ctor of `T` accepts a `U`.
-    if (v_ptr->type
-        && v_ptr->type->kind == TypeKind::Struct
-        && v_ptr->type->class_def
-        && n.children.size() >= 3
-        && n.children[2]
-        && n.children[2]->kind == NodeKind::CallExpr
-        && !n.children[2]->children.empty()
-        && n.children[2]->children[0]
-        && n.children[2]->children[0]->resolved_decl
-        && n.children[2]->children[0]->resolved_decl->kind
-               == DeclKind::Type) {
-        Class* dst_cls = v_ptr->type->class_def;
-        TypePtr src_t = lower_type(*n.children[2]->children[0]);
-        if (src_t && src_t->kind == TypeKind::Struct
-            && src_t->class_def && src_t->class_def != dst_cls) {
-            std::vector<std::size_t> path;
-            bool amb = false;
-            bool related =
-                path_to_subobject(src_t->class_def, dst_cls, path, amb);
-            if (!related) {
-                path.clear();
-                amb = false;
-                related = path_to_subobject(dst_cls, src_t->class_def,
-                                            path, amb);
-            }
-            if (!related) {
-                Node args_holder;
-                args_holder.kind = NodeKind::ArgList;
-                args_holder.start_loc = n.start_loc;
-                args_holder.end_loc = n.end_loc;
-                args_holder.children.push_back(deep_copy(*n.children[2]));
-                // #1071 — COPY-initialisation (`T t = e;`): `explicit` ctors are
-                // not candidates ([over.match.copy]/1) and the ctor-template
-                // rescue runs on the filtered miss, exactly as the argument
-                // route does through `convert_arg_via_ctor`.
-                if (auto block = build_class_ctor_call_block(
-                        n, v_ptr, args_holder, ConvInit::Copy)) {
-                    register_with_frame(v_ptr);
-                    return block;
-                }
             }
         }
     }
@@ -4771,10 +4567,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // use — it declines same-class (a copy), base/derived
             // pairs (slicing, handled just below), and any ctor whose
             // parameter doesn't actually name the source's class.
-            // Gated on a class source so the non-class arms of the
-            // helper (int / pointer / array → class) keep belonging
-            // to the literal-only CB-146 branch above; widening them
-            // here would change existing lowerings.
+            // The non-class arms of the helper (int / pointer / array
+            // → class) are the `else` leg right below (#1971).
             //
             // #1391 — the pick needs the operand's VALUE CATEGORY. A
             // bare `Struct` probe is `pick_constructor`'s spelling of
@@ -4860,6 +4654,47 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                                            ConvInit::Copy,
                                            /*arg_ast=*/n.children[2].get(),
                                            vd_cat);
+            } else if (!is_ref && init && init->type
+                       && vd_ctx == ConvInit::Copy
+                       && init_kind != NodeKind::ParenExpr
+                       && v_ptr->type
+                       && v_ptr->type->kind == TypeKind::Struct
+                       && v_ptr->type->class_def
+                       && init->type->kind != TypeKind::Struct
+                       && !init_is_class_glvalue) {
+                // #1971 — copy-init of a CLASS from a NON-class operand
+                // (`SV a = ps[0];`, `= *p`, `= h.p`, `= c ? p : "x"`,
+                // `= f()` returning `const char*`, `optional<int> o =
+                // g()`). [dcl.init]/17.6.3: the destination is a class
+                // and the initializer's type is not that class (nor
+                // derived from it — a non-class type never is), so the
+                // user-defined conversion sequences of [over.match.copy]
+                // — the NON-explicit converting constructors of `T` —
+                // decide. The question is answered by the LOWERED
+                // operand's TYPE, which every expression form carries,
+                // where five reroutes before it (CB-146 literal, CB-183.a
+                // name, #856 `&X`, CB-183.d lambda, #807 `U{…}`) each
+                // answered it for one AST spelling and everything else
+                // (a subscript, a deref, a member, a conditional, a
+                // plain call) dropped the raw scalar into the class
+                // slot SILENTLY — the `driver` rung's
+                // src/driver/command_line.cpp:64 `std::string_view a =
+                // argv_in[i];`. The route is the argument route's own
+                // converting-ctor funnel (`convert_arg_via_ctor`: the
+                // same `pick_constructor_by_types` over `T`'s ctors, the
+                // #776 ctor-template rescue, the #1062 explicit-only
+                // diagnosis, `pass_arg` for the argument); its result is
+                // a class prvalue whose slot `own_declared_object` below
+                // retargets at the variable, exactly as `T t = T(e);`.
+                // One-sided: an UNTYPED operand never reaches here (the
+                // gate needs `init->type`; C6 reports it), a ParenExpr /
+                // InitList is not this copy-init, and when no ctor of
+                // `T` accepts the operand the old lowering stays.
+                maybe_convert_arg_via_ctor(init, v_ptr->type, n,
+                                           /*bind_reference=*/false,
+                                           /*allow_class_arg=*/false,
+                                           ConvInit::Copy,
+                                           /*arg_ast=*/n.children[2].get());
             }
             // #650 — `B val = static_cast<B&>(d);`. The reference-cast
             // lowering (lower_expr's NamedCast branch) yields a MARKED

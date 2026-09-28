@@ -1,0 +1,1 @@
+<unknown>:11:3: error: no viable conversion in copy-initialisation: the only constructor of 'E' that matches is explicit

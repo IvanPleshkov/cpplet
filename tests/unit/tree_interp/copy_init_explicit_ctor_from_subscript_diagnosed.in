@@ -1,0 +1,13 @@
+// #1971 — copy-initialisation from a non-class operand never picks an
+// `explicit` converting constructor ([over.match.copy]/1): `E e =
+// ps[0];` is ill-formed (clang rejects it). Before the fix the operand
+// was stored raw into `e` and the program ran silently.
+struct E {
+  explicit E(const char*) : v(1) {}
+  int v;
+};
+int main() {
+  const char* ps[] = {"a"};
+  E e = ps[0];
+  return e.v == 1 ? 42 : 50;
+}

@@ -1,0 +1,32 @@
+// #1971 — the `driver` rung's src/driver/command_line.cpp:64 shape:
+// `std::string_view a = argv_in[i];` copy-initialises a string_view
+// from a SUBSCRIPT of `const char* const*`. The converting constructor
+// `basic_string_view(const char*)` must run; before the fix the raw
+// pointer sat in the class slot and `a == "--"` trapped.
+#include <string_view>
+#include <string>
+
+int count(int argc, const char* const* argv_in) {
+  int n = 0;
+  for (int i = 1; i < argc; ++i) {
+    std::string_view a = argv_in[i];
+    if (a == "--") ++n;
+    if (a.size() == 3) n += 10;
+  }
+  return n;
+}
+
+const char* name_of() { return "hello"; }
+
+int main() {
+  const char* av[] = {"prog", "--", "abc", "--"};
+  if (count(4, av) != 12) return 50;
+  std::string s = av[2];
+  if (s != "abc") return 51;
+  std::string r = name_of();
+  if (r.size() != 5) return 52;
+  bool c = false;
+  std::string_view w = c ? av[1] : "xy";
+  if (w != "xy") return 53;
+  return 42;
+}

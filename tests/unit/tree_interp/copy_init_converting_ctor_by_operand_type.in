@@ -1,0 +1,69 @@
+// #1971 — copy-initialisation of a CLASS from a NON-class operand
+// (`T a = e;`) is decided by the operand's TYPE ([dcl.init]/17.6.3,
+// [over.match.copy]), not by its AST spelling: a subscript, a deref, a
+// member, a conditional, a plain call, a binary expression all run the
+// converting constructor. Before the fix only a literal / name / `&X` /
+// lambda / `U{}` did; every other form stored the raw scalar in the
+// class slot silently (the `driver` rung's `std::string_view a =
+// argv_in[i];`). The unaffected shapes (same-class prvalue, derived
+// operand, aggregate, `auto`, scalar) are checked alongside.
+struct SV {
+  const char* p;
+  unsigned long n;
+  int kind;
+  SV(const char* s) : p(s), n(0), kind(1) { while (s[n]) ++n; }
+  SV(int k) : p(nullptr), n(0), kind(2 + k) {}
+  unsigned long size() const { return n; }
+};
+struct D : SV { D() : SV("abcd") {} };
+struct Ag { int a; };
+struct U { int u; };
+struct TU { int t; TU(U x) : t(x.u + 1) {} };
+struct HH { const char* p; };
+const char* fp() { return "abcde"; }
+SV mk(const char* const* q, int i) { SV s = q[i]; return s; }
+
+int main() {
+  const char* ps[] = {"--", "x"};
+  SV a = ps[0];
+  if (a.size() != 2 || a.kind != 1) return 50;
+  const char* const* q = ps;
+  SV b = q[1];
+  if (b.size() != 1) return 51;
+  SV c = *ps;
+  if (c.size() != 2) return 52;
+  HH hh{"abc"};
+  HH* hp = &hh;
+  SV d = hp->p;
+  if (d.size() != 3) return 53;
+  bool t = true;
+  SV e = t ? ps[0] : "xyz";
+  if (e.size() != 2) return 54;
+  SV f = fp();
+  if (f.size() != 5) return 55;
+  int n = 3;
+  SV g = n + 0;
+  if (g.kind != 5) return 56;
+  SV h = SV(ps[1]);
+  if (h.size() != 1) return 57;
+  D dd;
+  SV i = dd;
+  if (i.size() != 4) return 58;
+  Ag ag = {1};
+  if (ag.a != 1) return 59;
+  auto au = ps[0];
+  if (au[0] != '-') return 60;
+  SV j = t ? SV("a") : SV("bb");
+  if (j.size() != 1) return 61;
+  TU tu = U{4};
+  if (tu.t != 5) return 62;
+  SV k = mk(ps, 0);
+  if (k.size() != 2) return 63;
+  SV l = ps[1] + 0;
+  if (l.size() != 1) return 64;
+  for (int r = 0; r < 3; ++r) {
+    SV m = ps[r % 2];
+    if (m.size() != (r % 2 ? 1u : 2u)) return 65;
+  }
+  return 42;
+}
