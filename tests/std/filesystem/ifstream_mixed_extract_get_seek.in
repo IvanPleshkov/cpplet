@@ -1,6 +1,6 @@
 // w71 — `>>` / `getline` (through `basic_filebuf`'s one-character get
-// window) mixed with `ifstream`'s own `get` / `tellg` / `seekg` and the
-// standard `basic_istream::tellg` / `seekg` (`basic_filebuf::seekoff` /
+// window) mixed with `get` / `tellg` / `seekg` (since #1965 all of them the
+// standard `basic_istream` members over `basic_filebuf::seekoff` /
 // `seekpos`): the delimiter `>>` left in the window is the next `get()`,
 // `tellg` counts it as unread, a relative seek and an absolute seek
 // discard it. Before w71 `ifstream::get()` read the host file directly

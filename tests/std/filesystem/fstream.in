@@ -2,9 +2,10 @@
 // `basic_ifstream` (host-backed by `__cpplet_fs_file_*`). Covers
 // open / write / close / open / read / close cycles, mode flag
 // composition (out|trunc, in), `tellp` / `tellg` / `seekp` /
-// `seekg`, and `is_open`. The formatted streaming operators
-// (`operator<<` / `operator>>`) are CB-LATER; the test uses the
-// direct byte-level `read` / `write` methods.
+// `seekg`, and `is_open` — through the STANDARD `basic_istream` /
+// `basic_ostream` members (#1965: `read` returns the stream and the
+// count is `gcount()`; `write` returns the stream). Returns 42 on
+// success.
 
 #include <fstream>
 #include <filesystem>
@@ -18,8 +19,7 @@ int main() {
     {
         std::ofstream out(p);
         if (!out.is_open()) return 10;
-        long n = out.write("hello world", 11);
-        if (n != 11) return 11;
+        if (!out.write("hello world", 11)) return 11;
         if (out.tellp() != 11) return 12;
         out.put('!');
         if (out.tellp() != 12) return 13;
@@ -35,8 +35,10 @@ int main() {
         std::ifstream in(p);
         if (!in.is_open()) return 30;
         char buf[32];
-        long n = in.read(buf, 32);
+        in.read(buf, 32);
+        long n = in.gcount();
         if (n != 12) return 31;
+        if (!in.eof()) return 37;
         if (buf[0]  != 'h') return 32;
         if (buf[4]  != 'o') return 33;
         if (buf[6]  != 'w') return 34;
@@ -53,8 +55,8 @@ int main() {
         in.seekg(6);
         if (in.tellg() != 6) return 41;
         char buf[8];
-        long n = in.read(buf, 6);
-        if (n != 6) return 42;
+        if (!in.read(buf, 6)) return 46;
+        if (in.gcount() != 6) return 47;
         if (buf[0] != 'w') return 43;
         if (buf[4] != 'd') return 44;
         if (buf[5] != '!') return 45;
@@ -90,5 +92,5 @@ int main() {
     if (std::filesystem::file_size(p) != 0) return 71;
 
     std::filesystem::remove(p);
-    return 0;
+    return 42;
 }

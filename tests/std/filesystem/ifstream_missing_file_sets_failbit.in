@@ -1,0 +1,76 @@
+// #1965 — [ifstream.cons]/2-3, [ofstream.cons], [fstream.cons]: when
+// `rdbuf()->open(…)` returns null the constructor calls
+// `setstate(failbit)`; `open()` does the same on failure and `clear()`s
+// on success; `close()` on a buffer that is not open sets failbit;
+// `open()` on an already-open stream fails ([filebuf.members]/2).
+// Before #1965 a missing file tested TRUE (cpplet's own `read_path`,
+// src/file_system/disk_file_system.cpp, "found" every include
+// candidate under cpplet-under-cpplet). Returns 42 on success.
+#include <fstream>
+#include <optional>
+#include <sstream>
+#include <string>
+
+static bool load(const char* path, int& n) {      // the driver's shape
+    std::ifstream in(path);
+    if (!in) return false;
+    std::string tok;
+    n = 0;
+    while (in >> tok) ++n;
+    return true;
+}
+
+static std::optional<std::string> read_path(const char* path) {  // read_path's shape
+    std::ifstream file(path);
+    if (!file) return std::nullopt;
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    return buffer.str();
+}
+
+int main() {
+    const char* missing = "test_output/cpplet_1965_no_such_file";
+    const char* made = "test_output/cpplet_1965_made.txt";
+    std::ifstream f(missing);
+    if (f.is_open()) return 50;               // 50: not open
+    if (f) return 51;                         // 51: operator bool false
+    if (!f.fail()) return 52;                 // 52: failbit
+    if (f.good()) return 53;                  // 53: not good
+    if (f.eof()) return 75;                   // 75: failbit only, not eofbit
+    std::string tok;
+    if (f >> tok) return 54;                  // 54: extraction fails
+    std::string s;
+    if (std::getline(f, s)) return 55;        // 55: getline fails
+    std::ofstream o("/no/such/dir/cpplet_1965");
+    if (o) return 56;                         // 56: unwritable path
+    if (o.is_open()) return 57;
+    o << 1;
+    if (!o.fail()) return 58;                 // 58: insertion keeps failbit
+    std::fstream fs(missing);                 // in|out does NOT create
+    if (fs) return 59;
+    if (fs.is_open()) return 60;
+    { std::ofstream n(made); if (!n) return 61; n << "hello 7\n"; }  // 61: out creates
+    f.open(made);                             // open() after a failed ctor
+    if (!f) return 62;                        // 62: clear() on success
+    if (!f.is_open()) return 63;
+    if (!(f >> tok) || tok != "hello") return 64;
+    int k = 0;
+    if (!(f >> k) || k != 7) return 65;
+    f.open(made);                             // already open → failbit
+    if (!f.fail()) return 66;
+    if (!f.is_open()) return 67;              // 67: still the first file
+    f.close();
+    if (f.is_open()) return 68;
+    std::ifstream g;
+    g.close();                                // never opened → failbit
+    if (!g.fail()) return 69;
+    int n = -1;
+    if (load(missing, n)) return 70;          // 70: driver shape, missing
+    if (!load(made, n) || n != 2) return 71;  // 71: driver shape, present
+    if (read_path(missing)) return 72;        // 72: read_path, missing
+    auto r = read_path(made);
+    if (!r || *r != "hello 7\n") return 73;   // 73: read_path, present
+    std::ifstream bin(missing, std::ios::binary);
+    if (bin) return 74;                       // 74: binary mode too
+    return 42;
+}

@@ -2,13 +2,14 @@
 
 // https://en.cppreference.com/w/cpp/header/fstream
 //
-// cpplet Phase 4: file I/O backed by the `__cpplet_fs_file_*`
-// intrinsics (see `src/runtime/runtime_host.h`). The standard
-// signatures are kept; bodies that need the formatted-streaming
-// hierarchy (`operator<<` / `operator>>`) stay `throw 0;` since
-// the `basic_streambuf` virtual dispatch isn't yet modelled.
-// Direct byte-level routes (`open`, `close`, `is_open`, `read`,
-// `write`, `seek*`, `tell*`, `put`, `get`, `eof`) work end-to-end.
+// File I/O backed by the `__cpplet_fs_file_*` intrinsics (see
+// `src/runtime/runtime_host.h`). `basic_filebuf` overrides the
+// [filebuf.virtuals] the stream members reach; the three stream
+// classes add ONLY what [ifstream] / [ofstream] / [fstream] declare
+// (`rdbuf`, `is_open`, `open`, `close`, `swap`) — every byte-level
+// member (`get`, `read`, `gcount`, `peek`, `tellg`, `seekg`, `put`,
+// `write`, `flush`, `tellp`, `seekp`, `eof`) is the inherited
+// `basic_istream` / `basic_ostream` / `basic_ios` one (#1965).
 
 #include "ios"
 #include "istream"
@@ -48,8 +49,7 @@ inline long _fstream_strlen(const char* p) {
 // (`xsputn`, `overflow`, `underflow`, `sync` — the protected overrides
 // below, #1515); the stream wrappers initialise their virtual
 // `basic_ios` with this buffer, so `ofs << x` and `os << ifs.rdbuf()`
-// reach the host file. The wrappers' own byte-IO members below still
-// drive the host intrinsics directly.
+// reach the host file.
 template<class CharT, class Traits>
 class basic_filebuf : public basic_streambuf<CharT, Traits> {
 public:
@@ -83,10 +83,13 @@ public:
     // basic_filebuf* open(const string& p, ios_base::openmode mode);
     // basic_filebuf* open(const filesystem::path& p, ios_base::openmode mode);
 
+    // [filebuf.members]/6-7 — a buffer that is not open answers null
+    // (the stream's `close()` turns that into `failbit`).
     basic_filebuf* close() {
         if (handle_ == 0) return nullptr;
         __cpplet_fs_file_close(handle_);
         handle_ = 0;
+        this->setg(nullptr, nullptr, nullptr);
         return this;
     }
 
@@ -112,9 +115,6 @@ public:
         long p = __cpplet_fs_file_tell(handle_);
         return p < 0 ? p : p - static_cast<long>(this->egptr() - this->gptr());
     }
-    bool _eof() const {
-        return handle_ == 0 || (this->gptr() == this->egptr() && __cpplet_fs_file_eof(handle_) != 0);
-    }
     void _flush() { if (handle_) __cpplet_fs_file_flush(handle_); }
 
 protected:
@@ -132,6 +132,23 @@ protected:
         char_type ch = Traits::to_char_type(c);
         if (_write(&ch, 1) != 1) return Traits::eof();
         return c;
+    }
+    // [streambuf.virt.get]/5 — drain the one-character get window,
+    // then take the rest from the host in ONE read (the inherited
+    // default went through `uflow` one character at a time).
+    streamsize xsgetn(char_type* s, streamsize n) override {
+        if (n <= 0) return 0;
+        streamsize got = 0;
+        while (got < n && this->gptr() < this->egptr()) {
+            s[got] = *this->gptr();
+            this->gbump(1);
+            ++got;
+        }
+        if (got < n) {
+            long r = _read(s + got, static_cast<long>(n - got));
+            if (r > 0) got += static_cast<streamsize>(r);
+        }
+        return got;
     }
     int_type underflow() override {
         if (this->gptr() < this->egptr()) return Traits::to_int_type(*this->gptr());
@@ -180,17 +197,17 @@ public:
     explicit basic_ifstream(const char* s,
                              ios_base::openmode mode = ios_base::in)
         : basic_ios<CharT, Traits>(&buf_), basic_istream<CharT, Traits>(&buf_) {
-        buf_.open(s, mode | ios_base::in);
+        if (!buf_.open(s, mode | ios_base::in)) this->setstate(ios_base::failbit);
     }
     explicit basic_ifstream(const string& s,
                              ios_base::openmode mode = ios_base::in)
         : basic_ios<CharT, Traits>(&buf_), basic_istream<CharT, Traits>(&buf_) {
-        buf_.open(s.c_str(), mode | ios_base::in);
+        if (!buf_.open(s.c_str(), mode | ios_base::in)) this->setstate(ios_base::failbit);
     }
     explicit basic_ifstream(const filesystem::path& p,
                              ios_base::openmode mode = ios_base::in)
         : basic_ios<CharT, Traits>(&buf_), basic_istream<CharT, Traits>(&buf_) {
-        buf_.open(p.c_str(), mode | ios_base::in);
+        if (!buf_.open(p.c_str(), mode | ios_base::in)) this->setstate(ios_base::failbit);
     }
     basic_ifstream(const basic_ifstream&) = delete;
     // CB-LATER: rvalue ctor of a stream-aware type fans out to moving
@@ -207,35 +224,20 @@ public:
     bool is_open() const { return buf_.is_open(); }
 
     void open(const char* s, ios_base::openmode mode = ios_base::in) {
-        buf_.open(s, mode | ios_base::in);
+        if (!buf_.open(s, mode | ios_base::in)) this->setstate(ios_base::failbit);
+        else this->clear();
     }
     void open(const string& s,
               ios_base::openmode mode = ios_base::in) {
-        buf_.open(s.c_str(), mode | ios_base::in);
+        if (!buf_.open(s.c_str(), mode | ios_base::in)) this->setstate(ios_base::failbit);
+        else this->clear();
     }
     void open(const filesystem::path& p,
               ios_base::openmode mode = ios_base::in) {
-        buf_.open(p.c_str(), mode | ios_base::in);
+        if (!buf_.open(p.c_str(), mode | ios_base::in)) this->setstate(ios_base::failbit);
+        else this->clear();
     }
-    void close() { buf_.close(); }
-
-    // Direct byte-level reads — NOT the standard's: [ifstream] has no
-    // `read` / `get` / `eof` / `tellg` / `seekg` of its own, these HIDE
-    // `basic_istream`'s (a `long` count instead of `gcount()`, `get(c)`
-    // not callable on an ifstream). Since w71 they go through the same
-    // get window as the `basic_istream` extractors, so the two can be
-    // mixed; removing them (and rewriting tests/std/filesystem/fstream.in
-    // to the standard members) is the remaining step.
-    long read(char_type* buf, long n) { return static_cast<long>(buf_.sgetn(buf, n)); }
-    int_type get() { return buf_.sbumpc(); }
-    bool eof() const { return buf_._eof(); }
-    long tellg() { return buf_._tell(); }
-    basic_ifstream& seekg(long off, ios_base::seekdir dir = ios_base::beg) {
-        // ios_base::seekdir is an int per `<ios>`; map to whence.
-        int w = (dir == ios_base::cur) ? 1 : (dir == ios_base::end) ? 2 : 0;
-        buf_._seek(off, w);
-        return *this;
-    }
+    void close() { if (!buf_.close()) this->setstate(ios_base::failbit); }
 
 private:
     basic_filebuf<CharT, Traits> buf_;
@@ -251,17 +253,17 @@ public:
     explicit basic_ofstream(const char* s,
                              ios_base::openmode mode = ios_base::out)
         : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) {
-        buf_.open(s, mode | ios_base::out);
+        if (!buf_.open(s, mode | ios_base::out)) this->setstate(ios_base::failbit);
     }
     explicit basic_ofstream(const string& s,
                              ios_base::openmode mode = ios_base::out)
         : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) {
-        buf_.open(s.c_str(), mode | ios_base::out);
+        if (!buf_.open(s.c_str(), mode | ios_base::out)) this->setstate(ios_base::failbit);
     }
     explicit basic_ofstream(const filesystem::path& p,
                              ios_base::openmode mode = ios_base::out)
         : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) {
-        buf_.open(p.c_str(), mode | ios_base::out);
+        if (!buf_.open(p.c_str(), mode | ios_base::out)) this->setstate(ios_base::failbit);
     }
     basic_ofstream(const basic_ofstream&) = delete;
     basic_ofstream(basic_ofstream&&) : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) { throw 0; }
@@ -275,29 +277,20 @@ public:
     bool is_open() const { return buf_.is_open(); }
 
     void open(const char* s, ios_base::openmode mode = ios_base::out) {
-        buf_.open(s, mode | ios_base::out);
+        if (!buf_.open(s, mode | ios_base::out)) this->setstate(ios_base::failbit);
+        else this->clear();
     }
     void open(const string& s,
               ios_base::openmode mode = ios_base::out) {
-        buf_.open(s.c_str(), mode | ios_base::out);
+        if (!buf_.open(s.c_str(), mode | ios_base::out)) this->setstate(ios_base::failbit);
+        else this->clear();
     }
     void open(const filesystem::path& p,
               ios_base::openmode mode = ios_base::out) {
-        buf_.open(p.c_str(), mode | ios_base::out);
+        if (!buf_.open(p.c_str(), mode | ios_base::out)) this->setstate(ios_base::failbit);
+        else this->clear();
     }
-    void close() { buf_.close(); }
-
-    // Direct byte-level writes. The formatted `<<` chain through
-    // `basic_ostream` stays unimplemented.
-    long write(const char_type* buf, long n) { return buf_._write(buf, n); }
-    basic_ofstream& put(char_type c) { buf_._write(&c, 1); return *this; }
-    basic_ofstream& flush() { buf_._flush(); return *this; }
-    long tellp() { return buf_._tell(); }
-    basic_ofstream& seekp(long off, ios_base::seekdir dir = ios_base::beg) {
-        int w = (dir == ios_base::cur) ? 1 : (dir == ios_base::end) ? 2 : 0;
-        buf_._seek(off, w);
-        return *this;
-    }
+    void close() { if (!buf_.close()) this->setstate(ios_base::failbit); }
 
 private:
     basic_filebuf<CharT, Traits> buf_;
@@ -314,17 +307,17 @@ public:
     explicit basic_fstream(const char* s,
                             ios_base::openmode mode = ios_base::in | ios_base::out)
         : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) {
-        buf_.open(s, mode);
+        if (!buf_.open(s, mode)) this->setstate(ios_base::failbit);
     }
     explicit basic_fstream(const string& s,
                             ios_base::openmode mode = ios_base::in | ios_base::out)
         : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) {
-        buf_.open(s.c_str(), mode);
+        if (!buf_.open(s.c_str(), mode)) this->setstate(ios_base::failbit);
     }
     explicit basic_fstream(const filesystem::path& p,
                             ios_base::openmode mode = ios_base::in | ios_base::out)
         : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) {
-        buf_.open(p.c_str(), mode);
+        if (!buf_.open(p.c_str(), mode)) this->setstate(ios_base::failbit);
     }
     basic_fstream(const basic_fstream&) = delete;
     basic_fstream(basic_fstream&&) : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) { throw 0; }
@@ -339,36 +332,20 @@ public:
 
     void open(const char* s,
               ios_base::openmode mode = ios_base::in | ios_base::out) {
-        buf_.open(s, mode);
+        if (!buf_.open(s, mode)) this->setstate(ios_base::failbit);
+        else this->clear();
     }
     void open(const string& s,
               ios_base::openmode mode = ios_base::in | ios_base::out) {
-        buf_.open(s.c_str(), mode);
+        if (!buf_.open(s.c_str(), mode)) this->setstate(ios_base::failbit);
+        else this->clear();
     }
     void open(const filesystem::path& p,
               ios_base::openmode mode = ios_base::in | ios_base::out) {
-        buf_.open(p.c_str(), mode);
+        if (!buf_.open(p.c_str(), mode)) this->setstate(ios_base::failbit);
+        else this->clear();
     }
-    void close() { buf_.close(); }
-
-    long read(char_type* buf, long n) { return static_cast<long>(buf_.sgetn(buf, n)); }
-    long write(const char_type* buf, long n) { return buf_._write(buf, n); }
-    int_type get() { return buf_.sbumpc(); }
-    basic_fstream& put(char_type c) { buf_._write(&c, 1); return *this; }
-    basic_fstream& flush() { buf_._flush(); return *this; }
-    bool eof() const { return buf_._eof(); }
-    long tellg() { return buf_._tell(); }
-    long tellp() { return buf_._tell(); }
-    basic_fstream& seekg(long off, ios_base::seekdir dir = ios_base::beg) {
-        int w = (dir == ios_base::cur) ? 1 : (dir == ios_base::end) ? 2 : 0;
-        buf_._seek(off, w);
-        return *this;
-    }
-    basic_fstream& seekp(long off, ios_base::seekdir dir = ios_base::beg) {
-        int w = (dir == ios_base::cur) ? 1 : (dir == ios_base::end) ? 2 : 0;
-        buf_._seek(off, w);
-        return *this;
-    }
+    void close() { if (!buf_.close()) this->setstate(ios_base::failbit); }
 
 private:
     basic_filebuf<CharT, Traits> buf_;

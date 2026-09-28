@@ -1,0 +1,75 @@
+// #1965 — [ifstream] / [ofstream] / [fstream] declare no `get` /
+// `read` / `eof` / `tellg` / `seekg` / `write` / `put` / `flush` /
+// `tellp` / `seekp` of their own: the inherited `basic_istream` /
+// `basic_ostream` / `basic_ios` members are what a call reaches, on the
+// stream object AND through `std::istream&` / `std::ostream&`. Before
+// #1965 std/fstream declared non-standard members of those names that
+// HID the standard overloads (`i.get(c)` left c = 0). `read` of more
+// than the one-character get window goes through
+// `basic_filebuf::xsgetn`. Returns 42 on success.
+#include <fstream>
+#include <string>
+
+static int via_refs(std::istream& is, std::ostream& os) {
+    char c = 0;
+    if (!is.get(c) || c != 'x') return 1;
+    os.put('Q');
+    return 0;
+}
+
+int main() {
+    const char* a = "test_output/cpplet_1965_members.txt";
+    const char* b = "test_output/cpplet_1965_members2.txt";
+    {
+        std::ofstream o(a);
+        o.put('x');
+        o.write("ab", 2);
+        o.flush();
+        if (o.tellp() != 3) return 50;        // 50: tellp after put + write
+        o.seekp(1);
+        o.put('Z');                           // overwrite 'a'
+        if (o.tellp() != 2) return 51;
+        o.seekp(0, std::ios::end);
+        o << " 12 rest";
+        if (!o) return 52;
+    }
+    std::ifstream i(a);                       // "xZb 12 rest"
+    char c = 0;
+    if (!i.get(c) || c != 'x') return 53;     // 53: get(char&)
+    if (i.peek() != 'Z') return 54;           // 54: peek
+    char buf[4] = {};
+    if (!i.read(buf, 2) || i.gcount() != 2 || buf[0] != 'Z' || buf[1] != 'b')
+        return 55;                            // 55: read + gcount
+    int v = 0;
+    if (!(i >> v) || v != 12) return 56;
+    if (i.tellg() != 6) return 57;            // 57: tellg after >>
+    i.seekg(0);
+    if (i.get() != 'x') return 58;            // 58: seekg(0) then get()
+    char big[64];
+    i.read(big, 64);
+    if (i.gcount() != 10) return 59;          // 59: short read count
+    if (!i.eof()) return 60;                  // 60: basic_ios::eof
+    if (!i.fail()) return 61;                 // 61: short read → failbit
+    if (big[0] != 'Z' || big[9] != 't') return 62;
+    i.clear();
+    i.seekg(0);
+    {
+        std::ofstream o2(b);
+        if (via_refs(i, o2)) return 63;       // 63: through references
+        std::fstream fs(a);
+        if (!fs) return 64;
+        if (via_refs(fs, o2)) return 65;      // 65: an fstream as both
+        fs.seekp(0);
+        fs.put('y');
+        fs.seekg(0);
+        if (fs.get() != 'y') return 66;       // 66: fstream put / seekg / get
+    }
+    std::ifstream r(b);
+    std::string s;
+    r >> s;
+    if (s != "QQ") return 67;                 // 67: ostream& put landed
+    std::ifstream j("/etc/hosts");            // #1965's fs1 half
+    char h = 0;
+    if (j && (!j.get(h) || h == 0)) return 68;
+    return 42;
+}
