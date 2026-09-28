@@ -124,12 +124,19 @@ std::int64_t DefaultRuntimeHost::fs_last_write_time(std::string_view path) {
     std::error_code ec;
     auto t = fs::last_write_time(to_path(path), ec);
     if (ec) return -1;
-    // C++17 doesn't expose a file_clock<->sys_clock conversion;
-    // approximate by treating the file_clock epoch as roughly
-    // equal to the sys_clock epoch. Good enough for "did this file
-    // change since X" comparisons at second-or-coarser resolution.
+    // C++17 has no file_clock <-> system_clock conversion, and the
+    // file_clock EPOCH is implementation-defined: libc++ (macOS) uses
+    // the Unix epoch, libstdc++ (Linux) an epoch in 2174, so reading
+    // `t.time_since_epoch()` as Unix seconds was NEGATIVE on the
+    // server (tests/std/filesystem/last_write_time_file_time_type
+    // failed there and passed here, 2026-09-28). Convert through the
+    // one instant both clocks can name — now — which is portable C++17
+    // and exact at second resolution.
     using namespace std::chrono;
-    return duration_cast<seconds>(t.time_since_epoch()).count();
+    const auto file_now = fs::file_time_type::clock::now();
+    const auto sys_now = system_clock::now();
+    const auto as_sys = sys_now + duration_cast<system_clock::duration>(t - file_now);
+    return duration_cast<seconds>(as_sys.time_since_epoch()).count();
 }
 
 bool DefaultRuntimeHost::fs_create_directory(std::string_view path) {
