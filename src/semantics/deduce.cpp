@@ -2215,6 +2215,28 @@ NodePtr synth_function_type(const Declaration& d, const Node& expr) {
     return fnt;
 }
 
+// #1983 r2 — copy a non-static member function's own cv / ref
+// qualifiers (FuncDef / FuncDecl: `keyword_id` = Const,
+// `is_volatile_method`, `punct_id` = Amp / LogicalAnd) onto the
+// FunctionType synthesised for it — the SAME carriers
+// func_pointer.cpp's `stamp_member_fn_suffix` writes on a declared
+// member-pointer type, so `types_equal`, the canonical speller and
+// `lower_type` read one fact on both sides. A no-op for anything
+// that is not a FunctionType of a member function.
+void stamp_member_fn_quals_from_decl(Node& fnt, const Declaration& d) {
+    if (fnt.kind != NodeKind::FunctionType) return;
+    if (d.kind != DeclKind::Function || d.is_static_member) return;
+    const Node* fd = d.ast_node;
+    if (!fd || (fd->kind != NodeKind::FuncDef
+                && fd->kind != NodeKind::FuncDecl)) return;
+    if (fd->keyword_id == KeywordId::Const) fnt.keyword_id = KeywordId::Const;
+    if (fd->is_volatile_method) fnt.is_volatile_method = true;
+    if (fd->punct_id == PunctuatorId::Amp
+        || fd->punct_id == PunctuatorId::LogicalAnd) {
+        fnt.punct_id = fd->punct_id;
+    }
+}
+
 // #828 — [expr.unary.op]/4: `&C::m` on a NON-STATIC member yields a
 // POINTER TO MEMBER (`int (C::*)()` / `int C::*`), not the ordinary
 // pointer `&expr` produces everywhere else. Returns the owning class
@@ -3048,6 +3070,16 @@ NodePtr infer_type(const Node& expr,
                 }
                 if (inner_ty) {
                     if (member) {
+                        // #1983 r2 — `&C::f` names a member function
+                        // whose TYPE includes its cv / ref qualifiers
+                        // ([dcl.fct]/1): stamp them on the FunctionType
+                        // with the carriers the member-pointer
+                        // declarator uses (`stamp_member_fn_suffix`),
+                        // so deduction binds `F = int() const C::*`,
+                        // the registry files the qualified key, and
+                        // the IR parameter type equals the FuncAddr
+                        // argument's.
+                        stamp_member_fn_quals_from_decl(*inner_ty, *member);
                         const Declaration* owner =
                             member->owning_scope->owning_decl;
                         auto cls = std::make_unique<Node>();
@@ -6953,6 +6985,35 @@ bool deduce_pattern(const Node& pattern,
     if (pattern.kind == NodeKind::FunctionType
         && arg.kind == NodeKind::FunctionType
         && pattern.children.size() >= 2 && arg.children.size() >= 2) {
+        // #1983 r2 — a member function type's cv / ref qualifiers are
+        // part of the type ([dcl.fct]/1) and nothing deduces them
+        // ([temp.deduct.type]/8 lists no form that does): `R (C::*)()
+        // const` matches only a const member, `R (C::*)()` only a
+        // non-const one. Same carriers as `types_equal`.
+        {
+            const bool pc = pattern.keyword_id == KeywordId::Const;
+            const bool ac = arg.keyword_id == KeywordId::Const;
+            auto ref_of = [](const Node& n) {
+                return (n.punct_id == PunctuatorId::Amp
+                        || n.punct_id == PunctuatorId::LogicalAnd)
+                           ? n.punct_id : PunctuatorId::Invalid;
+            };
+            if (pc != ac
+                || pattern.is_volatile_method != arg.is_volatile_method
+                || ref_of(pattern) != ref_of(arg)) {
+                return false;
+            }
+            // A class-template argument is matched EXACTLY
+            // ([temp.class.spec.match]/2), and `noexcept` is part of
+            // the function type ([dcl.fct]/1): `K<R (C::*)() const>`
+            // must not absorb `int (M::*)() const noexcept`. A call
+            // argument keeps [conv.fctptr]'s noexcept-dropping
+            // conversion, so the check is partial-spec only.
+            if (strict_partial_spec
+                && pattern.is_noexcept != arg.is_noexcept) {
+                return false;
+            }
+        }
         if (!deduce_pattern(*pattern.children[0], *arg.children[0],
                              type_param_names, mapping, owned_storage,
                              /*arg_is_lvalue=*/false, strict_partial_spec,
@@ -8248,6 +8309,11 @@ bool types_equal(const Node& a, const Node& b) {
     // the same signature.
     if (a.kind == NodeKind::FunctionType
         && a.is_noexcept != b.is_noexcept) return false;
+    // #1983 — so is a member function type's `volatile` ([dcl.fct]/1;
+    // `const` and the ref-qualifier ride `keyword_id` / `punct_id`,
+    // compared above).
+    if (a.kind == NodeKind::FunctionType
+        && a.is_volatile_method != b.is_volatile_method) return false;
     if (a.children.size() != b.children.size()) return false;
     for (std::size_t i = 0; i < a.children.size(); ++i) {
         if (!types_equal(*a.children[i], *b.children[i])) return false;

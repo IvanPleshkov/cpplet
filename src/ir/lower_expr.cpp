@@ -2004,15 +2004,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             auto emit_funcaddr = [&](Function* target) -> IrNodePtr {
                 auto out = make_node(IrKind::FuncAddr, n);
                 out->callee = target;
-                std::vector<TypePtr> param_types;
-                param_types.reserve(target->params.size());
-                for (const auto& pv : target->params) {
-                    if (pv) param_types.push_back(pv->type);
-                }
-                TypePtr fn_t = module_->types.function_of(
-                    target->return_type, std::move(param_types));
-                out->type = module_->types.pointer_to(fn_t);
-                return out;
+                out->type = module_->types.pointer_to(
+                    function_type_of(module_->types, *target));
+                return refuse_member_fn_qual_mismatch(n, std::move(out));
             };
             if (const Declaration* d = n.resolved_decl) {
                 if (d->kind == DeclKind::Function && d->ast_node) {
@@ -2896,15 +2890,9 @@ IrNodePtr Lowerer::lower_function_name_ref(
         target = prefer_definition_over_declaration(target);
         auto out = make_node(IrKind::FuncAddr, n);
         out->callee = target;
-        std::vector<TypePtr> param_types;
-        param_types.reserve(target->params.size());
-        for (const auto& pv : target->params) {
-            if (pv) param_types.push_back(pv->type);
-        }
-        TypePtr fn_t = module_->types.function_of(
-            target->return_type, std::move(param_types));
-        out->type = module_->types.pointer_to(fn_t);
-        return out;
+        out->type = module_->types.pointer_to(
+            function_type_of(module_->types, *target));
+        return refuse_member_fn_qual_mismatch(n, std::move(out));
     };
     // One candidate: plain function-to-pointer decay. Both ordinary
     // calls (`f(x)` — the picker downstream rewrites to a direct
@@ -3025,7 +3013,56 @@ std::vector<const Declaration*> Lowerer::qualified_function_candidates(
     // reproduce — an instantiated member, a using-declaration's target
     // — must still decay exactly as it did before this route existed.
     keep(pinned);
+    // #1983 r2 — a class-template-INSTANCE qualifier (`&Tm<int>::g`)
+    // is not a plain path, so the walk above never ran and the set was
+    // the resolver's one pin: [over.over] then had nothing to choose
+    // from and `int (Tm<int>::*p)() const = &Tm<int>::g;` decayed the
+    // pinned non-const `g` SILENTLY. The name denotes every member
+    // function of that name in the pinned member's own class scope
+    // ([class.member.lookup]); add them, so the target type selects.
+    if (pinned && pinned->kind == DeclKind::Function
+        && pinned->owning_scope
+        && pinned->owning_scope->kind == ScopeKind::Class) {
+        if (const auto* same_name =
+                pinned->owning_scope->find_direct(pinned->name)) {
+            for (const Declaration* d : *same_name) keep(d);
+        }
+    }
     return out;
+}
+
+// #1983 r2 — [conv.mem]/2 converts a pointer to member function only
+// to a pointer to member of a DERIVED class with the SAME function
+// type, and [conv.fctptr] only drops `noexcept`: a member function's
+// cv / ref qualifiers never convert. So when the context names a
+// function-pointer target (`overload_target_`, the [over.over] datum)
+// and the lone candidate's type differs from it ONLY in `fn_quals`
+// (`int (M::*p)() const = &M::f;` with a non-const `f`, or the `&` /
+// `&&` twins), the program is ill-formed — loud here instead of a
+// FuncAddr whose type silently disagrees with its slot. Every other
+// difference is left to the existing conversion paths (one-sided:
+// only the qualifier bits this issue made part of the type).
+IrNodePtr Lowerer::refuse_member_fn_qual_mismatch(const Node& n,
+                                                  IrNodePtr fa) {
+    TypePtr want = overload_target_;
+    if (want && want->kind == TypeKind::Reference) want = want->pointee;
+    if (want && want->kind == TypeKind::Pointer) want = want->pointee;
+    if (!want || want->kind != TypeKind::Function) return fa;
+    if (!fa || !fa->type || fa->type->kind != TypeKind::Pointer
+        || !fa->type->pointee
+        || fa->type->pointee->kind != TypeKind::Function) {
+        return fa;
+    }
+    TypePtr have = fa->type->pointee;
+    if (have == want || have->fn_quals == want->fn_quals) return fa;
+    TypePtr requal = module_->types.function_of(
+        have->return_type, have->param_types, want->fn_quals);
+    if (requal != want) return fa;
+    return placeholder(n,
+        "pointer to member function: the member's cv / ref qualifiers "
+        "do not match the target type " + spell_ir_type_for_reason(
+            module_->types.pointer_to(want))
+        + " ([conv.mem]: no conversion changes them)");
 }
 
 // [over.over] — narrow an overload set with the destination type.
@@ -3048,16 +3085,12 @@ IrNodePtr Lowerer::select_overload_by_target(
         if (it == fn_ast_to_ir_.end()) continue;
         Function* cand = it->second;
         if (!cand) continue;
-        std::vector<TypePtr> param_types;
-        param_types.reserve(cand->params.size());
-        for (const auto& pv : cand->params) {
-            if (pv) param_types.push_back(pv->type);
-        }
         // TypeArena is a canonical pool, so an exact signature match
         // is pointer equality on the interned `Function` type. Only
         // an exact match counts — [over.over] does no conversions.
-        TypePtr cand_t = module_->types.function_of(
-            cand->return_type, std::move(param_types));
+        // #1983: a member's cv- / ref-qualifier is part of that type,
+        // so `int (M::*)() const` picks `im() const`, not `im()`.
+        TypePtr cand_t = function_type_of(module_->types, *cand);
         if (cand_t != want) continue;
         // Two DIFFERENT functions with the same signature means the
         // target doesn't disambiguate; leave the Placeholder in place

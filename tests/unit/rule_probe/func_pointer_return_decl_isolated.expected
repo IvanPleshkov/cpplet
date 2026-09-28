@@ -45,7 +45,7 @@
         (NameRef n))))
   (FuncDecl
     (MemberPointerType
-      (FunctionType
+      (FunctionType const
         (BuiltinType int)
         (ParamList))
       (NameRef S))

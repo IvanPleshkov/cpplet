@@ -68,6 +68,11 @@ enum class TypeKind {
 // of those tests are `if` chains rather than switches).
 enum class RefKind { LValue, RValue };
 
+// #1983 — `Type::fn_quals` bits for a member function type.
+inline constexpr std::uint8_t kFnQualConst = 1;
+inline constexpr std::uint8_t kFnQualLRef = 2;
+inline constexpr std::uint8_t kFnQualRRef = 4;
+
 // Single canonical Type record. Built and owned by `TypeArena`.
 // Per-kind payload lives in the union plus the two trailing vectors
 // (used by Function only).
@@ -105,6 +110,12 @@ struct Type {
     // we'll have.
     TypePtr return_type = nullptr;
     std::vector<TypePtr> param_types;
+    // #1983 — a MEMBER function type's cv- / ref-qualifier
+    // ([dcl.fct]/1): `int (M::*)() const` and `int (M::*)()` are two
+    // types, so two interned `Function` types. `kFnQual*` bits; 0 for
+    // every non-member function type. `volatile` is not modelled
+    // (cpplet has no volatile semantics — ast.h `is_volatile_method`).
+    std::uint8_t fn_quals = 0;
 
     // Default ctor: a Void type. TypeArena uses this as a starting
     // point then patches the kind / payload.
@@ -136,7 +147,8 @@ public:
     TypePtr reference_to(TypePtr pointee, RefKind rk);
     TypePtr array_of(TypePtr elem, std::uint32_t size);
     TypePtr struct_of(Class* cls);
-    TypePtr function_of(TypePtr ret, std::vector<TypePtr> params);
+    TypePtr function_of(TypePtr ret, std::vector<TypePtr> params,
+                        std::uint8_t fn_quals = 0);
 
     // C2 census (docs/design/consolidation/untyped.md): how many
     // REQUESTS for a HALF-type — a Pointer / Reference / Array whose
@@ -1345,6 +1357,10 @@ struct Function {
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
 };
+
+// #1983 — the function type `&fn` names (ret, params incl. `this`,
+// and a non-static member's cv- / ref-qualifier bits). ir.cpp.
+TypePtr function_type_of(TypeArena& a, const Function& fn);
 
 // A single `static_assert(cond, "msg")` at top-level or inside a
 // namespace. The condition is fully lowered IR; the constexpr pass

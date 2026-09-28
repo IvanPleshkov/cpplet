@@ -1,0 +1,39 @@
+// #1983 r2 — copy-initialisation of a class from `&M::b` (a const
+// member) runs the converting constructor TEMPLATE: its deduced `F` is
+// `int() const M::*`, the same type the FuncAddr argument carries, so
+// the ctor matches (round 1 of #1983 lost it and stored the raw
+// function address in the class slot — `(VarDecl w (FuncAddr))`).
+// Returns 42 on success, 50+ names the failing check.
+struct M {
+    int b() const { return 20; }
+    int nb() { return 30; }
+};
+
+struct W {
+    void* p = nullptr;
+    int (M::*g)() const = nullptr;
+    template<class F> W(F f) : g(f) { p = this; }
+};
+
+struct V {
+    void* p = nullptr;
+    int (M::*g)() = nullptr;
+    template<class F> V(F f) : g(f) { p = this; }
+};
+
+template<class F> int via(F f, const M& m) { F g = f; return (m.*g)(); }
+
+int main() {
+    M m;
+    W w = &M::b;
+    if (w.p != &w) return 50;
+    if ((m.*w.g)() != 20) return 51;
+    V v = &M::nb;
+    if (v.p != &v) return 52;
+    if ((m.*v.g)() != 30) return 53;
+    if (via(&M::b, m) != 20) return 54;
+    W w2(&M::b);
+    if (w2.p != &w2) return 55;
+    if ((m.*w2.g)() != 20) return 56;
+    return 42;
+}

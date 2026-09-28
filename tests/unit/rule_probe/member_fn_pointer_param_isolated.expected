@@ -41,7 +41,7 @@
     (TokenPunct ,)
     (ParamDecl
       (MemberPointerType
-        (FunctionType
+        (FunctionType const
           (BuiltinType int)
           (ParamList))
         (NameRef S))
@@ -56,7 +56,7 @@
     (TokenPunct ,)
     (ParamDecl
       (MemberPointerType
-        (FunctionType
+        (FunctionType noexcept
           (BuiltinType int)
           (ParamList))
         (NameRef S))

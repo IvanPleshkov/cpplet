@@ -153,18 +153,43 @@ TypePtr TypeArena::struct_of(Class* cls) {
 // outlive the Lowerer, because `Function::ast_back` points into them).
 Module::~Module() = default;
 
-TypePtr TypeArena::function_of(TypePtr ret, std::vector<TypePtr> params) {
+TypePtr TypeArena::function_of(TypePtr ret, std::vector<TypePtr> params,
+                               std::uint8_t fn_quals) {
     for (const auto& t : owned_) {
         if (t->kind == TypeKind::Function
             && t->return_type == ret
-            && t->param_types == params) {
+            && t->param_types == params
+            && t->fn_quals == fn_quals) {
             return t.get();
         }
     }
     Type* t = fresh_type(owned_, TypeKind::Function);
     t->return_type = ret;
     t->param_types = std::move(params);
+    t->fn_quals = fn_quals;
     return t;
+}
+
+// #1983 — THE function type of `fn` as its address names it: return
+// type, every parameter (a member's implicit `this` included), and for
+// a non-static member its cv- / ref-qualifier. Every FuncAddr site and
+// the [over.over] comparison build it here, so the target type a
+// member-pointer declarator spells and the candidate's type agree.
+TypePtr function_type_of(TypeArena& a, const Function& fn) {
+    std::vector<TypePtr> params;
+    params.reserve(fn.params.size());
+    for (const auto& pv : fn.params) {
+        if (pv) params.push_back(pv->type);
+    }
+    std::uint8_t quals = 0;
+    if (fn.owning_class && !fn.is_static) {
+        if (fn.is_const_method) quals |= kFnQualConst;
+        if (fn.ref_qualifier == Function::RefQualifier::Lvalue)
+            quals |= kFnQualLRef;
+        else if (fn.ref_qualifier == Function::RefQualifier::Rvalue)
+            quals |= kFnQualRRef;
+    }
+    return a.function_of(fn.return_type, std::move(params), quals);
 }
 
 }  // namespace ir

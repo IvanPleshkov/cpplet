@@ -2620,6 +2620,13 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 return false;
             }
             if (!spell_impl(*n.children[0], out, c, pos)) return false;
+            // #1983 — a qualified member function type ends in a
+            // keyword or `&`: `int() const M::*`, not `int() constM::*`.
+            // Only then: every other spelling is unchanged.
+            if (n.children[0]->kind == NodeKind::FunctionType
+                && !out.empty() && out.back() != ')') {
+                out += ' ';
+            }
             if (!spell_impl(*n.children[1], out, c, pos)) return false;
             out += "::*";
             return true;
@@ -2659,6 +2666,19 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // class-template argument.
             if (n.children.empty()) return false;
             if (!spell_arg_via_hook(*n.children[0], out, c, pos)) return false;
+            // #1983 — a member function type's cv-qualifier-seq and
+            // ref-qualifier are part of the type ([dcl.fct]/1):
+            // `int (M::*)() const` and `int (M::*)()` are two types,
+            // two keys. Stamped by the parser's member-pointer
+            // declarator rules on the FuncDef carriers. (The exception
+            // spec is NOT spelled yet — #1461 item 3.)
+            const auto close_params = [&]() {
+                out += ')';
+                if (n.keyword_id == KeywordId::Const) out += " const";
+                if (n.is_volatile_method) out += " volatile";
+                if (n.punct_id == PunctuatorId::Amp) out += " &";
+                else if (n.punct_id == PunctuatorId::LogicalAnd) out += " &&";
+            };
             out += '(';
             if (n.children.size() >= 2 && n.children[1]
                 && n.children[1]->kind == NodeKind::ParamList) {
@@ -2672,7 +2692,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     && p0->children.size() == 1 && p0->children[0]
                     && p0->children[0]->kind == NodeKind::BuiltinType
                     && p0->children[0]->keyword_id == KeywordId::Void) {
-                    out += ')';
+                    close_params();
                     return true;
                 }
                 bool first = true;
@@ -2687,7 +2707,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     }
                 }
             }
-            out += ')';
+            close_params();
             return true;
         }
         case NodeKind::DecltypeExpr: {

@@ -2607,6 +2607,11 @@ private:
     std::vector<const Declaration*> qualified_function_candidates(
         const Node& n, const Declaration* pinned);
 
+    // #1983 r2 — a FuncAddr whose member cv / ref qualifiers differ
+    // from the [over.over] target type only in `fn_quals` is
+    // ill-formed ([conv.mem]); returns a Placeholder then, else `fa`.
+    IrNodePtr refuse_member_fn_qual_mismatch(const Node& n, IrNodePtr fa);
+
     // RAII setter for `overload_target_`. Nesting is fine: the previous
     // target is restored on scope exit, so `g(f)` inside an initializer
     // narrows its argument against `g`'s parameter, not the variable.

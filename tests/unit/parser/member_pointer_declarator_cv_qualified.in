@@ -1,0 +1,12 @@
+// #1983 — the member-pointer declarator suffix is stamped on the
+// pointed-to FunctionType: const, volatile, & / &&, noexcept.
+struct M;
+int (M::*a)() const;
+int (M::*b)() volatile;
+int (M::*c)() const volatile &;
+int (M::*d)() &&;
+int (M::*e)(int) const noexcept;
+using P = int (M::*)() const &;
+void f(int (M::*p)() const);
+void h(int (M::*)() const &, int (M::*)() &&);
+int (M::*g)();

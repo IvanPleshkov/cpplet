@@ -102,7 +102,7 @@
     (PointerType
       (FunctionType
         (PointerType
-          (FunctionType
+          (FunctionType noexcept
             (BuiltinType int)
             (ParamList
               (ParamDecl

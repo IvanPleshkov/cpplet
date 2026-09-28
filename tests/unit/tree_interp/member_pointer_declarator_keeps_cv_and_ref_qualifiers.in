@@ -1,0 +1,98 @@
+// #1983 — a member-pointer declarator's trailing cv-qualifier-seq /
+// ref-qualifier is part of the pointed-to FUNCTION type
+// ([dcl.fct]/1, [dcl.mptr]): `int (M::*b)() const = &M::im;` must
+// select `im() const` ([over.over]), and `int (M::*)() const` /
+// `int (M::*)()` / `int (M::*)() &` / `int (M::*)() &&` are four
+// distinct types (four instances, four keys). Before the fix the
+// parser absorbed the suffix, only `const` was stamped and nothing read
+// it, so every declarator selected the NON-const / unqualified member.
+// Returns 42 on success; the first failing check returns 50 upward.
+struct M {
+  int x = 7;
+  int im() { return 1; }
+  int im() const { return 2; }
+  int g() & { return 3; }
+  int g() && { return 4; }
+  int h(int a) { return a; }
+  int h(int a) const { return a + 100; }
+  int k() const noexcept { return 5; }
+};
+struct C { int f() const { return 9; } };
+struct N { int im() { return 10; } int im() const { return 20; } };
+
+using MPC = int (M::*)() const;
+typedef int (M::*MPN)();
+using MPL = int (M::*)() &;
+using MPR = int (M::*)() &&;
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class T> struct Ctr { static int n; };
+template <class T> int Ctr<T>::n = 0;
+
+int call(const M& m, int (M::*p)() const) { return (m.*p)(); }
+int take(int (M::*p)() const noexcept, const M& m) { return (m.*p)(); }
+template <int (M::*P)() const> int nt(const M& m) { return (m.*P)(); }
+// Unnamed member-pointer PARAMETERS: the suffix ends the parameter
+// group, and the four spellings are four overloads.
+int pick(int (M::*)()) { return 1; }
+int pick(int (M::*)() const) { return 2; }
+int pickr(int (M::*)() &) { return 3; }
+int pickr(int (M::*)() &&) { return 4; }
+template <class K> struct Tpl {
+  int run(const K& k) { int (K::*p)() const = &K::im; return (k.*p)(); }
+  int run2(K& k) { int (K::*p)() = &K::im; return (k.*p)(); }
+};
+
+int main() {
+  M m;
+  const M cm{};
+  int (M::*a)() = &M::im;
+  int (M::*b)() const = &M::im;
+  if ((m.*a)() != 1) return 50;
+  if ((m.*b)() != 2) return 51;
+  if ((cm.*b)() != 2) return 52;
+  C c;
+  int (C::*cp)() const = &C::f;
+  if ((c.*cp)() != 9) return 53;
+  int (M::*gl)() & = &M::g;
+  int (M::*gr)() && = &M::g;
+  if ((m.*gl)() != 3) return 54;
+  if ((static_cast<M&&>(m).*gr)() != 4) return 55;
+  int (M::*hc)(int) const = &M::h;
+  int (M::*hn)(int) = &M::h;
+  if ((m.*hc)(1) != 101) return 56;
+  if ((m.*hn)(1) != 1) return 57;
+  if (call(m, &M::im) != 2) return 58;
+  MPC ap = &M::im;
+  if ((m.*ap)() != 2) return 59;
+  MPN an = &M::im;
+  if ((m.*an)() != 1) return 60;
+  if (take(&M::k, cm) != 5) return 61;
+  int M::*d = &M::x;
+  if (m.*d != 7) return 62;
+  if (sizeof(int (M::*)() const) != sizeof(int (M::*)())) return 63;
+  auto sc = static_cast<int (M::*)() const>(&M::im);
+  if ((m.*sc)() != 2) return 64;
+  M* pm = &m;
+  if ((pm->*b)() != 2) return 65;
+  if (same<MPC, MPN>::value) return 66;
+  if (!same<MPC, int (M::*)() const>::value) return 67;
+  if (same<MPL, MPR>::value) return 68;
+  if (same<MPL, MPN>::value) return 69;
+  Ctr<MPC>::n = 5;
+  if (Ctr<MPN>::n != 0) return 70;
+  if (nt<&M::im>(m) != 2) return 71;
+  Tpl<M> t;
+  if (t.run(cm) != 2) return 72;
+  if (t.run2(m) != 1) return 73;
+  Tpl<N> tn;
+  N n;
+  if (tn.run(n) != 20) return 74;
+  if (tn.run2(n) != 10) return 75;
+  if (pick(a) != 1) return 76;
+  if (pick(b) != 2) return 77;
+  if (pickr(gl) != 3) return 78;
+  if (pickr(gr) != 4) return 79;
+  return 42;
+}

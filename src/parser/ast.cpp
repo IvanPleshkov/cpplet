@@ -579,6 +579,16 @@ void dump(const Node& n, std::ostream& out, int indent) {
                 out << ' ' << keyword_spelling(n.keyword_id);
             }
             break;
+        case NodeKind::FunctionType:
+            // #1983 — a member function type's cv-qualifier-seq and
+            // ref-qualifier (same carriers as a member FuncDef's), then
+            // the exception spec. Bare `R(Params)` stays bare.
+            if (n.keyword_id == KeywordId::Const) out << " const";
+            if (n.is_volatile_method) out << " volatile";
+            if (n.punct_id == PunctuatorId::Amp) out << " &";
+            else if (n.punct_id == PunctuatorId::LogicalAnd) out << " &&";
+            if (n.is_noexcept) out << " noexcept";
+            break;
         case NodeKind::CaptureList:
             // Default-capture mode for `[=]` / `[&]`. Shown as a
             // single-character chip so the dump distinguishes the

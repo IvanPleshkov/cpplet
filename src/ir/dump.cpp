@@ -190,6 +190,10 @@ void dump_type(std::ostream& out, const Type& t) {
                 if (p) dump_type(out, *p);
                 else   out << "?";
             }
+            // #1983 — a member function type's qualifiers.
+            if (t.fn_quals & kFnQualConst) out << " const";
+            if (t.fn_quals & kFnQualLRef) out << " &";
+            if (t.fn_quals & kFnQualRRef) out << " &&";
             out << ')';
             return;
     }

@@ -493,8 +493,19 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             params.reserve(fn_t->param_types.size() + 1);
             params.push_back(a.pointer_to(a.struct_of(cls)));
             for (TypePtr pt : fn_t->param_types) params.push_back(pt);
-            return a.pointer_to(
-                a.function_of(fn_t->return_type, std::move(params)));
+            // #1983 — the member function type's cv- / ref-qualifier,
+            // stamped by the parser's member-pointer declarator rules
+            // on the FuncDef carriers; the same bits
+            // `function_type_of` reads off the candidate's Function.
+            std::uint8_t quals = 0;
+            if (pointee.keyword_id == KeywordId::Const)
+                quals |= kFnQualConst;
+            if (pointee.punct_id == PunctuatorId::Amp)
+                quals |= kFnQualLRef;
+            else if (pointee.punct_id == PunctuatorId::LogicalAnd)
+                quals |= kFnQualRRef;
+            return a.pointer_to(a.function_of(
+                fn_t->return_type, std::move(params), quals));
         }
         case NodeKind::ReferenceType:
             // THE translation site for the `&` / `&&` distinction: the

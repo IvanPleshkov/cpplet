@@ -438,10 +438,36 @@ public:
 // suffix and the caller can claim through the last one. Both cv and
 // noexcept verdicts are recorded BEFORE that return, which the
 // pre-#835 ordering dropped on exactly this path.
+// #1983 — everything the suffix spells, recorded for the POINTED-TO
+// function type. `ref` is `Amp` (`&`), `LogicalAnd` (`&&`) or
+// `Invalid` — the same encoding a member FuncDef's `punct_id` uses.
+struct MemberFnSuffix {
+    bool is_const = false;
+    bool is_volatile = false;
+    bool is_noexcept = false;
+    PunctuatorId ref = PunctuatorId::Invalid;
+};
+
+// #1983 — stamp a parsed suffix onto the member pointer's FunctionType
+// with the carriers a member FuncDef / FuncDecl already uses for its
+// own qualifiers (`keyword_id` = Const, `is_volatile_method`,
+// `punct_id` = the ref-qualifier, `is_noexcept`), so "which cv / ref
+// does this member function type carry" reads the same on both sides
+// of [over.over]. Before #1983 only `const` and `noexcept` were
+// recorded, `volatile` / `&` / `&&` were absorbed and DROPPED, and
+// nothing downstream read the `const` either — so
+// `int (M::*b)() const = &M::im;` bound the non-const overload.
+void stamp_member_fn_suffix(Node& fn_type, const MemberFnSuffix& s) {
+    fn_type.is_noexcept = s.is_noexcept;
+    if (s.is_const) fn_type.keyword_id = KeywordId::Const;
+    if (s.is_volatile) fn_type.is_volatile_method = true;
+    if (s.ref != PunctuatorId::Invalid) fn_type.punct_id = s.ref;
+}
+
 std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
-                                    bool* out_is_const,
-                                    bool* out_is_noexcept,
+                                    MemberFnSuffix* out,
                                     bool* out_hit_end = nullptr) {
+    bool* out_is_noexcept = &out->is_noexcept;
     const auto hit_end = [&]() {
         if (out_hit_end) *out_hit_end = true;
         return static_cast<std::size_t>(-1);
@@ -451,11 +477,12 @@ std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
     // declarator rules since #852 — `absorb_cv_qualifier_seq` also
     // records the const verdict before reporting the walked-off-the-
     // end -1, which is what this site needs.
-    idx = absorb_cv_qualifier_seq(p, idx, out_is_const);
+    idx = absorb_cv_qualifier_seq(p, idx, &out->is_const, &out->is_volatile);
     if (idx == static_cast<std::size_t>(-1)) return hit_end();
     // ref-qualifier `&` / `&&`, between cv-seq and exception-spec.
     if (is_punct(p.children[idx].get(), PunctuatorId::Amp)
         || is_punct(p.children[idx].get(), PunctuatorId::LogicalAnd)) {
+        out->ref = p.children[idx]->punct_id;
         idx = index_alive_offset(p, idx, 1);
         if (idx == static_cast<std::size_t>(-1)) return hit_end();
     }
@@ -511,14 +538,27 @@ public:
         // `int (Cls::*)(int) const noexcept`. #795.
         std::size_t after_params = index_alive_offset(p, i, 3);
         if (after_params != static_cast<std::size_t>(-1)) {
-            bool spec_noexcept = false;
-            bool qual_const = false;
+            MemberFnSuffix suffix;
+            bool hit_end = false;
             std::size_t after_spec = absorb_member_fn_suffix(
-                p, after_params, &qual_const, &spec_noexcept);
-            if (after_spec != static_cast<std::size_t>(-1)
+                p, after_params, &suffix, &hit_end);
+            if (hit_end) {
+                // #1983 — the suffix ENDS the enclosing group: an
+                // unnamed parameter `void f(int (M::*)() const)`, a
+                // template argument `T<int (M::*)() const>`, a
+                // `sizeof(int (M::*)() const)`. Every remaining live
+                // child is the suffix (`absorb_member_fn_suffix`'s
+                // #835 contract), so claim through the last one —
+                // before, the rule declined the tail and a later rule
+                // folded the `const` as a top-level
+                // `QualifiedType const` on the member POINTER, so
+                // `pick(int (M::*)())` / `pick(int (M::*)() const)`
+                // were one overload.
+                stamp_member_fn_suffix(*fn_type, suffix);
+                consumed = p.children.size() - i;
+            } else if (after_spec != static_cast<std::size_t>(-1)
                 && after_spec > after_params) {
-                fn_type->is_noexcept = spec_noexcept;
-                if (qual_const) fn_type->keyword_id = KeywordId::Const;
+                stamp_member_fn_suffix(*fn_type, suffix);
                 consumed = after_spec - i;
             }
         }
@@ -631,9 +671,8 @@ public:
         // `cv ref-qualifier noexcept` between the parameter list and
         // the `= Init` / `;` terminator — the const in
         // `int (S::*g)() const = &S::get;`. #795 / #828 gap 1.
-        bool qual_const = false;
-        bool spec_noexcept = false;
-        k = absorb_member_fn_suffix(p, k, &qual_const, &spec_noexcept);
+        MemberFnSuffix suffix;
+        k = absorb_member_fn_suffix(p, k, &suffix);
         if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
@@ -649,8 +688,7 @@ public:
         auto mpt = build_member_pointer_type(
             std::move(p.children[i]), std::move(decl_slot.children[0]),
             *p.children[index_alive_offset(p, i, 2)]);
-        mpt->children[0]->is_noexcept = spec_noexcept;
-        if (qual_const) mpt->children[0]->keyword_id = KeywordId::Const;
+        stamp_member_fn_suffix(*mpt->children[0], suffix);
 
         auto vd = fresh(NodeKind::VarDecl, *mpt, *p.children[k]);
         vd->children.push_back(std::move(mpt));
@@ -719,14 +757,13 @@ public:
         // which `absorb_member_fn_suffix` reports via `hit_end`. #835.
         const std::size_t params_at = index_alive_offset(p, i, 2);
         std::size_t consumed = params_at + 1 - i;
-        bool qual_const = false;
-        bool spec_noexcept = false;
+        MemberFnSuffix suffix;
         const std::size_t suffix_at = index_alive_offset(p, i, 3);
         if (suffix_at != static_cast<std::size_t>(-1)
             && !is_terminator(p.children[suffix_at].get())) {
             bool hit_end = false;
             const std::size_t after = absorb_member_fn_suffix(
-                p, suffix_at, &qual_const, &spec_noexcept, &hit_end);
+                p, suffix_at, &suffix, &hit_end);
             if (hit_end) {
                 // The suffix is the tail of the parameter group: every
                 // remaining slot is ours.
@@ -746,8 +783,7 @@ public:
         auto mpt = build_member_pointer_type(std::move(p.children[i]),
                                              std::move(decl_slot.children[0]),
                                              *p.children[params_at]);
-        mpt->children[0]->is_noexcept = spec_noexcept;
-        if (qual_const) mpt->children[0]->keyword_id = KeywordId::Const;
+        stamp_member_fn_suffix(*mpt->children[0], suffix);
 
         auto pd = fresh(NodeKind::ParamDecl, *mpt, *p.children[params_at]);
         pd->children.push_back(std::move(mpt));
@@ -925,11 +961,10 @@ public:
         // the exception spec alone.
         std::size_t k = index_alive_offset(p, i, 3);
         if (k == static_cast<std::size_t>(-1)) return {};
-        bool spec_noexcept = false;
-        bool qual_const = false;
+        MemberFnSuffix suffix;
         k = declr.cls
-            ? absorb_member_fn_suffix(p, k, &qual_const, &spec_noexcept)
-            : absorb_exception_spec(p, k, &spec_noexcept);
+            ? absorb_member_fn_suffix(p, k, &suffix)
+            : absorb_exception_spec(p, k, &suffix.is_noexcept);
         if (k == static_cast<std::size_t>(-1)) return {};
         const Node* term = p.children[k].get();
         const bool is_def = term
@@ -946,8 +981,7 @@ public:
             : wrap_in_pointer(build_function_type(std::move(p.children[i]),
                                                   *p.children[params_at]));
         // Child 0 is the FunctionType under either wrapper.
-        ret->children[0]->is_noexcept = spec_noexcept;
-        if (qual_const) ret->children[0]->keyword_id = KeywordId::Const;
+        stamp_member_fn_suffix(*ret->children[0], suffix);
 
         auto rep = fresh(is_def ? NodeKind::FuncDef : NodeKind::FuncDecl,
                          *ret, *p.children[k]);

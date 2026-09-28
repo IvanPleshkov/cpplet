@@ -17,7 +17,7 @@
     (ParamList
       (ParamDecl
         (PointerType
-          (FunctionType
+          (FunctionType noexcept
             (BuiltinType int)
             (ParamList
               (ParamDecl

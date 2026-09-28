@@ -57,7 +57,7 @@
     (ParamList))
   (FuncDecl
     (PointerType
-      (FunctionType
+      (FunctionType noexcept
         (BuiltinType int)
         (ParamList
           (ParamDecl
@@ -78,7 +78,7 @@
         (IntegerLit 0))))
   (FuncDecl
     (MemberPointerType
-      (FunctionType
+      (FunctionType const
         (BuiltinType int)
         (ParamList))
       (NameRef S))
@@ -86,7 +86,7 @@
     (ParamList))
   (FuncDecl
     (MemberPointerType
-      (FunctionType
+      (FunctionType const
         (BuiltinType int)
         (ParamList))
       (NameRef S))

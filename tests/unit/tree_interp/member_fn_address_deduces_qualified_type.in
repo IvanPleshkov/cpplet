@@ -1,0 +1,67 @@
+// #1983 r2 — the type deduced / inferred for `&C::f` carries f's cv /
+// ref qualifiers ([dcl.fct]/1): `F = int() const M::*` for a const
+// member, a distinct instance per qualifier, and a `const` / `&` in a
+// deduction pattern or a partial specialisation matches only a member
+// with the same qualifier ([temp.deduct.type]/8, [temp.class.spec.match]).
+// Returns 42 on success, 50+ names the failing check.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+
+struct M {
+    int cf() const { return 3; }
+    int nf() { return 4; }
+    int lr() & { return 5; }
+    int ne() const noexcept { return 6; }
+};
+
+template<class R, class C> struct Cnt { static int n; };
+template<class R, class C> int Cnt<R, C>::n = 0;
+template<class R, class C> int q(R C::* p) { return ++Cnt<R, C>::n; }
+
+template<class F> struct Tag { static int n; };
+template<class F> int Tag<F>::n = 0;
+template<class F> int plain(F) { return ++Tag<F>::n; }
+
+// Overloads selected by the member's qualifier in the PARAMETER.
+template<class R, class C> int pick(R (C::*)()) { return 1; }
+template<class R, class C> int pick(R (C::*)() const) { return 2; }
+template<class R, class C> int pick(R (C::*)() &) { return 3; }
+
+template<class T> struct K { static constexpr int v = 0; };
+template<class R, class C> struct K<R (C::*)()> { static constexpr int v = 1; };
+template<class R, class C> struct K<R (C::*)() const> { static constexpr int v = 2; };
+template<class R, class C> struct K<R (C::*)() &> { static constexpr int v = 3; };
+template<class R, class C> struct K<R (C::*)() const noexcept> { static constexpr int v = 4; };
+
+int main() {
+    // R deduced as `int() const` vs `int()`: two Cnt instances.
+    q(&M::cf); q(&M::cf);
+    if (q(&M::nf) != 1) return 50;
+    if (q(&M::cf) != 3) return 51;
+    // A plain `F` gets the exact qualified member-pointer type.
+    plain(&M::cf);
+    if (plain(&M::nf) != 1) return 52;
+    if (plain(&M::lr) != 1) return 53;
+    if (plain(&M::cf) != 2) return 54;
+    // The qualifier in the parameter pattern selects.
+    if (pick(&M::nf) != 1) return 55;
+    if (pick(&M::cf) != 2) return 56;
+    if (pick(&M::lr) != 3) return 57;
+    // Partial specialisations select by the qualifier (and noexcept).
+    if (K<int (M::*)()>::v != 1) return 58;
+    if (K<int (M::*)() const>::v != 2) return 59;
+    if (K<decltype(&M::lr)>::v != 3) return 60;
+    if (K<decltype(&M::ne)>::v != 4) return 61;
+    if (K<int>::v != 0) return 62;
+    // `auto` keeps the qualified type: the partial specialisation and
+    // a plain-`F` deduction see `int() const M::*`.
+    // (`same<decltype(p), CF>` with an alias CF of the spelled type
+    // reads false even for a NON-const member — pre-existing on main,
+    // filed with #1983 r2 — so identity is checked through K / Tag.)
+    auto p = &M::cf;
+    if (K<decltype(p)>::v != 2) return 63;
+    if (plain(p) != 3) return 64;
+    const M cm{};
+    if ((cm.*p)() != 3) return 65;
+    return 42;
+}

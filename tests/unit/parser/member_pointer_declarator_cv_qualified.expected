@@ -1,0 +1,81 @@
+(Root
+  (ClassDecl struct
+    (NameRef M))
+  (VarDecl
+    (MemberPointerType
+      (FunctionType const
+        (BuiltinType int)
+        (ParamList))
+      (NameRef M))
+    (NameRef a))
+  (VarDecl
+    (MemberPointerType
+      (FunctionType volatile
+        (BuiltinType int)
+        (ParamList))
+      (NameRef M))
+    (NameRef b))
+  (VarDecl
+    (MemberPointerType
+      (FunctionType const volatile &
+        (BuiltinType int)
+        (ParamList))
+      (NameRef M))
+    (NameRef c))
+  (VarDecl
+    (MemberPointerType
+      (FunctionType &&
+        (BuiltinType int)
+        (ParamList))
+      (NameRef M))
+    (NameRef d))
+  (VarDecl
+    (MemberPointerType
+      (FunctionType const noexcept
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))
+      (NameRef M))
+    (NameRef e))
+  (UsingAliasDecl
+    (NameRef P)
+    (MemberPointerType
+      (FunctionType const &
+        (BuiltinType int)
+        (ParamList))
+      (NameRef M)))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (MemberPointerType
+          (FunctionType const
+            (BuiltinType int)
+            (ParamList))
+          (NameRef M))
+        (NameRef p))))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef h)
+    (ParamList
+      (ParamDecl
+        (MemberPointerType
+          (FunctionType const &
+            (BuiltinType int)
+            (ParamList))
+          (NameRef M)))
+      (ParamDecl
+        (MemberPointerType
+          (FunctionType &&
+            (BuiltinType int)
+            (ParamList))
+          (NameRef M)))))
+  (VarDecl
+    (MemberPointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList))
+      (NameRef M))
+    (NameRef g)))

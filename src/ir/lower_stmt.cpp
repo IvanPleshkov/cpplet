@@ -4688,13 +4688,35 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 // retargets at the variable, exactly as `T t = T(e);`.
                 // One-sided: an UNTYPED operand never reaches here (the
                 // gate needs `init->type`; C6 reports it), a ParenExpr /
-                // InitList is not this copy-init, and when no ctor of
-                // `T` accepts the operand the old lowering stays.
-                maybe_convert_arg_via_ctor(init, v_ptr->type, n,
-                                           /*bind_reference=*/false,
-                                           /*allow_class_arg=*/false,
-                                           ConvInit::Copy,
-                                           /*arg_ast=*/n.children[2].get());
+                // InitList is not this copy-init.
+                //
+                // #1977 / #1983 r2 — and when no ctor of `T` accepts
+                // the operand the program is ILL-FORMED ([dcl.init]/
+                // 17.6.3: no user-defined conversion sequence exists).
+                // The old lowering stored the raw scalar / address in
+                // the class slot and ran NO constructor — silently: a
+                // FuncAddr whose type stopped matching the converting
+                // ctor template's parameter (`W w = &M::b;`) lowered to
+                // `(VarDecl w (FuncAddr))` and trapped at the first
+                // member read. Loud now, at the declaration.
+                const TypePtr src_t = init->type;
+                if (!maybe_convert_arg_via_ctor(
+                        init, v_ptr->type, n,
+                        /*bind_reference=*/false,
+                        /*allow_class_arg=*/false,
+                        ConvInit::Copy,
+                        /*arg_ast=*/n.children[2].get())
+                    && init && init->type
+                    && init->type->kind != TypeKind::Struct) {
+                    std::string why =
+                        "no viable constructor for copy-initialization "
+                        "of ";
+                    why.append(v_ptr->type->class_def->name.data(),
+                               v_ptr->type->class_def->name.size());
+                    why += " from ";
+                    why += spell_ir_type_for_reason(src_t);
+                    init = placeholder(n, why);
+                }
             }
             // #650 — `B val = static_cast<B&>(d);`. The reference-cast
             // lowering (lower_expr's NamedCast branch) yields a MARKED
