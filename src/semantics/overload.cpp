@@ -1159,6 +1159,9 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
 // Both paths skip `is_explicit` declarations — those are reserved
 // for explicit-cast contexts. Returns `kRankUserConversion` on
 // match, `kRankIncompat` otherwise.
+const Node* alias_target_type(const Node& n, SymbolTable& st,
+                              const Scope* scope);
+
 int user_defined_conversion(const Node& arg_type,
                              const Node& param_type,
                              SymbolTable& st,
@@ -1181,6 +1184,37 @@ int user_defined_conversion(const Node& arg_type,
                     return kRankUserConversion;
                 }
             }
+        }
+    } else {
+        // w85 — the same question for a class-template INSTANCE source
+        // (`std::string` = `basic_string<char, …>` → `basic_string_view
+        // <char, …>` through `operator basic_string_view()`), resolved
+        // the way path (b) resolves an instance TARGET, after peeling
+        // the source's alias spelling (`std::string`, `string`) — the
+        // arm above looks a NameRef up and needs a class, not an alias.
+        // Before, such a source never reached its conversion functions,
+        // and `sv != str` ([string.view.comparison]'s
+        // `type_identity_t<basic_string_view>` operand) was viable only
+        // because a materialised `basic_string_view(R&&)`
+        // specialisation had lost its `explicit` (instantiate.cpp, w85).
+        const Node* src = &strip_const(arg_type);
+        for (int hop = 0; hop < 8 && src->kind != NodeKind::TemplateId;
+             ++hop) {
+            if (src->kind != NodeKind::NameRef
+                && src->kind != NodeKind::QualifiedName) {
+                break;
+            }
+            const Node* next = alias_target_type(*src, st, scope);
+            if (!next || next == src) break;
+            src = &strip_const(*next);
+        }
+        const Declaration* cls = src->kind == NodeKind::TemplateId
+            ? resolve_templateid_instance(*src)
+            : nullptr;
+        if (cls && cls->kind == DeclKind::Type && cls->introduced_scope
+            && class_converts_to_by_name(*cls->introduced_scope,
+                                         strip_const(param_type), st)) {
+            return kRankUserConversion;
         }
     }
 

@@ -1,0 +1,44 @@
+// w85: a specialisation of an `explicit` constructor template stays
+// explicit ([dcl.fct.spec]/4), so a later [over.match.copy] reader
+// (`converting_ctor_accepts`) never counts it as a converting
+// constructor. Before the fix, once `std::string_view c = "ab";` had
+// materialised `basic_string_view(R&&) [R = const char(&)[3]]` NON-
+// explicit, `const char*` -> string_view had two equally good
+// converting constructors, `k ? sv : "?"` lost its [expr.cond]/4.3
+// composite type and `os << (k ? sv : "?")` was lowered as a built-in
+// shift of the stream (a Placeholder; cpplet's own src/ir/dump.cpp
+// under the whole-program ladder, where an earlier TU did the
+// materialising).
+#include <ostream>
+#include <sstream>
+#include <string>
+#include <string_view>
+
+struct K { std::string_view name; };
+
+// With the specialisation explicit, `sv != str` must reach the string's
+// `operator basic_string_view()` (overload.cpp path (a) of
+// `user_defined_conversion`, through the `std::string` alias).
+int differs(std::string_view f, const std::string& m) { return f.substr(1) != m; }
+
+int main() {
+    std::string ab = "ab", zz = "zz";
+    if (differs("xab", ab)) return 53;
+    if (!differs("xab", zz)) return 54;
+    std::string x = "xab";
+    std::string_view xv(x);                 // R&& with R = std::string&
+    if (xv.substr(1) != ab) return 55;
+    std::string_view c = "ab";   // materialises basic_string_view(R&&)
+    if (c.size() != 2) return 50;
+    K k{"nm"};
+    const K* kp = &k;
+    std::ostringstream os;
+    os << (kp ? kp->name : "?") << '|';
+    kp = nullptr;
+    os << (kp ? kp->name : "?");
+    if (os.str() != "nm|?") return 51;
+    int t = 1;
+    std::string_view r = t ? c : "zz";
+    if (r != "ab") return 52;
+    return 42;
+}

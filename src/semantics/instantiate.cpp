@@ -8136,6 +8136,26 @@ Instance* materialize_one(const Node& template_decl,
         }
     }
 
+    // w85 — [dcl.fct.spec]/4, [temp.spec.general]: a specialisation
+    // of an `explicit` member function template (a constructor or a
+    // conversion function) is itself explicit. `inst->tree` is the
+    // WRAPPED declaration (`template_wrapped_decl` peels the
+    // `DeclModifierList`), so `register_declaration` above never saw the
+    // `explicit` keyword and the specialisation's Declaration came out
+    // converting: once `std::string_view c = "ab";` had materialised
+    // `basic_string_view(R&&) [R = const char(&)[3]]`, every later
+    // [over.match.copy] reader (`converting_ctor_accepts`) found TWO
+    // equally good one-argument constructors for a `const char*` and
+    // answered "ambiguous" — `k ? sv : "?"` lost its [expr.cond]/4.3
+    // composite type and `os << (k ? sv : "?")` became a built-in shift.
+    // The primary's verdict is the scope builder's (the ONE
+    // `explicit_condition_is_false` reading, #665), so the
+    // specialisation inherits it rather than re-deciding.
+    if (inst->decl && inst->decl->specialization_of
+        && inst->decl->specialization_of->is_explicit) {
+        inst->decl->is_explicit = true;
+    }
+
     // #1940 — [temp.dep]/3: record, per instance BaseSpec, that the
     // pattern's base-specifier was DEPENDENT (see
     // `record_dependent_base_specs`). The pattern is the body actually

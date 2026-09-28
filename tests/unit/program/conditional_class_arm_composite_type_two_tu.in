@@ -1,0 +1,32 @@
+// w85 — the whole-program ladder's last concrete Placeholder, cpplet's
+// own src/ir/dump.cpp `out << ' ' << (n.class_ref ? n.class_ref->name
+// : "?")` (`name` a std::string_view): typed in a single TU, a built-in
+// shift of the stream under `--program` once an EARLIER TU (here the
+// aux, src/ir/constexpr_eval.cpp in the ladder) had materialised
+// `basic_string_view(R&&) [R = const char(&)[3]]`. That specialisation
+// of an `explicit` constructor template came out NON-explicit, so
+// `const char*` -> string_view had two equally good converting
+// constructors, the [expr.cond]/4.3 probe answered "neither", and the
+// conditional had no type. [dcl.fct.spec]/4: the specialisation is
+// explicit.
+#include <ostream>
+#include <sstream>
+#include <string_view>
+
+int aux_len(std::string_view w);
+
+struct C { std::string_view name; };
+
+void emit(std::ostream& out, const C* c) {
+    out << ' ' << (c ? c->name : "?");
+}
+
+int main() {
+    if (aux_len("abc") != 1) return 50;
+    C c{"nm"};
+    std::ostringstream os;
+    emit(os, &c);
+    emit(os, nullptr);
+    if (os.str() != " nm ?") return 51;
+    return 42;
+}
