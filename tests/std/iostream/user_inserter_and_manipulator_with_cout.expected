@@ -1,0 +1,9 @@
+(1,2)	after-tab
+print_to
+show:3
+show:s
+show:(3,4)
+lam 4
+generic
+chain ok
+

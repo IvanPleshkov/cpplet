@@ -1,0 +1,41 @@
+// #1515 — the user-side shapes that need `std::cout` to BE a
+// `std::ostream`: a user `operator<<(std::ostream&, const P&)` (the
+// #1943 shape), a user manipulator function, `print_to(std::ostream&)`,
+// a function template and a lambda printing through `cout`, the
+// standard manipulators (`endl` / `ends` / `flush` — #1342), and
+// `std::cout` passed to a template taking `basic_ostream<C, T>&`.
+#include <iostream>
+#include <ostream>
+#include <string>
+#include <sstream>
+
+struct P { int x; int y; };
+std::ostream& operator<<(std::ostream& os, const P& p) {
+    return os << '(' << p.x << ',' << p.y << ')';
+}
+std::ostream& tab(std::ostream& os) { return os << '\t'; }
+void print_to(std::ostream& os) { os << "print_to\n"; }
+template<class T> void show(const T& v) { std::cout << "show:" << v << '\n'; }
+template<class C, class T> int generic(std::basic_ostream<C, T>& os) {
+    os << "generic\n";
+    return 7;
+}
+
+int main() {
+    std::cout << P{1, 2} << tab << "after-tab" << std::endl;
+    print_to(std::cout);
+    show(3);
+    show(std::string("s"));
+    show(P{3, 4});
+    auto lam = [](int v) { std::cout << "lam " << v << '\n'; };
+    lam(4);
+    if (generic(std::cout) != 7) return 50;                // 50: deduced C / T
+    std::ostream& r = (std::cout << "chain ");
+    if (&r != &std::cout) return 51;                        // 51: returns the stream
+    r << "ok" << std::flush << '\n';
+    std::ostringstream o;
+    o << 'a' << std::ends;                                 // (a NUL on cout would make the golden binary)
+    if (o.str().size() != 2 || o.str()[1] != '\0') return 52;  // 52: std::ends
+    std::endl(std::cout);
+    return 42;
+}

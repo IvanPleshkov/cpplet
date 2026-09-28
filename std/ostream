@@ -273,11 +273,9 @@ protected:
 // https://en.cppreference.com/w/cpp/io/manip/endl
 // [ostream.manip]
 //
-// NOTE: `os << std::endl` / `std::flush` on a `basic_ostream` does not
-// resolve yet — the argument is a function TEMPLATE whose arguments
-// must be deduced from the manipulator parameter's type
-// ([temp.deduct.funcaddr], #1342); the site is a loud Placeholder.
-// `ends`-style direct calls (`std::endl(os)`) work.
+// `os << std::endl` deduces the template's arguments from the
+// manipulator parameter's type ([temp.deduct.funcaddr], #1342), and
+// `std::endl(os)` calls it directly.
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& endl(basic_ostream<CharT, Traits>& os) {
     os.put(os.widen('\n'));

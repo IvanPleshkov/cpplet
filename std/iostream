@@ -2,32 +2,30 @@
 
 // https://en.cppreference.com/w/cpp/header/iostream
 //
-// DEVIATION (#1515, still open): `std::cout` / `std::cerr` /
-// `std::clog` are cpplet's minimal `__ostream`, not objects of
-// `std::ostream` (= `basic_ostream<char>`). The standard hierarchy
-// RUNS since #1515's first half (std/ios, std/streambuf, std/ostream,
-// std/sstream — `std::ostringstream` and any `std::ostream&` over it
-// work), but `cout` cannot switch to it yet: `cout << std::endl`
-// needs the address of a function TEMPLATE deduced from the
-// manipulator parameter's type ([temp.deduct.funcaddr], #1342), and
-// `cout << std::boolalpha` reaches the [ostream.rvalue] inserter with
-// an lvalue stream (#1943). The switch — a `basic_streambuf<char>`
-// whose `overflow` / `xsputn` call the write intrinsics, and
-// `inline ostream cout(&__stdout_buf);` — is written down in #1515.
+// [iostream.syn] / [iostream.objects] — `std::cout` / `std::cerr` /
+// `std::clog` are objects of `std::ostream` (= `basic_ostream<char>`,
+// std/ostream) and `std::cin` an object of `std::istream`
+// (= `basic_istream<char>`, std/istream), each over a
+// `basic_streambuf<char>` whose virtuals reach the host through the
+// three byte intrinsics below (#1515). There is no other stdout /
+// stderr / stdin capability: `__cpplet_read_stdin_byte` stays the ONLY
+// stdin hatch.
 //
-// Chained `cout << x << '\n'` works because every `operator<<` below
-// returns `__ostream&`; calls bottom out in the `__cpplet_write_stdout`
-// / `__cpplet_write_stderr` byte-write intrinsics. User code that
-// takes `std::ostream&` does NOT bind to this `cout` yet.
+// The host side is unbuffered (`__cpplet_write_*` writes through), so
+// the stream buffers keep no put area: `overflow` writes one byte,
+// `xsputn` writes the whole run in one call, and `sync` has nothing to
+// transfer ([streambuf.virt.buffer]/7 — returns 0). `flush` / `endl` /
+// `unitbuf` / `tie` therefore all stay correct without a buffer.
 //
-// This header deliberately does not include <ostream>: its `endl` /
-// `flush` TEMPLATES would join the overload sets of the `__ostream`
-// ones below, and `std::cout << std::endl` over such a set stays
-// unresolved (a pre-existing gap: <ostream> + <iostream> together
-// already fail on main — #1733's family).
+// [ios.init]: the objects are `inline` variables declared in this
+// header, so in every TU that includes <iostream> they are defined
+// before any later namespace-scope variable of that TU; cpplet
+// initialises namespace-scope variables in declaration order.
 
 #include "ios"
 #include "streambuf"
+#include "ostream"
+#include "istream"
 #include "cstddef"
 #include "cstdint"
 
@@ -41,482 +39,94 @@ extern "C" void __cpplet_write_stderr(const char* bytes, long count);
 // Single-byte read from host stdin. Returns 0..255 or -1 on EOF.
 extern "C" int  __cpplet_read_stdin_byte();
 
-struct __ostream {
-    // `is_stderr` selects the write hatch. `boolalpha` toggles
-    // `true` / `false` vs `1` / `0` rendering. Future flags
-    // (`hex`, `oct`, precision, width) can land here too.
-    bool is_stderr;
-    bool boolalpha_flag;
+// The output buffer of `cout` (`is_stderr_ == false`) and of `cerr` /
+// `clog` (`true`). No put area: every `sputc` reaches `overflow`.
+class __stdout_buf : public basic_streambuf<char, char_traits<char>> {
+public:
+    explicit __stdout_buf(bool is_stderr) : is_stderr_(is_stderr) {}
 
-    // [ostream.unformatted] — the members `put` / `write` / `flush`.
-    // Defined out of line below `__write` (a namespace-scope name
-    // declared after the class is not visible from an in-class body).
-    // `tellp` needs `pos_type`, which this minimal stream does not
-    // model; it stays absent.
-    __ostream& put(char c);
-    __ostream& write(const char* s, long n);
-    __ostream& flush();
+protected:
+    // [streambuf.virt.put]/3 — consumes `c` (writes it) unless it is
+    // eof; returns a value other than eof on success.
+    int_type overflow(int_type c) override {
+        if (traits_type::eq_int_type(c, traits_type::eof()))
+            return traits_type::not_eof(c);
+        char ch = traits_type::to_char_type(c);
+        __emit(&ch, 1);
+        return c;
+    }
+    // [streambuf.virt.put]/1 — the n characters in ONE host call.
+    streamsize xsputn(const char_type* s, streamsize n) override {
+        if (n > 0) __emit(s, static_cast<long>(n));
+        return n;
+    }
+    // [streambuf.virt.buffer]/7 — nothing is held back.
+    int sync() override { return 0; }
+
+private:
+    void __emit(const char* p, long n) {
+        if (is_stderr_) __cpplet_write_stderr(p, n);
+        else            __cpplet_write_stdout(p, n);
+    }
+    bool is_stderr_;
 };
 
-inline void __write(const __ostream& os, const char* p, long n) {
-    if (os.is_stderr) __cpplet_write_stderr(p, n);
-    else              __cpplet_write_stdout(p, n);
-}
+// The input buffer of `cin`: a one-character get area over
+// `__cpplet_read_stdin_byte`, plus a one-character putback position.
+// `underflow` fetches the next byte into `buf_[1]` without consuming it
+// ([streambuf.virt.get]/7); the base `uflow` then advances past it.
+// On a refill the last consumed character moves to `buf_[0]`, the start
+// of the get area, so `unget()` / `putback(c)` of it succeeds after a
+// `peek()` — as it does over a buffered host stream — without
+// `pbackfail`.
+class __stdin_buf : public basic_streambuf<char, char_traits<char>> {
+public:
+    __stdin_buf() : buf_{0, 0} {}
 
-inline __ostream& __ostream::put(char c) {
-    __write(*this, &c, 1);
-    return *this;
-}
-inline __ostream& __ostream::write(const char* s, long n) {
-    __write(*this, s, n);
-    return *this;
-}
-// [ostream.unformatted]/7 — the ONE flush; the `std::flush`
-// manipulator below calls it. Tree-interp's `__cpplet_write_*`
-// already flushes after every call, so there is no buffer to sync.
-inline __ostream& __ostream::flush() {
-    return *this;
-}
-
-// The number formatters `__format_int` / `__format_uint` /
-// `__format_double` live in <ios> since #1515: `basic_ostream` and
-// this `__ostream` share ONE implementation, so the bytes the two
-// streams print cannot drift apart.
-
-inline int __strlen(const char* s) {
-    int n = 0;
-    if (!s) return 0;
-    while (s[n]) ++n;
-    return n;
-}
-
-using ostream_state = __ostream;
-
-inline __ostream cout{false, false};
-inline __ostream cerr{true, false};
-inline __ostream clog{true, false};
-
-// Manipulator function-pointer signature. `cout << std::endl;`
-// invokes the matching overload; the manipulator writes through `os`
-// and returns it so further chaining stays unaltered.
-using __ostream_manip = __ostream& (*)(__ostream&);
-
-inline __ostream& endl(__ostream& os) {
-    char nl = '\n';
-    __write(os, &nl, 1);
-    return os;
-}
-inline __ostream& flush(__ostream& os) {
-    // [ostream.manip]/8 — `os.flush()`, the member above.
-    return os.flush();
-}
-inline __ostream& boolalpha(__ostream& os) {
-    os.boolalpha_flag = true;  return os;
-}
-inline __ostream& noboolalpha(__ostream& os) {
-    os.boolalpha_flag = false; return os;
-}
-
-inline __ostream& operator<<(__ostream& os, const char* s) {
-    if (!s) return os;
-    int n = __strlen(s);
-    __write(os, s, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, char c) {
-    __write(os, &c, 1);
-    return os;
-}
-
-// #752 — the string family. Without these, `cout << s` for a
-// `std::string` had no viable overload of its own and landed on a
-// POINTER one, which dies at run time with "unsupported pointer
-// binary op" — a runtime error with no diagnostic, for the single
-// most common thing a program does.
-//
-// `<iostream>` can name `basic_string` because `<ios>` already
-// includes `<string>`; this adds no new dependency. `basic_string_view`
-// is only FORWARD-declared there, so its overload is a template whose
-// body is instantiated at the call site — where the caller's own
-// `<string_view>` has completed the type.
-//
-// `data()` is contiguous and `size()` excludes the terminator, so one
-// `__write` is the whole job — no `__strlen`, and an embedded NUL is
-// written rather than truncating the output.
-template<class Traits, class Alloc>
-inline __ostream& operator<<(__ostream& os,
-                             const basic_string<char, Traits, Alloc>& s) {
-    __write(os, s.data(), static_cast<long>(s.size()));
-    return os;
-}
-template<class Traits>
-inline __ostream& operator<<(__ostream& os,
-                             const basic_string_view<char, Traits>& s) {
-    __write(os, s.data(), static_cast<long>(s.size()));
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, bool b) {
-    if (os.boolalpha_flag) {
-        if (b) __write(os, "true", 4);
-        else   __write(os, "false", 5);
-    } else {
-        char c;
-        if (b) c = '1';
-        else   c = '0';
-        __write(os, &c, 1);
+protected:
+    int_type underflow() override {
+        if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+        int c = __cpplet_read_stdin_byte();
+        if (c < 0) return traits_type::eof();
+        bool has_back = eback() != nullptr && eback() < gptr();
+        if (has_back) buf_[0] = gptr()[-1];
+        buf_[1] = static_cast<char>(c);
+        setg(has_back ? buf_ : buf_ + 1, buf_ + 1, buf_ + 2);
+        return traits_type::to_int_type(buf_[1]);
     }
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, short v) {
-    char buf[24];
-    int n = __format_int(static_cast<long long>(v), buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, unsigned short v) {
-    char buf[24];
-    int n = __format_uint(static_cast<unsigned long long>(v), buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, int v) {
-    char buf[24];
-    int n = __format_int(static_cast<long long>(v), buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, unsigned int v) {
-    char buf[24];
-    int n = __format_uint(static_cast<unsigned long long>(v), buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, long v) {
-    char buf[24];
-    int n = __format_int(static_cast<long long>(v), buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, unsigned long v) {
-    char buf[24];
-    int n = __format_uint(static_cast<unsigned long long>(v), buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, long long v) {
-    char buf[24];
-    int n = __format_int(v, buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, unsigned long long v) {
-    char buf[24];
-    int n = __format_uint(v, buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, float v) {
-    char buf[32];
-    int n = __format_double(static_cast<double>(v), buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, double v) {
-    char buf[32];
-    int n = __format_double(v, buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, long double v) {
-    char buf[32];
-    int n = __format_double(static_cast<double>(v), buf);
-    __write(os, buf, n);
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, const void* p) {
-    if (!p) {
-        const char* s = "0x0";
-        __write(os, s, 3);
-    } else {
-        // Approximate hex print — cpplet's reinterpret_cast on
-        // pointers isn't constexpr; render as the placeholder
-        // `0x?` to make the format visible without exposing host
-        // addresses (which would defeat reproducible test output).
-        const char* s = "0x?";
-        __write(os, s, 3);
-    }
-    return os;
-}
-inline __ostream& operator<<(__ostream& os, nullptr_t) {
-    const char* s = "nullptr";
-    __write(os, s, 7);
-    return os;
-}
 
-// Manipulator dispatch.
-inline __ostream& operator<<(__ostream& os, __ostream_manip pf) {
-    return pf(os);
-}
-
-// =============================================================================
-// std::cin — minimal istream surface
-// =============================================================================
-//
-// Parallel to `__ostream`: a small state struct, one global instance,
-// `operator>>` overloads for the common scalar types. Reads come from
-// `__cpplet_read_stdin_byte()`; `__istream` buffers one byte of
-// lookahead so `operator>>` can peek the first non-whitespace char
-// without consuming the next token. Failure (parse error, EOF before
-// any digit, etc.) flips the `fail_flag`; `eof_flag` is set when the
-// next byte fetch returns -1. `bool(cin)` reports `!fail_flag`.
-
-struct __istream {
-    bool fail_flag;
-    bool eof_flag;
-    bool has_peek;
-    int  peek_byte;     // 0..255 when has_peek is true
+private:
+    char buf_[2];
 };
 
-inline __istream cin{false, false, false, 0};
+inline __stdout_buf __cout_buf(false);
+inline __stdout_buf __cerr_buf(true);
+inline __stdin_buf  __cin_buf;
 
-inline int __istream_get(__istream& is) {
-    if (is.has_peek) {
-        is.has_peek = false;
-        return is.peek_byte;
-    }
-    int c = __cpplet_read_stdin_byte();
-    if (c < 0) is.eof_flag = true;
-    return c;
-}
+inline ostream cout(&__cout_buf);
+inline ostream cerr(&__cerr_buf);
+inline ostream clog(&__cerr_buf);
+inline istream cin(&__cin_buf);
 
-inline int __istream_peek(__istream& is) {
-    if (is.has_peek) return is.peek_byte;
-    int c = __cpplet_read_stdin_byte();
-    if (c < 0) {
-        is.eof_flag = true;
-        return -1;
-    }
-    is.peek_byte = c;
-    is.has_peek = true;
-    return c;
-}
+// [narrow.stream.objects]/2, /4, /6 — `cin.tie()` and `cerr.tie()`
+// return `&cout`, and `cerr.flags() & unitbuf` is nonzero, once the
+// objects are initialised. A namespace-scope initialiser, so it runs
+// in declaration order right after them.
+inline bool __iostream_objects_init = [] {
+    cerr.setf(ios_base::unitbuf);
+    cerr.tie(&cout);
+    cin.tie(&cout);
+    return true;
+}();
 
-inline void __istream_unget(__istream& is, int c) {
-    is.has_peek = true;
-    is.peek_byte = c;
-}
-
-inline bool __is_ws(int c) {
-    if (c == ' ')  return true;
-    if (c == '\t') return true;
-    if (c == '\n') return true;
-    if (c == '\r') return true;
-    if (c == '\v') return true;
-    if (c == '\f') return true;
-    return false;
-}
-
-inline void __istream_skip_ws(__istream& is) {
-    while (true) {
-        int c = __istream_peek(is);
-        if (c < 0) return;
-        if (!__is_ws(c)) return;
-        __istream_get(is);
-    }
-}
-
-inline bool __is_digit(int c) {
-    return c >= '0' && c <= '9';
-}
-
-// `if (std::cin >> x) …` predicate. A full `explicit operator bool`
-// would need an in-class declaration; for V1 we expose the moral
-// equivalent through a free helper `__good(is)` plus an `operator!`
-// so `if (!cin)` works directly. Users who want `if (cin >> x)` can
-// route through `__good`.
-inline bool __good(const __istream& is) { return !is.fail_flag; }
-inline bool operator!(const __istream& is) { return is.fail_flag; }
-
-// Read a signed integer. Leading whitespace skipped, optional sign,
-// one-or-more digits. Empty / non-digit input flips `fail_flag` and
-// leaves `out` unchanged.
-inline __istream& operator>>(__istream& is, int& out) {
-    __istream_skip_ws(is);
-    int c = __istream_peek(is);
-    if (c < 0) { is.fail_flag = true; return is; }
-    bool neg = false;
-    if (c == '+' || c == '-') {
-        neg = (c == '-');
-        __istream_get(is);
-        c = __istream_peek(is);
-    }
-    if (c < 0 || !__is_digit(c)) { is.fail_flag = true; return is; }
-    long long acc = 0;
-    while (true) {
-        c = __istream_peek(is);
-        if (c < 0 || !__is_digit(c)) break;
-        acc = acc * 10 + (c - '0');
-        __istream_get(is);
-    }
-    if (neg) acc = -acc;
-    out = static_cast<int>(acc);
-    return is;
-}
-
-inline __istream& operator>>(__istream& is, long& out) {
-    __istream_skip_ws(is);
-    int c = __istream_peek(is);
-    if (c < 0) { is.fail_flag = true; return is; }
-    bool neg = false;
-    if (c == '+' || c == '-') {
-        neg = (c == '-');
-        __istream_get(is);
-        c = __istream_peek(is);
-    }
-    if (c < 0 || !__is_digit(c)) { is.fail_flag = true; return is; }
-    long long acc = 0;
-    while (true) {
-        c = __istream_peek(is);
-        if (c < 0 || !__is_digit(c)) break;
-        acc = acc * 10 + (c - '0');
-        __istream_get(is);
-    }
-    if (neg) acc = -acc;
-    out = static_cast<long>(acc);
-    return is;
-}
-
-inline __istream& operator>>(__istream& is, long long& out) {
-    __istream_skip_ws(is);
-    int c = __istream_peek(is);
-    if (c < 0) { is.fail_flag = true; return is; }
-    bool neg = false;
-    if (c == '+' || c == '-') {
-        neg = (c == '-');
-        __istream_get(is);
-        c = __istream_peek(is);
-    }
-    if (c < 0 || !__is_digit(c)) { is.fail_flag = true; return is; }
-    long long acc = 0;
-    while (true) {
-        c = __istream_peek(is);
-        if (c < 0 || !__is_digit(c)) break;
-        acc = acc * 10 + (c - '0');
-        __istream_get(is);
-    }
-    if (neg) acc = -acc;
-    out = acc;
-    return is;
-}
-
-inline __istream& operator>>(__istream& is, unsigned int& out) {
-    long long v = 0;
-    operator>>(is, v);
-    out = static_cast<unsigned int>(v);
-    return is;
-}
-inline __istream& operator>>(__istream& is, unsigned long& out) {
-    long long v = 0;
-    operator>>(is, v);
-    out = static_cast<unsigned long>(v);
-    return is;
-}
-inline __istream& operator>>(__istream& is, unsigned long long& out) {
-    long long v = 0;
-    operator>>(is, v);
-    out = static_cast<unsigned long long>(v);
-    return is;
-}
-inline __istream& operator>>(__istream& is, short& out) {
-    long long v = 0;
-    operator>>(is, v);
-    out = static_cast<short>(v);
-    return is;
-}
-inline __istream& operator>>(__istream& is, unsigned short& out) {
-    long long v = 0;
-    operator>>(is, v);
-    out = static_cast<unsigned short>(v);
-    return is;
-}
-
-inline __istream& operator>>(__istream& is, double& out) {
-    __istream_skip_ws(is);
-    int c = __istream_peek(is);
-    if (c < 0) { is.fail_flag = true; return is; }
-    bool neg = false;
-    if (c == '+' || c == '-') {
-        neg = (c == '-');
-        __istream_get(is);
-        c = __istream_peek(is);
-    }
-    if (c < 0 || (!__is_digit(c) && c != '.')) {
-        is.fail_flag = true;
-        return is;
-    }
-    double acc = 0.0;
-    bool any = false;
-    while (true) {
-        c = __istream_peek(is);
-        if (c < 0 || !__is_digit(c)) break;
-        acc = acc * 10.0 + static_cast<double>(c - '0');
-        __istream_get(is);
-        any = true;
-    }
-    if (c == '.') {
-        __istream_get(is);
-        double scale = 0.1;
-        while (true) {
-            c = __istream_peek(is);
-            if (c < 0 || !__is_digit(c)) break;
-            acc = acc + static_cast<double>(c - '0') * scale;
-            scale = scale * 0.1;
-            __istream_get(is);
-            any = true;
-        }
-    }
-    if (!any) { is.fail_flag = true; return is; }
-    if (neg) acc = -acc;
-    out = acc;
-    return is;
-}
-
-inline __istream& operator>>(__istream& is, float& out) {
-    double v = 0.0;
-    operator>>(is, v);
-    out = static_cast<float>(v);
-    return is;
-}
-
-inline __istream& operator>>(__istream& is, char& out) {
-    __istream_skip_ws(is);
-    int c = __istream_get(is);
-    if (c < 0) { is.fail_flag = true; return is; }
-    out = static_cast<char>(c);
-    return is;
-}
-
-// `cin >> buf` for a raw `char*` — copies non-whitespace bytes into
-// the buffer and null-terminates. The standard requires a width
-// (`setw`) to bound the write; cpplet doesn't model formatting state
-// yet, so we cap at 4096 bytes defensively to avoid runaway writes
-// when the user passes an undersized buffer. The cap matches what
-// most cppref samples assume implicitly.
-inline __istream& operator>>(__istream& is, char* out) {
-    if (!out) { is.fail_flag = true; return is; }
-    __istream_skip_ws(is);
-    int written = 0;
-    const int cap = 4095;
-    while (written < cap) {
-        int c = __istream_peek(is);
-        if (c < 0 || __is_ws(c)) break;
-        __istream_get(is);
-        out[written] = static_cast<char>(c);
-        written = written + 1;
-    }
-    out[written] = '\0';
-    if (written == 0) is.fail_flag = true;
-    return is;
-}
+// [wide.stream.objects] — DECLARED ONLY (no definition, so a use is
+// loud, never silent): a `basic_ostream<wchar_t>` does not run
+// correctly yet (`std::wostringstream os; os << L'c';` inserts "99",
+// the `int` inserter — w76 report), and cpplet has no wide
+// byte-write capability to put under a `basic_streambuf<wchar_t>`.
+extern wistream wcin;
+extern wostream wcout;
+extern wostream wcerr;
+extern wostream wclog;
 
 }  // namespace std

@@ -1,0 +1,14 @@
+// [ios.members.static]: sync_with_stdio returns the PREVIOUS state (true by
+// default); with the unbuffered host streams every state is synchronized, so
+// the classic `sync_with_stdio(false); cin.tie(nullptr);` idiom runs (it was a
+// `throw 0` stub). 42 = ran to the end; 50.. = the numbered check.
+#include <iostream>
+int main() {
+    bool p1 = std::ios::sync_with_stdio(false);   // true: the default state
+    bool p2 = std::ios_base::sync_with_stdio(true);  // false: what we just set
+    std::cin.tie(nullptr);
+    std::cout << "ok" << std::endl;
+    if (!p1) return 50;
+    if (p2) return 51;
+    return 42;
+}

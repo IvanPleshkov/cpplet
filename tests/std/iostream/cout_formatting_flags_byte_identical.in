@@ -1,0 +1,30 @@
+// #1515 — the formatted inserters of `std::cout` are std/ostream's
+// `basic_ostream` ones now; the golden is clang's stdout for this very
+// program (libc++, `-std=c++20`), byte for byte.
+#include <iostream>
+#include <iomanip>
+#include <string>
+#include <string_view>
+
+int main() {
+    std::cout << 42 << ' ' << 3.5 << true << std::boolalpha << false << '\n';
+    std::cout << "str" << std::string("s") << std::string_view("v") << '\n';
+    std::cout << (const void*)nullptr << ' ' << (char)65 << (signed char)66 << (unsigned char)67 << '\n';
+    std::cout << std::hex << 255 << ' ' << std::showbase << 255 << std::noshowbase << std::dec << '\n';
+    std::cout << '[' << std::setw(5) << 7 << ']' << '[' << std::left << std::setw(5) << 7 << ']' << std::right << '\n';
+    std::cout << std::setfill('0') << std::setw(6) << -42 << std::setfill(' ') << '\n';
+    std::cout << std::setprecision(3) << 3.14159 << ' ' << std::fixed << 2.5 << ' ' << std::scientific << 1e5 << '\n';
+    std::cout.unsetf(std::ios_base::floatfield);
+    double third = 1.0 / 3.0;  // a variable: `<< x / y << c` mis-parses (parser issue, w76 report)
+    std::cout << std::setprecision(6) << 0.1 << ' ' << third << '\n';  // 1e20 / -0.0: the default-format deviation of std/ios __format_double (#1961)
+    std::cout << '[' << std::setw(4) << "ab" << ']' << '[' << std::setw(4) << std::string("cd") << ']' << '\n';
+    std::cout << std::internal << std::setw(6) << -5 << std::right << '\n';
+    std::cout << std::showpos << 5 << ' ' << 0 << std::noshowpos << '\n';
+    std::cout << std::uppercase << std::hex << 48879 << std::nouppercase << std::dec << '\n';
+    std::cout << std::oct << 8 << std::dec << ' ' << -1LL << ' ' << 18446744073709551615ULL << '\n';
+    std::cout.width(4);
+    std::cout << 7 << '\n';
+    std::cout << std::quoted("a\"b") << '\n';
+    std::cout << 'x' << std::endl;
+    return 42;
+}

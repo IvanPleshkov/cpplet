@@ -42,8 +42,8 @@ template<class CharT> auto put_time(const struct tm* tmb, const CharT* fmt) { th
 // `delim` with internal `delim`/`escape` characters back-escaped.
 // The wrapped form here is a thin holder; the actual streaming
 // operator<< is defined below and routes one char at a time
-// through `os.put()` (runs on any `basic_ostream` since #1515;
-// `std::cout` is still cpplet's `__ostream`, see std/iostream).
+// through `os.put()` (runs on any `basic_ostream`, `std::cout`
+// included — #1515).
 template<class CharT>
 struct __quoted_proxy_ptr {
     const CharT* s;

@@ -9,9 +9,13 @@
 namespace std {
 
 // The byte-write hatches the tree-interp intercepts. Declared here
-// rather than pulled in from `<iostream>` so `<print>` stays free of
-// the `__ostream` surface; the signatures mirror the `<iostream>`
-// declaration exactly (same pattern as `<contracts>`).
+// rather than pulled in from `<iostream>` so `<print>` does not bring
+// the standard stream objects with it ([print.syn] does not include
+// <iostream>); the signatures mirror the `<iostream>` declaration
+// exactly (same pattern as `<contracts>`). [print.fun]/2: `print(fmt,
+// args…)` writes to `stdout`, not through `std::cout` — both reach
+// the same unbuffered host stream, so their bytes interleave in
+// program order.
 extern "C" void __cpplet_write_stdout(const char* bytes, long count);
 extern "C" void __cpplet_write_stderr(const char* bytes, long count);
 
@@ -65,10 +69,10 @@ void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 
 
 // The `FILE*` / `ostream&` targeted forms stay stubbed: `stdout` and
 // `stderr` are `extern FILE*` with no definition (`<cstdio>` is a
-// throw-0 stub surface), and `ostream` is the real
-// `basic_ostream<char>` typedef, which does not bind to cpplet's
-// `__ostream`-based `cout`. Both need a runtime that does not exist
-// yet, so the signatures are kept as loud stubs.
+// throw-0 stub surface — #1973), and the `ostream&` forms take a
+// `format_string<Args...>` over a variadic pack that this header's
+// fixed-arity `format` cannot forward (see above). `std::cout` IS a
+// `std::ostream` since #1515, so only the formatting side is missing.
 template<class... Args>
 void print(FILE* stream, format_string<Args...> fmt, Args&&... args) { throw 0; }
 template<class... Args>

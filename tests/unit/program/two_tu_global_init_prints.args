@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1515_global_init_prints.cpp
+-I
+std

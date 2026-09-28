@@ -1,0 +1,5 @@
+tu1 init 1
+tu2 init 2
+tu1 emit
+tu1 emit
+main

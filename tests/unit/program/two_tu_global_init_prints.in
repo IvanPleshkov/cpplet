@@ -1,0 +1,27 @@
+// #1515 — `std::cout` / `std::cerr` are `std::ostream` objects in every
+// TU of a `--program` build: each TU's namespace-scope initializer can
+// print through them (the objects are declared earlier in the TU, so
+// they are initialised first — [ios.init]), and TU 1's function taking
+// `std::ostream&` accepts TU 2's `std::cout` / `std::cerr`. The order
+// of the two TUs' initializers is the command line's (unspecified by
+// the standard; clang links them the same way).
+#include <iostream>
+#include <ostream>
+
+extern int g_tu1_1515;
+void tu1_emit(std::ostream& os);
+
+static int print_tu2() {
+    std::cout << "tu2 init " << 2 << std::endl;
+    return 9;
+}
+int g_tu2_1515 = print_tu2();
+
+int main() {
+    if (g_tu1_1515 != 7) return 50;   // 50: TU 1's initializer ran
+    if (g_tu2_1515 != 9) return 51;   // 51: TU 2's initializer ran
+    tu1_emit(std::cout);
+    tu1_emit(std::cerr);
+    std::cout << "main\n";
+    return 42;
+}

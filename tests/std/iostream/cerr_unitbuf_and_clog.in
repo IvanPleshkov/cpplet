@@ -1,0 +1,27 @@
+// #1515 — [narrow.stream.objects]: `cin.tie()` and `cerr.tie()` return
+// `&cout`, `cerr.flags() & unitbuf` is nonzero, `cout` and `clog` are
+// not unitbuf and `cout.tie()` is null; `cerr` / `clog` write stderr
+// (the harness merges it after stdout, so it lands in the golden too).
+#include <iostream>
+
+int main() {
+    if (std::cin.tie() != &std::cout) return 50;                        // 50
+    if (std::cerr.tie() != &std::cout) return 51;                       // 51
+    if (std::cout.tie() != nullptr) return 52;                          // 52
+    if (std::clog.tie() != nullptr) return 53;                          // 53
+    if ((std::cerr.flags() & std::ios_base::unitbuf) == 0) return 54;   // 54
+    if ((std::cout.flags() & std::ios_base::unitbuf) != 0) return 55;   // 55
+    if ((std::clog.flags() & std::ios_base::unitbuf) != 0) return 56;   // 56
+    if (std::cerr.rdbuf() != std::clog.rdbuf()) return 57;              // 57: one stderr buffer
+    if (std::cerr.rdbuf() == std::cout.rdbuf()) return 58;              // 58
+
+    std::cerr << "cerr " << 1 << '\n';
+    std::clog << "clog " << 2 << std::endl;
+    std::cerr << std::boolalpha << true << '\n';
+    // Formatting state is per stream: cerr's boolalpha is not clog's.
+    std::clog << true << '\n';
+    std::cout.setf(std::ios_base::unitbuf);
+    std::cout << "cout unitbuf\n";
+    std::cout.unsetf(std::ios_base::unitbuf);
+    return 42;
+}

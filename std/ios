@@ -111,7 +111,20 @@ public:
     long& iword(int) { throw 0; }
     void*& pword(int) { throw 0; }
     void register_callback(event_callback, int) { throw 0; }
-    static bool sync_with_stdio(bool = true) { throw 0; }
+    // [ios.members.static]/1–3: returns the previous synchronization
+    // state. The standard streams here write through the host's
+    // unbuffered stdout / stderr hatches and read one byte at a time
+    // from its stdin, so they are synchronized with the C streams in
+    // EVERY state ([ios.members.static]/2 only says that a call with
+    // `false` ALLOWS them to be unsynchronized — it never requires it);
+    // the flag is kept for the return value. `cin.tie(nullptr)` is the
+    // other half of the idiom and already works.
+    static bool sync_with_stdio(bool sync = true) {
+        bool prev = __sync_with_stdio_flag();
+        __sync_with_stdio_flag() = sync;
+        return prev;
+    }
+    static bool& __sync_with_stdio_flag() { static bool f = true; return f; }
 
     ios_base(const ios_base&) = delete;
     ios_base& operator=(const ios_base&) = delete;
@@ -272,10 +285,8 @@ protected:
 // -----------------------------------------------------------------------------
 // Number-to-characters helpers (the "C" locale `num_put` stage 1 / 2).
 // cpplet has no host `snprintf`; these write into a caller buffer and
-// return the length. They serve BOTH `basic_ostream` (std/ostream) and
-// cpplet's own `__ostream` (std/iostream, #1515) — one formatter, so the two
-// streams print the same bytes. They live here because <iostream> must
-// not include <ostream> yet (see std/iostream).
+// return the length. They serve `basic_ostream` (std/ostream) — every
+// stream, `std::cout` / `std::cerr` included since #1515.
 // -----------------------------------------------------------------------------
 
 // Unsigned magnitude in base 8 / 10 / 16 (digits only, no prefix).
@@ -325,7 +336,7 @@ inline int __format_int(long long v, char* out) {
 // NOTE: this is not `%g` (it never switches to an exponent and counts
 // six FRACTIONAL, not significant, digits) — a pre-existing deviation
 // that hundreds of goldens pin; kept byte-identical by #1515, filed
-// separately. Every other float format goes through `__format_float`.
+// separately (#1961). Every other float format goes through `__format_float`.
 inline int __format_double(double v, char* out) {
     int len = 0;
     if (v != v) {

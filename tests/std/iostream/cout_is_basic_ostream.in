@@ -1,0 +1,46 @@
+// #1515 — `std::cout` / `std::cerr` / `std::clog` are objects of
+// `std::ostream` (= `basic_ostream<char>`) and `std::cin` of
+// `std::istream` ([iostream.objects]), over stream buffers
+// ([narrow.stream.objects]). Before the switch they were cpplet's own
+// `__ostream` / `__istream`, bound SILENTLY to a `std::ostream&`
+// parameter by the reference bit (#1973 mechanism 14: cpplet's own
+// `Diagnostics::emit_tool_error(std::cerr, …)` trapped under cpplet).
+#include <iostream>
+#include <ostream>
+#include <istream>
+#include <type_traits>
+
+static void emit(std::ostream& o) { o << "emit\n"; }
+static void emit_err(std::ostream& o) { o << "emit-err\n"; }
+static int take_in(std::istream& i) { return i.good() ? 1 : 0; }
+
+int main() {
+    static_assert(std::is_same_v<decltype(std::cout), std::ostream>);
+    static_assert(std::is_same_v<decltype(std::cerr), std::ostream>);
+    static_assert(std::is_same_v<decltype(std::clog), std::ostream>);
+    static_assert(std::is_same_v<decltype(std::cin), std::istream>);
+
+    emit(std::cout);
+    emit_err(std::cerr);
+    if (take_in(std::cin) != 1) return 50;           // 50: cin binds to istream&
+
+    std::ostream& os = std::cout;
+    os << 1 << '\n';
+    std::ostream* p = &std::cout;
+    *p << 2 << '\n';
+    std::basic_ios<char>& ios = std::cout;
+    if (!ios.good()) return 51;                       // 51: basic_ios base reachable
+
+    if (std::cout.rdbuf() == nullptr) return 52;     // 52: cout has a buffer
+    if (std::cerr.rdbuf() == nullptr) return 53;     // 53: cerr has a buffer
+    if (!std::cout) return 54;                        // 54: explicit operator bool
+    if (std::cout.fail()) return 55;                  // 55: no failbit
+
+    std::cout.put('a').write("bc", 2).flush();
+    std::cout << '\n';
+    std::cout << "sb:" << std::flush;
+    std::cout.rdbuf()->sputn("xyz\n", 4);             // the buffer writes stdout
+    std::cout.rdbuf()->sputc('!');
+    std::cout << std::endl;
+    return 42;
+}

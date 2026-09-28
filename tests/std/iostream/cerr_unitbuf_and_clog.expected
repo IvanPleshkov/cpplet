@@ -1,0 +1,5 @@
+cerr 1
+clog 2
+true
+1
+cout unitbuf
