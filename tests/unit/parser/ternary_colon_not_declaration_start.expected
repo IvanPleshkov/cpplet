@@ -1,0 +1,92 @@
+(Root
+  (NamespaceDecl
+    (NameRef N)
+    (NamespaceBody
+      (DeclModifierList
+        (TokenKw constexpr)
+        (FuncDef
+          (BuiltinType int)
+          (NameRef g)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)
+              (NameRef x)))
+          (Block
+            (ReturnStmt
+              (NameRef x)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef w)
+        (IntegerLit 2))))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef b)
+      (IntegerLit 2)))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef x)
+      (IntegerLit 21)))
+  (DeclModifierList
+    (TokenKw constexpr)
+    (VarDecl
+      (BuiltinType bool)
+      (NameRef c)
+      (BoolLit false)))
+  (VarDecl
+    (BuiltinType int)
+    (NameRef y)
+    (TernaryExpr
+      (NameRef c)
+      (IntegerLit 1)
+      (BinaryOp *
+        (NameRef b)
+        (CallExpr
+          (QualifiedName
+            (NameRef N)
+            (NameRef g))
+          (ArgList
+            (NameRef x))))))
+  (VarDecl
+    (BuiltinType int)
+    (NameRef z)
+    (TernaryExpr
+      (NameRef c)
+      (IntegerLit 1)
+      (BinaryOp *
+        (TemplateId
+          (NameRef w)
+          (TemplateArgList
+            (BuiltinType int)))
+        (CallExpr
+          (QualifiedName
+            (NameRef N)
+            (NameRef g))
+          (ArgList
+            (NameRef x))))))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef m)
+        (TernaryExpr
+          (NameRef c)
+          (IntegerLit 1)
+          (BinaryOp *
+            (NameRef b)
+            (CallExpr
+              (QualifiedName
+                (NameRef N)
+                (NameRef g))
+              (ArgList
+                (NameRef x)))))))))

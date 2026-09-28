@@ -1,0 +1,34 @@
+// w60 — `Function* Lowerer::select_il_ctor(Class*, const Node&,
+// const std::vector<TypePtr>*, Class*&)` had no body under cpplet: the
+// out-of-line definition (in the OTHER TU) never parsed as a function,
+// so every call trapped with "function has no body". clang: 42.
+#include "aux_w60_ptr_ret_ref_ptr_param.h"
+namespace ir {
+namespace detail {
+int Lowerer::run(const Node& n) {
+    Class c{1};
+    Class* o = nullptr;
+    Function* f = select(&c, n, nullptr, o);
+    if (!f || f->r != 42) return 50;
+    if (o != &c) return 51;
+    Class* p = nullptr;
+    const Class& r = pick(p);
+    if (r.id != 7 || p != &r) return 52;
+    Class*& s = slot(p);
+    s = &c;
+    if (p != &c) return 53;
+    Class* q = nullptr;
+    if (boxed(q).v != 5 || !q || q->id != 7) return 54;
+    if (boxed_ptr(q)->v != 9 || q) return 55;
+    const Class* e = east(q);
+    if (e->id != 7 || q != e) return 56;
+    return 42;
+}
+}  // namespace detail
+}  // namespace ir
+
+int main() {
+    ir::detail::Lowerer l;
+    ast::Node n{2};
+    return l.run(n);
+}

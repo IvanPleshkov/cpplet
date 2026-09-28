@@ -1,0 +1,24 @@
+// w60 r2 — `c ? 1 : b * N::g(x)` after a conditional operator's `:` is a
+// multiplication, not an out-of-line declarator head `b* N::g(x)`
+// (namespace scope, an NSDMI, a template-id operand); the access-label
+// `:` still starts a declaration (`public: friend C* n::ff(C*& out);`).
+namespace N { constexpr int g(int x) { return x; } }
+template<class T> constexpr int w = 2;
+constexpr int b = 2, x = 21; constexpr bool c = false;
+struct C { int id; };
+static C G{7};
+namespace n { C* ff(C*& out); }
+struct M { public: friend C* n::ff(C*& out); int k = 0; };
+namespace n { C* ff(C*& out) { out = &G; return out; } }
+int y = c ? 1 : b * N::g(x);
+int z = c ? 1 : w<int> * N::g(x);
+struct S { int m = c ? 1 : b * N::g(x); };
+int main() {
+    if (y != 42) return 50;
+    if (z != 42) return 51;
+    S s;
+    if (s.m != 42) return 52;
+    C* o = nullptr;
+    if (n::ff(o) != &G || o != &G) return 53;
+    return 42;
+}

@@ -559,6 +559,144 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                         default: return false;
                     }
                 };
+                // w60 — the return type in front of the qualified
+                // name is still RAW here, so the slot before the
+                // first qualifier component is the LAST token of
+                // that type, not a type shape, whenever the type is
+                // a pointer / reference (`C* L::f(`, `const C& L::f(`,
+                // `C*& L::g(`) or a template-id (`B<int> L::f(`).
+                // CB-194 above hops the same `*` / `&` / `&&` for
+                // the unqualified `T* f(` head; this is that hop
+                // for the out-of-line head, plus the S5 angle skip
+                // (#318). Unmarked, a `C*& out` parameter folds as
+                // the expression `C * &out` (pointer-type's `T*&`
+                // fold is fenced to `is_pack` groups, CB-195), the
+                // definition never forms and its body is DROPPED
+                // silently — `Lowerer::select_il_ctor` was
+                // body-less in the whole-program dump (#1938).
+                //
+                // Hopping widens the head to shapes an expression
+                // can also wear (`concept K = A<T> && N::f(T);`,
+                // `int y = a * N::f(x);`), so a hopped head must be
+                // PRECEDED by what can precede a declaration's
+                // decl-specifiers: nothing, `;`, the `:` of an
+                // access label (`public:` — never a `?:` / bit-field
+                // / label `:`), a Block (the previous definition's body),
+                // an attribute `[[…]]`, a decl-specifier / type
+                // keyword, or the `>` closing a `template<…>` head.
+                // `=` / an operator / a name refuse — the reading
+                // stays what it was before.
+                auto live_before = [&](std::size_t from,
+                                       std::size_t& out) -> const Node* {
+                    for (std::size_t q = from; q-- > 0;) {
+                        if (sibs[q]) { out = q; return sibs[q].get(); }
+                    }
+                    return nullptr;
+                };
+                auto guarded_return_type_head =
+                    [&](std::size_t bi) -> bool {
+                    std::size_t k = bi, k2 = 0;
+                    const Node* h = sibs[k].get();
+                    bool widened = false;
+                    // `*` / `&` / `&&`, and an east cv-qualifier
+                    // (`C const* L::f(`, `C* const& L::g(`).
+                    auto is_hop = [&](const Node* n) {
+                        return is_ptr_ref_punct(n)
+                            || (n && n->kind == NodeKind::TokenKw
+                                && (n->keyword_id == KeywordId::Const
+                                    || n->keyword_id
+                                           == KeywordId::Volatile));
+                    };
+                    while (h && is_hop(h)) {
+                        widened = true;
+                        h = live_before(k, k2); k = k2;
+                    }
+                    auto is_close_angle = [](const Node* n) {
+                        return n && n->kind == NodeKind::TokenPunct
+                            && (n->punct_id == PunctuatorId::Greater
+                                || n->punct_id
+                                    == PunctuatorId::RightShift);
+                    };
+                    auto is_name = [](const Node* n) {
+                        return n && (n->kind == NodeKind::TokenId
+                                     || n->kind == NodeKind::NameRef);
+                    };
+                    if (is_close_angle(h)) {
+                        const std::size_t lt =
+                            angle::skip_angle_span_back(sibs, k);
+                        if (lt == static_cast<std::size_t>(-1))
+                            return false;
+                        h = live_before(lt, k2); k = k2;
+                        if (!is_name(h)) return false;
+                        widened = true;
+                    }
+                    if (!widened || !is_type_shape(h)) return false;
+                    // Walk back over the rest of a qualified type
+                    // (`std::vector<int>*`, `a::B<X>::C&`).
+                    const Node* pre = live_before(k, k2);
+                    while (pre && pre->kind == NodeKind::TokenPunct
+                           && pre->punct_id
+                               == PunctuatorId::ScopeResolution) {
+                        k = k2;
+                        pre = live_before(k, k2);
+                        if (is_close_angle(pre)) {
+                            const std::size_t lt =
+                                angle::skip_angle_span_back(sibs, k2);
+                            if (lt == static_cast<std::size_t>(-1))
+                                return false;
+                            k = lt;
+                            pre = live_before(k, k2);
+                        }
+                        if (!is_name(pre)) break;
+                        k = k2;
+                        pre = live_before(k, k2);
+                    }
+                    if (!pre) return true;
+                    switch (pre->kind) {
+                        case NodeKind::Block:
+                        case NodeKind::BracketGroup:
+                            return true;
+                        case NodeKind::TokenKw:
+                            return pre->keyword_id >= KeywordId::Void
+                                && pre->keyword_id
+                                       <= KeywordId::Explicit;
+                        case NodeKind::TokenPunct:
+                            if (pre->punct_id == PunctuatorId::Semicolon)
+                                return true;
+                            // A `:` starts a declaration ONLY as an
+                            // access label's (`public:`). A conditional
+                            // operator's `:` (`int y = c ? 1 : b *
+                            // N::g(x);`), a bit-field width's, a
+                            // label's, a mem-initializer list's and a
+                            // range-for's `:` are followed by an
+                            // EXPRESSION — the head stays unhopped.
+                            if (pre->punct_id == PunctuatorId::Colon) {
+                                std::size_t k3 = 0;
+                                const Node* t = live_before(k2, k3);
+                                return t && t->kind == NodeKind::TokenKw
+                                    && (t->keyword_id == KeywordId::Public
+                                        || t->keyword_id
+                                               == KeywordId::Private
+                                        || t->keyword_id
+                                               == KeywordId::Protected);
+                            }
+                            if (is_close_angle(pre)) {
+                                const std::size_t lt =
+                                    angle::skip_angle_span_back(sibs,
+                                                                k2);
+                                if (lt == static_cast<std::size_t>(-1))
+                                    return false;
+                                std::size_t k3 = 0;
+                                const Node* t = live_before(lt, k3);
+                                return t && t->kind == NodeKind::TokenKw
+                                    && t->keyword_id
+                                           == KeywordId::Template;
+                            }
+                            return false;
+                        default:
+                            return false;
+                    }
+                };
                 // Only fire at unambiguous decl-scope parents.
                 // The root frame (file-scope) and any frame opened
                 // by a `{` that we detected as class-head or
@@ -582,6 +720,26 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                 if (decl_parent && prev_is_name
                     && is_type_shape(pre_prev)) {
                     decl_context = true;
+                }
+                // w60 — a template-id return type BEHIND a `*` / `&`
+                // (`B<int>* f(`, `const V<T>& g(`) is refused above
+                // (the angle skip runs only for an immediate `>`,
+                // because an unguarded hop reads `Cls<T> && f(T)` in a
+                // concept body as a declarator). The guarded head
+                // reads it, with the #318 default-argument policy kept.
+                if (!decl_context && decl_parent && prev_is_name
+                    && !paren_has_default_arg) {
+                    std::size_t pk = 0, bk = 0;
+                    bool have_pk = false;
+                    for (std::size_t z = sibs.size(); z-- > 0;) {
+                        if (sibs[z] && sibs[z].get() == prev) {
+                            pk = z; have_pk = true; break;
+                        }
+                    }
+                    if (have_pk && live_before(pk, bk)
+                        && guarded_return_type_head(bk)) {
+                        decl_context = true;
+                    }
                 }
                 // #988 rework 2 — the OUT-OF-LINE member declarator
                 // head: `Type C::m(`, `Type C<X>::m(`, and the
@@ -649,7 +807,8 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                         if (hops > 0
                             && (is_type_shape(b)
                                 || (first_comp
-                                    && first_comp->text == prev->text))) {
+                                    && first_comp->text == prev->text)
+                                || (b && guarded_return_type_head(q)))) {
                             decl_context = true;
                         }
                     }

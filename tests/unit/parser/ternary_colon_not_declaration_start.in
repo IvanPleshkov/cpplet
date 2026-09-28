@@ -1,0 +1,11 @@
+// w60 r2 — a conditional operator's `:` is NOT a declaration start: the
+// hopped out-of-line head (`C* L::f(C*& out)`) may be preceded by an
+// access label's `:` only, so `b * N::g(x)` after `? 1 :` stays the
+// expression `b * N::g(x)` (namespace scope, an NSDMI, a template-id
+// operand). The AST is the one the parser produced before w60.
+namespace N { constexpr int g(int x) { return x; } }
+template<class T> constexpr int w = 2;
+constexpr int b = 2, x = 21; constexpr bool c = false;
+int y = c ? 1 : b * N::g(x);
+int z = c ? 1 : w<int> * N::g(x);
+struct S { int m = c ? 1 : b * N::g(x); };

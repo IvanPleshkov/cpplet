@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_w60_ptr_ret_ref_ptr_param_defs.cpp
+-I
+tests/unit/program
