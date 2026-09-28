@@ -1,0 +1,21 @@
+// #1515 — overloaded member operators of a CLASS TEMPLATE instance that
+// differ only in a non-reference base type (bool / short / int / double):
+// the IR binder matched the instance method by declarator SHAPE, which all
+// four share, so every g << x called the first-declared overload (52).
+// Now the instance method cloned from the pinned declaration is chosen.
+// clang 42.
+struct B { virtual ~B() {} int q = 0; };
+template<class C, class T> struct S : virtual public B {
+  int r = 0;
+  S& operator<<(bool) { r += 1; return *this; }
+  S& operator<<(short) { r += 2; return *this; }
+  S& operator<<(int) { r += 10; return *this; }
+  S& operator<<(double) { r += 100; return *this; }
+};
+using SS = S<char, int>;
+SS g;
+int main() {
+  g << 7;
+  g << 2.5;
+  return g.r == 110 ? 42 : g.r % 100 + 50;
+}

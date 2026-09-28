@@ -7,6 +7,7 @@
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
 
 #include <algorithm>
@@ -1907,6 +1908,61 @@ int g_template_wrapped_depth = 0;
 // alias-equivalence predicate built on it.
 using ast_helpers::alias_target_of;
 
+// w59-r3 (#1515) — [dcl.typedef]/2 with [temp.arg]/9: the two alias
+// targets name ONE class-template specialization when they differ only
+// in a defaulted trailing template argument written out on one side —
+// `using ofstream = basic_ofstream<char>;` (iosfwd) and `using ofstream
+// = basic_ofstream<char, char_traits<char>>;` (fstream). The structural
+// predicate cannot see that (the defaults live on the class template),
+// and a second Declaration left EVERY lookup of `std::ofstream`
+// ambiguous: the name stayed unpinned, the receiver of `o << "ab"` had
+// no class and a built-in shift — or, with a better candidate set, the
+// member `operator<<(const void*)` — was bound silently. The scope
+// builder runs before the resolver pins the head, so the head is found
+// here by name from the alias's own scope outward (a class template
+// is declared before any alias naming it), and both targets are
+// completed by the ONE [temp.arg]/9 completer
+// (`complete_defaulted_template_args`) before the structural compare.
+// One-sided: anything it cannot pin keeps the second Declaration.
+bool alias_targets_equal_modulo_defaults(const Node& a, const Node& b,
+                                         const Scope* from) {
+    if (a.kind != NodeKind::TemplateId || b.kind != NodeKind::TemplateId
+        || a.children.size() < 2 || b.children.size() < 2 || !a.children[0]
+        || !b.children[0] || !a.children[1] || !b.children[1]
+        || a.children[0]->kind != NodeKind::NameRef
+        || !types_equal(*a.children[0], *b.children[0])
+        || a.children[1]->children.size()
+               == b.children[1]->children.size()) {
+        return false;
+    }
+    const std::string_view head = a.children[0]->text;
+    const Declaration* tmpl = nullptr;
+    for (const Scope* s = from; s && !tmpl; s = s->parent) {
+        const auto* hit = s->find_direct(head);
+        if (!hit) continue;
+        for (const Declaration* d : *hit) {
+            if (d && d->kind == DeclKind::Type && d->is_template
+                && d->template_decl_node && d->ast_node
+                && d->ast_node->kind == NodeKind::ClassDecl) {
+                tmpl = d;
+                break;
+            }
+        }
+        if (!hit->empty()) break;  // the nearest declaration hides outer ones
+    }
+    if (!tmpl) return false;
+    auto complete = [&](const Node& t) -> NodePtr {
+        NodePtr c = deep_copy(t);
+        if (!c) return nullptr;
+        c->children[0]->resolved_decl = const_cast<Declaration*>(tmpl);
+        NodePtr filled = complete_defaulted_template_args(*c);
+        return filled ? std::move(filled) : std::move(c);
+    };
+    NodePtr ca = complete(a);
+    NodePtr cb = complete(b);
+    return ca && cb && types_equal(*ca, *cb);
+}
+
 // `concept Name = <constraint-Expr> ;` → register a Declaration of
 // DeclKind::Concept under `Name` in `current`. The constraint
 // expression itself is left as a borrowed pointer for the picker's
@@ -3332,7 +3388,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         if (!prev_target) break;
                         // D7 — the ONE predicate, shared with
                         // merge_program's cross-TU Opaque dedup.
-                        if (alias_decls_equivalent(*prev->ast_node, node)) {
+                        if (alias_decls_equivalent(*prev->ast_node, node)
+                            || alias_targets_equal_modulo_defaults(
+                                   *prev_target, *target, current)) {
                             // #1779 — this TU declares the name too.
                             st.note_tu_declares(current, nm, &node);
                             return;

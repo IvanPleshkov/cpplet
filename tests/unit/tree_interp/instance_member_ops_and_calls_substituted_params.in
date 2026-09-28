@@ -1,0 +1,30 @@
+template<class T> struct Dep { int k = 0; };
+template<class T> struct DepD : Dep<T> {};
+template<class T> struct S {
+  int r = 0;
+  int operator()(const void*) { return 1; }
+  int operator()(Dep<T>*) { return 2; }
+  int m(const void*) { return 3; }
+  int m(Dep<T>*) { return 4; }
+  S& operator<<(const void*) { r += 1; return *this; }
+  S& operator<<(Dep<T>* b) { r += 10; return *this; }
+  S& operator<<(bool) { r += 100; return *this; }
+};
+int main() {
+  S<int> s;
+  Dep<int> d;
+  DepD<int> dd;
+  if (s(&d) != 2) return 50;
+  if (s.m(&d) != 4) return 51;
+  if (s.m(&dd) != 4) return 53;
+  s << &d;
+  if (s.r != 10) return 54;
+  Dep<char> dc;
+  s.r = 0;
+  s << &dc;
+  if (s.r != 1) return 55;
+  s.r = 0;
+  s << true;
+  if (s.r != 100) return 56;
+  return 42;
+}

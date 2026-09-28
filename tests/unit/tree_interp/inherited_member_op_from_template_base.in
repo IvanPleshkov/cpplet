@@ -1,0 +1,17 @@
+// #1515 — a member operator INHERITED from a class-template base
+// (D<char> : B<char>, B<C>::operator<<(int) / (double)): the resolver pins
+// the primary's member; the IR binder now finds the instance method cloned
+// from it in the receiver's BASE instance. Before, both calls bound the
+// first-declared overload (or a built-in shift — trap). clang 42.
+template<class C> struct B {
+  int r = 0;
+  B& operator<<(int) { r += 10; return *this; }
+  B& operator<<(double) { r += 100; return *this; }
+};
+template<class C> struct D : public B<C> { int k = 0; };
+int main() {
+  D<char> d;
+  d << 1;
+  d << 2.5;
+  return d.r == 110 ? 42 : 50;
+}

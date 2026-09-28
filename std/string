@@ -1222,11 +1222,10 @@ basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, basic
 // out through `os.write` ([ostream.unformatted]), so an embedded NUL is
 // written, never a terminator. `basic_ostream` is only forward-declared
 // here (<iosfwd>); the body is instantiated at the call, where the
-// caller's <ostream> has completed it. NOTE: cpplet's `basic_ostream`
-// members (`write` / `put` / `width` / `fill` / `flags`) are still
-// `throw 0;` stubs, so an insertion into a real `basic_ostream` still
-// terminates there; `std::cout` / `std::cerr` are cpplet's own
-// `__ostream` (std/iostream, #1515), whose inserters write directly.
+// caller's <ostream> has completed it. `std::cout` / `std::cerr` are
+// still cpplet's own `__ostream` (std/iostream, #1515), whose inserters
+// write directly; every real `basic_ostream` (an `ostringstream`, any
+// `std::ostream&`) comes through here.
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& __ostream_insert(basic_ostream<CharT, Traits>& os, const CharT* s, streamsize n) {
     using __os_t = basic_ostream<CharT, Traits>;

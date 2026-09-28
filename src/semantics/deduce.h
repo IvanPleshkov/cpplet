@@ -245,6 +245,21 @@ bool alias_decls_equivalent(const Node& a, const Node& b);
 NodePtr undecayed_string_literal_arg(const Node& arg,
                                       const Node& param_type);
 
+// What the function parameter type `param_type` of the function
+// template `template_decl` (its TemplateDecl node; null for a non-
+// template function) IS after alias expansion and reference collapsing
+// ([dcl.ref]/6; `LRef<T>&&` with `using LRef = X&` is `T&`): not a
+// reference, an lvalue reference, a FORWARDING reference
+// ([temp.deduct.call]/3 — an rvalue reference to a cv-unqualified type
+// parameter of THAT template, seen through aliases: `Id<T>&&`,
+// `RRef<T>&&`), a plain rvalue reference — which never binds an lvalue,
+// [dcl.init.ref]/5.4.4 — or Unknown (a shape the walk cannot read; no
+// caller refuses on it). The one test deduction's reference arm uses.
+enum class ReferenceParamKind { NotReference, LValue, RValue, Forwarding,
+                                Unknown };
+ReferenceParamKind reference_param_kind(const Node* template_decl,
+                                        const Node& param_type);
+
 // Try to deduce a SubstitutionMap for `template_decl` from the
 // argument list of a CallExpr. `call_args` is the `ArgList` child of
 // the CallExpr. `owned_storage` keeps the synthesised type subtrees

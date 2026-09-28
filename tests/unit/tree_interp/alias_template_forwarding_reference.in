@@ -1,0 +1,33 @@
+// w59-r3 (#1515) — [temp.deduct.call]/3: P = `Id<T>&&` with `template<
+// class X> using Id = X;` IS the forwarding reference `T&&` (an alias
+// template is transparent), so an lvalue deduces `T = S&` and binds;
+// `const T&&` is NOT one and an lvalue does not bind it; a member
+// template's `U&&` forwards, a class template's `T&&` member does not.
+template<class T> using Id = T;
+struct S { int v = 0; };
+template<class T> int al(Id<T>&& x) { x.v = 7; return 1; }
+template<class T> int h(const T&&) { return 1; }
+template<class T> int h(const T&) { return 3; }
+template<class T> struct W {
+  template<class U> int m(U&&) { return 1; }
+  int n(T&&) { return 2; }
+  int n(const T&) { return 3; }
+};
+template<class... Ts> int v(Ts&&... xs) { return (0 + ... + (xs.v = 1)); }
+int main() {
+  S s;
+  if (al(s) != 1) return 50;
+  if (s.v != 7) return 51;
+  if (al(S{}) != 1) return 52;
+  if (h(s) != 3) return 53;
+  W<S> w;
+  if (w.m(s) != 1) return 54;
+  if (w.n(s) != 3) return 55;
+  if (w.n(S{}) != 2) return 56;
+  S a, b;
+  if (v(a, b, S{}) != 3) return 57;
+  if (a.v != 1 || b.v != 1) return 58;
+  auto l = [](auto&& x) { x.v = 9; return 1; };
+  if (l(a) != 1 || a.v != 9) return 59;
+  return 42;
+}

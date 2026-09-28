@@ -1,0 +1,22 @@
+// #1515 — [over.match.oper]/3: a free operator TEMPLATE competes with a
+// member operator; the member wins only when no sequence is better
+// ([over.match.best]/2.5). "hi" binds the exact-match const char* template
+// over the member const void*, 'c' the char template over the member int
+// (and the char-specific template over the CharT one). clang 42; before,
+// every call bound the member (62).
+template<class C, class T> struct S {
+  int r = 0;
+  S& operator<<(const void*) { r += 1; return *this; }
+  S& operator<<(int) { r += 10; return *this; }
+};
+template<class T> S<char, T>& operator<<(S<char, T>& s, const char*) { s.r += 100; return s; }
+template<class C, class T> S<C, T>& operator<<(S<C, T>& s, C) { s.r += 1000; return s; }
+template<class T> S<char, T>& operator<<(S<char, T>& s, char) { s.r += 10000; return s; }
+int main() {
+  S<char, int> s;
+  s << "hi";
+  const char* p = "x";
+  s << p;
+  s << 'c';
+  return s.r == 10200 ? 42 : s.r % 100 + 50;
+}

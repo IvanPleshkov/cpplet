@@ -1,0 +1,26 @@
+// w59-r3 (#1515) — [dcl.typedef]/2 + [temp.arg]/9: an alias redeclared
+// with the defaulted trailing template argument written out names the
+// SAME type (`using ofstream = basic_ofstream<char>;` in <iosfwd>,
+// `basic_ofstream<char, char_traits<char>>` in <fstream>). The second
+// spelling used to become a second Declaration, `n::X` stayed unpinned
+// and `x << "s"` lowered a built-in shift (a trap).
+namespace n {
+template<class C> struct tr {};
+template<class T, class U = tr<T>> struct B;
+using X = B<char>;
+template<class T, class U> struct B { int v = 42; int f() { return v; } };
+template<class T, class U> int operator<<(B<T, U>& b, const char*) { return b.v + 1; }
+using X = B<char, tr<char>>;
+using Y = B<char, tr<char>>;
+using Y = B<char>;
+}
+int main() {
+  n::X x;
+  if (x.f() != 42) return 50;
+  if ((x << "s") != 43) return 51;
+  n::Y y;
+  if ((y << "t") != 43) return 52;
+  n::B<char> z;
+  if ((z << "u") != 43) return 53;
+  return 42;
+}

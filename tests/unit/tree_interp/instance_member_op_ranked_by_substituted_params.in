@@ -1,0 +1,27 @@
+template<class C> struct Tr {};
+template<class C, class T = Tr<C>> struct Buf { int k = 0; };
+template<class C, class T = Tr<C>> struct FB : Buf<C, T> { int j = 0; };
+template<class C, class T = Tr<C>> struct S {
+  int r = 0;
+  S& operator<<(const void*) { r += 1; return *this; }
+  S& operator<<(Buf<C, T>* b) { r += 10; return *this; }
+};
+template<class C, class T = Tr<C>> struct SS : S<C, T> { int q = 0; };
+template<class C, class T = Tr<C>> struct Src {
+  FB<C, T> fb;
+  FB<C, T>* rdbuf() { return &fb; }
+};
+int main() {
+  FB<char> fb;
+  S<char> s;
+  s << &fb;
+  if (s.r != 10) return 50 + s.r;
+  SS<char> ss;
+  ss << &fb;
+  if (ss.r != 10) return 60 + ss.r;
+  Src<char> src;
+  SS<char> s3;
+  s3 << src.rdbuf();
+  if (s3.r != 10) return 70 + s3.r;
+  return 42;
+}

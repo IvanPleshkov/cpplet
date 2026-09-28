@@ -88,15 +88,23 @@ public:
 
     using event_callback = void(*)(int, ios_base&, int);
 
-    fmtflags flags() const { throw 0; }
-    fmtflags flags(fmtflags) { throw 0; }
-    fmtflags setf(fmtflags) { throw 0; }
-    fmtflags setf(fmtflags, fmtflags) { throw 0; }
-    void unsetf(fmtflags) { throw 0; }
-    streamsize precision() const { throw 0; }
-    streamsize precision(streamsize) { throw 0; }
-    streamsize width() const { throw 0; }
-    streamsize width(streamsize) { throw 0; }
+    // [fmtflags.state] — the format state. [basic.ios.cons]/3 (`init`)
+    // sets `flags() == skipws | dec`, `width() == 0`,
+    // `precision() == 6`; the default member initialisers below are
+    // those values, so an `ios_base` is never observed uninitialised.
+    fmtflags flags() const { return flags_; }
+    fmtflags flags(fmtflags f) { fmtflags old = flags_; flags_ = f; return old; }
+    fmtflags setf(fmtflags f) { fmtflags old = flags_; flags_ = flags_ | f; return old; }
+    fmtflags setf(fmtflags f, fmtflags mask) {
+        fmtflags old = flags_;
+        flags_ = (flags_ & ~mask) | (f & mask);
+        return old;
+    }
+    void unsetf(fmtflags mask) { flags_ = flags_ & ~mask; }
+    streamsize precision() const { return precision_; }
+    streamsize precision(streamsize p) { streamsize old = precision_; precision_ = p; return old; }
+    streamsize width() const { return width_; }
+    streamsize width(streamsize w) { streamsize old = width_; width_ = w; return old; }
     locale imbue(const locale&);
     locale getloc() const;
     static int xalloc() { throw 0; }
@@ -111,6 +119,10 @@ public:
 
 protected:
     ios_base() = default;
+
+    fmtflags flags_ = skipws | dec;
+    streamsize precision_ = 6;
+    streamsize width_ = 0;
 };
 
 // https://en.cppreference.com/w/cpp/io/ios_base/failure
@@ -172,47 +184,360 @@ public:
     using pos_type = typename Traits::pos_type;
     using off_type = typename Traits::off_type;
 
-    explicit operator bool() const { throw 0; }
-    bool operator!() const { throw 0; }
-    iostate rdstate() const { throw 0; }
-    void clear(iostate = goodbit) { throw 0; }
-    void setstate(iostate state) { throw 0; }
-    bool good() const { throw 0; }
-    bool eof() const { throw 0; }
-    bool fail() const { throw 0; }
-    bool bad() const { throw 0; }
-    iostate exceptions() const { throw 0; }
-    void exceptions(iostate) { throw 0; }
+    // [iostate.flags]
+    explicit operator bool() const { return !fail(); }
+    bool operator!() const { return fail(); }
+    iostate rdstate() const { return state_; }
+    // [iostate.flags]/4 — a stream with no buffer is always `bad`, and
+    // a bit that is also set in `exceptions()` throws `failure`.
+    void clear(iostate state = goodbit) {
+        if (sb_) state_ = state;
+        else     state_ = state | badbit;
+        if ((state_ & except_) != 0)
+            throw ios_base::failure("ios_base::clear: stream error");
+    }
+    void setstate(iostate state) { clear(rdstate() | state); }
+    bool good() const { return state_ == goodbit; }
+    bool eof() const { return (state_ & eofbit) != 0; }
+    bool fail() const { return (state_ & (failbit | badbit)) != 0; }
+    bool bad() const { return (state_ & badbit) != 0; }
+    iostate exceptions() const { return except_; }
+    void exceptions(iostate except) { except_ = except; clear(rdstate()); }
     // [basic.ios.cons]/1 — the stream-buffer constructor performs
-    // `init(sb)`. Only the part of that state cpplet's `basic_ios`
-    // can hold is recorded: the associated stream buffer. The format
-    // / iostate accessors below stay `throw 0;` stubs until the rest
-    // of the state exists — nothing here may answer them from a
-    // half-filled object.
-    basic_ios(basic_streambuf<CharT, Traits>* sb) : sb_(sb) {}
-    basic_ios() : sb_(nullptr) {}
+    // `init(sb)` (Table [tab:basic.ios.cons]): `rdbuf() == sb`,
+    // `tie() == nullptr`, `rdstate() == (sb ? goodbit : badbit)`,
+    // `exceptions() == goodbit`, `fill() == widen(' ')`, and the
+    // `ios_base` format state `flags() == skipws | dec`,
+    // `width() == 0`, `precision() == 6`.
+    explicit basic_ios(basic_streambuf<CharT, Traits>* sb) { init(sb); }
     virtual ~basic_ios() {}
-    basic_ostream<CharT, Traits>* tie() const { throw 0; }
-    basic_ostream<CharT, Traits>* tie(basic_ostream<CharT, Traits>*) { throw 0; }
-    basic_streambuf<CharT, Traits>* rdbuf() const { throw 0; }
-    basic_streambuf<CharT, Traits>* rdbuf(basic_streambuf<CharT, Traits>*) { throw 0; }
-    basic_ios& copyfmt(const basic_ios&) { throw 0; }
-    char_type fill() const { throw 0; }
-    char_type fill(char_type) { throw 0; }
+    basic_ostream<CharT, Traits>* tie() const { return tie_; }
+    basic_ostream<CharT, Traits>* tie(basic_ostream<CharT, Traits>* s) {
+        basic_ostream<CharT, Traits>* old = tie_;
+        tie_ = s;
+        return old;
+    }
+    basic_streambuf<CharT, Traits>* rdbuf() const { return sb_; }
+    basic_streambuf<CharT, Traits>* rdbuf(basic_streambuf<CharT, Traits>* sb) {
+        basic_streambuf<CharT, Traits>* old = sb_;
+        sb_ = sb;
+        clear();
+        return old;
+    }
+    // [basic.ios.members]/12 — the format state, `tie()` and `fill()`
+    // (never the iostate or the buffer); `exceptions()` last.
+    basic_ios& copyfmt(const basic_ios& rhs) {
+        if (this == &rhs) return *this;
+        this->flags_ = rhs.flags_;
+        this->width_ = rhs.width_;
+        this->precision_ = rhs.precision_;
+        tie_ = rhs.tie_;
+        fill_ = rhs.fill_;
+        exceptions(rhs.except_);
+        return *this;
+    }
+    char_type fill() const { return fill_; }
+    char_type fill(char_type ch) { char_type old = fill_; fill_ = ch; return old; }
     locale imbue(const locale&);
-    char narrow(char_type, char) const { throw 0; }
-    char_type widen(char) const { throw 0; }
+    // No locale facets: the "C" locale's `ctype` maps the basic
+    // character set to itself.
+    char narrow(char_type c, char) const { return static_cast<char>(c); }
+    char_type widen(char c) const { return static_cast<char_type>(c); }
 
 protected:
-    // The stream buffer handed to the `basic_ios(sb)` constructor.
-    // `rdbuf()` above still throws: for a class derived from
-    // `basic_ostream` / `basic_istream` the virtual `basic_ios`
-    // subobject is initialised by the MOST-DERIVED constructor
-    // ([class.base.init]/13), which cpplet's `basic_?fstream` /
-    // `basic_?stringstream` do not do yet, so this member would be
-    // null there and `rdbuf()` would answer a wrong pointer instead
-    // of an honest "not implemented".
+    // [basic.ios.cons]/2 — the default constructor leaves the object
+    // for the derived stream's `init(sb)`. It still records "no
+    // buffer" (a `bad` stream), so a most-derived class that never
+    // calls `init` gets a loudly `bad` stream, never a garbage buffer.
+    basic_ios() { init(nullptr); }
+    void init(basic_streambuf<CharT, Traits>* sb) {
+        sb_ = sb;
+        tie_ = nullptr;
+        except_ = goodbit;
+        if (sb) state_ = goodbit;
+        else    state_ = badbit;
+        fill_ = widen(' ');
+        this->flags_ = skipws | dec;
+        this->width_ = 0;
+        this->precision_ = 6;
+    }
+
     basic_streambuf<CharT, Traits>* sb_;
+    basic_ostream<CharT, Traits>* tie_;
+    iostate state_;
+    iostate except_;
+    char_type fill_;
 };
+
+// -----------------------------------------------------------------------------
+// Number-to-characters helpers (the "C" locale `num_put` stage 1 / 2).
+// cpplet has no host `snprintf`; these write into a caller buffer and
+// return the length. They serve BOTH `basic_ostream` (std/ostream) and
+// cpplet's own `__ostream` (std/iostream, #1515) — one formatter, so the two
+// streams print the same bytes. They live here because <iostream> must
+// not include <ostream> yet (see std/iostream).
+// -----------------------------------------------------------------------------
+
+// Unsigned magnitude in base 8 / 10 / 16 (digits only, no prefix).
+inline int __format_uint_base(unsigned long long v, int base, bool upper, char* out) {
+    char tmp[72];
+    int n = 0;
+    const char* digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    if (v == 0) {
+        tmp[n++] = '0';
+    } else {
+        while (v) {
+            tmp[n++] = digits[v % static_cast<unsigned long long>(base)];
+            v /= static_cast<unsigned long long>(base);
+        }
+    }
+    int len = 0;
+    while (n > 0) out[len++] = tmp[--n];
+    return len;
+}
+
+// `unsigned → decimal char[]`.
+inline int __format_uint(unsigned long long v, char* out) {
+    return __format_uint_base(v, 10, false, out);
+}
+
+// `int → decimal char[]`; a negative value gets a leading `-`. The
+// magnitude of the minimum value is computed as `-(v + 1) + 1` so it
+// never overflows.
+inline int __format_int(long long v, char* out) {
+    bool neg = (v < 0);
+    unsigned long long u;
+    if (neg) {
+        u = static_cast<unsigned long long>(-(v + 1));
+        u = u + 1;
+    } else {
+        u = static_cast<unsigned long long>(v);
+    }
+    int len = 0;
+    if (neg) out[len++] = '-';
+    len += __format_uint(u, out + len);
+    return len;
+}
+
+// `double → char[]` for the DEFAULT float format (no `fixed` /
+// `scientific`, default precision 6): the integer part plus up to six
+// fractional digits, trailing zeros trimmed; `nan` / `inf` / `-inf`.
+// NOTE: this is not `%g` (it never switches to an exponent and counts
+// six FRACTIONAL, not significant, digits) — a pre-existing deviation
+// that hundreds of goldens pin; kept byte-identical by #1515, filed
+// separately. Every other float format goes through `__format_float`.
+inline int __format_double(double v, char* out) {
+    int len = 0;
+    if (v != v) {
+        out[len++] = 'n'; out[len++] = 'a'; out[len++] = 'n';
+        return len;
+    }
+    if (v > 1.0e308) {
+        out[len++] = 'i'; out[len++] = 'n'; out[len++] = 'f';
+        return len;
+    }
+    if (v < -1.0e308) {
+        out[len++] = '-'; out[len++] = 'i'; out[len++] = 'n'; out[len++] = 'f';
+        return len;
+    }
+    if (v < 0.0) {
+        out[len++] = '-';
+        v = -v;
+    }
+    long long whole = static_cast<long long>(v);
+    double frac = v - static_cast<double>(whole);
+    len += __format_uint(static_cast<unsigned long long>(whole), out + len);
+    char fbuf[8];
+    int fn = 0;
+    int j = 0;
+    while (j < 6) {
+        frac = frac * 10.0;
+        int digit = static_cast<int>(frac);
+        if (digit < 0) digit = 0;
+        if (digit > 9) digit = 9;
+        fbuf[fn] = static_cast<char>('0' + digit);
+        fn = fn + 1;
+        frac = frac - digit;
+        j = j + 1;
+    }
+    while (fn > 0 && fbuf[fn - 1] == '0') { fn = fn - 1; }
+    if (fn > 0) {
+        out[len++] = '.';
+        int k = 0;
+        while (k < fn) { out[len++] = fbuf[k]; k = k + 1; }
+    }
+    return len;
+}
+
+// The `nd` (1..17) leading significant decimal digits of `v > 0`,
+// rounded, into `digs`; returns the decimal exponent of the first
+// digit (v ≈ 0.d1d2… × 10^(exp+1)).
+inline int __float_sig_digits(double v, int nd, char* digs) {
+    int exp10 = 0;
+    while (v >= 10.0) { v = v / 10.0; exp10 = exp10 + 1; }
+    while (v < 1.0)   { v = v * 10.0; exp10 = exp10 - 1; }
+    double scale = 1.0;
+    int i = 1;
+    while (i < nd) { scale = scale * 10.0; i = i + 1; }
+    unsigned long long m = static_cast<unsigned long long>(v * scale + 0.5);
+    unsigned long long lim = static_cast<unsigned long long>(scale * 10.0 + 0.5);
+    if (m >= lim) { m = m / 10; exp10 = exp10 + 1; }
+    i = nd - 1;
+    while (i >= 0) {
+        digs[i] = static_cast<char>('0' + static_cast<int>(m % 10));
+        m = m / 10;
+        i = i - 1;
+    }
+    return exp10;
+}
+
+// [facet.num.put.virtuals] stage 1 for a floating value under an
+// explicit `floatfield` or a non-default precision: `%.Pf` (`fixed`),
+// `%.Pe` (`scientific`) or `%.Pg` (neither), with `showpoint`,
+// `showpos` and `uppercase`. At most 17 significant digits are
+// exact; further requested digits print as `0`. `hexfloat` is not
+// implemented (the caller keeps the default format for it).
+inline int __format_float(double v, int prec, bool fixed, bool sci,
+                          bool showpoint, bool showpos, bool upper, char* out) {
+    int len = 0;
+    bool neg = v < 0.0 || (v == 0.0 && 1.0 / v < 0.0);
+    if (v != v) {
+        if (upper) { out[len++] = 'N'; out[len++] = 'A'; out[len++] = 'N'; }
+        else       { out[len++] = 'n'; out[len++] = 'a'; out[len++] = 'n'; }
+        return len;
+    }
+    if (neg) { out[len++] = '-'; v = -v; }
+    else if (showpos) out[len++] = '+';
+    if (v > 1.7976931348623157e308) {
+        if (upper) { out[len++] = 'I'; out[len++] = 'N'; out[len++] = 'F'; }
+        else       { out[len++] = 'i'; out[len++] = 'n'; out[len++] = 'f'; }
+        return len;
+    }
+    if (prec < 0) prec = 6;
+    char digs[20];
+    if (!fixed && !sci) {
+        // %g: P significant digits (P == 0 means 1).
+        int P = prec == 0 ? 1 : prec;
+        int nd = P > 17 ? 17 : P;
+        int X = 0;
+        if (v != 0.0) X = __float_sig_digits(v, nd, digs);
+        else { int k = 0; while (k < nd) { digs[k] = '0'; k = k + 1; } }
+        char body[400];
+        int bl = 0;
+        int dot = -1;
+        if (P > X && X >= -4) {
+            // fixed with P - 1 - X fractional digits
+            int fracd = P - 1 - X;
+            if (X >= 0) {
+                int k = 0;
+                while (k <= X) { body[bl++] = k < nd ? digs[k] : '0'; k = k + 1; }
+            } else {
+                body[bl++] = '0';
+            }
+            if (fracd > 0) {
+                dot = bl;
+                body[bl++] = '.';
+                int k = 0;
+                while (k < fracd) {
+                    int di = X + 1 + k;
+                    if (di < 0) body[bl++] = '0';
+                    else body[bl++] = di < nd ? digs[di] : '0';
+                    k = k + 1;
+                }
+            }
+            if (!showpoint && dot >= 0) {
+                while (bl > dot + 1 && body[bl - 1] == '0') bl = bl - 1;
+                if (bl == dot + 1) bl = dot;
+            } else if (showpoint && dot < 0) {
+                body[bl++] = '.';
+            }
+            int k = 0;
+            while (k < bl) { out[len++] = body[k]; k = k + 1; }
+            return len;
+        }
+        // exponent form with P - 1 fractional digits
+        body[bl++] = digs[0];
+        if (P > 1) {
+            dot = bl;
+            body[bl++] = '.';
+            int k = 1;
+            while (k < P) { body[bl++] = k < nd ? digs[k] : '0'; k = k + 1; }
+        }
+        if (!showpoint && dot >= 0) {
+            while (bl > dot + 1 && body[bl - 1] == '0') bl = bl - 1;
+            if (bl == dot + 1) bl = dot;
+        } else if (showpoint && dot < 0) {
+            body[bl++] = '.';
+        }
+        int k = 0;
+        while (k < bl) { out[len++] = body[k]; k = k + 1; }
+        out[len++] = upper ? 'E' : 'e';
+        if (X < 0) { out[len++] = '-'; X = -X; } else out[len++] = '+';
+        if (X < 10) out[len++] = '0';
+        len += __format_uint(static_cast<unsigned long long>(X), out + len);
+        return len;
+    }
+    if (sci) {
+        int nd = prec + 1 > 17 ? 17 : prec + 1;
+        int X = 0;
+        if (v != 0.0) X = __float_sig_digits(v, nd, digs);
+        else { int k = 0; while (k < nd) { digs[k] = '0'; k = k + 1; } }
+        out[len++] = digs[0];
+        if (prec > 0 || showpoint) out[len++] = '.';
+        int k = 1;
+        while (k <= prec) { out[len++] = k < nd ? digs[k] : '0'; k = k + 1; }
+        out[len++] = upper ? 'E' : 'e';
+        if (X < 0) { out[len++] = '-'; X = -X; } else out[len++] = '+';
+        if (X < 10) out[len++] = '0';
+        len += __format_uint(static_cast<unsigned long long>(X), out + len);
+        return len;
+    }
+    // fixed: integer digits then `prec` fractional digits, rounded at
+    // the last one.
+    int X = 0;
+    if (v != 0.0) {
+        double t = v;
+        while (t >= 10.0) { t = t / 10.0; X = X + 1; }
+        while (t < 1.0)   { t = t * 10.0; X = X - 1; }
+    }
+    int total = X + 1 + prec;        // significant digits requested
+    if (v == 0.0 || total <= 0) {
+        // Rounds to zero, or to one unit in the last place.
+        bool up = false;
+        if (v != 0.0 && total == 0) {
+            double half = 0.5;
+            int k = 0;
+            while (k < prec) { half = half / 10.0; k = k + 1; }
+            up = v >= half;
+        }
+        out[len++] = (up && prec == 0) ? '1' : '0';
+        if (prec > 0 || showpoint) out[len++] = '.';
+        int k = 0;
+        while (k < prec) {
+            out[len++] = (up && k == prec - 1) ? '1' : '0';
+            k = k + 1;
+        }
+        return len;
+    }
+    int nd = total > 17 ? 17 : total;
+    int X2 = __float_sig_digits(v, nd, digs);
+    if (X2 != X) {                   // rounding carried into a new digit
+        X = X2;
+        total = X + 1 + prec;
+        if (total < nd) nd = total;
+    }
+    int k = 0;
+    if (X < 0) out[len++] = '0';
+    while (k <= X) { out[len++] = k < nd ? digs[k] : '0'; k = k + 1; }
+    if (prec > 0 || showpoint) out[len++] = '.';
+    k = 0;
+    while (k < prec) {
+        int di = X + 1 + k;
+        if (di < 0) out[len++] = '0';
+        else out[len++] = di < nd ? digs[di] : '0';
+        k = k + 1;
+    }
+    return len;
+}
 
 }  // namespace std

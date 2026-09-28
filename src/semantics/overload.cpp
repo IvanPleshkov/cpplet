@@ -3795,6 +3795,26 @@ int rank_template_candidate(const Declaration& cand,
         const Node& pd = *param_decls[param_i];
         if (pd.children.empty()) return kRankIncompat;
         const Node& pattern = *pd.children[0];
+        // #1943 / #1515 — [dcl.init.ref]/5.4.4: an rvalue reference
+        // never binds an lvalue, so a parameter declared `X&&` whose
+        // `X` is not a bare template parameter (not a forwarding
+        // reference, [temp.deduct.call]/3) makes the candidate NOT
+        // VIABLE for an lvalue argument. `conversion_rank` only
+        // charges the pair a penalty, which let the [ostream.rvalue]
+        // inserter `operator<<(basic_ostream<C, T>&&, const U&)` win
+        // `os << x` for an lvalue `os`, materialising a copy of the
+        // stream. A forwarding reference keeps the old path (the
+        // deduction already collapsed it for an lvalue); the test is
+        // deduction's own `reference_param_kind` (w59-r3/r4), which
+        // sees through aliases and reference collapsing (`Id<T>&&` is
+        // forwarding, `LRef<T>&&` with `using LRef = X&` is `T&` and
+        // binds the lvalue) and refuses `const T&&` and an enclosing
+        // class's `T&&`.
+        if (reference_param_kind(&template_decl, pattern)
+                == ReferenceParamKind::RValue
+            && value_category::is_lvalue_expr_shape(*args[arg_i])) {
+            return kRankIncompat;
+        }
 
         SubstitutionResult sub = substitute(pattern, out_mapping, out_pack_mapping);
         if (!sub.ok || !sub.tree) return kRankIncompat;
@@ -7320,12 +7340,19 @@ const Declaration* try_member_operator(SymbolTable& st,
         // declarator are looked up in its class), not anything visible
         // at the operator. Retry from the function's scope, once, on
         // the first hop only (later hops already look up from the
-        // alias's own scope).
+        // alias's own scope). #1515 — the same holds for a NAMESPACE
+        // function: `namespace n { S<char>& h(S<char>&); }` spells its
+        // return type from inside `n`, so `n::h(s) << 2.5` (and every
+        // `os << "s" << 2.5` whose first step is std's free
+        // `operator<<` template) found no class at the operator and
+        // silently lowered a built-in shift.
         if (!class_d && hop == 0 && args[0]->resolved_decl
             && args[0]->resolved_decl->kind == DeclKind::Function
             && args[0]->resolved_decl->owning_scope
-            && args[0]->resolved_decl->owning_scope->kind
-                   == ScopeKind::Class) {
+            && (args[0]->resolved_decl->owning_scope->kind
+                    == ScopeKind::Class
+                || args[0]->resolved_decl->owning_scope->kind
+                    == ScopeKind::Namespace)) {
             LookupRequest member_req = class_req;
             member_req.from_scope =
                 const_cast<Scope*>(args[0]->resolved_decl->owning_scope);
@@ -7412,6 +7439,51 @@ const Declaration* try_member_operator(SymbolTable& st,
     // ([class.member.lookup]). CB-167: `D : Base` with `Base::
     // operator==` and no `D::operator==` must still dispatch the base
     // operator instead of degrading to a default struct compare.
+    // w59-r2 (#1515) — a class-template INSTANCE records each base
+    // whose specifier names a template (`struct SS<C> : S<C>`) as that
+    // template's PRIMARY (scope_builder's CB-211 approximation), so a
+    // walk from the instance continued among the primary's members,
+    // whose parameter types are still dependent. Its own ClassDecl
+    // carries the SUBSTITUTED base specifier (`S<char>`): name the
+    // base instance through it, and keep the recorded base when that
+    // does not resolve. A primary's own walk is unchanged (its
+    // specifiers are dependent).
+    auto member_walk_bases = [&](const Declaration* cd) {
+        std::vector<const Declaration*> out(cd->bases.begin(),
+                                            cd->bases.end());
+        if (cd->template_decl_node || !cd->ast_node
+            || cd->ast_node->kind != NodeKind::ClassDecl) {
+            return out;
+        }
+        std::vector<const Node*> specs;
+        for (const auto& c : cd->ast_node->children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::BaseSpec) {
+                specs.push_back(c.get());
+            } else if (c->kind == NodeKind::BaseSpecList) {
+                for (const auto& bs : c->children) {
+                    if (bs && bs->kind == NodeKind::BaseSpec) {
+                        specs.push_back(bs.get());
+                    }
+                }
+            }
+        }
+        if (specs.size() != out.size()) return out;
+        const Scope* inner = class_scope_of(cd);
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            if (!out[i] || !out[i]->template_decl_node) continue;
+            const Node* spec = specs[i];
+            if (spec->children.empty() || !spec->children[0]) continue;
+            const Declaration* inst = class_decl_for_type(
+                *spec->children[0], st, inner ? inner : cd->introduced_scope,
+                registry);
+            if (inst && inst != cd && !inst->template_decl_node
+                && inst->introduced_scope) {
+                out[i] = inst;
+            }
+        }
+        return out;
+    };
     auto collect_member_fns =
         [&](const Declaration* root,
             std::vector<const Declaration*>& out) {
@@ -7432,7 +7504,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                         }
                     }
                 }
-                for (Declaration* b : cd->bases) {
+                for (const Declaration* b : member_walk_bases(cd)) {
                     if (b && visited.insert(b).second) next.push_back(b);
                 }
             }
@@ -7592,9 +7664,19 @@ const Declaration* try_member_operator(SymbolTable& st,
     // substituted (`int`) parameter types. Do the same here, but ONLY on
     // the path where the primary produced no candidate at all: a set the
     // picker could rank stays ranked by it, so no settled pick moves.
+    //
+    // w59-r2 (#1515) — and on EVERY path when the receiver is a
+    // class-template instance: the primary scores a member whose
+    // parameter is spelled in the class's own parameters (`S<C>::
+    // operator<<(Buf<C>*)`) against a DEPENDENT type — incompatible —
+    // so a viable but worse member (`operator<<(const void*)`) won
+    // alone: `os << in.rdbuf()` printed the buffer's ADDRESS
+    // ([over.match.funcs]/1: the candidates are the members of the
+    // receiver's class, i.e. of the specialization). One rule: rank
+    // the instance's members, whose parameter types are substituted;
+    // the primary's pick stands only when the instance ranks nothing.
     const Declaration* retry_root = tid_inst ? tid_inst : registry_inst;
-    if (!pick.concrete && !pick.template_decl
-        && retry_root && retry_root != class_d) {
+    if (retry_root && retry_root != class_d) {
         std::vector<const Declaration*> from_inst;
         collect_member_fns(retry_root, from_inst);
         if (!from_inst.empty()) {
@@ -7616,7 +7698,29 @@ const Declaration* try_member_operator(SymbolTable& st,
                     inst_pick = pick_best(narrowed, explicit_args, st, scope, nullptr, registry);
                 }
             }
-            if (inst_pick.concrete || inst_pick.template_decl) {
+            const bool primary_ranked = pick.concrete || pick.template_decl;
+            if (primary_ranked) {
+                // w59-r2 — the primary DID rank a winner: keep pinning a
+                // PRIMARY declaration (every downstream consumer —
+                // `auto` deduction from its return type, the IR binder's
+                // clone-by-position mapping — reads that pin), but the
+                // one whose instance CLONE won with substituted types.
+                // The clone keeps its declaration's source position.
+                if (inst_pick.concrete && pick.concrete
+                    && inst_pick.concrete->ast_node) {
+                    const SourceLocation& il =
+                        inst_pick.concrete->ast_node->start_loc;
+                    for (const Declaration* d : member_fns) {
+                        if (d->is_template || !d->ast_node) continue;
+                        const SourceLocation& dl = d->ast_node->start_loc;
+                        if (dl.offset == il.offset && dl.line == il.line
+                            && dl.column == il.column) {
+                            pick.concrete = d;
+                            break;
+                        }
+                    }
+                }
+            } else if (inst_pick.concrete || inst_pick.template_decl) {
                 pick = std::move(inst_pick);
                 // The winner came out of the instance, so the outer
                 // binding below has to name that instance too.
@@ -7660,15 +7764,101 @@ const Declaration* try_member_operator(SymbolTable& st,
 // without losing on any. Every shape where the two tie still resolves
 // to the member, as before.
 //
-// Deliberately conservative in three more places: unary operators
-// (no explicit argument to differ on), template members, and free
-// winners that are themselves templates all keep the member pick.
+// Deliberately conservative in two more places: unary operators (no
+// explicit argument to differ on) and template members keep the member
+// pick. A free operator TEMPLATE competes since #1515.
+// w59-r2 — see the receiver-slot rule in `better_free_operator`. True
+// when `member` is INHERITED by the receiver `recv` (the receiver's own
+// class is not the member's class, nor a specialization of the
+// member's class template) and the free candidate's first parameter
+// type `p0` names the member's class — or, for a class-template
+// member, a specialization of that same template. The member is the
+// declaration `try_member_operator` pinned, which for a class template
+// is the PRIMARY's; the free parameter is compared by its template.
+static bool free_param_names_inherited_member_class(
+        const Declaration& member, const Node* p0, const Node& recv,
+        SymbolTable& st, const Scope* scope) {
+    const Declaration* mcls =
+        member.owning_scope && member.owning_scope->kind == ScopeKind::Class
+            ? member.owning_scope->owning_decl
+            : nullptr;
+    if (!mcls || !p0) return false;
+    auto peel = [](const Node* n) {
+        while (n && (n->kind == NodeKind::ReferenceType
+                     || n->kind == NodeKind::QualifiedType)
+               && !n->children.empty() && n->children[0]) {
+            n = n->children[0].get();
+        }
+        return n;
+    };
+    // The class (template) a type node names: a TemplateId's primary,
+    // or a class name's own declaration.
+    auto class_of = [](const Node* t) -> const Declaration* {
+        if (!t) return nullptr;
+        if (t->kind == NodeKind::TemplateId && !t->children.empty()
+            && t->children[0]) {
+            return class_template_primary(*t->children[0]);
+        }
+        if (t->kind == NodeKind::NameRef
+            || t->kind == NodeKind::QualifiedName) {
+            const Node* leaf = t;
+            if (t->kind == NodeKind::QualifiedName && !t->children.empty()) {
+                leaf = t->children.back().get();
+            }
+            return leaf ? leaf->resolved_decl : nullptr;
+        }
+        return nullptr;
+    };
+    // `inst` is `tmpl` itself or one of its INSTANCES — filed in the
+    // primary's owning scope under its key `[ns::]Name<args>` (the
+    // bucket `try_member_operator`'s `tid_inst` probe reads).
+    auto same_class_or_instance = [](const Declaration* inst,
+                                     const Declaration* tmpl) {
+        if (!inst || !tmpl) return false;
+        if (inst == tmpl) return true;
+        if (!tmpl->template_decl_node || inst->template_decl_node
+            || inst->owning_scope != tmpl->owning_scope) {
+            return false;
+        }
+        std::string_view n = inst->name;
+        const std::size_t lt = n.find('<');
+        if (lt == std::string_view::npos) return false;
+        n = n.substr(0, lt);
+        const std::size_t colons = n.rfind("::");
+        if (colons != std::string_view::npos) n = n.substr(colons + 2);
+        return n == tmpl->name;
+    };
+    const Declaration* fcls = class_of(peel(p0));
+    if (!fcls
+        || !(same_class_or_instance(mcls, fcls)
+             || same_class_or_instance(fcls, mcls))) {
+        return false;
+    }
+    NodePtr rt = infer_type(recv, st, scope);
+    if (!rt) return false;
+    // The receiver's own class: its instance through the one type ->
+    // class resolver (alias pins, instance keys), else what its
+    // peeled spelling names.
+    const Declaration* rcls = nullptr;
+    if (const Node* rp = peel(rt.get())) {
+        rcls = class_decl_for_type(*rp, st, scope, nullptr);
+        if (!rcls) {
+            rcls = class_of(
+                peel(peel_type_alias_chain(rp, st, scope, nullptr)));
+        }
+    }
+    // Unknown receiver class, or the member's own class: not inherited.
+    if (!rcls) return false;
+    return !(rcls == mcls || same_class_or_instance(mcls, rcls));
+}
+
 const Declaration* better_free_operator(SymbolTable& st,
                                          const Declaration& member,
                                          const std::vector<const Node*>& args,
                                          const Scope* scope,
                                          std::string_view name,
-                                         const InstanceRegistry* registry) {
+                                         InstanceRegistry& registry,
+                                         Diagnostics& diagnostics) {
     if (args.size() < 2) return nullptr;
     if (member.is_template) return nullptr;
 
@@ -7699,7 +7889,7 @@ const Declaration* better_free_operator(SymbolTable& st,
             }),
         functions.end());
     if (adl_allowed(res)) {
-        auto assoc = associated_entities(args, st, scope, registry);
+        auto assoc = associated_entities(args, st, scope, &registry);
         auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
@@ -7708,24 +7898,103 @@ const Declaration* better_free_operator(SymbolTable& st,
     }
     if (functions.empty()) return nullptr;
 
-    PickResult pick = pick_best(functions, args, st, scope, nullptr, registry);
-    if (!pick.concrete) return nullptr;
+    PickResult pick = pick_best(functions, args, st, scope, nullptr, &registry);
     std::vector<int> free_ranks;
-    if (rank_args_vec(*pick.concrete, args, st, scope, &free_ranks)
-            == kRankIncompat) {
+    if (pick.concrete) {
+        if (rank_args_vec(*pick.concrete, args, st, scope, &free_ranks)
+                == kRankIncompat) {
+            return nullptr;
+        }
+    } else if (pick.template_decl) {
+        // #1515 — a free operator TEMPLATE is a candidate like any
+        // other ([over.match.oper]/3): its specialisation is ranked by
+        // the same per-argument sequences, with the arguments it
+        // deduced. `os << "hi"` on a `basic_ostream` must pick the
+        // exact-match `operator<<(basic_ostream<char, Tr>&, const
+        // char*)` over the member `operator<<(const void*)`, and
+        // `os << 'c'` the `char` template over the member
+        // `operator<<(int)` — [over.match.best]/2.5 prefers the
+        // non-template only when neither sequence is better, which is
+        // the `strictly_better` test below.
+        SubstitutionMap mapping;
+        SubstitutionPackMap pack_mapping;
+        std::vector<NodePtr> storage;
+        if (rank_template_candidate(*pick.template_decl, args, st, scope,
+                                    nullptr, mapping, pack_mapping, storage,
+                                    &free_ranks) == kRankIncompat) {
+            return nullptr;
+        }
+    } else {
         return nullptr;
     }
     if (free_ranks.size() != args.size()) return nullptr;
+    // [over.match.viable]/4 + [dcl.init.ref]/5.4 — an rvalue reference
+    // parameter does not bind an lvalue receiver. The rankers charge
+    // that pair a penalty rather than refusing it (#1943), so without
+    // this check the [ostream.rvalue] inserter
+    // `operator<<(basic_ostream<C, T>&&, const U&)` "beat" the member
+    // manipulator inserter for `std::cout << std::boolalpha` (its
+    // `const U&` binds the function exactly, the member needs a
+    // function-to-pointer conversion) and recursed forever. A
+    // forwarding reference, and a parameter that COLLAPSES to an
+    // lvalue reference (deduction's `reference_param_kind`,
+    // w59-r3) is not refused.
+    const Node* p0 = nullptr;
+    {
+        const Node* fn_ast = nullptr;
+        if (pick.concrete) {
+            fn_ast = pick.concrete->ast_node;
+        } else if (pick.template_decl->template_decl_node) {
+            fn_ast = template_wrapped_decl(*pick.template_decl->template_decl_node);
+        }
+        if (fn_ast && fn_ast->children.size() >= 3 && fn_ast->children[2]
+            && fn_ast->children[2]->kind == NodeKind::ParamList) {
+            for (const auto& pd : fn_ast->children[2]->children) {
+                if (pd && pd->kind == NodeKind::ParamDecl) {
+                    if (!pd->children.empty()) p0 = pd->children[0].get();
+                    break;
+                }
+            }
+        }
+        if (p0
+            && reference_param_kind(
+                   pick.concrete ? nullptr
+                                 : pick.template_decl->template_decl_node,
+                   *p0) == ReferenceParamKind::RValue
+            && args[0] && value_category::is_lvalue_expr_shape(*args[0])) {
+            return nullptr;
+        }
+    }
     // Receiver slot: anything beyond a cv/reference adjustment means
     // the free candidate is (at best) no better than the member there,
-    // and the member's own object-argument sequence is unknown to us.
-    if (free_ranks[0] > kRankCvAdjust) return nullptr;
+    // and the member's own object-argument sequence is unknown to us —
+    // except for an INHERITED member (w59-r2, [over.match.funcs]/5):
+    // when the receiver's class is not the member's class, the
+    // member's implicit object parameter binds it through a
+    // derived-to-base conversion too, and when the free operator's
+    // first parameter names that SAME class (template), the two
+    // receiver sequences are the same conversion — indistinguishable
+    // ([over.ics.rank]/4.4 orders only conversions to DIFFERENT
+    // bases). `ostringstream os; os << "x"` then picks the exact-match
+    // `operator<<(basic_ostream<char, Tr>&, const char*)` over the
+    // inherited member `operator<<(const void*)`, as it does through a
+    // `basic_ostream&`.
+    if (free_ranks[0] > kRankCvAdjust
+        && !(free_ranks[0] <= kRankConversion
+             && free_param_names_inherited_member_class(
+                    member, p0, *args[0], st, scope))) {
+        return nullptr;
+    }
     bool strictly_better = false;
     for (std::size_t i = 1; i < free_ranks.size(); ++i) {
         if (free_ranks[i] > member_ranks[i - 1]) return nullptr;
         if (free_ranks[i] < member_ranks[i - 1]) strictly_better = true;
     }
-    return strictly_better ? pick.concrete : nullptr;
+    if (!strictly_better) return nullptr;
+    if (pick.concrete) return pick.concrete;
+    const Declaration* instance = materialise_pick(pick, st, registry, diagnostics);
+    operand_type_memo_invalidate();
+    return instance;
 }
 
 // Resolve an operator-shaped node (BinaryOp / UnaryOp /
@@ -7753,7 +8022,8 @@ void resolve_operator(SymbolTable& st,
     operand_type_memo_invalidate();
     if (m) {
         const Declaration* freer =
-            better_free_operator(st, *m, args, scope, name, &registry);
+            better_free_operator(st, *m, args, scope, name, registry,
+                                 diagnostics);
         op_node.resolved_decl = freer ? freer : m;
         // An in-order candidate beats any reversed one; clear a mark a
         // previous resolve round may have left behind (#404).

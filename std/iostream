@@ -2,20 +2,29 @@
 
 // https://en.cppreference.com/w/cpp/header/iostream
 //
-// cpplet's iostream is *not* the standard's `basic_ostream<char>`
-// hierarchy. Real iostream demands a `basic_streambuf` plumbing that
-// would require multi-level virtual-base dispatch + storage models
-// cpplet's tree-interp doesn't yet model. Instead, we expose a
-// minimal `__ostream` type that the user-facing `std::cout` /
-// `std::cerr` instantiate; chained `cout << x << '\n'` works because
-// every `operator<<` returns `__ostream&`. Calls bottom out in the
-// `__cpplet_write_stdout` / `__cpplet_write_stderr` byte-write
-// intrinsics intercepted by the tree-interp.
+// DEVIATION (#1515, still open): `std::cout` / `std::cerr` /
+// `std::clog` are cpplet's minimal `__ostream`, not objects of
+// `std::ostream` (= `basic_ostream<char>`). The standard hierarchy
+// RUNS since #1515's first half (std/ios, std/streambuf, std/ostream,
+// std/sstream — `std::ostringstream` and any `std::ostream&` over it
+// work), but `cout` cannot switch to it yet: `cout << std::endl`
+// needs the address of a function TEMPLATE deduced from the
+// manipulator parameter's type ([temp.deduct.funcaddr], #1342), and
+// `cout << std::boolalpha` reaches the [ostream.rvalue] inserter with
+// an lvalue stream (#1943). The switch — a `basic_streambuf<char>`
+// whose `overflow` / `xsputn` call the write intrinsics, and
+// `inline ostream cout(&__stdout_buf);` — is written down in #1515.
 //
-// User code that takes `std::ostream&` (the typedef from `<iosfwd>` /
-// `<ostream>` pointing at `basic_ostream<char>`) will NOT bind to
-// our `cout`. That trade-off keeps the surface tiny while covering
-// the common `cout << "x" << y` case end-to-end.
+// Chained `cout << x << '\n'` works because every `operator<<` below
+// returns `__ostream&`; calls bottom out in the `__cpplet_write_stdout`
+// / `__cpplet_write_stderr` byte-write intrinsics. User code that
+// takes `std::ostream&` does NOT bind to this `cout` yet.
+//
+// This header deliberately does not include <ostream>: its `endl` /
+// `flush` TEMPLATES would join the overload sets of the `__ostream`
+// ones below, and `std::cout << std::endl` over such a set stays
+// unresolved (a pre-existing gap: <ostream> + <iostream> together
+// already fail on main — #1733's family).
 
 #include "ios"
 #include "streambuf"
@@ -69,118 +78,10 @@ inline __ostream& __ostream::flush() {
     return *this;
 }
 
-// `int → decimal char[]`. Writes into a stack buffer back-to-front,
-// returns the length and stuffs the result into `out`. Negative
-// values get a leading `-`. Buffer must be at least 32 bytes
-// (long long's decimal width + sign + null).
-inline int __format_int(long long v, char* out) {
-    bool neg = (v < 0);
-    // Compute the absolute value digit-by-digit, avoiding the
-    // `-min` overflow trap by stepping through `(v + 1)` then
-    // adding 1 at the end. Two-step ternary written long-form
-    // because cpplet's parser stumbles on the ternary-as-init
-    // shape `unsigned long long u = … ? … : …;`.
-    unsigned long long u;
-    if (neg) {
-        u = static_cast<unsigned long long>(-(v + 1));
-        u = u + 1;
-    } else {
-        u = static_cast<unsigned long long>(v);
-    }
-    char tmp[24];
-    int n = 0;
-    if (u == 0) {
-        tmp[n++] = '0';
-    } else {
-        while (u) {
-            tmp[n++] = static_cast<char>('0' + (u % 10));
-            u /= 10;
-        }
-    }
-    int len = 0;
-    if (neg) out[len++] = '-';
-    while (n > 0) out[len++] = tmp[--n];
-    return len;
-}
-
-// `unsigned → decimal char[]`. Same back-to-front trick, no sign.
-inline int __format_uint(unsigned long long v, char* out) {
-    char tmp[24];
-    int n = 0;
-    if (v == 0) {
-        tmp[n++] = '0';
-    } else {
-        while (v) {
-            tmp[n++] = static_cast<char>('0' + (v % 10));
-            v /= 10;
-        }
-    }
-    int len = 0;
-    while (n > 0) out[len++] = tmp[--n];
-    return len;
-}
-
-// `double → char[]` — coarse `%g`-equivalent. cpplet's tree-interp
-// doesn't have host snprintf yet, so we hand-roll: separate
-// integer + 6 fractional digits, trim trailing zeros, prepend sign.
-// Handles +/-inf and NaN with literal text. Not bit-exact-roundtrip
-// quality, but matches the standard's default precision well enough
-// for the cppreference snippet samples. Written with plain `while`
-// loops rather than `for (int i = …)` because cpplet's parser has
-// a sporadic disagreement with the for-init scope inside a
-// hand-rolled function — clean-up tracked separately.
-inline int __format_double(double v, char* out) {
-    int len = 0;
-    if (v != v) {
-        out[len] = 'n'; len = len + 1;
-        out[len] = 'a'; len = len + 1;
-        out[len] = 'n'; len = len + 1;
-        return len;
-    }
-    if (v > 1.0e308) {
-        out[len] = 'i'; len = len + 1;
-        out[len] = 'n'; len = len + 1;
-        out[len] = 'f'; len = len + 1;
-        return len;
-    }
-    if (v < -1.0e308) {
-        out[len] = '-'; len = len + 1;
-        out[len] = 'i'; len = len + 1;
-        out[len] = 'n'; len = len + 1;
-        out[len] = 'f'; len = len + 1;
-        return len;
-    }
-    if (v < 0.0) {
-        out[len] = '-'; len = len + 1;
-        v = -v;
-    }
-    long long whole = static_cast<long long>(v);
-    double frac = v - static_cast<double>(whole);
-    char buf[24];
-    int wn = __format_uint(static_cast<unsigned long long>(whole), buf);
-    int i = 0;
-    while (i < wn) { out[len] = buf[i]; len = len + 1; i = i + 1; }
-    char fbuf[8];
-    int fn = 0;
-    int j = 0;
-    while (j < 6) {
-        frac = frac * 10.0;
-        int digit = static_cast<int>(frac);
-        if (digit < 0) digit = 0;
-        if (digit > 9) digit = 9;
-        fbuf[fn] = static_cast<char>('0' + digit);
-        fn = fn + 1;
-        frac = frac - digit;
-        j = j + 1;
-    }
-    while (fn > 0 && fbuf[fn - 1] == '0') { fn = fn - 1; }
-    if (fn > 0) {
-        out[len] = '.'; len = len + 1;
-        int k = 0;
-        while (k < fn) { out[len] = fbuf[k]; len = len + 1; k = k + 1; }
-    }
-    return len;
-}
+// The number formatters `__format_int` / `__format_uint` /
+// `__format_double` live in <ios> since #1515: `basic_ostream` and
+// this `__ostream` share ONE implementation, so the bytes the two
+// streams print cannot drift apart.
 
 inline int __strlen(const char* s) {
     int n = 0;

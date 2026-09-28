@@ -1,0 +1,17 @@
+// #1943 — [dcl.init.ref]/5.4.4: an rvalue-reference parameter that is not a
+// forwarding reference is NOT VIABLE for an lvalue argument. With the
+// [ostream.rvalue] shape operator<<(O<C,T>&&, const U&) in the set, out << s
+// on an lvalue stream silently lowered a built-in shift (hits stayed 0).
+// clang 42.
+template<class C> struct Tr {};
+template<class C> struct Al {};
+template<class C, class T = Tr<C>> class O { public: int k; };
+template<class C, class T = Tr<C>, class A = Al<C>> struct Str { int v; };
+using str = Str<char>;
+using ostream = O<char>;
+int hits = 0;
+template<class C, class T, class A>
+O<C, T>& operator<<(O<C, T>& os, const Str<C, T, A>& s) { hits += s.v; return os; }
+template<class C, class T, class U> O<C, T>& operator<<(O<C, T>&& os, const U& v) { return os; }
+void g(ostream& out, const str& s) { out << s; }
+int main() { ostream o; str s{42}; g(o, s); return hits; }

@@ -45,10 +45,11 @@ inline long _fstream_strlen(const char* p) {
 //
 // `basic_filebuf` derives from `basic_streambuf` to plug into the
 // formatted-input/output dispatch via virtual overrides
-// (`xsgetn`, `xsputn`, `underflow`, `overflow`, …). The override
-// bodies stay `throw 0;` until the basic_streambuf hierarchy is
-// wired; the byte-IO path below directly drives the host
-// intrinsics.
+// (`xsputn`, `overflow`, `underflow`, `sync` — the protected overrides
+// below, #1515); the stream wrappers initialise their virtual
+// `basic_ios` with this buffer, so `ofs << x` and `os << ifs.rdbuf()`
+// reach the host file. The wrappers' own byte-IO members below still
+// drive the host intrinsics directly.
 template<class CharT, class Traits>
 class basic_filebuf : public basic_streambuf<CharT, Traits> {
 public:
@@ -107,7 +108,35 @@ public:
     }
     void _flush() { if (handle_) __cpplet_fs_file_flush(handle_); }
 
+protected:
+    // [filebuf.virtuals] — unbuffered: every put goes straight to the
+    // host file, and the get area is a one-character window refilled
+    // by `underflow` (#1515: a `basic_ostream` / `basic_istream` over
+    // this buffer, and `os << in.rdbuf()`, now reach these).
+    streamsize xsputn(const char_type* s, streamsize n) override {
+        if (n <= 0) return 0;
+        long w = _write(s, static_cast<long>(n));
+        return w < 0 ? 0 : static_cast<streamsize>(w);
+    }
+    int_type overflow(int_type c = Traits::eof()) override {
+        if (Traits::eq_int_type(c, Traits::eof())) return Traits::not_eof(c);
+        char_type ch = Traits::to_char_type(c);
+        if (_write(&ch, 1) != 1) return Traits::eof();
+        return c;
+    }
+    int_type underflow() override {
+        if (this->gptr() < this->egptr()) return Traits::to_int_type(*this->gptr());
+        if (_read(&gbuf_, 1) != 1) return Traits::eof();
+        this->setg(&gbuf_, &gbuf_, &gbuf_ + 1);
+        return Traits::to_int_type(gbuf_);
+    }
+    int sync() override {
+        _flush();
+        return 0;
+    }
+
 private:
+    char_type gbuf_ = char_type();
     basic_filebuf* _open(const char* p, long n, ios_base::openmode mode) {
         if (handle_ != 0) return nullptr;  // already open
         handle_ = __cpplet_fs_file_open(p, n, static_cast<int>(mode));
@@ -124,27 +153,27 @@ public:
     using char_type = CharT;
     using int_type = typename Traits::int_type;
 
-    basic_ifstream() : basic_istream<CharT, Traits>(nullptr) {}
+    basic_ifstream() : basic_ios<CharT, Traits>(&buf_), basic_istream<CharT, Traits>(&buf_) {}
     explicit basic_ifstream(const char* s,
                              ios_base::openmode mode = ios_base::in)
-        : basic_istream<CharT, Traits>(nullptr) {
+        : basic_ios<CharT, Traits>(&buf_), basic_istream<CharT, Traits>(&buf_) {
         buf_.open(s, mode | ios_base::in);
     }
     explicit basic_ifstream(const string& s,
                              ios_base::openmode mode = ios_base::in)
-        : basic_istream<CharT, Traits>(nullptr) {
+        : basic_ios<CharT, Traits>(&buf_), basic_istream<CharT, Traits>(&buf_) {
         buf_.open(s.c_str(), mode | ios_base::in);
     }
     explicit basic_ifstream(const filesystem::path& p,
                              ios_base::openmode mode = ios_base::in)
-        : basic_istream<CharT, Traits>(nullptr) {
+        : basic_ios<CharT, Traits>(&buf_), basic_istream<CharT, Traits>(&buf_) {
         buf_.open(p.c_str(), mode | ios_base::in);
     }
     basic_ifstream(const basic_ifstream&) = delete;
     // CB-LATER: rvalue ctor of a stream-aware type fans out to moving
     // the inherited streambuf state; the virtual-base move isn't yet
     // modelled.
-    basic_ifstream(basic_ifstream&&) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
+    basic_ifstream(basic_ifstream&&) : basic_ios<CharT, Traits>(&buf_), basic_istream<CharT, Traits>(&buf_) { throw 0; }
     basic_ifstream& operator=(const basic_ifstream&) = delete;
     basic_ifstream& operator=(basic_ifstream&&) { throw 0; }
     void swap(basic_ifstream& other) { buf_.swap(other.buf_); }
@@ -196,24 +225,24 @@ class basic_ofstream : public basic_ostream<CharT, Traits> {
 public:
     using char_type = CharT;
 
-    basic_ofstream() : basic_ostream<CharT, Traits>(nullptr) {}
+    basic_ofstream() : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) {}
     explicit basic_ofstream(const char* s,
                              ios_base::openmode mode = ios_base::out)
-        : basic_ostream<CharT, Traits>(nullptr) {
+        : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) {
         buf_.open(s, mode | ios_base::out);
     }
     explicit basic_ofstream(const string& s,
                              ios_base::openmode mode = ios_base::out)
-        : basic_ostream<CharT, Traits>(nullptr) {
+        : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) {
         buf_.open(s.c_str(), mode | ios_base::out);
     }
     explicit basic_ofstream(const filesystem::path& p,
                              ios_base::openmode mode = ios_base::out)
-        : basic_ostream<CharT, Traits>(nullptr) {
+        : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) {
         buf_.open(p.c_str(), mode | ios_base::out);
     }
     basic_ofstream(const basic_ofstream&) = delete;
-    basic_ofstream(basic_ofstream&&) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_ofstream(basic_ofstream&&) : basic_ios<CharT, Traits>(&buf_), basic_ostream<CharT, Traits>(&buf_) { throw 0; }
     basic_ofstream& operator=(const basic_ofstream&) = delete;
     basic_ofstream& operator=(basic_ofstream&&) { throw 0; }
     void swap(basic_ofstream& other) { buf_.swap(other.buf_); }
@@ -259,24 +288,24 @@ public:
     using char_type = CharT;
     using int_type = typename Traits::int_type;
 
-    basic_fstream() : basic_iostream<CharT, Traits>(nullptr) {}
+    basic_fstream() : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) {}
     explicit basic_fstream(const char* s,
                             ios_base::openmode mode = ios_base::in | ios_base::out)
-        : basic_iostream<CharT, Traits>(nullptr) {
+        : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) {
         buf_.open(s, mode);
     }
     explicit basic_fstream(const string& s,
                             ios_base::openmode mode = ios_base::in | ios_base::out)
-        : basic_iostream<CharT, Traits>(nullptr) {
+        : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) {
         buf_.open(s.c_str(), mode);
     }
     explicit basic_fstream(const filesystem::path& p,
                             ios_base::openmode mode = ios_base::in | ios_base::out)
-        : basic_iostream<CharT, Traits>(nullptr) {
+        : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) {
         buf_.open(p.c_str(), mode);
     }
     basic_fstream(const basic_fstream&) = delete;
-    basic_fstream(basic_fstream&&) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
+    basic_fstream(basic_fstream&&) : basic_ios<CharT, Traits>(&buf_), basic_iostream<CharT, Traits>(&buf_) { throw 0; }
     basic_fstream& operator=(const basic_fstream&) = delete;
     basic_fstream& operator=(basic_fstream&&) { throw 0; }
     void swap(basic_fstream& other) { buf_.swap(other.buf_); }

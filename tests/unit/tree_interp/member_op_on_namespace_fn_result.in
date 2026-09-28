@@ -1,0 +1,23 @@
+// #1515 — a member operator on the result of a NAMESPACE function whose
+// return type is spelled inside that namespace (n::h2 returns S<char>&):
+// the receiver class is looked up from the function's own scope, as for a
+// member function (w31). Before, n::h2(s) << 2.5 found no class at the
+// operator and lowered a built-in shift on a double (trap). clang 42.
+namespace n {
+template<class C> struct S {
+  int r = 0;
+  S& operator<<(double) { r += 10; return *this; }
+};
+}
+struct G { int r = 0; G& operator<<(double) { r += 10; return *this; } };
+n::S<char>& h(n::S<char>& s) { s.r += 1000; return s; }
+G& k(G& s) { s.r += 1000; return s; }
+namespace n { inline S<char>& h2(S<char>& s) { s.r += 1000; return s; } }
+int main() {
+  G gg;
+  k(gg) << 2.5;
+  n::S<char> s;
+  h(s) << 2.5;
+  n::h2(s) << 2.5;
+  return s.r == 2020 && gg.r == 1010 ? 42 : 50;
+}

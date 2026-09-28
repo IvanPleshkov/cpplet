@@ -1,0 +1,58 @@
+// #1515 w59-r4 — [dcl.ref]/6: a parameter written `A<T>&&` whose alias
+// names a REFERENCE collapses: `LRef<T>&&` (using LRef = X&) is `T&` and
+// binds an lvalue; `RRef<T>&&` (using RRef = X&&) is `T&&`, a forwarding
+// reference; `CRef<T>&&` (using CRef = const X&) is `const T&`. Both the
+// free-function ranker and the free-vs-member operator pick must read
+// the COLLAPSED kind, never `&&` as written.
+// w59-r5: the same through a QUALIFIED alias name (`N::LR&&`, `C::LR&&`,
+// `N::LRq<T>&&`) — the classifier walks the resolved leaf, and answers
+// "rvalue" only when the referent is PROVEN a non-reference type.
+template<class X> using LRef = X&;
+template<class X> using RRef = X&&;
+template<class X> using CRef = const X&;
+template<class X> using L2 = LRef<X>;
+struct S { int v = 42; };
+template<class T> int fl(LRef<T>&& x) { return x.v; }
+template<class T> int fr(RRef<T>&& x) { return x.v; }
+template<class T> int fc(CRef<T>&& x) { return x.v; }
+template<class T> int f2(L2<T>&& x) { return x.v; }
+template<class U> struct W { template<class T> int m(LRef<T>&& x) { return x.v; } };
+struct O { int n = 0; O& operator<<(long) { n = 1; return *this; } };
+template<class T> O& operator<<(LRef<O>&& o, const T&) { o.n = 42; return o; }
+struct P { int n = 0; };
+template<class T> P& operator<<(LRef<P>&& o, const T&) { o.n = 42; return o; }
+namespace N {
+using LR = S&;
+template<class X> using LRq = X&;
+}
+struct C { using LR = S&; };
+template<class T> int qf(N::LR&& x, T) { return x.v; }
+template<class T> int qh(C::LR&& x, T) { return x.v; }
+template<class T> int qg(N::LRq<T>&& x) { return x.v; }
+struct O2 { int n = 0; };
+namespace N { using OR = O2&; }
+template<class T> O2& operator<<(N::OR&& o, const T&) { o.n = 42; return o; }
+struct O3 { int n = 0; O3& operator<<(long) { n = 1; return *this; } };
+template<class T> O3& operator<<(N::LRq<O3>&& o, const T&) { o.n = 42; return o; }
+int main() {
+    S s;
+    if (fl(s) != 42) return 50;
+    if (fr(s) != 42) return 51;
+    if (fc(s) != 42) return 52;
+    if (fc(S{}) != 42) return 53;
+    if (f2(s) != 42) return 54;
+    W<int> w;
+    if (w.m(s) != 42) return 55;
+    O o; o << 1;
+    if (o.n != 42) return 56;
+    P p; p << 1;
+    if (p.n != 42) return 57;
+    if (qf(s, 1) != 42) return 58;
+    if (qh(s, 1) != 42) return 59;
+    if (qg(s) != 42) return 60;
+    O2 o2; o2 << 1;
+    if (o2.n != 42) return 61;
+    O3 o3; o3 << 1;
+    if (o3.n != 42) return 62;
+    return 42;
+}

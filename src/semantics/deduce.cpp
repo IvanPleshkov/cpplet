@@ -230,6 +230,168 @@ NodePtr expand_alias_template_pattern(const Node& pattern,
     return copy_subst(*ad->children[1]);
 }
 
+// The alias TEMPLATE a TemplateId head names, or null — the head
+// resolution `deduce_pattern`'s alias-template arm reads.
+const Declaration* alias_template_head_decl(const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[0]) {
+        return nullptr;
+    }
+    const Node& head = *tid.children[0];
+    const Declaration* d = nullptr;
+    if (head.kind == NodeKind::NameRef) {
+        d = head.resolved_decl;
+    } else if (head.kind == NodeKind::QualifiedName && !head.children.empty()
+               && head.children.back()) {
+        d = head.resolved_decl ? head.resolved_decl
+                               : head.children.back()->resolved_decl;
+    }
+    if (d && d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl
+        && d->template_decl_node) {
+        return d;
+    }
+    return nullptr;
+}
+
+// w59-r5 (#1515) — what a NAMED referent (a NameRef, a QualifiedName,
+// or a TemplateId's head) is, read off its resolved declaration — the
+// QualifiedName's own stamp, else its leaf's. `Alias` sets `*next` to
+// the alias target (a non-template `using` / `typedef`); a class or
+// enum is `NonReference`; everything else — unresolved, a template
+// parameter, an alias template named without arguments — is Unknown.
+enum class NamedReferent { NonReference, Alias, Unknown };
+
+NamedReferent classify_named_referent(const Node& n, const Node** next) {
+    const Declaration* d = n.resolved_decl;
+    if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
+        && n.children.back()) {
+        d = n.children.back()->resolved_decl;
+    }
+    if (!d || !d->ast_node) return NamedReferent::Unknown;
+    const Node* decl = d->ast_node;
+    if (decl->kind == NodeKind::TemplateDecl) {
+        decl = template_wrapped_decl(*decl);
+        if (!decl) return NamedReferent::Unknown;
+    }
+    if (decl->kind == NodeKind::ClassDecl
+        || decl->kind == NodeKind::EnumDecl) {
+        return NamedReferent::NonReference;
+    }
+    if (d->template_decl_node) return NamedReferent::Unknown;
+    const Node* tgt = ast_helpers::alias_target_of(*decl);
+    if (!tgt) return NamedReferent::Unknown;
+    *next = tgt;
+    return NamedReferent::Alias;
+}
+
+// w59-r3/r4 (#1515) — THE reference-parameter classifier: what a
+// parameter declared `X&&` IS after alias expansion and reference
+// collapsing ([dcl.ref]/6: `&` + anything -> `&`, `&&` + `&&` -> `&&`).
+// Alias templates ([temp.alias]/2: `Id<T>`, `LRef<T>`) and non-template
+// aliases (`using OR = O&;`) in the referent are transparent, so
+// `LRef<T>&&` with `using LRef = X&` is `T&` (an LVALUE reference) and
+// `RRef<T>&&` with `using RRef = X&&` is `T&&`. The collapsed rvalue
+// reference is a FORWARDING reference, [temp.deduct.call]/3, when its
+// referent is a cv-unqualified template parameter of the template being
+// deduced (`type_param_names` holds exactly that template's own
+// parameters, so a member template's `T&&` over an ENCLOSING class's
+// parameter is not one); `*fwd_param` then names that parameter's
+// NameRef (possibly a node of `storage`). A shape the walk cannot read
+// (an unstamped ReferenceType, a hop limit) answers Unknown — never
+// "rvalue", so no caller refuses on a guess.
+ReferenceParamKind classify_reference_param(
+        const Node& p,
+        const std::unordered_set<std::string_view>& type_param_names,
+        std::vector<NodePtr>& storage, const Node** fwd_param) {
+    if (fwd_param) *fwd_param = nullptr;
+    if (p.kind != NodeKind::ReferenceType || p.children.empty()
+        || !p.children[0]) {
+        return ReferenceParamKind::NotReference;
+    }
+    if (p.punct_id == PunctuatorId::Amp) return ReferenceParamKind::LValue;
+    if (p.punct_id != PunctuatorId::LogicalAnd) {
+        return ReferenceParamKind::Unknown;
+    }
+    const Node* inner = p.children[0].get();
+    bool cv = false;
+    for (int hop = 0; inner && hop < 16; ++hop) {
+        if (inner->kind == NodeKind::QualifiedType) {
+            // cv on a referent; dropped if the referent is a reference
+            // ([dcl.ref]/1), otherwise it makes `const T&&` non-forwarding.
+            if (inner->children.empty() || !inner->children[0]) break;
+            cv = true;
+            inner = inner->children[0].get();
+            continue;
+        }
+        if (inner->kind == NodeKind::ReferenceType) {
+            if (inner->punct_id == PunctuatorId::Amp) {
+                return ReferenceParamKind::LValue;
+            }
+            if (inner->punct_id != PunctuatorId::LogicalAnd
+                || inner->children.empty() || !inner->children[0]) {
+                return ReferenceParamKind::Unknown;
+            }
+            cv = false;  // `X&& &&`: the referent is X's own
+            inner = inner->children[0].get();
+            continue;
+        }
+        if (inner->kind == NodeKind::NameRef
+            || inner->kind == NodeKind::QualifiedName) {
+            if (inner->kind == NodeKind::NameRef && !inner->text.empty()
+                && type_param_names.count(inner->text)) {
+                if (cv) return ReferenceParamKind::RValue;
+                if (fwd_param) *fwd_param = inner;
+                return ReferenceParamKind::Forwarding;
+            }
+            // w59-r5: a qualified name (`N::LR`, `C::LR`) walks through
+            // its resolved LEAF's declaration exactly as a plain name
+            // does. RValue only when the declaration PROVES a
+            // non-reference type (a class / enum); an alias is walked;
+            // anything unresolved or dependent answers Unknown.
+            switch (classify_named_referent(*inner, &inner)) {
+                case NamedReferent::NonReference:
+                    return ReferenceParamKind::RValue;
+                case NamedReferent::Alias:
+                    continue;
+                case NamedReferent::Unknown:
+                    return ReferenceParamKind::Unknown;
+            }
+            return ReferenceParamKind::Unknown;
+        }
+        if (inner->kind == NodeKind::TemplateId) {
+            const Declaration* ad = alias_template_head_decl(*inner);
+            if (!ad) {
+                // A class template's specialisation is a class type;
+                // an unresolved / dependent head proves nothing.
+                const Node* head = inner->children.empty()
+                                       ? nullptr : inner->children[0].get();
+                const Node* ignored = nullptr;
+                return (head
+                        && classify_named_referent(*head, &ignored)
+                               == NamedReferent::NonReference)
+                           ? ReferenceParamKind::RValue
+                           : ReferenceParamKind::Unknown;
+            }
+            NodePtr ex = expand_alias_template_pattern(*inner, *ad);
+            if (!ex) return ReferenceParamKind::Unknown;
+            inner = ex.get();
+            storage.push_back(std::move(ex));
+            continue;
+        }
+        // The type shapes that are never references.
+        if (inner->kind == NodeKind::BuiltinType
+            || inner->kind == NodeKind::PointerType
+            || inner->kind == NodeKind::MemberPointerType
+            || inner->kind == NodeKind::ArrayType
+            || inner->kind == NodeKind::FunctionType) {
+            return ReferenceParamKind::RValue;
+        }
+        // decltype(...), a pack, anything else: not proven.
+        return ReferenceParamKind::Unknown;
+    }
+    return ReferenceParamKind::Unknown;
+}
+
 // Bounded to a small step count to defend against malformed AST
 // cycles. Template-aliases (`template<T> using foo = bar<T>;`) are
 // expanded elsewhere via `scan_for_requests`; they're skipped here.
@@ -6120,6 +6282,57 @@ bool argument_template_fits_ttp(const Node& p_list, const Node& a_list) {
 }  // namespace
 
 namespace {
+// w59-r2 (#1515) — [temp.deduct.call]/4.3: when the (reference- and
+// cv-stripped, or pointed-to) parameter type P is a class template
+// specialization and the argument's class is DERIVED from one,
+// deduction uses that base. The per-call loop of
+// `deduce_template_args` names the ONE top-level P node here, with the
+// lookup context the base walk needs; `deduce_pattern` consults it only
+// for that node, so a TemplateId nested in a template argument list
+// (`vector<B<T>>` against `vector<D<int>>`) never walks bases.
+struct DerivedBaseCtx {
+    const Node* pattern = nullptr;
+    SymbolTable* st = nullptr;
+    const Scope* scope = nullptr;
+};
+thread_local const DerivedBaseCtx* t_derived_base_ctx = nullptr;
+
+class DerivedBaseCtxScope {
+public:
+    explicit DerivedBaseCtxScope(const DerivedBaseCtx* c)
+        : prev_(t_derived_base_ctx) { t_derived_base_ctx = c; }
+    ~DerivedBaseCtxScope() { t_derived_base_ctx = prev_; }
+    DerivedBaseCtxScope(const DerivedBaseCtxScope&) = delete;
+    DerivedBaseCtxScope& operator=(const DerivedBaseCtxScope&) = delete;
+private:
+    const DerivedBaseCtx* prev_;
+};
+
+// The node [temp.deduct.call]/4.3 may match against a base: P after
+// peeling one reference and cv, or the pointee of a (cv) pointer P.
+const Node* derived_base_top_pattern(const Node* p) {
+    auto peel_cv = [](const Node* n) {
+        while (n && n->kind == NodeKind::QualifiedType
+               && !n->children.empty() && n->children[0]) {
+            n = n->children[0].get();
+        }
+        return n;
+    };
+    if (p && p->kind == NodeKind::ReferenceType && !p->children.empty()) {
+        p = p->children[0].get();
+    }
+    p = peel_cv(p);
+    if (p && p->kind == NodeKind::PointerType && !p->children.empty()) {
+        p = peel_cv(p->children[0].get());
+    }
+    return (p && p->kind == NodeKind::TemplateId) ? p : nullptr;
+}
+
+bool deduce_from_derived_base(
+        const Node& pattern, const Node& arg, const Node& arg_as_written,
+        const std::unordered_set<std::string_view>& type_param_names,
+        SubstitutionMap& mapping, std::vector<NodePtr>& owned_storage,
+        SubstitutionPackMap* pack_mapping);
 
 // Does `n` denote cpplet's `size_t` — whether spelled `unsigned long`,
 // reached through a `size_t` / `size_type` alias chain, or bottoming
@@ -6557,13 +6770,12 @@ bool deduce_pattern(const Node& pattern,
                                    arg_is_lvalue, strict_partial_spec,
                                    /*under_reference=*/false, pack_mapping);
         }
-        const bool is_forwarding =
-            pattern.punct_id == PunctuatorId::LogicalAnd;
-        const Node& inner = *pattern.children[0];
-        if (is_forwarding
-            && inner.kind == NodeKind::NameRef
-            && type_param_names.count(inner.text)
-            && inner.text.size() > 0) {
+        std::vector<NodePtr> fwd_storage;
+        const Node* fwd_param = nullptr;
+        classify_reference_param(pattern, type_param_names, fwd_storage,
+                                 &fwd_param);
+        if (fwd_param) {
+            const Node& inner = *fwd_param;
             // Build the bound type. lvalue arg → wrap in
             // ReferenceType(arg); rvalue arg → just arg.
             //
@@ -6819,6 +7031,18 @@ bool deduce_pattern(const Node& pattern,
     // bare `NameRef` head and the qualified `QualifiedName(..., NameRef)`
     // head depending on whether the source qualified the type
     // (`counted_iterator<…>` vs `std::counted_iterator<…>`).
+    // [temp.deduct.call]/4.3 — a NON-template class argument derived
+    // from a specialization of P's template (`struct X : B<char>` for
+    // `B<T>&`); the TemplateId-vs-TemplateId arm below covers a derived
+    // class template (w59-r2).
+    if (pattern.kind == NodeKind::TemplateId && !strict_partial_spec
+        && (arg.kind == NodeKind::NameRef
+            || arg.kind == NodeKind::QualifiedName)
+        && t_derived_base_ctx && t_derived_base_ctx->pattern == &pattern
+        && deduce_from_derived_base(pattern, arg, arg_in, type_param_names, mapping,
+                                    owned_storage, pack_mapping)) {
+        return true;
+    }
     if (pattern.kind == NodeKind::TemplateId
         && arg.kind == NodeKind::TemplateId
         && pattern.children.size() >= 2
@@ -6963,6 +7187,14 @@ bool deduce_pattern(const Node& pattern,
                     owned_storage.push_back(std::move(expanded));
                     if (ok) return true;
                 }
+            }
+            // [temp.deduct.call]/4.3 — the argument's class may be
+            // DERIVED from a specialization of P's template (w59-r2).
+            if (!strict_partial_spec
+                && deduce_from_derived_base(pattern, arg, arg_in, type_param_names,
+                                            mapping, owned_storage,
+                                            pack_mapping)) {
+                return true;
             }
             return false;
         }
@@ -7211,6 +7443,131 @@ bool deduce_pattern(const Node& pattern,
     return types_equal(pattern, arg);
 }
 
+
+
+// w59-r2 (#1515) — see `DerivedBaseCtx`. Walks the argument class's
+// bases (recursively, through the INSTANCE's substituted base
+// specifiers) for specializations of P's class template, deduces P
+// against each distinct one and succeeds only when EXACTLY ONE does
+// ([temp.deduct.call]/5: more than one possible deduced A is a
+// deduction failure).
+bool deduce_from_derived_base(
+        const Node& pattern, const Node& arg, const Node& arg_as_written,
+        const std::unordered_set<std::string_view>& type_param_names,
+        SubstitutionMap& mapping, std::vector<NodePtr>& owned_storage,
+        SubstitutionPackMap* pack_mapping) {
+    const DerivedBaseCtx* ctx = t_derived_base_ctx;
+    if (!ctx || ctx->pattern != &pattern || !ctx->st) return false;
+    if (pattern.kind != NodeKind::TemplateId || pattern.children.empty()
+        || !pattern.children[0]) {
+        return false;
+    }
+    // A template-parameter head (`C<T>`, #683) has no class to walk to.
+    if (pattern.children[0]->kind == NodeKind::NameRef
+        && type_param_names.count(pattern.children[0]->text) != 0) {
+        return false;
+    }
+    const Declaration* p_prim = class_template_primary(*pattern.children[0]);
+    if (!p_prim) return false;
+    SymbolTable& st = *ctx->st;
+    const Declaration* cls =
+        resolve_class_decl_for_type(&arg, st, ctx->scope, nullptr);
+    // The argument as WRITTEN (an alias name, `std::ofstream`) carries
+    // the pin whose own scope names the class it stands for.
+    if (!cls && &arg_as_written != &arg) {
+        cls = resolve_class_decl_for_type(&arg_as_written, st, ctx->scope,
+                                          nullptr);
+    }
+    // A class-template INSTANCE is filed in its primary's owning scope,
+    // which the call site's scope need not see unqualified (`std::` from
+    // a user `main`): ask there too.
+    if (!cls && arg.kind == NodeKind::TemplateId && !arg.children.empty()
+        && arg.children[0]) {
+        if (const Declaration* a_prim =
+                class_template_primary(*arg.children[0])) {
+            if (a_prim->owning_scope && a_prim->owning_scope != ctx->scope) {
+                cls = resolve_class_decl_for_type(&arg, st,
+                                                  a_prim->owning_scope,
+                                                  nullptr);
+            }
+        }
+    }
+    if (!cls || cls->template_decl_node) return false;
+    std::vector<const Node*> found;
+    std::vector<const Declaration*> found_decls;
+    std::vector<NodePtr> walk_storage;
+    std::function<void(const Declaration&, int)> walk =
+        [&](const Declaration& c, int depth) {
+            if (depth > 8 || !c.ast_node
+                || c.ast_node->kind != NodeKind::ClassDecl) {
+                return;
+            }
+            const Scope* inner =
+                c.introduced_scope ? c.introduced_scope : ctx->scope;
+            auto visit = [&](const Node& bs) {
+                if (bs.children.empty() || !bs.children[0]) return;
+                const Node* bt = strip_wrappers_and_aliases(
+                    bs.children[0].get(), st, inner, nullptr);
+                if (!bt) return;
+                const Declaration* bcls =
+                    resolve_class_decl_for_type(bt, st, inner, nullptr);
+                if (bt->kind == NodeKind::TemplateId && !bt->children.empty()
+                    && bt->children[0]
+                    && class_template_primary(*bt->children[0]) == p_prim) {
+                    const bool dup = bcls
+                        && std::find(found_decls.begin(), found_decls.end(),
+                                     bcls) != found_decls.end();
+                    if (!dup) {
+                        found.push_back(bt);
+                        found_decls.push_back(bcls);
+                    }
+                }
+                if (bcls && bcls != &c) walk(*bcls, depth + 1);
+            };
+            for (const auto& ch : c.ast_node->children) {
+                if (!ch) continue;
+                if (ch->kind == NodeKind::BaseSpec) {
+                    visit(*ch);
+                } else if (ch->kind == NodeKind::BaseSpecList) {
+                    for (const auto& bs : ch->children) {
+                        if (bs && bs->kind == NodeKind::BaseSpec) visit(*bs);
+                    }
+                }
+            }
+        };
+    walk(*cls, 0);
+    if (found.empty()) return false;
+    // No nested base walk while deducing against a base.
+    DerivedBaseCtxScope off(nullptr);
+    int hits = 0;
+    SubstitutionMap hit_mapping;
+    SubstitutionPackMap hit_pack;
+    std::vector<NodePtr> hit_storage;
+    for (const Node* bt : found) {
+        SubstitutionMap m = mapping;
+        SubstitutionPackMap pm;
+        if (pack_mapping) pm = *pack_mapping;
+        std::vector<NodePtr> storage;
+        if (!deduce_pattern(pattern, *bt, type_param_names, m, storage,
+                            /*arg_is_lvalue=*/false,
+                            /*strict_partial_spec=*/false,
+                            /*under_reference=*/false,
+                            pack_mapping ? &pm : nullptr)) {
+            continue;
+        }
+        if (++hits > 1) return false;
+        hit_mapping = std::move(m);
+        hit_pack = std::move(pm);
+        hit_storage = std::move(storage);
+    }
+    if (hits != 1) return false;
+    mapping = std::move(hit_mapping);
+    if (pack_mapping) *pack_mapping = std::move(hit_pack);
+    for (auto& n : hit_storage) owned_storage.push_back(std::move(n));
+    return true;
+}
+
+
 }  // namespace
 
 // Declared in deduce.h, which carries the rule and the scope note.
@@ -7356,6 +7713,25 @@ static bool arg_type_is_void(const Node* t) {
     }
     return t && t->kind == NodeKind::BuiltinType
         && t->keyword_id == KeywordId::Void;
+}
+
+// Declared in deduce.h (w59-r3/r4, #1515).
+ReferenceParamKind reference_param_kind(const Node* template_decl,
+                                        const Node& param_type) {
+    std::unordered_set<std::string_view> names;
+    if (template_decl && template_decl->kind == NodeKind::TemplateDecl
+        && !template_decl->children.empty() && template_decl->children[0]
+        && template_decl->children[0]->kind == NodeKind::TemplateParamList) {
+        for (const auto& tp : template_decl->children[0]->children) {
+            if (tp && tp->kind == NodeKind::TemplateTypeParam
+                && !tp->children.empty() && tp->children[0]
+                && tp->children[0]->kind == NodeKind::NameRef) {
+                names.insert(tp->children[0]->text);
+            }
+        }
+    }
+    std::vector<NodePtr> storage;
+    return classify_reference_param(param_type, names, storage, nullptr);
 }
 
 bool deduce_template_args(const Node& template_decl,
@@ -7621,6 +7997,9 @@ bool deduce_template_args(const Node& template_decl,
         inferred = adjust_arg_for_param(
             *call_args.children[i], std::move(inferred), &param_type,
             st, scope);
+        const DerivedBaseCtx derived_ctx{
+            derived_base_top_pattern(&param_type), &st, scope};
+        DerivedBaseCtxScope derived_scope(&derived_ctx);
         if (!deduce_pattern(param_type, *inferred, type_param_names,
                              out_mapping, owned_storage, arg_is_lvalue,
                              /*strict_partial_spec=*/false,
@@ -7648,6 +8027,9 @@ bool deduce_template_args(const Node& template_decl,
             inferred = adjust_arg_for_param(
                 *call_args.children[tail_arg_base + k], std::move(inferred),
                 &param_type, st, scope);
+            const DerivedBaseCtx derived_ctx{
+                derived_base_top_pattern(&param_type), &st, scope};
+            DerivedBaseCtxScope derived_scope(&derived_ctx);
             if (!deduce_pattern(param_type, *inferred, type_param_names,
                                  out_mapping, owned_storage,
                                  /*arg_is_lvalue=*/false,

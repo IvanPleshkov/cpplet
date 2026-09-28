@@ -1,0 +1,54 @@
+// w59-r3 (#1515) — the formatted inserters through the `std::ofstream` /
+// `std::fstream` ALIASES. <iosfwd> spells `using ofstream =
+// basic_ofstream<char>;` and <fstream> redeclares it as
+// `basic_ofstream<char, char_traits<char>>` — the same type
+// ([dcl.typedef]/2 + the defaulted `Traits`), but the second spelling
+// used to become a second Declaration, `std::ofstream` stayed
+// unresolved and `o << "ab"` trapped ('unsupported pointer binary op')
+// or bound the member `operator<<(const void*)` and wrote an address.
+// Also `(bool)in` — the `explicit operator bool` of the virtual
+// `basic_ios` base, which a cast used to miss (read as false).
+#include <fstream>
+#include <filesystem>
+#include <string>
+
+static bool read_back(const std::filesystem::path& p, const char* want) {
+    std::ifstream in(p);
+    if (!(bool)in) return false;
+    if (!static_cast<bool>(in)) return false;
+    long w = 0;
+    while (want[w]) ++w;
+    if (std::filesystem::file_size(p) != static_cast<unsigned long>(w)) return false;
+    for (long i = 0; i < w; ++i) if (in.get() != want[i]) return false;
+    return true;
+}
+
+int main() {
+    std::filesystem::path p1("test_output/cpplet_w59r3_ofstream.txt");
+    std::filesystem::path p2("test_output/cpplet_w59r3_fstream.txt");
+    std::filesystem::path p3("test_output/cpplet_w59r3_ofstream_open.txt");
+    {
+        std::ofstream o(p1);
+        if (!o.is_open()) return 50;
+        o << "ab";
+        o << 'c';
+        o << 5;
+    }
+    if (!read_back(p1, "abc5")) return 51;
+    {
+        std::fstream f(p2, std::ios::out);
+        f << "xy" << 'z';
+        f.close();
+    }
+    if (!read_back(p2, "xyz")) return 52;
+    {
+        std::ofstream o2;
+        o2.open(p3);
+        o2 << std::string("st") << 'q';
+    }
+    if (!read_back(p3, "stq")) return 53;
+    std::filesystem::remove(p1);
+    std::filesystem::remove(p2);
+    std::filesystem::remove(p3);
+    return 42;
+}

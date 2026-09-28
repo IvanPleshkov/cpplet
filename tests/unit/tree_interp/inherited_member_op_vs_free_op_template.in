@@ -1,0 +1,19 @@
+namespace n {
+template<class C> struct Tr {};
+template<class C, class T = Tr<C>> struct SS;
+
+template<class C, class T = Tr<C>> struct OS {
+  int r = 0;
+  OS& operator<<(const void*) { r += 1; return *this; }
+  OS& operator<<(int) { r += 2; return *this; }
+};
+template<class T> OS<char, T>& operator<<(OS<char, T>& o, const char*) { o.r += 10; return o; }
+template<class C, class T> struct SS : OS<C, T> { int q = 0; };
+using SSc = SS<char, Tr<char>>;
+}
+int main() {
+  n::SS<char> s;
+  s << "ab";
+  if (s.r != 10) return 50 + s.r;
+  return 42;
+}

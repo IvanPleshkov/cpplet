@@ -1,0 +1,28 @@
+// [temp.deduct.call]/4.3 + /5: deduction may use a base of a derived
+// class argument; an ambiguous base (two different Base<T>) is a
+// deduction failure; a non-template exact overload and a more
+// derived pattern still win the ranking (clang: 42).
+template<class T> struct Base { };
+template<class T> struct Derived : Base<T> {};
+struct Two : Base<int>, Base<char> {};
+template<class T> int f(Base<T>&) { return 1; }
+int f(Base<int>&) { return 2; }
+int f(...) { return 5; }
+template<class T> int k(Base<T>&) { return 1; }
+int k(...) { return 5; }
+template<class T> int h(Derived<T>&) { return 3; }
+template<class T> int h(Base<T>&) { return 4; }
+template<class T> struct V { };
+template<class T> int g(V<Base<T>>&) { return 1; }
+int g(...) { return 2; }
+int main() {
+  Derived<int> d; Derived<char> c; Two t;
+  if (f(d) != 2) return 50;
+  if (f(c) != 1) return 51;
+  if (h(d) != 3) return 52;
+  if (f(t) != 2) return 53;   // Base<int> is a unique base
+  if (k(t) != 5) return 55;   // ambiguous deduction: the template fails
+  V<Derived<int>> v;
+  if (g(v) != 2) return 54;   // nested: no base walk
+  return 42;
+}

@@ -1,0 +1,15 @@
+template<class T> struct Base { T v{}; };
+template<class T> struct Derived : Base<T> { int k = 0; };
+template<class T> struct DD : Derived<T> {};
+struct Plain : Base<long> {};
+template<class T> int f(Base<T>& b) { return 1; }
+template<class T> int g(const Base<T>* b) { return 2; }
+int main() {
+  Derived<int> d; DD<char> dd; Plain p;
+  if (f(d) != 1) return 50;
+  if (f(dd) != 1) return 51;
+  if (f(p) != 1) return 52;
+  if (g(&d) != 2) return 53;
+  if (g(&p) != 2) return 54;
+  return 42;
+}

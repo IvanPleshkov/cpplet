@@ -1,0 +1,74 @@
+// #1515 — the standard output hierarchy RUNS: basic_ios / ios_base format
+// state, basic_streambuf's put protocol, basic_ostream's formatted and
+// unformatted members, basic_stringbuf / basic_ostringstream — all used
+// through std::ostream& (the shape cpplet's own src/ passes around).
+// Returns 42; a failing check returns 50+.
+#include <sstream>
+#include <string>
+#include <ostream>
+struct My { int a; };
+std::ostream& operator<<(std::ostream& o, const My& m) { return o << "My(" << m.a << ")"; }
+static void put(std::ostream& o) { o << "(Module" << ' ' << 12 << "\n"; }
+static void many(std::ostream& o) {
+    o << std::string("ab") << My{7} << ' ' << -5 << ' ' << 3u << ' ' << 2.5 << ' ' << true;
+}
+int main() {
+    std::ostringstream o1;
+    put(o1);
+    if (o1.str() != "(Module 12\n") return 50;
+    std::ostringstream o2;
+    many(o2);
+    if (o2.str() != "abMy(7) -5 3 2.5 1") return 51;
+    std::ostringstream o3;
+    std::ostream& r = o3;
+    r.width(4);
+    r << 7 << '|';
+    r.width(5); r.fill('*'); r << std::string("ab");
+    if (o3.str() != "   7|***ab") return 52;
+    std::ostringstream o4;
+    std::ostream& r4 = o4;
+    r4.setf(std::ios_base::hex, std::ios_base::basefield);
+    r4 << 255 << ' ';
+    r4.setf(std::ios_base::showbase);
+    r4 << 255 << ' ' << -1;
+    if (o4.str() != "ff 0xff 0xffffffff") return 53;
+    std::ostringstream o5;
+    std::ostream& r5 = o5;
+    r5.setf(std::ios_base::fixed, std::ios_base::floatfield);
+    r5.precision(2);
+    r5 << 3.14159 << ' ' << 2.0 << ' ' << 0.005 << ' ' << -1.5;
+    if (o5.str() != "3.14 2.00 0.01 -1.50") return 54;
+    std::ostringstream o6;
+    std::ostream& r6 = o6;
+    r6.precision(3);
+    r6 << 3.14159 << ' ' << 1234567.0 << ' ' << 0.0001234;
+    if (o6.str() != "3.14 1.23e+06 0.000123") return 55;
+    std::ostringstream o7;
+    std::ostream& r7 = o7;
+    r7.setf(std::ios_base::scientific, std::ios_base::floatfield);
+    r7 << 1234.5;
+    if (o7.str() != "1.234500e+03") return 56;
+    std::ostringstream o8("xyz");
+    std::ostream& r8 = o8;
+    r8 << 'A';
+    if (o8.str() != "Ayz") return 57;
+    r8.setstate(std::ios_base::failbit);
+    if (!r8.fail() || r8.good() || static_cast<bool>(r8)) return 58;
+    r8 << 5;
+    if (o8.str() != "Ayz") return 59;
+    std::ostringstream o9;
+    std::ostream& r9 = o9;
+    r9.write("a\0b", 3);
+    r9.put('c');
+    if (o9.str().size() != 4 || o9.str()[1] != '\0') return 60;
+    std::ostringstream o10;
+    std::ostream& r10 = o10;
+    r10.setf(std::ios_base::left, std::ios_base::adjustfield);
+    r10.width(4);
+    r10 << 1 << '|';
+    r10.setf(std::ios_base::internal, std::ios_base::adjustfield);
+    r10.width(5);
+    r10 << -3;
+    if (o10.str() != "1   |-   3") return 61;
+    return 42;
+}

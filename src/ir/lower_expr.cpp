@@ -763,6 +763,31 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                  ConvInit::Direct,
                                                  n.children[1].get());
                 }
+                // w59-r3 (#1515) — `static_cast<bool>(x)` / `(bool)x`
+                // is the direct-initialisation `bool t(x);`, which IS
+                // the contextual conversion to bool ([conv]/4), so its
+                // candidate set is `contextual_convert`'s: the class's
+                // AND its bases' conversion functions ([over.match.conv],
+                // [class.member.lookup]), explicit ones included. The
+                // own-class matcher above never sees a base's member,
+                // so `(bool)ifs` on a `basic_ifstream` (whose `explicit
+                // operator bool` lives on the virtual `basic_ios` base)
+                // fell to the restamp below and read the struct as
+                // FALSE, silently.
+                if (target_type->kind == TypeKind::Bool) {
+                    IrNodePtr recv = lower_expr(*n.children[1]);
+                    if (!recv) return placeholder(n, "cast: operand didn't lower");
+                    IrNodePtr conv = contextual_convert(
+                        std::move(recv), BuiltinOperand::Bool, "cast to bool",
+                        *n.children[1]);
+                    TypePtr ct = conv ? conv->type : nullptr;
+                    if (ct && ct->kind == TypeKind::Reference && ct->pointee) {
+                        ct = ct->pointee;
+                    }
+                    if (conv && (!ct || ct->kind != TypeKind::Struct)) {
+                        return conv;
+                    }
+                }
             }
             // #494 — a CLASS target. `static_cast<C>(x)` / `(C)x`
             // direct-initialises a `C` temporary from `x`

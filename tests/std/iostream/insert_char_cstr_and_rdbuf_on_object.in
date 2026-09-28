@@ -1,0 +1,29 @@
+// #1515 w59-r2: a `char` / `const char*` inserted DIRECTLY into an
+// `ostringstream` object binds the free `operator<<(basic_ostream<char,
+// Tr>&, …)` template — deduced from the DERIVED stream
+// ([temp.deduct.call]/4.3) and preferred over the inherited member
+// `operator<<(const void*)` / `(int)`; `os << ss.rdbuf()` binds the
+// member taking `basic_streambuf<C, T>*`, ranked with the instance's
+// substituted parameter type (clang: 42).
+#include <sstream>
+#include <string>
+int main() {
+  std::ostringstream os;
+  os << "ab" << 'c' << ' ' << 7ull << std::string("de");
+  if (os.str() != "abc 7de") return 50;
+  std::ostringstream o2;
+  o2 << 'x';
+  if (o2.str() != "x") return 51;
+  const char* p = "pq";
+  std::ostringstream o3;
+  o3 << p;
+  if (o3.str() != "pq") return 52;
+  std::stringstream src("hello");
+  std::ostringstream o4;
+  o4 << src.rdbuf();
+  if (o4.str() != "hello") return 53;
+  std::stringstream both;
+  both << "x" << 'y';
+  if (both.str() != "xy") return 54;
+  return 42;
+}

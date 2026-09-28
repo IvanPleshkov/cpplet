@@ -1,0 +1,31 @@
+// w59-r3 (#1515) — `(bool)x` / `static_cast<bool>(x)` is `bool t(x);`,
+// the contextual conversion to bool ([conv]/4): the conversion functions
+// of the class AND its bases are candidates, explicit ones included. An
+// inherited `explicit operator bool` used to be missed by the cast (the
+// struct was restamped as a bool and read as FALSE, silently) — the
+// `(bool)ifstream` shape, whose operator lives on the virtual `basic_ios`.
+struct B { bool f = false; explicit operator bool() const { return !f; } };
+struct D : B {};
+template<class C> struct Ios { bool f = false; explicit operator bool() const { return !f; } };
+template<class C> struct Is : virtual Ios<C> {};
+template<class C> struct IFs : Is<C> {};
+struct K : Ios<char> {};
+struct Own : B { explicit operator bool() const { return false; } };
+int main() {
+  D d;
+  if (!(bool)d) return 50;
+  if (!static_cast<bool>(d)) return 51;
+  d.f = true;
+  if ((bool)d) return 52;
+  IFs<char> x;
+  if (!static_cast<bool>(x)) return 53;
+  if (!(bool)x) return 54;
+  if (!x) return 55;
+  K k;
+  if (!(bool)k) return 56;
+  const D& cd = d;
+  if ((bool)cd) return 57;
+  Own o;
+  if ((bool)o) return 58;   // the nearer class's function hides the base's
+  return 42;
+}

@@ -8,6 +8,14 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/io/basic_streambuf
+//
+// [streambuf] — the put / get protocol: the public `sputc` / `sputn` /
+// `sgetc` / `sbumpc` / `sgetn` members work through the put area
+// (`pbase` .. `pptr` .. `epptr`) and the get area (`eback` .. `gptr`
+// .. `egptr`) and fall back to the virtual `overflow` / `xsputn` /
+// `underflow` / `uflow` / `xsgetn` a derived buffer overrides. A
+// buffer with no area (both null, the default) sends every character
+// to its virtuals — the shape of cpplet's unbuffered host streams.
 template<class CharT, class Traits>
 class basic_streambuf {
 public:
@@ -20,49 +28,155 @@ public:
     virtual ~basic_streambuf() = default;
     locale pubimbue(const locale&);
     locale getloc() const;
-    basic_streambuf* pubsetbuf(char_type*, streamsize) { throw 0; }
-    pos_type pubseekoff(off_type, ios_base::seekdir, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
-    pos_type pubseekpos(pos_type, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
-    int pubsync() { throw 0; }
-    streamsize in_avail() { throw 0; }
-    int_type snextc() { throw 0; }
-    int_type sbumpc() { throw 0; }
-    int_type sgetc() { throw 0; }
-    streamsize sgetn(char_type*, streamsize) { throw 0; }
-    int_type sputbackc(char_type) { throw 0; }
-    int_type sungetc() { throw 0; }
-    int_type sputc(char_type) { throw 0; }
-    streamsize sputn(const char_type*, streamsize) { throw 0; }
+    // [streambuf.buffer]
+    basic_streambuf* pubsetbuf(char_type* s, streamsize n) { return setbuf(s, n); }
+    pos_type pubseekoff(off_type off, ios_base::seekdir way, ios_base::openmode which = ios_base::in | ios_base::out) {
+        return seekoff(off, way, which);
+    }
+    pos_type pubseekpos(pos_type sp, ios_base::openmode which = ios_base::in | ios_base::out) {
+        return seekpos(sp, which);
+    }
+    int pubsync() { return sync(); }
+    // [streambuf.pub.get]
+    streamsize in_avail() {
+        if (gptr_ < egptr_) return static_cast<streamsize>(egptr_ - gptr_);
+        return showmanyc();
+    }
+    int_type snextc() {
+        if (Traits::eq_int_type(sbumpc(), Traits::eof())) return Traits::eof();
+        return sgetc();
+    }
+    int_type sbumpc() {
+        if (gptr_ < egptr_) {
+            char_type c = *gptr_;
+            ++gptr_;
+            return Traits::to_int_type(c);
+        }
+        return uflow();
+    }
+    int_type sgetc() {
+        if (gptr_ < egptr_) return Traits::to_int_type(*gptr_);
+        return underflow();
+    }
+    streamsize sgetn(char_type* s, streamsize n) { return xsgetn(s, n); }
+    // [streambuf.pub.pback]
+    int_type sputbackc(char_type c) {
+        if (eback_ < gptr_ && Traits::eq(c, gptr_[-1])) {
+            --gptr_;
+            return Traits::to_int_type(*gptr_);
+        }
+        return pbackfail(Traits::to_int_type(c));
+    }
+    int_type sungetc() {
+        if (eback_ < gptr_) {
+            --gptr_;
+            return Traits::to_int_type(*gptr_);
+        }
+        return pbackfail();
+    }
+    // [streambuf.pub.put]
+    int_type sputc(char_type c) {
+        if (pptr_ < epptr_) {
+            *pptr_ = c;
+            ++pptr_;
+            return Traits::to_int_type(c);
+        }
+        return overflow(Traits::to_int_type(c));
+    }
+    streamsize sputn(const char_type* s, streamsize n) { return xsputn(s, n); }
 
 protected:
-    basic_streambuf() = default;
+    basic_streambuf()
+        : eback_(nullptr), gptr_(nullptr), egptr_(nullptr),
+          pbase_(nullptr), pptr_(nullptr), epptr_(nullptr) {}
     basic_streambuf(const basic_streambuf&) = default;
     basic_streambuf& operator=(const basic_streambuf&) = default;
-    void swap(basic_streambuf&) { throw 0; }
+    void swap(basic_streambuf& rhs) {
+        char_type* t = eback_; eback_ = rhs.eback_; rhs.eback_ = t;
+        t = gptr_;  gptr_  = rhs.gptr_;  rhs.gptr_  = t;
+        t = egptr_; egptr_ = rhs.egptr_; rhs.egptr_ = t;
+        t = pbase_; pbase_ = rhs.pbase_; rhs.pbase_ = t;
+        t = pptr_;  pptr_  = rhs.pptr_;  rhs.pptr_  = t;
+        t = epptr_; epptr_ = rhs.epptr_; rhs.epptr_ = t;
+    }
 
-    char_type* eback() const { throw 0; }
-    char_type* gptr() const { throw 0; }
-    char_type* egptr() const { throw 0; }
-    void gbump(int) { throw 0; }
-    void setg(char_type*, char_type*, char_type*) { throw 0; }
-    char_type* pbase() const { throw 0; }
-    char_type* pptr() const { throw 0; }
-    char_type* epptr() const { throw 0; }
-    void pbump(int) { throw 0; }
-    void setp(char_type*, char_type*) { throw 0; }
+    // [streambuf.get.area]
+    char_type* eback() const { return eback_; }
+    char_type* gptr() const { return gptr_; }
+    char_type* egptr() const { return egptr_; }
+    void gbump(int n) { gptr_ += n; }
+    void setg(char_type* gbeg, char_type* gnext, char_type* gend) {
+        eback_ = gbeg;
+        gptr_ = gnext;
+        egptr_ = gend;
+    }
+    // [streambuf.put.area]
+    char_type* pbase() const { return pbase_; }
+    char_type* pptr() const { return pptr_; }
+    char_type* epptr() const { return epptr_; }
+    void pbump(int n) { pptr_ += n; }
+    void setp(char_type* pbeg, char_type* pend) {
+        pbase_ = pbeg;
+        pptr_ = pbeg;
+        epptr_ = pend;
+    }
 
+    // [streambuf.virtuals] — the defaults the standard specifies.
+    // [streambuf.virt.locales]/3 — the default does nothing, but a body
+    // needs `locale` COMPLETE (std/locale), which this header does not
+    // include: a defined `imbue(const locale&)` over the forward
+    // declaration lowered to a Placeholder ("reference to a type that did
+    // not lower") in every TU. Declared only until <streambuf> can see
+    // <locale>; it is reached only through the vtable (#1938 counts it).
     virtual void imbue(const locale&);
-    virtual basic_streambuf* setbuf(char_type*, streamsize) { throw 0; }
-    virtual pos_type seekoff(off_type, ios_base::seekdir, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
-    virtual pos_type seekpos(pos_type, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
-    virtual int sync() { throw 0; }
-    virtual streamsize showmanyc() { throw 0; }
-    virtual streamsize xsgetn(char_type*, streamsize) { throw 0; }
-    virtual int_type underflow() { throw 0; }
-    virtual int_type uflow() { throw 0; }
-    virtual int_type pbackfail(int_type = Traits::eof()) { throw 0; }
-    virtual streamsize xsputn(const char_type*, streamsize) { throw 0; }
-    virtual int_type overflow(int_type = Traits::eof()) { throw 0; }
+    virtual basic_streambuf* setbuf(char_type*, streamsize) { return this; }
+    virtual pos_type seekoff(off_type, ios_base::seekdir, ios_base::openmode = ios_base::in | ios_base::out) {
+        return pos_type(off_type(-1));
+    }
+    virtual pos_type seekpos(pos_type, ios_base::openmode = ios_base::in | ios_base::out) {
+        return pos_type(off_type(-1));
+    }
+    virtual int sync() { return 0; }
+    virtual streamsize showmanyc() { return 0; }
+    // [streambuf.virt.get]/5 — as if by repeated `sbumpc()`.
+    virtual streamsize xsgetn(char_type* s, streamsize n) {
+        streamsize i = 0;
+        while (i < n) {
+            int_type c = sbumpc();
+            if (Traits::eq_int_type(c, Traits::eof())) break;
+            s[i] = Traits::to_char_type(c);
+            ++i;
+        }
+        return i;
+    }
+    virtual int_type underflow() { return Traits::eof(); }
+    // [streambuf.virt.get]/16 — `underflow()`, then consume the char.
+    virtual int_type uflow() {
+        int_type c = underflow();
+        if (Traits::eq_int_type(c, Traits::eof())) return Traits::eof();
+        if (gptr_ < egptr_) ++gptr_;
+        return c;
+    }
+    virtual int_type pbackfail(int_type = Traits::eof()) { return Traits::eof(); }
+    // [streambuf.virt.put]/1 — as if by repeated `sputc(c)`; stops at
+    // the first failure.
+    virtual streamsize xsputn(const char_type* s, streamsize n) {
+        streamsize i = 0;
+        while (i < n) {
+            if (Traits::eq_int_type(sputc(s[i]), Traits::eof())) break;
+            ++i;
+        }
+        return i;
+    }
+    virtual int_type overflow(int_type = Traits::eof()) { return Traits::eof(); }
+
+private:
+    char_type* eback_;
+    char_type* gptr_;
+    char_type* egptr_;
+    char_type* pbase_;
+    char_type* pptr_;
+    char_type* epptr_;
 };
 
 }  // namespace std

@@ -33,13 +33,19 @@ private:
 
 bool operator==(const memory_resource& a, const memory_resource& b) noexcept { return &a == &b || a.is_equal(b); }
 
+memory_resource* get_default_resource() noexcept;
+
 // https://en.cppreference.com/w/cpp/memory/polymorphic_allocator
 template<class T>
 class polymorphic_allocator {
     memory_resource* mr_;
 public:
     using value_type = T;
-    polymorphic_allocator() noexcept;
+    // [mem.poly.allocator.ctor]/1 — `get_default_resource()` is still a
+    // `throw 0;` stub, so a default-constructed pmr allocator is loud at
+    // run time instead of an undefined constructor (w59-r2: the pmr
+    // `basic_stringbuf::str()` body constructs one).
+    polymorphic_allocator() noexcept : mr_(get_default_resource()) {}
     polymorphic_allocator(memory_resource* r) noexcept : mr_(r) {}
     polymorphic_allocator(const polymorphic_allocator&) = default;
     template<class U> polymorphic_allocator(const polymorphic_allocator<U>& other) noexcept : mr_(other.resource()) {}

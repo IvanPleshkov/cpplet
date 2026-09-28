@@ -42,10 +42,8 @@ template<class CharT> auto put_time(const struct tm* tmb, const CharT* fmt) { th
 // `delim` with internal `delim`/`escape` characters back-escaped.
 // The wrapped form here is a thin holder; the actual streaming
 // operator<< is defined below and routes one char at a time
-// through `os.put()`. With cpplet's current `basic_ostream`
-// stubs the chain hits `throw 0` at runtime — the proxy /
-// signatures are spec-shape so user code can compile and the
-// chain activates the day ostream lands.
+// through `os.put()` (runs on any `basic_ostream` since #1515;
+// `std::cout` is still cpplet's `__ostream`, see std/iostream).
 template<class CharT>
 struct __quoted_proxy_ptr {
     const CharT* s;
@@ -109,8 +107,44 @@ basic_string<CharT> __quoted_to_string(const __quoted_proxy_str<CharT>& q) {
     return r;
 }
 
+// [std.manip] — each manipulator object calls the named `ios_base` /
+// `basic_ios` member on the stream it is inserted into.
 template<class CharT, class Traits>
-basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __setw&) { throw 0; }
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __setw& m) {
+    os.width(m.n);
+    return os;
+}
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __setprecision& m) {
+    os.precision(m.n);
+    return os;
+}
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __setfill<CharT>& m) {
+    os.fill(m.c);
+    return os;
+}
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __setiosflags& m) {
+    os.setf(m.mask);
+    return os;
+}
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __resetiosflags& m) {
+    os.setf(ios_base::fmtflags(0), m.mask);
+    return os;
+}
+// [std.manip]/5 — base 8 / 10 / 16 set `oct` / `dec` / `hex`; any
+// other base clears the basefield.
+template<class CharT, class Traits>
+basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __setbase& m) {
+    ios_base::fmtflags f = ios_base::fmtflags(0);
+    if (m.base == 8) f = ios_base::oct;
+    else if (m.base == 10) f = ios_base::dec;
+    else if (m.base == 16) f = ios_base::hex;
+    os.setf(f, ios_base::basefield);
+    return os;
+}
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __quoted_proxy_ptr<CharT>& q) {
     os.put(q.delim);

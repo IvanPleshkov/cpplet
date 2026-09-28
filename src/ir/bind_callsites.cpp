@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <unordered_set>
 
 // Two-pass refactor — binding pass.
 //
@@ -221,6 +222,48 @@ std::string declarator_shape(const Node* t) {
         t = t->children[0].get();
     }
     return s;
+}
+
+// #1515 — the method of `cls` (or of one of its bases, nearest first)
+// whose body is the instantiator's CLONE of `pinned`, the declaration
+// the resolver chose: the clone keeps the declaration's source
+// position. The resolver pins a class-template member by its PRIMARY
+// declaration; the name + arity + declarator-shape fallbacks that map
+// it onto the instance cannot tell overloads apart by a non-reference
+// BASE type (`operator<<(bool)` / `(int)` / `(double)` all read `.`),
+// so every `os << 7` on a class-template instance bound the first
+// declared overload. A member inherited from a base INSTANCE
+// (`basic_ostringstream<char>` → `basic_ostream<char>`) is found
+// through the base walk. Null when no clone matches (a pin that is not
+// a template member, or an out-of-line definition whose clone sits
+// elsewhere) — the callers keep their fallbacks.
+static Function* method_cloned_from(Class* cls, std::string_view name,
+                                    const Node& pinned) {
+    const SourceLocation& pin_loc = pinned.start_loc;
+    std::vector<Class*> level{cls};
+    std::unordered_set<Class*> seen{cls};
+    while (!level.empty()) {
+        std::vector<Class*> next;
+        for (Class* c : level) {
+            for (Function* m : c->methods) {
+                if (m->name != name || m->owning_class != c) continue;
+                if (!m->ast_back) continue;
+                const SourceLocation& ml = m->ast_back->start_loc;
+                if (ml.offset == pin_loc.offset && ml.line == pin_loc.line
+                    && ml.column == pin_loc.column) {
+                    return m;
+                }
+            }
+            for (Class* b : c->bases) {
+                if (b && seen.insert(b).second) next.push_back(b);
+            }
+            for (Class* b : c->virtual_subobjects) {
+                if (b && seen.insert(b).second) next.push_back(b);
+            }
+        }
+        level = std::move(next);
+    }
+    return nullptr;
 }
 
 // Value category of an assignment's RHS, as far as the AST can tell:
@@ -1043,9 +1086,20 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         bool ambig = false;
                         int call_arg_count =
                             static_cast<int>(n.children.size()) - 1;
-                        target = find_method(recv_cls, m_name, ambig,
-                                              operand_receiver_is_const(n),
-                                              call_arg_count);
+                        // #1515 — the instance method CLONED from the
+                        // pinned declaration, when there is one, is the
+                        // answer: `find_method` below matches on name
+                        // and arity, and its shape tie-break cannot tell
+                        // `operator<<(bool)` from `(int)` / `(double)`.
+                        if (n.resolved_decl->ast_node) {
+                            target = method_cloned_from(
+                                recv_cls, m_name, *n.resolved_decl->ast_node);
+                        }
+                        if (!target) {
+                            target = find_method(recv_cls, m_name, ambig,
+                                                  operand_receiver_is_const(n),
+                                                  call_arg_count);
+                        }
                         if (!target && ambig
                             && n.resolved_decl->ast_node) {
                             // Disambiguate by primary's chosen
