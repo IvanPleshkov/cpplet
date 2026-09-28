@@ -6,8 +6,10 @@
 #include "semantics/declaration.h"
 #include "semantics/fold_constants.h"
 #include "semantics/scope.h"
+#include "text_format.h"
 
 #include <algorithm>
+#include <iostream>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
@@ -435,11 +437,12 @@ void spell_alias_depth_marker(const Node& n, std::string& out) {
     // scopes / TUs must not.
     const ::Declaration* d = head_decl(n);
     if (d && d->ast_node) {
-        char buf[48];
-        std::snprintf(buf, sizeof buf, "@%zu:%zu",
-                      d->ast_node->start_loc.line,
-                      d->ast_node->start_loc.column);
-        out += buf;
+        // `@line:col` in decimal — printf-free (w83: the C printf family
+        // is a stub under self-interpretation).
+        out += '@';
+        out += std::to_string(d->ast_node->start_loc.line);
+        out += ':';
+        out += std::to_string(d->ast_node->start_loc.column);
     }
     out += '>';
 }
@@ -703,9 +706,17 @@ bool append_member_expansion_key(const Node& qname, std::string& out) {
     out += "M(";
     const Node* head = (n >= 2) ? qname.children[n - 2].get() : nullptr;
     if (const ::Declaration* hd = member_head_decl(head)) {
-        char buf[2 + sizeof(void*) * 2 + 4];
-        std::snprintf(buf, sizeof buf, "D%p", static_cast<const void*>(hd));
-        out += buf;
+        // The head Declaration's IDENTITY, spelled `D0x<hex address>` —
+        // the bytes `%p` printed on the host, without the C printf
+        // family (w83, driver-rung mechanism 17: under cpplet
+        // `snprintf` is a `throw 0;` stub, and this key is built on
+        // every `typename Head<args>::member` reduction). Valid within
+        // one run, as `%p` was; Declaration carries no serial.
+        out += "D0x";
+        text_format::append_hex(
+            out, static_cast<std::uint64_t>(
+                     reinterpret_cast<std::uintptr_t>(hd)),
+            1);
         out += '<';
         for (std::size_t i = 1; i < head->children.size(); ++i) {
             if (head->children[i]) {
@@ -1447,12 +1458,11 @@ bool spell_memo_usable() {
 }
 
 [[noreturn]] void spell_memo_mismatch(const char* what, const Node& n) {
-    std::fprintf(stderr,
-                 "internal error: time6 spell memo disagrees (%s) on node "
-                 "serial %llu at %zu:%zu\n",
-                 what, static_cast<unsigned long long>(n.serial),
-                 static_cast<std::size_t>(n.start_loc.line),
-                 static_cast<std::size_t>(n.start_loc.column));
+    std::cerr << "internal error: time6 spell memo disagrees (" << what
+              << ") on node serial "
+              << static_cast<unsigned long long>(n.serial) << " at "
+              << static_cast<std::size_t>(n.start_loc.line) << ':'
+              << static_cast<std::size_t>(n.start_loc.column) << '\n';
     std::abort();
 }
 
@@ -2835,9 +2845,18 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // round-trips an IEEE double, so two literals spelling the
             // same value get the same key and two different values
             // never share one. Same motivation as CharLit above.
-            char buf[32];
-            std::snprintf(buf, sizeof buf, "%.17g", n.float_value);
-            out += buf;
+            // w83: spelled as the value's IEEE BIT PATTERN (`0f` + 16 hex
+            // digits), injective by construction and printf-free — under
+            // self-interpretation `snprintf` is a `throw 0;` stub and
+            // std/charconv's `to_chars(double)` is lossy (#1961), so a
+            // decimal spelling there could merge two keys. The `0f`
+            // prefix cannot collide with an integer argument's decimal
+            // spelling.
+            static_assert(sizeof(n.float_value) == sizeof(std::uint64_t),
+                          "FloatLit value is an IEEE double");
+            out += "0f";
+            text_format::append_hex(
+                out, __builtin_bit_cast(std::uint64_t, n.float_value), 16);
             return true;
         }
         case NodeKind::BoolLit:

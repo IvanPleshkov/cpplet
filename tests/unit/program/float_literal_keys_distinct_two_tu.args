@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_float_literal_keys.cpp
+-I
+std

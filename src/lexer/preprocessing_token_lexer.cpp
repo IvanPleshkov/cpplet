@@ -1,6 +1,8 @@
 #include "lexer/preprocessing_token_lexer.h"
 
-#include <cstdio>
+#include "text_format.h"
+
+#include <string>
 #include <utility>
 
 namespace {
@@ -602,7 +604,10 @@ std::vector<PreprocessingToken> PreprocessingTokenLexer::run() {
             advance();
             token = make_token(PreprocessingTokenKind::Invalid,
                                start_position, start_location);
-            char buf[128];
+            // `0x%02X` spelled printf-free (w83: the C printf family is a
+            // stub under self-interpretation).
+            const std::string code = "0x" + text_format::hex(bad, 2, true);
+            std::string msg;
             // C13 / P2558 — `@`, `$`, and `` ` `` joined the basic source
             // character set in C++26 but did NOT become tokens. They are
             // valid only inside string literals, character literals,
@@ -610,16 +615,15 @@ std::vector<PreprocessingToken> PreprocessingTokenLexer::run() {
             // token position is still ill-formed; surface the proposal
             // so the user knows where they *can* legally appear.
             if (bad == '@' || bad == '$' || bad == '`') {
-                std::snprintf(buf, sizeof(buf),
-                              "character 0x%02X ('%c') is allowed only "
-                              "in string / character literals, comments, "
-                              "or raw-string delimiters ([P2558], C++26)",
-                              bad, static_cast<char>(bad));
+                msg = "character " + code + " ('";
+                msg += static_cast<char>(bad);
+                msg += "') is allowed only in string / character literals, "
+                       "comments, or raw-string delimiters ([P2558], C++26)";
             } else {
-                std::snprintf(buf, sizeof(buf),
-                              "stray character 0x%02X in source", bad);
+                msg = "stray character " + code + " in source";
             }
-            emit_diag(DiagnosticSeverity::Error, start_location, buf);
+            emit_diag(DiagnosticSeverity::Error, start_location,
+                      std::move(msg));
         }
 
         token.at_line_start = at_line_start_;

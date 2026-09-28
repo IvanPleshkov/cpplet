@@ -1,0 +1,32 @@
+// w83 — a floating NTTP argument's registry key is the value's IEEE
+// BIT PATTERN (canonical_name.cpp, the FloatLit leg), no longer a
+// `%.17g` spelling: the C printf family is a `throw 0;` stub under
+// self-interpretation, and a lossy decimal spelling would MERGE two
+// different values into one instance. Pinned here across two TUs:
+// equal values spelled differently (`1.5` / `1.50`, `2.5` / `25e-1`)
+// share ONE instance and ONE static in the whole program, and two
+// values one ulp apart (`0.3` / `0.30000000000000004`) stay TWO.
+template <double D> struct Dbl {
+    static int n;
+};
+template <double D> int Dbl<D>::n = 0;
+
+int read_one_point_five();
+int read_two_point_five();
+int read_point_three();
+int read_point_three_ulp();
+
+int main() {
+    Dbl<1.5>::n = 11;
+    Dbl<2.5>::n = 22;
+    Dbl<0.3>::n = 33;
+    Dbl<0.30000000000000004>::n = 44;
+    // 1-4: the other TU reads the same statics, whatever the spelling.
+    if (read_one_point_five() != 11) return 50;
+    if (read_two_point_five() != 22) return 51;
+    if (read_point_three() != 33) return 52;
+    if (read_point_three_ulp() != 44) return 53;
+    // 5: values one ulp apart are distinct instances in this TU too.
+    if (Dbl<0.3>::n == Dbl<0.30000000000000004>::n) return 54;
+    return 42;
+}

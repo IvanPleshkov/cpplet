@@ -2,8 +2,8 @@
 
 #include "parser/ast.h"   // `Module::synth_ast_nodes` destroys `::Node`s
 
-#include <cstdio>
 #include <cstdlib>
+#include <iostream>
 #include <utility>
 
 // Phase 0: TypeArena methods are stubs that return canonical pointers
@@ -78,9 +78,9 @@ TypePtr TypeArena::pointer_to(TypePtr pointee) {
     // reads 0 by construction.
     if (!pointee) {
         ++half_pointer_minted;
-        std::fprintf(stderr, "TypeArena::pointer_to: null pointee — C2 "
-                             "(#1283) forbids the `(Pointer ?)` half-type; "
-                             "the caller must propagate the null\n");
+        std::cerr << "TypeArena::pointer_to: null pointee — C2 "
+                     "(#1283) forbids the `(Pointer ?)` half-type; "
+                     "the caller must propagate the null\n";
         std::abort();
     }
     if (auto it = pointer_index_.find(pointee); it != pointer_index_.end()) {
@@ -109,9 +109,9 @@ TypePtr TypeArena::reference_to(TypePtr pointee, RefKind rk) {
     // #1283 C2 (d) — armed, for the same reason as `pointer_to` above.
     if (!pointee) {
         ++half_reference_minted;             // per request (see pointer_to)
-        std::fprintf(stderr, "TypeArena::reference_to: null pointee — C2 "
-                             "(#1283) forbids the `(Reference ?)` half-type; "
-                             "the declaration must refuse instead\n");
+        std::cerr << "TypeArena::reference_to: null pointee — C2 "
+                     "(#1283) forbids the `(Reference ?)` half-type; "
+                     "the declaration must refuse instead\n";
         std::abort();
     }
     auto& index = want_rvalue ? rref_index_ : lref_index_;

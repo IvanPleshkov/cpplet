@@ -1,4 +1,5 @@
 #include "compiler.h"
+#include "text_format.h"
 
 #include <cstdint>
 #include <unordered_map>
@@ -237,9 +238,7 @@ void write_escaped(std::ostream& out, std::string_view s) {
             case '\r': out << "\\r";  break;
             default:
                 if (uc < 0x20 || uc == 0x7f) {
-                    char buffer[5];
-                    std::snprintf(buffer, sizeof(buffer), "\\x%02x", uc);
-                    out << buffer;
+                    out << "\\x" << text_format::hex(uc, 2);
                 } else {
                     out.put(c);
                 }
@@ -632,9 +631,7 @@ void print_token_payload(std::ostream& out, const Token& token) {
                 out << " ud=" << value.ud_suffix;
             }
         } else if constexpr (std::is_same_v<T, FloatingValue>) {
-            char buffer[32];
-            std::snprintf(buffer, sizeof(buffer), "%g", value.value);
-            out << ' ' << buffer << " (";
+            out << ' ' << text_format::general(value.value) << " (";
             switch (value.width) {
                 case FloatingValue::Width::Double:     out << "double"; break;
                 case FloatingValue::Width::Float:      out << "float"; break;
@@ -869,10 +866,7 @@ std::unordered_map<std::size_t, std::string> anon_tag_identities(
         }
         std::uint64_t h = ctx.back();
         for (std::size_t q = i; q < end; ++q) h = fold(h, toks[q].lexeme);
-        char hex[17];
-        std::snprintf(hex, sizeof hex, "%016llx",
-                      static_cast<unsigned long long>(h));
-        std::string id = hex;
+        std::string id = text_format::hex(h, 16);
         if (const std::size_t k = repeats[h]++; k != 0) {
             id += '_';
             id += std::to_string(k);

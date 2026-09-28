@@ -41,6 +41,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <iostream>
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
@@ -836,8 +837,8 @@ OwnTraits traits_for(ConsumerKind kind) {
             // B2 review nit 1: a consumer kind without traits must not
             // silently borrow the by-value-parameter row — B3/B6 add a
             // row per kind they route through `own_into`.
-            std::fprintf(stderr, "own_into: no OwnTraits for consumer "
-                                 "kind %d\n", static_cast<int>(kind));
+            std::cerr << "own_into: no OwnTraits for consumer kind "
+                      << static_cast<int>(kind) << '\n';
             std::abort();
     }
 }
@@ -888,8 +889,8 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // nobody destroys. Loud until a step defines its lifetime.
     // (`ElidedInto` has had one since B4: the return object.)
     if (policy == SlotPolicy::ModuleStatic) {
-        std::fprintf(stderr, "own_into: SlotPolicy %d has no producer yet "
-                             "(B5)\n", static_cast<int>(policy));
+        std::cerr << "own_into: SlotPolicy " << static_cast<int>(policy)
+                  << " has no producer yet (B5)\n";
         std::abort();
     }
     const OwnTraits tr = traits_for(kind);

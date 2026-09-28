@@ -4,8 +4,8 @@
 #include "lexer/utf8_codec.h"
 
 #include <cstdint>
-#include <cstdio>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -411,10 +411,10 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                     // character is from the source character set (ASCII for
                     // legal cases), so encoding it via append_le matches the
                     // width-dependent element layout.
-                    char msg[64];
-                    std::snprintf(msg, sizeof(msg),
-                                  "unknown escape sequence '\\%c'", esc);
-                    warn(msg);
+                    std::string msg = "unknown escape sequence '\\";
+                    msg += esc;
+                    msg += '\'';
+                    warn(std::move(msg));
                     append_le(result, static_cast<std::uint8_t>(esc), width);
                     ++i;
                 }

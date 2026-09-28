@@ -7,7 +7,10 @@
 //     `Tag<'A'>` and `Tag<'B'>` were both filed as `Tag<<expr>>` and
 //     the second silently reused the first's `static`. They are now
 //     spelled as their VALUES — the number the IR lowers a CharLit to
-//     (lower_expr.cpp) and `%.17g` for a double — so they are DISTINCT
+//     (lower_expr.cpp) and a double's IEEE bit pattern (w83; it was
+//     `%.17g` before the printf family left the compile path — the
+//     two-TU pin is program/float_literal_keys_distinct_two_tu) — so
+//     they are DISTINCT
 //     instances with distinct statics.
 // (2) ALREADY ONE. `Arr<N + 1>` and `Arr<4>` must stay the SAME
 //     instance: the arithmetic fold (`eval_const_nttp`) reduces the

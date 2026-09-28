@@ -1,8 +1,8 @@
 #include "parser/ast.h"
 
 #include "semantics/declaration.h"
+#include "text_format.h"
 
-#include <cstdio>
 #include <ostream>
 #include <variant>
 
@@ -697,9 +697,7 @@ void dump(const Node& n, std::ostream& out, int indent) {
             break;
         case NodeKind::TokenFloatLit:
         case NodeKind::FloatLit: {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%g", n.float_value);
-            out << ' ' << buf;
+            out << ' ' << text_format::general(n.float_value);
             break;
         }
         case NodeKind::TokenPunct:

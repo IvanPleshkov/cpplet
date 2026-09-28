@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <iostream>
 
 namespace {
 
@@ -45,11 +46,11 @@ std::string_view operator_name_text(const Node& n, SymbolTable& st) {
     // encoding — and is loud rather than silently spelled a third way.
     if (n.punct_id == PunctuatorId::Invalid && n.ud_suffix.empty()
         && (n.keyword_id != KeywordId::Invalid || !n.text.empty())) {
-        std::fprintf(stderr,
-                     "cpplet: internal error: flat conversion-function "
-                     "name encoding at %zu:%zu (#1223: the target must ride "
-                     "as the OperatorName's child)\n",
-                     n.start_loc.line, n.start_loc.column);
+        std::cerr << "cpplet: internal error: flat conversion-function "
+                     "name encoding at "
+                  << n.start_loc.line << ':' << n.start_loc.column
+                  << " (#1223: the target must ride as the OperatorName's "
+                     "child)\n";
         std::abort();
     }
     // User-defined literal operator (`operator""_kg`): ud_suffix is
