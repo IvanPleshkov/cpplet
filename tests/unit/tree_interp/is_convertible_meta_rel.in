@@ -1,0 +1,76 @@
+// #1939 — std::is_convertible / __is_convertible_to follows [meta.rel]/5:
+// true iff `To test() { return declval<From>(); }` is well-formed. The
+// source is an EXPRESSION (an lvalue for `From = T&`, an xvalue
+// otherwise), so a reference From copy-initialises from its referent, a
+// reference To binds directly or to a materialised temporary, and a
+// user-defined conversion (a non-explicit, non-deleted conversion
+// function of From or converting constructor of To) counts.
+// 42 = every check held; 50 + k names the failing check.
+#include <type_traits>
+#include <concepts>
+
+struct B {}; struct D : B {}; struct P : private B {};
+struct C { operator int() const { return 1; } };
+struct E { explicit operator int() const { return 1; } };
+struct X { X(int) {} };
+struct Y { explicit Y(int) {} };
+struct Z { operator double() const { return 1; } };
+struct Del { operator int() const = delete; };
+struct Amb { operator int() const { return 1; } operator double() const { return 1; } };
+struct W { W(const C&) {} };
+enum U { u0 };
+enum class S { s0 };
+
+// std::convertible_to (std/concepts) reads the same intrinsic.
+constexpr bool concept_c_int = std::convertible_to<C, int>;
+constexpr bool concept_ref_int = std::convertible_to<int&, int>;
+// A function-type template argument spelled inside an `if` condition
+// does not fold in the parser yet (see the #1939 report), so this one
+// check is read at namespace scope.
+constexpr bool fn_decays = std::is_convertible_v<void(), void(*)()>;
+
+int main() {
+    using std::is_convertible_v;
+    if (!is_convertible_v<C, int>) return 50;            // conversion function
+    if (!is_convertible_v<double, int>) return 51;
+    if (!is_convertible_v<int&, int>) return 52;         // lvalue From
+    if (!is_convertible_v<const int&, int>) return 53;
+    if (!is_convertible_v<int&&, long>) return 54;
+    if (is_convertible_v<int, int&>) return 55;          // xvalue vs T&
+    if (!is_convertible_v<int, const int&>) return 56;
+    if (!is_convertible_v<int&, int&>) return 57;
+    if (!is_convertible_v<D&, B&>) return 58;
+    if (is_convertible_v<B&, D&>) return 59;
+    if (!is_convertible_v<int, int&&>) return 60;
+    if (is_convertible_v<int&, int&&>) return 61;        // lvalue vs T&&
+    if (!is_convertible_v<void, void>) return 62;
+    if (is_convertible_v<void, int>) return 63;
+    if (is_convertible_v<E, int>) return 64;             // explicit conversion function
+    if (!is_convertible_v<int, X>) return 65;            // converting ctor
+    if (is_convertible_v<int, Y>) return 66;             // explicit ctor
+    if (!is_convertible_v<D*, B*>) return 67;
+    if (is_convertible_v<P*, B*>) return 68;             // private base
+    if (is_convertible_v<const int*, int*>) return 69;   // drops const
+    if (is_convertible_v<int*, long*>) return 70;
+    if (!is_convertible_v<U, int>) return 71;            // unscoped enum
+    if (is_convertible_v<S, int>) return 72;             // scoped enum
+    if (!is_convertible_v<const C&, int>) return 73;
+    if (!is_convertible_v<C, long>) return 74;           // conversion fn + standard conversion
+    if (!is_convertible_v<Z, int>) return 75;
+    if (is_convertible_v<Del, int>) return 76;           // deleted conversion
+    if (!is_convertible_v<int*, bool>) return 77;
+    if (!is_convertible_v<int, const long&>) return 78;  // temporary
+    if (!is_convertible_v<C, const int&>) return 79;
+    if (is_convertible_v<Amb, long>) return 80;          // ambiguous
+    if (!is_convertible_v<Amb, int>) return 81;          // exact one wins
+    if (!is_convertible_v<C&, W>) return 82;
+    if (!is_convertible_v<int&, const long&>) return 83; // unrelated: temporary
+    if (is_convertible_v<int&, long&>) return 84;
+    if (is_convertible_v<const D&, B&>) return 85;
+    if (!is_convertible_v<int[3], int*>) return 86;      // array decay
+    if (!fn_decays) return 87;                           // function decay
+    if (is_convertible_v<C, int&>) return 88;
+    if (!concept_c_int) return 89;
+    if (!concept_ref_int) return 90;
+    return 42;
+}

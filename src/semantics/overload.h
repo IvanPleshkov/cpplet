@@ -217,12 +217,38 @@ int drain_object_call_requests(SymbolTable& st,
                                Diagnostics& diagnostics);
 bool has_object_call_requests(SymbolTable& st);
 
+// #1939 — the user-defined leg of `is_convertible` ([meta.rel]/5):
+// the ONE best non-explicit conversion function of `from_cls` callable
+// on the source expression (value category `src_lvalue`, constness
+// `src_const`) whose result standard-converts to `to_type`, or the one
+// best converting constructor of `to_cls` for that expression — a
+// deleted best answers false. `from_cls` / `to_cls` are the resolved
+// class Declarations of the cv/ref-stripped sides (null when that side
+// is not a class). `to_lvalue_ref`: To is a non-const `to_type&`, bound
+// only by a conversion function returning an lvalue reference. Shares
+// the converting-ctor statement with overload ranking. overload.cpp.
+bool user_conversion_exists(const Node& from_type,
+                            const Declaration* from_cls,
+                            const Node& to_type,
+                            const Declaration* to_cls,
+                            SymbolTable& st,
+                            const Scope* scope,
+                            bool src_lvalue,
+                            bool src_const,
+                            bool to_lvalue_ref);
+
+// `copy_init` (#1939) asks for a COPY-initialisation of a class from a
+// single argument of that class or of a class derived from it
+// ([dcl.init]/17.6.2, [over.match.ctor]/1): only CONVERTING
+// (non-explicit) constructors are candidates. `is_convertible` sets it;
+// `is_constructible` (direct-init) never does.
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
                         SymbolTable& st,
                         const Scope* scope,
                         bool require_trivial = false,
-                        bool require_nothrow = false);
+                        bool require_nothrow = false,
+                        bool copy_init = false);
 
 // SFINAE-style assignability probe: `bool` answer to
 // "is `declval<T>() = declval<U>()` well-formed?". Used by the

@@ -132,11 +132,19 @@ std::int64_t DefaultRuntimeHost::fs_last_write_time(std::string_view path) {
     // failed there and passed here, 2026-09-28). Convert through the
     // one instant both clocks can name — now — which is portable C++17
     // and exact at second resolution.
+    // Integer seconds only: `time_point + duration` is still untyped
+    // under cpplet (#1120 / #1935), and the first version of this
+    // conversion put a Placeholder back on the whole-program ladder
+    // (job 1420); `duration_cast<seconds>(x.time_since_epoch()).count()`
+    // is the one chrono shape cpplet lowers today (the :84 site).
     using namespace std::chrono;
-    const auto file_now = fs::file_time_type::clock::now();
-    const auto sys_now = system_clock::now();
-    const auto as_sys = sys_now + duration_cast<system_clock::duration>(t - file_now);
-    return duration_cast<seconds>(as_sys.time_since_epoch()).count();
+    const std::int64_t t_s =
+        duration_cast<seconds>(t.time_since_epoch()).count();
+    const std::int64_t file_now_s =
+        duration_cast<seconds>(fs::file_time_type::clock::now().time_since_epoch()).count();
+    const std::int64_t sys_now_s =
+        duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+    return sys_now_s + (t_s - file_now_s);
 }
 
 bool DefaultRuntimeHost::fs_create_directory(std::string_view path) {

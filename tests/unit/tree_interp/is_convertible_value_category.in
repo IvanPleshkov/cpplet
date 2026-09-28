@@ -1,0 +1,190 @@
+// #1939 round 2 — is_convertible's SOURCE is the expression
+// `declval<From>()`: its value category (`T&` an lvalue, `T` / `T&&` an
+// xvalue) and constness choose the constructor / conversion function,
+// and a deleted choice makes the conversion ill-formed ([meta.rel]/5,
+// [over.match.copy], [dcl.fct.def.delete]/2). The SFINAE half checks the
+// answers steer overload selection the way clang's do.
+// 42 = every check held; 50 + k names the failing check.
+#include <type_traits>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct NC { NC() {} NC(const NC&) = delete; NC(NC&&) {} };
+struct M { M() {} M(M&&) {} };                       // copy implicitly deleted
+struct MA { MA() {} MA& operator=(MA&&) { return *this; } };
+struct X {};
+struct Y2 { Y2(X&&) {} };
+struct Y3 { Y3(X&) {} };
+struct Q { Q(long) {} Q(double) {} };                // int -> Q ambiguous
+struct Q2 { Q2(const X&) {} Q2(X&&) {} };
+struct C2 { operator int() { return 1; } };          // non-const
+struct CO { operator int() { return 1; } operator int() const { return 2; } };
+struct DD { DD(int) = delete; DD(long) {} };
+struct CR { operator int&() { static int i; return i; } };
+struct CCR { operator const int&() { static int i; return i; } };
+struct PB { PB(const PB&) {} };
+struct B {}; struct D : B {};
+struct A { virtual void f() = 0; };
+
+// Round 3 (the round-2 REJECT): copy-initialisation drops explicit
+// winners, the by-value slice runs the base's ctor pick on the ORIGINAL
+// source, and a From spelled through an alias to a reference is an lvalue.
+struct EC { EC() {} explicit EC(const EC&) {} EC(EC&&) {} };
+struct EM { EM() {} EM(const EM&) {} explicit EM(EM&&) {} };
+struct NB { NB() {} NB(const NB&) = delete; NB(NB&&) {} };
+struct ND : NB {};
+using NBR = NB&;
+constexpr bool r3j1 = std::is_convertible_v<EC&, EC>;      // false
+constexpr bool r3j2 = std::is_convertible_v<EC, EC>;       // true
+constexpr bool r3j3 = std::is_convertible_v<EM, EM>;       // true (EM(const EM&) binds)
+constexpr bool r3j4 = std::is_convertible_v<ND&, NB>;      // false
+constexpr bool r3j5 = std::is_convertible_v<D&, B>;        // true
+constexpr bool r3j6 = std::is_convertible_v<NBR, NB>;      // false
+constexpr bool r3j7 = std::is_convertible_v<const D&, B>;  // true
+constexpr bool r3j8 = std::is_convertible_v<ND, NB>;       // true (NB(NB&&))
+constexpr bool r3j9 = std::is_constructible_v<EC, EC&>;    // true (direct-init)
+// [class.copy.ctor]/1-2: a copy / move constructor may take further
+// parameters, all defaulted — the same-class pick must see it.
+struct E2 { E2() {} explicit E2(const E2&, int = 0) {} };
+struct N2 { N2() {} N2(const N2&, int = 0) = delete; };
+struct BX { BX() {} explicit BX(const BX&, int = 0) {} };
+struct DX : BX {};
+struct M2 { M2() {} M2(M2&&, int = 0) {} };
+constexpr bool r4m1 = std::is_convertible_v<E2&, E2>;      // false
+constexpr bool r4m2 = std::is_convertible_v<E2, E2>;       // false
+constexpr bool r4m3 = std::is_convertible_v<N2&, N2>;      // false
+constexpr bool r4m4 = std::is_convertible_v<DX&, BX>;      // false
+constexpr bool r4m5 = std::is_convertible_v<M2&, M2>;      // false
+constexpr bool r4m6 = std::is_convertible_v<M2, M2>;       // true
+constexpr bool r4n1 = std::is_move_constructible_v<M2>;    // true
+constexpr bool r4n2 = std::is_constructible_v<M2, M2>;     // true
+constexpr bool r4n3 = std::is_copy_constructible_v<N2>;    // false
+constexpr bool r4n4 = std::is_copy_constructible_v<M2>;    // false
+// KNOWN WRONG (not asserted, the r2rv-i residue): a converting ctor of a
+// class-TEMPLATE instance never counts --
+// `template<class T> struct Bx { Bx(const T*) {} };
+//  std::is_convertible_v<const int*, Bx<int>>` reads false (clang: true).
+
+template<class T, std::enable_if_t<std::is_convertible_v<T&, T>, int> = 0>
+int keep(T&) { return 1; }                           // would copy
+template<class T, std::enable_if_t<!std::is_convertible_v<T&, T>, int> = 0>
+int keep(T&) { return 2; }                           // must move
+template<class U, std::enable_if_t<std::is_convertible_v<U, Y2>, int> = 0>
+int mk(U&&) { return 1; }
+template<class U, std::enable_if_t<!std::is_convertible_v<U, Y2>, int> = 0>
+int mk(U&&) { return 2; }
+
+using std::is_convertible_v;
+constexpr bool k1 = is_convertible_v<NC&, NC>;
+constexpr bool k2 = is_convertible_v<NC, NC>;
+constexpr bool k3 = is_convertible_v<const NC&, NC>;
+constexpr bool k4 = is_convertible_v<const NC, NC>;
+constexpr bool k5 = is_convertible_v<std::unique_ptr<int>&, std::unique_ptr<int>>;
+constexpr bool k6 = is_convertible_v<std::unique_ptr<int>, std::unique_ptr<int>>;
+constexpr bool k7 = is_convertible_v<X&, Y2>;
+constexpr bool k8 = is_convertible_v<X, Y2>;
+constexpr bool k9 = is_convertible_v<const X&, Y3>;
+constexpr bool k10 = is_convertible_v<X, Y3>;
+constexpr bool k11 = is_convertible_v<X&, Y3>;
+constexpr bool k12 = is_convertible_v<const C2&, int>;
+constexpr bool k13 = is_convertible_v<C2, int>;
+constexpr bool k14 = is_convertible_v<int, DD>;
+constexpr bool k15 = is_convertible_v<long, DD>;
+constexpr bool k16 = is_convertible_v<M&, M>;
+constexpr bool k17 = is_convertible_v<M, M>;
+constexpr bool k18 = std::is_copy_constructible_v<M>;
+constexpr bool k19 = is_convertible_v<MA&, MA>;
+constexpr bool k20 = is_convertible_v<MA, MA>;
+constexpr bool k21 = is_convertible_v<int, Q>;
+constexpr bool k22 = is_convertible_v<X&, Q2>;
+constexpr bool k23 = is_convertible_v<const X, Q2>;
+constexpr bool k24 = is_convertible_v<CO, int>;
+constexpr bool k25 = is_convertible_v<const CO&, int>;
+constexpr bool k26 = is_convertible_v<X&, const Y2&>;
+constexpr bool k27 = is_convertible_v<X, const Y2&>;
+constexpr bool k28 = is_convertible_v<std::unique_ptr<int>&&, std::unique_ptr<int>>;
+constexpr bool k29 = is_convertible_v<const std::unique_ptr<int>, std::unique_ptr<int>>;
+constexpr bool k30 = is_convertible_v<CR, int&>;
+constexpr bool k31 = is_convertible_v<CCR, int&>;
+constexpr bool k32 = is_convertible_v<const PB, PB>;
+constexpr bool k33 = is_convertible_v<D&, B>;
+constexpr bool k34 = is_convertible_v<std::vector<int>&, std::vector<int>>;
+constexpr bool k35 = is_convertible_v<std::string&, std::string>;
+constexpr bool k36 = is_convertible_v<std::nullptr_t, int*>;
+constexpr bool k37 = is_convertible_v<A, A>;
+constexpr bool k38 = is_convertible_v<M, const M&>;
+constexpr bool k39 = is_convertible_v<const std::string&, std::string>;
+constexpr bool k40 = is_convertible_v<const std::string, std::string>;
+
+int main() {
+    if (k1) return 50;
+    if (!k2) return 51;
+    if (k3) return 52;
+    if (k4) return 53;
+    if (k5) return 54;
+    if (!k6) return 55;
+    if (k7) return 56;
+    if (!k8) return 57;
+    if (k9) return 58;
+    if (k10) return 59;
+    if (!k11) return 60;
+    if (k12) return 61;
+    if (!k13) return 62;
+    if (k14) return 63;
+    if (!k15) return 64;
+    if (k16) return 65;
+    if (!k17) return 66;
+    if (k18) return 67;
+    if (k19) return 68;
+    if (k20) return 69;
+    if (k21) return 70;
+    if (!k22) return 71;
+    if (!k23) return 72;
+    if (!k24) return 73;
+    if (!k25) return 74;
+    if (k26) return 75;
+    if (!k27) return 76;
+    if (!k28) return 77;
+    if (k29) return 78;
+    if (!k30) return 79;
+    if (k31) return 80;
+    if (!k32) return 81;
+    if (!k33) return 82;
+    if (!k34) return 83;
+    if (!k35) return 84;
+    if (!k36) return 85;
+    if (k37) return 86;
+    if (!k38) return 87;
+    if (!k39) return 93;
+    if (!k40) return 94;
+    NC n;
+    if (r3j1) return 95;
+    if (!r3j2) return 96;
+    if (!r3j3) return 97;
+    if (r3j4) return 98;
+    if (!r3j5) return 99;
+    if (r3j6) return 100;
+    if (!r3j7) return 101;
+    if (!r3j8) return 102;
+    if (!r3j9) return 103;
+    if (r4m1) return 104;
+    if (r4m2) return 105;
+    if (r4m3) return 106;
+    if (r4m4) return 107;
+    if (r4m5) return 108;
+    if (!r4m6) return 109;
+    if (!r4n1) return 110;
+    if (!r4n2) return 111;
+    if (r4n3) return 112;
+    if (r4n4) return 113;
+    if (keep(n) != 2) return 88;
+    std::unique_ptr<int> p;
+    if (keep(p) != 2) return 89;
+    int i = 0;
+    if (keep(i) != 1) return 90;
+    X x;
+    if (mk(x) != 2) return 91;                       // U = X&
+    if (mk(X{}) != 1) return 92;                     // U = X
+    return 42;
+}
