@@ -1,5 +1,5 @@
 #!/bin/bash
-# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute> [outdir]
+# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute|driver> [outdir]
 #
 # Execution ladder: run ONE of cpplet's own modules under cpplet's own CPS
 # interpreter.  Each rung is a small driver program (tools/self-interp/probes/)
@@ -39,6 +39,16 @@
 # deep-copied along the return / aggregate-element / conditional paths).
 # All six rungs pass since 57fd4cc0 (2026-09-28); the server gate runs them
 # all, so a rung that regresses is a landing REJECT.
+# driver (2026-09-28, w57): NO probe — cpplet's OWN `main` (src/main.cpp ->
+# driver::run -> run_pipeline -> the CPS interpreter), i.e. EVERY
+# src/**/*.cpp (the whole-program ladder's 198-TU list, passed through an
+# `@file` response file), executing a guest `int main() { return 42; }`
+# written to the outdir as hello.cpp, with the inner argv
+#     -- --execute -I <abs std> <abs outdir/hello.cpp>
+# The outer cpplet's exit code IS the inner cpplet's (main returns
+# driver::run's rc, which is the guest's), so 42 = the milestone. The HOST
+# oracle for this rung is simply `./cpplet --execute hello.cpp` = 42 (there
+# is no probe to link; HOST=1 runs exactly that).
 
 set -u
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -236,6 +246,9 @@ lower)  probe=$probes/lower_tree_ir.cpp
 # The execution segment (Tree IR -> the CPS interpreter running a guest
 # program): the lower rung's TU set plus the interpreter, its operator
 # helpers and the default runtime host — the RUN block of run_pipeline.
+# driver: see the header — no probe, the whole src/ tree, cpplet's own main.
+driver) probe=
+        tus=($(find src -name '*.cpp' | sort)) ;;
 execute) probe=$probes/execute_program.cpp
         tus=(src/parser/*.cpp
              src/parser/rules/*.cpp
@@ -272,7 +285,7 @@ execute) probe=$probes/execute_program.cpp
              src/backends/cps_interp/cps_interp.cpp
              src/backends/interp_ops.cpp
              src/runtime/default_runtime_host.cpp) ;;
-*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute> [outdir]" >&2; exit 2 ;;
+*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute|driver> [outdir]" >&2; exit 2 ;;
 esac
 
 [ -x ./cpplet ] || { echo "no ./cpplet — run make first" >&2; exit 2; }
@@ -286,7 +299,25 @@ mkdir -p "$outdir" || exit 1
 # means the TU list is not the link closure; HOST=only stops after it.
 # Opt-in because it needs a
 # current `make` (build/ must match src/) and adds a link.
-if [ "${HOST:-0}" = 1 ] || [ "${HOST:-0}" = only ]; then
+if [ "$rung" = driver ]; then
+    # DRIVER_GUEST=<file> substitutes the guest program (milestone 2: a
+    # program that includes std/ headers — measures the inner cpplet's
+    # instantiation machinery under interpretation, and its time). The
+    # guest must return 42 on the host: the HOST oracle checks it.
+    if [ -n "${DRIVER_GUEST:-}" ]; then
+        cp "$DRIVER_GUEST" "$outdir/hello.cpp"
+    else
+        printf 'int main() { return 42; }\n' > "$outdir/hello.cpp"
+    fi
+    printf '%s\n' "${tus[@]}" > "$outdir/driver.tus"
+fi
+if [ "$rung" = driver ] && { [ "${HOST:-0}" = 1 ] || [ "${HOST:-0}" = only ]; }; then
+    ./cpplet -I "$root/std" --execute "$outdir/hello.cpp" > "$outdir/$rung.host.out" 2>&1
+    hrc=$?
+    echo "rung=$rung host rc=$hrc  (42 = ./cpplet -I std --execute hello.cpp)"
+    [ "$hrc" -eq 42 ] || exit "$hrc"
+    [ "$HOST" = only ] && exit 42
+elif [ "${HOST:-0}" = 1 ] || [ "${HOST:-0}" = only ]; then
     objs=()
     for tu in "${tus[@]}"; do
         o=build/${tu#src/}; o=${o%.cpp}.o
@@ -304,8 +335,15 @@ if [ "${HOST:-0}" = 1 ] || [ "${HOST:-0}" = only ]; then
 fi
 
 t0=$(date +%s)
-./cpplet --program --execute -I std -I src "$probe" "${tus[@]}" \
-    > "$outdir/$rung.out" 2> "$outdir/$rung.err"
+if [ "$rung" = driver ]; then
+    cmd=(./cpplet --program --execute -I std -I src "@$outdir/driver.tus"
+         -- --execute -I "$root/std" "$(cd "$outdir" && pwd)/hello.cpp")
+    echo "rung=driver start=$(date '+%F %T') cmd: ${cmd[*]}"
+    "${cmd[@]}" > "$outdir/$rung.out" 2> "$outdir/$rung.err"
+else
+    ./cpplet --program --execute -I std -I src "$probe" "${tus[@]}" \
+        > "$outdir/$rung.out" 2> "$outdir/$rung.err"
+fi
 rc=$?
 t1=$(date +%s)
 
