@@ -1,5 +1,5 @@
 #!/bin/bash
-# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower> [outdir]
+# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute> [outdir]
 #
 # Execution ladder: run ONE of cpplet's own modules under cpplet's own CPS
 # interpreter.  Each rung is a small driver program (tools/self-interp/probes/)
@@ -10,7 +10,7 @@
 #
 # Exit-code convention (#901): 42 = the probe ran to the end and every assert
 # held; 50,51,... = a numbered assert failed; 1 = a cpplet diagnostic or an
-# interpreter trap.  With HOST=1 the probe is first built by the host
+# interpreter trap.  With HOST=1 (see below) the probe is first built by the host
 # compiler, linked against build/'s objects of the same TU set and run;
 # it must return 42 there before the cpplet run starts, so the expected
 # value is established independently of cpplet (#1938 — this header used
@@ -30,6 +30,17 @@
 # `Lowerer::FullExprFrame::*`) by a qualifier lookup from the GLOBAL
 # scope, so the body is dropped silently; with that lookup started
 # from the namespace the rung passes (rc=42, 263 s).
+# execute (2026-09-27, Mac, 160 TUs; HOST=1 passes, rc=42): 325 s. It
+# traps on main with "FieldAccess parent is not a struct value: field #0
+# (__store_) of class variant<…>" in `variant::operator=` called from
+# interp_ops.cpp:283 (`out.payload = cond ? (lu < ru) : (lc < rc);`):
+# the bool -> ir::Value::payload conversion through variant's converting
+# ctor TEMPLATE is skipped and the raw bool is bound to `const variant&`.
+# Cause: an earlier site in the same TU, `std::less<Value*>{}(L, R)`
+# (a call on a braced functor temporary), fails the AST-side deduction
+# of the ctor template, and lower_call.cpp's `ctor_tmpl_conv_misses_`
+# memoises that miss under the IR key (variant, bool) — every later
+# bool site in the TU inherits it (twin: run/local/w50-twin/t34.cpp).
 
 set -u
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -224,7 +235,46 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/resolve_auto.cpp
              src/semantics/bind_capture_types.cpp
              src/semantics/lower_lambdas.cpp) ;;
-*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower> [outdir]" >&2; exit 2 ;;
+# The execution segment (Tree IR -> the CPS interpreter running a guest
+# program): the lower rung's TU set plus the interpreter, its operator
+# helpers and the default runtime host — the RUN block of run_pipeline.
+execute) probe=$probes/execute_program.cpp
+        tus=(src/parser/*.cpp
+             src/parser/rules/*.cpp
+             src/semantics/adl.cpp
+             src/semantics/aggregate.cpp
+             src/semantics/canonical_name.cpp
+             src/semantics/constraint.cpp
+             src/semantics/declaration.cpp
+             src/semantics/deduce.cpp
+             src/semantics/fold_constants.cpp
+             src/semantics/fold_variable_templates.cpp
+             src/semantics/instantiate.cpp
+             src/semantics/intrinsics.cpp
+             src/semantics/lookup.cpp
+             src/semantics/merge_out_of_line_template_members.cpp
+             src/semantics/object_class.cpp
+             src/semantics/overload.cpp
+             src/semantics/resolver.cpp
+             src/semantics/scope.cpp
+             src/semantics/scope_builder.cpp
+             src/semantics/specialize.cpp
+             src/semantics/substitute.cpp
+             src/semantics/symbol_table.cpp
+             src/ir/*.cpp
+             src/diagnostics/diagnostics.cpp
+             src/lexer/token_lexer.cpp
+             src/lexer/named_character_table.cpp
+             src/lexer/named_character_table_data.cpp
+             src/semantics/key_id.cpp
+             src/semantics/abbreviated_templates.cpp
+             src/semantics/resolve_auto.cpp
+             src/semantics/bind_capture_types.cpp
+             src/semantics/lower_lambdas.cpp
+             src/backends/cps_interp/cps_interp.cpp
+             src/backends/interp_ops.cpp
+             src/runtime/default_runtime_host.cpp) ;;
+*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute> [outdir]" >&2; exit 2 ;;
 esac
 
 [ -x ./cpplet ] || { echo "no ./cpplet — run make first" >&2; exit 2; }

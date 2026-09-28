@@ -1,0 +1,15 @@
+// #1940 (3) — a scalar at a class-reference parameter with NO converting
+// constructor at all is ill-formed (clang: no viable conversion). The
+// bool used to be bound as the `V` and `v.tag` trapped deep in the
+// callee (or read garbage); now the argument is a loud Placeholder
+// "no conversion from bool to V" at the call.
+struct V {
+    int tag;
+    V() : tag(0) {}
+    V(const V& o) : tag(o.tag) {}
+};
+int take(const V& v) { return v.tag; }
+int main() {
+    bool b = true;
+    return take(b) == 0 ? 42 : 50;
+}

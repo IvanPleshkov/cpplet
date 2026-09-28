@@ -1761,6 +1761,18 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         common, std::move(then_e), n);
                     else_e = promote_integral_if_needed(
                         common, std::move(else_e), n);
+                } else if (then_e && then_e->kind == IrKind::NullPtrConst
+                           && et && et->kind == TypeKind::Pointer) {
+                    // #1940 — [expr.cond]/7.3 + [expr.type]/4.1: the
+                    // composite pointer type of a null pointer
+                    // constant and a `T*` is `T*`. The `nullptr` arm
+                    // is synthesised as `void*` (NullPtrLit above), so
+                    // taking the `then` arm's type made `c ? nullptr :
+                    // p` a `void*` expression and every conversion
+                    // keyed on the type (a variant's converting ctor
+                    // for `out.payload = … ? nullptr : v.back()`)
+                    // missed. The `else` spelling already took `T*`.
+                    out->type = et;
                 } else {
                     // Arms that are not both fundamental arithmetic
                     // types (a class with an implicit conversion, a

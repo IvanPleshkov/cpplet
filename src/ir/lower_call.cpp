@@ -2091,6 +2091,65 @@ IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
 // both stay null when the path does not end at a lowered variable.
 // Shared by the pinned-target receiver synthesis and the functor
 // dispatch of an unresolved target (#1888).
+// #1888 round 2 (hoisted for #1940) — the receiver a bare-name
+// call-through-object callee denotes: the declaration UNQUALIFIED
+// LOOKUP finds ([basic.lookup.unqual]/1), mapped to its storage. A
+// block-scope variable declared after the call is not visible yet
+// ([basic.scope.pdecl]); `::fn` starts at the global namespace. A
+// declaration this body holds no storage for (a member, a capture)
+// gives no receiver — never a climb past it to a hidden outer one.
+void Lowerer::find_unqualified_receiver(const Node& callee,
+                                        Variable*& recv_var,
+                                        GlobalVar*& recv_global) {
+    Scope* from = current_scope_;
+    for (int hop = 0; from && hop < 64; ++hop) {
+        LookupRequest req;
+        req.path = {callee.text};
+        req.from_scope = from;
+        req.kind = LookupKind::Ordinary;
+        req.tu = callee.tu_index;
+        apply_global_qualifier(st_, callee, req);
+        const LookupResult res =
+            lookup_visible_at(st_, req, callee.tu_order);
+        from = nullptr;
+        for (const Declaration* d : res.candidates) {
+            if (!d || d->kind != DeclKind::Variable) continue;
+            const Scope* os = d->owning_scope;
+            if (os && (os->kind == ScopeKind::Block
+                       || os->kind == ScopeKind::Function)
+                && d->ast_node && d->ast_node->tu_order
+                && callee.tu_order
+                && d->ast_node->tu_order > callee.tu_order) {
+                from = os->parent;   // not declared yet
+                break;
+            }
+            // #1940 r2 — [temp.dep]/3: inside a class template's
+            // instance, a data member found only in a base that was
+            // DEPENDENT in the pattern (`B<T>`, now `B<int>`) is not
+            // what the unqualified name names; the lookup continues
+            // past the class, where the program's own `fn` lives.
+            if (os && os->kind == ScopeKind::Class && current_class_
+                && unqualified_field_only_in_dependent_bases(
+                       callee.text)) {
+                Scope* cs = current_scope_;
+                while (cs && cs->kind != ScopeKind::Class) cs = cs->parent;
+                from = cs ? cs->parent : nullptr;
+                break;
+            }
+            auto it = var_map_.find(d);
+            if (it != var_map_.end()) {
+                recv_var = it->second;
+            } else {
+                auto gv = global_var_map_.find(d);
+                if (gv != global_var_map_.end()) {
+                    recv_global = gv->second;
+                }
+            }
+            break;
+        }
+    }
+}
+
 void Lowerer::find_qualified_receiver(const Node& callee,
                                       Variable*& recv_var,
                                       GlobalVar*& recv_global) {
@@ -2473,42 +2532,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 // calls the outer `g` — so a later local steps the walk
                 // out of its block; `lookup_visible_at` applies the same
                 // rule at namespace scope (#1601).
-                Scope* from = current_scope_;
-                for (int hop = 0; callee.kind == NodeKind::NameRef && from
-                                  && hop < 64; ++hop) {
-                    LookupRequest req;
-                    req.path = {callee.text};
-                    req.from_scope = from;
-                    req.kind = LookupKind::Ordinary;
-                    req.tu = callee.tu_index;
-                    // `::fn()` — the parser stripped the `::` onto the
-                    // name; the walk starts at the global namespace.
-                    apply_global_qualifier(st_, callee, req);
-                    const LookupResult res =
-                        lookup_visible_at(st_, req, callee.tu_order);
-                    from = nullptr;
-                    for (const Declaration* d : res.candidates) {
-                        if (!d || d->kind != DeclKind::Variable) continue;
-                        const Scope* os = d->owning_scope;
-                        if (os && (os->kind == ScopeKind::Block
-                                   || os->kind == ScopeKind::Function)
-                            && d->ast_node && d->ast_node->tu_order
-                            && callee.tu_order
-                            && d->ast_node->tu_order > callee.tu_order) {
-                            from = os->parent;   // not declared yet
-                            break;
-                        }
-                        auto it = var_map_.find(d);
-                        if (it != var_map_.end()) {
-                            recv_var = it->second;
-                        } else {
-                            auto gv = global_var_map_.find(d);
-                            if (gv != global_var_map_.end()) {
-                                recv_global = gv->second;
-                            }
-                        }
-                        break;
-                    }
+                if (callee.kind == NodeKind::NameRef) {
+                    find_unqualified_receiver(callee, recv_var, recv_global);
                 }
                 const TypePtr recv_decl_t = recv_var ? recv_var->type
                                           : recv_global ? recv_global->type
@@ -3007,17 +3032,30 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                  || callee.kind == NodeKind::QualifiedName)
             && current_scope_) {
             Variable* recv_var = nullptr;
-            if (callee.kind == NodeKind::QualifiedName) {
+            {
                 GlobalVar* recv_global = nullptr;
-                find_qualified_receiver(callee, recv_var, recv_global);
+                // #1940 — a bare name's receiver is the variable
+                // unqualified lookup finds (`::fn()` is the global, a
+                // local `fn` hides it); the raw `find_direct` climb
+                // below stays for the qualified leaf only.
+                if (callee.kind == NodeKind::QualifiedName) {
+                    find_qualified_receiver(callee, recv_var, recv_global);
+                } else {
+                    find_unqualified_receiver(callee, recv_var,
+                                              recv_global);
+                }
                 if (recv_global) {
                     auto gref = make_node(IrKind::GlobalRef, n);
                     gref->global_ref = recv_global;
                     gref->type = recv_global->type;
+                    TypePtr obj_t = recv_global->type;
+                    if (obj_t && obj_t->kind == TypeKind::Reference
+                        && obj_t->pointee) {
+                        obj_t = obj_t->pointee;
+                    }
                     auto this_addr = make_node(IrKind::UnaryOp, n);
                     this_addr->un_op = UnOp::AddrOf;
-                    this_addr->type =
-                        module_->types.pointer_to(recv_global->type);
+                    this_addr->type = module_->types.pointer_to(obj_t);
                     this_addr->children.push_back(std::move(gref));
                     auto out = make_node(IrKind::Call, n);
                     out->callee = target;
@@ -3027,7 +3065,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     return out;
                 }
             }
-            if (!recv_var) {
+            if (!recv_var && callee.kind == NodeKind::QualifiedName) {
                 const std::string_view name_to_find =
                     (callee.kind == NodeKind::NameRef)
                         ? callee.text
@@ -3181,7 +3219,11 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 // then call the pinned `operator()` on it.
                 std::vector<std::size_t> fpath;
                 bool fambig = false;
+                // #1940 r2 — never a member of a DEPENDENT base
+                // ([temp.dep]/3): only `this->fn` / `B<T>::fn` reach it.
                 if (!f_val_type
+                    && !unqualified_field_only_in_dependent_bases(
+                           callee.text)
                     && find_field(current_class_, callee.text, fpath,
                                   fambig)
                     && !fambig && !fpath.empty()) {
@@ -3375,27 +3417,16 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 && current_scope_) {
                 Variable* recv_var = nullptr;
                 GlobalVar* recv_global = nullptr;
-                TypePtr recv_type = nullptr;
-                for (Scope* s = current_scope_; s != nullptr; s = s->parent) {
-                    const auto* decls = s->find_direct(callee.text);
-                    if (!decls) continue;
-                    for (Declaration* d : *decls) {
-                        if (d->kind != DeclKind::Variable) continue;
-                        auto vit = var_map_.find(d);
-                        if (vit != var_map_.end()) {
-                            recv_var = vit->second;
-                            recv_type = recv_var->type;
-                            break;
-                        }
-                        auto git = global_var_map_.find(d);
-                        if (git != global_var_map_.end()) {
-                            recv_global = git->second;
-                            recv_type = recv_global->type;
-                            break;
-                        }
-                    }
-                    if (recv_var || recv_global) break;
-                }
+                // #1940 — the receiver is the variable UNQUALIFIED
+                // LOOKUP finds (name hiding, `::fn`, point of
+                // declaration), the one walk the callable-object
+                // route below uses too; a raw `find_direct` climb
+                // took the first same-named Variable of any scope
+                // (`Fn<int> S::fn{5}` for `::fn()`).
+                find_unqualified_receiver(callee, recv_var, recv_global);
+                TypePtr recv_type = recv_var ? recv_var->type
+                                  : recv_global ? recv_global->type
+                                                : nullptr;
                 // C5 of #1051 — the CPO variable IS in scope but its
                 // own type never lowered. Falling through emitted
                 // `Call(callee = Cls::operator())` with NO `this`
@@ -3420,6 +3451,17 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                                                 nullptr, n)) {
                         return ph;
                     }
+                }
+                // #1940 — a REFERENCE to the functor (`F& gr = g;
+                // gr()`) is the object it names: peel it exactly as
+                // the CB-139 callable-object route does (a VarRef /
+                // GlobalRef of a reference already yields the
+                // referent's address). Without the peel the call fell
+                // through below with NO `this` and the first argument
+                // (or nothing) bound as the receiver — a null deref.
+                if (recv_type && recv_type->kind == TypeKind::Reference
+                    && recv_type->pointee) {
+                    recv_type = recv_type->pointee;
                 }
                 if (recv_type
                     && recv_type->kind == TypeKind::Struct
@@ -4798,6 +4840,18 @@ bool Lowerer::ctor_probe_provably_formable(const Function& cand,
         == StdConv::Yes;
 }
 
+// #1940 — does the AST the ctor-template rescue deduces from denote the
+// IR argument type `t` (references peeled on both sides)? The one
+// question that makes a deduction miss cacheable under (class, `t`).
+bool Lowerer::ctor_tmpl_source_denotes(const Node& src, TypePtr t) {
+    NodePtr at = infer_type(src, st_, current_scope_);
+    if (!at) return false;
+    TypePtr lt = lower_type(*at);
+    while (lt && lt->kind == TypeKind::Reference) lt = lt->pointee;
+    while (t && t->kind == TypeKind::Reference) t = t->pointee;
+    return lt && lt == t;
+}
+
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
                                    ConvInit init_ctx, const Node* arg_ast,
@@ -5157,7 +5211,20 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                 ctor = nullptr;
                 explicit_tmpl_refused = true;
             }
-            if (!ctor && !explicit_tmpl_refused) {
+            // #1940 — a miss is a FACT about the (class, argument-type)
+            // pair only when the deduction actually saw that argument
+            // type. Deduction reads the argument's AST (`deduce_src`),
+            // not the IR operand, so when the AST's own type is
+            // something else — or nothing — the failure belongs to the
+            // SOURCE of this one call site, and caching it under the
+            // IR type poisons every later site of the pair: `v =
+            // Less{}(1, 2)` (the AST typed the call as `Less` while the
+            // IR operand is `bool`) made each later `v = (a < b)` of
+            // the TU skip the rescue and bind a raw `bool` to `const
+            // V&` — the `execute` rung's mechanism 11
+            // (interp_ops.cpp `out.payload = …`).
+            if (!ctor && !explicit_tmpl_refused
+                && ctor_tmpl_source_denotes(deduce_src, probe_t)) {
                 ctor_tmpl_conv_misses_.insert(key);
             }
         }

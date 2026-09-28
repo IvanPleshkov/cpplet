@@ -5477,11 +5477,9 @@ void note_unviable_call(const Node& callee,
 // variable was declared in), then the reference / cv wrappers the
 // alias itself may carry, the same way the callers peel the slot.
 static const Node* peel_object_type_alias(const Node* t, SymbolTable& st,
-                                          const Declaration& d,
-                                          const Scope* scope,
+                                          const Scope* from,
                                           const InstanceRegistry* registry) {
     if (!t) return t;
-    const Scope* from = d.owning_scope ? d.owning_scope : scope;
     const Node* un = peel_type_alias_chain(t, st, from, registry);
     if (!un || un == t) return t;
     while (un && (un->kind == NodeKind::ReferenceType
@@ -5537,10 +5535,82 @@ static const Declaration* specialization_for_template_id(
 // out of `resolve_callee`'s callable-object arm so the resolver and
 // `infer_type` (through `call_operator_for_object_call`) collect ONE
 // set: a second copy would drift the way the key spellers did.
+// CB-106 (hoisted for #1940) — the registry instance a receiver's
+// TemplateId type names (`V<int>`, `std::less<int*>`), spelled with the
+// scope-walk contract, retried with the bare leaf head when the head is
+// qualified. `canon_out` receives the first spelling (for the
+// member-call trace). Null when none is filed.
+static const Instance* find_receiver_tid_instance(
+        SymbolTable& st, const InstanceRegistry& registry, const Node& base,
+        const char* what, std::string* canon_out) {
+    std::string instance_canon;
+    // #1049 A5/A7 — CHECK the speller's verdict. A failed spell
+    // leaves the partially-appended text behind (`tuple<`,
+    // `function<R(`); probing the registry with it can only ever
+    // MISS (a filed key always closes its `>`), but it charged a
+    // map lookup and reported a bogus `asked=` under
+    // CPPLET_DBG_KEYS.
+    const bool spelled = spell_tid_canonical(base, instance_canon);
+    if (!spelled) keydbg::note_unspellable(instance_canon, "member-call receiver");
+    keydbg::Context kctx(&base, &st, what);
+    const Instance* inst = nullptr;
+    if (spelled && !instance_canon.empty()) {
+        inst = registry.find(instance_canon);
+    }
+    if (canon_out) *canon_out = instance_canon;
+    if (!inst && !base.children.empty() && base.children[0]
+        && base.children[0]->kind == NodeKind::QualifiedName
+        && !base.children[0]->children.empty()
+        && base.children[0]->children.back()) {
+        Node bare;
+        bare.kind = NodeKind::TemplateId;
+        auto leaf_ptr = std::make_unique<Node>();
+        leaf_ptr->kind = NodeKind::NameRef;
+        leaf_ptr->text = base.children[0]->children.back()->text;
+        bare.children.push_back(std::move(leaf_ptr));
+        if (base.children.size() >= 2 && base.children[1]) {
+            bare.children.push_back(deep_copy(*base.children[1]));
+        }
+        std::string bare_canon;
+        if (spell_tid_canonical(bare, bare_canon)
+            && !bare_canon.empty()) {
+            inst = registry.find(bare_canon);
+        }
+    }
+    return inst;
+}
+
+// The member (Class) scope of an instance, or null.
+static const Scope* instance_class_scope(const Instance* inst) {
+    if (!inst || !inst->decl || !inst->decl->introduced_scope) return nullptr;
+    const Scope* inst_scope = inst->decl->introduced_scope;
+    if (inst_scope->kind != ScopeKind::Class) {
+        for (const Scope* c : inst_scope->children) {
+            if (c && c->kind == ScopeKind::Class) {
+                inst_scope = c;
+                break;
+            }
+        }
+    }
+    return inst_scope->kind == ScopeKind::Class ? inst_scope : nullptr;
+}
+
+// #1940 — the core of the collector, keyed on the OBJECT's type node
+// rather than on a variable: [over.call.object]/1 asks only for the
+// class type of the postfix-expression, so a named object (`l(1, 2)`)
+// and a class prvalue (`Less{}(1, 2)`, `Less()(1, 2)`) reach ONE
+// candidate set. `from` is the scope the type is spelled in (the
+// variable's declaring scope for a named object).
+static bool collect_call_operators_of_type(
+        SymbolTable& st, const Node* t, const Scope* from,
+        const InstanceRegistry* registry,
+        std::vector<const Declaration*>& functions);
+
 bool collect_object_call_operators(SymbolTable& st,
                                    const Declaration& d,
                                    const Scope* scope,
-                                   std::vector<const Declaration*>& functions) {
+                                   std::vector<const Declaration*>& functions,
+                                   const InstanceRegistry* registry) {
     if (d.kind != DeclKind::Variable) return false;
     const Node* t = nullptr;
     if (d.synthesized_type) t = d.synthesized_type.get();
@@ -5552,6 +5622,14 @@ bool collect_object_call_operators(SymbolTable& st,
         t = d.ast_node->children[0].get();
     }
     if (!t) return false;
+    return collect_call_operators_of_type(
+        st, t, d.owning_scope ? d.owning_scope : scope, registry, functions);
+}
+
+static bool collect_call_operators_of_type(
+        SymbolTable& st, const Node* t, const Scope* from,
+        const InstanceRegistry* registry,
+        std::vector<const Declaration*>& functions) {
     // Peel a single `ReferenceType` / `QualifiedType` wrapper —
     // an `auto&& self` of closure-class type carries the
     // class NameRef inside a ReferenceType; the call-through
@@ -5562,7 +5640,7 @@ bool collect_object_call_operators(SymbolTable& st,
         t = t->children[0].get();
     }
     if (!t) return false;
-    t = peel_object_type_alias(t, st, d, scope, nullptr);
+    t = peel_object_type_alias(t, st, from, nullptr);
     // The type slot may be a bare `NameRef` (`Less cmp`) OR a
     // class-template instance `TemplateId(Cls, args)` (`Less
     // <int> cmp` or a deduced `Less<T>` inside a function
@@ -5653,8 +5731,7 @@ bool collect_object_call_operators(SymbolTable& st,
     // inside `ns`) tries to look up `fn` from `main` and
     // misses, leaving the callable-object dispatch inert and
     // the templated `operator()` un-instantiated. CB-102.
-    tr.from_scope = d.owning_scope ? d.owning_scope
-                                   : const_cast<Scope*>(scope);
+    tr.from_scope = const_cast<Scope*>(from);
     tr.kind = LookupKind::Ordinary;
     LookupResult tres = pinned_type ? LookupResult{}
                                     : lookup(st, tr);
@@ -5727,6 +5804,28 @@ bool collect_object_call_operators(SymbolTable& st,
             }
         }
     }
+    // #1940 — CB-106 for an object of class-template-INSTANCE type
+    // (`Less<int>{}(1, 2)`, `std::less<int*>{}(p, q)`): the primary's
+    // `operator()(const T&, const T&)` still spells the primary's `T`,
+    // so the picker can rank it against nothing; the filed instance's
+    // own member scope holds it with `T` substituted — the same
+    // receiver-instance scope member access reads.
+    if (registry && class_decl == cls) {
+        const Node* tid = t;
+        if (tid->kind == NodeKind::QualifiedName && !tid->children.empty()
+            && tid->children.back()
+            && tid->children.back()->kind == NodeKind::TemplateId) {
+            tid = tid->children.back().get();
+        }
+        if (tid->kind == NodeKind::TemplateId) {
+            if (const Scope* is = instance_class_scope(
+                    find_receiver_tid_instance(
+                        st, *registry, *tid,
+                        "scope-walk (object-call receiver)", nullptr))) {
+                class_scope = is;
+            }
+        }
+    }
     // w10 (#1791) — the class's OWN set by the one producer
     // (lookup.h `class_own_member_set`), as member access reads it:
     // `using Base::operator(); int operator()(double);` keeps the
@@ -5747,6 +5846,10 @@ bool collect_object_call_operators(SymbolTable& st,
 // s(42)`), the instance Declaration that owns the member-template
 // `operator()` a pick materialises / looks up under
 // (`S<int>::operator()<int>`). Null for a non-template class.
+static const Declaration* outer_class_instance_of_type(
+        SymbolTable& st, const InstanceRegistry& registry,
+        const Node* rt, const Scope* from);
+
 const Declaration* object_call_outer_class_instance(
         SymbolTable& st, const InstanceRegistry& registry,
         const Declaration& d) {
@@ -5760,13 +5863,21 @@ const Declaration* object_call_outer_class_instance(
              && !d.ast_node->children.empty()) {
         rt = d.ast_node->children[0].get();
     }
+    return outer_class_instance_of_type(st, registry, rt, d.owning_scope);
+}
+
+// #1940 — the type-node core of the above (shared with the class-prvalue
+// callee route).
+static const Declaration* outer_class_instance_of_type(
+        SymbolTable& st, const InstanceRegistry& registry,
+        const Node* rt, const Scope* from) {
     while (rt
            && (rt->kind == NodeKind::ReferenceType
                 || rt->kind == NodeKind::QualifiedType)
            && !rt->children.empty()) {
         rt = rt->children[0].get();
     }
-    rt = peel_object_type_alias(rt, st, d, nullptr, &registry);
+    rt = peel_object_type_alias(rt, st, from, &registry);
     // For `std::Cls<...>`, the type slot is a `QualifiedName`
     // wrapping the TemplateId at its leaf. Peel to the leaf so
     // the canonical lookup hits the registry the same way as
@@ -5927,7 +6038,8 @@ void resolve_callee(SymbolTable& st,
     bool went_callable_object = false;
     if (functions.empty()) {
         for (const Declaration* d : res.candidates) {
-            if (collect_object_call_operators(st, *d, scope, functions)) {
+            if (collect_object_call_operators(st, *d, scope, functions,
+                                              &registry)) {
                 went_callable_object = true;
                 break;
             }
@@ -6473,51 +6585,17 @@ void resolve_member_call(SymbolTable& st,
         // MISS (a filed key always closes its `>`), but it charged a
         // map lookup and reported a bogus `asked=` under
         // CPPLET_DBG_KEYS. Same at the three sites below.
-        const bool spelled = spell_tid_canonical(base, instance_canon);
-        if (!spelled) keydbg::note_unspellable(instance_canon, "member-call receiver");
-        keydbg::Context kctx(&base, &st, "scope-walk (member-call receiver)");
-        const Instance* inst = nullptr;
-        if (spelled && !instance_canon.empty()) {
-            inst = registry.find(instance_canon);
-        }
+        const Instance* inst = find_receiver_tid_instance(
+            st, registry, base, "scope-walk (member-call receiver)",
+            &instance_canon);
         static const bool dbg_pick = std::getenv("CPPLET_DBG_PICK") != nullptr;
         if (dbg_pick) {
             std::fprintf(stderr, "[member-call] receiver tid canon=%s inst=%p method=%s\n",
                          instance_canon.c_str(), (const void*)inst,
                          std::string(method_name_node->text).c_str());
         }
-        if (!inst && !base.children.empty() && base.children[0]
-            && base.children[0]->kind == NodeKind::QualifiedName
-            && !base.children[0]->children.empty()
-            && base.children[0]->children.back()) {
-            Node bare;
-            bare.kind = NodeKind::TemplateId;
-            auto leaf_ptr = std::make_unique<Node>();
-            leaf_ptr->kind = NodeKind::NameRef;
-            leaf_ptr->text = base.children[0]->children.back()->text;
-            bare.children.push_back(std::move(leaf_ptr));
-            if (base.children.size() >= 2 && base.children[1]) {
-                bare.children.push_back(deep_copy(*base.children[1]));
-            }
-            std::string bare_canon;
-            if (spell_tid_canonical(bare, bare_canon)
-                && !bare_canon.empty()) {
-                inst = registry.find(bare_canon);
-            }
-        }
-        if (inst && inst->decl && inst->decl->introduced_scope) {
-            const Scope* inst_scope = inst->decl->introduced_scope;
-            if (inst_scope->kind != ScopeKind::Class) {
-                for (const Scope* c : inst_scope->children) {
-                    if (c && c->kind == ScopeKind::Class) {
-                        inst_scope = c;
-                        break;
-                    }
-                }
-            }
-            if (inst_scope->kind == ScopeKind::Class) {
-                class_scope = inst_scope;
-            }
+        if (const Scope* inst_scope = instance_class_scope(inst)) {
+            class_scope = inst_scope;
         } else if (!inst && base.children.size() >= 2 && base.children[1]
                    && !tree_has_dependent_name_ref(*base.children[1])) {
             // #772 — the receiver names a CONCRETE instance that the
@@ -8442,6 +8520,61 @@ static bool operand_provably_non_class(const Node& expr, SymbolTable& st,
            && p->keyword_id != KeywordId::Auto;
 }
 
+// #1940 — [over.call.object]/1 for a call whose postfix-expression is
+// an EXPRESSION of class type rather than a name: a class prvalue
+// (`Less{}(1, 2)`, `Less()(1, 2)`, `Cmp<int>{}(a, b)`,
+// `std::less<int*>{}(p, q)`), a call result (`make()(2)`), a
+// parenthesised object. The call is a call of the class's
+// `operator()`, picked from the SAME candidate set the named-object
+// call `l(1, 2)` uses (`collect_call_operators_of_type`, the core of
+// `collect_object_call_operators`) by the same picker, and the
+// CallExpr is pinned to the pick — so `infer_type` reads the
+// operator's return type. Before this the CallExpr inherited the
+// CALLEE's own pin: the CLASS for a functional cast / braced
+// temporary, so `Less{}(1, 2)` had the type `Less` instead of `bool`
+// and every deduction from it (the #776 converting-ctor-template
+// rescue of `v = Less{}(1, 2)`) deduced the wrong type. Answers
+// whether the callee had a class type with a call operator; a
+// callee that is not such an object keeps the caller's old path.
+static bool resolve_object_expression_call(SymbolTable& st,
+                                           InstanceRegistry& registry,
+                                           Diagnostics& diagnostics,
+                                           Node& node, const Node& callee,
+                                           Scope* scope,
+                                           const Node& args) {
+    NodePtr hold;
+    const Node* t = infer_type_memo(callee, st, scope, &registry, hold);
+    if (!t) return false;
+    t = &strip_cv_ref(*t);
+    if (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
+        && t->kind != NodeKind::QualifiedName) {
+        return false;
+    }
+    std::vector<const Declaration*> functions;
+    if (!collect_call_operators_of_type(st, t, scope, &registry,
+                                        functions)) {
+        return false;
+    }
+    std::vector<const Node*> args_v;
+    if (args.kind == NodeKind::ArgList) {
+        for (const auto& c : args.children) args_v.push_back(c.get());
+    }
+    // The registry, like `call_operator_for_object_call`: constraint
+    // ranking of a class-template functor's `operator()` pair reads
+    // the filed instance (#1940 r2 — the two routes rank alike).
+    PickResult pick = pick_best(functions, args_v, st, scope, nullptr,
+                                &registry);
+    const Declaration* outer = pick.template_decl
+        ? outer_class_instance_of_type(st, registry, t, scope)
+        : nullptr;
+    const Declaration* picked = outer
+        ? materialise_pick_with_outer(pick, outer, st, registry,
+                                      diagnostics)
+        : materialise_pick(pick, st, registry, diagnostics);
+    if (picked) node.resolved_decl = picked;
+    return true;
+}
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -8490,6 +8623,16 @@ void walk(SymbolTable& st,
                 && callee.children[1]->resolved_decl) {
                 node.resolved_decl = callee.children[1]->resolved_decl;
             }
+        } else if ((callee.kind == NodeKind::CallExpr
+                    || callee.kind == NodeKind::LambdaExpr
+                    || callee.kind == NodeKind::ParenExpr)
+                   && resolve_object_expression_call(
+                          st, registry, diagnostics, node, callee, here,
+                          args)) {
+            // #1940 — an object of class type called through its
+            // `operator()`; the callee's own pin (the class of a
+            // functional cast, the function of a call result) never
+            // describes the outer call.
         } else {
             resolve_callee(st, registry, diagnostics, callee, here, args);
             if (callee.resolved_decl) {
@@ -9283,7 +9426,9 @@ const Declaration* call_operator_for_object_call(
     // The candidate set `resolve_callee` builds for the same call — the
     // ONE collector — ranked by the ONE picker (constraints included).
     std::vector<const Declaration*> ops;
-    if (!collect_object_call_operators(st, var, scope, ops)) return nullptr;
+    if (!collect_object_call_operators(st, var, scope, ops, registry)) {
+        return nullptr;
+    }
     PickResult pick = pick_best(ops, args, st, scope, nullptr, registry);
     if (pick.concrete) return pick.concrete;
     if (!registry || !pick.template_decl

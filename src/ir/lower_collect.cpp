@@ -429,6 +429,7 @@ void Lowerer::resolve_one_base(Class& cls, const Node& base_spec) {
     }
     cls.bases.push_back(base);
     cls.base_is_virtual.push_back(is_virtual);
+    cls.base_is_dependent.push_back(st_.base_spec_was_dependent(&base_spec));
     // Access: the BaseSpec rule parks the access keyword in
     // `keyword_id`, leaving it Invalid when unspecified — in which
     // case the default is public for a `struct` and private for a

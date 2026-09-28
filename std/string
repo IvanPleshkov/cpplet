@@ -960,6 +960,80 @@ public:
         if (s._size < _size) return 1;
         return 0;
     }
+    // [string.compare] — the position forms. Each compares the
+    // substring `[pos1, pos1 + rlen)` of *this, rlen = min(n1,
+    // size() - pos1), with the other operand the way the one-argument
+    // form does (Traits::compare over the common length, then the
+    // shorter sorts first); `pos1 > size()` (or `pos2 > str.size()`)
+    // throws out_of_range like `substr`. Distinct arities from the
+    // one-argument form, so the `(const CharT*)` tangle noted above
+    // does not arise.
+    static constexpr int __compare_ranges(const CharT* a, size_type na,
+                                          const CharT* b, size_type nb) noexcept {
+        size_type n = na < nb ? na : nb;
+        int r = Traits::compare(a, b, n);
+        if (r != 0) return r;
+        if (na < nb) return -1;
+        if (nb < na) return 1;
+        return 0;
+    }
+    constexpr int compare(size_type pos1, size_type n1,
+                          const basic_string& s) const {
+        if (pos1 > _size) throw out_of_range("basic_string::compare");
+        size_type rlen = _size - pos1;
+        if (n1 < rlen) rlen = n1;
+        return __compare_ranges(_data + pos1, rlen, s._data, s._size);
+    }
+    constexpr int compare(size_type pos1, size_type n1,
+                          const basic_string& s, size_type pos2,
+                          size_type n2 = npos) const {
+        if (pos1 > _size) throw out_of_range("basic_string::compare");
+        if (pos2 > s._size) throw out_of_range("basic_string::compare");
+        size_type rlen = _size - pos1;
+        if (n1 < rlen) rlen = n1;
+        size_type rlen2 = s._size - pos2;
+        if (n2 < rlen2) rlen2 = n2;
+        return __compare_ranges(_data + pos1, rlen, s._data + pos2, rlen2);
+    }
+    constexpr int compare(size_type pos1, size_type n1,
+                          const CharT* s) const {
+        if (pos1 > _size) throw out_of_range("basic_string::compare");
+        size_type rlen = _size - pos1;
+        if (n1 < rlen) rlen = n1;
+        return __compare_ranges(_data + pos1, rlen, s, Traits::length(s));
+    }
+    constexpr int compare(size_type pos1, size_type n1,
+                          const CharT* s, size_type n2) const {
+        if (pos1 > _size) throw out_of_range("basic_string::compare");
+        size_type rlen = _size - pos1;
+        if (n1 < rlen) rlen = n1;
+        return __compare_ranges(_data + pos1, rlen, s, n2);
+    }
+    // [string.compare]/5-6 — the string_view forms (`sv` is by value; the
+    // standard's `const T&` template constrained on convertibility to a
+    // view is spelled as the view itself, the shape every other member
+    // of this header uses). cpplet's own deduce.cpp:828
+    // `name.compare(0, head_name.size(), head_name)` with a string_view
+    // `head_name` needs it — without it the only candidate copy-inits a
+    // basic_string from the view through its EXPLICIT constructor.
+    constexpr int compare(size_type pos1, size_type n1,
+                          basic_string_view<CharT, Traits> sv) const {
+        if (pos1 > _size) throw out_of_range("basic_string::compare");
+        size_type rlen = _size - pos1;
+        if (n1 < rlen) rlen = n1;
+        return __compare_ranges(_data + pos1, rlen, sv.data(), sv.size());
+    }
+    constexpr int compare(size_type pos1, size_type n1,
+                          basic_string_view<CharT, Traits> sv,
+                          size_type pos2, size_type n2 = npos) const {
+        if (pos1 > _size) throw out_of_range("basic_string::compare");
+        if (pos2 > sv.size()) throw out_of_range("basic_string::compare");
+        size_type rlen = _size - pos1;
+        if (n1 < rlen) rlen = n1;
+        size_type rlen2 = sv.size() - pos2;
+        if (n2 < rlen2) rlen2 = n2;
+        return __compare_ranges(_data + pos1, rlen, sv.data() + pos2, rlen2);
+    }
 
     // No `compare(basic_string_view)` overload: with the
     // `(const CharT*)` form already dropped above, a cstring

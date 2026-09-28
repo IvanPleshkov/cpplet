@@ -2057,6 +2057,17 @@ private:
     // inherited base slots.
     bool find_own_field(Class* cls, std::string_view name, std::uint32_t& out_idx, TypePtr& out_type);
 
+    // #1940 r2 — [temp.dep]/3: is `name`, looked up UNQUALIFIED from
+    // the member body being lowered (`current_class_` /
+    // `current_scope_`), a data member lookup cannot find because
+    // every base that declares it is reached only through a base that
+    // was dependent in the pattern (`Class::base_is_dependent`)? False
+    // when the class's own scope declares the name (a member, a
+    // `using B<T>::fn;`), for a member of a non-dependent base, and for
+    // a class no instantiator stamped (every non-template).
+    // lower_class_init.cpp.
+    bool unqualified_field_only_in_dependent_bases(std::string_view name);
+
     // Synthesise `Block(
     //     VarDecl(__il_arr),
     //     for k in 0..N-1: Assign(Subscript(__il_arr, k), elem_k),
@@ -2870,6 +2881,10 @@ private:
     // walked by name; #1888. lower_call.cpp.
     void find_qualified_receiver(const Node& callee, Variable*& recv_var,
                                  GlobalVar*& recv_global);
+    // The variable a bare-name callee names, by unqualified lookup
+    // (#1888 r2, hoisted for #1940). lower_call.cpp.
+    void find_unqualified_receiver(const Node& callee, Variable*& recv_var,
+                                   GlobalVar*& recv_global);
 
     // `class_of` was replaced by the three-valued
     // `ir::detail::class_of_operand` (require_typed.h, C1 of #1051): a
@@ -5291,6 +5306,8 @@ private:
     };
     std::unordered_set<CtorTmplConvKey, CtorTmplConvKeyHash>
         ctor_tmpl_conv_misses_;
+    // #1940 — the cacheability test of a miss (lower_call.cpp).
+    bool ctor_tmpl_source_denotes(const Node& src, TypePtr t);
 
     // Innermost-last stack of `break` targets, one entry per enclosing
     // breakable construct in the function being lowered. A LOOP pushes

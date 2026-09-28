@@ -1,0 +1,54 @@
+// [string.compare] position forms: compare(pos1, n1, str),
+// compare(pos1, n1, str, pos2, n2), compare(pos1, n1, const charT*),
+// compare(pos1, n1, const charT*, n2). The shape cpplet's own
+// instantiate.cpp uses (`e.prefix.compare(pos, n, qual)`,
+// `compare(pos, 2, "::")`). 42 = all checks passed.
+#include <string>
+#include <string_view>
+#include <stdexcept>
+
+int main() {
+    std::string s = "ns::Foo::bar";
+    std::string q = "Foo";
+    // 50: substring equal to str
+    if (s.compare(4, 3, q) != 0) return 50;
+    // 51: n1 clipped at size()
+    if (s.compare(9, 100, std::string("bar")) != 0) return 51;
+    // 52: shorter substring sorts first
+    if (!(s.compare(4, 2, q) < 0)) return 52;
+    // 53: longer substring sorts after
+    if (!(s.compare(4, 4, q) > 0)) return 53;
+    // 54: const char* form
+    if (s.compare(2, 2, "::") != 0) return 54;
+    // 55: const char* form, mismatch
+    if (!(s.compare(0, 2, "nt") < 0)) return 55;
+    // 56: const char* + n2
+    if (s.compare(4, 3, "Foobar", 3) != 0) return 56;
+    // 57: (pos1, n1, str, pos2, n2)
+    std::string t = "xxFooyy";
+    if (s.compare(4, 3, t, 2, 3) != 0) return 57;
+    // 58: n2 defaulted (npos) clips at t.size()
+    if (!(s.compare(4, 3, t, 2) < 0)) return 58;
+    // 59: pos1 == size() is valid: the empty substring
+    if (s.compare(s.size(), 5, std::string()) != 0) return 59;
+    // 60: pos1 > size() throws out_of_range
+    bool threw = false;
+    try { s.compare(s.size() + 1, 1, q); } catch (const std::out_of_range&) { threw = true; }
+    if (!threw) return 60;
+    // 61: pos2 > str.size() throws out_of_range
+    threw = false;
+    try { s.compare(0, 1, q, q.size() + 1, 1); } catch (const std::out_of_range&) { threw = true; }
+    if (!threw) return 61;
+    // 62: the one-argument form still works
+    if (s.compare(std::string("ns::Foo::bar")) != 0) return 62;
+    // 63: the string_view form ([string.compare]/5) — cpplet's own
+    // deduce.cpp:828 `name.compare(0, head.size(), head)` with a
+    // string_view head; without it the only candidate copy-inits a
+    // string from the view through its EXPLICIT constructor (loud).
+    std::string_view head = "ns::Foo";
+    if (s.compare(0, head.size(), head) != 0) return 63;
+    // 64: the (pos1, n1, sv, pos2, n2) form ([string.compare]/6)
+    if (s.compare(4, 3, head, 4, 3) != 0) return 64;
+    if (s.compare(0, 2, std::string_view("xs")) == 0) return 65;
+    return 42;
+}

@@ -6649,6 +6649,144 @@ bool request_needs_outer_instance(const Node& template_decl,
     return false;
 }
 
+// #1940 — [temp.dep]/3: "In the definition of a class or class
+// template, the scope of a dependent base class is not examined during
+// unqualified name lookup". Substitution makes every base concrete
+// (`B<T>` -> `B<int>`, `Bs...` -> `B<int>, E`), so the fact lives only
+// on the PATTERN; this records it per instance BaseSpec node in
+// `SymbolTable::mark_dependent_base_spec`, read by the lowerer into
+// `ir::Class::base_is_dependent`.
+//
+// Pairing: the pattern's base-specifiers are taken BEFORE pack
+// expansion. A `PackExpansion` of a base (`Bs...`) is dependent by
+// definition — every instance base it produced is marked. Ordinary
+// pattern bases pair one for one with the instance's from the front
+// (before the first pack) and from the back (after the last); the
+// instance bases between the first and the last pack came from the
+// pack(s) or from an ordinary base BETWEEN two packs, whose exact
+// position cannot be recovered, so they are all marked (one-sided:
+// "dependent" makes unqualified lookup skip that base — what clang
+// does for a dependent base — while a missed mark would bind the
+// base's member silently). A count that cannot fit leaves nothing
+// recorded (the old lookup-everything behaviour).
+//
+// Member classes (`template<class T> struct O { struct D : B<T> … }`)
+// are part of the enclosing instance's tree: each nested ClassDecl of
+// the instance body is paired with the pattern's nested ClassDecl of
+// the same name and recorded by the same rule, recursively.
+static void record_dependent_base_specs(const Node& pat_cls,
+                                        const Node& ins_cls,
+                                        SymbolTable& st) {
+    struct PatBase { const Node* spec; bool pack; };
+    std::vector<PatBase> pat;
+    std::vector<const Node*> ins;
+    auto collect_pat = [&](const Node& c) {
+        if (c.kind == NodeKind::BaseSpec) {
+            pat.push_back({&c, false});
+        } else if (c.kind == NodeKind::PackExpansion) {
+            pat.push_back({&c, true});
+        }
+    };
+    for (const auto& c : pat_cls.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpecList) {
+            for (const auto& b : c->children) if (b) collect_pat(*b);
+        } else if (c->kind == NodeKind::BaseSpec) {
+            collect_pat(*c);
+        }
+    }
+    auto collect_ins = [&](const Node& c) {
+        if (c.kind == NodeKind::BaseSpec) ins.push_back(&c);
+    };
+    for (const auto& c : ins_cls.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpecList) {
+            for (const auto& b : c->children) if (b) collect_ins(*b);
+        } else if (c->kind == NodeKind::BaseSpec) {
+            collect_ins(*c);
+        }
+    }
+    auto dependent = [](const PatBase& p) {
+        return p.pack || tree_has_dependent_name_ref(*p.spec);
+    };
+    std::size_t first_pack = pat.size(), last_pack = pat.size();
+    for (std::size_t i = 0; i < pat.size(); ++i) {
+        if (!pat[i].pack) continue;
+        if (first_pack == pat.size()) first_pack = i;
+        last_pack = i;
+    }
+    if (first_pack == pat.size()) {
+        if (pat.size() == ins.size()) {
+            for (std::size_t i = 0; i < pat.size(); ++i) {
+                if (dependent(pat[i])) st.mark_dependent_base_spec(ins[i]);
+            }
+        }
+    } else {
+        const std::size_t lead = first_pack;
+        const std::size_t trail = pat.size() - 1 - last_pack;
+        if (lead + trail <= ins.size()) {
+            for (std::size_t i = 0; i < lead; ++i) {
+                if (dependent(pat[i])) st.mark_dependent_base_spec(ins[i]);
+            }
+            for (std::size_t j = 0; j < trail; ++j) {
+                if (dependent(pat[pat.size() - 1 - j])) {
+                    st.mark_dependent_base_spec(ins[ins.size() - 1 - j]);
+                }
+            }
+            for (std::size_t i = lead; i < ins.size() - trail; ++i) {
+                st.mark_dependent_base_spec(ins[i]);
+            }
+        }
+    }
+    // Nested member classes, paired by name.
+    auto body_of = [](const Node& cls) -> const Node* {
+        for (const auto& c : cls.children) {
+            if (c && c->kind == NodeKind::ClassBody) return c.get();
+        }
+        return nullptr;
+    };
+    auto class_name = [](const Node& cls) -> std::string_view {
+        if (!cls.children.empty() && cls.children[0]
+            && cls.children[0]->kind == NodeKind::NameRef) {
+            return cls.children[0]->text;
+        }
+        return {};
+    };
+    auto nested = [](const Node& body) {
+        std::vector<const Node*> out;
+        for (const auto& m : body.children) {
+            if (!m) continue;
+            if (m->kind == NodeKind::ClassDecl) {
+                out.push_back(m.get());
+            } else if (m->kind == NodeKind::DeclModifierList) {
+                for (const auto& mc : m->children) {
+                    if (mc && mc->kind == NodeKind::ClassDecl) {
+                        out.push_back(mc.get());
+                    }
+                }
+            }
+        }
+        return out;
+    };
+    const Node* pb = body_of(pat_cls);
+    const Node* ib = body_of(ins_cls);
+    if (!pb || !ib) return;
+    const auto pn = nested(*pb);
+    const auto in = nested(*ib);
+    for (const Node* pc : pn) {
+        const std::string_view name = class_name(*pc);
+        if (name.empty()) continue;
+        const Node* match = nullptr;
+        bool unique = true;
+        for (const Node* ic : in) {
+            if (class_name(*ic) != name) continue;
+            if (match) { unique = false; break; }
+            match = ic;
+        }
+        if (match && unique) record_dependent_base_specs(*pc, *match, st);
+    }
+}
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -7924,6 +8062,19 @@ Instance* materialize_one(const Node& template_decl,
         if (primary_dd) {
             st.register_instance(primary_dd, inst->decl);
         }
+    }
+
+    // #1940 — [temp.dep]/3: record, per instance BaseSpec, that the
+    // pattern's base-specifier was DEPENDENT (see
+    // `record_dependent_base_specs`). The pattern is the body actually
+    // substituted (`local_body`: the matched partial specialisation's
+    // or the primary's, BEFORE substitution expanded its base packs),
+    // never `template_decl` itself — a partial specialisation's bases
+    // are not the primary's.
+    if (wk == NodeKind::ClassDecl && local_body
+        && local_body->kind == NodeKind::ClassDecl && inst->tree
+        && inst->tree->kind == NodeKind::ClassDecl) {
+        record_dependent_base_specs(*local_body, *inst->tree, st);
     }
 
     // Expose the instance under the bare template name too so an

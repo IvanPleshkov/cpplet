@@ -279,6 +279,15 @@ void SymbolTable::register_instance(Declaration* primary,
     v.push_back(instance);
 }
 
+void SymbolTable::mark_dependent_base_spec(const Node* bs) {
+    if (bs) dependent_base_specs_.insert(NodeKey{bs, bs->serial});
+}
+
+bool SymbolTable::base_spec_was_dependent(const Node* bs) const {
+    return bs
+        && dependent_base_specs_.count(NodeKey{bs, bs->serial}) != 0;
+}
+
 const std::vector<Declaration*>& SymbolTable::instances_of(
     const Declaration* primary) const {
     static const std::vector<Declaration*> empty;

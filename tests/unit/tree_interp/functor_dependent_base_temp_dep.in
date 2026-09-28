@@ -1,0 +1,102 @@
+// #1940 r2 — [temp.dep]/3: an UNQUALIFIED functor name inside a class
+// template's member never names a member of a DEPENDENT base (`B<T>`),
+// even after the instance made that base concrete (`B<int>`); only
+// `this->fn` / `B<T>::fn` / `using B<T>::fn;` reach it. A NON-dependent
+// base (`B<int>`, a plain class, or a class reached through one) is
+// examined as usual, and an own member / a local hides everything.
+template <class R> struct Fn {
+    R v;
+    R operator()() const { return v; }
+    R operator()(R a) const { return v + a; }
+};
+struct G {
+    int v;
+    int operator()() const { return v; }
+    int operator()(int a) const { return v + a; }
+};
+Fn<int> fn{40};
+G gn{40};
+
+template <class T> struct B { Fn<T> fn{1}; G gn{1}; };
+struct PB { Fn<int> fn{1}; };
+struct C : B<int> {};
+
+// p17: `fn(2)` is the global (42), `this->fn()` the member (1).
+template <class T> struct D1 : B<T> {
+    T f() { return fn(2) + this->fn() - 1; }
+};
+// w.in: the same with a non-template functor type.
+template <class T> struct D2 : B<T> {
+    int f() { return gn(2) + this->gn() - 1; }
+};
+// A using-declaration makes the dependent base's member found.
+template <class T> struct D3 : B<T> {
+    using B<T>::fn;
+    T f() { return fn(2); }                 // 3
+};
+// A non-dependent base IS examined.
+template <class T> struct D4 : B<int> { T f() { return fn(2); } };   // 3
+template <class T> struct D5 : PB { T f() { return fn(2); } };       // 3
+template <class T> struct D6 : C { T f() { return fn(2); } };        // 3
+// A base spelled as the parameter itself is dependent.
+template <class T> struct D7 : T { int f() { return fn(2); } };      // 42
+// An own member hides the global.
+template <class T> struct D8 : B<T> {
+    Fn<T> fn{20};
+    T f() { return fn(2); }                 // 22
+};
+// A local hides everything.
+template <class T> struct D9 : B<T> {
+    T f() { Fn<int> fn{30}; return fn(2); } // 32
+};
+// A PARTIAL specialisation's bases are its own: `B<T>` is dependent
+// there, `E<T>` too (even though E's own base `B<int>` is not).
+template <class T> struct P { int f() { return 0; } };
+template <class T> struct P<T*> : B<T> { int f() { return fn(2); } };  // 42
+template <class T> struct E : B<int> {};
+template <class T> struct P<T&> : E<T> { int f() { return fn(2); } };  // 42
+// #1940 r3 — a base PACK is dependent in every element it expands to,
+// with the functor as a template (b1) and as a plain class (g1).
+template <class... Bs> struct D10 : Bs... { int f() { return fn(2); } };   // 42
+template <class... Bs> struct D11 : Bs... { int f() { return gn(2); } };   // 42
+// A pack next to an ordinary dependent base (e1).
+struct Em {};
+template <class T, class... Ts> struct D12 : B<T>, Ts... {
+    T f() { return fn(2); }                 // 42
+};
+// A NON-dependent base in front of a pack is still examined (pairing
+// from the front; a member in BOTH a non-dependent and a dependent base,
+// the reviewer's a7, still traps — kept loud, see the report).
+template <class... Bs> struct D13 : PB, Bs... { int f() { return fn(2); } }; // 3
+// A member class of a class template: its base `B<T>` is dependent
+// (b4, and g4 with the plain functor); a non-dependent one is not.
+template <class T> struct O {
+    struct M : B<T> { T f() { return fn(2); } };             // 42
+    struct MG : B<T> { int f() { return gn(2); } };          // 42
+    struct MP : PB { T f() { return fn(2); } };              // 3
+};
+// Ordinary lookup in a non-template class finds the base member.
+struct N : PB { int f() { return fn(2); } };                         // 3
+
+int main() {
+    if (D1<int>{}.f() != 42) return 50;
+    if (D2<int>{}.f() != 42) return 51;
+    if (D3<int>{}.f() != 3) return 52;
+    if (D4<int>{}.f() != 3) return 53;
+    if (D5<int>{}.f() != 3) return 54;
+    if (D6<int>{}.f() != 3) return 55;
+    if (D7<PB>{}.f() != 42) return 56;
+    if (D8<int>{}.f() != 22) return 57;
+    if (D9<int>{}.f() != 32) return 58;
+    if (N{}.f() != 3) return 59;
+    if (P<int*>{}.f() != 42) return 60;
+    if (P<int&>{}.f() != 42) return 61;
+    if (D10<B<int>>{}.f() != 42) return 62;
+    if (D11<B<int>>{}.f() != 42) return 63;
+    if (D12<int, Em>{}.f() != 42) return 64;
+    if (D13<Em>{}.f() != 3) return 65;
+    if (O<int>::M{}.f() != 42) return 66;
+    if (O<int>::MG{}.f() != 42) return 67;
+    if (O<int>::MP{}.f() != 3) return 68;
+    return 42;
+}

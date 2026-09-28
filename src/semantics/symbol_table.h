@@ -194,6 +194,16 @@ public:
     const std::vector<Declaration*>& instances_of(
         const Declaration* primary) const;
 
+    // #1940 r2 — [temp.dep]/3: "In the definition of a class or class
+    // template, the scope of a dependent base class is not examined
+    // during unqualified name lookup". An instance's BaseSpec is
+    // concrete (`B<int>`), so the fact lives on the PATTERN; the
+    // instantiator records, per instance BaseSpec node, that the
+    // pattern's base-specifier was dependent. The lowerer reads it
+    // into `ir::Class::base_is_dependent`.
+    void mark_dependent_base_spec(const Node* instance_base_spec);
+    bool base_spec_was_dependent(const Node* base_spec) const;
+
     // Bind / look up the primary template Declaration that owns a
     // given TemplateDecl AST node. Used by the instantiator to
     // locate the primary Declaration when given only the AST (e.g.
@@ -303,6 +313,9 @@ private:
     // only user-written declarations.
     std::unordered_map<const Declaration*, std::vector<Declaration*>>
         instances_;
+    // #1940 r2 — instance BaseSpec nodes whose pattern base was
+    // dependent (see `mark_dependent_base_spec`).
+    std::unordered_set<NodeKey, NodeKeyHash> dependent_base_specs_;
     // Reverse map: TemplateDecl AST node → primary Declaration.
     // Populated by `register_template_decl`. Used by the instantiator
     // to recover the primary Declaration from an AST pointer.

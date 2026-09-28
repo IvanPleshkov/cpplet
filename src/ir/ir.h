@@ -1051,6 +1051,14 @@ struct Class {
     // multiple paths so its members appear exactly once in the most-
     // derived layout.
     std::vector<bool> base_is_virtual;
+    // Parallel to `bases`. True when the base-specifier was DEPENDENT
+    // in the class template's pattern (`B<T>` in `template<class T>
+    // struct D : B<T>`), recorded by the instantiator
+    // (`SymbolTable::base_spec_was_dependent`). [temp.dep]/3: such a
+    // base's scope is not examined by UNQUALIFIED lookup inside the
+    // class's own member definitions — `fn` there never names
+    // `B<int>::fn`; only `this->fn` / `B<T>::fn` reach it. #1940 r2.
+    std::vector<bool> base_is_dependent;
     // Parallel to `bases`. True when the base is PUBLIC — either
     // spelled `public`, or unspecified in a `struct`. Only exception
     // handling consults it: [except.handle]/3 matches a handler

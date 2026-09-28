@@ -1,0 +1,39 @@
+// #1940 — a call on a functor TEMPORARY (`Less{}(1, 2)`, `Less()(1, 2)`,
+// `Cmp<int>{}(a, b)`) is a call of the class's `operator()`
+// ([over.call.object]/1); its type is the operator's return type, so
+// the converting-constructor TEMPLATE of `V` must run for it. And a
+// conversion the rescue could not deduce at ONE site must not be
+// remembered as a (V, bool) fact: the functor site in `unused` comes
+// BEFORE `main`, whose plain `v = (a < b)` must still convert.
+struct Less {
+    bool operator()(int a, int b) const { return a < b; }
+};
+template<class T> struct Cmp {
+    bool operator()(const T& a, const T& b) const { return a < b; }
+};
+struct V {
+    int tag;
+    V() : tag(0) {}
+    template<class T> V(const T& x) : tag(x ? 7 : 3) {}
+    V& operator=(const V& o) { tag = o.tag; return *this; }
+};
+void unused(V& v) { v = Less{}(1, 2); v = Cmp<long>{}(1, 2); }
+int main() {
+    V v;
+    int a = 1, b = 2;
+    v = (a < b);                    // after the functor sites above
+    if (v.tag != 7) return 50;
+    v = Less{}(2, 1);
+    if (v.tag != 3) return 51;
+    v = Less()(1, 2);
+    if (v.tag != 7) return 52;
+    v = Cmp<int>{}(2, 1);
+    if (v.tag != 3) return 53;
+    Cmp<int> c;
+    v = c(1, 2);                    // the named class-template functor
+    if (v.tag != 7) return 54;
+    auto r = Cmp<int>{}(1, 2);
+    bool* pr = &r;                  // r is a bool
+    if (!*pr) return 55;
+    return 42;
+}

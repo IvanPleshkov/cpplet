@@ -1583,6 +1583,54 @@ bool Lowerer::find_own_field(Class* cls, std::string_view name,
     return false;
 }
 
+// #1940 r2 — see the declaration. A field is VISIBLE when `cls` owns
+// it or it is reached through one of `cls`'s NON-dependent base edges;
+// it is HIDDEN when it exists only below a dependent edge of `cls`. Depth-bounded like every hierarchy walk here.
+bool Lowerer::unqualified_field_only_in_dependent_bases(
+        std::string_view name) {
+    Class* cls = current_class_;
+    if (!cls) return false;
+    // The class's own scope declaring the name — a member, or a
+    // using-declaration (`using B<T>::fn;` makes the dependent base's
+    // member a member of this class, [namespace.udecl]/1) — is found
+    // first, and is not this rule's business.
+    const Scope* cs = current_scope_;
+    while (cs && cs->kind != ScopeKind::Class) cs = cs->parent;
+    if (cs && cs->find_direct(name)) return false;
+    // `any` — the name is a field anywhere below; `visible` — reached
+    // through non-dependent edges only.
+    struct Walk {
+        Lowerer& L;
+        std::string_view name;
+        bool any = false;
+        bool visible = false;
+        void run(Class* c, bool dep_path, int depth) {
+            if (!c || depth > 64 || visible) return;
+            for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                if (i < c->field_origin.size() && c->field_origin[i] != c)
+                    continue;
+                if (c->fields[i].name == name) {
+                    any = true;
+                    if (!dep_path) visible = true;
+                    break;
+                }
+            }
+            for (std::size_t b = 0; b < c->bases.size(); ++b) {
+                // Only `cls`'s OWN base edges matter: a base reached
+                // is a complete class, whose own lookup examines all
+                // of ITS bases ([temp.dep]/3 speaks of the template
+                // being defined, not of the classes it derives from).
+                const bool dep = depth == 0
+                                 && b < c->base_is_dependent.size()
+                                 && c->base_is_dependent[b];
+                run(c->bases[b], dep_path || dep, depth + 1);
+            }
+        }
+    } w{*this, name};
+    w.run(cls, false, 0);
+    return w.any && !w.visible;
+}
+
 // Synthesise `Block(
 //     VarDecl(__il_arr),
 //     for k in 0..N-1: Assign(Subscript(__il_arr, k), elem_k),

@@ -526,6 +526,34 @@ Variable* Lowerer::prvalue_result_slot(const IrNode& n) {
 IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
                             InitCategory cat) {
     if (!arg) return arg;
+    // #1940 (3) — a SCALAR operand at a class parameter (`const V&`,
+    // `V&&`, a by-value `V`) is a class object only through a
+    // user-defined conversion ([over.ics.user]), which every caller
+    // attempts BEFORE handing the operand here. Arriving here still
+    // scalar means none was found: binding the scalar's bytes as the
+    // `V` is a silent wrong value (the `execute` rung's mechanism 11 —
+    // a raw `bool` bound to `const variant&`). Refuse it loudly, where
+    // the judge, the census and the interpreter all see it.
+    if (arg->kind != IrKind::Placeholder && arg->type && param_t) {
+        TypePtr pc = param_t;
+        if (pc->kind == TypeKind::Reference) pc = pc->pointee;
+        TypePtr at = arg->type;
+        if (at->kind == TypeKind::Reference) at = at->pointee;
+        //
+        // Arithmetic operands only: a POINTER at a class parameter is
+        // the coroutine lowering's own convention (lower_coroutines
+        // hands the frame pointer to `coroutine_handle<void>`, a class
+        // whose one field IS that pointer), so it is not provably a
+        // missed conversion here.
+        if (pc && pc->kind == TypeKind::Struct && pc->class_def && at
+            && (at->kind == TypeKind::Int || at->kind == TypeKind::Bool
+                || at->kind == TypeKind::Float)) {
+            return placeholder(src, "no conversion from "
+                                        + spell_ir_type_for_reason(at)
+                                        + " to "
+                                        + spell_ir_type_for_reason(pc));
+        }
+    }
     if (param_t && param_t->kind == TypeKind::Reference) {
         return bind_ref(std::move(arg), param_t, src);
     }
