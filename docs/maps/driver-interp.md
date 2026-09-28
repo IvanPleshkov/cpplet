@@ -17,6 +17,8 @@ Interp main loop: `CpsInterpBackend::evaluate()` (cps_interp.cpp:2440-2446) alwa
 `Scheduler` (2335-2424): `vector<unique_ptr<Thread{machine, result, done}>>`, cooperative round-robin, throws `"deadlock: all threads blocked"` if a full pass makes zero progress (2401-2402).
 Thread/mutex intrinsic dispatch lives in `Machine::try_intrinsic` (570-646): `__cpplet_thread_{yield,current_tid,spawn,join}` and `__cpplet_mutex_{lock,try_lock,unlock}` (mutex cell = a plain int Value, 0 free / 1 held; `wait_mutex_`/`wait_tid_` on Machine gate scheduler retries).
 
+Host-capability intrinsics (stdio, clock, env, `__cpplet_fs_*`, `__cpplet_parse_double`) dispatch by name in the same file (`try_intrinsic`'s `__cpplet_*` ladder; fs arms in `dispatch_fs_intrinsic`) and reach the process only through `RuntimeHost` (src/runtime/runtime_host.h; `DefaultRuntimeHost` in default_runtime_host.cpp). Strings cross as (ptr, len) guest cells via `read_str`/`write_str`; an out-pointer is written cell by cell (`__cpplet_parse_double` stores consumed / ERANGE into `result[0..1]`, #1975). A capability with no host installed is either a direct host fallback (stdio, clock), an empty answer (env) or not intercepted (fs, parse_double → Placeholder).
+
 ## Invariants & landmines
 
 - Bare/no-location errors: `boom()` (cps_interp.cpp:22-24) throws `"cps-interp: "+msg` with **no** source location by default — most call sites (e.g. 361 unbound var, 1340 null deref, 1345-1383 FieldAccess) carry no position at all. `loc_suffix()` (61-64) appends `" (at L:C)"` (no file name) but is wired into only 2 sites: indeterminate-read (442), contract violation (1303) — every other thrown error is message-only with zero position info.

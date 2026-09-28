@@ -1,0 +1,47 @@
+// #1975: std::stod / stof / stold ([string.conversions]) over the ONE
+// correctly rounded conversion: `pos`, invalid_argument on no
+// conversion, out_of_range on ERANGE, exponents, float rounded directly.
+// (Arguments are std::string objects: a string LITERAL at the
+// `const string&` parameter leaves the call unresolved under cpplet —
+// pre-existing, filed separately.)
+#include <string>
+#include <stdexcept>
+
+using S = std::string;
+
+int main() {
+    // 50: pos after leading white space and trailing garbage
+    std::size_t pos = 99;
+    double d = std::stod(S("  42 "), &pos);
+    if (d != 42.0 || pos != 4) return 50;
+    // 51..52: exponent, correctly rounded
+    if (std::stod(S("1.7976931348623157e308")) != 1.7976931348623157e308) return 51;
+    if (std::stod(S("123456789.123456789")) != 123456789.123456789) return 52;
+    // 53: invalid_argument
+    bool threw = false;
+    try { (void)std::stod(S("x")); } catch (const std::invalid_argument&) { threw = true; }
+    if (!threw) return 53;
+    // 54: out_of_range on overflow
+    threw = false;
+    try { (void)std::stod(S("1e999")); } catch (const std::out_of_range&) { threw = true; }
+    if (!threw) return 54;
+    // 55..57: stof — rounded to float directly; overflow → out_of_range
+    float f = std::stof(S("3.4028235e38"));
+    if (f != 3.4028235e38f) return 55;
+    if (std::stof(S("1.00000005960464477539930824")) != 1.00000011920928955078125f) return 56;
+    threw = false;
+    try { (void)std::stof(S("3.5e38")); } catch (const std::out_of_range&) { threw = true; }
+    if (!threw) return 57;
+    // 58: stold
+    pos = 0;
+    long double ld = std::stold(S("0.1e1z"), &pos);
+    if (ld != 1.0L || pos != 5) return 58;
+    // 59..60: hex float and inf through stod
+    if (std::stod(S("0x1.8p3")) != 12.0) return 59;
+    if (!(std::stod(S("-inf")) < -1e308)) return 60;
+    // 61: an empty string
+    threw = false;
+    try { (void)std::stod(S("")); } catch (const std::invalid_argument&) { threw = true; }
+    if (!threw) return 61;
+    return 42;
+}

@@ -52,6 +52,36 @@ public:
     virtual std::int64_t time_now() = 0;
 
     // -----------------------------------------------------------------
+    // Text -> floating-point conversion (#1975).
+    // -----------------------------------------------------------------
+    // Convert the longest prefix of `text[0..len)` that matches the C
+    // `strtod` subject-sequence grammar (C 7.24.1.5: decimal with an
+    // optional exponent, hexadecimal `0x…p…`, `inf` / `infinity`,
+    // `nan` / `nan(n-char-sequence)`, an optional sign; the guest skips
+    // the leading white space itself) and return the value CORRECTLY
+    // ROUNDED (IEC 60559 / C Annex F) to
+    //   kind 0 = float (`strtof`: rounded to float directly, never
+    //            double-then-float — the two differ on some inputs),
+    //   kind 1 = double (`strtod`),
+    //   kind 2 = long double (`strtold`: cpplet's IR carries every
+    //            floating value as a host double, so this IS the
+    //            double conversion).
+    // `*consumed` = the number of bytes that form the subject sequence,
+    // 0 when no conversion could be performed (the result is then 0).
+    // `*range_error` = 1 when the C function sets `errno` to ERANGE
+    // (overflow → ±HUGE_VAL, underflow → what the host returns), else 0.
+    //
+    // A host capability, not guest code, the way the clock and the byte
+    // writes are: the host libc's strtod IS the correctly rounded
+    // conversion. A pure-C++ implementation (Eisel–Lemire + a bignum
+    // fallback) may replace it later behind the SAME std/ API
+    // (std/cstdlib `strtod`, std/string `stod`, std/charconv
+    // `from_chars`, std/istream's floating extractor).
+    virtual double parse_double(const char* text, std::int64_t len,
+                                int kind, std::int64_t* consumed,
+                                int* range_error) = 0;
+
+    // -----------------------------------------------------------------
     // Environment — READ-ONLY (#842).
     // -----------------------------------------------------------------
     // Look `name` up in the host environment. On success writes the

@@ -1754,6 +1754,36 @@ private:
                 : static_cast<std::int64_t>(std::time(nullptr));
             return true;
         }
+        if (nm == "__cpplet_parse_double") {
+            // signature:
+            //   double __cpplet_parse_double(const char* text, long long len,
+            //                                int kind, long long* result)
+            // The ONE text → floating conversion (#1975) behind std/'s
+            // strtod / strtof / strtold, stod / stof / stold, from_chars
+            // and the istream floating extractor: `RuntimeHost::
+            // parse_double`. `result[0]` = the bytes consumed (0 = no
+            // conversion), `result[1]` = 1 on ERANGE. No host installed
+            // (constexpr / pre-execute paths) → not intercepted.
+            auto* ph = shared_->runtime_host;
+            if (!ph || args.size() < 4
+                || !std::holds_alternative<Value*>(args[3].payload))
+                return false;
+            const std::string text = read_str(args[0], args[1]);
+            std::int64_t consumed = 0;
+            int range_error = 0;
+            const double v = ph->parse_double(
+                text.data(), static_cast<std::int64_t>(text.size()),
+                static_cast<int>(to_int(args[2])), &consumed, &range_error);
+            if (Value* res = std::get<Value*>(args[3].payload)) {
+                res[0].payload = consumed;
+                res[0].is_indeterminate = false;
+                res[1].payload = static_cast<std::int64_t>(range_error);
+                res[1].is_indeterminate = false;
+            }
+            out = Value{};
+            out.payload = v;
+            return true;
+        }
         if (nm == "__cpplet_env_get") {
             // signature:
             //   long long __cpplet_env_get(const char* name, long long len,

@@ -300,85 +300,124 @@ constexpr from_chars_result from_chars(const char* first, const char* last, unsi
     return __charconv_detail::_unsigned_from_chars<unsigned long long>(first, last, value, base);
 }
 
-// Float `from_chars` shapes — both 3-arg and 4-arg (with
-// `chars_format` trailing arg). The format arg is ignored; cpplet's
-// strtod-based parse always behaves like `chars_format::general`.
-// Spec deviation: format-specific rejection (e.g. refusing hex
-// literals when fmt=fixed) isn't enforced here. CB-134.
-inline from_chars_result from_chars(const char* first, const char* last, double& value, chars_format) {
+// Floating `from_chars` ([charconv.from.chars]/6-10). The GRAMMAR is
+// decided here — it is not strtod's: no leading white space, no `+`
+// sign, `chars_format::hex` means hex digits WITHOUT a `0x` prefix,
+// `fixed` never consumes an exponent, `scientific` (without `fixed`)
+// requires one, `general` = fixed | scientific leaves it optional;
+// `inf` / `infinity` / `nan` / `nan(n-char-sequence)` in every format.
+// Exactly the matched span (with `0x` spliced in after the sign for
+// `hex`) is then handed to the ONE correctly rounded conversion
+// (`__cpplet_parse_double`, std/cstdlib — #1975), kind 0 / 1 / 2 for
+// float / double / long double so a float is rounded directly.
+// No match → `invalid_argument`, ptr == first; ERANGE →
+// `result_out_of_range`, ptr past the match; in both cases `value` is
+// left unmodified.
+namespace __charconv_detail {
+constexpr char __fc_lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+constexpr bool __fc_digit(char c, bool hex) {
+    if (c >= '0' && c <= '9') return true;
+    if (!hex) return false;
+    char l = __fc_lower(c);
+    return l >= 'a' && l <= 'f';
+}
+// Case-insensitive match of the lowercase word `w` at `p` within `last`.
+inline bool __fc_word(const char* p, const char* last, const char* w) {
+    for (; *w != '\0'; ++w, ++p) {
+        if (p == last || __fc_lower(*p) != *w) return false;
+    }
+    return true;
+}
+inline from_chars_result __fc_float(const char* first, const char* last,
+                                    chars_format fmt, int kind, double& out) {
     from_chars_result r;
-    ptrdiff_t span = last - first;
-    if (span <= 0) {
-        r.ptr = first;
-        r.ec = errc::invalid_argument;
+    r.ptr = first;
+    r.ec = errc::invalid_argument;
+    const char* p = first;
+    bool neg = false;
+    if (p != last && *p == '-') { neg = true; ++p; }
+    const char* body = p;
+    bool special = false;
+    if (__fc_word(p, last, "inf")) {
+        special = true;
+        p += 3;
+        if (__fc_word(p, last, "inity")) p += 5;
+    } else if (__fc_word(p, last, "nan")) {
+        special = true;
+        p += 3;
+        if (p != last && *p == '(') {
+            const char* q = p + 1;
+            while (q != last && ((*q >= '0' && *q <= '9') || (*q >= 'a' && *q <= 'z')
+                                 || (*q >= 'A' && *q <= 'Z') || *q == '_')) ++q;
+            if (q != last && *q == ')') p = q + 1;
+        }
+    }
+    const bool hex = (fmt == chars_format::hex);
+    if (!special) {
+        bool digits = false;
+        while (p != last && __fc_digit(*p, hex)) { digits = true; ++p; }
+        if (p != last && *p == '.') {
+            const char* q = p + 1;
+            while (q != last && __fc_digit(*q, hex)) { digits = true; ++q; }
+            if (digits) p = q;
+        }
+        if (!digits) return r;
+        const bool sci = (static_cast<int>(fmt & chars_format::scientific) != 0);
+        const bool fix = (static_cast<int>(fmt & chars_format::fixed) != 0);
+        bool exp_ok = false;
+        const char ech = hex ? 'p' : 'e';
+        if ((hex || sci) && p != last && __fc_lower(*p) == ech) {
+            const char* q = p + 1;
+            if (q != last && (*q == '+' || *q == '-')) ++q;
+            if (q != last && *q >= '0' && *q <= '9') {
+                while (q != last && *q >= '0' && *q <= '9') ++q;
+                p = q;
+                exp_ok = true;
+            }
+        }
+        if (!hex && sci && !fix && !exp_ok) return r;
+    }
+    // The span [first, p) — with `0x` after the sign for hex — goes to
+    // the host conversion.
+    string text;
+    if (neg) text.push_back('-');
+    if (hex && !special) { text.push_back('0'); text.push_back('x'); }
+    for (const char* c = body; c != p; ++c) text.push_back(*c);
+    long long res[2] = {0, 0};
+    double v = __cpplet_parse_double(text.data(), static_cast<long long>(text.size()), kind, res);
+    if (res[0] == 0) return r;
+    r.ptr = p;
+    // The host reports ERANGE for overflow (inf), for total underflow
+    // (0) AND for every SUBNORMAL result; [charconv.from.chars]/1 gives
+    // `result_out_of_range` only when the value is not representable —
+    // a subnormal is, so it is stored with `ec == errc{}` (libstdc++ /
+    // MSVC agree). Only |v| > 1 (the overflow side) and v == 0 (total
+    // underflow) under ERANGE are out of range.
+    if (res[1] != 0 && (v == 0.0 || v > 1.0 || v < -1.0)) {
+        r.ec = errc::result_out_of_range;
         return r;
     }
-    size_t n = static_cast<size_t>(span);
-    if (n >= 64) n = 63;
-    char buf[64];
-    for (size_t i = 0; i < n; ++i) buf[i] = first[i];
-    buf[n] = '\0';
-    char* end = nullptr;
-    double d = strtod(buf, &end);
-    if (end == buf) {
-        r.ptr = first;
-        r.ec = errc::invalid_argument;
-        return r;
-    }
-    value = d;
-    ptrdiff_t consumed = end - buf;
-    r.ptr = first + consumed;
     r.ec = static_cast<errc>(0);
+    out = v;
     return r;
 }
-inline from_chars_result from_chars(const char* first, const char* last, float& value, chars_format fmt) {
-    double tmp = 0;
-    from_chars_result r = from_chars(first, last, tmp, fmt);
-    if (r.ec == static_cast<errc>(0)) value = static_cast<float>(tmp);
+}  // namespace __charconv_detail
+inline from_chars_result from_chars(const char* first, const char* last, float& value, chars_format fmt = chars_format::general) {
+    double v = 0;
+    from_chars_result r = __charconv_detail::__fc_float(first, last, fmt, 0, v);
+    if (r.ec == static_cast<errc>(0)) value = static_cast<float>(v);
     return r;
 }
-inline from_chars_result from_chars(const char* first, const char* last, long double& value, chars_format fmt) {
-    double tmp = 0;
-    from_chars_result r = from_chars(first, last, tmp, fmt);
-    if (r.ec == static_cast<errc>(0)) value = static_cast<long double>(tmp);
+inline from_chars_result from_chars(const char* first, const char* last, double& value, chars_format fmt = chars_format::general) {
+    double v = 0;
+    from_chars_result r = __charconv_detail::__fc_float(first, last, fmt, 1, v);
+    if (r.ec == static_cast<errc>(0)) value = v;
     return r;
 }
-inline from_chars_result from_chars(const char* first, const char* last, double& value) {
-    from_chars_result r;
-    ptrdiff_t span = last - first;
-    if (span <= 0) {
-        r.ptr = first;
-        r.ec = errc::invalid_argument;
-        return r;
-    }
-    size_t n = static_cast<size_t>(span);
-    if (n >= 64) n = 63;
-    char buf[64];
-    for (size_t i = 0; i < n; ++i) buf[i] = first[i];
-    buf[n] = '\0';
-    char* end = nullptr;
-    double d = strtod(buf, &end);
-    if (end == buf) {
-        r.ptr = first;
-        r.ec = errc::invalid_argument;
-        return r;
-    }
-    value = d;
-    ptrdiff_t consumed = end - buf;
-    r.ptr = first + consumed;
-    r.ec = static_cast<errc>(0);
-    return r;
-}
-inline from_chars_result from_chars(const char* first, const char* last, float& value) {
-    double tmp = 0;
-    from_chars_result r = from_chars(first, last, tmp);
-    if (r.ec == static_cast<errc>(0)) value = static_cast<float>(tmp);
-    return r;
-}
-inline from_chars_result from_chars(const char* first, const char* last, long double& value) {
-    double tmp = 0;
-    from_chars_result r = from_chars(first, last, tmp);
-    if (r.ec == static_cast<errc>(0)) value = static_cast<long double>(tmp);
+inline from_chars_result from_chars(const char* first, const char* last, long double& value, chars_format fmt = chars_format::general) {
+    double v = 0;
+    from_chars_result r = __charconv_detail::__fc_float(first, last, fmt, 2, v);
+    if (r.ec == static_cast<errc>(0)) value = static_cast<long double>(v);
     return r;
 }
 

@@ -1,5 +1,6 @@
 #include "runtime/default_runtime_host.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -71,6 +72,28 @@ void DefaultRuntimeHost::write_stderr(const char* data, std::int64_t len) {
 
 int DefaultRuntimeHost::read_stdin_byte() {
     return std::fgetc(stdin);
+}
+
+double DefaultRuntimeHost::parse_double(const char* text, std::int64_t len,
+                                        int kind, std::int64_t* consumed,
+                                        int* range_error) {
+    // The guest's text is a (ptr, len) span, never NUL-terminated: the
+    // C functions need a terminated copy.
+    std::string copy;
+    if (text && len > 0) copy.assign(text, static_cast<std::size_t>(len));
+    const char* begin = copy.c_str();
+    char* end = nullptr;
+    const int saved_errno = errno;
+    errno = 0;
+    double value = 0.0;
+    if (kind == 0) value = static_cast<double>(std::strtof(begin, &end));
+    else           value = std::strtod(begin, &end);
+    const bool erange = (errno == ERANGE);
+    errno = saved_errno;
+    const bool none = (end == begin);
+    if (consumed) *consumed = static_cast<std::int64_t>(end - begin);
+    if (range_error) *range_error = (!none && erange) ? 1 : 0;
+    return none ? 0.0 : value;
 }
 
 std::int64_t DefaultRuntimeHost::time_now() {

@@ -516,27 +516,28 @@ private:
         return *this;
     }
     // Floating stage 2 — the plain `[+-]digits[.digits][(e|E)[+-]digits]`
-    // grammar (no hex floats, inf or nan). Up to 19 significant digits
-    // are kept exactly and scaled by the power of ten; an exponent
-    // without digits, or no mantissa digit at all, → failbit. `range`
-    // (a value past the double range → the caller stores the limit) can
-    // no longer be set: the exact path below cannot overflow, and the
-    // inputs that could are the #1975 stub's.
-    ios_base::iostate __scan_float(double& v, bool& range) {
+    // grammar (no hex floats, inf or nan); every accepted character is
+    // kept in `text`. An exponent without digits, or no mantissa digit at
+    // all, → failbit. Stage 3 ([facet.num.get.virtuals]/3: strtod / strtof
+    // / strtold, C Annex F) is the ONE correctly rounded conversion
+    // `__cpplet_parse_double` (std/cstdlib, #1975) over exactly `text`,
+    // `kind` 0 / 1 / 2 = float / double / long double, so a float is
+    // rounded directly. `range` = the value OVERFLOWED the type (the
+    // caller stores ±numeric_limits<F>::max() and sets failbit, the
+    // standard's rule since LWG 23); an underflow stores what the
+    // conversion returned (0 or a denormal) without failbit.
+    ios_base::iostate __scan_float(double& v, bool& range, int kind) {
         basic_streambuf<CharT, Traits>* sb = this->rdbuf();
         ios_base::iostate err = ios_base::goodbit;
         range = false;
-        bool neg = false;
-        unsigned long long mant = 0;
-        int kept = 0;
-        long exp10 = 0;
+        string text;
         bool digits = false;
         bool ok = true;
         int_type c = sb->sgetc();
         if (!Traits::eq_int_type(c, Traits::eof())) {
             char_type ch = Traits::to_char_type(c);
             if (Traits::eq(ch, char_type('+')) || Traits::eq(ch, char_type('-'))) {
-                neg = Traits::eq(ch, char_type('-'));
+                text.push_back(Traits::eq(ch, char_type('-')) ? '-' : '+');
                 c = sb->snextc();
             }
         }
@@ -544,76 +545,57 @@ private:
             int d = __digit_value(Traits::to_char_type(c));
             if (d < 0 || d > 9) break;
             digits = true;
-            if (kept < 19) {
-                if (mant != 0 || d != 0) ++kept;
-                mant = mant * 10 + static_cast<unsigned long long>(d);
-            } else {
-                ++exp10;
-            }
+            text.push_back(static_cast<char>('0' + d));
             c = sb->snextc();
         }
         if (!Traits::eq_int_type(c, Traits::eof()) && Traits::eq(Traits::to_char_type(c), char_type('.'))) {
+            text.push_back('.');
             c = sb->snextc();
             while (!Traits::eq_int_type(c, Traits::eof())) {
                 int d = __digit_value(Traits::to_char_type(c));
                 if (d < 0 || d > 9) break;
                 digits = true;
-                if (kept < 19) {
-                    if (mant != 0 || d != 0) ++kept;
-                    mant = mant * 10 + static_cast<unsigned long long>(d);
-                    --exp10;
-                }
+                text.push_back(static_cast<char>('0' + d));
                 c = sb->snextc();
             }
         }
         if (digits && !Traits::eq_int_type(c, Traits::eof())
             && (Traits::eq(Traits::to_char_type(c), char_type('e'))
                 || Traits::eq(Traits::to_char_type(c), char_type('E')))) {
+            text.push_back('e');
             c = sb->snextc();
-            bool eneg = false;
             if (!Traits::eq_int_type(c, Traits::eof())) {
                 char_type ch = Traits::to_char_type(c);
                 if (Traits::eq(ch, char_type('+')) || Traits::eq(ch, char_type('-'))) {
-                    eneg = Traits::eq(ch, char_type('-'));
+                    text.push_back(Traits::eq(ch, char_type('-')) ? '-' : '+');
                     c = sb->snextc();
                 }
             }
             bool edigits = false;
-            long e = 0;
             while (!Traits::eq_int_type(c, Traits::eof())) {
                 int d = __digit_value(Traits::to_char_type(c));
                 if (d < 0 || d > 9) break;
                 edigits = true;
-                if (e < 100000) e = e * 10 + d;
+                text.push_back(static_cast<char>('0' + d));
                 c = sb->snextc();
             }
             if (!edigits) ok = false;
-            exp10 += eneg ? -e : e;
         }
         if (Traits::eq_int_type(c, Traits::eof())) err |= ios_base::eofbit;
         if (!digits || !ok) {
             v = 0;
             return err | ios_base::failbit;
         }
-        // Stage 3 must be correctly rounded ([facet.num.get.virtuals]
-        // stage 3 is strtod, C Annex F). The only conversion this header
-        // can do exactly is ONE correctly rounded multiply / divide of a
-        // mantissa that is itself an exact double (< 2^53) by an exact
-        // power of ten (10^0 … 10^22 are exact doubles). Every other
-        // input — more significant digits, or |exponent| > 22 — needs
-        // the shared correctly rounded conversion of #1975 and is a
-        // LOUD stub until it lands: a silently rounded-off value here
-        // is not an implementation (house rule).
-        double r = static_cast<double>(mant);
-        if (mant != 0) {
-            long ae = exp10 < 0 ? -exp10 : exp10;
-            if (mant >= (1ULL << 53) || ae > 22) throw 0;  // #1975
-            double p = 1.0;
-            for (long i = 0; i < ae; ++i) p = p * 10.0;  // exact: ≤ 10^22
-            r = exp10 < 0 ? r / p : r * p;
+        long long res[2] = {0, 0};
+        double r = __cpplet_parse_double(text.data(), static_cast<long long>(text.size()), kind, res);
+        if (res[0] != static_cast<long long>(text.size())) {
+            v = 0;
+            return err | ios_base::failbit;
         }
-        (void)range;
-        v = neg ? -r : r;
+        // ERANGE with an infinite result is an overflow; an underflow
+        // keeps its (zero / denormal) value.
+        if (res[1] != 0 && (r > 1.0 || r < -1.0)) range = true;
+        v = r;
         return err;
     }
     template<class F>
@@ -623,11 +605,11 @@ private:
         if (s) {
             double v = 0;
             bool range = false;
-            err = __scan_float(v, range);
-            double fmax = static_cast<double>(numeric_limits<F>::max());
+            const int kind = sizeof(F) == sizeof(float) ? 0 : (sizeof(F) == sizeof(double) ? 1 : 2);
+            err = __scan_float(v, range, kind);
             if ((err & ios_base::failbit) != 0) {
                 f = 0;
-            } else if (range || v > fmax || v < -fmax) {
+            } else if (range) {
                 f = v < 0 ? -numeric_limits<F>::max() : numeric_limits<F>::max();
                 err |= ios_base::failbit;
             } else {

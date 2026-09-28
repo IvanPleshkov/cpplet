@@ -4,6 +4,7 @@
 
 #include "cstddef"
 #include "cstring"
+#include "cerrno"
 
 // Bodyless compiler builtin — the cps_interp backend intercepts the
 // name and routes it to `RuntimeHost::env_get`
@@ -14,6 +15,16 @@
 // so guest writes stay in the private overlay table below (#842).
 extern "C" long long __cpplet_env_get(const char* name, long long name_len,
                                       char* buf, long long cap);
+// Bodyless compiler builtin — the cps_interp backend intercepts the
+// name and routes it to `RuntimeHost::parse_double` (#1975): convert the
+// longest strtod subject sequence at the start of `text[0..len)`
+// (kind 0 = float, 1 = double, 2 = long double), correctly rounded;
+// `result[0]` = bytes consumed (0 = no conversion), `result[1]` = 1 on
+// ERANGE. The ONE text → floating conversion of std/: strtod / strtof /
+// strtold / atof below, stod / stof / stold (std/string), from_chars
+// (std/charconv) and the floating extractor (std/istream).
+extern "C" double __cpplet_parse_double(const char* text, long long len,
+                                        int kind, long long* result);
 
 namespace std {
 
@@ -220,33 +231,6 @@ inline long long atoll(const char* str) {
     }
     return neg ? -n : n;
 }
-// https://en.cppreference.com/w/cpp/string/byte/atof
-// Decimal-only minimal implementation, no exponent.
-inline double atof(const char* str) {
-    size_t i = 0;
-    while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
-           str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
-    bool neg = false;
-    if (str[i] == '+') ++i;
-    else if (str[i] == '-') { neg = true; ++i; }
-    double n = 0.0;
-    while (str[i] >= '0' && str[i] <= '9') {
-        double digit = str[i] - '0';
-        n = n * 10.0 + digit;
-        ++i;
-    }
-    if (str[i] == '.') {
-        ++i;
-        double frac = 0.1;
-        while (str[i] >= '0' && str[i] <= '9') {
-            double digit = str[i] - '0';
-            n = n + digit * frac;
-            frac = frac * 0.1;
-            ++i;
-        }
-    }
-    return neg ? -n : n;
-}
 // https://en.cppreference.com/w/cpp/string/byte/strtof
 // (strtod / strtof / strtold defined below alongside strtol family.)
 // https://en.cppreference.com/w/cpp/string/byte/strtol
@@ -332,37 +316,61 @@ inline unsigned long long strtoull(const char* str, char** str_end, int base) {
 inline unsigned long strtoul(const char* str, char** str_end, int base) {
     return (unsigned long)strtoull(str, str_end, base);
 }
-// strtod / strtof / strtold are float parsers — share atof's body
-// then advance the end pointer past consumed digits.
-inline double strtod(const char* str, char** str_end) {
+// https://en.cppreference.com/w/cpp/string/byte/strtof
+// C 7.24.1.5 (strtod / strtof / strtold), [cstdlib.syn]. ONE correctly
+// rounded conversion (#1975): leading white space (`isspace` in the C
+// locale) is skipped here, the rest is handed to the host capability
+// `__cpplet_parse_double` → `RuntimeHost::parse_double`
+// (src/runtime/runtime_host.h), whose libc strtod / strtof IS the
+// IEC 60559 conversion (C Annex F) — decimal and hexadecimal forms,
+// `inf` / `infinity`, `nan` / `nan(n-char-sequence)`, an exponent
+// without digits left unconsumed. A pure-C++ conversion may replace
+// the capability later behind this same API. `strtof` is rounded to
+// float DIRECTLY (kind 0) — double-then-float rounds some inputs
+// differently. cpplet's `long double` is carried as a double, so
+// `strtold` is the double conversion. ERANGE (overflow → ±HUGE_VAL,
+// underflow) is reported through `errno` exactly as the host libc
+// reports it.
+namespace __strtod_detail {
+// A superset of the characters any strtod subject sequence can
+// contain — the span handed to the host is cut at the first byte
+// outside it (the host decides how much of the span is the number).
+inline bool __subject_char(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z') || c == '.' || c == '+' || c == '-'
+        || c == '(' || c == ')' || c == '_';
+}
+inline double __strto(const char* str, char** str_end, int kind) {
     size_t i = 0;
     while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
            str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
-    bool neg = false;
-    if (str[i] == '+') ++i;
-    else if (str[i] == '-') { neg = true; ++i; }
-    double n = 0.0;
-    while (str[i] >= '0' && str[i] <= '9') {
-        n = n * 10.0 + (str[i] - '0');
-        ++i;
+    size_t n = 0;
+    while (str[i + n] != '\0' && __subject_char(str[i + n])) ++n;
+    long long res[2] = {0, 0};
+    double v = __cpplet_parse_double(str + i, static_cast<long long>(n), kind, res);
+    if (res[0] == 0) {
+        if (str_end != nullptr) *str_end = const_cast<char*>(str);
+        return 0.0;
     }
-    if (str[i] == '.') {
-        ++i;
-        double frac = 0.1;
-        while (str[i] >= '0' && str[i] <= '9') {
-            n = n + (str[i] - '0') * frac;
-            frac = frac * 0.1;
-            ++i;
-        }
-    }
-    if (str_end != nullptr) {
-        char* tail = const_cast<char*>(str) + i;
-        *str_end = tail;
-    }
-    return neg ? -n : n;
+    if (res[1] != 0) errno = ERANGE;
+    if (str_end != nullptr)
+        *str_end = const_cast<char*>(str) + i + static_cast<size_t>(res[0]);
+    return v;
 }
-inline float strtof(const char* str, char** str_end) { return (float)strtod(str, str_end); }
-inline long double strtold(const char* str, char** str_end) { return (long double)strtod(str, str_end); }
+}  // namespace __strtod_detail
+inline double strtod(const char* str, char** str_end) {
+    return __strtod_detail::__strto(str, str_end, 1);
+}
+inline float strtof(const char* str, char** str_end) {
+    return static_cast<float>(__strtod_detail::__strto(str, str_end, 0));
+}
+inline long double strtold(const char* str, char** str_end) {
+    return static_cast<long double>(__strtod_detail::__strto(str, str_end, 2));
+}
+// https://en.cppreference.com/w/cpp/string/byte/atof
+// C 7.24.1.1: atof(s) is strtod(s, nullptr) except for the error
+// behaviour, which C leaves undefined.
+inline double atof(const char* str) { return strtod(str, nullptr); }
 
 int mblen(const char* s, size_t n) { throw 0; }
 int mbtowc(wchar_t* pwc, const char* s, size_t n) { throw 0; }

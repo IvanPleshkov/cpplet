@@ -35,16 +35,17 @@ int main() {
     { std::istringstream in("   "); std::ws(in); if (!in.eof() || in.fail()) return 73; }
     { std::istringstream in("65535 -1 7"); unsigned short us = 0; unsigned u = 0; short sh = 0; in >> us >> u >> sh; if (us != 65535 || u != 4294967295u || sh != 7) return 74; }
     { std::istringstream in("3.5 x"); float f = 0; in >> f; if (f != 3.5f) return 75; }
-    // 76: `1e400` (a value past the double range → failbit) is NOT checked:
-    // an exponent beyond 22 is outside the extractor's exact path and is a
-    // loud #1975 stub until the shared correctly rounded conversion lands.
+    // (`1e400` → failbit is check 81 below, since #1975.)
     { std::istringstream in("0x"); int h = 7; in >> std::hex >> h; if (!in.fail() || h != 0) return 76; }
     { std::istringstream in("1e"); double d = 5; in >> d; if (!in.fail()) return 77; }
     { std::istringstream in("12 34"); long a = 0; unsigned long long b = 0; in >> a >> b; if (a != 12 || b != 34) return 78; }
     { std::istringstream in("0.1"); double d = 0; in >> d; if (d != 0.1) return 79; }
-    // 80: 14 significant digits with a negative exponent — inside the exact
-    // path (mantissa < 2^53, |e| <= 22): one correctly rounded divide. An
-    // 18-digit mantissa is a loud #1975 stub, so it is not checked here.
+    // 80: 14 significant digits with a negative exponent.
     { std::istringstream in("12345.678901234"); double d = 0; in >> d; if (d != 12345.678901234) return 80; }
+    // 81: a value past the double range → failbit (#1975: the stage-3
+    // conversion is the shared correctly rounded one).
+    { std::istringstream in("1e400"); double d = 0; in >> d; if (!in.fail()) return 81; }
+    // 82: 18 significant digits, correctly rounded.
+    { std::istringstream in("123456789.123456789"); double d = 0; in >> d; if (d != 123456789.123456789) return 82; }
     return 42;
 }

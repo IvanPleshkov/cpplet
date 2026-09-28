@@ -16,6 +16,9 @@ public:
 
     std::int64_t time_now() override;
 
+    double parse_double(const char* text, std::int64_t len, int kind,
+                        std::int64_t* consumed, int* range_error) override;
+
     std::int64_t env_get(std::string_view name,
                          char* buf, std::int64_t cap) override;
 

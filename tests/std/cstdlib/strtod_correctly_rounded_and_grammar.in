@@ -1,0 +1,120 @@
+// #1975: std::strtod / strtof / strtold / atof are ONE correctly rounded
+// conversion (C 7.24.1.5, C Annex F) — exponents, hex floats, inf / nan,
+// ERANGE, the end pointer. Values are compared EXACTLY against
+// the compiler's own literal with ==, which cpplet's host lexer rounds correctly.
+// This is the conversion cpplet's own lexer calls for every floating
+// literal (src/lexer/token_lexer.cpp) — mechanism 16 of the driver rung.
+#include <cstdlib>
+#include <cstring>
+#include <cerrno>
+#include <cstdint>
+#include <cmath>
+
+// Exact equality with the literal (no NaN / signed zero is compared
+// here); a one-ulp miss fails. (A memcpy of a double into a uint64_t
+// reads an indeterminate cell under cpplet — filed separately.)
+static bool same(double a, double b) { return a == b; }
+static bool samef(float a, float b) { return a == b; }
+static bool full(const char* s, double want) {
+    char* e = nullptr;
+    errno = 0;
+    double d = std::strtod(s, &e);
+    return same(d, want) && *e == '\0' && errno == 0;
+}
+
+int main() {
+    // 50..: std/limits' FLT_ / DBL_ constants (the #1975 lexer trigger)
+    if (!full("1.175494351e-38", 1.175494351e-38)) return 50;
+    if (!full("3.402823466e+38", 3.402823466e+38)) return 51;
+    if (!full("2.2250738585072014e-308", 2.2250738585072014e-308)) return 52;
+    if (!full("1.7976931348623157e+308", 1.7976931348623157e+308)) return 53;
+    if (!full("2.220446049250313e-16", 2.220446049250313e-16)) return 54;
+    // 55..: exponents, rounding
+    if (!full("1e100", 1e100)) return 55;
+    if (!full("1e-300", 1e-300)) return 56;
+    if (!full("1e308", 1e308)) return 57;
+    if (!full("0.1", 0.1)) return 58;
+    if (!full("123456789.123456789", 123456789.123456789)) return 59;
+    // a denormal: the value is exact, errno MAY be ERANGE (C 7.24.1.5/10)
+    char* e = nullptr;
+    double h = std::strtod("4.9406564584124654e-324", &e);
+    if (!same(h, 4.9406564584124654e-324) || *e != 0) return 60;
+    // 61..: ERANGE
+    errno = 0;
+    h = std::strtod("1e309", &e);
+    if (!(h == HUGE_VAL) || errno != ERANGE || *e != '\0') return 61;
+    errno = 0;
+    h = std::strtod("-1e309", &e);
+    if (!(h == -HUGE_VAL) || errno != ERANGE) return 62;
+    errno = 0;
+    h = std::strtod("1e-400", &e);
+    if (h != 0.0 || errno != ERANGE || *e != '\0') return 63;
+    // 64..: hex floats, inf, nan
+    if (!full("0x1.8p3", 12.0)) return 64;
+    if (!full("0X1P-2", 0.25)) return 65;
+    errno = 0;
+    h = std::strtod("inf", &e);
+    if (!(h > 1e308) || *e != '\0') return 66;
+    h = std::strtod("-Infinity", &e);
+    if (!(h < -1e308) || *e != '\0') return 67;
+    h = std::strtod("nan", &e);
+    if (h == h || *e != '\0') return 68;
+    h = std::strtod("NaN(123)", &e);
+    if (h == h || *e != '\0') return 69;
+    // 70..: the end pointer
+    const char* s1 = "  12.5xyz";
+    h = std::strtod(s1, &e);
+    if (h != 12.5 || e != s1 + 6) return 70;
+    const char* s2 = "abc";
+    h = std::strtod(s2, &e);
+    if (h != 0.0 || e != s2) return 71;
+    const char* s3 = "1e";
+    h = std::strtod(s3, &e);
+    if (h != 1.0 || e != s3 + 1) return 72;
+    const char* s4 = "1e+";
+    h = std::strtod(s4, &e);
+    if (h != 1.0 || e != s4 + 1) return 73;
+    if (!full(".5", 0.5)) return 74;
+    if (!full("5.", 5.0)) return 75;
+    if (!full("+.5e-2", 0.005)) return 76;
+    const char* s5 = "   ";
+    h = std::strtod(s5, &e);
+    if (h != 0.0 || e != s5) return 77;
+    const char* s6 = "-";
+    h = std::strtod(s6, &e);
+    if (h != 0.0 || e != s6) return 78;
+    // 79..: strtof rounds to float directly
+    errno = 0;
+    float f = std::strtof("3.4028235e38", &e);
+    if (!samef(f, 3.4028235e38f) || errno != 0) return 79;
+    errno = 0;
+    f = std::strtof("3.5e38", &e);
+    if (!(f > 3.5e38) || errno != ERANGE) return 80;
+    // 1 + 2^-24 + 2^-60: the double rounds to 1 + 2^-24 (a float tie,
+    // which then rounds to even = 1.0f); strtof sees the tail and
+    // rounds UP to 1 + 2^-23.
+    f = std::strtof("1.00000005960464477539930824", &e);
+    if (!samef(f, 1.00000011920928955078125f)) return 81;
+    float g = static_cast<float>(std::strtod("1.00000005960464477539930824", &e));
+    if (!samef(g, 1.0f)) return 82;
+    // 83..: strtold, atof
+    long double ld = std::strtold("0.1", &e);
+    if (ld != 0.1L) return 83;
+    if (!same(std::atof("  -2.5e3xyz"), -2500.0)) return 84;
+    if (!same(std::atof("1.175494351e-38"), 1.175494351e-38)) return 85;
+    // 86: no conversion → str_end == str, even after white space
+    const char* s7 = "  x";
+    h = std::strtod(s7, &e);
+    if (e != s7) return 86;
+    // 87..: the rest of std/limits' constant texts (cpplet's lexer reads
+    // each one through strtod; a 21-digit LDBL_EPSILON included)
+    if (!full("1.192092896e-07", 1.192092896e-07)) return 87;
+    if (!full("1.401298464e-45", 1.401298464e-45)) return 88;
+    if (!full("1.08420217248550443401e-19", 1.08420217248550443401e-19)) return 89;
+    // 90: LDBL_MAX's text is past the double range: HUGE_VAL + ERANGE,
+    // the whole text consumed
+    errno = 0;
+    h = std::strtod("1.18973149535723176502e+4932", &e);
+    if (!(h == HUGE_VAL) || errno != ERANGE || *e != '\0') return 90;
+    return 42;
+}
