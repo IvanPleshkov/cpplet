@@ -5319,9 +5319,20 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // still "that exact pointer type", just bound by reference
         // (cpplet's IR carries no const, so the pointee IS probe_t).
         // A catch-all `C(void*)` stays rejected either way.
+        //
+        // #2020 — [conv.bool] is the one standard conversion a pointer
+        // takes to a NON-pointer parameter, and it is not a catch-all:
+        // `B(bool)` converts an `int*` exactly as `B b = ip;` spells it
+        // (`pass_arg` below emits the null test), which is what the
+        // elements of `std::vector<B>{ip, ip}` / `vb.insert(pos, {ip,
+        // ip})` need — before this the raw pointer was left in the `B`
+        // slot of the initializer_list's backing array.
         TypePtr pp = ctor_param_t;
         if (pp && pp->kind == TypeKind::Reference) pp = pp->pointee;
-        if (pp != probe_t) return false;
+        if (pp != probe_t
+            && !callable_select::ctor_param_takes_pointer_as_bool(pp)) {
+            return false;
+        }
     }
     // w21 r3 — [conv.ptr]/1: an ARITHMETIC argument converts to a
     // POINTER parameter only as a null pointer constant. The pick

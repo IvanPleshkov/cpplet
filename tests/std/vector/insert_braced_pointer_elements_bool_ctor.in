@@ -1,0 +1,33 @@
+// #2020 — `vb.insert(vb.end(), {ip, np})` with `B(bool)`: the
+// initializer_list overload is picked (#2017) and each backing-array
+// element is copy-initialised through `B(bool)` ([dcl.init.list]/5,
+// [conv.bool]); the raw pointers used to land in the `B` slots.
+#include <vector>
+#include <list>
+#include <deque>
+#include <set>
+struct B {
+    bool v;
+    B(bool b) : v(b) {}
+    bool operator<(const B& o) const { return v < o.v; }
+};
+int main() {
+    int i = 0; int* ip = &i; int* np = nullptr;
+    std::vector<B> vb;
+    vb.insert(vb.end(), {ip, np});
+    if (vb.size() != 2 || !vb[0].v || vb[1].v) return 50;
+    std::vector<B> v1{ip, np};
+    if (v1.size() != 2 || !v1[0].v || v1[1].v) return 51;
+    std::vector<B> v2 = {np, ip};
+    if (v2.size() != 2 || v2[0].v || !v2[1].v) return 52;
+    std::list<B> li;
+    li.insert(li.end(), {ip, ip});
+    if (li.size() != 2 || !li.front().v || !li.back().v) return 53;
+    std::deque<B> dq;
+    dq.insert(dq.end(), {np, ip});
+    if (dq.size() != 2 || dq[0].v || !dq[1].v) return 54;
+    std::set<B> s;
+    s.insert({ip, np, ip});
+    if (s.size() != 2) return 55;
+    return 42;
+}

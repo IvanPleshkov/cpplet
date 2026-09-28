@@ -1,0 +1,56 @@
+// #2020 — each element of an initializer_list's backing array is
+// COPY-INITIALISED from its initializer ([dcl.init.list]/5), so an
+// element that needs E's converting constructor runs it. A pointer
+// element at `E(bool)` is the boolean conversion ([conv.bool]): the
+// converting-ctor funnel only let a pointer feed a ctor taking that
+// EXACT pointer type, so the raw pointer was stored in the `B` slot and
+// the first member read trapped "FieldAccess parent is not a struct
+// value". The other element kinds (scalar, class conversion, nested
+// braced list, aggregate) pin the same funnel. Ranking: a pointer
+// parameter beats `bool` ([over.ics.rank]/4.1); `bool` beats `int`
+// (no pointer → int conversion).
+#include <initializer_list>
+struct B { bool v; B(bool b) : v(b) {} };
+struct I { int x; I(int a) : x(a) {} };
+struct F { int k; F(int a) : k(a) {} };
+struct E { int x; E(const F& f) : x(f.k * 10) {} };
+struct P2 { int x, y; P2(int a, int b) : x(a), y(b) {} };
+struct Ag { int x, y; };
+struct Y { int k; Y(bool) : k(1) {} Y(int) : k(2) {} };
+struct Z { int k; Z(bool) : k(1) {} Z(int*) : k(3) {} };
+// A ctor TEMPLATE taking `U*` is an exact match and must still win.
+struct T { int k; T(bool) : k(1) {} template<class U> T(U*) : k(3) {} };
+int count_true(std::initializer_list<B> l) { int n = 0; for (const B& b : l) if (b.v) ++n; return n; }
+int sum_i(std::initializer_list<I> l) { int s = 0; for (const I& e : l) s += e.x; return s; }
+int sum_e(std::initializer_list<E> l) { int s = 0; for (const E& e : l) s += e.x; return s; }
+int sum_p(std::initializer_list<P2> l) { int s = 0; for (const P2& e : l) s += e.x * e.y; return s; }
+int sum_a(std::initializer_list<Ag> l) { int s = 0; for (const Ag& e : l) s += e.x - e.y; return s; }
+int sum_z(std::initializer_list<Z> l) { int s = 0; for (const Z& e : l) s += e.k; return s; }
+int sum_t(std::initializer_list<T> l) { int s = 0; for (const T& e : l) s += e.k; return s; }
+int take(B b) { return b.v ? 1 : 0; }
+int main() {
+    int i = 0; int* ip = &i; int* np = nullptr;
+    if (count_true({ip, np, ip}) != 2) return 50;
+    B b = ip;
+    if (!b.v) return 51;
+    B c = np;
+    if (c.v) return 52;
+    B arr[2] = {np, ip};
+    if (arr[0].v || !arr[1].v) return 53;
+    if (take(ip) != 1 || take(np) != 0) return 54;
+    int a = 3;
+    if (sum_i({a, 4}) != 7) return 55;
+    F f1(1), f2(2);
+    if (sum_e({f1, f2}) != 30) return 56;
+    if (sum_p({{1, 2}, {3, 4}}) != 14) return 57;
+    if (sum_a({{a, 1}, {7, 2}}) != 7) return 58;
+    Y y = ip;
+    if (y.k != 1) return 59;
+    Z z = ip;
+    if (z.k != 3) return 60;
+    if (sum_z({ip, ip}) != 6) return 61;
+    T t = ip;
+    if (t.k != 3) return 62;
+    if (sum_t({ip, ip}) != 6) return 63;
+    return 42;
+}

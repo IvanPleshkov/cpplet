@@ -311,6 +311,13 @@ bool class_has_base(const Class* derived, const Class* base) {
 }
 }  // namespace
 
+bool ctor_param_takes_pointer_as_bool(TypePtr param_t) {
+    if (param_t && param_t->kind == TypeKind::Reference) {
+        param_t = param_t->pointee;
+    }
+    return param_t && param_t->kind == TypeKind::Bool;
+}
+
 static bool has_converting_ctor(Class* cls, const TypePtr& at) {
     if (!cls || !at || g_udc_probe_depth > 0) return false;
     TypePtr probe = at;
@@ -341,7 +348,8 @@ static bool has_converting_ctor(Class* cls, const TypePtr& at) {
     // Same exactness rule `convert_arg_via_ctor` enforces: a pointer
     // argument only feeds a ctor taking that EXACT pointer type, so a
     // catch-all `C(void*)` can't swallow every unrelated pointer.
-    if (probe->kind == TypeKind::Pointer && cp != probe) return false;
+    if (probe->kind == TypeKind::Pointer && cp != probe
+        && !ctor_param_takes_pointer_as_bool(cp)) return false;
     return true;
 }
 
@@ -706,9 +714,23 @@ int ctor_param_score(const Function& ctor,
     // for a `(ptr, ptr)` call. CB-165.
     if (at->kind == TypeKind::Pointer
         && (pt->kind == TypeKind::Int
-            || pt->kind == TypeKind::Float
-            || pt->kind == TypeKind::Bool)) {
+            || pt->kind == TypeKind::Float)) {
         return -1;
+    }
+    // #2020 — except to `bool`: [conv.bool] is a standard conversion
+    // from a pointer, so `B(bool)` IS a converting constructor for an
+    // `int*` (`std::vector<B> v{ip, ip}`, `B b = ip;`). Ranked below
+    // every other builtin conversion ([over.ics.rank]/4.1: a sequence
+    // that does not convert a pointer to bool is better than one that
+    // does), so a pointer-typed candidate still wins against it.
+    //
+    // One-sided: a class that declares a constructor TEMPLATE keeps
+    // the old rejection. The template (`template<class T> X(T*)`) is an
+    // exact match that only the deduce-and-instantiate rescue can see,
+    // and that rescue runs only when this concrete pick finds nothing —
+    // crowning `X(bool)` here would hide the better candidate.
+    if (at->kind == TypeKind::Pointer && pt->kind == TypeKind::Bool) {
+        return class_declares_ctor_template(ctor.owning_class) ? -1 : 20;
     }
     return 30;
 }

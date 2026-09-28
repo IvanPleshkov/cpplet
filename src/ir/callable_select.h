@@ -387,6 +387,15 @@ Function* pick_constructor_by_types(Class* cls,
 // this pipeline). Declared-only and deleted ctors stay uncallable.
 bool ctor_has_runtime_body(const Function* f);
 
+// #2020 — [conv.bool]: the ONE exception to the converting-ctor
+// funnel's "a pointer argument feeds only a ctor taking that EXACT
+// pointer type" rule. A `bool` parameter (by value or through one
+// reference layer) takes any pointer by the boolean conversion, so
+// `B(bool)` converts an `int*` (`B b = ip;`, the elements of
+// `std::vector<B>{ip, ip}`). Shared by `convert_arg_via_ctor` and the
+// scorer's `has_converting_ctor` mirror so the two cannot drift.
+bool ctor_param_takes_pointer_as_bool(TypePtr param_t);
+
 // #1095 / #1106 — "this ctor can never run in THIS translation unit":
 // a `CtorDecl` with no body and no pending out-of-line definition that
 // is neither `= delete` (its own report) nor `= default` in either
