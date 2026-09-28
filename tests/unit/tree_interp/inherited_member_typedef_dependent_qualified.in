@@ -1,0 +1,30 @@
+// #1974 — `typename D<T>::st` where `st` is a member typedef INHERITED from a base: declaration / return / parameter type, template argument, alias, sizeof, static_cast, class-typed member, decltype, and the non-dependent `D2<char>::st`. Returns 42; failing checks 50+.
+template<class A, class B> struct is_same { static constexpr bool value = false; };
+template<class A> struct is_same<A, A> { static constexpr bool value = true; };
+template<class T> struct Box { T v; };
+struct Base { using st = long; using vt = Box<int>; static constexpr int bad = 4; };
+template<class T> struct D2 : public Base {};
+template<class T> typename D2<T>::st ret(T) { return 7; }
+template<class T> int par(typename D2<T>::st x, T) { return (int)x; }
+template<class T> int body() {
+    typename D2<T>::st e = D2<T>::bad;               // decl
+    Box<typename D2<T>::st> b{9};                     // template arg
+    using U = typename D2<T>::st;                     // alias
+    U u = 3;
+    int s = (int)sizeof(typename D2<T>::st);          // sizeof
+    long c = static_cast<typename D2<T>::st>(2.5);    // static_cast
+    typename D2<T>::vt v{11};                         // class-type member
+    decltype(e) de = 5;
+    if (!is_same<typename D2<T>::st, long>::value) return 60;
+    if (!is_same<U, long>::value) return 61;
+    if (sizeof(v) != sizeof(Box<int>)) return 62;
+    return (int)(e + b.v + u + s + c + v.v + de);    // 4+9+3+8+2+11+5 = 42
+}
+int main() {
+    if (body<char>() != 42) return 50;
+    if (ret(1) != 7) return 51;
+    if (par<char>(8, 'a') != 8) return 52;
+    D2<char>::st n = 6; if (n != 6) return 53;
+    if (sizeof(D2<char>::st) != 8) return 54;
+    return 42;
+}

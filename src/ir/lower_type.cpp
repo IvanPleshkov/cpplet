@@ -88,6 +88,30 @@ std::int64_t field_byte_offset(const Class* cls, std::size_t index) {
     return off;
 }
 
+// #1974 — [class.member.lookup] for a QUALIFIED type name `C::name`
+// once the class scope `cs` of `C` is known: the class's own
+// declarations, and on a miss the ones its (transitive) bases
+// contribute, through the ONE base walk every other member lookup uses
+// (`collect_class_base_members`, lookup.cpp: virtual bases once, a
+// base declaring the name hides its own bases', a class-template base
+// as its instance). Returns the hit bucket (`storage` holds an
+// inherited one), or null on a miss. Two base paths contributing
+// distinct declarations are AMBIGUOUS: null, never a guess — the name
+// then has no type, which the untyped census makes loud.
+static const std::vector<Declaration*>* class_member_type_hit(
+        const Scope* cs, std::string_view name,
+        std::vector<Declaration*>& storage) {
+    if (!cs) return nullptr;
+    const std::vector<Declaration*>* hit = cs->find_direct(name);
+    if (hit && !hit->empty()) return hit;
+    if (cs->kind != ScopeKind::Class || !cs->owning_decl) return hit;
+    bool ambiguous = false;
+    storage.clear();
+    collect_class_base_members(cs->owning_decl, name, storage, ambiguous);
+    if (ambiguous || storage.empty()) return hit;
+    return &storage;
+}
+
 namespace detail {
 
 std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
@@ -840,8 +864,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     if (inst_scope) {
                         const std::string_view leaf =
                             t.children.back()->text;
-                        const auto* hit =
-                            inst_scope->find_direct(leaf);
+                        // #1974 — the class's members AND its bases'.
+                        std::vector<Declaration*> inherited;
+                        const auto* hit = class_member_type_hit(
+                            inst_scope, leaf, inherited);
                         if (hit && !hit->empty()) {
                             for (Declaration* dd : *hit) {
                                 if (!dd || !dd->ast_node) continue;
@@ -852,9 +878,15 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 const Node& ad = *dd->ast_node;
                                 // CB-209: re-anchor current_scope_
                                 // before recursing — same reason as the
-                                // CB-202(c) path above.
+                                // CB-202(c) path above. An inherited
+                                // member's target is written in ITS
+                                // class's scope (#1974), not the
+                                // derived instance's.
                                 Scope* saved = current_scope_;
-                                current_scope_ = inst_scope;
+                                current_scope_ =
+                                    (dd->owning_scope && hit == &inherited)
+                                        ? dd->owning_scope
+                                        : inst_scope;
                                 TypePtr r = nullptr;
                                 if (ad.kind == NodeKind::UsingAliasDecl
                                     && ad.children.size() >= 2) {
@@ -1380,6 +1412,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 ? current_scope_ : &st_.root();
                         }
                         bool ok = true;
+                        std::vector<Declaration*> inherited_step;
                         for (std::size_t i = walk_start;
                              ok && i < cur->children.size(); ++i) {
                             if (!cur->children[i]
@@ -1447,7 +1480,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                     }
                                 }
                             } else {
-                                hit = step_scope->find_direct(nm);
+                                // #1974 — `X::nm` with `X` a class:
+                                // its members AND its bases'.
+                                hit = class_member_type_hit(
+                                    step_scope, nm, inherited_step);
                             }
                             if (!picked && (!hit || hit->empty())) {
                                 ok = false; break;

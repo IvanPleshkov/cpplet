@@ -1,0 +1,54 @@
+// #1974 — `X::st` names a member typedef of X OR of its bases
+// ([class.member.lookup]): through a VIRTUAL templated base, a base that
+// is itself a class-template instance, a dependent base, a base named
+// through an alias, a virtual diamond, and with the derived class's own
+// `st` HIDING the base's. Each variable's TYPE is checked by its size and
+// by its arithmetic (a char wraps, a short does not). Returns 42.
+struct Base { using st = int; static constexpr st good = 0; static constexpr st bad = 4; };
+template<class T> struct Mid : public Base { st s_ = 0; };
+template<class T> struct D : virtual public Mid<T> { D() {} };
+template<class T> int f(D<T>&) {
+    using X = D<T>;
+    typename X::st err = X::good;
+    err |= X::bad;
+    return err;
+}
+template<class T> struct B { using st = T; };
+template<class T> struct DT : B<T> {};
+template<class T> struct DD : T {};
+struct Plain { using st = short; };
+struct Hide : Plain { using st = signed char; };
+template<class T> struct DH : Hide {};
+using PA = Plain;
+template<class T> struct DA : PA {};
+struct V { using st = long; };
+struct L : virtual V {};
+struct R : virtual V {};
+template<class T> struct Dia : L, R {};
+struct G : B<long> {};
+template<class T> int g() {
+    typename DT<typename T::st>::st a = 1;
+    typename DD<T>::st b = 2;
+    typename DH<T>::st c = 100;
+    typename DA<T>::st d = 4;
+    typename Dia<T>::st e = 5;
+    G::st gg = 6;
+    using X = Dia<T>;
+    typename X::st x = 7;
+    if (sizeof(a) != sizeof(short)) return 51;
+    if (sizeof(b) != sizeof(short)) return 52;
+    if (sizeof(c) != 1) return 53;
+    c = (typename DH<T>::st)(c + 100);   // hidden base's short would hold 200
+    if (c == 200) return 54;
+    if (sizeof(d) != sizeof(short)) return 55;
+    if (sizeof(e) != sizeof(long)) return 56;
+    if (sizeof(gg) != sizeof(long)) return 57;
+    if (sizeof(x) != sizeof(long)) return 58;
+    return a + b + d + e + gg + x;       // 1 + 2 + 4 + 5 + 6 + 7 = 25
+}
+int main() {
+    D<char> d;
+    if (f(d) != 4) return 50;
+    if (g<Plain>() != 25) return 59;
+    return 42;
+}
