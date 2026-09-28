@@ -2960,7 +2960,7 @@ int rank_args_vec(const Declaration& cand,
         if (pre_arg_types && i < pre_arg_types->size()) {
             inferred_view = (*pre_arg_types)[i].get();
         } else {
-            inferred_local = infer_type(*args[i], st, scope);
+            inferred_local = infer_operand_type(*args[i], st, scope);
             inferred_view = inferred_local.get();
         }
         if (!inferred_view) {
@@ -3839,7 +3839,7 @@ int rank_template_candidate(const Declaration& cand,
             }
         }
 
-        NodePtr inferred = infer_type(*args[arg_i], st, scope);
+        NodePtr inferred = infer_operand_type(*args[arg_i], st, scope);
         // [temp.deduct.call]/2 — an array-reference parameter
         // suppresses the string literal's array-to-pointer decay.
         // Deduction already binds `N` from the literal's length; rank
@@ -4118,8 +4118,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         // member call on a class-template INSTANCE, so a prvalue
         // argument (`r.begin()`) gets a real type instead of null and
         // the candidate can actually be ranked against it.
-        cached_arg_types.push_back(a ? infer_type(*a, st, scope, registry)
-                                      : nullptr);
+        cached_arg_types.push_back(
+            a ? infer_operand_type(*a, st, scope, registry) : nullptr);
     }
 
     // Per-candidate scratch: rank for concretes; rank + mapping for

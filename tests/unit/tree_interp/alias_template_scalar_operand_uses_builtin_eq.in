@@ -1,0 +1,53 @@
+// w62 r2 — an operand whose type is spelled through an ALIAS TEMPLATE
+// (`IndexType` = `cond_t<…, long, Bound>`) names the aliased type
+// ([temp.alias]/2) for EVERY reader of the operator site, not just the
+// rankers: `long == long` is not class-typed ([over.match.oper]/1 — no
+// user operator is looked up), so the BUILT-IN `==` wins even against a
+// user template that is viable for `long` (`operator==(const I&, const I&)`
+// exact, or `operator==(const I&, X)` through `X(int)`). A fix at the two
+// rankers alone made the template win (the classifier still read the
+// alias as a class).
+struct unreachable {
+    template<class I> friend bool operator==(unreachable, const I&) { return false; }
+};
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+template<class A, class B> constexpr bool same = false;
+template<class A> constexpr bool same<A, A> = true;
+
+template<class Bound> struct It {
+    using IndexType = cond_t<same<Bound, unreachable>, long, Bound>;
+    IndexType current_{};
+    friend bool operator==(const It& x, const It& y) { return x.current_ == y.current_; }
+    bool lt(const It& y) const { return current_ < y.current_; }
+};
+struct X { int v; X(int a) : v(a) {} };
+template<class I> bool operator==(const I&, X) { return false; }
+
+struct Tag {};
+template<class I> bool operator==(const I&, const I&) { return false; }
+template<class B> struct Jt {
+    using Idx = cond_t<true, long, B>;
+    Idx c{1};
+    bool eq(const Jt& o) const { return c == o.c; }
+};
+
+int main() {
+    It<unreachable> a, b;
+    if (!(a == b)) return 50;
+    It<int> c, d; c.current_ = 3; d.current_ = 3;
+    if (!(c == d)) return 51;
+    d.current_ = 4;
+    if (c == d) return 52;
+    if (!c.lt(d)) return 53;
+    int i = 1, j = 1;
+    if (!(i == j)) return 54;      // built-in beats the user-conversion template
+    X x(1);
+    if (i == x) return 55;         // the template, returns false
+    unreachable u;
+    if (u == 3L) return 56;        // the friend itself
+    Jt<Tag> p, q;
+    if (!p.eq(q)) return 57;       // built-in beats an exact template
+    return 42;
+}

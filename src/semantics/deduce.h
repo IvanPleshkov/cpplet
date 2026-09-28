@@ -49,6 +49,23 @@ NodePtr infer_type(const Node& expr,
                     const Scope* scope,
                     const InstanceRegistry* registry = nullptr);
 
+// w62 — the ONE producer of an OPERAND's type for overload resolution:
+// `infer_type`, then an operand spelled through an ALIAS TEMPLATE
+// (`IndexType` = `conditional_t<…, long, Bound>`) reduced to the type it
+// names ([temp.alias]/2) by `reduce_inferred_operand_type`. Every reader
+// of an operator site's operand type (`infer_type_memo`: the class /
+// enum classifiers, `try_member_operator`, ADL's associated entities)
+// and both rankers (`pick_best`'s per-call-site argument types,
+// `rank_args_vec`, `rank_template_candidate`) take it from here, so
+// none of them reads `long` as a class. Guarded by
+// `operand_type_spells_alias_template`: a plain member alias
+// (`vector<int>::iterator`) is NOT reduced — reducing it re-keys
+// deduction away from the instance filed under the written spelling.
+NodePtr infer_operand_type(const Node& expr,
+                           SymbolTable& st,
+                           const Scope* scope,
+                           const InstanceRegistry* registry = nullptr);
+
 // time7 — the OPERAND-TYPE memo of one operator site. `resolve_operator`
 // asks its operand classifiers (`operand_provably_non_class` in the walk,
 // `try_member_operator`, `operand_is_class_typed`, `operand_is_enum_typed`,

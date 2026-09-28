@@ -341,6 +341,19 @@ void reduce_alias_types_deep(NodePtr& n, SymbolTable& st);
 // takes a partially reduced qualified-name member too.
 void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st);
 
+// w62 — the same reduction for an OPERAND's inferred type, applied ONCE
+// by its one producer `infer_operand_type` (deduce.h), which every
+// operator-site classifier, ADL and both rankers read:
+// `reduce_inferred_alias_ids`
+// plus ONE extra leaf hop — a (member) alias NAME whose target is an
+// alias-template id (`using IndexType = conditional_t<…, ptrdiff_t,
+// Bound>;`) is replaced by that id's reduction ([temp.alias]/2: it
+// names the aliased type). Anything not reducible stays byte-identical.
+// `operand_type_spells_alias_template` is the cheap guard: true when
+// the reduction could change anything.
+void reduce_inferred_operand_type(NodePtr& slot, SymbolTable& st);
+bool operand_type_spells_alias_template(const Node& t);
+
 // c6f4 (#1496 family 4) — [temp.dep.candidate]'s definition-context
 // half for an ALIAS TEMPLATE expansion: in `n` (a copy of the alias's
 // type-id about to leave `def_scope`), pin every still-unbound

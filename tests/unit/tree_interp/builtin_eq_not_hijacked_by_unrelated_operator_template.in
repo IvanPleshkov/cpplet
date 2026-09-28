@@ -1,0 +1,45 @@
+// w62 — an operand whose type is spelled through an ALIAS TEMPLATE names
+// the aliased type ([temp.alias]/2). Two `long`s spelled
+// `cond_t<true, long, Sent>` must compare with the built-in `==`: an
+// `operator==(Sent, const I&)` template (a hidden friend found through the
+// alias spelling, or a namespace-scope one) is NOT viable — its `Sent`
+// parameter has no conversion from `long` ([over.match.viable]/3). The
+// std/ranges repeat_view::iterator shape (`IndexType current_` with
+// `IndexType = conditional_t<…, ptrdiff_t, Bound>`) trapped on
+// "no conversion from (Int 64 signed) to (Struct unreachable_sentinel_t)".
+struct Sent {
+    template<class I> friend bool operator==(Sent, const I&) { return false; }
+};
+struct Sent2 {};
+template<class I> bool operator==(Sent2, const I&) { return false; }
+
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+
+template<class B> struct It {
+    using Idx = cond_t<true, long, B>;
+    Idx c{1};
+    cond_t<true, long, B> d{2};
+    Idx get() const { return c; }
+    const Idx& ref() const { return c; }
+    friend bool operator==(const It& x, const It& y) { return x.c == y.c; }
+};
+
+cond_t<true, long, Sent2> f() { return 1; }
+
+int main() {
+    It<Sent> a, b;
+    if (!(a == b)) return 50;                 // member alias field
+    if (!(a.d == b.d)) return 51;             // alias-template field
+    if (!(a.get() == b.get())) return 52;     // member alias return
+    if (!(a.ref() == b.ref())) return 53;     // const Idx& return
+    if (a.c != b.c) return 54;                // rewritten !=
+    It<Sent2> p, q;
+    if (!(p.get() == q.get())) return 55;     // namespace-scope template
+    if (!(f() == f())) return 56;
+    Sent s;
+    long l = 1;
+    if (s == l) return 57;                    // the friend itself still works
+    return 42;
+}

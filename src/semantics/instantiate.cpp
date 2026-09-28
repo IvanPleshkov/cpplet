@@ -4240,6 +4240,78 @@ void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st) {
 }
 
 namespace {
+// w62 — the leaf of an inferred OPERAND type under its cv / reference /
+// pointer wrappers, and the alias-template id that leaf denotes: the
+// leaf itself, or the target of the non-template alias it names
+// (`using IndexType = conditional_t<…>; IndexType current_;`). Null
+// when the leaf is neither.
+const Node* operand_alias_template_leaf(const Node& t, const Node** leaf_out) {
+    const Node* leaf = &t;
+    while ((leaf->kind == NodeKind::ReferenceType
+            || leaf->kind == NodeKind::QualifiedType
+            || leaf->kind == NodeKind::PointerType)
+           && !leaf->children.empty() && leaf->children[0]) {
+        leaf = leaf->children[0].get();
+    }
+    if (leaf_out) *leaf_out = leaf;
+    const Node* tid = leaf;
+    if (tid->kind == NodeKind::NameRef && tid->resolved_decl
+        && tid->resolved_decl->ast_node
+        && tid->resolved_decl->ast_node->kind == NodeKind::UsingAliasDecl
+        && tid->resolved_decl->ast_node->children.size() >= 2
+        && tid->resolved_decl->ast_node->children[1]) {
+        tid = tid->resolved_decl->ast_node->children[1].get();
+    }
+    if (tid->kind != NodeKind::TemplateId
+        || !template_id_names_alias_template(*tid)) {
+        return nullptr;
+    }
+    return tid;
+}
+
+bool spells_alias_template_id(const Node& t) {
+    if (t.kind == NodeKind::TemplateId && template_id_names_alias_template(t)) {
+        return true;
+    }
+    for (const auto& c : t.children) {
+        if (c && spells_alias_template_id(*c)) return true;
+    }
+    return false;
+}
+}  // namespace
+
+bool operand_type_spells_alias_template(const Node& t) {
+    return operand_alias_template_leaf(t, nullptr) != nullptr
+           || spells_alias_template_id(t);
+}
+
+void reduce_inferred_operand_type(NodePtr& slot, SymbolTable& st) {
+    if (!slot) return;
+    // The leaf first: a member alias naming an alias-template id is
+    // replaced by that id's reduction (the alias NAME is kept when its
+    // target is a class or does not reduce — the reducer answers null).
+    NodePtr* leaf = &slot;
+    while ((*leaf)->kind == NodeKind::ReferenceType
+           || (*leaf)->kind == NodeKind::QualifiedType
+           || (*leaf)->kind == NodeKind::PointerType) {
+        if ((*leaf)->children.empty() || !(*leaf)->children[0]) break;
+        leaf = &(*leaf)->children[0];
+    }
+    if ((*leaf)->kind == NodeKind::NameRef) {
+        if (const Node* tid = operand_alias_template_leaf(**leaf, nullptr)) {
+            if (args_are_concrete(*tid)) {
+                if (NodePtr r = try_reduce_alias_template_id(*tid, st)) {
+                    r->start_loc = (*leaf)->start_loc;
+                    r->end_loc = (*leaf)->end_loc;
+                    *leaf = std::move(r);
+                }
+            }
+        }
+    }
+    reduce_inferred_alias_ids(slot, st);
+}
+
+namespace {
 
 // True if any node in `t` still spells a placeholder type (`auto`,
 // `decltype(auto)`). Such a slot is not an answer yet — the reducer

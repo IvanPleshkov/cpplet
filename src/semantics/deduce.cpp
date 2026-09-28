@@ -5969,13 +5969,24 @@ void operand_type_memo_invalidate() {
     }
 }
 
+NodePtr infer_operand_type(const Node& expr,
+                           SymbolTable& st,
+                           const Scope* scope,
+                           const InstanceRegistry* registry) {
+    NodePtr t = infer_type(expr, st, scope, registry);
+    if (t && operand_type_spells_alias_template(*t)) {
+        reduce_inferred_operand_type(t, st);
+    }
+    return t;
+}
+
 const Node* infer_type_memo(const Node& expr, SymbolTable& st,
                             const Scope* scope,
                             const InstanceRegistry* registry,
                             NodePtr& hold) {
     OperandTypeMemo* m = t_operand_type_memo;
     if (!m || !canonical::spell_state_quiescent()) {
-        hold = infer_type(expr, st, scope, registry);
+        hold = infer_operand_type(expr, st, scope, registry);
         return hold.get();
     }
     // An index loop, not a range-for: under VERIFY the recompute below can
@@ -5990,7 +6001,7 @@ const Node* infer_type_memo(const Node& expr, SymbolTable& st,
         }
         if (operand_type_memo_verify()) {
             const Node* const remembered = m->entries[i].type.get();
-            NodePtr again = infer_type(expr, st, scope, registry);
+            NodePtr again = infer_operand_type(expr, st, scope, registry);
             if (!same_inferred_type(again.get(), remembered)) {
                 std::fprintf(stderr,
                              "internal error: time7 operand-type memo "
@@ -6007,7 +6018,7 @@ const Node* infer_type_memo(const Node& expr, SymbolTable& st,
     }
     const std::uint64_t events = canonical::spell_event_count();
     const std::uint64_t gen = m->gen;
-    NodePtr t = infer_type(expr, st, scope, registry);
+    NodePtr t = infer_operand_type(expr, st, scope, registry);
     // An answer whose computation did something observable, or that
     // invalidated the memo underneath us, is not remembered.
     if (canonical::spell_event_count() != events
