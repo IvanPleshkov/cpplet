@@ -1,0 +1,28 @@
+// w72 twin (no std): [&] lambda whose body declares a loop variable `q`,
+// in a block that declares ANOTHER `q` AFTER the lambda (parser.cpp:764/772,
+// :835/:849). The lambda must still see the captured reference `s`.
+struct V { int* d; int at(int i) const { return d[i]; } };
+static int f(V& v) {
+    const V& s = v;              // parser.cpp:344 `const auto& sibs = ...`
+    int r = 0;
+    {
+        auto lb = [&](int from, int& out) -> int {
+            for (int q = from; q-- > 0;) {
+                if (s.at(q)) { out = q; return s.at(q); }
+            }
+            return 0;
+        };
+        int q = 0;               // a LATER `q` in the enclosing block
+        r = lb(2, q);
+        if (q != 1) return -1;
+    }
+    return r;
+}
+int main() {
+    int buf[2] = {1, 40};
+    V v{buf};
+    int r = f(v);
+    if (r == -1) return 51;
+    if (r != 40) return 50;
+    return 42;
+}

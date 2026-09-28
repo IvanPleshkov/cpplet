@@ -1122,7 +1122,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 out->children.push_back(
                                     own_capture_value(std::move(vr), nm));
                             } else {
-                                out->children.push_back(nullptr);
+                                // #1976 — loud, never a silent
+                                // default-initialised field.
+                                out->children.push_back(placeholder(
+                                    nm, "closure capture '"
+                                        + std::string(nm.text)
+                                        + "': no enclosing variable"));
                             }
                             ++filled;
                         }
@@ -1417,9 +1422,15 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                             continue;
                         }
                     }
-                    // Fallback: leave the slot null so default-
-                    // init runs. Reference captures land here.
-                    out->children.push_back(nullptr);
+                    // #1976 — a by-name capture whose entity no
+                    // enclosing variable provides: loud. It used to
+                    // leave the slot null (a silently default-
+                    // initialised field — for a reference capture a
+                    // garbage read of the NEXT field).
+                    out->children.push_back(placeholder(
+                        cap_name, "closure capture '"
+                                  + std::string(cap_name.text)
+                                  + "': no enclosing variable"));
                     ++filled;
                 }
             }

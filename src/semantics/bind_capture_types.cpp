@@ -26,8 +26,15 @@ using ast_helpers::is_auto_builtin;   // #1052 D1 — one definition
 // first hit that owns a usable type slot. Used to find the outer
 // variable behind a capture so we can splice its type into the
 // closure-class field.
+const Declaration* find_outer_local(std::string_view name, Scope* start,
+                                    std::uint32_t at);
+
+// #1976 — `at` is the capture's document order: a block-scope variable
+// declared AFTER it is not in scope there ([basic.scope.pdecl]/1), so
+// the capture's type comes from the declaration `find_outer_local`
+// reaches past it (`int q; { auto g = [=]{ return q; }; NC q; }`).
 const Node* outer_type_for_name(std::string_view name, Scope* from,
-                                  SymbolTable& st) {
+                                  SymbolTable& st, std::uint32_t at) {
     LookupRequest req;
     req.path = {name};
     req.from_scope = from;
@@ -35,6 +42,13 @@ const Node* outer_type_for_name(std::string_view name, Scope* from,
     LookupResult res = lookup(st, req);
     for (const Declaration* d : res.candidates) {
         if (d->kind != DeclKind::Variable) continue;
+        if (at && d->ast_node && d->ast_node->tu_order > at
+            && d->owning_scope
+            && scope_pred::is_function_local(d->owning_scope)) {
+            const Declaration* e = find_outer_local(name, from, at);
+            if (!e) break;
+            d = e;
+        }
         if (d->synthesized_type) return d->synthesized_type.get();
         if (d->ast_node
             && (d->ast_node->kind == NodeKind::VarDecl
@@ -771,70 +785,6 @@ void collect_param_names(const Node& le,
     }
 }
 
-// Collect bare NameRef texts referenced inside `n` that aren't
-// shadowed inside a nested LambdaExpr. Skips QualifiedName children
-// (those are explicit `Cls::member` paths), MemberAccess names (the
-// field-name slot), and CaptureList entries.
-void collect_body_names(const Node& n,
-                          std::vector<std::string_view>& out) {
-    if (n.kind == NodeKind::LambdaExpr) {
-        // A nested lambda still reads enclosing locals out of THIS
-        // lambda's frame, so its uses count towards this default
-        // capture. Descend through its capture list rather than the
-        // whole node: an explicit `[y]` names an entity of this frame,
-        // an init-capture's initialiser is evaluated in this frame,
-        // and only a nested default capture (`[=]` / `[&]`) can pull
-        // further names transitively out of its own body. Its
-        // parameter list is deliberately not walked — those names are
-        // the inner lambda's own.
-        if (n.children.empty() || !n.children[0]) return;
-        const Node& inner_caps = *n.children[0];
-        if (inner_caps.kind != NodeKind::CaptureList) return;
-        for (const auto& c : inner_caps.children) {
-            if (!c || c->keyword_id == KeywordId::This) continue;
-            if (c->children.empty() || !c->children[0]) continue;
-            if (c->children.size() >= 2) {
-                for (std::size_t i = 1; i < c->children.size(); ++i) {
-                    if (c->children[i]) collect_body_names(*c->children[i], out);
-                }
-                continue;
-            }
-            if (c->children[0]->kind == NodeKind::NameRef) {
-                out.push_back(c->children[0]->text);
-            }
-        }
-        const bool inner_default =
-            inner_caps.punct_id == PunctuatorId::Assign
-            || inner_caps.punct_id == PunctuatorId::Amp;
-        if (inner_default && n.children.size() >= 2 && n.children.back()) {
-            std::vector<std::string_view> inner_names;
-            collect_body_names(*n.children.back(), inner_names);
-            std::unordered_set<std::string_view> inner_params;
-            collect_param_names(n, inner_params);
-            for (auto nm : inner_names) {
-                if (!inner_params.count(nm)) out.push_back(nm);
-            }
-        }
-        return;
-    }
-    if (n.kind == NodeKind::QualifiedName) return;
-    if (n.kind == NodeKind::CaptureList) return;
-    if (n.kind == NodeKind::MemberAccess) {
-        // Only collect from the receiver, not the field-name child.
-        if (!n.children.empty() && n.children[0]) {
-            collect_body_names(*n.children[0], out);
-        }
-        return;
-    }
-    if (n.kind == NodeKind::NameRef) {
-        out.push_back(n.text);
-        return;
-    }
-    for (const auto& c : n.children) {
-        if (c) collect_body_names(*c, out);
-    }
-}
-
 }  // namespace
 
 // True for a hoisted closure class (`__lambda_N`) — an enclosing
@@ -882,7 +832,7 @@ const Scope* enclosing_user_class(const Scope* from) {
 // neither drag in an implicit this-capture nor be touched by the body
 // rewrite. `descend_lambdas` matches the caller's own boundary: the
 // this-capture trigger pulls names out of nested lambdas
-// (`collect_body_names` does), the body rewrite stops at them.
+// (`collect_free_body_names` does), the body rewrite stops at them.
 void collect_decl_names(const Node& n,
                           std::unordered_set<std::string_view>& out,
                           bool descend_lambdas) {
@@ -920,6 +870,17 @@ namespace {
 struct BodyShadowWalk {
     std::vector<std::unordered_set<std::string_view>> frames;
     std::unordered_set<const Node*>& out;
+    // #1976 — the capture-candidate mode (`collect_free_body_names`):
+    // when set, every NameRef that NO declaration of the body hides at
+    // its position is appended here — the references that can name an
+    // entity of the enclosing frame ([expr.prim.lambda.capture]/7), in
+    // source order. The walk then also follows the capture-candidate
+    // boundaries the old by-name scan had: a QualifiedName and a
+    // MemberAccess field name are not free names, and a nested lambda
+    // is entered through its capture list and (for a nested default
+    // capture) its body, with its own parameters and init-captures
+    // declared in a fresh frame.
+    std::vector<std::string_view>* free_out = nullptr;
 
     bool visible(std::string_view name) const {
         for (const auto& f : frames) {
@@ -1027,8 +988,64 @@ struct BodyShadowWalk {
         visit(c);
     }
 
+    void visit_nested_lambda(const Node& n) {
+        if (n.children.empty() || !n.children[0]) return;
+        const Node& inner_caps = *n.children[0];
+        if (inner_caps.kind != NodeKind::CaptureList) return;
+        std::unordered_set<std::string_view> own;
+        for (const auto& c : inner_caps.children) {
+            if (!c || c->keyword_id == KeywordId::This) continue;
+            if (c->children.empty() || !c->children[0]) continue;
+            if (c->children.size() >= 2) {
+                // An init-capture: its initialiser is evaluated in THIS
+                // frame; its name is the nested lambda's own.
+                for (std::size_t i = 1; i < c->children.size(); ++i) {
+                    if (c->children[i]) visit(*c->children[i]);
+                }
+                if (c->children[0]->kind == NodeKind::NameRef) {
+                    own.insert(c->children[0]->text);
+                }
+                continue;
+            }
+            // An explicit `[y]` / `[&y]` names an entity of this frame.
+            if (c->children[0]->kind == NodeKind::NameRef) {
+                visit(*c->children[0]);
+            }
+        }
+        const bool inner_default =
+            inner_caps.punct_id == PunctuatorId::Assign
+            || inner_caps.punct_id == PunctuatorId::Amp;
+        if (!inner_default || n.children.size() < 2 || !n.children.back()) {
+            return;
+        }
+        collect_param_names(n, own);
+        frames.emplace_back(std::move(own));
+        visit(*n.children.back());
+        frames.pop_back();
+    }
+
     void visit(const Node& n) {
-        if (n.kind == NodeKind::LambdaExpr) return;
+        if (n.kind == NodeKind::LambdaExpr) {
+            if (free_out) visit_nested_lambda(n);
+            return;
+        }
+        if (free_out) {
+            if (n.kind == NodeKind::QualifiedName
+                || n.kind == NodeKind::CaptureList) {
+                return;
+            }
+            if (n.kind == NodeKind::MemberAccess) {
+                // Only the receiver; the field-name child is not a name
+                // of the enclosing frame.
+                if (!n.children.empty() && n.children[0]) {
+                    visit(*n.children[0]);
+                }
+                return;
+            }
+            if (n.kind == NodeKind::NameRef && !visible(n.text)) {
+                free_out->push_back(n.text);
+            }
+        }
         if (n.kind == NodeKind::NameRef && visible(n.text)) out.insert(&n);
         frames.emplace_back();
         const std::size_t fi = frames.size() - 1;
@@ -1046,11 +1063,27 @@ void collect_body_shadowed_refs(const Node& body,
     w.visit(body);
 }
 
+// #1976 — the names a default capture may have to capture: the body's
+// NameRefs that no declaration of the body itself hides at their
+// position ([basic.lookup.unqual], [basic.scope.pdecl]) — decided per
+// REFERENCE, so `for (int q …) … q …` inside the body never names an
+// enclosing `q`, while `int r = q; int q = 2;` still reads the outer one
+// in its first reference.
+namespace {
+void collect_free_body_names(const Node& body,
+                             std::vector<std::string_view>& out) {
+    std::unordered_set<const Node*> shadowed;
+    BodyShadowWalk w{{}, shadowed};
+    w.free_out = &out;
+    w.visit(body);
+}
+}  // namespace
+
 // True when the body needs the enclosing object's `this` for a reason
 // the bare-name scan cannot see: an explicit `this` / `this->m`, or a
 // nested lambda that captures `this` itself. Both read through EVERY
 // enclosing lambda frame, so nested LambdaExprs are descended (unlike
-// in `collect_body_names`, where only names of THIS frame matter).
+// in `collect_free_body_names`, where only names of THIS frame matter).
 bool body_uses_this(const Node& n) {
     if (n.kind == NodeKind::ThisExpr) return true;
     if (n.kind == NodeKind::Capture && n.keyword_id == KeywordId::This) {
@@ -1066,12 +1099,25 @@ bool body_uses_this(const Node& n) {
 // or Block scope walked up from `start`, stopping when we exit the
 // enclosing function. Returns null when the name resolves to a
 // class member, a global, or a name in the closure's own scope.
+//
+// #1976 — `at` is the lambda expression's document order (#682
+// `stamp_tu_order`): a block-scope variable whose declaration FOLLOWS
+// the lambda is not in scope there ([basic.scope.pdecl]/1), so it is
+// skipped and the walk goes on outward. Zero on either side (a node
+// synthesized after the stamp, e.g. an enclosing closure's capture
+// field) means "no position" and the declaration is kept.
 const Declaration* find_outer_local(std::string_view name,
-                                      Scope* start) {
+                                      Scope* start,
+                                      std::uint32_t at) {
     for (Scope* s = start; s != nullptr; s = s->parent) {
         const auto* decls = s->find_direct(name);
         if (decls) {
             for (const Declaration* d : *decls) {
+                if (at && d->kind == DeclKind::Variable && d->ast_node
+                    && d->ast_node->tu_order > at
+                    && scope_pred::is_function_local(s)) {
+                    continue;   // declared after the lambda
+                }
                 if (d->kind == DeclKind::Variable
                     && (scope_pred::is_function_local(s)
                          // An enclosing closure class's capture field
@@ -1122,9 +1168,14 @@ void expand_default_captures(Node& le, Node& classbody,
     const Node* body = le.children.back().get();
     if (!body) return;
 
-    // Collect candidate names from the body.
+    // Collect candidate names from the body — per REFERENCE (#1976):
+    // [expr.prim.lambda.capture]/7 captures an entity only when the
+    // body names it, and a NameRef that a declaration of the body
+    // itself hides (a `for (int q …)`, a local, a nested lambda's
+    // parameter, a structured binding, a catch parameter …) names that
+    // declaration, not the enclosing local.
     std::vector<std::string_view> raw;
-    collect_body_names(*body, raw);
+    collect_free_body_names(*body, raw);
 
     // Dedup + filter to outer locals. Skip names already explicitly
     // captured in THIS capture list; names that resolve to a class
@@ -1156,7 +1207,8 @@ void expand_default_captures(Node& le, Node& classbody,
     // so they never trigger the implicit this-capture below. They stay
     // out of `already` on purpose — an ordinary capture of an outer
     // local is still needed for uses that precede the local's own
-    // declaration.
+    // declaration (those references are the ones `raw` still holds;
+    // the hidden ones never reach it, #1976).
     std::unordered_set<std::string_view> body_declared;
     collect_decl_names(*body, body_declared, /*descend_lambdas=*/true);
 
@@ -1186,7 +1238,8 @@ void expand_default_captures(Node& le, Node& classbody,
     for (auto nm : raw) {
         if (already.count(nm)) continue;
         if (!seen.insert(nm).second) continue;
-        const Declaration* outer = find_outer_local(nm, enclosing);
+        const Declaration* outer =
+            find_outer_local(nm, enclosing, le.tu_order);
         if (outer) {
             // A local (or an enclosing closure's capture field) wins
             // over a same-named member — it is what the name denotes.
@@ -1236,6 +1289,9 @@ void expand_default_captures(Node& le, Node& classbody,
         name_ref->text = nm;
         name_ref->start_loc = le.start_loc;
         name_ref->end_loc = le.start_loc;
+        // #1976 — the capture stands at the lambda's position: what it
+        // names is decided by what is in scope THERE.
+        name_ref->tu_order = le.tu_order;
         cap->children.push_back(std::move(name_ref));
         caps.children.push_back(std::move(cap));
 
@@ -1535,8 +1591,8 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         // scope and splice its type into the field.
         const Node& cap_name = *cap.children[0];
         if (cap_name.kind != NodeKind::NameRef) continue;
-        const Node* outer_t = outer_type_for_name(cap_name.text,
-                                                   enclosing, st);
+        const Node* outer_t = outer_type_for_name(
+            cap_name.text, enclosing, st, cap_name.tu_order);
         if (!outer_t) continue;
         // A capture names the ENTITY, not the reference that denotes
         // it: for a captured variable of reference type the closure
@@ -2002,7 +2058,8 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
             continue;  // already bound by `bind_capture_types`
         }
         const Node* outer_t =
-            outer_type_for_name(cap_name.text, enclosing, st);
+            outer_type_for_name(cap_name.text, enclosing, st,
+                                cap_name.tu_order);
         if (!outer_t) continue;
         // [expr.prim.lambda.capture]/10, same peel as
         // `bind_capture_types` (#395): a capture names the ENTITY, so

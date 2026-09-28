@@ -1,0 +1,56 @@
+// #1976 — a `[&]` / `[=]` closure must not capture a name that only a
+// declaration of its OWN body introduces ([expr.prim.lambda.capture]/7:
+// an entity is captured only when the body names it, and a reference
+// that a body declaration hides names that declaration). Before the fix
+// the default-capture expansion collected body names BY TEXT, so the
+// body's `for (int q …)` captured the enclosing block's `q` — declared
+// AFTER the lambda ([basic.scope.pdecl]), with no object behind it: the
+// closure got a spurious `q&` field, a `(null)` Construct slot, and the
+// next field (`s`) was read as garbage. That was mechanism 15 of the
+// `driver` rung (src/parser/parser.cpp close_frame, `live_before2`).
+// A non-copyable outer `q` shadowed by the body's own declarations
+// must compile under `[=]` (a copy capture would be ill-formed).
+struct V { int* d; int at(int i) const { return d[i]; } };
+struct NC { int v = 7; NC() = default; NC(const NC&) = delete; };
+struct P { int a, b; };
+
+static int later_declared(V& v) {
+    const V& s = v;
+    int r = 0;
+    {
+        auto lb = [&](int from, int& out) -> int {
+            for (int q = from; q-- > 0;) {
+                if (s.at(q)) { out = q; return s.at(q); }
+            }
+            return 0;
+        };
+        int q = 0;               // declared after the lambda
+        r = lb(2, q);
+        if (q != 1) return -1;
+    }
+    return r;
+}
+
+int main() {
+    int buf[2] = {1, 40};
+    V v{buf};
+    if (later_declared(v) != 40) return 50;
+
+    NC q;
+    (void)q.v;
+    int k = 40;
+    P p{40, 2};
+    auto local = [=]() { int q = 2; return k + q; };
+    if (local() != 42) return 51;
+    auto loop = [=]() { int s = 0; for (int q = 0; q < 3; ++q) s += q; return s; };
+    if (loop() != 3) return 52;
+    auto katch = [=]() { try { throw 42; } catch (int q) { return q; } return 0; };
+    if (katch() != 42) return 53;
+    auto bind = [=]() { auto [q, w] = p; return q + w; };
+    if (bind() != 42) return 54;
+    auto param = [=](int q) { return q + 1; };
+    if (param(41) != 42) return 55;
+    auto nested = [=]() { return [](int q) { return q; }(40) + [q = 2] { return q; }(); };
+    if (nested() != 42) return 56;
+    return 42;
+}

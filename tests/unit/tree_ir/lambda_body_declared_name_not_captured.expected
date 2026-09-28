@@ -1,0 +1,189 @@
+(Module
+  (Class __lambda_0
+    (Field s (Reference (Struct V)))
+    (Methods operator() __lambda_0 operator= operator= ~__lambda_0))
+  (Class V
+    (Field d (Pointer (Int 32 signed)))
+    (Methods at ~V))
+  (Function __lambda_0::operator()
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param from (Int 32 signed))
+    (Param out (Reference (Int 32 signed)))
+    (Local q (Int 32 signed))
+    (Body
+      (Block
+        (For
+          (VarDecl q
+            (LValueToRValue
+              (VarRef from)))
+          (BinaryOp Gt
+            (UnaryOp PostDec
+              (VarRef q))
+            (IntConst 0))
+          (Block)
+          (Block
+            (If
+              (Call at
+                (UnaryOp AddrOf
+                  (FieldAccess __lambda_0.s
+                    (UnaryOp Deref
+                      (VarRef this))))
+                (LValueToRValue
+                  (VarRef q)))
+              (Block
+                (ExprStmt
+                  (Assign
+                    (VarRef out)
+                    (LValueToRValue
+                      (VarRef q))))
+                (Return
+                  (Call at
+                    (UnaryOp AddrOf
+                      (FieldAccess __lambda_0.s
+                        (UnaryOp Deref
+                          (VarRef this))))
+                    (LValueToRValue
+                      (VarRef q))))))))
+        (Return
+          (IntConst 0)))))
+  (Function V::at
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct V)))
+    (Param i (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (Subscript
+              (LValueToRValue
+                (FieldAccess V.d
+                  (UnaryOp Deref
+                    (VarRef this))))
+              (LValueToRValue
+                (VarRef i))))))))
+  (Function f
+    (Returns (Int 32 signed))
+    (Param v (Reference (Struct V)))
+    (Local s (Reference (Struct V)))
+    (Local r (Int 32 signed))
+    (Local lb (Struct __lambda_0))
+    (Local q (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl s
+          (UnaryOp AddrOf
+            (VarRef v)))
+        (VarDecl r
+          (IntConst 0))
+        (Block
+          (VarDecl lb
+            (Construct __lambda_0
+              (UnaryOp AddrOf
+                (VarRef s))))
+          (VarDecl q
+            (IntConst 0))
+          (ExprStmt
+            (Assign
+              (VarRef r)
+              (Call operator()
+                (UnaryOp AddrOf
+                  (VarRef lb))
+                (IntConst 2)
+                (UnaryOp AddrOf
+                  (VarRef q)))))
+          (If
+            (BinaryOp Ne
+              (LValueToRValue
+                (VarRef q))
+              (IntConst 1))
+            (Return
+              (UnaryOp Neg
+                (IntConst 1))))
+          (Cleanup
+            (ExprStmt
+              (Call ~__lambda_0
+                (UnaryOp AddrOf
+                  (VarRef lb))))))
+        (Return
+          (LValueToRValue
+            (VarRef r))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local buf (Array (Int 32 signed) 2))
+    (Local v (Struct V))
+    (Local r (Int 32 signed))
+    (Body
+      (Block
+        (Block
+          (VarDecl buf)
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef buf)
+                (IntConst 0))
+              (IntConst 1)))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef buf)
+                (IntConst 1))
+              (IntConst 40))))
+        (Block
+          (VarDecl v)
+          (ExprStmt
+            (Assign
+              (FieldAccess V.d
+                (VarRef v))
+              (UnaryOp AddrOf
+                (Subscript
+                  (VarRef buf)
+                  (IntConst 0))))))
+        (VarDecl r
+          (Call f
+            (UnaryOp AddrOf
+              (VarRef v))))
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (VarRef r))
+            (UnaryOp Neg
+              (IntConst 1)))
+          (Return
+            (IntConst 51)))
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (VarRef r))
+            (IntConst 40))
+          (Return
+            (IntConst 50)))
+        (Return
+          (IntConst 42))
+        (Cleanup
+          (ExprStmt
+            (Call ~V
+              (UnaryOp AddrOf
+                (VarRef v))))))))
+  (Function __lambda_0::__lambda_0 deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0))))
+  (Function __lambda_0::operator= deleted
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (Reference (Struct __lambda_0))))
+  (Function __lambda_0::operator= deleted
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (RvalueReference (Struct __lambda_0))))
+  (Function __lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block)))
+  (Function V::~V
+    (Returns (Void))
+    (Param this (Pointer (Struct V)))
+    (Body
+      (Block)))
+  (Entry main))

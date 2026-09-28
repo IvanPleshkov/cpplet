@@ -1,0 +1,56 @@
+// #1976 — a default capture is decided per REFERENCE, not per name:
+// a body that declares `q` in one place and names the OUTER `q`
+// somewhere its own declaration does not reach still captures the
+// outer one ([basic.scope.pdecl], [basic.scope.block]).
+struct NC { int v = 7; NC() = default; NC(const NC&) = delete; };
+
+int main() {
+    int q = 40;
+    bool c = false;
+    // One branch declares its own q; the other returns the outer one.
+    auto branch = [&] { if (c) { int q = 1; return q; } return q + 2; };
+    if (branch() != 42) return 50;
+    // A nested lambda's parameter hides q only inside that lambda.
+    auto nested = [&] { return [](int q) { return q; }(2) + q; };
+    if (nested() != 42) return 51;
+    // The outer q is used (and modified) before a nested block
+    // declares its own.
+    auto block = [&] { q++; { int q = 0; (void)q; } return q; };
+    if (block() != 41 || q != 41) return 52;
+    // A loop body's own q, then the outer q after the loop.
+    auto loop = [=] { int t = 0; for (int i = 0; i < 2; ++i) { int q = i; t += q; } return t + q; };
+    if (loop() != 42) return 53;
+    // A nested default capture whose enclosing body declares q: the
+    // inner q is the body's own, not the outer one.
+    int k = 12;
+    auto inner = [&] { int q = 30; auto g = [&] { return q + k; }; return g(); };
+    if (inner() != 42) return 54;
+    // ... and under `[=]` with a NON-COPYABLE outer name: copying it
+    // would be ill-formed, so it must not be captured at all.
+    NC nc;
+    (void)nc.v;
+    auto inner2 = [=] { NC nc; auto g = [&] { return nc.v + 35; }; return g(); };
+    if (inner2() != 42) return 57;
+    // The same lambda defined BEFORE and AFTER a same-named local.
+    int s = 0;
+    {
+        auto before = [&](int n) { for (int q = 0; q < n; ++q) s += 1; return s; };
+        int q = 5;
+        if (before(q) != 5) return 55;
+    }
+    {
+        int q = 3;
+        auto after = [&](int n) { for (int q = 0; q < n; ++q) s += 1; return s + q; };
+        if (after(2) != 10) return 56;
+    }
+    // A same-named local declared AFTER the lambda is not in scope at
+    // the lambda ([basic.scope.pdecl]): the capture is the outer int,
+    // typed as the outer int, never as the later non-copyable NC.
+    {
+        auto g = [=] { return q + 1; };
+        NC q;
+        (void)q.v;
+        if (g() != 42) return 58;
+    }
+    return 42;
+}
