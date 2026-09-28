@@ -1842,8 +1842,16 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // (`it`, `hole`, `pr_first`). The list and the repro are in
     // run/local/1051-c5-ops-appendix.md; the fix is upstream, and this
     // site cannot be armed on `Unknown` before it lands.
+    //
+    // w73 r2 — the SHIFT operators are armed now, ahead of #1120: `s <<
+    // tab` on a stream whose `operator<<` no candidate accepted fell to
+    // a built-in `BitShl` over a class Value and the program went on
+    // silently without the output (w73rv-ss / sz). None of #1120's four
+    // parked producers is a shift, and the full std + unit gates pass
+    // with it armed; the other operators stay parked on #1120.
+    const bool shift_armed = op == BinOp::BitShl || op == BinOp::BitShr;
     for (std::size_t side = 0; side < 2; ++side) {
-        if (!kArmBuiltinOpOnClassOperand) break;   // #1120
+        if (!kArmBuiltinOpOnClassOperand && !shift_armed) break;   // #1120
         const IrNodePtr& e = out->children[side];
         if (!e || e->kind == IrKind::Placeholder) continue;
         TypePtr peeled = e->type;

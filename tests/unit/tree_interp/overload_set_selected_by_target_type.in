@@ -1,0 +1,58 @@
+// #1733 / [over.over]/1–4: an overload set that mixes non-template
+// functions and function templates, selected by the target type. A
+// non-template beats a specialisation (/4); among specialisations the
+// more specialised template wins ([temp.func.order]); a set formed by
+// two using-declarations at block scope; static member functions; a
+// template-id naming ONE specialisation passed to a DEDUCED parameter
+// ([temp.arg.explicit]/4). Returns 42; failures from 50 upward.
+namespace a { int g() { return 2; } }
+namespace b { template <class T> int g(T t) { return t; } }
+struct M {
+    static int sm() { return 3; }
+    static int sm(int x) { return x; }
+    template <class T> static T st(T x) { return x + 1; }
+};
+int h(int x) { return x + 1; }
+double h(double x) { return x * 2; }
+template <class T> T k(T x) { return x + 10; }
+int k(int x) { return x + 20; }
+template <class T> int po(T) { return 1; }
+template <class T> int po(T*) { return 2; }
+int total = 0;
+template <class T> void acc(T x) { total += x; }
+template <class It, class F> F each(It b, It e, F f) {
+    for (; b != e; ++b) f(*b);
+    return f;
+}
+int main() {
+    int r = 0;
+    {
+        using a::g;
+        using b::g;
+        int (*p)() = &g;
+        r += p();
+        int (*q)(int) = &g;
+        r += q(5);
+    }
+    if (r != 7) return 50;
+    int (*s)(int) = h;
+    if (s(1) != 2) return 51;
+    int (*t)(int) = k;
+    if (t(1) != 21) return 52;
+    double (*u)(double) = k;
+    if (u(1.0) != 11.0) return 53;
+    int (*c)() = &M::sm;
+    if (c() != 3) return 54;
+    int (*d)(int) = &M::sm;
+    if (d(9) != 9) return 55;
+    long (*st)(long) = &M::st;
+    if (st(1) != 2) return 56;
+    int (*e)(int*) = po;
+    if (e(nullptr) != 2) return 57;
+    int (*f)(int) = po;
+    if (f(0) != 1) return 58;
+    int arr[3] = {1, 2, 3};
+    each(arr, arr + 3, acc<int>);
+    if (total != 6) return 59;
+    return 42;
+}

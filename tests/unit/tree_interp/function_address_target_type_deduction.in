@@ -1,0 +1,57 @@
+// #1342 — [temp.deduct.funcaddr]: taking the address of a function
+// template (or naming it) where the TARGET function type deduces the
+// template arguments the explicit list leaves open. Every context that
+// supplies a target: an initialiser (local, global, member NSDMI), an
+// assignment, a function-pointer parameter, a default argument, a
+// return, a static_cast, an alias / typedef target; a pack extended by
+// the target; the return type deducing a parameter; a default template
+// argument; the same template addressed inside a template instantiated
+// twice. Returns 42; the first failing check returns 50 upward.
+template <class T, class... Ts> int f(T, Ts...) { return sizeof...(Ts) + 1; }
+template <class T> T twice(T x) { return x * 2; }
+template <class T, class U> U g(T t) { return (U)t + 1; }
+template <class C = char> int dflt(int x) { return x + (int)sizeof(C); }
+using FP = int (*)(int, char);
+typedef int (*FP2)(int, char);
+int (*gp)(int, char) = &f<int>;
+struct S { int (*m)(int, char) = &f<int>; };
+int k(int (*p)(int, char) = &f<int>) { return p(1, 'x'); }
+FP ret() { return &f<int>; }
+int apply(int (*fn)(int), int x) { return fn(x); }
+template <class U> U run(U v) {
+    using TP = U (*)(U);
+    TP p = twice;
+    TP q = &twice<U>;
+    return p(v) + q(v);
+}
+int main() {
+    int (*p)(int, char) = &f<int>;
+    if (p(1, 'c') != 2) return 50;
+    int (*p3)(int, char, double) = f;
+    if (p3(1, 'c', 2.0) != 3) return 51;
+    int (*q)(long) = &g<long>;
+    if (q(41) != 42) return 52;
+    int (*r)(int) = twice;
+    if (r(3) != 6) return 53;
+    if (apply(twice, 5) != 10) return 54;
+    if (apply(&twice, 6) != 12) return 55;
+    FP a = &f<int>;
+    if (a(1, 'c') != 2) return 56;
+    FP2 b = f<int>;
+    if (b(1, 'c') != 2) return 57;
+    int (*c)(int) = nullptr;
+    c = twice;
+    if (c(7) != 14) return 58;
+    auto d = static_cast<int (*)(int, char)>(&f<int>);
+    if (d(1, 'c') != 2) return 59;
+    if (gp(1, 'c') != 2) return 60;
+    S s;
+    if (s.m(1, 'c') != 2) return 61;
+    if (k() != 2) return 62;
+    if (ret()(1, 'c') != 2) return 63;
+    int (*e)(int) = dflt;
+    if (e(1) != 2) return 64;
+    if (run(3) != 12) return 65;
+    if (run(1.5) != 6.0) return 66;
+    return 42;
+}

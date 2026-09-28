@@ -1,0 +1,17 @@
+#include <sstream>
+#include <ostream>
+#include <string>
+// A plain user manipulator `std::ostream& f(std::ostream&)` at
+// basic_ostream's member `operator<<(basic_ostream& (*)(basic_ostream&))`
+// (spelled through an alias in std/ostream) — w73 r2. Before it, no
+// operator was viable and `s << tab` was a silent built-in shift.
+std::ostream& tab(std::ostream& o) { return o << '|'; }
+int main() {
+  std::ostringstream s;
+  s << 1 << tab << 2;
+  if (s.str() != "1|2") return 50;
+  std::ostringstream t;
+  t << 1 << std::endl << tab << 2;
+  if (t.str() != "1\n|2") return 51;
+  return 42;
+}

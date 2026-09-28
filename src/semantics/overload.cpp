@@ -2931,6 +2931,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
 // the measured ~x²·⁰ frontend blowup on large overload sets. A null
 // entry in the cache means "uninferable" and keeps the historical
 // kRankIncompat rejection for concrete candidates.
+// w73 — defined with the [over.over] selector below.
+int rank_function_set_argument(const Node& arg, const Node& param_type,
+                               SymbolTable& st, const Scope* param_scope,
+                               const Scope* call_scope);
+
 int rank_args_vec(const Declaration& cand,
                    const std::vector<const Node*>& args,
                    SymbolTable& st,
@@ -2954,6 +2959,19 @@ int rank_args_vec(const Declaration& cand,
             if (out_ranks) out_ranks->push_back(kRankEllipsis);
             total += kRankEllipsis;
             continue;
+        }
+        // w73 — an overload-set argument at a function-pointer
+        // parameter converts by [over.over], not by its (absent) type.
+        if (const Node* pt = param_type_at(cand, static_cast<int>(i))) {
+            const int set_rank =
+                rank_function_set_argument(*args[i], *pt, st,
+                                           param_scope ? param_scope : scope,
+                                           scope);
+            if (set_rank == kRankIncompat) return kRankIncompat;
+            if (set_rank == kRankExact) {
+                if (out_ranks) out_ranks->push_back(kRankExact);
+                continue;
+            }
         }
         NodePtr inferred_local;
         const Node* inferred_view = nullptr;
@@ -8845,6 +8863,846 @@ static bool resolve_object_expression_call(SymbolTable& st,
     return true;
 }
 
+// w73 (#1342 / #1733) — [over.over] + [temp.deduct.funcaddr]: select
+// ONE function (template specialisation) out of the set a function
+// name denotes, by the TARGET function type the context supplies.
+//
+// Before this, the only target-type selection lived in the IR
+// (`Lowerer::select_overload_by_target`, #690), which can compare only
+// functions that ALREADY exist — a function template has no
+// specialisation to compare until something deduces and requests it,
+// and instantiation is this phase's business. So `int (*p)(int) =
+// twice;`, `&f<int>` with a pack left to the target, `o << endl_t` and
+// a using-declaration set of a non-template and a template all ended
+// in the "ambiguous or unresolved name" Placeholder (or, for an
+// operator, in NO operator at all).
+//
+// The rule, [over.over]/1–4:
+//   * a NON-template candidate is selected when its function type is
+//     the target's (compared structurally, return type included);
+//   * a function TEMPLATE takes part through [temp.deduct.funcaddr]:
+//     the explicit arguments of a TemplateId are bound first, then P =
+//     the template's function type is deduced against A = the target
+//     function type ([temp.deduct.type] — no decay, no reference
+//     stripping), a trailing function-parameter pack absorbing the
+//     target's remaining parameters; every template parameter must end
+//     bound (a pack not otherwise deduced is empty, [temp.arg.explicit]/4);
+//     the specialisation is then requested and its signature is checked
+//     against the target;
+//   * [over.over]/4: any selected non-template eliminates every
+//     specialisation; among specialisations the most specialised
+//     template wins ([temp.func.order], `is_more_specialized`); anything
+//     still tied is AMBIGUOUS and nothing is selected, so the existing
+//     loud path stays.
+// Returns the selected Declaration or null.
+namespace w73_over_over {
+
+// The bare function type a target denotes: peels one pointer or
+// reference (and cv on the pointer itself) and alias spellings.
+const Node* target_function_type(const Node* t, SymbolTable& st,
+                                 const Scope* scope,
+                                 const InstanceRegistry* registry) {
+    for (int guard = 0; t && guard < 8; ++guard) {
+        const Node* peeled = peel_type_alias_chain(t, st, scope, registry);
+        if (peeled) t = peeled;
+        if (!t) return nullptr;
+        if (t->kind == NodeKind::FunctionType) return t;
+        if ((t->kind == NodeKind::PointerType
+             || t->kind == NodeKind::ReferenceType
+             || t->kind == NodeKind::QualifiedType)
+            && !t->children.empty() && t->children[0]) {
+            t = t->children[0].get();
+            continue;
+        }
+        return nullptr;
+    }
+    return nullptr;
+}
+
+// FunctionType = (ret, ParamList(ParamDecl(type)…)).
+bool split_function_type(const Node& ft, const Node*& ret,
+                         std::vector<const Node*>& params) {
+    if (ft.kind != NodeKind::FunctionType || ft.children.size() < 2)
+        return false;
+    ret = ft.children[0].get();
+    const Node* pl = ft.children[1].get();
+    if (!pl || pl->kind != NodeKind::ParamList) return false;
+    for (const auto& pd : pl->children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+        if (pd->is_pack || pd->children.empty() || !pd->children[0])
+            return false;
+        // `int (*)(void)` — a lone unnamed `void` is no parameter.
+        if (pl->children.size() == 1 && pd->children.size() == 1
+            && pd->children[0]->kind == NodeKind::BuiltinType
+            && pd->children[0]->text == "void") {
+            break;
+        }
+        params.push_back(pd->children[0].get());
+    }
+    return ret != nullptr;
+}
+
+// The function declaration's own (ret, params) — FuncDef / FuncDecl
+// `(ret, name, ParamList, …)`.
+bool split_function_decl(const Node& fd, const Node*& ret,
+                         std::vector<const Node*>& params,
+                         const Node** pack_pattern) {
+    if ((fd.kind != NodeKind::FuncDef && fd.kind != NodeKind::FuncDecl)
+        || fd.children.size() < 3 || !fd.children[2]
+        || fd.children[2]->kind != NodeKind::ParamList) {
+        return false;
+    }
+    ret = fd.children[0].get();
+    const Node& pl = *fd.children[2];
+    for (std::size_t i = 0; i < pl.children.size(); ++i) {
+        const auto& pd = pl.children[i];
+        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+        if (pd->children.empty() || !pd->children[0]) return false;
+        if (pl.children.size() == 1 && pd->children[0]->kind
+                == NodeKind::BuiltinType
+            && pd->children[0]->text == "void"
+            && pd->children.size() == 1) {
+            break;
+        }
+        if (pd->is_pack) {
+            if (!pack_pattern || i + 1 != pl.children.size()) return false;
+            *pack_pattern = pd->children[0].get();
+            break;
+        }
+        params.push_back(pd->children[0].get());
+    }
+    return ret != nullptr;
+}
+
+// One type, two spellings: structural identity after peeling alias
+// spellings at every level (`std::ostream&` and the specialisation's
+// `basic_ostream<char, char_traits<char>>&`), or one canonical registry
+// spelling (`std::char_traits<char>` written by the user and
+// `char_traits<char>` in a deduced specialisation are one type).
+bool same_type(const Node& a_in, const Node& b_in, SymbolTable& st) {
+    if (types_equal(a_in, b_in)) return true;
+    const Node* a = peel_type_alias_chain(&a_in, st, nullptr, nullptr);
+    const Node* b = peel_type_alias_chain(&b_in, st, nullptr, nullptr);
+    if (!a || !b) return false;
+    if (a->kind == b->kind
+        && (a->kind == NodeKind::ReferenceType
+            || a->kind == NodeKind::PointerType)
+        && a->punct_id == b->punct_id
+        && a->children.size() == 1 && b->children.size() == 1
+        && a->children[0] && b->children[0]) {
+        return same_type(*a->children[0], *b->children[0], st);
+    }
+    // `std::char_traits<char>` / `char_traits<char>`: one template (the
+    // head's pinned primary, or one leaf name), argument by argument.
+    if (a->kind == NodeKind::TemplateId && b->kind == NodeKind::TemplateId
+        && a->children.size() == 2 && b->children.size() == 2
+        && a->children[0] && b->children[0] && a->children[1]
+        && b->children[1]
+        && a->children[1]->children.size()
+               == b->children[1]->children.size()) {
+        auto leaf = [](const Node& h) -> const Node& {
+            if (h.kind == NodeKind::QualifiedName && !h.children.empty()
+                && h.children.back()) {
+                return *h.children.back();
+            }
+            return h;
+        };
+        const Node& ha = leaf(*a->children[0]);
+        const Node& hb = leaf(*b->children[0]);
+        const Declaration* da = ha.resolved_decl
+            ? ha.resolved_decl : a->children[0]->resolved_decl;
+        const Declaration* db = hb.resolved_decl
+            ? hb.resolved_decl : b->children[0]->resolved_decl;
+        const bool same_head = (da && db) ? da == db : ha.text == hb.text;
+        if (same_head) {
+            bool all = true;
+            for (std::size_t i = 0; all && i < a->children[1]->children.size();
+                 ++i) {
+                const Node* x = a->children[1]->children[i].get();
+                const Node* y = b->children[1]->children[i].get();
+                all = x && y && same_type(*x, *y, st);
+            }
+            if (all) return true;
+        }
+    }
+    if (types_equal(*a, *b)) return true;
+    std::string sa, sb;
+    return canonical::spell(*a, sa) && canonical::spell(*b, sb) && sa == sb;
+}
+
+bool signature_is(const Node& fd, const Node& target_ft, SymbolTable& st) {
+    const Node* fr = nullptr; const Node* tr = nullptr;
+    std::vector<const Node*> fp, tp;
+    if (!split_function_decl(fd, fr, fp, nullptr)) return false;
+    if (!split_function_type(target_ft, tr, tp)) return false;
+    if (fp.size() != tp.size()) return false;
+    // [over.over]/1 + [conv.fctptr]: a `noexcept` function converts to
+    // a pointer to a potentially-throwing one, never the reverse.
+    if (target_ft.is_noexcept && !fd.is_noexcept) return false;
+    if (!same_type(*fr, *tr, st)) return false;
+    for (std::size_t i = 0; i < fp.size(); ++i) {
+        if (!same_type(*fp[i], *tp[i], st)) return false;
+    }
+    return true;
+}
+
+// [temp.deduct.funcaddr] for ONE function template. `target_ft` null
+// is the NO-target form of [temp.arg.explicit]/4: the explicit
+// arguments, the defaults and empty trailing packs must identify the
+// specialisation on their own (then a template-id is an lvalue for
+// it); `allow_deducible_pack` says whether a function-parameter pack
+// may be left EMPTY that way — only where no later context could
+// still extend it (#992: a call extends it by deduction).
+const Declaration* deduce_from_target(const Declaration& cand,
+                                      const Node* explicit_args,
+                                      const Node* target_ft,
+                                      SymbolTable& st,
+                                      InstanceRegistry* registry,
+                                      Diagnostics* diagnostics,
+                                      bool allow_deducible_pack = false) {
+    const Node* td = cand.template_decl_node;
+    if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
+        || !td->children[0]
+        || td->children[0]->kind != NodeKind::TemplateParamList) {
+        return nullptr;
+    }
+    const Node* wrapped = template_wrapped_decl(*td);
+    if (!wrapped) return nullptr;
+    const Node* fr = nullptr;
+    const Node* pack_pattern = nullptr;
+    std::vector<const Node*> fp;
+    if (!split_function_decl(*wrapped, fr, fp, &pack_pattern)) return nullptr;
+    const Node* tr = nullptr;
+    std::vector<const Node*> tp;
+    if (target_ft) {
+        if (!split_function_type(*target_ft, tr, tp)) return nullptr;
+        if (tp.size() < fp.size()) return nullptr;
+        if (!pack_pattern && tp.size() != fp.size()) return nullptr;
+    } else if (pack_pattern && !allow_deducible_pack) {
+        return nullptr;
+    }
+
+    const Node& tps = *td->children[0];
+    std::unordered_set<std::string_view> names;
+    std::unordered_set<std::string_view> pack_names;
+    std::vector<std::string_view> order;
+    for (const auto& p : tps.children) {
+        if (!p) continue;
+        const Node* nm = nullptr;
+        if (p->kind == NodeKind::TemplateTypeParam && !p->children.empty())
+            nm = p->children[0].get();
+        else if (p->kind == NodeKind::TemplateNonTypeParam
+                 && p->children.size() >= 2)
+            nm = p->children[1].get();
+        if (!nm || nm->kind != NodeKind::NameRef) return nullptr;
+        names.insert(nm->text);
+        order.push_back(nm->text);
+        if (p->is_pack) pack_names.insert(nm->text);
+    }
+
+    SubstitutionMap mapping;
+    SubstitutionPackMap pack_mapping;
+    std::vector<NodePtr> storage;
+    // Explicit arguments bind first, in declared order; a pack takes
+    // every remaining one.
+    std::size_t explicit_pack_len = 0;
+    if (explicit_args) {
+        std::size_t k = 0;
+        for (std::string_view nm : order) {
+            if (k >= explicit_args->children.size()) break;
+            if (pack_names.count(nm)) {
+                auto& v = pack_mapping[nm];
+                for (; k < explicit_args->children.size(); ++k)
+                    v.push_back(explicit_args->children[k].get());
+                explicit_pack_len = v.size();
+                break;
+            }
+            mapping[nm] = explicit_args->children[k].get();
+            ++k;
+        }
+        if (k < explicit_args->children.size()) return nullptr;
+    }
+    // The names still to deduce: an explicitly bound one is a fixed
+    // value in the pattern from here on (substituted below by the
+    // deduction helper's consistency check).
+    std::unordered_set<std::string_view> deducible;
+    for (std::string_view nm : names) {
+        if (!mapping.count(nm)) deducible.insert(nm);
+    }
+    auto deduce_one = [&](const Node& pattern, const Node& arg) -> bool {
+        // An explicitly bound parameter is compared, not deduced.
+        SubstitutionMap local = mapping;
+        if (!deduce_pattern_public(pattern, arg, names, local, storage,
+                                   /*strict_partial_spec=*/false,
+                                   /*out_pack_mapping=*/nullptr)) {
+            return false;
+        }
+        for (auto& [k, v] : local) {
+            auto it = mapping.find(k);
+            if (it == mapping.end()) { mapping[k] = v; continue; }
+            if (it->second && v && !types_equal(*it->second, *v))
+                return false;
+        }
+        return true;
+    };
+    for (std::size_t i = 0; target_ft && i < fp.size(); ++i) {
+        if (!deduce_one(*fp[i], *tp[i])) return nullptr;
+    }
+    if (pack_pattern && target_ft) {
+        // The trailing function-parameter pack absorbs the rest. Its
+        // pattern names the pack(s); each element deduces separately.
+        std::vector<std::string_view> in_pattern;
+        for (std::string_view pn : pack_names) in_pattern.push_back(pn);
+        const std::size_t rest = tp.size() - fp.size();
+        if (explicit_pack_len > rest) return nullptr;
+        for (std::size_t i = fp.size(); i < tp.size(); ++i) {
+            SubstitutionMap elem;
+            for (auto& [k, v] : mapping) {
+                if (!pack_names.count(k)) elem[k] = v;
+            }
+            if (!deduce_pattern_public(*pack_pattern, *tp[i], names, elem,
+                                       storage, false, nullptr)) {
+                return nullptr;
+            }
+            const std::size_t idx = i - fp.size();
+            for (std::string_view pn : in_pattern) {
+                auto it = elem.find(pn);
+                if (it == elem.end()) continue;
+                auto& v = pack_mapping[pn];
+                if (idx < explicit_pack_len) {
+                    if (idx >= v.size() || !v[idx] || !it->second
+                        || !types_equal(*v[idx], *it->second))
+                        return nullptr;
+                } else {
+                    v.push_back(it->second);
+                }
+            }
+            for (auto& [k, v] : elem) {
+                if (pack_names.count(k)) continue;
+                auto m = mapping.find(k);
+                if (m == mapping.end()) mapping[k] = v;
+                else if (m->second && v && !types_equal(*m->second, *v))
+                    return nullptr;
+            }
+        }
+    }
+    // The return type takes part: A's return type is deduced against
+    // P's ([temp.deduct.funcaddr]/1 — the whole function type). A
+    // placeholder return (`auto`) deduces nothing.
+    if (fr && tr && !(fr->kind == NodeKind::BuiltinType
+                      && fr->text == "auto")) {
+        if (!deduce_one(*fr, *tr)) return nullptr;
+    }
+    // Every template parameter ends bound: a pack nothing deduced is
+    // the empty pack, a parameter nothing deduced takes its default
+    // template argument ([temp.deduct]/5 — substituted with the
+    // arguments bound so far), and anything else fails deduction.
+    std::size_t tp_idx = 0;
+    for (const auto& p : tps.children) {
+        if (!p) continue;
+        const std::string_view nm = order[tp_idx++];
+        if (pack_names.count(nm)) {
+            // No target and a pack a later call could still extend:
+            // not identified yet (#992).
+            if (!target_ft && !allow_deducible_pack) return nullptr;
+            pack_mapping[nm];
+            continue;
+        }
+        auto it = mapping.find(nm);
+        if (it != mapping.end() && it->second) continue;
+        const std::size_t def_idx =
+            p->kind == NodeKind::TemplateTypeParam ? 1 : 2;
+        if (p->children.size() <= def_idx || !p->children[def_idx]) {
+            return nullptr;
+        }
+        SubstitutionResult sr = substitute(*p->children[def_idx], mapping);
+        if (!sr.ok || !sr.tree) return nullptr;
+        storage.push_back(std::move(sr.tree));
+        mapping[nm] = storage.back().get();
+    }
+    // Pack names never live in the scalar map.
+    for (std::string_view pn : pack_names) mapping.erase(pn);
+    if (request_key_is_dependent(mapping, pack_mapping)) return nullptr;
+    // A PROBE (overload resolution ranking an argument, no registry)
+    // stops at "deduction succeeds": it must not file instances for
+    // candidates that may lose.
+    if (!registry || !diagnostics) return &cand;
+    OperandTypeMemoSuspend operand_memo_off;
+    const Declaration* inst = instantiate_on_demand(
+        *td, mapping, pack_mapping, st, *registry, *diagnostics);
+    if (!inst || !inst->ast_node) return nullptr;
+    // [over.over]/1 — the specialisation's type must BE the target.
+    if (target_ft && !signature_is(*inst->ast_node, *target_ft, st)) {
+        return nullptr;
+    }
+    return inst;
+}
+
+// The function-name operand under `&` / parentheses, or null.
+Node* function_name_operand(Node& e) {
+    Node* x = &e;
+    for (int g = 0; x && g < 4; ++g) {
+        if (x->kind == NodeKind::ParenExpr && x->children.size() == 1) {
+            x = x->children[0].get();
+            continue;
+        }
+        if (x->kind == NodeKind::UnaryOp && x->punct_id == PunctuatorId::Amp
+            && x->children.size() == 1) {
+            x = x->children[0].get();
+            continue;
+        }
+        break;
+    }
+    if (!x) return nullptr;
+    if (x->kind == NodeKind::NameRef || x->kind == NodeKind::TemplateId
+        || x->kind == NodeKind::QualifiedName) {
+        return x;
+    }
+    return nullptr;
+}
+
+bool is_function_like(const Declaration* d) {
+    if (!d) return false;
+    if (d->template_decl_node) {
+        const Node* w = template_wrapped_decl(*d->template_decl_node);
+        return w && (w->kind == NodeKind::FuncDef
+                     || w->kind == NodeKind::FuncDecl);
+    }
+    return d->kind == DeclKind::Function && d->ast_node
+        && (d->ast_node->kind == NodeKind::FuncDef
+            || d->ast_node->kind == NodeKind::FuncDecl);
+}
+
+}  // namespace w73_over_over
+
+// Select by target and PIN. `operand` is the expression (`&f<int>`,
+// `twice`, `(g)`); `target_type` any spelling of a pointer / reference
+// to function, or a function type. Returns true when it pinned
+// something new.
+// The core. `registry == nullptr` is the PROBE: answers whether the
+// set has a viable member for the target without instantiating (the
+// returned Declaration is then the template, not a specialisation).
+// `*applies` (optional) is set when the operand is a function-name set
+// this rule owns — one that contains a function template, or more
+// than one function.
+const Declaration* select_by_target_core(SymbolTable& st,
+                                         InstanceRegistry* registry,
+                                         Diagnostics* diagnostics,
+                                         Node* x, const Node& target_type,
+                                         const Scope* target_scope,
+                                         const Scope* name_scope,
+                                         bool* applies,
+                                         bool* ambiguous = nullptr) {
+    using namespace w73_over_over;
+    if (applies) *applies = false;
+    if (!x) return nullptr;
+    // TWO scopes (w73 r2). The TARGET type is spelled where it was
+    // declared — a parameter in its callee's scope — while the operand
+    // NAMES the overload set visible at the point of use ([over.over]/1:
+    // "the set of functions named"): a callee namespace's own set of
+    // the same name is not the argument's set.
+    const Node* ft = target_function_type(&target_type, st, target_scope,
+                                          registry);
+    if (!ft && name_scope != target_scope) {
+        ft = target_function_type(&target_type, st, name_scope, registry);
+    }
+    if (!ft) return nullptr;
+    // The name, the explicit arguments, the set.
+    const Node* explicit_args = explicit_template_args_of(*x);
+    Node* name = x;
+    if (x->kind == NodeKind::TemplateId) {
+        if (x->children.empty() || !x->children[0]) return nullptr;
+        name = x->children[0].get();
+    }
+    LookupRequest req;
+    if (name->kind == NodeKind::NameRef) {
+        req.path = {name->text};
+    } else if (name->kind == NodeKind::QualifiedName) {
+        for (const auto& c : name->children) {
+            if (!c || c->kind != NodeKind::NameRef) return nullptr;
+            req.path.push_back(c->text);
+        }
+    } else {
+        return nullptr;
+    }
+    req.from_scope =
+        const_cast<Scope*>(name_scope ? name_scope : &st.root());
+    req.kind = LookupKind::Ordinary;
+    req.tu = name->tu_index;
+    LookupResult res = lookup(st, req);
+    std::vector<const Declaration*> cands;
+    bool any_template = false;
+    for (const Declaration* d : res.candidates) {
+        if (!is_function_like(d)) {
+            // A variable, a type, a member — not a function name.
+            return nullptr;
+        }
+        if (d->is_specialization) continue;
+        if (std::find(cands.begin(), cands.end(), d) != cands.end()) continue;
+        if (d->template_decl_node) any_template = true;
+        cands.push_back(d);
+    }
+    if (cands.empty()) return nullptr;
+    // A lone non-template with no explicit arguments already decays
+    // ([conv.func]); a non-template set is the IR's #690 route. Only a
+    // set this phase must DEDUCE into is ours — plus a mixed set, where
+    // [over.over]/4 decides.
+    if (!any_template && cands.size() < 2) {
+        // w73 r2 — the PROBE also owns a lone non-template whose
+        // signature IS the target after alias reduction ([over.over]/1's
+        // simplest case: `tab` at `basic_ostream& (*)(basic_ostream&)`
+        // spelled through an alias, which the type-based ranking does
+        // not see through). A mismatch stays with ordinary ranking —
+        // the probe never rejects a lone function (a conversion the
+        // structural compare misses must not turn viable into not).
+        if (registry || explicit_args || cands.empty()
+            || cands.front()->template_decl_node
+            || !cands.front()->ast_node
+            // A `noexcept` function at a potentially-throwing target is
+            // the [conv.fctptr] conversion, not the identity — ranked by
+            // the type-based path, which already orders it below an
+            // exact `noexcept` candidate (overload_fn_ptr_noexcept).
+            || cands.front()->ast_node->is_noexcept != ft->is_noexcept
+            || !signature_is(*cands.front()->ast_node, *ft, st)) {
+            return nullptr;
+        }
+        if (applies) *applies = true;
+        return cands.front();
+    }
+    if (applies) *applies = true;
+    std::vector<const Declaration*> plain, specs, spec_tpl;
+    for (const Declaration* d : cands) {
+        if (!d->template_decl_node) {
+            if (explicit_args) continue;  // f<…> names templates only
+            if (signature_is(*d->ast_node, *ft, st)) plain.push_back(d);
+            continue;
+        }
+        if (const Declaration* inst = deduce_from_target(
+                *d, explicit_args, ft, st, registry, diagnostics)) {
+            // The probe (no registry) gets the TEMPLATE back; it is
+            // ordered below exactly like the pick, so a set that is
+            // ambiguous for THIS target is not viable here (w73 r2,
+            // [over.over]/4) instead of reading the first deduction.
+            if (std::find(specs.begin(), specs.end(), inst) == specs.end()) {
+                specs.push_back(inst);
+                spec_tpl.push_back(d);
+            }
+        }
+    }
+    const Declaration* pick = nullptr;
+    if (!registry && !plain.empty()) {
+        // The same [over.over]/4 as the pick below: two distinct
+        // entities of one signature tie.
+        for (const Declaration* d : plain) {
+            if (d != plain.front()
+                && d->owning_scope != plain.front()->owning_scope) {
+                return nullptr;
+            }
+        }
+        return plain.front();
+    }
+    if (!plain.empty()) {
+        // [over.over]/4. Redeclarations of one function collapse; two
+        // distinct entities stay ambiguous.
+        pick = plain.front();
+        for (const Declaration* d : plain) {
+            if (d->ast_node && d->ast_node->kind == NodeKind::FuncDef)
+                pick = d;
+        }
+        for (const Declaration* d : plain) {
+            if (d != pick && d->owning_scope != pick->owning_scope) {
+                return nullptr;
+            }
+        }
+    } else if (specs.size() == 1) {
+        pick = specs.front();
+    } else if (specs.size() > 1) {
+        // [temp.func.order]: a unique most specialised template.
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            bool best = true;
+            for (std::size_t j = 0; j < specs.size() && best; ++j) {
+                if (i == j) continue;
+                if (!is_more_specialized(*spec_tpl[i]->template_decl_node,
+                                         *spec_tpl[j]->template_decl_node)) {
+                    best = false;
+                }
+            }
+            if (best) { pick = specs[i]; break; }
+        }
+        if (!pick && ambiguous) *ambiguous = true;
+    }
+    return pick;
+}
+
+bool select_function_by_target(SymbolTable& st, InstanceRegistry& registry,
+                               Diagnostics& diagnostics, Node& operand,
+                               const Node& target_type,
+                               const Scope* target_scope,
+                               const Scope* name_scope) {
+    Node* x = w73_over_over::function_name_operand(operand);
+    if (!x) return false;
+    bool ambiguous = false;
+    const Declaration* pick = select_by_target_core(
+        st, &registry, &diagnostics, x, target_type, target_scope,
+        name_scope, nullptr, &ambiguous);
+    if (!pick && ambiguous && g_record_unviable
+        && g_template_body_depth == 0) {
+        // [over.over]/4 — two or more specialisations and no unique
+        // most specialised template: ill-formed, never a pick. Recorded
+        // like a non-viable call, so it is reported only once the
+        // resolve fixpoint has converged (`report_unviable_calls`).
+        UnviableCall rec;
+        rec.loc.line = static_cast<std::uint32_t>(x->start_loc.line);
+        rec.loc.column = static_cast<std::uint32_t>(x->start_loc.column);
+        const Node* nm = x->kind == NodeKind::TemplateId
+            ? x->children[0].get() : x;
+        std::string text = nm && nm->kind == NodeKind::QualifiedName
+                               && !nm->children.empty()
+                               && nm->children.back()
+            ? std::string(nm->children.back()->text)
+            : std::string(nm ? nm->text : std::string_view{});
+        rec.message = "address of overloaded function '" + text
+                      + "' is ambiguous";
+        g_unviable_calls.push_back(std::move(rec));
+    }
+    if (!pick) return false;
+    bool changed = x->resolved_decl != pick;
+    x->resolved_decl = pick;
+    if (x->kind == NodeKind::TemplateId && x->children[0]
+        && x->children[0]->kind == NodeKind::NameRef) {
+        x->children[0]->resolved_decl = pick;
+    }
+    if (x->kind == NodeKind::QualifiedName && !x->children.empty()
+        && x->children.back()) {
+        x->children.back()->resolved_decl = pick;
+    }
+    if (changed) ++resolve_overloads_change_count;
+    return changed;
+}
+
+// w73 — [over.match.funcs] + [over.over]/1: an argument that names an
+// overload set containing a function TEMPLATE (or several functions)
+// has no type of its own; at a parameter of pointer / reference to
+// function type its conversion is the identity when the set has a
+// member for that target, and it is not viable otherwise. Returns
+// kRankExact / kRankIncompat, or kRankNotASet (-2) when the rule does
+// not apply and ordinary ranking decides.
+int rank_function_set_argument(const Node& arg, const Node& param_type,
+                               SymbolTable& st, const Scope* param_scope,
+                               const Scope* call_scope) {
+    Node* x = w73_over_over::function_name_operand(const_cast<Node&>(arg));
+    if (!x) return -2;
+    bool applies = false;
+    const Declaration* d = select_by_target_core(
+        st, nullptr, nullptr, x, param_type, param_scope, call_scope,
+        &applies);
+    if (!applies) return -2;
+    return d ? kRankExact : kRankIncompat;
+}
+
+// w73 — [temp.arg.explicit]/4 with NO target: a template-id whose
+// explicit arguments (plus defaults, plus empty trailing packs where
+// `allow_empty_pack`) identify a single function template
+// specialisation is an lvalue for that specialisation — its type is
+// the specialisation's, so an argument `print<int>` at a DEDUCED
+// parameter (`std::for_each`'s `F`) deduces `void (*)(int)`, and
+// `auto p = &f<int>;` is `int (*)(int)` with the pack empty.
+bool pin_single_specialization(SymbolTable& st, InstanceRegistry& registry,
+                               Diagnostics& diagnostics, Node& operand,
+                               const Scope* scope, bool allow_empty_pack) {
+    using namespace w73_over_over;
+    Node* x = function_name_operand(operand);
+    if (!x || x->kind != NodeKind::TemplateId) return false;
+    const Node* explicit_args = explicit_template_args_of(*x);
+    if (!explicit_args || x->children.empty() || !x->children[0]) {
+        return false;
+    }
+    // Already a specialisation: nothing to identify.
+    if (x->resolved_decl && !x->resolved_decl->template_decl_node
+        && x->resolved_decl->kind == DeclKind::Function) {
+        return false;
+    }
+    const Node* name = x->children[0].get();
+    LookupRequest req;
+    if (name->kind == NodeKind::NameRef) {
+        req.path = {name->text};
+    } else if (name->kind == NodeKind::QualifiedName) {
+        for (const auto& c : name->children) {
+            if (!c || c->kind != NodeKind::NameRef) return false;
+            req.path.push_back(c->text);
+        }
+    } else {
+        return false;
+    }
+    req.from_scope = const_cast<Scope*>(scope ? scope : &st.root());
+    req.kind = LookupKind::Ordinary;
+    req.tu = name->tu_index;
+    LookupResult res = lookup(st, req);
+    const Declaration* pick = nullptr;
+    for (const Declaration* d : res.candidates) {
+        if (!is_function_like(d)) return false;
+        if (!d->template_decl_node || d->is_specialization) continue;
+        const Declaration* inst = deduce_from_target(
+            *d, explicit_args, nullptr, st, &registry, &diagnostics,
+            allow_empty_pack);
+        if (!inst) continue;
+        if (pick && pick != inst) return false;  // not a single one
+        pick = inst;
+    }
+    if (!pick) return false;
+    const bool changed = x->resolved_decl != pick;
+    x->resolved_decl = pick;
+    if (x->children[0]->kind == NodeKind::NameRef) {
+        x->children[0]->resolved_decl = pick;
+    }
+    if (changed) ++resolve_overloads_change_count;
+    return changed;
+}
+
+// w73 — the contexts that supply an [over.over] target.
+void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
+                            Diagnostics& diagnostics, Node& node,
+                            const Scope* here) {
+    if (node.kind == NodeKind::VarDecl && node.children.size() >= 3
+        && node.children[0] && node.children[2]) {
+        select_function_by_target(st, registry, diagnostics,
+                                  *node.children[2], *node.children[0],
+                                  here, here);
+        return;
+    }
+    // `return e;` copy-initialises the result object of the function's
+    // declared return type ([stmt.return]/2). Visited from the FuncDef
+    // (post-order: the body is already resolved), not descending into a
+    // nested lambda or local class, whose returns have their own type.
+    if (node.kind == NodeKind::FuncDef && node.children.size() >= 4
+        && node.children[0]) {
+        const Node& ret_t = *node.children[0];
+        if (!w73_over_over::target_function_type(&ret_t, st, here,
+                                                 &registry)) {
+            return;
+        }
+        const Scope* body_scope = here;
+        std::vector<Node*> work;
+        for (std::size_t i = 3; i < node.children.size(); ++i) {
+            if (node.children[i]) work.push_back(node.children[i].get());
+        }
+        while (!work.empty()) {
+            Node* n = work.back();
+            work.pop_back();
+            if (n->kind == NodeKind::LambdaExpr
+                || n->kind == NodeKind::ClassDecl
+                || n->kind == NodeKind::FuncDef) {
+                continue;
+            }
+            if (n->kind == NodeKind::ReturnStmt && !n->children.empty()
+                && n->children[0]) {
+                if (const Scope* s = st.scope_for(n)) body_scope = s;
+                select_function_by_target(st, registry, diagnostics,
+                                          *n->children[0], ret_t,
+                                          here, body_scope);
+                continue;
+            }
+            for (auto& c : n->children) {
+                if (c) work.push_back(c.get());
+            }
+        }
+        return;
+    }
+    // A default argument initialises its parameter ([dcl.fct.default]).
+    if (node.kind == NodeKind::ParamDecl && node.children.size() >= 3
+        && node.children[0] && node.children.back()) {
+        select_function_by_target(st, registry, diagnostics,
+                                  *node.children.back(), *node.children[0],
+                                  here, here);
+        return;
+    }
+    // [over.over]/1 — the target of an explicit type conversion
+    // (`static_cast<T>(e)` and the cast notation `(T)e`, one kind).
+    if (node.kind == NodeKind::NamedCast && node.children.size() >= 2
+        && node.children[0]
+        && node.children[1]) {
+        select_function_by_target(st, registry, diagnostics,
+                                  *node.children[1], *node.children[0],
+                                  here, here);
+        return;
+    }
+    if (node.kind == NodeKind::BinaryOp && node.children.size() == 2
+        && node.punct_id == PunctuatorId::Assign && node.children[1]
+        && w73_over_over::function_name_operand(*node.children[1])) {
+        if (NodePtr lt = infer_type(*node.children[0], st, here)) {
+            select_function_by_target(st, registry, diagnostics,
+                                      *node.children[1], *lt, here, here);
+        }
+        return;
+    }
+    if (node.kind == NodeKind::BinaryOp && node.children.size() == 2
+        && node.resolved_decl && node.resolved_decl->ast_node
+        && !node.is_reversed_operands) {
+        // An overloaded operator: a member takes the right operand as
+        // its one parameter, a free function both operands in order.
+        const Node& fd = *node.resolved_decl->ast_node;
+        if ((fd.kind != NodeKind::FuncDef && fd.kind != NodeKind::FuncDecl)
+            || fd.children.size() < 3 || !fd.children[2]
+            || fd.children[2]->kind != NodeKind::ParamList) {
+            return;
+        }
+        std::vector<const Node*> ptypes;
+        for (const auto& pd : fd.children[2]->children) {
+            if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+            if (pd->children.empty()) return;
+            ptypes.push_back(pd->children[0].get());
+        }
+        // The parameter types are spelled in the operator's own scope;
+        // the operand names its set at the use (w73 r2).
+        const Scope* callee_scope = node.resolved_decl->owning_scope
+            ? node.resolved_decl->owning_scope : here;
+        const std::size_t first = ptypes.size() == 1 ? 1 : 0;
+        for (std::size_t i = 0; i < ptypes.size() && first + i < 2; ++i) {
+            Node* opnd = node.children[first + i].get();
+            if (!opnd || !ptypes[i]
+                || !w73_over_over::function_name_operand(*opnd)) {
+                continue;
+            }
+            select_function_by_target(st, registry, diagnostics, *opnd,
+                                      *ptypes[i], callee_scope, here);
+        }
+        return;
+    }
+    if (node.kind == NodeKind::CallExpr && node.children.size() >= 2
+        && node.children[1]
+        && node.children[1]->kind == NodeKind::ArgList) {
+        const Declaration* d = node.resolved_decl;
+        if (!d || !d->ast_node) return;
+        const Node& fd = *d->ast_node;
+        if ((fd.kind != NodeKind::FuncDef && fd.kind != NodeKind::FuncDecl)
+            || fd.children.size() < 3 || !fd.children[2]
+            || fd.children[2]->kind != NodeKind::ParamList) {
+            return;
+        }
+        // A member call's receiver is not in the ArgList.
+        const Node& pl = *fd.children[2];
+        std::vector<const Node*> ptypes;
+        for (const auto& pd : pl.children) {
+            if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+            if (pd->is_pack || pd->children.empty()) break;
+            ptypes.push_back(pd->children[0].get());
+        }
+        // As for an operator: the target through the callee's scope,
+        // the argument's name through the call site's (w73 r2).
+        const Scope* callee_scope = d->owning_scope ? d->owning_scope : here;
+        Node& args = *node.children[1];
+        for (std::size_t i = 0; i < args.children.size() && i < ptypes.size();
+             ++i) {
+            if (!args.children[i] || !ptypes[i]) continue;
+            if (!w73_over_over::function_name_operand(*args.children[i]))
+                continue;
+            select_function_by_target(st, registry, diagnostics,
+                                      *args.children[i], *ptypes[i],
+                                      callee_scope, here);
+        }
+    }
+}
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -8879,6 +9737,18 @@ void walk(SymbolTable& st,
         resolve_udl(st, node, here);
     }
 
+    // w73 — an argument template-id that identifies ONE specialisation
+    // has that specialisation's type before the call is ranked.
+    if (node.kind == NodeKind::CallExpr && node.children.size() >= 2
+        && node.children[1]
+        && node.children[1]->kind == NodeKind::ArgList) {
+        for (auto& a : node.children[1]->children) {
+            if (a) {
+                pin_single_specialization(st, registry, diagnostics, *a,
+                                          here, /*allow_empty_pack=*/false);
+            }
+        }
+    }
     if (node.kind == NodeKind::CallExpr && node.children.size() >= 2) {
         Node& callee = *node.children[0];
         const Node& args = *node.children[1];
@@ -8965,6 +9835,10 @@ void walk(SymbolTable& st,
         // like `new H<T>`).
         maybe_instantiate_template_ctor(st, registry, diagnostics, node, here);
     }
+    // w73 — [over.over] targets: an initialiser, an argument at a
+    // function-pointer parameter of the selected callee, the right
+    // operand of an assignment to a function pointer.
+    select_by_target_sites(st, registry, diagnostics, node, here);
 }
 
 // Yield the param-type slot at position `i` from a ctor/method

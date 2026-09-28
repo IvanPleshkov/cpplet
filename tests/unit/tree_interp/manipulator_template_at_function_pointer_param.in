@@ -1,0 +1,31 @@
+// #1342 / #1515 — the `os << std::endl` shape without std/: a member
+// `operator<<` taking a function pointer receives a function TEMPLATE
+// (explicit args, a bare name deduced from the parameter, a bare name
+// completed by a default template argument) and a plain function. The
+// argument's conversion is [over.over] against the parameter of each
+// candidate ([over.match.funcs]); the `int` overload stays viable for
+// `o << 1`. The parameter is spelled through an alias (#1138: the
+// named declarator `OS& (*pf)(OS&)` does not parse yet). Returns 42;
+// failures from 50 upward.
+struct OS {
+    int n = 0;
+    using M = OS& (*)(OS&);
+    OS& operator<<(M pf) { return pf(*this); }
+    OS& operator<<(int x) { n += x; return *this; }
+};
+template <class C> OS& endl_t(OS& o) { o.n += 100; return o; }
+template <class C = char> OS& endl_d(OS& o) { o.n += 10000; return o; }
+template <class S> S& endl_s(S& o) { o.n += 100000; return o; }
+OS& plain(OS& o) { o.n += 1000; return o; }
+int main() {
+    OS o;
+    o << 1 << endl_t<char>;
+    if (o.n != 101) return 50;
+    o << plain;
+    if (o.n != 1101) return 51;
+    o << endl_d;
+    if (o.n != 11101) return 52;
+    o << endl_s << 2;
+    if (o.n != 111103) return 53;
+    return 42;
+}

@@ -1,0 +1,12 @@
+// [over.over]/4 + [temp.func.order] — both function templates deduce
+// from the target `int (*)(int, int)` (`a<int>` twice), and neither is
+// more specialised than the other, so the address is AMBIGUOUS
+// (clang: "address of overloaded function 'a' does not match required
+// type"). Never a pick: the golden is the diagnostic, the program
+// never runs.
+template <class T> int a(T, int) { return 1; }
+template <class T> int a(int, T) { return 2; }
+int main() {
+    int (*p)(int, int) = a;
+    return p(1, 1) == 1 ? 42 : 50;
+}

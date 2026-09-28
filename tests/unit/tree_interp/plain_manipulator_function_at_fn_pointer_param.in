@@ -1,0 +1,38 @@
+// [over.over]/1's simplest case: a lone NON-template function at a
+// function-pointer parameter spelled through an alias. The member
+// `operator<<(M)` must accept `tab`; before w73 r2 no operator was
+// viable and `s << tab` became a built-in shift on a class (silent).
+namespace N {
+  struct OS {
+    int n = 0;
+    using M = OS& (*)(OS&);
+    OS& operator<<(M f) { return f(*this); }
+    OS& operator<<(int v) { n = n * 10 + v; return *this; }
+  };
+  struct P { int n = 0; };
+  using PF = P& (*)(P&);  // a named `P& (*f)(P&)` declarator: #1138
+  P& operator<<(P& p, PF f) { return f(p); }
+  P& operator<<(P& p, int v) { p.n = p.n * 10 + v; return p; }
+}
+N::OS& tab(N::OS& o) { o.n = o.n * 10 + 9; return o; }
+N::P& bump(N::P& p) { p.n += 100; return p; }
+// ADL operator in N, alias parameter, one global manipulator.
+namespace M2 {
+  struct OS { int n = 0; };
+  using F = OS& (*)(OS&);
+  OS& h(OS& o, int) { return o; }
+  OS& operator<<(OS& o, F f) { return f(o); }
+}
+M2::OS& h(M2::OS& o) { o.n += 42; return o; }
+int main() {
+  N::OS s;
+  s << 1 << tab << 2;
+  if (s.n != 192) return 50;
+  N::P p;
+  p << 3 << bump;
+  if (p.n != 103) return 51;
+  M2::OS o;
+  o << h;
+  if (o.n != 42) return 52;
+  return 42;
+}

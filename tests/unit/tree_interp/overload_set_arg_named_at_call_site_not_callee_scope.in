@@ -1,0 +1,33 @@
+// [over.over]/1 — the overload set an argument names is the one visible
+// AT THE CALL SITE; the target type is the parameter's, spelled in the
+// callee's scope. A callee namespace with its OWN set of the same name
+// (no member for the target) must not make the candidate non-viable
+// (w73 r2 — the round-1 probe looked the argument up in the callee's
+// scope and trapped "call target unresolved").
+namespace N {
+  struct T {};
+  int h(double) { return 1; }
+  int h(char) { return 2; }
+  template<class U> int g(U*) { return 1; }
+  using FP = int (*)(int);
+  int k(T, FP f) { return f(0); }
+  int m(T, int (*f)(int)) { return f(1); }
+  int m(T, const char*) { return 3; }
+  int q(T, int (*f)(int)) { return f(2); }
+}
+int h(int x) { return 40 + x; }
+int g(int x) { return 40 + x; }
+// A second, discarded candidate with a set that is ambiguous for ITS
+// target only ([over.over]/4): the probe orders the set like the pick.
+template<class T> int a(T, int) { return 1; }
+template<class T> int a(int, T) { return 2; }
+double a(double x) { return x; }
+int kk(int (*)(int, int)) { return 1; }
+int kk(double (*f)(double)) { return (int)f(42.0); }
+int main() {
+  if (k(N::T{}, h) != 40) return 50;   // single callee, N has an h set
+  if (m(N::T{}, h) != 41) return 51;   // overloaded callee
+  if (q(N::T{}, g) != 42) return 52;   // N's g is a template
+  if (kk(a) != 42) return 53;          // ambiguous only for the loser
+  return 42;
+}

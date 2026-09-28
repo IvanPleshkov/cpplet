@@ -1,0 +1,31 @@
+// #1342 / #1515 — the manipulator function TEMPLATES `std::endl`,
+// `std::ends`, `std::flush` inserted into a real `basic_ostream`
+// (`std::ostringstream`): `os << std::endl` selects the member
+// `operator<<(basic_ostream& (*)(basic_ostream&))` and the argument
+// is the specialisation `endl<char, char_traits<char>>` deduced from
+// that parameter's type ([over.over], [temp.deduct.funcaddr]). Also a
+// user manipulator template and the explicit `std::endl<char>`.
+// Returns 42; failures from 50 upward.
+#include <sstream>
+#include <string>
+template <class C, class T>
+std::basic_ostream<C, T>& star(std::basic_ostream<C, T>& os) {
+    os.put('*');
+    return os;
+}
+int main() {
+    std::ostringstream os;
+    os << 1 << std::endl;
+    if (os.str() != "1\n") return 50;
+    os << std::ends;
+    if (os.str().size() != 3 || os.str()[2] != '\0') return 51;
+    os << std::flush << 2 << std::endl;
+    if (os.str().size() != 5) return 52;
+    std::ostringstream o2;
+    o2 << "a" << std::endl<char, std::char_traits<char>> << "b";
+    if (o2.str() != "a\nb") return 53;
+    std::ostringstream o3;
+    o3 << 7 << star << 8;
+    if (o3.str() != "7*8") return 54;
+    return 42;
+}

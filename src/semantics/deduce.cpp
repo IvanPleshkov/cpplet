@@ -2755,6 +2755,18 @@ NodePtr infer_type(const Node& expr,
             return t;
         }
         case NodeKind::TemplateId: {
+            // w73 — a template-id pinned to a FUNCTION template
+            // specialisation (overload.cpp `pin_single_specialization`
+            // / `select_function_by_target`, [temp.arg.explicit]/4 and
+            // [over.over]) is an lvalue of that function's type, not a
+            // type-id.
+            if (const Declaration* d = expr.resolved_decl) {
+                if (d->kind == DeclKind::Function && !d->template_decl_node) {
+                    if (NodePtr fnt = synth_function_type(*d, expr)) {
+                        return fnt;
+                    }
+                }
+            }
             // A TemplateId is already a type-shape node; deep-copy
             // so the caller's `owned_storage` retains lifetime.
             return deep_copy(expr);
