@@ -1,0 +1,62 @@
+// #1992 — [expr.cond]/4: `k ? s : "?"` with `std::string s` is a
+// std::string prvalue (the `const char*` arm converts through the
+// converting constructor; std::string does not convert to a pointer).
+// cpplet gave the conditional no type, so `os << (k ? s : "?")` found no
+// `operator<<` and was a built-in shift on the stream (cpplet's own
+// src/ir/dump.cpp prints `n.class_ref ? n.class_ref->name : "?"` so).
+#include <functional>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <type_traits>
+
+static int g(int x) { return x + 1; }
+static std::string ret(int k, const std::string& s) { return k ? s : "?"; }
+
+int main() {
+    int k = 1, z = 0;
+    std::string s = "ab";
+    const char* p = "cd";
+    {
+        std::ostringstream os;
+        os << 1 << (k ? s : "?") << 2 << (z ? s : "?");
+        if (os.str() != "1ab2?") return 50;
+    }
+    {
+        std::string r = k ? p : s;
+        if (r != "cd") return 51;
+        std::string r2 = z ? p : s;
+        if (r2 != "ab") return 52;
+        std::string r3 = k ? "a" : s;
+        if (r3 != "a") return 53;
+    }
+    {
+        auto x = z ? s : "x";
+        static_assert(std::is_same_v<decltype(x), std::string>);
+        if (x != "x") return 54;
+    }
+    {
+        std::string_view v = k ? p : std::string_view("zz");
+        if (v != "cd") return 55;
+    }
+    {
+        std::optional<int> o = k ? 5 : std::optional<int>{};
+        if (!o || *o != 5) return 56;
+        std::optional<int> o2 = k ? std::nullopt : std::optional<int>{3};
+        if (o2) return 57;
+    }
+    {
+        std::unique_ptr<int> u = z ? nullptr : std::make_unique<int>(1);
+        if (!u || *u != 1) return 58;
+        std::function<int(int)> f = z ? nullptr : std::function<int(int)>(g);
+        if (!f || f(1) != 2) return 59;
+    }
+    if (ret(1, s) != "ab" || ret(0, s) != "?") return 60;
+    {
+        std::string r = k ? (z ? s : "a") : "b";
+        if (r != "a") return 61;
+    }
+    return 42;
+}

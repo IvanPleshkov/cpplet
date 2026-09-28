@@ -1,0 +1,104 @@
+// #1992 — [expr.cond]/4: a conditional with ONE class-typed arm and one
+// NON-class arm that converts to it (a converting constructor) has the
+// CLASS type — a prvalue ([expr.cond]/6); when instead the class arm
+// converts to the scalar (a conversion function) and not back, the
+// SCALAR type. cpplet's `infer_type` answered null for both, so
+// `out << (k ? s : "?")` found no `operator<<` and was lowered as a
+// BUILT-IN shift on the stream object (cpplet's own src/ir/dump.cpp
+// `out << ' ' << (n.class_ref ? n.class_ref->name : "?")`).
+// Copies / conversions / destructions are counted against clang.
+
+static int conv = 0, copies = 0, moves = 0, dtors = 0;
+
+struct Str {
+    int len;
+    Str(const char* p) : len(0) { ++conv; while (p[len]) ++len; }
+    Str(const Str& o) : len(o.len) { ++copies; }
+    Str(Str&& o) : len(o.len) { ++moves; }
+    Str& operator=(const Str& o) { len = o.len; return *this; }
+    ~Str() { ++dtors; }
+};
+
+struct Out { int total = 0; };
+Out& operator<<(Out& o, const Str& s) { o.total += s.len * 10; return o; }
+Out& operator<<(Out& o, int i) { o.total += i; return o; }
+
+struct T { operator int() const { return 7; } };
+enum E { EA = 3, EB };
+struct SE { int v; SE(E e) : v(e * 10) {} };
+
+int take_ref(const Str& s) { return s.len; }
+int take_val(Str s) { return s.len; }
+Str ret(int k, const Str& s) { return k ? s : "?"; }
+
+int which(int) { return 1; }
+int which(const Str&) { return 2; }
+
+template <class U> int tlen(int k, const U& a) { return take_ref(k ? a : "tt"); }
+
+struct Holder {
+    int k = 0;
+    Str m = k ? Str("aa") : "nsdmi";
+};
+
+int main() {
+    int k = 1, z = 0;
+    {
+        Str s("ab");
+        Out o;
+        o << 1 << (k ? s : "?") << 2;          // 1 + 20 + 2
+        if (o.total != 23) return 50;
+        o << (z ? s : "????");                  // + 40
+        if (o.total != 63) return 51;
+    }
+    {
+        Str s("ab");
+        if (which(k ? s : "x") != 2) return 52;
+        if (which(z ? s : "xyz") != 2) return 53;
+        if (take_ref(z ? s : "xyz") != 3) return 54;
+        if (take_val(k ? s : "xyz") != 2) return 55;
+        if (ret(0, s).len != 1) return 56;
+        if (tlen(0, s) != 2) return 57;
+        Holder h;
+        if (h.m.len != 5) return 58;
+        Str n = k ? (z ? s : "a") : "bbb";
+        if (n.len != 1) return 59;
+    }
+    // Ownership: the chosen arm is ONE object in the destination.
+    conv = copies = moves = dtors = 0;
+    {
+        Str a("x");
+        Str r = k ? a : "yyy";                   // one copy of `a`
+        if (r.len != 1) return 60;
+    }
+    if (conv != 1 || copies != 1 || moves != 0 || dtors != 2) return 61;
+    conv = copies = moves = dtors = 0;
+    {
+        Str a("x");
+        Str r = z ? a : "yyy";                   // one conversion, no copy
+        if (r.len != 3) return 62;
+    }
+    if (conv != 2 || copies != 0 || moves != 0 || dtors != 2) return 63;
+    // The other direction: the class arm converts to the scalar.
+    {
+        int i = k ? T{} : 5;
+        if (i != 7) return 64;
+        long l = z ? T{} : 5;
+        if (l != 5) return 65;
+        if (which(k ? T{} : 5) != 1) return 66;
+    }
+    // An enum arm through `SE(E)`.
+    {
+        SE a = k ? EB : SE(EA);
+        if (a.v != 40) return 67;
+    }
+    // Two lvalues of ONE class stay an lvalue — no conversion, no copy.
+    conv = copies = moves = dtors = 0;
+    {
+        Str a("a"), b("bb");
+        (k ? a : b) = Str("ccc");
+        if (a.len != 3 || b.len != 2) return 68;
+    }
+    if (copies != 0) return 69;
+    return 42;
+}

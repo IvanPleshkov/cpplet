@@ -1,0 +1,21 @@
+// #1992 — [expr.cond]/4: `A` converts from int (a non-explicit
+// constructor) AND to int (a non-explicit conversion function), so both
+// implicit conversion sequences are formed and the conditional is
+// ill-formed ("conditional expression is ambiguous", clang). The
+// composite-type answer `infer_type` now gives a class-vs-scalar
+// conditional must NOT guess one direction here — with the conditional
+// as an operand of an overloaded `<<` and as an argument of an
+// overloaded function, overload resolution never gets to pick an
+// `A` or an `int` candidate for it; the lowering rejects it. Never runs.
+struct A { int v; A(int x) : v(x) {} operator int() const { return v; } };
+struct Out { int total = 0; };
+Out& operator<<(Out& o, const A& a) { o.total += 100 + a.v; return o; }
+Out& operator<<(Out& o, int i) { o.total += i; return o; }
+int which(int) { return 1; }
+int which(const A&) { return 2; }
+int main() {
+    int k = 1;
+    Out o;
+    o << (k ? A{2} : 1);
+    return which(k ? A{3} : 1) + 41;
+}

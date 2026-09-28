@@ -1,0 +1,3 @@
+<unknown>:20:18: error: conditional expression is ambiguous: 'A' can be converted to the other operand's type and vice versa
+<unknown>:19:11: error: conditional expression is ambiguous: 'A' can be converted to the other operand's type and vice versa
+<unknown>:20:18: error: conditional expression is ambiguous: 'A' can be converted to the other operand's type and vice versa

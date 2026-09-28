@@ -4356,6 +4356,21 @@ NodePtr infer_type(const Node& expr,
             NodePtr t = infer_type(*expr.children[1], st, scope, registry);
             NodePtr e = infer_type(*expr.children[2], st, scope, registry);
             if (!t || !e) return nullptr;
+            // #1992 — the arms' CONSTNESS, read before the prvalue peel
+            // below drops it: the [expr.cond]/4 class-arm leg further
+            // down asks whether a conversion FUNCTION is callable on the
+            // class arm, and a non-const member is not callable on a
+            // `const S` operand ([over.match.funcs]/4).
+            const auto top_is_const = [](const Node* v) {
+                while (v && v->kind == NodeKind::ReferenceType
+                       && !v->children.empty()) {
+                    v = v->children[0].get();
+                }
+                return v && v->kind == NodeKind::QualifiedType
+                       && v->keyword_id == KeywordId::Const;
+            };
+            const bool t_const = top_is_const(t.get());
+            const bool e_const = top_is_const(e.get());
             // An arithmetic conditional is a PRVALUE ([expr.cond]/7),
             // so the reference / cv wrappers an lvalue arm carries are
             // not part of its type — and `const int` has no rank. Peel
@@ -4521,6 +4536,99 @@ NodePtr infer_type(const Node& expr,
             };
             if (is_null_sentinel(t.get()) && is_pointerish(e.get())) return e;
             if (is_null_sentinel(e.get()) && is_pointerish(t.get())) return t;
+            // #1992 — [expr.cond]/4: exactly ONE arm has class type and
+            // the other a provably NON-class type (arithmetic, `bool`,
+            // `nullptr_t`, a pointer, a pointer-to-member, an enum). An
+            // implicit conversion sequence is formed from each operand
+            // to the type the other has after the lvalue-to-rvalue /
+            // array-to-pointer conversions ([expr.cond]/4.3.3); exactly
+            // one direction viable makes THAT the conditional's type
+            // (a prvalue, [expr.cond]/6), both or neither is ill-formed.
+            // `os << (c ? s : "?")` with a `std::string s` found no
+            // `operator<<` without this — the conditional had no type,
+            // so it was lowered as a BUILT-IN shift of the stream.
+            // The ONE question asked both ways is `user_conversion_exists`
+            // (overload.cpp, the #1939 `is_convertible` leg): a
+            // non-explicit converting constructor of the class for the
+            // scalar source, or the one best non-explicit conversion
+            // function of the class whose result standard-converts to
+            // the scalar. It is one-sided (false for a shape it cannot
+            // read), so "exactly one true" can at worst type an
+            // ill-formed conditional that the lowering's own
+            // [expr.cond]/4.3 probe (lower_expr.cpp) rejects loudly;
+            // both true answers null — never a guess.
+            {
+                const auto provably_non_class = [&](const Node& ty) {
+                    switch (ty.kind) {
+                        case NodeKind::BuiltinType:
+                            return ty.keyword_id != KeywordId::Void;
+                        case NodeKind::PointerType:
+                        case NodeKind::MemberPointerType:
+                            return true;
+                        default:
+                            break;
+                    }
+                    const Node* peeled =
+                        strip_wrappers_and_aliases(&ty, st, scope, registry);
+                    if (!peeled) return false;
+                    if (peeled->kind == NodeKind::BuiltinType) {
+                        return peeled->keyword_id != KeywordId::Void;
+                    }
+                    if (peeled->kind == NodeKind::PointerType
+                        || peeled->kind == NodeKind::MemberPointerType) {
+                        return true;
+                    }
+                    if ((peeled->kind == NodeKind::NameRef
+                         || peeled->kind == NodeKind::QualifiedName)
+                        && peeled->resolved_decl
+                        && peeled->resolved_decl->ast_node
+                        && peeled->resolved_decl->ast_node->kind
+                               == NodeKind::EnumDecl) {
+                        return true;
+                    }
+                    return false;
+                };
+                const auto class_decl_of =
+                    [&](const Node& ty) -> const Declaration* {
+                    if (ty.kind == NodeKind::BuiltinType
+                        || ty.kind == NodeKind::PointerType
+                        || ty.kind == NodeKind::MemberPointerType) {
+                        return nullptr;
+                    }
+                    const Declaration* d =
+                        resolve_class_decl_for_type(&ty, st, scope, registry);
+                    if (!d || d->kind != DeclKind::Type || !d->ast_node
+                        || d->ast_node->kind != NodeKind::ClassDecl) {
+                        return nullptr;
+                    }
+                    return d;
+                };
+                const Declaration* tc = class_decl_of(*t);
+                const Declaration* ec = tc ? nullptr : class_decl_of(*e);
+                const bool t_is_cls = tc && provably_non_class(*e);
+                const bool e_is_cls = ec && provably_non_class(*t);
+                if (t_is_cls || e_is_cls) {
+                    const Declaration* cd = t_is_cls ? tc : ec;
+                    const Node& cls_ty = t_is_cls ? *t : *e;
+                    const Node& oth_ty = t_is_cls ? *e : *t;
+                    const Node& cls_ex = *expr.children[t_is_cls ? 1 : 2];
+                    const Node& oth_ex = *expr.children[t_is_cls ? 2 : 1];
+                    const bool cls_const = t_is_cls ? t_const : e_const;
+                    const bool oth_const = t_is_cls ? e_const : t_const;
+                    const bool oth_lv = oth_ex.kind != NodeKind::StringLit
+                        && value_category::is_lvalue_expr_shape(oth_ex);
+                    const bool to_class = user_conversion_exists(
+                        oth_ty, nullptr, cls_ty, cd, st, scope,
+                        oth_lv, oth_const, /*to_lvalue_ref=*/false);
+                    const bool to_other = user_conversion_exists(
+                        cls_ty, cd, oth_ty, nullptr, st, scope,
+                        value_category::is_lvalue_expr_shape(cls_ex),
+                        cls_const, /*to_lvalue_ref=*/false);
+                    if (to_class == to_other) return nullptr;
+                    return to_class ? (t_is_cls ? std::move(t) : std::move(e))
+                                    : (t_is_cls ? std::move(e) : std::move(t));
+                }
+            }
             // Otherwise the usual arithmetic conversions decide, on the
             // one shared ladder. Anything they do not cover
             // ([expr.cond]/4-6 — class conversions, the rest of the
