@@ -97,14 +97,23 @@ public:
     long _write(const char_type* buf, long len) {
         return handle_ ? __cpplet_fs_file_write(handle_, buf, len) : -1;
     }
+    // The host file position runs AHEAD of the stream by the unread
+    // characters of the get window (`underflow` fills it, the
+    // `basic_istream` extractors leave the delimiter there): a relative
+    // seek and `_tell` subtract them, a seek discards the window, and
+    // the stream is not at end-of-file while the window holds a char.
     long _seek(long offset, int whence) {
+        if (whence == 1) offset -= static_cast<long>(this->egptr() - this->gptr());
+        this->setg(nullptr, nullptr, nullptr);
         return handle_ ? __cpplet_fs_file_seek(handle_, offset, whence) : -1;
     }
     long _tell() const {
-        return handle_ ? __cpplet_fs_file_tell(handle_) : -1;
+        if (handle_ == 0) return -1;
+        long p = __cpplet_fs_file_tell(handle_);
+        return p < 0 ? p : p - static_cast<long>(this->egptr() - this->gptr());
     }
     bool _eof() const {
-        return handle_ == 0 || __cpplet_fs_file_eof(handle_) != 0;
+        return handle_ == 0 || (this->gptr() == this->egptr() && __cpplet_fs_file_eof(handle_) != 0);
     }
     void _flush() { if (handle_) __cpplet_fs_file_flush(handle_); }
 
@@ -133,6 +142,20 @@ protected:
     int sync() override {
         _flush();
         return 0;
+    }
+    // [filebuf.virtuals]/11-15 — through the host file position (what
+    // `basic_istream::tellg` / `seekg` and `basic_ostream::tellp` /
+    // `seekp` reach); a closed file or a failed seek answers -1.
+    pos_type seekoff(off_type off, ios_base::seekdir way,
+                     ios_base::openmode = ios_base::in | ios_base::out) override {
+        if (handle_ == 0) return pos_type(off_type(-1));
+        int w = (way == ios_base::cur) ? 1 : (way == ios_base::end) ? 2 : 0;
+        if (_seek(static_cast<long>(off), w) < 0) return pos_type(off_type(-1));
+        long p = _tell();
+        return p < 0 ? pos_type(off_type(-1)) : pos_type(static_cast<off_type>(p));
+    }
+    pos_type seekpos(pos_type sp, ios_base::openmode which = ios_base::in | ios_base::out) override {
+        return seekoff(off_type(sp), ios_base::beg, which);
     }
 
 private:
@@ -196,16 +219,15 @@ public:
     }
     void close() { buf_.close(); }
 
-    // Direct byte-level reads. The formatted `>>` chain through
-    // `basic_istream` stays unimplemented (Placeholder); these
-    // routes give callers a working byte-IO API in the meantime.
-    long read(char_type* buf, long n) { return buf_._read(buf, n); }
-    int_type get() {
-        char_type c;
-        long n = buf_._read(&c, 1);
-        if (n <= 0) return Traits::eof();
-        return Traits::to_int_type(c);
-    }
+    // Direct byte-level reads — NOT the standard's: [ifstream] has no
+    // `read` / `get` / `eof` / `tellg` / `seekg` of its own, these HIDE
+    // `basic_istream`'s (a `long` count instead of `gcount()`, `get(c)`
+    // not callable on an ifstream). Since w71 they go through the same
+    // get window as the `basic_istream` extractors, so the two can be
+    // mixed; removing them (and rewriting tests/std/filesystem/fstream.in
+    // to the standard members) is the remaining step.
+    long read(char_type* buf, long n) { return static_cast<long>(buf_.sgetn(buf, n)); }
+    int_type get() { return buf_.sbumpc(); }
     bool eof() const { return buf_._eof(); }
     long tellg() { return buf_._tell(); }
     basic_ifstream& seekg(long off, ios_base::seekdir dir = ios_base::beg) {
@@ -329,14 +351,9 @@ public:
     }
     void close() { buf_.close(); }
 
-    long read(char_type* buf, long n) { return buf_._read(buf, n); }
+    long read(char_type* buf, long n) { return static_cast<long>(buf_.sgetn(buf, n)); }
     long write(const char_type* buf, long n) { return buf_._write(buf, n); }
-    int_type get() {
-        char_type c;
-        long n = buf_._read(&c, 1);
-        if (n <= 0) return Traits::eof();
-        return Traits::to_int_type(c);
-    }
+    int_type get() { return buf_.sbumpc(); }
     basic_fstream& put(char_type c) { buf_._write(&c, 1); return *this; }
     basic_fstream& flush() { buf_._flush(); return *this; }
     bool eof() const { return buf_._eof(); }

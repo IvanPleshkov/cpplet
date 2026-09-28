@@ -4,6 +4,8 @@
 
 #include "ios"
 #include "streambuf"
+#include "ostream"
+#include "limits"
 
 namespace std {
 
@@ -17,55 +19,658 @@ public:
     using pos_type = typename Traits::pos_type;
     using off_type = typename Traits::off_type;
 
-    class sentry;
+    // [istream.sentry] — prepares the stream for input: flushes
+    // `tie()`, and unless `noskipws` is true (or `skipws` is clear in
+    // `flags()`) extracts and discards whitespace. Whitespace is the
+    // classic "C" locale's `ctype<char>::is(space, c)` table
+    // (`__classic_isspace`, std/string) — the locale members are still
+    // stubs (#1515). Reaching end-of-file while skipping sets
+    // `failbit | eofbit`; the sentry converts to `good()` afterwards,
+    // and a stream that was not `good()` on entry gets `failbit`.
+    class sentry {
+        bool ok_;
+    public:
+        explicit sentry(basic_istream& is, bool __noskipws = false) : ok_(false) {
+            if (is.good()) {
+                if (is.tie() != nullptr) is.tie()->flush();
+                if (!__noskipws && (is.flags() & ios_base::skipws) != 0) {
+                    basic_streambuf<CharT, Traits>* sb = is.rdbuf();
+                    int_type c = sb->sgetc();
+                    while (true) {
+                        if (Traits::eq_int_type(c, Traits::eof())) {
+                            is.setstate(ios_base::failbit | ios_base::eofbit);
+                            break;
+                        }
+                        if (!__classic_isspace(Traits::to_char_type(c))) break;
+                        c = sb->snextc();
+                    }
+                }
+            }
+            if (is.good()) ok_ = true;
+            else is.setstate(ios_base::failbit);
+        }
+        sentry(const sentry&) = delete;
+        sentry& operator=(const sentry&) = delete;
+        explicit operator bool() const { return ok_; }
+    };
 
     // [istream.cons]/1 — mirrors `basic_ostream`'s: the initial
     // values come from the virtual `basic_ios` base's stream-buffer
     // constructor, which per [class.base.init]/13 only fires when a
-    // `basic_istream` is the most-derived object.
+    // `basic_istream` is the most-derived object. `gcount() == 0`.
     explicit basic_istream(basic_streambuf<CharT, Traits>* sb)
-        : basic_ios<CharT, Traits>(sb) {}
+        : basic_ios<CharT, Traits>(sb), gcount_(0) {}
     basic_istream(const basic_istream&) = delete;
     basic_istream& operator=(const basic_istream&) = delete;
     virtual ~basic_istream() = default;
 
-    basic_istream& operator>>(basic_istream& (*pf)(basic_istream&)) { throw 0; }
-    basic_istream& operator>>(basic_ios<CharT, Traits>& (*pf)(basic_ios<CharT, Traits>&)) { throw 0; }
-    basic_istream& operator>>(ios_base& (*pf)(ios_base&)) { throw 0; }
-    basic_istream& operator>>(bool&) { throw 0; }
-    basic_istream& operator>>(short&) { throw 0; }
-    basic_istream& operator>>(unsigned short&) { throw 0; }
-    basic_istream& operator>>(int&) { throw 0; }
-    basic_istream& operator>>(unsigned int&) { throw 0; }
-    basic_istream& operator>>(long&) { throw 0; }
-    basic_istream& operator>>(unsigned long&) { throw 0; }
-    basic_istream& operator>>(long long&) { throw 0; }
-    basic_istream& operator>>(unsigned long long&) { throw 0; }
-    basic_istream& operator>>(float&) { throw 0; }
-    basic_istream& operator>>(double&) { throw 0; }
-    basic_istream& operator>>(long double&) { throw 0; }
-    basic_istream& operator>>(void*&) { throw 0; }
-    basic_istream& operator>>(basic_streambuf<CharT, Traits>*) { throw 0; }
+    // [istream.extractors]/1-3 — the manipulator extractors. The
+    // standard spells the parameters as named declarators,
+    // `basic_istream& (*pf)(basic_istream&)`; cpplet's parser folds a
+    // NAMED function-pointer declarator whose return type carries `&`
+    // as a bitwise AND (#1138) — `in >> std::hex` bound the wrong one
+    // and trapped — so, as in std/ostream, the three parameter types
+    // are spelled through these aliases, the same types. TEMPORARY:
+    // revert to the standard spelling when #1138 closes.
+    using __manip_is = basic_istream& (*)(basic_istream&);
+    using __manip_ios = basic_ios<CharT, Traits>& (*)(basic_ios<CharT, Traits>&);
+    using __manip_base = ios_base& (*)(ios_base&);
+    basic_istream& operator>>(__manip_is pf) { return pf(*this); }
+    basic_istream& operator>>(__manip_ios pf) {
+        pf(*this);
+        return *this;
+    }
+    basic_istream& operator>>(__manip_base pf) {
+        pf(*this);
+        return *this;
+    }
 
-    streamsize gcount() const { throw 0; }
-    int_type get() { throw 0; }
-    basic_istream& get(char_type&) { throw 0; }
-    basic_istream& get(char_type*, streamsize) { throw 0; }
-    basic_istream& get(char_type*, streamsize, char_type) { throw 0; }
-    basic_istream& get(basic_streambuf<CharT, Traits>&) { throw 0; }
-    basic_istream& get(basic_streambuf<CharT, Traits>&, char_type) { throw 0; }
-    basic_istream& getline(char_type*, streamsize) { throw 0; }
-    basic_istream& getline(char_type*, streamsize, char_type) { throw 0; }
-    basic_istream& ignore(streamsize = 1, int_type = Traits::eof()) { throw 0; }
-    int_type peek() { throw 0; }
-    basic_istream& read(char_type*, streamsize) { throw 0; }
-    streamsize readsome(char_type*, streamsize) { throw 0; }
-    basic_istream& putback(char_type) { throw 0; }
-    basic_istream& unget() { throw 0; }
-    int sync() { throw 0; }
-    pos_type tellg() { throw 0; }
-    basic_istream& seekg(pos_type) { throw 0; }
-    basic_istream& seekg(off_type, ios_base::seekdir) { throw 0; }
+    // [istream.formatted.arithmetic] — each a formatted input function
+    // whose conversion is `num_get`'s ([facet.num.get.virtuals]) done
+    // by hand for the classic locale: stage 2 accumulates an optional
+    // sign and the digits of the base `flags() & basefield` selects
+    // (none set: the `%i` auto base — `0x` hex, a leading `0` octal);
+    // stage 3 converts. No digits → 0 and `failbit`; a value outside
+    // the target's range → its nearest limit and `failbit`; reaching
+    // end-of-file → `eofbit`. `short` / `int` go through the same range
+    // check ([istream.formatted.arithmetic]/2-3).
+    basic_istream& operator>>(bool& n) {
+        ios_base::iostate err = ios_base::goodbit;
+        sentry s(*this);
+        if (s) {
+            if ((this->flags() & ios_base::boolalpha) != 0) {
+                err = __scan_boolalpha(n);
+            } else {
+                bool neg = false;
+                bool over = false;
+                unsigned long long mag = 0;
+                err = __scan_int(neg, mag, over);
+                if ((err & ios_base::failbit) != 0) {
+                    n = false;
+                } else if (!neg && !over && mag == 0) {
+                    n = false;
+                } else if (!neg && !over && mag == 1) {
+                    n = true;
+                } else {
+                    // [facet.num.get.virtuals]/6: neither 0 nor 1.
+                    n = true;
+                    err |= ios_base::failbit;
+                }
+            }
+        }
+        if (err != ios_base::goodbit) this->setstate(err);
+        return *this;
+    }
+    basic_istream& operator>>(short& n) { return __extract_signed(n); }
+    basic_istream& operator>>(unsigned short& n) { return __extract_unsigned(n); }
+    basic_istream& operator>>(int& n) { return __extract_signed(n); }
+    basic_istream& operator>>(unsigned int& n) { return __extract_unsigned(n); }
+    basic_istream& operator>>(long& n) { return __extract_signed(n); }
+    basic_istream& operator>>(unsigned long& n) { return __extract_unsigned(n); }
+    basic_istream& operator>>(long long& n) { return __extract_signed(n); }
+    basic_istream& operator>>(unsigned long long& n) { return __extract_unsigned(n); }
+    basic_istream& operator>>(float& f) { return __extract_float(f); }
+    basic_istream& operator>>(double& f) { return __extract_float(f); }
+    basic_istream& operator>>(long double& f) { return __extract_float(f); }
+    // [istream.formatted.arithmetic] `%p` — needs an integer → pointer
+    // conversion of the scanned value; not written yet.
+    basic_istream& operator>>(void*&) { throw 0; }
+    // [istream.extractors]/7-8 — an unformatted input function:
+    // characters go from `rdbuf()` into `sb` until end-of-file or a
+    // failed insertion; `sb == nullptr` or nothing inserted → failbit.
+    basic_istream& operator>>(basic_streambuf<CharT, Traits>* sb) {
+        gcount_ = 0;
+        ios_base::iostate err = ios_base::goodbit;
+        sentry s(*this, true);
+        if (sb == nullptr) {
+            err |= ios_base::failbit;
+        } else if (s) {
+            basic_streambuf<CharT, Traits>* in = this->rdbuf();
+            while (true) {
+                int_type c = in->sgetc();
+                if (Traits::eq_int_type(c, Traits::eof())) {
+                    err |= ios_base::eofbit;
+                    break;
+                }
+                if (Traits::eq_int_type(sb->sputc(Traits::to_char_type(c)), Traits::eof())) break;
+                in->sbumpc();
+                ++gcount_;
+            }
+            if (gcount_ == 0) err |= ios_base::failbit;
+        }
+        if (err != ios_base::goodbit) this->setstate(err);
+        return *this;
+    }
+
+    // [istream.unformatted] — each constructs `sentry(*this, true)`,
+    // sets `gcount()` to the characters extracted, and reports
+    // end-of-file with `eofbit` (plus `failbit` where the standard
+    // says so).
+    streamsize gcount() const { return gcount_; }
+    // [istream.unformatted]/3-4
+    int_type get() {
+        gcount_ = 0;
+        int_type c = Traits::eof();
+        sentry s(*this, true);
+        if (s) {
+            c = this->rdbuf()->sbumpc();
+            if (Traits::eq_int_type(c, Traits::eof())) this->setstate(ios_base::failbit | ios_base::eofbit);
+            else gcount_ = 1;
+        }
+        return c;
+    }
+    // [istream.unformatted]/5-7
+    basic_istream& get(char_type& c) {
+        int_type r = get();
+        if (!Traits::eq_int_type(r, Traits::eof())) c = Traits::to_char_type(r);
+        return *this;
+    }
+    // [istream.unformatted]/8-12 — stops BEFORE `delim`; nothing
+    // stored → failbit; a null terminator is stored when n > 0.
+    basic_istream& get(char_type* s, streamsize n, char_type delim) {
+        gcount_ = 0;
+        ios_base::iostate err = ios_base::goodbit;
+        sentry se(*this, true);
+        if (se) {
+            basic_streambuf<CharT, Traits>* sb = this->rdbuf();
+            while (gcount_ + 1 < n) {
+                int_type c = sb->sgetc();
+                if (Traits::eq_int_type(c, Traits::eof())) {
+                    err |= ios_base::eofbit;
+                    break;
+                }
+                if (Traits::eq(Traits::to_char_type(c), delim)) break;
+                s[gcount_] = Traits::to_char_type(c);
+                ++gcount_;
+                sb->sbumpc();
+            }
+        }
+        if (n > 0) s[gcount_] = char_type();
+        if (gcount_ == 0) err |= ios_base::failbit;
+        if (err != ios_base::goodbit) this->setstate(err);
+        return *this;
+    }
+    basic_istream& get(char_type* s, streamsize n) { return get(s, n, this->widen('\n')); }
+    // [istream.unformatted]/13-17
+    basic_istream& get(basic_streambuf<CharT, Traits>& sb, char_type delim) {
+        gcount_ = 0;
+        ios_base::iostate err = ios_base::goodbit;
+        sentry se(*this, true);
+        if (se) {
+            basic_streambuf<CharT, Traits>* in = this->rdbuf();
+            while (true) {
+                int_type c = in->sgetc();
+                if (Traits::eq_int_type(c, Traits::eof())) {
+                    err |= ios_base::eofbit;
+                    break;
+                }
+                char_type ch = Traits::to_char_type(c);
+                if (Traits::eq(ch, delim)) break;
+                if (Traits::eq_int_type(sb.sputc(ch), Traits::eof())) break;
+                in->sbumpc();
+                ++gcount_;
+            }
+        }
+        if (gcount_ == 0) err |= ios_base::failbit;
+        if (err != ios_base::goodbit) this->setstate(err);
+        return *this;
+    }
+    basic_istream& get(basic_streambuf<CharT, Traits>& sb) { return get(sb, this->widen('\n')); }
+    // [istream.unformatted]/18-24 — the three stop conditions are
+    // tested in the order shown: end-of-file (eofbit), `delim`
+    // (extracted, counted, not stored), n - 1 characters stored
+    // (failbit). Nothing extracted → failbit.
+    basic_istream& getline(char_type* s, streamsize n, char_type delim) {
+        gcount_ = 0;
+        ios_base::iostate err = ios_base::goodbit;
+        sentry se(*this, true);
+        if (se) {
+            basic_streambuf<CharT, Traits>* sb = this->rdbuf();
+            streamsize stored = 0;
+            while (true) {
+                int_type c = sb->sgetc();
+                if (Traits::eq_int_type(c, Traits::eof())) {
+                    err |= ios_base::eofbit;
+                    break;
+                }
+                char_type ch = Traits::to_char_type(c);
+                if (Traits::eq(ch, delim)) {
+                    sb->sbumpc();
+                    ++gcount_;
+                    break;
+                }
+                if (n < 1 || stored >= n - 1) {
+                    err |= ios_base::failbit;
+                    break;
+                }
+                s[stored] = ch;
+                ++stored;
+                ++gcount_;
+                sb->sbumpc();
+            }
+            if (n > 0) s[stored] = char_type();
+        } else if (n > 0) {
+            s[0] = char_type();
+        }
+        if (gcount_ == 0) err |= ios_base::failbit;
+        if (err != ios_base::goodbit) this->setstate(err);
+        return *this;
+    }
+    basic_istream& getline(char_type* s, streamsize n) { return getline(s, n, this->widen('\n')); }
+    // [istream.unformatted]/25-27 — `n == numeric_limits<streamsize>::max()`
+    // means no count limit; `delim` is extracted (and counted).
+    basic_istream& ignore(streamsize n = 1, int_type delim = Traits::eof()) {
+        gcount_ = 0;
+        sentry se(*this, true);
+        if (se) {
+            basic_streambuf<CharT, Traits>* sb = this->rdbuf();
+            bool unlimited = n == numeric_limits<streamsize>::max();
+            while (unlimited || gcount_ < n) {
+                int_type c = sb->sbumpc();
+                if (Traits::eq_int_type(c, Traits::eof())) {
+                    this->setstate(ios_base::eofbit);
+                    break;
+                }
+                ++gcount_;
+                if (!Traits::eq_int_type(delim, Traits::eof()) && Traits::eq_int_type(c, delim)) break;
+            }
+        }
+        return *this;
+    }
+    // [istream.unformatted]/28-29
+    int_type peek() {
+        gcount_ = 0;
+        sentry se(*this, true);
+        if (!se) return Traits::eof();
+        int_type c = this->rdbuf()->sgetc();
+        if (Traits::eq_int_type(c, Traits::eof())) this->setstate(ios_base::eofbit);
+        return c;
+    }
+    // [istream.unformatted]/30-31 — fewer than n → failbit | eofbit.
+    basic_istream& read(char_type* s, streamsize n) {
+        gcount_ = 0;
+        sentry se(*this, true);
+        if (se) {
+            gcount_ = n > 0 ? this->rdbuf()->sgetn(s, n) : 0;
+            if (gcount_ < n) this->setstate(ios_base::failbit | ios_base::eofbit);
+        }
+        return *this;
+    }
+    // [istream.unformatted]/32-33
+    streamsize readsome(char_type* s, streamsize n) {
+        gcount_ = 0;
+        sentry se(*this, true);
+        if (!se) return 0;
+        streamsize avail = this->rdbuf()->in_avail();
+        if (avail == -1) {
+            this->setstate(ios_base::eofbit);
+        } else if (avail > 0 && n > 0) {
+            gcount_ = this->rdbuf()->sgetn(s, avail < n ? avail : n);
+        }
+        return gcount_;
+    }
+    // [istream.unformatted]/34-37 — both first clear `eofbit`.
+    basic_istream& putback(char_type c) {
+        gcount_ = 0;
+        this->clear(this->rdstate() & ~ios_base::eofbit);
+        sentry se(*this, true);
+        if (se) {
+            if (this->rdbuf() == nullptr
+                || Traits::eq_int_type(this->rdbuf()->sputbackc(c), Traits::eof()))
+                this->setstate(ios_base::badbit);
+        }
+        return *this;
+    }
+    basic_istream& unget() {
+        gcount_ = 0;
+        this->clear(this->rdstate() & ~ios_base::eofbit);
+        sentry se(*this, true);
+        if (se) {
+            if (this->rdbuf() == nullptr
+                || Traits::eq_int_type(this->rdbuf()->sungetc(), Traits::eof()))
+                this->setstate(ios_base::badbit);
+        }
+        return *this;
+    }
+    // [istream.unformatted]/38-39
+    int sync() {
+        sentry se(*this, true);
+        if (this->rdbuf() == nullptr) return -1;
+        if (this->rdbuf()->pubsync() == -1) {
+            this->setstate(ios_base::badbit);
+            return -1;
+        }
+        return 0;
+    }
+    // [istream.unformatted]/40-44 — through the buffer's seek virtuals
+    // (a buffer that does not override them answers -1 → failbit).
+    pos_type tellg() {
+        sentry se(*this, true);
+        if (this->fail()) return pos_type(off_type(-1));
+        return this->rdbuf()->pubseekoff(0, ios_base::cur, ios_base::in);
+    }
+    basic_istream& seekg(pos_type pos) {
+        this->clear(this->rdstate() & ~ios_base::eofbit);
+        sentry se(*this, true);
+        if (!this->fail() && this->rdbuf()->pubseekpos(pos, ios_base::in) == pos_type(off_type(-1)))
+            this->setstate(ios_base::failbit);
+        return *this;
+    }
+    basic_istream& seekg(off_type off, ios_base::seekdir dir) {
+        this->clear(this->rdstate() & ~ios_base::eofbit);
+        sentry se(*this, true);
+        if (!this->fail() && this->rdbuf()->pubseekoff(off, dir, ios_base::in) == pos_type(off_type(-1)))
+            this->setstate(ios_base::failbit);
+        return *this;
+    }
+
+private:
+    streamsize gcount_;
+
+    static int __digit_value(char_type ch) {
+        char c = static_cast<char>(ch);
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+    // [facet.num.get.virtuals] stages 2-3 for the integer types: the
+    // magnitude saturates (`over`) instead of wrapping.
+    ios_base::iostate __scan_int(bool& neg, unsigned long long& mag, bool& over) {
+        basic_streambuf<CharT, Traits>* sb = this->rdbuf();
+        ios_base::iostate err = ios_base::goodbit;
+        neg = false;
+        mag = 0;
+        over = false;
+        ios_base::fmtflags bf = this->flags() & ios_base::basefield;
+        int base = 0;
+        if (bf == ios_base::oct) base = 8;
+        else if (bf == ios_base::hex) base = 16;
+        else if (bf == ios_base::dec) base = 10;
+        bool digits = false;
+        int_type c = sb->sgetc();
+        if (!Traits::eq_int_type(c, Traits::eof())) {
+            char_type ch = Traits::to_char_type(c);
+            if (Traits::eq(ch, char_type('+')) || Traits::eq(ch, char_type('-'))) {
+                neg = Traits::eq(ch, char_type('-'));
+                c = sb->snextc();
+            }
+        }
+        if ((base == 16 || base == 0) && !Traits::eq_int_type(c, Traits::eof())
+            && Traits::eq(Traits::to_char_type(c), char_type('0'))) {
+            digits = true;
+            c = sb->snextc();
+            if (!Traits::eq_int_type(c, Traits::eof())
+                && (Traits::eq(Traits::to_char_type(c), char_type('x'))
+                    || Traits::eq(Traits::to_char_type(c), char_type('X')))) {
+                base = 16;
+                c = sb->snextc();
+                // A "0x" prefix with no hex digit after it is not a
+                // field that strtoull would convert whole ("0x" → the
+                // subject sequence is "0", the "x" unread): stage 3 of
+                // [facet.num.get.virtuals] reports it as failbit, as
+                // libstdc++ and libc++ do. The digit loop below records
+                // whether one followed.
+                digits = false;
+            } else if (base == 0) {
+                base = 8;
+            }
+        }
+        if (base == 0) base = 10;
+        unsigned long long ubase = static_cast<unsigned long long>(base);
+        unsigned long long umax = numeric_limits<unsigned long long>::max();
+        while (!Traits::eq_int_type(c, Traits::eof())) {
+            int d = __digit_value(Traits::to_char_type(c));
+            if (d < 0 || d >= base) break;
+            digits = true;
+            unsigned long long ud = static_cast<unsigned long long>(d);
+            if (!over) {
+                if (mag > (umax - ud) / ubase) over = true;
+                else mag = mag * ubase + ud;
+            }
+            c = sb->snextc();
+        }
+        if (Traits::eq_int_type(c, Traits::eof())) err |= ios_base::eofbit;
+        if (!digits) err |= ios_base::failbit;
+        return err;
+    }
+    template<class T>
+    basic_istream& __extract_signed(T& n) {
+        ios_base::iostate err = ios_base::goodbit;
+        sentry s(*this);
+        if (s) {
+            bool neg = false;
+            bool over = false;
+            unsigned long long mag = 0;
+            err = __scan_int(neg, mag, over);
+            if ((err & ios_base::failbit) != 0) {
+                n = 0;
+            } else {
+                unsigned long long hi = static_cast<unsigned long long>(numeric_limits<T>::max());
+                if (neg) {
+                    if (over || mag > hi + 1) {
+                        n = numeric_limits<T>::min();
+                        err |= ios_base::failbit;
+                    } else if (mag == hi + 1) {
+                        n = numeric_limits<T>::min();
+                    } else {
+                        n = static_cast<T>(-static_cast<long long>(mag));
+                    }
+                } else if (over || mag > hi) {
+                    n = numeric_limits<T>::max();
+                    err |= ios_base::failbit;
+                } else {
+                    n = static_cast<T>(mag);
+                }
+            }
+        }
+        if (err != ios_base::goodbit) this->setstate(err);
+        return *this;
+    }
+    // An unsigned target takes a negative value as its unsigned
+    // negation (`strtoull`'s stage 3); a magnitude out of range → max.
+    template<class T>
+    basic_istream& __extract_unsigned(T& n) {
+        ios_base::iostate err = ios_base::goodbit;
+        sentry s(*this);
+        if (s) {
+            bool neg = false;
+            bool over = false;
+            unsigned long long mag = 0;
+            err = __scan_int(neg, mag, over);
+            if ((err & ios_base::failbit) != 0) {
+                n = 0;
+            } else {
+                unsigned long long hi = static_cast<unsigned long long>(numeric_limits<T>::max());
+                if (over || mag > hi) {
+                    n = numeric_limits<T>::max();
+                    err |= ios_base::failbit;
+                } else if (neg) {
+                    n = static_cast<T>(static_cast<T>(0) - static_cast<T>(mag));
+                } else {
+                    n = static_cast<T>(mag);
+                }
+            }
+        }
+        if (err != ios_base::goodbit) this->setstate(err);
+        return *this;
+    }
+    // Floating stage 2 — the plain `[+-]digits[.digits][(e|E)[+-]digits]`
+    // grammar (no hex floats, inf or nan). Up to 19 significant digits
+    // are kept exactly and scaled by the power of ten; an exponent
+    // without digits, or no mantissa digit at all, → failbit. `range`
+    // (a value past the double range → the caller stores the limit) can
+    // no longer be set: the exact path below cannot overflow, and the
+    // inputs that could are the #1975 stub's.
+    ios_base::iostate __scan_float(double& v, bool& range) {
+        basic_streambuf<CharT, Traits>* sb = this->rdbuf();
+        ios_base::iostate err = ios_base::goodbit;
+        range = false;
+        bool neg = false;
+        unsigned long long mant = 0;
+        int kept = 0;
+        long exp10 = 0;
+        bool digits = false;
+        bool ok = true;
+        int_type c = sb->sgetc();
+        if (!Traits::eq_int_type(c, Traits::eof())) {
+            char_type ch = Traits::to_char_type(c);
+            if (Traits::eq(ch, char_type('+')) || Traits::eq(ch, char_type('-'))) {
+                neg = Traits::eq(ch, char_type('-'));
+                c = sb->snextc();
+            }
+        }
+        while (!Traits::eq_int_type(c, Traits::eof())) {
+            int d = __digit_value(Traits::to_char_type(c));
+            if (d < 0 || d > 9) break;
+            digits = true;
+            if (kept < 19) {
+                if (mant != 0 || d != 0) ++kept;
+                mant = mant * 10 + static_cast<unsigned long long>(d);
+            } else {
+                ++exp10;
+            }
+            c = sb->snextc();
+        }
+        if (!Traits::eq_int_type(c, Traits::eof()) && Traits::eq(Traits::to_char_type(c), char_type('.'))) {
+            c = sb->snextc();
+            while (!Traits::eq_int_type(c, Traits::eof())) {
+                int d = __digit_value(Traits::to_char_type(c));
+                if (d < 0 || d > 9) break;
+                digits = true;
+                if (kept < 19) {
+                    if (mant != 0 || d != 0) ++kept;
+                    mant = mant * 10 + static_cast<unsigned long long>(d);
+                    --exp10;
+                }
+                c = sb->snextc();
+            }
+        }
+        if (digits && !Traits::eq_int_type(c, Traits::eof())
+            && (Traits::eq(Traits::to_char_type(c), char_type('e'))
+                || Traits::eq(Traits::to_char_type(c), char_type('E')))) {
+            c = sb->snextc();
+            bool eneg = false;
+            if (!Traits::eq_int_type(c, Traits::eof())) {
+                char_type ch = Traits::to_char_type(c);
+                if (Traits::eq(ch, char_type('+')) || Traits::eq(ch, char_type('-'))) {
+                    eneg = Traits::eq(ch, char_type('-'));
+                    c = sb->snextc();
+                }
+            }
+            bool edigits = false;
+            long e = 0;
+            while (!Traits::eq_int_type(c, Traits::eof())) {
+                int d = __digit_value(Traits::to_char_type(c));
+                if (d < 0 || d > 9) break;
+                edigits = true;
+                if (e < 100000) e = e * 10 + d;
+                c = sb->snextc();
+            }
+            if (!edigits) ok = false;
+            exp10 += eneg ? -e : e;
+        }
+        if (Traits::eq_int_type(c, Traits::eof())) err |= ios_base::eofbit;
+        if (!digits || !ok) {
+            v = 0;
+            return err | ios_base::failbit;
+        }
+        // Stage 3 must be correctly rounded ([facet.num.get.virtuals]
+        // stage 3 is strtod, C Annex F). The only conversion this header
+        // can do exactly is ONE correctly rounded multiply / divide of a
+        // mantissa that is itself an exact double (< 2^53) by an exact
+        // power of ten (10^0 … 10^22 are exact doubles). Every other
+        // input — more significant digits, or |exponent| > 22 — needs
+        // the shared correctly rounded conversion of #1975 and is a
+        // LOUD stub until it lands: a silently rounded-off value here
+        // is not an implementation (house rule).
+        double r = static_cast<double>(mant);
+        if (mant != 0) {
+            long ae = exp10 < 0 ? -exp10 : exp10;
+            if (mant >= (1ULL << 53) || ae > 22) throw 0;  // #1975
+            double p = 1.0;
+            for (long i = 0; i < ae; ++i) p = p * 10.0;  // exact: ≤ 10^22
+            r = exp10 < 0 ? r / p : r * p;
+        }
+        (void)range;
+        v = neg ? -r : r;
+        return err;
+    }
+    template<class F>
+    basic_istream& __extract_float(F& f) {
+        ios_base::iostate err = ios_base::goodbit;
+        sentry s(*this);
+        if (s) {
+            double v = 0;
+            bool range = false;
+            err = __scan_float(v, range);
+            double fmax = static_cast<double>(numeric_limits<F>::max());
+            if ((err & ios_base::failbit) != 0) {
+                f = 0;
+            } else if (range || v > fmax || v < -fmax) {
+                f = v < 0 ? -numeric_limits<F>::max() : numeric_limits<F>::max();
+                err |= ios_base::failbit;
+            } else {
+                f = static_cast<F>(v);
+            }
+        }
+        if (err != ios_base::goodbit) this->setstate(err);
+        return *this;
+    }
+    // `boolalpha`: the classic numpunct names "true" / "false"; the
+    // characters are extracted while they match a prefix of either, and
+    // anything but a whole name → false + failbit.
+    ios_base::iostate __scan_boolalpha(bool& n) {
+        basic_streambuf<CharT, Traits>* sb = this->rdbuf();
+        const char* t = "true";
+        const char* f = "false";
+        bool mt = true;
+        bool mf = true;
+        int i = 0;
+        int_type c = sb->sgetc();
+        while (!Traits::eq_int_type(c, Traits::eof())) {
+            char ch = static_cast<char>(Traits::to_char_type(c));
+            bool nt = mt && i < 4 && t[i] == ch;
+            bool nf = mf && i < 5 && f[i] == ch;
+            if (!nt && !nf) break;
+            mt = nt;
+            mf = nf;
+            ++i;
+            c = sb->snextc();
+            if ((mt && i == 4) || (mf && i == 5)) break;
+        }
+        ios_base::iostate err = ios_base::goodbit;
+        if (Traits::eq_int_type(c, Traits::eof())) err |= ios_base::eofbit;
+        if (mt && i == 4) {
+            n = true;
+        } else if (mf && i == 5) {
+            n = false;
+        } else {
+            n = false;
+            err |= ios_base::failbit;
+        }
+        return err;
+    }
 
 protected:
     basic_istream(basic_istream&&) { throw 0; }
@@ -73,16 +678,164 @@ protected:
     void swap(basic_istream&) { throw 0; }
 };
 
+// [istream.manip] — skips whitespace (the classic table); stopping
+// at end-of-file sets `eofbit` but not `failbit`; `gcount()` untouched.
 template<class CharT, class Traits>
-basic_istream<CharT, Traits>& ws(basic_istream<CharT, Traits>&);
+basic_istream<CharT, Traits>& ws(basic_istream<CharT, Traits>& is) {
+    typename basic_istream<CharT, Traits>::sentry s(is, true);
+    if (s) {
+        basic_streambuf<CharT, Traits>* sb = is.rdbuf();
+        typename Traits::int_type c = sb->sgetc();
+        while (true) {
+            if (Traits::eq_int_type(c, Traits::eof())) {
+                is.setstate(ios_base::eofbit);
+                break;
+            }
+            if (!__classic_isspace(Traits::to_char_type(c))) break;
+            c = sb->snextc();
+        }
+    }
+    return is;
+}
 
+// [istream.rvalue]/1 — `is >> std::forward<T>(x)` on the rvalue stream.
 template<class CharT, class Traits, class T>
-basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&& is, T&& x) { throw 0; }
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&& is, T&& x) {
+    is >> static_cast<T&&>(x);
+    return is;
+}
 
+// [istream.extractors]/10-12 — one character (whitespace skipped by
+// the sentry); end-of-file → failbit | eofbit.
 template<class CharT, class Traits>
-basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, CharT&) { throw 0; }
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, CharT& c) {
+    typename basic_istream<CharT, Traits>::sentry s(in);
+    if (s) {
+        typename Traits::int_type r = in.rdbuf()->sbumpc();
+        if (Traits::eq_int_type(r, Traits::eof())) in.setstate(ios_base::failbit | ios_base::eofbit);
+        else c = Traits::to_char_type(r);
+    }
+    return in;
+}
+// [istream.extractors]/7-9 (the pre-C++20 pointer form): at most
+// `width() - 1` characters (unbounded when `width() <= 0`) up to
+// whitespace or end-of-file, then a null; `width(0)`; nothing
+// extracted → failbit.
 template<class CharT, class Traits>
-basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>&, CharT*) { throw 0; }
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, CharT* s) {
+    ios_base::iostate err = ios_base::goodbit;
+    typename basic_istream<CharT, Traits>::sentry se(in);
+    if (se) {
+        streamsize w = in.width();
+        streamsize n = w > 0 ? w : numeric_limits<streamsize>::max();
+        streamsize i = 0;
+        basic_streambuf<CharT, Traits>* sb = in.rdbuf();
+        while (i + 1 < n) {
+            typename Traits::int_type c = sb->sgetc();
+            if (Traits::eq_int_type(c, Traits::eof())) {
+                err |= ios_base::eofbit;
+                break;
+            }
+            CharT ch = Traits::to_char_type(c);
+            if (__classic_isspace(ch)) break;
+            s[i] = ch;
+            ++i;
+            sb->sbumpc();
+        }
+        s[i] = CharT();
+        in.width(0);
+        if (i == 0) err |= ios_base::failbit;
+    }
+    if (err != ios_base::goodbit) in.setstate(err);
+    return in;
+}
+
+// [string.io]/1 — a formatted input function: after the sentry skipped
+// leading whitespace, `str.erase()`, then characters are appended until
+// `width()` of them (when `width() > 0`; else `str.max_size()`), end-of-
+// file (`eofbit`) or a whitespace character (left in the stream); then
+// `width(0)`; nothing extracted → `failbit`.
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, basic_string<CharT, Traits, Allocator>& str) {
+    ios_base::iostate err = ios_base::goodbit;
+    typename basic_istream<CharT, Traits>::sentry s(is);
+    if (s) {
+        str.erase();
+        streamsize w = is.width();
+        typename basic_string<CharT, Traits, Allocator>::size_type n =
+            w > 0 ? static_cast<typename basic_string<CharT, Traits, Allocator>::size_type>(w) : str.max_size();
+        typename basic_string<CharT, Traits, Allocator>::size_type got = 0;
+        basic_streambuf<CharT, Traits>* sb = is.rdbuf();
+        while (got < n) {
+            typename Traits::int_type c = sb->sgetc();
+            if (Traits::eq_int_type(c, Traits::eof())) {
+                err |= ios_base::eofbit;
+                break;
+            }
+            CharT ch = Traits::to_char_type(c);
+            if (__classic_isspace(ch)) break;
+            str.push_back(ch);
+            ++got;
+            sb->sbumpc();
+        }
+        is.width(0);
+        if (got == 0) err |= ios_base::failbit;
+    }
+    if (err != ios_base::goodbit) is.setstate(err);
+    return is;
+}
+
+// [string.io]/6-9 — an unformatted input function (the sentry does not
+// skip whitespace) that does not touch `gcount()`: `str.erase()`, then
+// characters are appended until end-of-file (`eofbit`), `delim` (extracted,
+// not appended) or `str.max_size()` of them (`failbit`), tested in that
+// order; nothing extracted at all → `failbit`. An empty line (a lone
+// `delim`) extracts one character, so it is NOT a failure.
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>& is, basic_string<CharT, Traits, Allocator>& str, CharT delim) {
+    ios_base::iostate err = ios_base::goodbit;
+    typename basic_istream<CharT, Traits>::sentry s(is, true);
+    if (s) {
+        str.erase();
+        bool extracted = false;
+        basic_streambuf<CharT, Traits>* sb = is.rdbuf();
+        while (true) {
+            typename Traits::int_type c = sb->sgetc();
+            if (Traits::eq_int_type(c, Traits::eof())) {
+                err |= ios_base::eofbit;
+                break;
+            }
+            CharT ch = Traits::to_char_type(c);
+            if (Traits::eq(ch, delim)) {
+                sb->sbumpc();
+                extracted = true;
+                break;
+            }
+            if (str.size() >= str.max_size()) {
+                err |= ios_base::failbit;
+                break;
+            }
+            str.push_back(ch);
+            extracted = true;
+            sb->sbumpc();
+        }
+        if (!extracted) err |= ios_base::failbit;
+    }
+    if (err != ios_base::goodbit) is.setstate(err);
+    return is;
+}
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>& is, basic_string<CharT, Traits, Allocator>& str) {
+    return getline(is, str, is.widen('\n'));
+}
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>&& is, basic_string<CharT, Traits, Allocator>& str, CharT delim) {
+    return getline(is, str, delim);
+}
+template<class CharT, class Traits, class Allocator>
+basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>&& is, basic_string<CharT, Traits, Allocator>& str) {
+    return getline(is, str, is.widen('\n'));
+}
 
 // https://en.cppreference.com/w/cpp/io/basic_iostream
 template<class CharT, class Traits>

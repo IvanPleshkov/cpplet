@@ -145,6 +145,38 @@ basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const
     os.setf(f, ios_base::basefield);
     return os;
 }
+// [std.manip]/1-5 — `in >> resetiosflags / setiosflags / setbase /
+// setprecision / setw` have the same effect on an input stream
+// (`setfill` is output-only).
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, const __setw& m) {
+    in.width(m.n);
+    return in;
+}
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, const __setprecision& m) {
+    in.precision(m.n);
+    return in;
+}
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, const __setiosflags& m) {
+    in.setf(m.mask);
+    return in;
+}
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, const __resetiosflags& m) {
+    in.setf(ios_base::fmtflags(0), m.mask);
+    return in;
+}
+template<class CharT, class Traits>
+basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& in, const __setbase& m) {
+    ios_base::fmtflags f = ios_base::fmtflags(0);
+    if (m.base == 8) f = ios_base::oct;
+    else if (m.base == 10) f = ios_base::dec;
+    else if (m.base == 16) f = ios_base::hex;
+    in.setf(f, ios_base::basefield);
+    return in;
+}
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const __quoted_proxy_ptr<CharT>& q) {
     os.put(q.delim);

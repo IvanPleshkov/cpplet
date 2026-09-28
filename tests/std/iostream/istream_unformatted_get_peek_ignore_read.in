@@ -1,0 +1,29 @@
+// w71 (#1972) — [istream.unformatted]: get / get(c) / get(buf, n) /
+// getline(buf, n) (buffer full → failbit; delim fits → no failbit) /
+// peek / ignore / read + gcount / readsome / unget / putback, and the
+// `CharT*` extractor.
+#include <sstream>
+#include <string>
+#include <cstring>
+int main() {
+    { std::istringstream in("ab"); if (in.get() != 'a' || in.gcount() != 1) return 50;
+      if (in.peek() != 'b' || in.gcount() != 0) return 51;
+      char c = 0; in.get(c); if (c != 'b') return 52;
+      if (in.get() != std::char_traits<char>::eof() || !in.eof() || !in.fail()) return 53; }
+    { std::istringstream in("abcdef"); in.ignore(2); if (in.gcount() != 2 || in.peek() != 'c') return 54; }
+    { std::istringstream in("abcdef"); char buf[8]; in.get(buf, 4); if (std::strcmp(buf, "abc") != 0 || in.gcount() != 3 || in.fail()) return 55; }
+    { std::istringstream in("ab\ncd"); char buf[8]; in.get(buf, 8); if (std::strcmp(buf, "ab") != 0 || in.peek() != '\n') return 56; }
+    { std::istringstream in("ab\ncd"); char buf[8]; in.getline(buf, 8); if (std::strcmp(buf, "ab") != 0 || in.gcount() != 3 || in.peek() != 'c') return 57; }
+    { std::istringstream in("abcdef"); char buf[4]; in.getline(buf, 4); if (std::strcmp(buf, "abc") != 0 || !in.fail()) return 58; }
+    { std::istringstream in("abc\n"); char buf[4]; in.getline(buf, 4); if (std::strcmp(buf, "abc") != 0 || in.fail()) return 59; }
+    { std::istringstream in("xyzw"); char buf[4] = {0,0,0,0}; in.read(buf, 3); if (in.gcount() != 3 || buf[0] != 'x' || buf[2] != 'z' || in.fail()) return 60;
+      in.read(buf, 3); if (in.gcount() != 1 || buf[0] != 'w' || !in.fail() || !in.eof()) return 61; }
+    { std::istringstream in("pq"); in.get(); in.unget(); if (in.get() != 'p') return 62;
+      in.putback('p'); if (in.peek() != 'p' || in.bad()) return 63; }
+    { std::istringstream in("a;b;c"); in.ignore(100, ';'); if (in.gcount() != 2 || in.peek() != 'b') return 64; }
+    { std::istringstream in("hello"); char buf[8]; std::streamsize n = in.readsome(buf, 3); if (n != 3 || buf[1] != 'e') return 65; }
+    { std::istringstream in("abc"); char buf[8]; in >> buf; if (std::strcmp(buf, "abc") != 0) return 66; }
+    { std::istringstream in(""); if (in.peek() != std::char_traits<char>::eof() || !in.eof() || in.fail()) return 67; }
+    { std::istringstream in("k"); in.get(); in.get(); in.clear(); in.unget(); if (in.get() != 'k') return 68; }
+    return 42;
+}

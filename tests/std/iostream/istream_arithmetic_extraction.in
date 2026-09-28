@@ -1,0 +1,50 @@
+// w71 (#1972) — [istream.formatted.arithmetic]: num_get semantics for
+// the classic locale — sign, dec / hex / oct / `0x`, overflow → the
+// limit + failbit, no digits → 0 + failbit, bool 0 / 1 / 2 and
+// boolalpha, floats `[-]d[.d][e[-]d]`, char extraction with / without
+// skipws, `setw(3) >> string`, `std::ws` (called directly: `in >> std::ws`
+// needs target-type deduction of a function template address, #1342).
+#include <sstream>
+#include <string>
+#include <iomanip>
+#include <climits>
+int main() {
+    { std::istringstream in("42"); int i = 0; in >> i; if (i != 42 || !in.eof() || in.fail()) return 50; }
+    { std::istringstream in("-7 "); int i = 0; in >> i; if (i != -7 || in.eof() || in.fail()) return 51; }
+    { std::istringstream in("  12abc"); int i = 0; std::string r; in >> i >> r; if (i != 12 || r != "abc") return 52; }
+    { std::istringstream in("abc"); int i = 5; in >> i; if (i != 0 || !in.fail()) return 53; }
+    { std::istringstream in("99999999999999999999"); int i = 0; in >> i; if (i != INT_MAX || !in.fail()) return 54; }
+    { std::istringstream in("99999999999999999999"); long long i = 0; in >> i; if (i != LLONG_MAX || !in.fail()) return 55; }
+    { std::istringstream in("-99999999999"); int i = 0; in >> i; if (i != INT_MIN || !in.fail()) return 56; }
+    { std::istringstream in("-2147483648"); int i = 0; in >> i; if (i != INT_MIN || in.fail()) return 57; }
+    { std::istringstream in("2.5"); double d = 0; in >> d; if (d != 2.5 || in.fail()) return 58; }
+    { std::istringstream in("1e3"); double d = 0; in >> d; if (d != 1000.0 || in.fail()) return 59; }
+    { std::istringstream in("-0.125e-2 x"); double d = 0; in >> d; if (d != -0.00125 || in.fail()) return 60; }
+    { std::istringstream in("ff"); int i = 0; in >> std::hex >> i; if (i != 255 || in.fail()) return 61; }
+    { std::istringstream in("0x1A"); int i = 0; in >> std::hex >> i; if (i != 26 || in.fail()) return 62; }
+    { std::istringstream in("17"); int i = 0; in >> std::oct >> i; if (i != 15 || in.fail()) return 63; }
+    { std::istringstream in("1"); bool b = false; in >> b; if (!b || in.fail()) return 64; }
+    { std::istringstream in("0"); bool b = true; in >> b; if (b || in.fail()) return 65; }
+    { std::istringstream in("2"); bool b = false; in >> b; if (!b || !in.fail()) return 66; }
+    { std::istringstream in("true false"); bool b = false, c = true; in >> std::boolalpha >> b >> c; if (!b || c || in.fail()) return 67; }
+    { std::istringstream in("  x y"); char c = 0, d = 0; in >> c >> d; if (c != 'x' || d != 'y') return 68; }
+    { std::istringstream in(" x"); char c = 0; in >> std::noskipws >> c; if (c != ' ') return 69; }
+    { std::istringstream in("1 2 3"); int s = 0, x = 0, n = 0; while (in >> x) { s += x; ++n; } if (s != 6 || n != 3 || !in.eof()) return 70; }
+    { std::istringstream in("abcdef"); std::string s; in >> std::setw(3) >> s; if (s != "abc" || in.width() != 0) return 71; }
+    { std::istringstream in("   z"); std::ws(in); if (in.peek() != 'z') return 72; }
+    { std::istringstream in("   "); std::ws(in); if (!in.eof() || in.fail()) return 73; }
+    { std::istringstream in("65535 -1 7"); unsigned short us = 0; unsigned u = 0; short sh = 0; in >> us >> u >> sh; if (us != 65535 || u != 4294967295u || sh != 7) return 74; }
+    { std::istringstream in("3.5 x"); float f = 0; in >> f; if (f != 3.5f) return 75; }
+    // 76: `1e400` (a value past the double range → failbit) is NOT checked:
+    // an exponent beyond 22 is outside the extractor's exact path and is a
+    // loud #1975 stub until the shared correctly rounded conversion lands.
+    { std::istringstream in("0x"); int h = 7; in >> std::hex >> h; if (!in.fail() || h != 0) return 76; }
+    { std::istringstream in("1e"); double d = 5; in >> d; if (!in.fail()) return 77; }
+    { std::istringstream in("12 34"); long a = 0; unsigned long long b = 0; in >> a >> b; if (a != 12 || b != 34) return 78; }
+    { std::istringstream in("0.1"); double d = 0; in >> d; if (d != 0.1) return 79; }
+    // 80: 14 significant digits with a negative exponent — inside the exact
+    // path (mantissa < 2^53, |e| <= 22): one correctly rounded divide. An
+    // 18-digit mantissa is a loud #1975 stub, so it is not checked here.
+    { std::istringstream in("12345.678901234"); double d = 0; in >> d; if (d != 12345.678901234) return 80; }
+    return 42;
+}

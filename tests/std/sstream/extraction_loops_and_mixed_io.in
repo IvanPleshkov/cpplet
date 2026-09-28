@@ -1,0 +1,19 @@
+// w71 (#1972) — string-stream input idioms: `while (in >> x)` stopping at
+// eof with trailing whitespace, `getline` after `>>` (the leftover
+// newline), a `stringstream` written then read then appended, signed
+// zero / plus sign, `unsetf(basefield)` auto base (`010` is octal),
+// `clear()` after a failed extraction; `tellg()` after `>>`.
+#include <sstream>
+#include <string>
+#include <iostream>
+int main() {
+    { std::istringstream in("1 2 "); int x, n = 0; while (in >> x) ++n; if (n != 2 || !in.eof() || !in.fail()) return 50; }
+    { std::istringstream in("5\nrest of line\n"); int x; std::string l; in >> x; std::getline(in, l); if (l != "") return 51; std::getline(in, l); if (l != "rest of line") return 52; }
+    { std::stringstream ss; ss << 7 << ' ' << 2.5 << " w"; int i; double d; std::string w; ss >> i >> d >> w; if (i != 7 || d != 2.5 || w != "w") return 53;
+      ss.clear(); ss << " more"; std::string m; ss >> m; if (m != "more") return 54; }
+    { std::istringstream in("a b"); std::string s; in >> s; std::cout << s << "|" << in.tellg() << "\n"; }
+    { std::istringstream in("+15 -0 0"); int a, b, c; in >> a >> b >> c; if (a != 15 || b != 0 || c != 0) return 55; }
+    { std::istringstream in("007 010"); int a, b; in >> a; in.unsetf(std::ios::basefield); in >> b; if (a != 7 || b != 8) return 56; }
+    { std::istringstream in("x"); int i = 3; in >> i; in.clear(); char c; in >> c; if (c != 'x' || i != 0) return 57; }
+    return 42;
+}

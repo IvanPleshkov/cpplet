@@ -1,0 +1,37 @@
+// w71 — `>>` / `getline` (through `basic_filebuf`'s one-character get
+// window) mixed with `ifstream`'s own `get` / `tellg` / `seekg` and the
+// standard `basic_istream::tellg` / `seekg` (`basic_filebuf::seekoff` /
+// `seekpos`): the delimiter `>>` left in the window is the next `get()`,
+// `tellg` counts it as unread, a relative seek and an absolute seek
+// discard it. Before w71 `ifstream::get()` read the host file directly
+// and skipped the windowed character.
+#include <fstream>
+#include <string>
+int main() {
+    const char* path = "test_output/cpplet_w71_ifstream_mixed.txt";
+    { std::ofstream o(path); o << "ab cd\nef"; }
+    std::ifstream in(path);
+    std::string t;
+    in >> t;
+    if (t != "ab") return 50;
+    if (in.tellg() != 2) return 51;
+    int c = in.get();
+    if (c != ' ') return 52;
+    in >> t;
+    if (t != "cd") return 53;
+    in.seekg(1, std::ios::cur);
+    std::getline(in, t);
+    if (t != "ef") return 54;
+    in.clear();
+    in.seekg(3);
+    if (in.tellg() != 3) return 55;
+    std::getline(in, t);
+    if (t != "cd") return 56;
+    std::fstream f(path, std::ios::in);
+    std::istream& is = f;
+    is.seekg(3);
+    if (is.tellg() != 3) return 57;
+    is >> t;
+    if (t != "cd") return 58;
+    return 42;
+}

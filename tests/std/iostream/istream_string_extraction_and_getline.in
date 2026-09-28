@@ -1,0 +1,77 @@
+// w71 (#1972) — [string.io]/1 `operator>>(basic_istream&, basic_string&)`
+// and [string.io]/6-9 `std::getline` over a `basic_istringstream`: the
+// sentry's whitespace skip, eof / fail after the last token, an empty
+// line (NOT failbit), a custom delimiter, no trailing newline, the
+// [istream.rvalue] overload on a prvalue stream. Before w71 every
+// extraction was a `throw 0;` stub / had no body (cpplet's own `@file`
+// reader, src/driver/command_line.cpp:38, trapped under cpplet).
+#include <sstream>
+#include <string>
+int main() {
+    {   // 50-53: #1972's repro
+        std::istringstream in("ab cd");
+        std::string tok;
+        int n = 0;
+        while (in >> tok) ++n;
+        if (n != 2) return 50;
+        if (tok != "cd") return 51;
+        if (!in.eof()) return 52;
+        if (!in.fail()) return 53;
+    }
+    {   // 54-55: chained, mixed whitespace
+        std::istringstream in("  \t x\n\n yy \v\f\r ");
+        std::string a, b, c;
+        in >> a >> b;
+        if (a != "x" || b != "yy") return 54;
+        if (!(in >> c) == false) return 55;
+    }
+    {   // 56-59: getline with trailing newline
+        std::istringstream in("x\ny\n");
+        std::string l;
+        int n = 0;
+        std::string all;
+        while (std::getline(in, l)) { ++n; all += l; all += '|'; }
+        if (n != 2) return 56;
+        if (all != "x|y|") return 57;
+        if (!in.eof() || !in.fail()) return 58;
+    }
+    {   // 59-60: getline without trailing newline
+        std::istringstream in("x\ny");
+        std::string l;
+        std::getline(in, l);
+        if (l != "x" || !in.good()) return 59;
+        std::getline(in, l);
+        if (l != "y" || !in.eof() || in.fail()) return 60;
+        std::getline(in, l);
+        if (!in.fail()) return 61;
+    }
+    {   // 62-63: custom delimiter + empty field
+        std::istringstream in("a,,b");
+        std::string f;
+        std::getline(in, f, ',');
+        if (f != "a") return 62;
+        std::getline(in, f, ',');
+        if (f != "" || in.fail()) return 63;
+        std::getline(in, f, ',');
+        if (f != "b") return 64;
+    }
+    {   // 65: empty line
+        std::istringstream in("\nz");
+        std::string l = "junk";
+        std::getline(in, l);
+        if (l != "" || in.fail()) return 65;
+    }
+    {   // 66: rvalue stream
+        std::string s;
+        std::istringstream(std::string("q r")) >> s;
+        if (s != "q") return 66;
+    }
+    {   // 67: stringstream round trip
+        std::stringstream ss;
+        ss << "hello 12";
+        std::string w;
+        ss >> w;
+        if (w != "hello") return 67;
+    }
+    return 42;
+}

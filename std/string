@@ -1211,7 +1211,21 @@ constexpr bool operator>=(const basic_string<CharT, Traits, Allocator>& a, const
 template<class CharT, class Traits, class Allocator>
 constexpr void swap(basic_string<CharT, Traits, Allocator>& x, basic_string<CharT, Traits, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 
+// The classic "C" locale's whitespace — `ctype<char>::is(ctype_base::space, c)`
+// over the classic table ([category.ctype], C 7.4.1.10 `isspace`): space,
+// \t, \n, \v, \f, \r. The input side's one whitespace test (the
+// `basic_istream` sentry, `ws`, the string and `CharT*` extractors) until
+// the locale members exist (#1515 left them stubs).
+template<class CharT>
+constexpr bool __classic_isspace(CharT c) {
+    return c == CharT(' ') || c == CharT('\t') || c == CharT('\n')
+        || c == CharT('\v') || c == CharT('\f') || c == CharT('\r');
+}
+
 // https://en.cppreference.com/w/cpp/string/basic_string/operator_ltltgtgt
+//
+// [string.io]/1 — defined in <istream>, where `basic_istream` and
+// `ios_base` are complete (the libstdc++ layout).
 template<class CharT, class Traits, class Allocator>
 basic_istream<CharT, Traits>& operator>>(basic_istream<CharT, Traits>& is, basic_string<CharT, Traits, Allocator>& str);
 // [string.view.io]/1 — the ONE inserter body behind both
@@ -1249,6 +1263,7 @@ basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, const
 }
 
 // https://en.cppreference.com/w/cpp/string/basic_string/getline
+// [string.io]/6-9 — defined in <istream> (see `operator>>` above).
 template<class CharT, class Traits, class Allocator>
 basic_istream<CharT, Traits>& getline(basic_istream<CharT, Traits>& is, basic_string<CharT, Traits, Allocator>& str, CharT delim);
 template<class CharT, class Traits, class Allocator>

@@ -1,0 +1,17 @@
+// w71 — [stringbuf.virtuals]/10-14 `basic_stringbuf::seekoff` / `seekpos`
+// (the defaults answered -1): `tellg` / `seekg` beg / cur / end / out of
+// range on an `istringstream`, `tellp` / `seekp` overwrite on an
+// `ostringstream`, independent get / put positions on a `stringstream`.
+#include <sstream>
+#include <string>
+#include <iostream>
+int main() {
+    { std::istringstream in("a b"); std::string s; in >> s; std::cout << s << "|" << in.tellg() << "\n"; }
+    { std::istringstream in("hello world"); in.seekg(6); std::string s; in >> s; if (s != "world") return 50;
+      in.clear(); in.seekg(-5, std::ios::end); in >> s; if (s != "world") return 51;
+      in.clear(); in.seekg(0); in.seekg(2, std::ios::cur); in >> s; if (s != "llo") return 52;
+      in.clear(); in.seekg(99); if (!in.fail()) return 53; }
+    { std::ostringstream o; o << "abcdef"; std::cout << o.tellp() << "\n"; o.seekp(2); o << "XY"; if (o.str() != "abXYef") return 54; }
+    { std::stringstream ss("0123"); ss.seekg(2); char c; ss >> c; if (c != '2') return 55; ss.seekp(0); ss << "Z"; if (ss.str() != "Z123") return 56; }
+    return 42;
+}

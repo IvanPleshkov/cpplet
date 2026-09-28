@@ -1,0 +1,30 @@
+// w71 (#1972) — an `ifstream` read with `std::getline` and with `>>`
+// (the exact shape of src/driver/command_line.cpp's `@file` reader:
+// `std::ifstream in(path); std::string tok; while (in >> tok) …`) over
+// the one-character get window of `basic_filebuf::underflow`.
+#include <fstream>
+#include <string>
+#include <iostream>
+int main() {
+    const char* path = "test_output/cpplet_w71_ifstream.txt";
+    {
+        std::ofstream ofs(path);
+        ofs << "l1\nl2 word\n";
+    }
+    {
+        std::ifstream in(path);
+        std::string line;
+        int n = 0;
+        while (std::getline(in, line)) { std::cout << "[" << line << "]\n"; ++n; }
+        if (n != 2) return 50;
+    }
+    {
+        std::ifstream in(path);
+        std::string tok;
+        int n = 0;
+        while (in >> tok) { std::cout << tok << "\n"; ++n; }
+        if (n != 3) return 51;
+        if (tok != "word") return 52;
+    }
+    return 42;
+}
