@@ -135,8 +135,9 @@ first full measurement; 138 s to today's rc=1 rejection.
 ### 1.3 Execution ladder — `tools/self-interp-rung.sh`
 
 ```
-./tools/self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute> [outdir]
+./tools/self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute|driver> [outdir]
 HOST=1 ./tools/self-interp-rung.sh execute     # host oracle first (#1938); HOST=only stops there
+DRIVER_GUEST=prog.cpp ./tools/self-interp-rung.sh driver   # the driver rung on another guest
 ```
 
 Runs ONE of cpplet's modules under cpplet's own CPS interpreter:
@@ -158,7 +159,17 @@ local). The four rungs built on 2026-09-27 continue the pipeline: `resolve`
 CPS interpreter running a guest program — the last segment, 160 TUs). Since
 57fd4cc0 (2026-09-28) all six pass on the server gate (parser 118 s, scopes
 161 s, resolve / instantiate 172 s, lower 247 s, execute 270 s); the
-mechanisms each one found are in §2.
+mechanisms each one found are in §2. The seventh, `driver` (8e638bef,
+2026-09-28), is no probe at all: cpplet's OWN `main()` — all 198 TUs through
+an `@file` response file — compiling and running a guest `int main() {
+return 42; }` (the outer exit code IS the inner cpplet's; the host oracle
+is `./cpplet -I std --execute hello.cpp`). It passes since 8c9acbbc +
+98e5c5be (mechanisms 12 #1971, 13 #1973): **milestone 1 of
+self-interpretation — for one program, cpplet compiles and executes itself
+executing it** (520 s and ~3.5 GB on the Mac). `DRIVER_GUEST=<file>` runs
+the same rung on another guest; a guest that includes std/ headers is
+milestone 2 and is rejected by the inner cpplet on this tree
+(`redefinition of 'basic_istream'`, under recon).
 
 A rung's TU list is the HOST **link closure** of its entry point, not a
 curated set: build the probe with `c++ -std=c++17 -I src <probe> <TUs…>` and
@@ -191,6 +202,7 @@ is — see §3.6. `CPPLET_TRACE_CALLS=1` is inherited; keep the log (§3.5).
 | execution ladder `resolve` / `instantiate` (built 2026-09-27) | **42** — mechanism 9 = #1890 | 28762e9b, 2026-09-28 (job 1450), Linux gate box |
 | execution ladder `lower` (built 2026-09-27) | **42** — mechanism 10 = #1922 (an out-of-line member of a nested class inside a namespace, bound from the global scope and dropped silently; 8 bodies) | 28762e9b, 2026-09-28 (job 1450), Linux gate box |
 | execution ladder `execute` (built 2026-09-27, the last pipeline segment) | **42** — mechanism 11 = #1940 (functor-temporary pin + a poisoned ctor-template miss cache + a silent scalar → class drop), then #1941 (a by-value class return relocated, not deep-copied) and 57fd4cc0 (aggregate elements from ctor prvalues; a conditional with a call arm); first passed 57fd4cc0 (Mac 766 s, server 270 s) | 57fd4cc0, 2026-09-28 (job 1440), Linux gate box |
+| execution ladder `driver` (built 2026-09-28, cpplet's own `main()` on hello.cpp) | **42** — mechanisms 12 = #1971 (copy-init of a class from a non-class operand decided by AST shape: `std::string_view a = argv_in[i]` stored the raw pointer silently), 13 = #1973 (`fflush` a `throw 0` stub), 14 = #1973 (`cerr` still `__ostream`, decides only how a failure prints); 520 s / 198 TUs on the Mac, 354 s on the server | 8e638bef, 2026-09-28 (job 1470), Linux gate box |
 | execution ladder `scopes` (#1014) | **42** — it TRAPPED on the 2026-09-11 chain carrying #1409 r2 (job 1000: `commit_match<namespace_decl_logic::Match>` bound for a `func_decl_logic::Match` — a pre-existing SILENT wrong-instance bind, #1454, fixed the same night) and passes again with #1454; 42 since dee8d8ac (2026-09-07, mechanism 8 = #1243), mechanisms 6 #1140 and 7 #1231 before it; it also trapped once on the 2026-09-09 chain (#1381) | 28762e9b, 2026-09-28 (job 1450), Linux gate box |
 | `CPPLET_DBG_KEYS=1` `[key-stat]` | **280 instances / 280 keys** on `run/local/consolidation/spellers-probes/keys.in` (288/288 on 09-06, 404 on 09-04, 449 on 08-28); ONE `vector<…>` key on `run/local/1024-key3.cpp` | 65bced2d, unchanged through c7091e4c |
 | `CPPLET_DBG_OWNERSHIP=1` census (114-file corpus, `bash run/local/1050-census.sh <bin> <out> run/local/b4/corpus.txt`) | `Call`/`VirtualCall`/`Construct`/`New`/`AggregateElement`/`NewInit`/`Discarded` bad = 0; `ReturnValue` bad 2, `VarDeclInit` bad 5, `MaterializeInit` bad 4 (+1 exempt dtor-only bitwise copy, by design), `AssignRhs` bad 216 with `exempt memberwise-ctor seed = 1269`, `ThrowObject` checked 3607 bad 0 funnel-issued 3607. The value-slot rows are the open bypasses of `docs/design/consolidation/ownership.md`; the parameter rows must stay at 0. `checked` is nondeterministic ±1 run to run. `CPPLET_DBG_UNTYPED=1` exempt / non-exempt totals byte-identical since C5 | last `run/local/b4/census-b7.txt`; rows as of the B8 (d) / #1173 landings |
