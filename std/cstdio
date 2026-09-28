@@ -23,7 +23,15 @@ FILE* freopen(const char*, const char*, FILE*) { throw 0; }
 // https://en.cppreference.com/w/cpp/io/c/fclose
 int fclose(FILE*) { throw 0; }
 // https://en.cppreference.com/w/cpp/io/c/fflush
-int fflush(FILE*) { throw 0; }
+// [cstdio]/C 7.21.5.2: flush the stream's unwritten buffered data (a null
+// stream flushes every open stream); returns 0 on success. The only
+// streams that can exist here are stdin / stdout / stderr — `fopen` is a
+// stub — and the host writes them UNBUFFERED (RuntimeHost::write_stdout /
+// write_stderr hand every byte over at once), so there is never anything
+// to flush: 0 is the exact answer, not a shortcut. cpplet's own
+// src/driver/run.cpp:156 `std::fflush(stdout)` after the guest ran is the
+// call that hit the old `throw 0` under self-interpretation (#1973).
+int fflush(FILE*) { return 0; }
 void setbuf(FILE*, char*) { throw 0; }
 int setvbuf(FILE*, char*, int, size_t) { throw 0; }
 

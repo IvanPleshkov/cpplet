@@ -1,0 +1,15 @@
+// #1973: `fflush` on the standard streams returns 0 ([cstdio]; the host
+// streams are unbuffered, so there is nothing to flush) instead of the old
+// `throw 0` stub that terminated cpplet's own driver under cpplet
+// (src/driver/run.cpp:156). 42 = ran to the end; 50.. = the numbered check.
+#include <cstdio>
+#include <iostream>
+int main() {
+    std::cout << "a";
+    if (std::fflush(stdout) != 0) return 50;   // 50: stdout
+    if (std::fflush(stderr) != 0) return 51;   // 51: stderr
+    if (std::fflush(nullptr) != 0) return 52;  // 52: null = flush all
+    std::cout << "b";
+    if (fflush(stdout) != 0) return 53;        // 53: the global-namespace name
+    return 42;
+}
