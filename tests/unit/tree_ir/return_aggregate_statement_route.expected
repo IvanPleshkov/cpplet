@@ -53,8 +53,12 @@
                 (Assign
                   (FieldAccess R.a
                     (VarRef __retagg_2))
-                  (Construct M
-                    (IntConst 1))))
+                  (ExprBlock
+                    (ExprStmt
+                      (Construct M
+                        (IntConst 1)))
+                    (LValueToRValue
+                      (VarRef __tmp_3)))))
               (ExprStmt
                 (Call M
                   (UnaryOp AddrOf

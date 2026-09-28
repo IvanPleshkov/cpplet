@@ -1,0 +1,35 @@
+// w61 — a struct holding a std::variant, aggregate-initialised from an
+// xvalue and assigned, keeps its active alternative (the execute rung's
+// `uw_ = Unwind{Unwind::Return, std::move(reg_), {}, nullptr, nullptr}`
+// in cps_interp.cpp came back with no int64 — rc=64). clang: 42.
+#include <cstdint>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+struct Value {
+    const void* type = nullptr;
+    std::variant<std::monostate, std::int64_t, double, bool, std::vector<Value>, Value*> payload;
+};
+struct Unwind {
+    enum Kind { Return, Break } kind = Return;
+    Value value;
+    std::string_view label;
+    int* nrvo = nullptr;
+};
+struct Ctrl { int tag = 0; Value held; };
+int main() {
+    Value reg;
+    reg.payload = std::int64_t(42);
+    Unwind uw;
+    uw = Unwind{Unwind::Return, std::move(reg), {}, nullptr};
+    if (uw.value.payload.index() != 1) return 50;
+    Ctrl c{1, uw.value};
+    if (c.held.payload.index() != 1) return 51;
+    Unwind uw2{Unwind::Break, c.held};
+    if (!std::holds_alternative<std::int64_t>(uw2.value.payload)) return 52;
+    std::vector<Ctrl> v;
+    v.push_back(Ctrl{2, uw2.value});
+    if (std::get<std::int64_t>(v.back().held.payload) != 42) return 53;
+    return 42;
+}

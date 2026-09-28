@@ -72,8 +72,12 @@
             (Assign
               (FieldAccess Box.t
                 (VarRef x))
-              (Construct T
-                (IntConst 3))))
+              (ExprBlock
+                (ExprStmt
+                  (Construct T
+                    (IntConst 3)))
+                (LValueToRValue
+                  (VarRef __tmp_1)))))
           (ExprStmt
             (Assign
               (FieldAccess Box.k

@@ -2412,7 +2412,8 @@ private:
                     static_cast<std::size_t>(n.type->array.size);
                 elems.reserve(extent);
                 for (std::size_t i = 0; i < extent; ++i) {
-                    if (i < childVals.size()) elems.push_back(childVals[i]);
+                    if (i < childVals.size())
+                        elems.push_back(std::move(childVals[i]));  // w61
                     else elems.push_back(default_value(n.type->array.elem));
                 }
                 v.payload = std::move(elems); return v;
@@ -2425,7 +2426,9 @@ private:
         // ([dcl.init.aggr]/2). Map them to their slots up front; every
         // slot left unsupplied falls through to the same defaulting
         // the own-members-only shape uses.
-        std::vector<const Value*> by_slot;
+        // w61 — the children are this construct's to consume: each is
+        // MOVED into its field (see KLToR's relocating read).
+        std::vector<Value*> by_slot;
         if (n.construct_covers_bases) {
             by_slot.assign(cls->fields.size(), nullptr);
             std::vector<std::size_t> order;
@@ -2465,7 +2468,7 @@ private:
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
             const bool is_own = (i < cls->field_origin.size())
                                 && cls->field_origin[i] == cls;
-            const Value* supplied = by_slot.empty() ? nullptr : by_slot[i];
+            Value* supplied = by_slot.empty() ? nullptr : by_slot[i];
             // A member that shares a union's storage without owning
             // its representative slot never consumes an element and
             // is never read — a member access routes to the
@@ -2499,9 +2502,9 @@ private:
                     }
                 }
                 if (supplied) {
-                    fields.push_back(*supplied);
+                    fields.push_back(std::move(*supplied));
                 } else if (by_slot.empty() && own_pos < childVals.size()) {
-                    fields.push_back(childVals[own_pos]);
+                    fields.push_back(std::move(childVals[own_pos]));
                 } else if (own_init) {
                     Machine sub(*this, Nested{});
                     Value fv = sub.eval_standalone(
@@ -2513,7 +2516,7 @@ private:
                 }
                 ++own_pos;
             } else if (supplied) {
-                fields.push_back(*supplied);
+                fields.push_back(std::move(*supplied));
             } else {
                 Class* base = (i < cls->field_origin.size())
                                   ? cls->field_origin[i] : nullptr;
@@ -3116,6 +3119,23 @@ private:
                 }
                 case Ctrl::KLToR: {
                     CPPLET_REJECT_ONE_PAST(reg_place_, "read");
+                    // w61 — the one read of a funnel slot whose object
+                    // the consumer takes (`Variable::relocated_by_read`)
+                    // MOVES it out: a `ValueList` move keeps the cells a
+                    // class's pointers into its own storage name; every
+                    // hop to the consumer's field moves too.
+                    if (c.node && c.node->kind == IrKind::VarRef
+                        && c.node->var_ref
+                        && c.node->var_ref->relocated_by_read
+                        && reg_place_.slot && !reg_place_.view
+                        && !reg_place_.slot->is_indeterminate
+                        && std::holds_alternative<ValueList>(
+                               reg_place_.slot->payload)) {
+                        Value* s = reg_place_.slot;
+                        reg_ = std::move(*s);
+                        s->payload = ValueList{};
+                        break;
+                    }
                     reg_ = read_through(c.node, reg_place_.slot);
                     // #685 — reading a union member reinterprets the
                     // storage the last write left: same object, other
@@ -3269,7 +3289,7 @@ private:
                     reg_ = read_through(c.node, reg_place_.slot);
                     break;
                 case Ctrl::KConstructArg: {
-                    c.args.push_back(reg_);
+                    c.args.push_back(std::move(reg_));  // w61 — see KLToR
                     if (c.idx + 1 < construct_arg_count(*c.node)) {
                         std::size_t next = c.idx + 1;
                         const IrNode* cn = c.node;
@@ -3341,9 +3361,9 @@ private:
                         reg_ = ptr_val(nn.type, base);
                     } else {            // new T(init)
                         Value* base = alloc_block(nn.type->pointee, 1);
-                        Value iv = reg_;
+                        Value iv = std::move(reg_);  // w61 — see KLToR
                         if (nn.type->pointee) iv.type = nn.type->pointee;
-                        *base = iv;
+                        *base = std::move(iv);
                         reg_ = ptr_val(nn.type, base);
                     }
                     break;
@@ -3416,7 +3436,7 @@ private:
                     // `std::thread`'s ctor body.
                     const IrNode& nn = *c.node;
                     Value* base = alloc_block(nn.type->pointee, 1);
-                    *base = reg_;
+                    *base = std::move(reg_);  // w61 — see KLToR
                     reg_ = ptr_val(nn.type, base);
                     break;
                 }
@@ -3505,7 +3525,7 @@ private:
                     // is the destination's declared type, carried through
                     // to the store (#247).
                     Ctrl store = mk(Ctrl::KAssignStore);
-                    store.held = reg_;
+                    store.held = std::move(reg_);  // w61 — see KLToR
                     store.type = c.type;
                     push(std::move(store));
                     push(evp(c.node));   // c.node is the lhs
@@ -3517,7 +3537,7 @@ private:
                     // was evaluated last); keep the WHOLE place — its
                     // `view` drives the union-member punning below.
                     c.place = reg_place_;
-                    Value v = c.held; Value* dst = c.place.slot;
+                    Value v = std::move(c.held); Value* dst = c.place.slot;
                     if (v.type && v.type->kind == TypeKind::Reference
                         && (!dst->type || dst->type->kind != TypeKind::Reference)) {
                         if (auto* t = std::get_if<Value*>(&v.payload); t && *t)
@@ -3576,7 +3596,7 @@ private:
                     if (c.place.view && punnable(c.place.view)
                         && punnable(v.type))
                         v = convert(v, c.place.view);
-                    *dst = v; reg_ = v;
+                    *dst = std::move(v); reg_ = *dst;  // w61 — see KLToR
                     break;
                 }
                 case Ctrl::KTernary:

@@ -1,0 +1,36 @@
+// w61 — `T v = c ? lvalue : make();` — the lvalue arm's copy is built IN
+// `v` (#1000 elision), so the call arm must land in `v` too, or the
+// declaration re-binds `v` from an image of itself and a class pointing
+// into its own storage keeps naming the replaced cells (the execute
+// rung's `Value val = (i < args.size()) ? args[i] : default_value(p);`
+// read every guest parameter as 0). clang: 42.
+int dtors = 0;
+struct V {
+    int buf[2];
+    int* act;
+    V() : buf{0, 0}, act(&buf[0]) {}
+    explicit V(int i) : buf{i, i}, act(&buf[1]) {}
+    V(const V& o) : buf{o.buf[0], o.buf[1]}, act(&buf[o.act - o.buf]) {}
+    ~V() { ++dtors; }
+    bool ok() const { return act == &buf[0] || act == &buf[1]; }
+};
+V dflt() { return V(); }
+int run(bool c) {
+    V x(1);
+    const V& rx = x;
+    V a = c ? rx : dflt();
+    if (!a.ok()) return 50;
+    if (c && (a.act != &a.buf[1] || a.buf[1] != 1)) return 51;
+    if (!c && a.act != &a.buf[0]) return 52;
+    V d = c ? V(3) : rx;
+    if (!d.ok() || d.buf[0] != (c ? 3 : 1)) return 53;
+    return 0;
+}
+int main() {
+    if (int r = run(true)) return r;
+    if (dtors != 3) return 60 + dtors;
+    dtors = 0;
+    if (int r = run(false)) return r;
+    if (dtors != 3) return 70 + dtors;
+    return 42;
+}

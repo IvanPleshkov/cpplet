@@ -175,8 +175,12 @@
         (Try
           (Block
             (Throw
-              (Construct S
-                (IntConst 5))))
+              (ExprBlock
+                (ExprStmt
+                  (Construct S
+                    (IntConst 5)))
+                (LValueToRValue
+                  (VarRef __tmp_0)))))
           (Catch
             (Block))))))
   (Function main

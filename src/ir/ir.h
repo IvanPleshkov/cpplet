@@ -814,6 +814,18 @@ struct Variable {
     // the invariant the census could not before, "every class-typed
     // slot of a kind the funnel serves is a funnel-issued slot".
     bool owned_by_funnel = false;
+    // w61 — the funnel built this UNREGISTERED slot (`SlotPolicy::
+    // ConsumerOwns`) only to hand its object to one consumer — an
+    // aggregate element, a field, an array element — through the ONE
+    // read `OwnedValue::as_value` emits right after the construction.
+    // No destructor runs on the slot and nothing else reads it, so that
+    // read is the object's RELOCATION into the consumer
+    // ([dcl.init.aggr]/4.2: the element IS copy-initialised from the
+    // initializer — there is one object, not a copy of a copy): the
+    // interpreter MOVES the slot's value out instead of imaging it, so
+    // a pointer the class keeps into its own storage (`std::variant`'s
+    // `__active_`, `self = &buf`) still names the element's cells.
+    bool relocated_by_read = false;
     // #1050 B7 (#1002) — a temporary that OUTLIVES its full-expression
     // because a DECLARED object of the same statement refers into it: the
     // backing array of a declared `initializer_list<E> il = {…}`

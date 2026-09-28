@@ -1,0 +1,46 @@
+// w61 — an aggregate element / field initialised by copy (or from a
+// prvalue) is ONE object: a class that points into its own storage
+// (std::variant's `__active_`, `self = &buf`) must still point into the
+// ELEMENT's storage, not into the funnel's temporary. The execute rung's
+// `uw_ = Unwind{Unwind::Return, std::move(reg_), ...}` lost ir::Value's
+// active member this way (rc=64). clang: 42.
+struct V {
+    int buf[2];
+    int* act;
+    V() : buf{0, 0}, act(&buf[0]) {}
+    explicit V(int i) : buf{i, i}, act(&buf[1]) {}
+    V(const V& o) : buf{o.buf[0], o.buf[1]}, act(&buf[o.act - o.buf]) {}
+    V& operator=(const V& o) { buf[0] = o.buf[0]; buf[1] = o.buf[1]; act = &buf[o.act - o.buf]; return *this; }
+    bool ok() const { return act == &buf[0] || act == &buf[1]; }
+};
+struct U { int k; V v; };
+struct N { U u; V w; };
+V mk() { V r(3); return r; }
+V mk2() { return V(4); }
+U mku(const V& x) { return {7, x}; }
+U mku2(const V& x) { U r{7, x}; return r; }
+V&& mv(V& x) { return static_cast<V&&>(x); }
+int main() {
+    V x(1);
+    U a{1, x};            if (!a.v.ok()) return 50;
+    U b{1, V(2)};         if (!b.v.ok()) return 51;
+    U c{1, mk()};         if (!c.v.ok()) return 52;
+    U d{1, mk2()};        if (!d.v.ok()) return 53;
+    V arr[2] = {x, x};    if (!arr[0].ok() || !arr[1].ok()) return 54;
+    U* p = new U{1, x};   if (!p->v.ok()) return 55;
+    delete p;
+    U e = mku(x);         if (!e.v.ok()) return 56;
+    N n{{1, x}, x};       if (!n.u.v.ok() || !n.w.ok()) return 57;
+    for (int i = 0; i < 3; ++i) {
+        U l{i, x};
+        if (!l.v.ok() || l.v.act != &l.v.buf[1]) return 58;
+    }
+    U f = mku2(x);        if (!f.v.ok()) return 59;
+    U g = U{1, x};        if (!g.v.ok()) return 60;
+    V varr[2] = {mk(), V(2)};
+    if (!varr[0].ok() || !varr[1].ok()) return 61;
+    U w;
+    w = U{1, mv(x)};      if (!w.v.ok()) return 62;
+    if (w.v.act != &w.v.buf[1]) return 63;
+    return 42;
+}

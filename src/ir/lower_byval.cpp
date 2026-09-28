@@ -950,6 +950,23 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         std::vector<Variable*> elided;
         elide_prvalue_into(*raw, into, elided);
         if (!elided.empty()) {
+            // w61 — a MIXED conditional (`T v = c ? lv : make();`): the
+            // arms retargeted above build IN `into`, so a by-value call
+            // arm must land there too — through the same
+            // `materialize_call_arms_into` the return / funnel-slot route
+            // uses (#1000 r2). Otherwise the declaration is not "in
+            // place" (`in_place_init_var` needs EVERY arm) and re-binds
+            // `into` from an IMAGE of itself: a class pointing into its
+            // own storage (`std::variant`'s `__active_`) keeps naming
+            // the replaced cells — the execute rung's `Value val = (i <
+            // args.size()) ? args[i] : default_value(p);` read every
+            // guest parameter as 0.
+            IrNode* tern = raw.get();
+            while (tern && tern->kind == IrKind::LValueToRValue
+                   && tern->children.size() == 1 && tern->children[0])
+                tern = tern->children[0].get();
+            if (tern && tern->kind == IrKind::Ternary)
+                materialize_call_arms_into(*tern, into, target, src);
             // EVERY registration of an elided temp goes, in every frame
             // (what the #662 leg did): a converting-ctor route's temp can
             // sit in the statement's full-expression frame as well as
@@ -1306,6 +1323,17 @@ IrNodePtr OwnedValue::as_value(Lowerer& lw, const Node& src) {
             return lw.promote_integral_if_needed(
                 target_, lw.to_rvalue(std::move(node_)), src);
         case OwnDecision::Elided:
+            // w61 — a constructor call building the prvalue IN its
+            // result slot, unregistered under `ConsumerOwns`: the
+            // consumer takes that object, so the value form is the
+            // Constructed one below — build, then the ONE relocating
+            // read of the slot (`Variable::relocated_by_read`) — never
+            // the image `Construct` yields of it.
+            if (slot_ && policy_ == SlotPolicy::ConsumerOwns
+                && !slot_->is_static && !slot_->is_thread_local
+                && node_ && node_->kind == IrKind::Construct
+                && node_->callee && node_->var_ref == slot_)
+                break;
             return lw.to_rvalue(std::move(node_));
         default:
             break;
@@ -1317,6 +1345,12 @@ IrNodePtr OwnedValue::as_value(Lowerer& lw, const Node& src) {
     // `ExprBlock{ ExprStmt(Construct); tmp }` — build, then read the
     // slot back as the consumer's value.
     Variable* tmp = slot_;
+    // w61 — under `ConsumerOwns` nobody destroys the slot and the read
+    // below is its only one: the consumer takes the OBJECT (see
+    // `Variable::relocated_by_read`).
+    if (tmp && policy_ == SlotPolicy::ConsumerOwns && !tmp->is_static
+        && !tmp->is_thread_local)
+        tmp->relocated_by_read = true;
     auto stmt = lw.make_node(IrKind::ExprStmt, src);
     stmt->children.push_back(std::move(node_));
     auto read = lw.make_node(IrKind::VarRef, src);
