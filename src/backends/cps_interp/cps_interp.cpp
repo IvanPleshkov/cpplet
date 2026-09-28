@@ -2327,6 +2327,30 @@ private:
     // and a class that points into its own storage (`std::variant`'s
     // `__active_`, `optional`'s engaged slot) is left pointing at the
     // cell the copy replaced — the parser rung's `bad_variant_access`.
+    // #1941 — the return unwind's relocation, run by `FActivation`
+    // while the returning frame is still live and its cleanups are done:
+    // the Return's stamped slot (`Return::var_ref` — an NRVO local, an
+    // elided prvalue's slot, or the slot the copy/move constructor
+    // built; its own cleanup is skipped by the same stamp) holds the
+    // return object itself, and `rv` holds the IMAGE the operand's read
+    // made of it before the cleanups ran. Hand the caller the object
+    // instead — MOVED: a `ValueList` move keeps its element cells, which
+    // is where every pointer a class keeps into its own storage points
+    // (`self = &buf`, std::variant's `__active_`); every hop from here
+    // to the caller's slot moves too. Only a class value in a frame slot
+    // of THIS activation qualifies; anything else keeps the image.
+    void relocate_return_object(const Variable& var, Value& rv) {
+        if (var.is_static || var.is_thread_local) return;
+        if (!std::holds_alternative<ValueList>(rv.payload)) return;
+        auto& vars = envs_.back().vars;
+        auto it = vars.find(&var);
+        if (it == vars.end()) return;
+        if (!std::holds_alternative<ValueList>(it->second.payload)) return;
+        TypePtr t = rv.type;
+        rv = std::move(it->second);
+        it->second.payload = ValueList{};
+        if (t) rv.type = t;
+    }
     static const Variable* in_place_init_var(const IrNode& init) {
         const IrNode* c = &init;
         while (c && c->kind == IrKind::LValueToRValue && c->children.size() == 1
@@ -3222,7 +3246,8 @@ private:
                 }
                 case Ctrl::KMaterialize: {
                     const IrNode& mn = *c.node;
-                    Value v = reg_; if (mn.type) v.type = mn.type;
+                    Value v = std::move(reg_);  // #1941 — see KVarBind
+                    if (mn.type) v.type = mn.type;
                     auto [it, _] = envs_.back().vars.insert_or_assign(
                         mn.var_ref, std::move(v));
                     // #1184 — the store COMPLETES the temporary, so it
@@ -3661,7 +3686,10 @@ private:
                     // variable's own cell: no store, or a class pointing
                     // into its own storage would be re-bound from a COPY.
                     if (c.idx == 1) break;
-                    Value val = reg_;
+                    // #1941 — MOVED, not copied: a class value the
+                    // initializer yields (a by-value return) keeps the
+                    // cells its own pointers name.
+                    Value val = std::move(reg_);
                     const Variable* v = c.node->var_ref;
                     // Reference-rvalue into a non-reference slot → deref.
                     if (val.type && val.type->kind == TypeKind::Reference
@@ -3692,7 +3720,13 @@ private:
                     // NRVO (#460): the Return IR node carries the
                     // returned block-local (when the operand was that
                     // bare local) — skip its dtor during this unwind.
-                    uw_ = Unwind{Unwind::Return, reg_, {}, nullptr,
+                    // #1941 — the stamped slot IS the return object; it
+                    // is relocated out of the frame at `FActivation`,
+                    // AFTER the unwind's cleanups (a later local's
+                    // destructor may still write it — [class.copy.
+                    // elision]/1: under NRVO that write lands in the
+                    // caller's object).
+                    uw_ = Unwind{Unwind::Return, std::move(reg_), {}, nullptr,
                                  c.node ? c.node->var_ref : nullptr};
                     unwinding_ = true;
                     break;
@@ -3734,7 +3768,8 @@ private:
                     break;
                 case Ctrl::KResumeUnwind:
                     // Cleanup finished mid-unwind — restore the signal.
-                    uw_ = Unwind{static_cast<Unwind::Kind>(c.idx), c.held,
+                    uw_ = Unwind{static_cast<Unwind::Kind>(c.idx),
+                                 std::move(c.held),  // #1941
                                  c.label, c.type, c.nrvo, c.exc};
                     unwinding_ = true;
                     break;
@@ -3842,7 +3877,7 @@ private:
                     if (scope_has_live_cleanup(c.node, skip)) {
                         Ctrl resume = mk(Ctrl::KResumeUnwind);
                         resume.idx = static_cast<std::size_t>(uw_.kind);
-                        resume.held = uw_.value;
+                        resume.held = std::move(uw_.value);  // #1941
                         resume.label = uw_.label;
                         resume.type = uw_.thrown_type;   // preserve a Throw's type
                         resume.nrvo = uw_.nrvo;          // preserve NRVO skip (#460)
@@ -3951,12 +3986,16 @@ private:
                 }
                 break;
             case Ctrl::FActivation:
+                // #1941 — before the frame dies: the returned object is
+                // the stamped slot itself, not the image read earlier.
+                if (uw_.kind == Unwind::Return && uw_.nrvo)
+                    relocate_return_object(*uw_.nrvo, uw_.value);
                 envs_.pop_back();
                 if (uw_.kind == Unwind::Return) {
                     // The returned value lands in the function's declared
                     // return type, narrowing when that type is narrower
                     // than the int64 the operand was computed in (#247).
-                    reg_ = narrow_arith(uw_.value, c.type);
+                    reg_ = narrow_arith(std::move(uw_.value), c.type);  // #1941
                     unwinding_ = false;
                     if (ctrl_.empty()) result_ = reg_;
                 } else if (uw_.kind == Unwind::Throw) {

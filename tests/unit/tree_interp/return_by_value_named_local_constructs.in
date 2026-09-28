@@ -1,0 +1,56 @@
+// #1941 — a class object returned BY VALUE (a named local / NRVO, a
+// by-value parameter, a prvalue, a member, a conditional, a variant
+// holder) must reach the caller as ITS object: a pointer the class keeps
+// into its own storage (`self == &buf`, std::variant's active member)
+// stays valid, and every construction is matched by one destruction.
+#include <variant>
+int ctors = 0, copies = 0, moves = 0, dtors = 0;
+struct T {
+    int buf; int* self;
+    T() : buf(7), self(&buf) { ++ctors; }
+    T(int v) : buf(v), self(&buf) { ++ctors; }
+    T(const T& o) : buf(o.buf), self(&buf) { ++copies; }
+    T(T&& o) : buf(o.buf), self(&buf) { ++moves; }
+    T& operator=(const T& o) { buf = o.buf; return *this; }
+    ~T() { ++dtors; }
+    bool ok() const { return self == &buf; }
+};
+struct H { T m_; T get() const { return m_; } };
+struct W { T t; };
+struct V { std::variant<std::monostate, long long, bool> payload; int type = 0; };
+T named() { T t; return t; }
+T param(T p) { return p; }
+T cond(bool c) { T a(1), b(2); return c ? a : b; }
+T prv() { return T(3); }
+T loop() { for (int i = 0; i < 3; ++i) { T t(i); if (i == 2) return t; } return T(); }
+T rec(int n) { if (n == 0) { T t(n); return t; } T r = rec(n - 1); r.buf += 1; return r; }
+W mkw() { return W(); }
+W passw(W w) { return w; }
+V mkv(long long a, long long b) { V out; out.type = 3; out.payload = (a < b); return out; }
+// A later local's destructor writes the NRVO'd local after the return
+// statement: the relocation must wait for the unwind's cleanups (under
+// NRVO the write lands in the caller's object — clang: 99).
+struct G { T& r; ~G() { r.buf = 99; } };
+T guarded() { T t; G g{t}; return t; }
+bool balanced() { return ctors + copies + moves == dtors; }
+int main() {
+    { T a = named(); if (!a.ok() || a.buf != 7) return 50; }       // 50: NRVO local
+    if (!balanced() || copies + moves != 0) return 51;              // 51: NRVO copies nothing
+    { T p; T a = param(p); if (!a.ok()) return 52; }                // 52: by-value parameter
+    if (!balanced() || moves != 1) return 53;                       // 53: the parameter is moved
+    { T a = cond(true); if (!a.ok() || a.buf != 1) return 54; }     // 54: conditional (a copy)
+    { H h; T a = h.get(); if (!a.ok()) return 55; }                 // 55: member (a copy)
+    { T a = prv(); if (!a.ok() || a.buf != 3) return 56; }          // 56: prvalue
+    { T a = loop(); if (!a.ok() || a.buf != 2) return 57; }         // 57: return inside a loop
+    { T a = rec(3); if (!a.ok() || a.buf != 3) return 58; }         // 58: recursion
+    { auto l = []() { T t(4); return t; }; T a = l(); if (!a.ok()) return 59; }  // 59: lambda
+    if (!named().ok()) return 60;                                   // 60: a temporary
+    { W a = mkw(); if (!a.t.ok()) return 61; }                      // 61: aggregate prvalue
+    { W w0; W a = passw(w0); if (!a.t.ok()) return 62; }            // 62: aggregate parameter
+    if (!balanced()) return 63;                                     // 63: ctor == dtor overall
+    V x = mkv(1, 2);
+    if (!std::get_if<bool>(&x.payload)) return 64;                  // 64: variant index survives
+    if (!*std::get_if<bool>(&x.payload)) return 65;                 // 65: and its value
+    { T a = guarded(); if (!a.ok() || a.buf != 99) return 66; }    // 66: cleanup before relocation
+    return 42;
+}

@@ -2320,6 +2320,16 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                         // without a cleanup entry): the value form is
                         // `ExprBlock{ ExprStmt(Construct); read(slot) }`,
                         // and the read is what the caller receives.
+                        // #1941 — the slot IS the return object here
+                        // too, so it carries the same stamp an elided
+                        // one does: the interpreter's return unwind
+                        // RELOCATES the object out of the stamped slot
+                        // instead of handing the caller a COPY of it
+                        // (a class pointing into its own storage —
+                        // `std::variant`'s `__active_` — kept pointing
+                        // at the callee's dead slot). No cleanup entry
+                        // names the slot, so the skip half is moot.
+                        if (owned.slot()) out->var_ref = owned.slot();
                         expr = owned.as_value(*this, n);
                         break;
                     case OwnDecision::Declined:
