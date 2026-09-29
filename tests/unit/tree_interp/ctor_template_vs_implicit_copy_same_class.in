@@ -1,0 +1,34 @@
+// #2024 part 2 — ONE argument of the class itself: the implicit copy / move
+// constructor ties a ctor template taking `T` by value or `const T&` and, as
+// the non-template, wins ([over.match.best]/2.4). cpplet instantiated `V(T)`
+// with T = V and built the copy from `int(x)`. A forwarding `T&&` with a
+// non-const lvalue still binds strictly better (`F f2(f)` runs the template).
+struct V { int v; template<class T> V(T t) : v(int(t) + 2) {} };
+struct R { int v; template<class T> R(const T& t) : v(int(t) + 2) {} };
+struct F { int v; int how = 0; template<class T> F(T&& t) : v(7), how(1) {} };
+struct W { V m; W(const V& x) : m(x) {} };
+struct X { V m; X(V&& x) : m(static_cast<V&&>(x)) {} };
+template<class A, class B> struct P {
+    A first; B second;
+    template<class U1, class U2> P(U1&& a, U2&& b)
+        : first(static_cast<U1&&>(a)), second(static_cast<U2&&>(b)) {}
+};
+static V pass(V x) { return x; }
+static V ident(const V& x) { return V(x); }
+int main() {
+    V a(1);
+    V b(a);                    if (b.v != 3) return 50;
+    V c(static_cast<V&&>(b));  if (c.v != 3) return 51;
+    V e = a;                   if (e.v != 3) return 52;
+    W w(a);                    if (w.m.v != 3) return 53;
+    X x(V(1));                 if (x.m.v != 3) return 54;
+    if (pass(a).v != 3) return 55;
+    if (ident(a).v != 3) return 56;
+    V arr[2] = { a, V(2) };    if (arr[0].v != 3 || arr[1].v != 4) return 57;
+    V* p = new V(a);           int pv = p->v; delete p; if (pv != 3) return 58;
+    V s = static_cast<V>(a);   if (s.v != 3) return 59;
+    P<V, int> pr(V(1), 2);     if (pr.first.v != 3 || pr.second != 2) return 60;
+    R r(1); R r2(r);           if (r2.v != 3) return 61;
+    F f(1); F f2(f);           if (f2.how != 1 || f2.v != 7) return 62;
+    return 42;
+}

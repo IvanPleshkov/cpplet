@@ -1,0 +1,21 @@
+// #2024 — the prvalue `static_cast<C>(x)` builds ONE object, exactly as `C(x)`:
+// same ctor / copy / dtor counts in a return and at a by-value parameter.
+static int nctor = 0, ncopy = 0, ndtor = 0;
+struct C { int v; C(int x) : v(x) { ++nctor; } C(const C& o) : v(o.v) { ++ncopy; } ~C() { ++ndtor; } };
+static C f1(int x) { return C(x); }
+static C f2(int x) { return static_cast<C>(x); }
+static int take(C c) { return c.v; }
+int main() {
+    { C a = f1(1); }
+    int c1 = nctor, p1 = ncopy, d1 = ndtor;
+    nctor = ncopy = ndtor = 0;
+    { C b = f2(1); }
+    if (nctor != c1 || ncopy != p1 || ndtor != d1) return 50;
+    nctor = ncopy = ndtor = 0;
+    int r1 = take(C(3)); int c2 = nctor, p2 = ncopy, d2 = ndtor;
+    nctor = ncopy = ndtor = 0;
+    int r2 = take(static_cast<C>(3));
+    if (r1 != 3 || r2 != 3 || nctor != c2 || ncopy != p2 || ndtor != d2) return 51;
+    if (c1 != 1 || d1 != 1 || c2 != 1 || d2 != 1) return 52 + p1 + 10 * p2;
+    return 42;
+}

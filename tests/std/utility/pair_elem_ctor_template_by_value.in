@@ -1,0 +1,17 @@
+// #2024 — `std::pair<S, int> pr(S(1), 2)` with `template<class T> explicit
+// S(T)`: pair's `first(std::forward<U1>(x))` must run S's implicit move
+// constructor (the non-template wins the tie with `S(T)` [T = S],
+// [over.match.best]/2.4), not re-run `S(T)` on the S (it read v = 2).
+#include <utility>
+#include <optional>
+struct S { int v; template<class T> explicit S(T t) : v(int(t) + 2) {} };
+int main() {
+    S a(1);
+    std::pair<S, int> pr(S(1), 2);     if (pr.first.v != 3) return 50;
+    std::pair<S, int> p2(pr);          if (p2.first.v != 3) return 51;
+    std::pair<S, int> p3(a, 4);        if (p3.first.v != 3 || p3.second != 4) return 52;
+    std::optional<S> o(S(1));          if (!o || o->v != 3) return 53;
+    std::optional<S> o2 = o;           if (o2->v != 3) return 54;
+    S s = static_cast<S>(1);           if (s.v != 3) return 55;
+    return 42;
+}

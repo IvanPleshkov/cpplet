@@ -845,6 +845,41 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return conv;
                 }
             }
+            // #2024 — a NON-class operand cast to a class:
+            // `static_cast<C>(e)` is `C t(e);` ([expr.static.cast]/4)
+            // and `(C)e` is that same static_cast ([expr.cast]/4) — so
+            // both are the functional cast `C(e)` ([expr.type.conv]/2),
+            // DIRECT-initialisation of a prvalue `C`: explicit ctors and
+            // ctor-template specialisations are candidates. The restamp
+            // below left the scalar where a `C` object belongs
+            // ("FieldAccess parent is not a struct value"). Built by the
+            // ONE `T(args)` prvalue builder `C(e)` already uses
+            // (`build_class_init_prvalue` → `select_init_ctor`), over an
+            // arena-owned `ArgList` holding a copy of the operand — the
+            // CB-124 `(T)(e)` rewrite's precedent (lower_call.cpp). A
+            // refusal is loud, never the raw scalar.
+            if (target_type->kind == TypeKind::Struct
+                && target_type->class_def
+                && n.keyword_id != KeywordId::ReinterpretCast
+                && n.keyword_id != KeywordId::ConstCast
+                && inner->type
+                && inner->type->kind != TypeKind::Struct
+                && !(inner->type->kind == TypeKind::Reference
+                     && inner->type->pointee
+                     && inner->type->pointee->kind == TypeKind::Struct)) {
+                auto holder = std::make_unique<Node>();
+                holder->kind = NodeKind::ArgList;
+                holder->start_loc = n.children[1]->start_loc;
+                holder->end_loc = n.children[1]->end_loc;
+                holder->children.push_back(deep_copy(*n.children[1]));
+                const Node& args = own_synth_node(std::move(holder));
+                if (IrNodePtr built = build_class_init_prvalue(
+                        n, args, target_type, /*allow_il_ctor=*/false)) {
+                    return built;
+                }
+                return placeholder(n, "cast to class: no viable "
+                                      "constructor for the operand");
+            }
             inner->type = target_type;
             return inner;
         }

@@ -1,0 +1,37 @@
+// #2024 — `static_cast<C>(e)` / `(C)e` with a class C and a NON-class e
+// is the functional cast `C(e)`: DIRECT-initialisation of a prvalue C
+// ([expr.static.cast]/4, [expr.cast]/4, [expr.type.conv]/2). Explicit
+// ctors and ctor-template specialisations are candidates. The cast used
+// to restamp the scalar as a C ("FieldAccess parent is not a struct
+// value").
+struct T { int v; template<class U> explicit T(U u) : v(int(u) + 2) {} };
+struct E { int v; explicit E(int x) : v(x + 2) {} };
+struct B { int k; B(bool) : k(1) {} B(const void*) : k(3) {} };
+struct M { int k; M(bool x) : k(x ? 1 : 0) {} };
+struct N { int v; N(int x) : v(x * 10) {} };
+static int take_v(E e) { return e.v; }
+static int take_cr(const E& e) { return e.v; }
+static E ret(int x) { return static_cast<E>(x); }
+struct H { E e; H() : e(static_cast<E>(4)) {} };
+int main() {
+    T t1 = static_cast<T>(1);           if (t1.v != 3) return 50;
+    T t2 = (T)1;                        if (t2.v != 3) return 51;
+    T t3 = T(1);                        if (t3.v != 3) return 52;
+    E e1 = static_cast<E>(1);           if (e1.v != 3) return 53;
+    E e2 = (E)1;                        if (e2.v != 3) return 54;
+    if (take_v(static_cast<E>(5)) != 7) return 55;
+    if (take_cr(static_cast<E>(6)) != 8) return 56;
+    if (ret(7).v != 9) return 57;
+    E arr[2] = { static_cast<E>(1), (E)2 };
+    if (arr[0].v != 3 || arr[1].v != 4) return 58;
+    H h; if (h.e.v != 6) return 59;
+    int i = 0; int* ip = &i;
+    if (static_cast<B>(ip).k != 3) return 60;
+    if (static_cast<M>(ip).k != 1) return 61;
+    if (static_cast<E>(1.5).v != 3) return 62;   // double -> int, then E(int)
+    if (static_cast<N>(true).v != 10) return 63; // bool -> int promotion
+    bool k = true;
+    E s = static_cast<E>(0);
+    E c = k ? static_cast<E>(1) : s;    if (c.v != 3) return 64;
+    return 42;
+}

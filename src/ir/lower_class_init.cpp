@@ -2928,6 +2928,82 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         ? current_scope_ : &st_.root();
     const std::size_t call_arity = synth_args.children.size();
 
+    // #2024 part 2 — ONE argument of `cls` itself: the IMPLICIT copy /
+    // move constructor is a candidate too ([class.copy.ctor]/6-8), it
+    // just has no `Function` (the caller's no-ctor route IS it: the
+    // bitwise copy a class without ctor templates already takes). A
+    // template specialisation `C(T)` with `T = C` by value, or
+    // `C(const T&)`, has the same identity conversion sequence as that
+    // non-template ([over.best.ics]/6, [over.ics.rank]/3.2.6 needs TWO
+    // reference bindings), so [over.match.best]/2.4 crowns the
+    // non-template: `std::pair<S, int> pr(S(1), 2)` ran `S(T)` [T = S]
+    // for `first(std::forward<S>(x))` and built `first` from `int(x)`.
+    // Only a first parameter that can bind STRICTLY better — a
+    // non-const `T&` / a `T&&` (a forwarding reference with a non-const
+    // lvalue: `S&` beats `const S&`) / a pack — keeps the template leg;
+    // so does anything unrecognised. One-sided: this can only decline.
+    if (call_arity == 1 && synth_args.children[0]) {
+        bool same_class = false;
+        if (NodePtr at = infer_type(*synth_args.children[0], st_,
+                                    current_scope_)) {
+            TypePtr lt = lower_type(*at);
+            while (lt && lt->kind == TypeKind::Reference) lt = lt->pointee;
+            same_class = lt && lt->kind == TypeKind::Struct
+                && lt->class_def == cls;
+        }
+        auto first_param_ties_implicit_copy = [](const Node& member) {
+            const Node* inner = nullptr;
+            for (const auto& c : member.children) {
+                if (c && c->kind != NodeKind::TemplateParamList) {
+                    inner = c.get();
+                }
+            }
+            if (inner && inner->kind == NodeKind::DeclModifierList
+                && !inner->children.empty()) {
+                inner = inner->children.back().get();
+            }
+            if (!inner) return false;
+            if (inner->kind != NodeKind::CtorDef
+                && inner->kind != NodeKind::CtorDecl) {
+                return true;            // not a constructor template
+            }
+            if (inner->children.size() < 2 || !inner->children[1]
+                || inner->children[1]->kind != NodeKind::ParamList) {
+                return false;
+            }
+            const Node* first = nullptr;
+            std::size_t required_after_first = 0, k = 0;
+            for (const auto& pd : inner->children[1]->children) {
+                if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                if (k++ == 0) { first = pd.get(); continue; }
+                const bool has_default =
+                    pd->children.size() >= 3 && pd->children[2];
+                if (!has_default && !pd->is_pack) ++required_after_first;
+            }
+            if (!first) return true;                 // default ctor
+            if (required_after_first > 0) return true;  // not viable
+            if (first->is_pack || first->children.empty()
+                || !first->children[0]) {
+                return false;
+            }
+            const Node& t = *first->children[0];
+            if (t.kind != NodeKind::ReferenceType) return true;  // by value
+            if (t.punct_id != PunctuatorId::Amp) return false;   // && / unstamped
+            return !t.children.empty() && t.children[0]
+                && t.children[0]->kind == NodeKind::QualifiedType
+                && t.children[0]->keyword_id == KeywordId::Const;
+        };
+        bool all_tie = same_class;
+        for (const auto& m : class_body->children) {
+            if (!all_tie) break;
+            if (m && m->kind == NodeKind::TemplateDecl
+                && !first_param_ties_implicit_copy(*m)) {
+                all_tie = false;
+            }
+        }
+        if (all_tie) return nullptr;
+    }
+
     // #1128 — [temp.constr.decl]: a constrained ctor template whose
     // requires-clause is NOT satisfied for the deduced arguments is not
     // a candidate at all. `rank_template_candidate` (overload.cpp) has
