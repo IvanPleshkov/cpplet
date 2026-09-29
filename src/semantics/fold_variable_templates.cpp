@@ -12,6 +12,7 @@
 #include "semantics/symbol_table.h"
 
 #include <functional>
+#include <limits>
 #include <string_view>
 #include <unordered_set>
 #include <unordered_map>
@@ -840,6 +841,366 @@ bool any_dependent_pack_expansion(const Node& n) {
     return false;
 }
 
+// #2028 / #2029 / #2030 — the two `Cls<args>::member` folds below
+// (`inline_value_alias_expr`, `try_inline_class_member`) LIFT a static
+// data member's initializer out of its class and inline it at the use
+// site. Names in that initializer are looked up in the CLASS's scope
+// ([basic.scope.class], [class.static.data]/4): a sibling static
+// (`value = a ? 41 : 0`), a member alias (`__is_same(a, d)` with
+// `using a = T;`), a member alias as a nested-name-specifier
+// (`b::count` with `using b = C<T, Ts...>;`). Substitution replaces
+// only the template PARAMETERS, so a lifted sibling name used to reach
+// the use site bare and was looked up THERE — "ambiguous or unresolved
+// name: a (no decl)". The ONE rewrite below gives every such name the
+// meaning it had in the class: a member ALIAS becomes its target
+// substituted under the same mapping (recursively, so `using c = a;`
+// chains resolve), any other member (static data member, enumerator,
+// member function, nested type) becomes `Head::name` — which the fold
+// loop then folds again through the same paths. It supersedes CB-43's
+// by-text alias rewrite in `try_inline_class_member`, which also
+// rewrote qualified-name LEAVES (`X::type`) and member-access names
+// that merely shared an alias's spelling.
+struct ClassScopeNames {
+    struct Alias { const Node* target; int ordinal; };
+    struct Member { int ordinal; };
+    std::unordered_map<std::string_view, Alias> aliases;
+    std::unordered_map<std::string_view, Member> members;
+};
+
+// Only the members declared BEFORE the member whose initializer is
+// `stop_init`: a static data member's initializer is not a
+// complete-class context ([class.mem]/7), so a later sibling is not
+// visible there (`value = a; static const bool a = …;` is ill-formed —
+// it must not start folding to the later member). Each name records its
+// declaration ORDINAL, so an alias's own target sees only the members
+// declared before THAT alias (`using c = a;` — see
+// `requalify_class_scope_names`).
+ClassScopeNames class_scope_names(const Node& cd, const Node* stop_init) {
+    ClassScopeNames out;
+    int ordinal = 0;
+    for (const auto& c : cd.children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : c->children) {
+            if (!member) continue;
+            ++ordinal;
+            if (const Node* sd = static_data_member_decl(*member)) {
+                if (sd->children.size() >= 3
+                    && sd->children[2].get() == stop_init) {
+                    return out;
+                }
+            }
+            const Node* m = member.get();
+            while (m && m->kind == NodeKind::DeclModifierList
+                   && !m->children.empty()) {
+                m = m->children.back().get();
+            }
+            if (!m) continue;
+            auto name_at = [&](std::size_t i) -> const Node* {
+                return m->children.size() > i && m->children[i]
+                       && m->children[i]->kind == NodeKind::NameRef
+                    ? m->children[i].get() : nullptr;
+            };
+            auto add_member = [&](std::string_view nm) {
+                out.members.emplace(nm, ClassScopeNames::Member{ordinal});
+            };
+            switch (m->kind) {
+            case NodeKind::UsingAliasDecl:
+                if (const Node* nm = name_at(0)) {
+                    if (m->children.size() >= 2 && m->children[1]) {
+                        out.aliases.emplace(
+                            nm->text, ClassScopeNames::Alias{
+                                          m->children[1].get(), ordinal});
+                    }
+                }
+                break;
+            case NodeKind::TypedefDecl:
+                if (const Node* nm = name_at(1)) {
+                    if (m->children[0]) {
+                        out.aliases.emplace(
+                            nm->text, ClassScopeNames::Alias{
+                                          m->children[0].get(), ordinal});
+                    }
+                }
+                break;
+            case NodeKind::VarDecl:
+                if (const Node* nm = name_at(1)) add_member(nm->text);
+                break;
+            case NodeKind::FuncDef:
+            case NodeKind::FuncDecl:
+                if (const Node* nm = name_at(1)) add_member(nm->text);
+                break;
+            case NodeKind::ClassDecl:
+                if (const Node* nm = name_at(0)) add_member(nm->text);
+                break;
+            case NodeKind::EnumDecl: {
+                const bool scoped = m->keyword_id == KeywordId::Class;
+                for (const auto& e : m->children) {
+                    if (!e) continue;
+                    if (e->kind == NodeKind::NameRef) {
+                        add_member(e->text);
+                    } else if (!scoped && e->kind == NodeKind::Enumerator
+                               && !e->children.empty() && e->children[0]
+                               && e->children[0]->kind == NodeKind::NameRef) {
+                        add_member(e->children[0]->text);
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+// The LEXICAL scope a name in the lifted initializer is judged in
+// (w88 round 2). A name the initializer itself declares — a
+// requires-expression parameter, a lambda parameter / capture /
+// template parameter, a local, a structured binding, a range-for
+// variable, a nested class's member — HIDES the class member of the
+// same spelling from its point of declaration to the end of its scope
+// ([basic.scope.block], [basic.lookup.unqual]). This is decided from
+// the DECLARATIONS in the tree, never from `resolved_decl` alone: a
+// name declared with a DEPENDENT type (`requires(T a) { a.f(); }`)
+// carries no `resolved_decl`, and reading its absence as "the class
+// member" rewrote `a` to the int sibling `R<H>::a`, silently folding a
+// satisfied requirement to false. `resolved_decl` stays a second
+// witness only (a name the resolver bound to a non-class entity).
+using ShadowSet = std::vector<std::string_view>;
+
+bool shadowed(const ShadowSet& s, std::string_view nm) {
+    for (std::string_view x : s) if (x == nm) return true;
+    return false;
+}
+
+// Kinds whose declarations do not outlive the node: a copy of the
+// shadow set is taken on entry.
+bool opens_scope(const Node& n) {
+    switch (n.kind) {
+    case NodeKind::LambdaExpr: case NodeKind::RequiresExpr:
+    case NodeKind::Block: case NodeKind::ForStmt:
+    case NodeKind::RangeForStmt: case NodeKind::TemplateForStmt:
+    case NodeKind::IfStmt: case NodeKind::WhileStmt:
+    case NodeKind::DoStmt: case NodeKind::SwitchStmt:
+    case NodeKind::CatchClause: case NodeKind::TryStmt:
+    case NodeKind::FuncDef: case NodeKind::FuncDecl:
+    case NodeKind::CtorDef: case NodeKind::CtorDecl:
+    case NodeKind::DtorDef: case NodeKind::TemplateDecl:
+    case NodeKind::ClassBody:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Is child `i` of `n` a NameRef that DECLARES a name (it is not looked
+// up) — and, when `declares` is set, does it enter the current scope?
+bool declarator_slot(const Node& n, std::size_t i, bool& declares) {
+    declares = true;
+    switch (n.kind) {
+    case NodeKind::VarDecl: case NodeKind::ParamDecl:
+    case NodeKind::FieldDecl: case NodeKind::BitFieldDecl:
+    case NodeKind::TypedefDecl: case NodeKind::TemplateNonTypeParam:
+        return i == 1;
+    case NodeKind::FuncDef: case NodeKind::FuncDecl:
+        return i == 1;
+    case NodeKind::UsingAliasDecl: case NodeKind::ClassDecl:
+    case NodeKind::TemplateTypeParam: case NodeKind::Enumerator:
+    case NodeKind::CtorDef: case NodeKind::CtorDecl:
+    case NodeKind::DtorDef: case NodeKind::DtorDecl:
+        return i == 0;
+    case NodeKind::EnumDecl:
+        return i == 0;   // the enum's own name
+    case NodeKind::MemInit: case NodeKind::DesignatedInit:
+    case NodeKind::LabelStmt: case NodeKind::GotoStmt:
+        declares = false;   // a member / label name, not an outer lookup
+        return i == 0;
+    default:
+        declares = false;
+        return false;
+    }
+}
+
+void add_binding_names(const Node& slot, ShadowSet& shadow) {
+    if (slot.kind == NodeKind::NameRef) { shadow.push_back(slot.text); return; }
+    for (const auto& b : slot.children)   // a structured binding's names
+        if (b && b->kind == NodeKind::NameRef) shadow.push_back(b->text);
+}
+
+// Rewrites the CHILDREN of `n` (the caller wraps a lone tree in a
+// holder node so the root slot can be replaced too). `limit` is the
+// declaration ordinal below which a class member is visible: the
+// initializer sees every member before it, an ALIAS's target only the
+// members before that alias — so a chain always descends and ends
+// without a depth bound, and a later or cyclic alias name is not a
+// class member here at all.
+void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
+                                 const Node& head,
+                                 const SubstitutionMap& mapping,
+                                 const SubstitutionPackMap& pack_map,
+                                 int limit, ShadowSet& shadow) {
+    // A nested class: every member name hides the outer one inside it.
+    if (n.kind == NodeKind::ClassBody) {
+        for (const auto& m : n.children) {
+            if (!m) continue;
+            const Node* d = m.get();
+            while (d && d->kind == NodeKind::DeclModifierList
+                   && !d->children.empty()) d = d->children.back().get();
+            if (!d) continue;
+            for (std::size_t k = 0; k < d->children.size(); ++k) {
+                bool decl = false;
+                const Node* c = d->children[k].get();
+                if (c && c->kind == NodeKind::NameRef
+                    && declarator_slot(*d, k, decl) && decl) {
+                    shadow.push_back(c->text);
+                }
+                if (c && c->kind == NodeKind::Enumerator && !c->children.empty()
+                    && c->children[0] && d->keyword_id != KeywordId::Class) {
+                    shadow.push_back(c->children[0]->text);
+                }
+            }
+        }
+    }
+    // Names whose scope starts only AFTER a later child: a range-for
+    // variable (after the range), a structured binding / an init-capture
+    // (after the initializer).
+    ShadowSet deferred;
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        NodePtr& slot = n.children[i];
+        if (!slot) continue;
+        if ((n.kind == NodeKind::RangeForStmt
+             || n.kind == NodeKind::TemplateForStmt) && i == 3) {
+            shadow.insert(shadow.end(), deferred.begin(), deferred.end());
+            deferred.clear();
+        }
+        if ((n.kind == NodeKind::RangeForStmt
+             || n.kind == NodeKind::TemplateForStmt
+             || n.kind == NodeKind::StructuredBindingDecl) && i == 1) {
+            add_binding_names(*slot, deferred);
+            continue;
+        }
+        if (n.kind == NodeKind::Capture && i == 0) {
+            if (slot->kind == NodeKind::NameRef) deferred.push_back(slot->text);
+            continue;
+        }
+        bool declares = false;
+        if (slot->kind == NodeKind::NameRef && declarator_slot(n, i, declares)) {
+            if (declares) shadow.push_back(slot->text);
+            continue;
+        }
+        // Positions where a NameRef is not looked up in the enclosing
+        // scope: a qualified name's later components, a member-access
+        // member, a template-id's head (a member template stays as
+        // written).
+        const bool not_a_lookup =
+            (n.kind == NodeKind::QualifiedName && i > 0)
+            || (n.kind == NodeKind::MemberAccess && i == 1)
+            || (n.kind == NodeKind::TemplateId && i == 0);
+        if (slot->kind == NodeKind::NameRef && !not_a_lookup
+            && !shadowed(shadow, slot->text)) {
+            // Second witness: a name the resolver bound to a non-class
+            // entity is not the class member it spells.
+            const Declaration* rd = slot->resolved_decl;
+            const bool bound_elsewhere =
+                rd && rd->owning_scope
+                && rd->owning_scope->kind != ScopeKind::Class;
+            if (!bound_elsewhere) {
+                auto ait = names.aliases.find(slot->text);
+                if (ait != names.aliases.end()
+                    && ait->second.ordinal < limit) {
+                    SubstitutionResult sa =
+                        substitute(*ait->second.target, mapping, pack_map);
+                    if (sa.ok && sa.tree) {
+                        // The target may itself name EARLIER members
+                        // (`using c = a;`, `using b = C<a>;`), judged
+                        // in the class scope — no initializer-local
+                        // name is visible there.
+                        auto holder = std::make_unique<Node>();
+                        holder->children.push_back(std::move(sa.tree));
+                        ShadowSet none;
+                        requalify_class_scope_names(
+                            *holder, names, head, mapping, pack_map,
+                            ait->second.ordinal, none);
+                        NodePtr rep = std::move(holder->children[0]);
+                        rep->start_loc = slot->start_loc;
+                        rep->end_loc = slot->end_loc;
+                        slot = std::move(rep);
+                    }
+                    continue;
+                }
+                auto mit = names.members.find(slot->text);
+                // (A member function too: in a class TEMPLATE the
+                // initializer is instantiated with the class, when the
+                // function is defined — `f() + 12` is a constant.)
+                if (mit != names.members.end()
+                    && mit->second.ordinal < limit) {
+                    auto qn = std::make_unique<Node>();
+                    qn->kind = NodeKind::QualifiedName;
+                    qn->start_loc = slot->start_loc;
+                    qn->end_loc = slot->end_loc;
+                    qn->children.push_back(deep_copy(head));
+                    auto leaf = std::make_unique<Node>();
+                    leaf->kind = NodeKind::NameRef;
+                    leaf->text = slot->text;
+                    leaf->start_loc = slot->start_loc;
+                    leaf->end_loc = slot->end_loc;
+                    qn->children.push_back(std::move(leaf));
+                    slot = std::move(qn);
+                    continue;
+                }
+            }
+        }
+        // A scoped enumeration's enumerators stay inside it; its NAME
+        // (and an unscoped one's enumerators) enter the current scope.
+        const bool scoped_enumerator =
+            n.kind == NodeKind::EnumDecl && n.keyword_id == KeywordId::Class
+            && slot->kind == NodeKind::Enumerator;
+        if (opens_scope(*slot) || scoped_enumerator) {
+            ShadowSet inner = shadow;
+            requalify_class_scope_names(*slot, names, head, mapping, pack_map,
+                                        limit, inner);
+        } else {
+            requalify_class_scope_names(*slot, names, head, mapping, pack_map,
+                                        limit, shadow);
+        }
+    }
+    shadow.insert(shadow.end(), deferred.begin(), deferred.end());
+}
+
+// Applies the rewrite to a lifted initializer `tree` of class `cd`.
+NodePtr requalify_lifted_initializer(NodePtr tree, const Node& cd,
+                                     const Node* init, const Node& head,
+                                     const SubstitutionMap& mapping,
+                                     const SubstitutionPackMap& pack_map) {
+    const ClassScopeNames names = class_scope_names(cd, init);
+    if (names.aliases.empty() && names.members.empty()) return tree;
+    auto holder = std::make_unique<Node>();
+    holder->children.push_back(std::move(tree));
+    ShadowSet shadow;
+    requalify_class_scope_names(*holder, names, head, mapping, pack_map,
+                                std::numeric_limits<int>::max(), shadow);
+    return std::move(holder->children[0]);
+}
+
+// True when `expr` is the initializer of one of `cd`'s own static data
+// members (and not, e.g., the last argument of a `: bool_constant<EXPR>`
+// base, whose names are NOT looked up in the class's scope).
+bool is_member_initializer_of(const Node& cd, const Node* expr) {
+    for (const auto& c : cd.children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : c->children) {
+            if (!member) continue;
+            const Node* probe = static_data_member_decl(*member);
+            if (probe && probe->children.size() >= 3
+                && probe->children[2].get() == expr) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
                                 const TargetMaps& maps) {
     std::string_view nm = template_id_name(head);
@@ -1014,6 +1375,11 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     }
     SubstitutionResult sub = substitute(*expr, mapping, pack_map);
     if (!sub.ok || !sub.tree) return nullptr;
+    if (is_member_initializer_of(*cd, expr)) {
+        sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd,
+                                                expr, head, mapping,
+                                                pack_map);
+    }
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;
     return std::move(sub.tree);
@@ -1199,52 +1565,12 @@ NodePtr try_inline_class_member(
     }
     SubstitutionResult sub = substitute(*init, mapping, pack_map);
     if (!sub.ok || !sub.tree) return nullptr;
-    // In-class type aliases: `struct radd { using type = rat<…>;
-    // static constexpr int num = type::num; };`. After substituting
-    // primary params, the init can still carry NameRef references to
-    // an in-class `using` alias (`type`) — those aren't template
-    // params so `substitute()` leaves them unchanged. The lowerer
-    // then sees `type::num` outside the class scope and can't
-    // resolve it. Walk the substituted result and replace each
-    // alias-name NameRef with the post-substituted alias target.
-    // CB-43.
-    std::unordered_map<std::string_view, const Node*> inner_aliases;
-    for (const auto& c : cd->children) {
-        if (!c || c->kind != NodeKind::ClassBody) continue;
-        for (const auto& member : c->children) {
-            if (!member || member->kind != NodeKind::UsingAliasDecl)
-                continue;
-            if (member->children.size() < 2) continue;
-            const Node* alias_name = member->children[0].get();
-            const Node* alias_target = member->children[1].get();
-            if (!alias_name || !alias_target) continue;
-            if (alias_name->kind != NodeKind::NameRef) continue;
-            inner_aliases[alias_name->text] = alias_target;
-        }
-    }
-    if (!inner_aliases.empty()) {
-        std::vector<NodePtr> alias_storage;
-        std::function<void(Node&)> rewrite = [&](Node& n) {
-            for (auto& c : n.children) {
-                if (!c) continue;
-                if (c->kind == NodeKind::NameRef) {
-                    auto it = inner_aliases.find(c->text);
-                    if (it != inner_aliases.end()) {
-                        SubstitutionResult sa = substitute(
-                            *it->second, mapping, pack_map);
-                        if (sa.ok && sa.tree) {
-                            sa.tree->start_loc = c->start_loc;
-                            sa.tree->end_loc = c->end_loc;
-                            c = std::move(sa.tree);
-                            continue;
-                        }
-                    }
-                }
-                rewrite(*c);
-            }
-        };
-        rewrite(*sub.tree);
-    }
+    // In-class names — CB-43's `struct radd { using type = rat<…>;
+    // static constexpr int num = type::num; };` and #2028–#2030's
+    // sibling statics / member aliases: the ONE rewrite shared with
+    // `inline_value_alias_expr`.
+    sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd, init,
+                                            head, mapping, pack_map);
     sub.tree->start_loc = qname.start_loc;
     sub.tree->end_loc = qname.end_loc;
     // Post-substitute literal-init unwrap. `static constexpr T name

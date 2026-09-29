@@ -1,0 +1,15 @@
+// #2028 — the whole-program twin: both TUs fold `R<T>::value`, whose
+// initializer names the sibling static `a`, and a member alias `b`.
+// Returns 42 when every check passes, 50+ for the first failing one.
+template <class T> struct R {
+    using b = T;
+    static constexpr bool a = sizeof(b) == 4;
+    static constexpr int value = a ? 41 : 0;
+};
+template <int N> struct K { static constexpr int v = N; };
+int from_aux();
+int main() {
+    if (K<R<int>::value>::v != 41) return 50;
+    if (from_aux() != 41) return 51;
+    return 42;
+}

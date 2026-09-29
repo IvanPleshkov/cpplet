@@ -1,0 +1,155 @@
+// #2028 / #2029 / #2030 — a static data member's initializer in a
+// class TEMPLATE names its class's OWN members: a sibling static, a
+// member alias (as a trait-intrinsic argument, as a std trait argument
+// and as a nested-name-specifier), an enumerator, a static member
+// function, a `using c = a;` chain. `fold_variable_templates` lifts the
+// initializer to the use site (`R<int>::value`); the sibling names must
+// keep their class-scope meaning there instead of being looked up at
+// the use site ("ambiguous or unresolved name: a (no decl)").
+// Returns 42 when every check passes, 50+ for the first failing one.
+#include <type_traits>
+
+template <int N> struct K { static constexpr int v = N; };
+
+template <class T> struct Sib {
+    static constexpr bool a = sizeof(T) == 4;
+    static constexpr int value = a ? 41 : 0;
+};
+
+template <class T, class U> struct Alias {
+    using a = T;
+    using d = U;
+    static constexpr int value = __is_same(a, d) ? 41 : 0;
+    static constexpr bool std_same = std::is_same_v<a, d>;
+};
+
+template <class... Ts> struct C { static constexpr int count = sizeof...(Ts); };
+template <class T, class... Ts> struct Qual {
+    using b = C<T, Ts...>;
+    static_assert(b::count == 2, "two");
+    static constexpr int value = b::count + 40;
+};
+
+struct X { static constexpr int x = 42; };
+template <class T> struct Chain {
+    using a = T;
+    using c = a;
+    static constexpr int value = c::x;
+};
+
+template <class... Ts> struct Pack {
+    static constexpr int n = sizeof...(Ts);
+    static constexpr int value = n + 40;
+};
+
+template <class T> struct Misc {
+    enum { e = 40 };
+    static constexpr int f() { return 1; }
+    static constexpr int value = e + f() + 1;
+};
+
+// A partial specialisation's statics, and a member template's.
+template <class T> struct Part { static constexpr int value = 0; };
+template <class T> struct Part<T*> {
+    static constexpr int a = 41;
+    static constexpr int value = a + 1;
+};
+template <class T> struct Outer {
+    template <class U> struct In {
+        static constexpr int a = 41;
+        static constexpr int value = a + 1;
+    };
+};
+
+// The libc++ trait shape.
+template <class T, class... Ts> struct first_of {
+    using type = T;
+    static constexpr bool ok = __is_same(type, int);
+};
+
+// A lambda parameter that shadows a sibling is NOT the sibling; a
+// global of the same spelling as nothing in the class stays the global.
+template <class T> struct Shadow {
+    static constexpr int a = 5;
+    static constexpr int value = [](int a) { return a + 1; }(41);
+};
+constexpr int g_only = 41;
+template <class T> struct Global { static constexpr int value = g_only + 1; };
+
+template <class T> int via_template() { return Sib<T>::value; }
+
+// w88 round 2 — a name the lifted initializer DECLARES hides the class
+// member of the same spelling (its lexical scope, not `resolved_decl`:
+// a requires-parameter of dependent type carries none). Each shape is
+// judged against a same-named sibling of every kind.
+struct HasF { int f() const { return 1; } };
+template <class T> struct ReqSib {
+    static constexpr int a = 1000;
+    static constexpr bool ok = requires(T a) { a.f(); };
+    static constexpr int value = ok ? 42 : 7;
+};
+template <class T> struct ReqTwo {
+    static constexpr int a = 1000;
+    static constexpr int b = 3;
+    static constexpr bool ok =
+        requires(T a, T b) { a.f(); b.f(); requires requires(T a) { a.f(); }; };
+};
+template <class T> struct ReqAlias { using a = int; static constexpr bool ok = requires(T a) { a.f(); }; };
+template <class T> struct ReqEnum { enum { a = 5 }; static constexpr bool ok = requires(T a) { a.f(); }; };
+template <class T> struct ReqFn { static int a() { return 0; } static constexpr bool ok = requires(T a) { a.f(); }; };
+template <class T> struct ReqTmpl { template <class U> static constexpr int a = 1; static constexpr bool ok = requires(T a) { a.f(); }; };
+template <class T> struct InitCap {
+    static constexpr int a = 1000;
+    static constexpr int value = [a = T(41)] { return a + 1; }();
+};
+template <class T> struct InitCapOuter {
+    static constexpr int a = 41;
+    static constexpr int value = [b = a] { return b + 1; }();
+};
+// An alias sees only the members declared before IT: `using a = b;`
+// names the GLOBAL `b` here, not the later member alias.
+struct GX { static constexpr int x = 42; };
+using b = GX;
+template <class T> struct LaterAlias { using a = b; using b = T; static constexpr int value = a::x; };
+struct GY { static constexpr int x = 7; };
+// An 11-deep member-alias chain (bounded at 8 before).
+template <class T> struct Deep {
+    using a0 = T; using a1 = a0; using a2 = a1; using a3 = a2; using a4 = a3;
+    using a5 = a4; using a6 = a5; using a7 = a6; using a8 = a7; using a9 = a8;
+    using a10 = a9;
+    static constexpr int value = a10::x;
+};
+constexpr int mf() { return 7; }
+template <class T> struct MemFnHidesGlobal {
+    static constexpr int mf() { return 30; }
+    static constexpr int value = mf() + 12;
+};
+
+int main() {
+    if (K<Sib<int>::value>::v != 41) return 50;
+    if (Sib<int>::value != 41) return 51;
+    if (Sib<char>::value != 0) return 52;
+    if (K<Alias<int, int>::value>::v != 41) return 53;
+    if (Alias<int, long>::value != 0) return 54;
+    if (!Alias<int, int>::std_same || Alias<int, long>::std_same) return 55;
+    if (Qual<int, long>::value != 42) return 56;
+    if (K<Chain<X>::value>::v != 42) return 57;
+    if (K<Pack<int, long>::value>::v != 42) return 58;
+    if (K<Misc<int>::value>::v != 42) return 59;
+    if (K<Part<int*>::value>::v != 42 || Part<int>::value != 0) return 60;
+    if (Outer<int>::In<long>::value != 42) return 61;
+    using Cc = std::conditional_t<first_of<int>::ok, char, long>;
+    if (sizeof(Cc) != 1 || first_of<long, int>::ok) return 62;
+    if (Shadow<int>::value != 42) return 63;
+    if (Global<int>::value != 42) return 64;
+    if (via_template<int>() != 41) return 65;
+    if (ReqSib<HasF>::value != 42) return 66;
+    if (!ReqTwo<HasF>::ok) return 67;
+    if (!ReqAlias<HasF>::ok || !ReqEnum<HasF>::ok) return 68;
+    if (!ReqFn<HasF>::ok || !ReqTmpl<HasF>::ok) return 69;
+    if (InitCap<int>::value != 42 || InitCapOuter<int>::value != 42) return 70;
+    if (LaterAlias<GY>::value != 42) return 71;
+    if (Deep<GX>::value != 42) return 72;
+    if (MemFnHidesGlobal<int>::value != 42) return 73;
+    return 42;
+}
