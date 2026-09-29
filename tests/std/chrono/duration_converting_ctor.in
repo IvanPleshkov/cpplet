@@ -1,0 +1,57 @@
+// #2027 — [time.duration.cons]/3: `template<class Rep2, class Period2>
+// constexpr duration(const duration<Rep2, Period2>& d)`, NOT explicit,
+// viable when `treat_as_floating_point_v<rep>` or the period quotient is
+// an integer and `Rep2` is not floating; it initialises the count with
+// `duration_cast<duration>(d).count()`. std/chrono did not declare it,
+// and `milliseconds ms = seconds(2);` kept the raw count 2.
+#include <chrono>
+#include <ratio>
+using namespace std::chrono;
+
+long long take(milliseconds m) { return m.count(); }
+milliseconds ret_one_second() { return seconds(1); }
+
+int main() {
+    milliseconds a = seconds(2);                       // copy-init (the repro)
+    if (a.count() != 2000) return 50;
+    milliseconds b(seconds(2));                        // direct-init
+    if (b.count() != 2000) return 51;
+    milliseconds c{seconds(2)};                        // direct-list-init
+    if (c.count() != 2000) return 52;
+    seconds s = minutes(1);
+    if (s.count() != 60) return 53;
+    nanoseconds ns = milliseconds(3);
+    if (ns.count() != 3000000) return 54;
+    duration<double> d = seconds(2);                   // floating rep
+    if (d.count() != 2.0) return 55;
+    duration<double> e = milliseconds(1500);           // floating rep: any period
+    if (e.count() != 1.5) return 56;
+    duration<long, std::ratio<1, 3>> t = seconds(1);
+    if (t.count() != 3) return 57;
+    hours h = days(1);
+    if (h.count() != 24) return 58;
+    milliseconds m = seconds(1) + milliseconds(2);     // the common type
+    if (m.count() != 1002) return 59;
+    if (!(a == seconds(2))) return 60;
+    if (!(a < seconds(3))) return 61;
+    auto x = seconds(2);
+    milliseconds y = x;
+    if (y.count() != 2000) return 62;
+    if (take(seconds(2)) != 2000) return 63;           // by-value parameter
+    if (ret_one_second().count() != 1000) return 64;   // return
+    milliseconds z(1);
+    z = seconds(3);                                    // assignment via a temporary
+    if (z.count() != 3000) return 65;
+    z += seconds(1);
+    if (z.count() != 4000) return 66;
+    duration<double, std::milli> neg = seconds(-2);
+    if (neg.count() != -2000.0) return 67;
+    duration<int, std::milli> i4 = duration<int>(4);
+    duration<long long, std::micro> i5 = i4;
+    if (i4.count() != 4000 || i5.count() != 4000000) return 68;
+    milliseconds copy = a;                             // the copy ctor still wins
+    if (copy.count() != 2000) return 69;
+    time_point<system_clock, milliseconds> tp(milliseconds(5));
+    if ((tp + seconds(1)).time_since_epoch().count() != 1005) return 70;
+    return 42;
+}

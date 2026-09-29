@@ -43,8 +43,41 @@ struct duration_values {
 // standard-conformant `duration_cast`, and cross-`Period` arithmetic and
 // comparisons (`hours{1} + seconds{30}`) through the
 // `common_type<duration, duration>` specialization below
-// ([time.traits.specializations]/1). The converting constructor
-// `duration(const duration<Rep2, Period2>&)` is not declared yet.
+// ([time.traits.specializations]/1), and the converting constructor
+// `duration(const duration<Rep2, Period2>&)` ([time.duration.cons]/3).
+
+// [time.duration.cons]/3 — the converting constructor's constraint:
+// `treat_as_floating_point_v<rep>` or (`ratio_divide<Period2,
+// period>::den == 1` and not `treat_as_floating_point_v<Rep2>`). The
+// quotient Period2 / Period is an integer exactly when `Period2::den *
+// Period::num` divides `Period2::num * Period::den`; spelled on the raw
+// members rather than `ratio_divide<>::den` (CB-40, see `duration_cast`
+// below).
+template<class Rep, class Period, class Rep2, class Period2>
+inline constexpr bool __chrono_duration_converts_v =
+    treat_as_floating_point_v<Rep> ||
+    ((Period2::num * Period::den) % (Period2::den * Period::num) == 0 &&
+     !treat_as_floating_point_v<Rep2>);
+
+// The count of `d` in ticks of `ToPeriod`, as `ToRep` — the value of
+// `duration_cast<duration<ToRep, ToPeriod>>(d).count()`
+// ([time.duration.cast]/2): computed in `CR = common_type_t<ToRep, Rep,
+// intmax_t>` with the conversion factor `CF = ratio_divide<Period,
+// ToPeriod>` in lowest terms.
+template<class ToRep, class ToPeriod, class Rep, class Period>
+constexpr ToRep __chrono_convert_count(const duration<Rep, Period>& d) {
+    using CR = common_type_t<ToRep, Rep, intmax_t>;
+    intmax_t num = Period::num * ToPeriod::den;
+    intmax_t den = Period::den * ToPeriod::num;
+    intmax_t a = num;
+    intmax_t b = den;
+    while (b != 0) { intmax_t t = a % b; a = b; b = t; }
+    num = num / a;
+    den = den / a;
+    return static_cast<ToRep>(static_cast<CR>(d.count()) * static_cast<CR>(num)
+                              / static_cast<CR>(den));
+}
+
 template<class Rep, class Period = ratio<1>>
 class duration {
     Rep rep_;
@@ -58,6 +91,14 @@ public:
     // initialiser, and the `const Rep&` overload mistreats an rvalue
     // arg as an uninitialised reference.
     constexpr explicit duration(Rep r) : rep_(r) {}
+    // [time.duration.cons]/3 — NOT explicit: `milliseconds ms =
+    // seconds(2);` copy-initialises through it (2000 ticks); a lossy
+    // conversion (`seconds s = milliseconds(1500);`) is not viable and
+    // needs `duration_cast`.
+    template<class Rep2, class Period2>
+        requires __chrono_duration_converts_v<Rep, Period, Rep2, Period2>
+    constexpr duration(const duration<Rep2, Period2>& d)
+        : rep_(__chrono_convert_count<Rep, Period>(d)) {}
     duration(const duration&) = default;
     duration& operator=(const duration& other) { rep_ = other.rep_; return *this; }
     ~duration() = default;
@@ -331,8 +372,9 @@ namespace std::chrono {
 
 // The value of `d` in the common duration `CD` (whose period divides
 // `Period` exactly, so the factor is an integer), computed in `CD::rep`
-// ([time.duration.nonmember]/1: `CD(lhs).count()` — the converting
-// constructor, which cpplet's `duration` does not declare yet).
+// ([time.duration.nonmember]/1: `CD(lhs).count()` — the value the
+// converting constructor above computes; this helper predates it and
+// is kept so the cross-period operators' IR does not move with #2027).
 template<class CD, class Rep, class Period>
 constexpr CD __chrono_to_common(const duration<Rep, Period>& d) {
     using CR = typename CD::rep;
