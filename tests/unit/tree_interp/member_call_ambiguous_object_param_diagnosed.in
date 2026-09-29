@@ -1,0 +1,12 @@
+// #2043 r2 — `h(int) const` vs `h(long)` on a NON-const object with an
+// int argument is AMBIGUOUS ([over.match.best]/2: `h(int) const` wins
+// the argument, `h(long)` wins the implicit object argument; clang
+// rejects). Before: the ranker's "no unique best" left `h` unpinned and
+// the IR's `find_method` → `pick_by_const` picked one SILENTLY (main
+// ran `h(int) const`, round 1 `h(long)`). The receiver's cv and value
+// category are both known here, so the ambiguity is reported.
+struct O { int h(int) const { return 1; } int h(long) { return 2; } };
+int main() {
+    O o;
+    return o.h(1) + 41;
+}

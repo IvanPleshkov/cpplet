@@ -479,6 +479,8 @@ inline bool is_overloaded_comma(const Node& e) {
         && names_comma_operator(e.resolved_decl);
 }
 
+inline OpCallCategory return_type_category(const Node* rt);
+
 inline OpCallCategory operator_call_result_category(const Node& e) {
     switch (e.kind) {
         case NodeKind::UnaryOp:
@@ -497,7 +499,18 @@ inline OpCallCategory operator_call_result_category(const Node& e) {
     // Only an `operatorX` pin describes THIS expression's result; any
     // other pin on an operator node is something else's bookkeeping.
     if (d->name.rfind("operator", 0) != 0) return OpCallCategory::Builtin;
-    const Node* rt = func_return_slot(*d->ast_node);
+    return return_type_category(func_return_slot(*d->ast_node));
+}
+
+// #2043 r2 — the value category of a CALL whose declared return type is
+// the type node `rt` ([expr.call]/14): `T&` → LValue, `T&&` → XValue, a
+// provably non-reference type → PRValue, and anything not provable (a
+// still-dependent spelling, a `TemplateId` that may be an alias template,
+// `decltype`, `auto`, an unstamped reference) → `Builtin`, read by every
+// caller as UNKNOWN. The one reader of a return type's category: the
+// operator arm above and a member call's RECEIVER (overload.cpp
+// `receiver_value_category`) both ask it.
+inline OpCallCategory return_type_category(const Node* rt) {
     // The return type is judged only when it can be PROVEN: a spelling
     // that might still be an alias FOR a reference must answer
     // `Builtin`, never `PRValue`. `std::vector<T>::operator[]` returns

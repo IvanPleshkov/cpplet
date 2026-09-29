@@ -26,7 +26,7 @@ namespace ns { struct S { int a; }; }
 
 struct T {
     int b;
-    int twice() { return b + b; }
+    int twice() const { return b + b; }  // const: called on `const ::T&` below (#2043 — was ill-formed)
 };
 
 template <class X> struct Box {

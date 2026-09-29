@@ -3087,6 +3087,9 @@ struct PickResult {
 struct PickProbe {
     int arity_matches = 0;   // candidates that passed the arity gate
     int viable = 0;          // candidates the ranker did NOT refuse
+    // #2043 r2 — the pick returned "no unique best" because two maximal
+    // candidates' conversion vectors cross ([over.match.best]/2).
+    bool ambiguous = false;
     std::vector<NodePtr> arg_types;
 };
 
@@ -4157,13 +4160,30 @@ bool spec_args_match(const Declaration& spec, const Node& explicit_args) {
     return true;
 }
 
+// #2043 — the IMPLICIT OBJECT ARGUMENT of a member call
+// ([over.match.funcs]/4-5): the receiver's cv and value category. A
+// member-call ranker hands it to `pick_best`, which ranks it as the
+// FIRST argument through `object_param_rank` — the one predicate for
+// "may this member be called on this object, and how well does the
+// object bind". Absent (null) for a non-member call.
+struct ObjectArg {
+    bool is_const = false;
+    bool is_rvalue = false;
+};
+// [over.match.best]/2: a STATIC member has no implicit object
+// parameter, and its (invented) one is neither better nor worse than
+// any other candidate's — this sentinel compares EQUAL to every rank.
+constexpr int kNoObjectIcs = -2;
+int object_param_rank(const Declaration& d, const ObjectArg& obj);
+
 PickResult pick_best(const std::vector<const Declaration*>& functions,
                       const std::vector<const Node*>& args,
                       SymbolTable& st,
                       const Scope* scope,
                       const Node* explicit_template_args = nullptr,
                       const InstanceRegistry* registry = nullptr,
-                      PickProbe* probe = nullptr) {
+                      PickProbe* probe = nullptr,
+                      const ObjectArg* object = nullptr) {
     PickResult none;
     if (functions.empty()) return none;
     // time6 — one ranking, one spelling per node (canonical_name.h).
@@ -4291,6 +4311,12 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                                              mapping, pack_mapping, storage,
                                              &ranks);
             if (r == kRankIncompat) continue;
+            if (object) {
+                const int o = object_param_rank(*d, *object);
+                if (o == kRankIncompat) continue;
+                ranks.insert(ranks.begin(), o);
+                if (o > 0) r += o;
+            }
             Candidate c;
             c.decl = d;
             c.rank = r;
@@ -4328,6 +4354,12 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             int r = rank_args_vec(*d, args, st, scope, &ranks,
                                    &cached_arg_types);
             if (r == kRankIncompat) continue;
+            if (object) {
+                const int o = object_param_rank(*d, *object);
+                if (o == kRankIncompat) continue;
+                ranks.insert(ranks.begin(), o);
+                if (o > 0) r += o;
+            }
             Candidate c;
             c.decl = d;
             c.rank = r;
@@ -4367,6 +4399,9 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             }
             bool strictly_better = false;
             for (std::size_t i = 0; i < A.ranks.size(); ++i) {
+                // #2043 — a static member's object ICS ties with all.
+                if (A.ranks[i] == kNoObjectIcs
+                    || B.ranks[i] == kNoObjectIcs) continue;
                 if (A.ranks[i] > B.ranks[i]) return false;        // worse here
                 if (A.ranks[i] < B.ranks[i]) strictly_better = true;
             }
@@ -4387,7 +4422,17 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             for (std::size_t b = a + 1; b < maximal.size(); ++b) {
                 const std::vector<int>& ra = survivors[maximal[a]].ranks;
                 const std::vector<int>& rb = survivors[maximal[b]].ranks;
-                if (!ra.empty() && ra.size() == rb.size() && ra != rb) {
+                bool differ = false;
+                if (!ra.empty() && ra.size() == rb.size()) {
+                    for (std::size_t i = 0; i < ra.size(); ++i) {
+                        if (ra[i] == kNoObjectIcs || rb[i] == kNoObjectIcs) {
+                            continue;
+                        }
+                        if (ra[i] != rb[i]) { differ = true; break; }
+                    }
+                }
+                if (differ) {
+                    if (probe) probe->ambiguous = true;
                     return none;   // genuinely ambiguous ([over.match.best])
                 }
             }
@@ -6304,7 +6349,21 @@ MemberRefQual member_ref_qual(const Declaration* d) {
 // Value category of a method-call receiver expression (AST level):
 // true for an rvalue (prvalue/xvalue), false for an lvalue. Mirrors
 // the IR-layer `ast_receiver_is_rvalue`. CB-162.
+//
+// #2043 r2 — the three-valued half first (`receiver_value_category`,
+// the value category read off a call's DECLARED RETURN TYPE and a
+// cast's TARGET TYPE); only a receiver it cannot prove falls to the
+// historical guess below (every call and cast an rvalue), which feeds
+// nothing stronger than `narrow_ref_qualified_members`' preference.
+enum class RecvCat { Unknown, LValue, RValue };
+RecvCat receiver_value_category(const Node& e);
+
 bool member_receiver_is_rvalue(const Node& e) {
+    switch (receiver_value_category(e)) {
+        case RecvCat::LValue: return false;
+        case RecvCat::RValue: return true;
+        case RecvCat::Unknown: break;
+    }
     if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
         && e.children[0]) {
         return member_receiver_is_rvalue(*e.children[0]);
@@ -6365,6 +6424,448 @@ bool member_receiver_is_const(const Node& e) {
         }
     }
     return false;
+}
+
+// #2043 — [over.match.funcs]/4-5 + [over.ics.rank]/3.2.3, 3.2.6: the
+// implicit object parameter of member `d` against the receiver `obj`,
+// as a conversion rank. The ONE rule every member ranker applies
+// (through `pick_best`'s `ObjectArg`):
+//   * a STATIC member has no object parameter → `kNoObjectIcs`, never
+//     better or worse than another candidate's, whatever the receiver;
+//   * a const receiver cannot bind a non-const member's `O&` / `O&&`
+//     → NOT VIABLE (not merely worse);
+//   * `&`-qualified: a non-const one needs an lvalue (a `const&` one
+//     binds an rvalue too); `&&`-qualified needs an rvalue;
+//   * an unqualified member binds any value category (/5);
+//   * binding a const member to a non-const receiver adds cv
+//     (`kRankCvAdjust`, 3.2.6); a `&`-qualified member bound to an
+//     rvalue is worse than a `&&`-qualified one (3.2.3 — which does
+//     NOT apply to an unqualified member).
+int object_param_rank(const Declaration& d, const ObjectArg& obj) {
+    if (d.is_static_member) return kNoObjectIcs;
+    if (d.kind != DeclKind::Function) return kNoObjectIcs;
+    if (obj.is_const && !d.is_const_method) return kRankIncompat;
+    int rank = kRankExact;
+    switch (member_ref_qual(&d)) {
+        case MemberRefQual::Lvalue:
+            if (obj.is_rvalue) {
+                if (!d.is_const_method) return kRankIncompat;
+                rank += 5;
+            }
+            break;
+        case MemberRefQual::Rvalue:
+            if (!obj.is_rvalue) return kRankIncompat;
+            break;
+        case MemberRefQual::None:
+            break;
+    }
+    if (d.is_const_method && !obj.is_const) rank += kRankCvAdjust;
+    return rank;
+}
+
+// #2043 — the receiver's cv, three-valued: a member ranker applies the
+// implicit object parameter ONLY when the answer is KNOWN, and an
+// Unknown receiver keeps the pre-#2043 ranking (no object ICS) — so a
+// receiver whose const-ness this does not model can never pin a member
+// the object cannot call. Known shapes: a variable / parameter of a
+// declared class or cv-class type (through references, and a pointer's
+// pointee for `->`), `this` in a member function, `a.b` / `p->b` over a
+// known base and a non-`mutable` field, a call's declared return.
+enum class RecvCv { Unknown, NonConst, Const };
+
+RecvCv type_node_cv(const Node* t, int hops);
+RecvCv type_node_cv(const Node* t) { return type_node_cv(t, 0); }
+
+RecvCv type_node_cv(const Node* t, int hops) {
+    while (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t) return RecvCv::Unknown;
+    // #2043 r2 — a plain alias (`using const_reference = const T&;` in
+    // an instance) is followed through its PINNED declaration, the one
+    // hop `value_category` owns; bounded, an alias TEMPLATE is not
+    // followed (below: Unknown).
+    if (hops < 8) {
+        if (const Node* next = value_category::alias_hop_through_pin(t)) {
+            return type_node_cv(next, hops + 1);
+        }
+    }
+    if (t->kind == NodeKind::QualifiedType) {
+        for (const Node* q = t; q && q->kind == NodeKind::QualifiedType;
+             q = q->children.empty() ? nullptr : q->children[0].get()) {
+            if (q->keyword_id == KeywordId::Const) return RecvCv::Const;
+        }
+        return RecvCv::Unknown;
+    }
+    const Node* name = t;
+    if (name->kind == NodeKind::TemplateId && !name->children.empty()) {
+        name = name->children[0].get();
+    }
+    if (name && name->kind == NodeKind::QualifiedName
+        && !name->children.empty()) {
+        name = name->children.back().get();
+    }
+    if (!name || name->kind != NodeKind::NameRef || !name->resolved_decl
+        || name->resolved_decl->kind != DeclKind::Type
+        || !name->resolved_decl->ast_node) {
+        return RecvCv::Unknown;
+    }
+    // A typedef / alias (template) may carry cv or a reference: only a
+    // CLASS (or enum) name is known non-const.
+    const Node& dn = *name->resolved_decl->ast_node;
+    if (dn.kind == NodeKind::TypedefDecl
+        || dn.kind == NodeKind::UsingAliasDecl) {
+        return RecvCv::Unknown;
+    }
+    if (dn.kind == NodeKind::TemplateDecl) {
+        for (const auto& c : dn.children) {
+            if (c && (c->kind == NodeKind::UsingAliasDecl
+                      || c->kind == NodeKind::TypedefDecl)) {
+                return RecvCv::Unknown;
+            }
+        }
+    }
+    return RecvCv::NonConst;
+}
+
+RecvCv pointee_type_cv(const Node* t) {
+    while (t && (t->kind == NodeKind::ReferenceType
+                 || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || t->kind != NodeKind::PointerType || t->children.empty()) {
+        return RecvCv::Unknown;
+    }
+    return type_node_cv(t->children[0].get());
+}
+
+// #2043 r3 — is the declared type node `t` a REFERENCE, three-valued:
+// the ONE reader of "reference or not" for a receiver's declared /
+// cast-target / functional-cast type. It follows plain aliases (and
+// cv wrappers over them) BEFORE it tests for a reference — through
+// `value_category::return_type_category`, the reader a call's return
+// type goes through — so `using OR = O&; static_cast<OR>(g)` and
+// `typedef O& OR2;` read as `O&`, never as "a class, so a prvalue".
+// A cv answer from `type_node_cv` is NEVER proof of "not a
+// reference" (it strips references by design). The one shape the
+// return-type reader leaves unproven that is provably NOT a
+// reference is a specialization of a CLASS template (`W<int>`,
+// `std::string` -> `basic_string<char>`): its head names a template
+// declaring a class, never an alias template. Anything else not
+// proven — an alias TEMPLATE id (`Ref<O>`), `decltype`, a dependent
+// spelling, an unstamped reference — is Unknown.
+enum class DeclRef { Unknown, NotRef, LRef, RRef };
+
+bool names_class_template_specialization(const Node* t) {
+    if (!t || t->kind != NodeKind::TemplateId || t->children.empty()) {
+        return false;
+    }
+    const Node* name = t->children[0].get();
+    if (name && name->kind == NodeKind::QualifiedName
+        && !name->children.empty()) {
+        name = name->children.back().get();
+    }
+    if (!name || name->kind != NodeKind::NameRef || !name->resolved_decl
+        || name->resolved_decl->kind != DeclKind::Type
+        || !name->resolved_decl->ast_node) {
+        return false;
+    }
+    const Node& dn = *name->resolved_decl->ast_node;
+    if (dn.kind != NodeKind::TemplateDecl) return false;
+    bool is_class = false;
+    for (const auto& c : dn.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::UsingAliasDecl
+            || c->kind == NodeKind::TypedefDecl) {
+            return false;
+        }
+        if (c->kind == NodeKind::ClassDecl) is_class = true;
+    }
+    return is_class;
+}
+
+DeclRef declared_ref_kind(const Node* t) {
+    using value_category::OpCallCategory;
+    switch (value_category::return_type_category(t)) {
+        case OpCallCategory::LValue: return DeclRef::LRef;
+        case OpCallCategory::XValue: return DeclRef::RRef;
+        case OpCallCategory::PRValue: return DeclRef::NotRef;
+        case OpCallCategory::Builtin: break;
+    }
+    // The same walk the reader takes (cv wrappers, pinned alias hops),
+    // to reach a class-template specialization it declined to judge.
+    for (int hops = 0; t && hops < 8; ++hops) {
+        if (t->kind == NodeKind::ReferenceType) return DeclRef::Unknown;
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        const Node* next = value_category::alias_hop_through_pin(t);
+        if (!next) break;
+        t = next;
+    }
+    return names_class_template_specialization(t) ? DeclRef::NotRef
+                                                  : DeclRef::Unknown;
+}
+
+const Node* declared_type_of(const Declaration* d) {
+    if (!d || !d->ast_node) return nullptr;
+    const Node& n = *d->ast_node;
+    if ((n.kind == NodeKind::VarDecl || n.kind == NodeKind::ParamDecl)
+        && !n.children.empty()) {
+        return n.children[0].get();
+    }
+    return nullptr;
+}
+
+RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee);
+
+// `this` inside the member function enclosing `scope`.
+RecvCv this_pointee_cv(const Scope* scope) {
+    for (const Scope* s = scope; s; s = s->parent) {
+        if (s->kind != ScopeKind::Function) continue;
+        const Node* fn = s->ast_node;
+        if (!fn) return RecvCv::Unknown;
+        if (fn->kind == NodeKind::CtorDef || fn->kind == NodeKind::DtorDef) {
+            return RecvCv::NonConst;
+        }
+        if (fn->kind != NodeKind::FuncDef) return RecvCv::Unknown;
+        // A closure's call operator is const while `this` names the
+        // enclosing object — not modelled.
+        const Scope* p = s->parent;
+        if (p && p->owning_decl
+            && p->owning_decl->name.substr(0, 8) == "__lambda") {
+            return RecvCv::Unknown;
+        }
+        return fn->keyword_id == KeywordId::Const ? RecvCv::Const
+                                                  : RecvCv::NonConst;
+    }
+    return RecvCv::Unknown;
+}
+
+// The cv of the object `e` designates (`pointee`: of the object `e`
+// points to).
+RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee) {
+    if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
+        && e.children[0]) {
+        return expr_object_cv(*e.children[0], scope, pointee);
+    }
+    if (e.kind == NodeKind::ThisExpr) {
+        return pointee ? this_pointee_cv(scope) : RecvCv::Unknown;
+    }
+    if (e.kind == NodeKind::NameRef) {
+        const Declaration* d = e.resolved_decl;
+        const Node* t = declared_type_of(d);
+        if (pointee) return pointee_type_cv(t);
+        const RecvCv own = type_node_cv(t);
+        // A non-static data member named bare is `this->m`: its cv is
+        // the enclosing member function's (unless `mutable`, a
+        // reference, or const-declared itself).
+        if (d && d->kind == DeclKind::Variable && !d->is_static_member
+            && d->owning_scope && d->owning_scope->kind == ScopeKind::Class
+            && own == RecvCv::NonConst && t && !d->is_mutable_member) {
+            switch (declared_ref_kind(t)) {
+                case DeclRef::NotRef: return this_pointee_cv(scope);
+                case DeclRef::Unknown: return RecvCv::Unknown;
+                default: break;   // a reference member: its referent's cv
+            }
+        }
+        return own;
+    }
+    if (e.kind == NodeKind::MemberAccess && e.children.size() == 2
+        && e.children[0] && e.children[1]) {
+        const Declaration* f = e.children[1]->resolved_decl;
+        const Node* ft = declared_type_of(f);
+        if (!ft) return RecvCv::Unknown;
+        if (pointee) return pointee_type_cv(ft);
+        const RecvCv own = type_node_cv(ft);
+        if (own == RecvCv::Const) return RecvCv::Const;
+        if (own == RecvCv::Unknown) return RecvCv::Unknown;
+        // A reference member's referent keeps its own cv.
+        const DeclRef fref = declared_ref_kind(ft);
+        if (fref == DeclRef::Unknown) return RecvCv::Unknown;
+        if (fref != DeclRef::NotRef) return own;
+        if (f->is_mutable_member) return own;
+        const bool arrow = e.punct_id == PunctuatorId::Arrow;
+        return expr_object_cv(*e.children[0], scope, arrow);
+    }
+    if (e.kind == NodeKind::CallExpr && !e.children.empty()
+        && e.children[0]) {
+        const Node& callee = *e.children[0];
+        const Declaration* fd = nullptr;
+        if (callee.kind == NodeKind::NameRef) {
+            fd = callee.resolved_decl;
+        } else if (callee.kind == NodeKind::MemberAccess
+                   && callee.children.size() >= 2 && callee.children[1]) {
+            fd = callee.children[1]->resolved_decl;
+        }
+        if (!fd || fd->kind != DeclKind::Function || fd->is_template
+            || fd->is_dependent || !fd->ast_node) {
+            return RecvCv::Unknown;
+        }
+        const Node* rt = value_category::func_return_slot(*fd->ast_node);
+        if (!rt) return RecvCv::Unknown;
+        return pointee ? pointee_type_cv(rt) : type_node_cv(rt);
+    }
+    // #2043 r2 — an operator the resolver dispatched to a user-defined
+    // `operatorX` (`v[i]`, `*it`) is a call: its object is its declared
+    // return type's (the pin `operator_call_result_category` reads).
+    if ((e.kind == NodeKind::SubscriptExpr || e.kind == NodeKind::UnaryOp)
+        && e.resolved_decl && e.resolved_decl->kind == DeclKind::Function
+        && e.resolved_decl->name.rfind("operator", 0) == 0
+        && !e.resolved_decl->is_template && !e.resolved_decl->is_dependent
+        && e.resolved_decl->ast_node) {
+        const Node* rt =
+            value_category::func_return_slot(*e.resolved_decl->ast_node);
+        if (!rt) return RecvCv::Unknown;
+        return pointee ? pointee_type_cv(rt) : type_node_cv(rt);
+    }
+    // #2043 r2 — a cast's object is its TARGET type's (`static_cast<O&>`,
+    // `(const O&)o`, `static_cast<O&&>`).
+    if ((e.kind == NodeKind::NamedCast || e.kind == NodeKind::CastExpr)
+        && !e.children.empty() && e.children[0]) {
+        const Node* t = e.children[0].get();
+        return pointee ? pointee_type_cv(t) : type_node_cv(t);
+    }
+    return RecvCv::Unknown;
+}
+
+// #2043 r2 — the VALUE CATEGORY of a member-call receiver `e`, three-
+// valued: the one reader both the implicit object argument
+// (`member_object_arg`) and the historical `member_receiver_is_rvalue`
+// consult. A call's category is its DECLARED return type's and a cast's
+// is its TARGET type's (`value_category::return_type_category`, the same
+// reader a user-defined operator's result goes through: `T&` lvalue,
+// `T&&` xvalue, a provable non-reference prvalue); a named object, `*p`,
+// a built-in subscript and `a->m` are lvalues; `a.m` is the object's
+// category unless `m` is declared a reference. Anything else — an
+// unresolved callee, an alias the reader cannot follow, a dependent
+// return, a ternary — is UNKNOWN, and an unknown category never lets
+// the object parameter refuse a member.
+// #2043 r3 — the value category of an expression whose type is the
+// declared type `t`: an lvalue for an lvalue reference, an xvalue for
+// an rvalue reference, a prvalue for a provable non-reference — a cast
+// ([expr.static.cast]/1, [expr.cast]/1) and a functional cast
+// ([expr.type.conv]/2) are judged by their target this way.
+RecvCat category_of_declared_type(const Node* t) {
+    switch (declared_ref_kind(t)) {
+        case DeclRef::LRef: return RecvCat::LValue;
+        case DeclRef::RRef:
+        case DeclRef::NotRef: return RecvCat::RValue;
+        case DeclRef::Unknown: break;
+    }
+    return RecvCat::Unknown;
+}
+
+RecvCat receiver_value_category(const Node& e) {
+    using value_category::OpCallCategory;
+    auto from_op = [](OpCallCategory c) {
+        switch (c) {
+            case OpCallCategory::LValue: return RecvCat::LValue;
+            case OpCallCategory::XValue:
+            case OpCallCategory::PRValue: return RecvCat::RValue;
+            case OpCallCategory::Builtin: break;
+        }
+        return RecvCat::Unknown;
+    };
+    switch (e.kind) {
+        case NodeKind::ParenExpr:
+            return e.children.size() == 1 && e.children[0]
+                ? receiver_value_category(*e.children[0]) : RecvCat::Unknown;
+        case NodeKind::NameRef: {
+            // A variable / parameter (of any reference type) or a data
+            // member named bare is an lvalue; anything else is not
+            // judged.
+            const Declaration* d = e.resolved_decl;
+            return d && d->kind == DeclKind::Variable ? RecvCat::LValue
+                                                       : RecvCat::Unknown;
+        }
+        case NodeKind::UnaryOp:
+        case NodeKind::SubscriptExpr: {
+            const OpCallCategory c =
+                value_category::operator_call_result_category(e);
+            if (c != OpCallCategory::Builtin) return from_op(c);
+            if (e.resolved_decl) return RecvCat::Unknown;  // unprovable op
+            if (e.kind == NodeKind::SubscriptExpr) return RecvCat::LValue;
+            return e.punct_id == PunctuatorId::Star ? RecvCat::LValue
+                                                    : RecvCat::Unknown;
+        }
+        case NodeKind::MemberAccess: {
+            if (e.punct_id == PunctuatorId::Arrow) return RecvCat::LValue;
+            if (e.punct_id != PunctuatorId::Dot || e.children.size() != 2
+                || !e.children[0] || !e.children[1]) {
+                return RecvCat::Unknown;
+            }
+            const Declaration* f = e.children[1]->resolved_decl;
+            if (!f || f->kind != DeclKind::Variable) return RecvCat::Unknown;
+            const Node* ft = declared_type_of(f);
+            switch (declared_ref_kind(ft)) {
+                case DeclRef::LRef:
+                case DeclRef::RRef:
+                    return RecvCat::LValue;   // [expr.ref]/6.1
+                case DeclRef::Unknown: return RecvCat::Unknown;
+                case DeclRef::NotRef: break;
+            }
+            return receiver_value_category(*e.children[0]);
+        }
+        case NodeKind::CallExpr: {
+            if (e.children.empty() || !e.children[0]) return RecvCat::Unknown;
+            const Node& callee = *e.children[0];
+            const Declaration* fd = callee.resolved_decl;
+            if (!fd && callee.kind == NodeKind::MemberAccess
+                && callee.children.size() == 2 && callee.children[1]) {
+                fd = callee.children[1]->resolved_decl;
+            }
+            if (!fd) fd = e.resolved_decl;
+            if (!fd || !fd->ast_node) return RecvCat::Unknown;
+            // `T(args)` — a functional cast: `(T)arg` for one argument
+            // ([expr.type.conv]/2), an lvalue for an lvalue-reference
+            // (alias) `T`, a prvalue for a class. The type is judged by
+            // the ONE reader, never by its cv (#2043 r3).
+            if (fd->kind == DeclKind::Type) {
+                return category_of_declared_type(&callee);
+            }
+            if (fd->kind != DeclKind::Function || fd->is_dependent) {
+                return RecvCat::Unknown;
+            }
+            const Node* rt = value_category::func_return_slot(*fd->ast_node);
+            if (value_category::decltype_names_lvalue_ref(rt)) {
+                return RecvCat::LValue;
+            }
+            return from_op(value_category::return_type_category(rt));
+        }
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr: {
+            if (e.children.empty() || !e.children[0]) return RecvCat::Unknown;
+            // #2043 r3 — the TARGET through the one reader that follows
+            // an alias BEFORE the reference test (`static_cast<OR>(g)`
+            // with `using OR = O&;` is an lvalue, not a prvalue).
+            return category_of_declared_type(e.children[0].get());
+        }
+        default:
+            return RecvCat::Unknown;
+    }
+}
+
+// #2043 — the receiver of `member_access` as an `ObjectArg`; false when
+// its cv OR (r2) its value category is not known (see `RecvCv`,
+// `RecvCat`). `->` is always an lvalue.
+bool member_object_arg(const Node& member_access, const Scope* scope,
+                       ObjectArg& obj) {
+    if (member_access.children.empty() || !member_access.children[0]) {
+        return false;
+    }
+    const Node& recv = *member_access.children[0];
+    const bool arrow = member_access.punct_id == PunctuatorId::Arrow;
+    const RecvCv cv = expr_object_cv(recv, scope, arrow);
+    if (cv == RecvCv::Unknown) return false;
+    const RecvCat cat = arrow ? RecvCat::LValue
+                              : receiver_value_category(recv);
+    if (cat == RecvCat::Unknown) return false;
+    obj.is_const = cv == RecvCv::Const;
+    obj.is_rvalue = cat == RecvCat::RValue;
+    return true;
 }
 
 // Narrow a candidate set that mixes ref-qualified member overloads
@@ -7000,9 +7501,73 @@ void resolve_member_call(SymbolTable& st,
     // category and const-ness, so the single-pick instantiation path
     // materialises the right template overload (the IR-layer
     // `find_method` applies the same rule among collected instances).
-    narrow_ref_qualified_members(member_fns, member_access);
+    //
+    // #2043 — superseded for the member's OWN call by the implicit
+    // object parameter, ranked as the first argument inside
+    // `pick_best` (`object_param_rank`): a const receiver makes a
+    // non-const member NOT VIABLE, a const member on a non-const
+    // receiver is viable but worse only where the argument
+    // conversions tie, a static member is untouched by the receiver.
+    // The field-as-callable re-target keeps the narrowing: there the
+    // object is the FIELD, whose `mutable`-ness this does not model.
+    // A receiver whose cv is not known keeps the narrowing too (see
+    // `RecvCv`: an unknown cv never pins a member by a guess).
+    ObjectArg object;
+    const bool object_known = !went_field_callable_object
+        && member_object_arg(member_access, scope, object);
+    if (!object_known) {
+        narrow_ref_qualified_members(member_fns, member_access);
+    }
+    PickProbe member_probe;
     PickResult pick = pick_best(member_fns, args_v, st, scope,
-                                 member_explicit_targs);
+                                 member_explicit_targs, nullptr,
+                                 &member_probe,
+                                 object_known ? &object : nullptr);
+    // #2043 — the one verdict the object parameter PROVES on its own:
+    // every candidate is a non-static member the receiver cannot bind
+    // (a non-const member on a const object, `&` on an rvalue, `&&` on
+    // an lvalue). Recorded like #1394's refusals, drained only after
+    // the resolve fixpoint converged, never in an uninstantiated body.
+    if (object_known && !pick.concrete && !pick.template_decl
+        && g_record_unviable && g_template_body_depth == 0) {
+        bool all_refused = true;
+        for (const Declaration* d : member_fns) {
+            if (!d || object_param_rank(*d, object) != kRankIncompat) {
+                all_refused = false;
+                break;
+            }
+        }
+        if (all_refused) {
+            UnviableCall rec;
+            rec.loc.line =
+                static_cast<std::uint32_t>(method.start_loc.line);
+            rec.loc.column =
+                static_cast<std::uint32_t>(method.start_loc.column);
+            rec.message = "no viable member function '"
+                + std::string(method_name_node->text) + "': the object is "
+                + (object.is_const ? "const" : "non-const")
+                + (object.is_rvalue ? " (an rvalue)" : " (an lvalue)")
+                + " and no candidate's implicit object parameter binds it";
+            g_unviable_calls.push_back(std::move(rec));
+        } else if (member_probe.ambiguous) {
+            // #2043 r2 — the receiver's cv AND value category are KNOWN
+            // and the ranker PROVED two candidates' conversion vectors
+            // (object argument first) cross: [over.match.best]/2 says
+            // ill-formed. Without this the call stays unpinned and the
+            // IR's `find_method` → `pick_by_const` picks by constness
+            // SILENTLY. An unknown receiver keeps that old path.
+            UnviableCall rec;
+            rec.loc.line =
+                static_cast<std::uint32_t>(method.start_loc.line);
+            rec.loc.column =
+                static_cast<std::uint32_t>(method.start_loc.column);
+            rec.message = "call to member function '"
+                + std::string(method_name_node->text)
+                + "' is ambiguous (the implicit object argument and the "
+                  "arguments rank no candidate best)";
+            g_unviable_calls.push_back(std::move(rec));
+        }
+    }
     // Member-template-of-class-template path: if the receiver is a
     // class-template instance (`v.eb(3, 4)` where `v: V<int>`) and
     // the picker landed on the inner method template, find the
@@ -10662,12 +11227,11 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
 
 // #2031 — the member-call half, over the SAME set `resolve_member_call`
 // ranks (`member_call_candidates`: concrete methods AND member
-// templates) narrowed as it narrows (`narrow_ref_qualified_members`).
-// `pick_best` does not model the implicit object parameter, so the
-// receiver's cv is applied first as a preference: the same-cv members
-// are ranked, and only when they yield no single best every member the
-// receiver can call is (a const receiver cannot call a non-const one).
-// Fewer than two candidates → an empty pick (the caller's
+// templates) ranked as it ranks: #2043 — the receiver is the implicit
+// object argument (`ObjectArg`, `object_param_rank` inside `pick_best`)
+// when its cv is known — here also when the caller read a const
+// receiver TYPE (`recv_is_const`) — else the pre-#2043 ref-qualifier
+// narrowing with no object ICS. Fewer than two candidates → an empty pick (the caller's
 // single-candidate path answers).
 UnevaluatedPick pick_unevaluated_among(
         const std::vector<Declaration*>& hit, const Node& member_access,
@@ -10683,20 +11247,26 @@ UnevaluatedPick pick_unevaluated_among(
     std::vector<const Declaration*> all =
         member_call_candidates(hit, /*is_dtor_call=*/false);
     if (all.size() < 2) return {};
-    std::vector<const Declaration*> same_cv, viable_cv;
-    for (const Declaration* d : all) {
-        if (d->is_const_method == recv_is_const) same_cv.push_back(d);
-        if (!recv_is_const || d->is_const_method) viable_cv.push_back(d);
+    // #2043 — the receiver is the implicit object argument, ranked by
+    // `pick_best` exactly as `resolve_member_call` ranks it (the
+    // "same constness first" stand-in is retired): a non-const member
+    // is not viable on a const receiver, a static one always is.
+    ObjectArg object;
+    bool object_known = member_object_arg(member_access, scope, object);
+    if (!object_known && recv_is_const) {
+        // The caller read a const-qualified receiver TYPE.
+        object.is_const = true;
+        object.is_rvalue = member_access.punct_id != PunctuatorId::Arrow
+            && member_access.children[0]
+            && member_receiver_is_rvalue(*member_access.children[0]);
+        object_known = true;
     }
-    for (auto* set : {&same_cv, &viable_cv}) {
-        if (set->empty()) continue;
-        narrow_ref_qualified_members(*set, member_access);
-        PickProbe probe;
-        PickResult pick = pick_best(*set, args_v, st, scope, nullptr,
-                                    nullptr, &probe);
-        if (pick.template_decl || pick.concrete) {
-            return unevaluated_pick_of(pick);
-        }
+    if (!object_known) narrow_ref_qualified_members(all, member_access);
+    PickProbe probe;
+    PickResult pick = pick_best(all, args_v, st, scope, nullptr, nullptr,
+                                &probe, object_known ? &object : nullptr);
+    if (pick.template_decl || pick.concrete) {
+        return unevaluated_pick_of(pick);
     }
     return {};
 }

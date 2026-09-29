@@ -1,0 +1,10 @@
+// #2043 — a const receiver cannot bind a NON-const member's implicit
+// object parameter ([over.match.funcs]/4-5): with only `h(int)` the call
+// `co.h(1)` has no viable candidate and is ill-formed (clang: "this
+// argument to member function 'h' has type 'const O', but function is
+// not marked const"). Before #2043 cpplet ran the non-const member.
+struct O { int v = 1; int h(int x) { v += x; return v; } };
+int main() {
+    const O co{};
+    return co.h(1) == 2 ? 42 : 50;
+}

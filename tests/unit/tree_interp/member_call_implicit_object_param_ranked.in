@@ -1,0 +1,179 @@
+// #2043 — the implicit object parameter of a member call is ranked as
+// its FIRST argument ([over.match.funcs]/4-5, [over.ics.rank]/3.2.6):
+// a const receiver makes a non-const member NOT VIABLE, a const member
+// on a non-const receiver is viable but worse only where the argument
+// conversions tie, and a STATIC member is untouched by the receiver's
+// cv. Before: `co.h(1)` picked the non-const `h(int)` (not callable on
+// a const object) over `h(S2) const` and the program silently read
+// the wrong result; a static `h(int)` was dropped from a const
+// receiver's set by `decltype`. clang 42.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+
+struct S1 { int a = 1; };
+struct S2 { int b = 2; S2() {} S2(long) {} };
+
+struct O { S1 h(int) { return {}; } S2 h(S2) const { return {}; } };
+struct P { static S1 h(int) { return {}; } S2 h(long) const { return {}; } };
+struct Q {
+    int h(int) { return 1; }
+    int h(int) const { return 2; }
+    int via_const() const { return this->h(1) * 10 + h(1); }
+    int via_mut() { return this->h(1) * 10 + h(1); }
+};
+struct QD : Q {};
+struct R { int h(int) const { return 1; } int h(long) { return 2; } };
+struct T {
+    template<class U> int h(U) { return 1; }
+    template<class U> int h(U) const { return 2; }
+};
+template<class U> struct Box {
+    U v;
+    U& get() { v += 1; return v; }
+    const U& get() const { return v; }
+};
+struct I { int h() { return 1; } int h() const { return 2; } };
+struct H { I i; I* p; mutable I m; };
+I g_i;
+const I& cref() { return g_i; }
+I& mref() { return g_i; }
+// #2042 — four overloads, two per constness.
+struct F {
+    S1 h(int) { return {}; }
+    S2 h(S2 s) { return s; }
+    S1 h(int) const { return {}; }
+    int h(S2) const { return 9; }
+};
+// #2043 r2 — the receiver's VALUE CATEGORY is its call's declared
+// return type (`T&` lvalue, `T&&` xvalue, `T` prvalue) and its cast's
+// target type — round 1 read EVERY call / cast as an rvalue and refused
+// `h() &` on `mref()` (w95rv-p) or silently ran `h() const &` (w95rv-r).
+struct RQ { int h() & { return 1; } };
+struct RC { int h() & { return 1; } int h() const & { return 2; } };
+struct RE {
+    int h() & { return 1; }
+    int h() const & { return 2; }
+    int h() && { return 3; }
+    int h() const && { return 4; }
+};
+RQ g_rq; RC g_rc; RE g_re;
+RQ& rq_ref() { return g_rq; }
+RC& rc_ref() { return g_rc; }
+RE& re_ref() { return g_re; }
+const RE& re_cref() { return g_re; }
+RE re_mk() { return RE{}; }
+RE&& re_xv() { return static_cast<RE&&>(g_re); }
+struct HQ { RQ q; RC c; RQ& getq() { return q; } RC& getc() { return c; } };
+
+// #2043 r3 — a cast / functional cast is judged by its TARGET type
+// read through its aliases BEFORE the reference test: a cast to an
+// ALIAS of `O&` is an lvalue (never "a class, so a prvalue").
+struct AL { int h() & { return 1; } };
+struct AM { int h() & { return 1; } int h() const & { return 2; } };
+struct A4 {
+    int h() & { return 1; } int h() const & { return 2; }
+    int h() && { return 3; } int h() const && { return 4; }
+};
+AL al; AM am; A4 a4;
+using ALR = AL&; typedef AL& ALR2; using AMR = AM&;
+using A4R = A4&; using A4CR = const A4&; using A4RR = A4&&; using A4V = A4;
+using A4CRR = const A4&&; typedef A4& A4T1; typedef A4T1 A4T2;
+template<class X> using ARef = X&;
+template<class X> int adep(X& x) { using R = X&; return static_cast<R>(x).h(); }
+
+int main() {
+    // w95rv-p / w95rv-r FIRST.
+    HQ hh;
+    if (rq_ref().h() != 1) return 75;
+    if (hh.getq().h() != 1) return 76;
+    if (rc_ref().h() != 1) return 77;
+    if (hh.getc().h() != 1) return 78;
+    RE e;
+    if (re_ref().h() != 1) return 79;
+    if (re_cref().h() != 2) return 80;
+    if (re_mk().h() != 3) return 81;
+    if (re_xv().h() != 3) return 82;
+    if (static_cast<RE&>(e).h() != 1) return 83;
+    if (static_cast<RE&&>(e).h() != 3) return 84;
+    if (static_cast<const RE&>(e).h() != 2) return 85;
+    if (((RE&)e).h() != 1) return 86;
+    RE* ep = &e;
+    if ((*ep).h() != 1) return 87;
+    if (ep->h() != 1) return 88;
+    RE arr[2];
+    if (arr[1].h() != 1) return 89;
+    if (RE{}.h() != 3) return 90;
+
+    const O co{};
+    auto r = co.h(1);
+    if (r.b != 2) return 50;
+    constexpr bool o_is_s2 = same<decltype(co.h(1)), S2>::v;
+    if (!o_is_s2) return 51;
+
+    const P cp{};
+    P mp;
+    constexpr bool p_const = same<decltype(cp.h(1)), S1>::v;
+    constexpr bool p_mut = same<decltype(mp.h(1)), S1>::v;
+    if (!p_const) return 52;
+    if (!p_mut) return 53;
+    if (cp.h(1).a != 1) return 54;
+
+    Q q;
+    const Q cq{};
+    const Q& qr = q;
+    const Q* qp = &q;
+    Q* mq = &q;
+    if (q.h(1) != 1) return 55;
+    if (cq.h(1) != 2) return 56;
+    if (qr.h(1) != 2) return 57;
+    if (qp->h(1) != 2) return 58;
+    if (mq->h(1) != 1) return 59;
+    if (q.via_const() != 22) return 60;
+    if (q.via_mut() != 11) return 61;
+    QD d;
+    const QD cd{};
+    if (d.h(1) != 1) return 62;
+    if (cd.h(1) != 2) return 63;
+
+    // Const receiver: the const member is the only viable one.
+    const R cr{};
+    if (cr.h(1) != 1) return 64;
+
+    T t;
+    const T ct{};
+    if (t.h(1) != 1) return 65;
+    if (ct.h(1) != 2) return 66;
+
+    Box<int> b{5};
+    const Box<int> cb{7};
+    if (cb.get() != 7) return 67;
+    if (b.get() != 6) return 68;
+
+    I i;
+    const H ch{{}, &i, {}};
+    if (ch.i.h() != 2) return 69;
+    if (ch.p->h() != 1) return 70;
+    if (ch.m.h() != 1) return 71;
+    if (cref().h() != 2) return 72;
+    if (mref().h() != 1) return 73;
+
+    F f;
+    if (f.h(3).a != 1) return 74;
+    // #2043 r3 — alias-cast cells (m / n of the round-2 review first).
+    if (static_cast<ALR>(al).h() != 1) return 91;
+    if (((ALR)al).h() != 1) return 92;
+    if (static_cast<ALR2>(al).h() != 1) return 93;
+    if (static_cast<AMR>(am).h() != 1) return 94;
+    if (((AMR)am).h() != 1) return 95;
+    if (static_cast<A4R>(a4).h() != 1) return 96;
+    if (static_cast<A4CR>(a4).h() != 2) return 97;
+    if (((A4CR)a4).h() != 2) return 98;
+    if (static_cast<A4RR>(a4).h() != 3) return 99;
+    if (static_cast<A4V>(a4).h() != 3) return 100;
+    if (A4V(a4).h() != 3) return 101;
+    if (static_cast<A4CRR>(a4).h() != 4) return 102;
+    if (static_cast<A4T2>(a4).h() != 1) return 103;
+    if (static_cast<ARef<A4>>(a4).h() != 1) return 104;
+    if (adep(a4) != 1) return 105;
+    return 42;
+}
