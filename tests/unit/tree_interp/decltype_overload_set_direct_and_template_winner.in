@@ -1,0 +1,45 @@
+// #2031 r2 — `decltype` of a call over an overload set: (1) written
+// DIRECTLY as a template argument (`same<decltype(g(5)), S1>::v`, no
+// alias between), the early member / `::value` fold defers to the
+// pinned call instead of folding to the primary; (2) a function
+// TEMPLATE in the set that wins answers its return type — declared, or
+// with the ranker's deduced binding substituted (`T* k(T*)` for
+// `k("x")` → `const char*`).
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class A, class B> struct is { static constexpr bool value = false; };
+template<class A> struct is<A, A> { static constexpr bool value = true; };
+template<class A, class B> constexpr bool is_v = is<A, B>::value;
+struct S1 { int a = 1; };
+struct S2 { int b = 2; S2() {} S2(int) {} S2(const char*) {} };
+S1 g(int) { return {}; }
+S2 g(S2) { return {}; }
+template<class T> S1 h(T*) { return {}; }
+S2 h(S2) { return {}; }
+S2 h(int) { return {}; }
+template<class T> T* k(T* p) { return p; }
+S1 k(int) { return {}; }
+S1 k(double) { return {}; }
+int main() {
+    bool d1 = same<decltype(g(5)), S1>::v;
+    if (!d1) return 50;
+    bool d2 = same<decltype(g("x")), S2>::v;
+    if (!d2) return 51;
+    constexpr bool d3 = same<decltype(g(5)), S1>::v;
+    if (!d3) return 52;
+    bool d4 = same<decltype(g(5)), S2>::v;
+    if (d4) return 53;
+    bool d5 = is_v<decltype(g(5)), S1>;
+    if (!d5) return 54;
+    using H = decltype(h("x"));
+    if (!same<H, S1>::v) return 55;
+    using H2 = decltype(h(3));
+    if (!same<H2, S2>::v) return 56;
+    using K = decltype(k("x"));
+    if (!same<K, const char*>::v) return 57;
+    bool d6 = same<decltype(k("x")), const char*>::v;
+    if (!d6) return 58;
+    bool d7 = same<decltype(h("x")), S1>::v;
+    if (!d7) return 59;
+    return 42;
+}

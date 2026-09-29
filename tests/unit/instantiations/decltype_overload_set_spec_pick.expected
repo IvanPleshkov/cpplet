@@ -1,0 +1,148 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef A dependent))
+      (TemplateTypeParam class
+        (NameRef B dependent)))
+    (ClassDecl struct
+      (NameRef same)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (NameRef v)
+            (BoolLit false))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef A dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef same -> same@11:28)
+        (TemplateArgList
+          (NameRef A dependent)
+          (NameRef A dependent)))
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (NameRef v)
+            (BoolLit true))))))
+  (ClassDecl struct
+    (NameRef S1)
+    (ClassBody struct))
+  (ClassDecl struct
+    (NameRef S2)
+    (ClassBody struct
+      (CtorDef
+        (NameRef S2)
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (QualifiedType const
+                (BuiltinType char)))))
+        (Block))))
+  (FuncDecl
+    (NameRef S1 -> S1@13:1)
+    (NameRef g)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int))))
+  (FuncDecl
+    (NameRef S2 -> S2@13:15)
+    (NameRef g)
+    (ParamList
+      (ParamDecl
+        (NameRef S2 -> S2@13:15))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDecl
+      (PointerType
+        (NameRef T dependent))
+      (NameRef k)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (NameRef T dependent))))))
+  (FuncDecl
+    (NameRef S1 -> S1@13:1)
+    (NameRef k)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int))))
+  (FuncDecl
+    (NameRef S1 -> S1@13:1)
+    (NameRef k)
+    (ParamList
+      (ParamDecl
+        (BuiltinType double))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (UsingAliasDecl
+        (NameRef R -> R@17:5)
+        (DecltypeExpr
+          (CallExpr -> g@14:1
+            (NameRef g -> g@14:1)
+            (ArgList
+              (IntegerLit 5)))))
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef a)
+        (BoolLit true))
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef b)
+        (QualifiedName
+          (TemplateId
+            (NameRef same -> same@11:28)
+            (TemplateArgList
+              (DecltypeExpr
+                (CallExpr -> g@14:12
+                  (NameRef g -> g@14:12)
+                  (ArgList
+                    (StringLit "x"))))
+              (NameRef S2 -> S2@13:15)))
+          (NameRef v)))
+      (UsingAliasDecl
+        (NameRef K -> K@20:5)
+        (DecltypeExpr
+          (CallExpr -> k@15:19
+            (NameRef k -> k@15:19)
+            (ArgList
+              (StringLit "x")))))
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef c)
+        (BoolLit true))
+      (ReturnStmt
+        (TernaryExpr
+          (BinaryOp &&
+            (BinaryOp &&
+              (NameRef a -> a@18:5)
+              (NameRef b -> b@19:5))
+            (NameRef c -> c@21:5))
+          (IntegerLit 42)
+          (IntegerLit 50))))))
+
+== Instance: k<const char> ==
+(FuncDecl
+  (PointerType
+    (QualifiedType const
+      (BuiltinType char)))
+  (NameRef k<const char>)
+  (ParamList
+    (ParamDecl
+      (PointerType
+        (QualifiedType const
+          (BuiltinType char))))))
+

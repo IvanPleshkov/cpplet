@@ -293,6 +293,36 @@ const Node* unique_callee_return_type(const Node& callee,
     return ret;
 }
 
+// #2031 — see intrinsics.h. The unique-name answer first (a single
+// function needs no ranking, and it answers scope-lessly from a pin);
+// an overload SET goes through the one ranker, `pick_unevaluated_call`
+// (overload.cpp) — never a "first candidate" shortcut here.
+NodePtr call_expr_return_type(const Node& call,
+                              SymbolTable& st,
+                              Scope* from_scope) {
+    if (call.kind != NodeKind::CallExpr || call.children.empty()
+        || !call.children[0]) {
+        return nullptr;
+    }
+    const Node& callee = *call.children[0];
+    if (callee.kind != NodeKind::NameRef
+        && callee.kind != NodeKind::QualifiedName) {
+        return nullptr;
+    }
+    if (const Node* rt = unique_callee_return_type(callee, st, from_scope)) {
+        return deep_copy(*rt);
+    }
+    // Ranking needs the arguments and a scope to look the set up in.
+    if (!from_scope || callee.resolved_decl || call.children.size() < 2
+        || !call.children[1]) {
+        return nullptr;
+    }
+    UnevaluatedPick up = pick_unevaluated_call(st, callee, from_scope,
+                                               *call.children[1]);
+    if (up.owned_return) return std::move(up.owned_return);
+    return up.return_type ? deep_copy(*up.return_type) : nullptr;
+}
+
 namespace {
 
 // Look at the AST shape behind a NameRef / QualifiedName to classify
@@ -2406,10 +2436,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 && inner->children[0]
                 && (inner->children[0]->kind == NodeKind::NameRef
                      || inner->children[0]->kind == NodeKind::QualifiedName)) {
-                if (const Node* rt =
-                        unique_callee_return_type(*inner->children[0],
-                                                  st, scope)) {
-                    ty = deep_copy(*rt);
+                if (NodePtr rt = call_expr_return_type(*inner, st, scope)) {
+                    ty = std::move(rt);
                 }
             }
             if (!ty) continue;

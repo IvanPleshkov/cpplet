@@ -614,6 +614,7 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
 }
 
 bool any_dependent_name_ref(const Node& n);  // defined below
+bool has_unpinned_decltype_call(const Node& n);  // defined below
 
 // Build a `name -> arg-node` mapping by zipping the TemplateDecl's
 // TemplateParamList with the TemplateId's TemplateArgList. Mirrors
@@ -1256,7 +1257,8 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     // unconditionally — that's the path concept bodies like
     // `signed_integral<T>` rely on. CB-execution-policies.
     if (maps.st && head.children.size() >= 2 && head.children[1]
-        && any_dependent_name_ref(*head.children[1])) {
+        && (any_dependent_name_ref(*head.children[1])
+            || has_unpinned_decltype_call(*head.children[1]))) {
         Declaration* primary =
             maps.st->primary_for_template_decl(primary_tdecl);
         if (primary
@@ -1457,7 +1459,8 @@ NodePtr try_inline_class_member(
     // bit-width. Defer the fold: it re-fires after instantiation
     // substitutes the dependent NameRef with the concrete type.
     if (head.children.size() >= 2 && head.children[1]
-        && any_dependent_name_ref(*head.children[1])) {
+        && (any_dependent_name_ref(*head.children[1])
+            || has_unpinned_decltype_call(*head.children[1]))) {
         return nullptr;
     }
     std::string_view tmpl_nm = template_id_name(head);
@@ -1693,6 +1696,42 @@ bool any_dependent_name_ref(const Node& n) {
     }
     for (const auto& c : n.children) {
         if (c && any_dependent_name_ref(*c)) return true;
+    }
+    return false;
+}
+
+// #2031 — a `decltype` of a call whose callee is still UNPINNED
+// (`same<decltype(g(5)), S1>` with `S1 g(int); S2 g(S2);` written
+// directly as a template argument): its type is the answer of overload
+// resolution at the USE site, which this pass cannot run — it has no
+// scope, and `select_specialization`'s scope-less reduction of the
+// argument declines on an overload set, so the spec pick fell to the
+// primary and the member folded to its `false` for good. Defer the
+// fold: `resolve_overloads` pins the call inside `instantiate_all`, and
+// the instantiation's own spec pick then reads the pinned callee.
+bool has_unpinned_decltype_call(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr && !n.children.empty()
+        && n.children[0]) {
+        const Node* inner = n.children[0].get();
+        while (inner->kind == NodeKind::ParenExpr
+               && !inner->children.empty() && inner->children[0]) {
+            inner = inner->children[0].get();
+        }
+        if (inner->kind == NodeKind::CallExpr && !inner->children.empty()
+            && inner->children[0]) {
+            const Node* callee = inner->children[0].get();
+            if (callee->kind == NodeKind::QualifiedName
+                && !callee->children.empty() && callee->children.back()) {
+                callee = callee->children.back().get();
+            }
+            if (callee->kind == NodeKind::NameRef && !callee->resolved_decl
+                && !callee->is_dependent) {
+                return true;
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && has_unpinned_decltype_call(*c)) return true;
     }
     return false;
 }

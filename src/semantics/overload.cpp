@@ -6015,13 +6015,24 @@ static const Declaration* outer_class_instance_of_type(
     return nullptr;
 }
 
-void resolve_callee(SymbolTable& st,
-                     InstanceRegistry& registry,
-                     Diagnostics& diagnostics,
-                     Node& callee, Scope* scope,
-                     const Node& args) {
+// #2031 — the candidate set of an ordinary call `f(args)`: lookup at
+// the call (the #1601 pin re-scope included), the #682 filter, the
+// callable-object re-target and the ADL merge. ONE collection shared by
+// `resolve_callee` and the unevaluated ranker `pick_unevaluated_call`,
+// so a `decltype` operand ranks exactly the set a real call does.
+// False when the callee spells no lookup path.
+struct CallCandidates {
+    LookupResult res;
+    std::vector<const Declaration*> functions;
+    std::vector<const Node*> args_v;
+    bool went_callable_object = false;
+};
+bool collect_call_candidates(SymbolTable& st, const Node& callee,
+                             Scope* scope, const Node& args,
+                             const InstanceRegistry* registry,
+                             CallCandidates& out) {
     auto path = callee_path(callee, st);
-    if (path.empty()) return;
+    if (path.empty()) return false;
 
     LookupRequest req;
     req.path = path;
@@ -6039,7 +6050,8 @@ void resolve_callee(SymbolTable& st,
     // a later `D::h` hid an earlier `::h` completely. An instantiated
     // body or an alias copy carries the DEFINITION's `tu_order`, so the
     // same point serves the template's definition context too.
-    LookupResult res = (path.size() == 1 && !global_qualified)
+    LookupResult& res = out.res;
+    res = (path.size() == 1 && !global_qualified)
         ? lookup_visible_at(st, req, callee.tu_order)
         : lookup(st, req);
     // #1601 — [temp.res]/[temp.dep.candidate]: an unqualified callee
@@ -6094,7 +6106,8 @@ void resolve_callee(SymbolTable& st,
     // ordinary lookup only. A qualified name names a scope, not a point
     // in the TU, and the ADL merge below is the point-of-instantiation
     // half of two-phase lookup — both stay unfiltered.
-    auto functions = filter_functions(res, path.size() == 1 ? &callee
+    auto& functions = out.functions;
+    functions = filter_functions(res, path.size() == 1 ? &callee
                                                             : nullptr);
 
     // Callable-object dispatch: if the callee is a Variable whose
@@ -6107,11 +6120,11 @@ void resolve_callee(SymbolTable& st,
     // gated on `path.size() == 1`, leaving templated CPOs at the
     // post-resolve `find_method` fallback which doesn't drive
     // template instantiation. CB-102.
-    bool went_callable_object = false;
+    bool& went_callable_object = out.went_callable_object;
     if (functions.empty()) {
         for (const Declaration* d : res.candidates) {
             if (collect_object_call_operators(st, *d, scope, functions,
-                                              &registry)) {
+                                              registry)) {
                 went_callable_object = true;
                 break;
             }
@@ -6119,7 +6132,7 @@ void resolve_callee(SymbolTable& st,
     }
 
     // Collect args once — both ADL and the picker need them.
-    std::vector<const Node*> args_v;
+    auto& args_v = out.args_v;
     if (args.kind == NodeKind::ArgList) {
         args_v.reserve(args.children.size());
         for (const auto& c : args.children) args_v.push_back(c.get());
@@ -6147,6 +6160,23 @@ void resolve_callee(SymbolTable& st,
             drop_forward_redeclarations(functions);
         }
     }
+
+    return true;
+}
+
+void resolve_callee(SymbolTable& st,
+                     InstanceRegistry& registry,
+                     Diagnostics& diagnostics,
+                     Node& callee, Scope* scope,
+                     const Node& args) {
+    CallCandidates cc;
+    if (!collect_call_candidates(st, callee, scope, args, &registry, cc)) {
+        return;
+    }
+    LookupResult& res = cc.res;
+    auto& functions = cc.functions;
+    auto& args_v = cc.args_v;
+    const bool went_callable_object = cc.went_callable_object;
 
     if (functions.empty()) return;
     const Node* tpl_args = explicit_template_args_of(callee);
@@ -6375,6 +6405,98 @@ void narrow_ref_qualified_members(std::vector<const Declaration*>& cands,
     if (!matched.empty()) cands = std::move(matched);
     else if (!fallback.empty()) cands = std::move(fallback);
     else cands = std::move(viable);
+}
+
+// The candidate set of a member call `o.name(args)` from the class
+// scope's same-name hit: the Function declarations (deduped by AST
+// node, destructors kept only for a pseudo-destructor call), member
+// TEMPLATES included, generated specialisations dropped beside their
+// primary. Shared by `resolve_member_call` and the unevaluated ranker
+// `pick_unevaluated_among` (#2031) so both rank ONE set.
+std::vector<const Declaration*> member_call_candidates(
+        const std::vector<Declaration*>& hit_set, bool is_dtor_call) {
+    const std::vector<Declaration*>* hit = &hit_set;
+    std::vector<const Declaration*> member_fns;
+    std::unordered_set<const Node*> seen;
+    for (const Declaration* d : *hit) {
+        if (d->kind != DeclKind::Function) continue;
+        if (d->ast_node && !seen.insert(d->ast_node).second) continue;
+        // Pseudo-destructor call `p->~T()` — keep only DtorDef /
+        // DtorDecl candidates. Both ctors and dtors register under
+        // the bare class name in the class's introduced_scope and
+        // are disambiguated by `ast_node->kind`. Without the filter,
+        // `pick_best` sees a 0-arg default-ctor candidate alongside
+        // the dtor and rejects the call as ambiguous.
+        if (is_dtor_call) {
+            if (!d->ast_node) continue;
+            const NodeKind k = d->ast_node->kind;
+            if (k != NodeKind::DtorDef && k != NodeKind::DtorDecl) continue;
+        } else if (d->ast_node) {
+            // Symmetric guard: an explicit member-call by class name
+            // (no `~`) means a ctor call shape, which isn't legal on
+            // an existing object — but it can't pick the dtor either.
+            const NodeKind k = d->ast_node->kind;
+            if (k == NodeKind::DtorDef || k == NodeKind::DtorDecl) continue;
+        }
+        member_fns.push_back(d);
+    }
+    // #1231 — an ALREADY-MATERIALISED specialization is NOT an
+    // overload candidate. `class_scope` here is the INSTANCE's class
+    // scope, and `materialise_pick` files every member-template
+    // instance it creates back into it under the member's bare name.
+    // So the candidate set this lookup returns GROWS with each
+    // distinct deduction: `deque<string>::emplace_back` is one
+    // candidate on the first call site, two after
+    // `emplace_back(std::move(s))` filed `emplace_back<string>`, and
+    // three once `emplace_back(some_const_string_ref)` filed
+    // `emplace_back<const string&>` beside it. At three `pick_best`
+    // finds no unique best, `materialise_pick` returns null and the
+    // call site is left with NO pin — and the IR side cannot recover
+    // it, because instances live on the IR Class under their MANGLED
+    // names (`emplace_back<...>`) while the call spells the bare one,
+    // so `find_method` misses and the site becomes
+    // `Placeholder "method not found"`. Every previously-working
+    // `emplace_back(std::move(x))` in the TU broke the moment a
+    // second deduction of the same member template appeared
+    // (8 sites across 6 functions of src/preprocessor/preprocessor.cpp).
+    //
+    // [temp.over]/[temp.expl.spec]: overload resolution considers the
+    // TEMPLATE, and deduction regenerates the specialization; a
+    // specialization already generated is not a separate candidate.
+    // Drop them whenever a primary template survives to regenerate
+    // them — `materialise_pick` deduces from the primary and the
+    // registry hands back the existing instance for a key it already
+    // holds, so this is idempotent, not a re-instantiation. Guarded
+    // twice: only when a primary is present, and never emptying the
+    // set (a scope holding ONLY specializations keeps them, so no
+    // call that resolved before can stop resolving).
+    {
+        bool has_primary = false;
+        for (const Declaration* d : member_fns) {
+            if (d->is_template && !d->is_specialization) {
+                has_primary = true;
+                break;
+            }
+        }
+        if (has_primary) {
+            std::vector<const Declaration*> kept;
+            kept.reserve(member_fns.size());
+            for (const Declaration* d : member_fns) {
+                // No discriminator for a USER-WRITTEN explicit
+                // specialization exists on the Declaration: neither
+                // `specialization_of` nor `specialization_args` is
+                // null on a GENERATED instance (keeping decls with
+                // `specialization_args` set brought the six-function
+                // regression straight back — measured), and cpplet
+                // never selects a user-written explicit member-
+                // template specialization anyway (round-2 review,
+                // spec1-3: identical before and after — #1250).
+                if (!d->is_specialization) kept.push_back(d);
+            }
+            if (!kept.empty()) member_fns = std::move(kept);
+        }
+    }
+    return member_fns;
 }
 
 // `obj.method(args)` / `ptr->method(args)` resolution. The callee is
@@ -6748,86 +6870,8 @@ void resolve_member_call(SymbolTable& st,
     }
     const std::vector<Declaration*>* hit = &own_set;
     if (hit->empty()) return;
-    std::vector<const Declaration*> member_fns;
-    std::unordered_set<const Node*> seen;
-    for (const Declaration* d : *hit) {
-        if (d->kind != DeclKind::Function) continue;
-        if (d->ast_node && !seen.insert(d->ast_node).second) continue;
-        // Pseudo-destructor call `p->~T()` — keep only DtorDef /
-        // DtorDecl candidates. Both ctors and dtors register under
-        // the bare class name in the class's introduced_scope and
-        // are disambiguated by `ast_node->kind`. Without the filter,
-        // `pick_best` sees a 0-arg default-ctor candidate alongside
-        // the dtor and rejects the call as ambiguous.
-        if (is_dtor_call) {
-            if (!d->ast_node) continue;
-            const NodeKind k = d->ast_node->kind;
-            if (k != NodeKind::DtorDef && k != NodeKind::DtorDecl) continue;
-        } else if (d->ast_node) {
-            // Symmetric guard: an explicit member-call by class name
-            // (no `~`) means a ctor call shape, which isn't legal on
-            // an existing object — but it can't pick the dtor either.
-            const NodeKind k = d->ast_node->kind;
-            if (k == NodeKind::DtorDef || k == NodeKind::DtorDecl) continue;
-        }
-        member_fns.push_back(d);
-    }
-    // #1231 — an ALREADY-MATERIALISED specialization is NOT an
-    // overload candidate. `class_scope` here is the INSTANCE's class
-    // scope, and `materialise_pick` files every member-template
-    // instance it creates back into it under the member's bare name.
-    // So the candidate set this lookup returns GROWS with each
-    // distinct deduction: `deque<string>::emplace_back` is one
-    // candidate on the first call site, two after
-    // `emplace_back(std::move(s))` filed `emplace_back<string>`, and
-    // three once `emplace_back(some_const_string_ref)` filed
-    // `emplace_back<const string&>` beside it. At three `pick_best`
-    // finds no unique best, `materialise_pick` returns null and the
-    // call site is left with NO pin — and the IR side cannot recover
-    // it, because instances live on the IR Class under their MANGLED
-    // names (`emplace_back<...>`) while the call spells the bare one,
-    // so `find_method` misses and the site becomes
-    // `Placeholder "method not found"`. Every previously-working
-    // `emplace_back(std::move(x))` in the TU broke the moment a
-    // second deduction of the same member template appeared
-    // (8 sites across 6 functions of src/preprocessor/preprocessor.cpp).
-    //
-    // [temp.over]/[temp.expl.spec]: overload resolution considers the
-    // TEMPLATE, and deduction regenerates the specialization; a
-    // specialization already generated is not a separate candidate.
-    // Drop them whenever a primary template survives to regenerate
-    // them — `materialise_pick` deduces from the primary and the
-    // registry hands back the existing instance for a key it already
-    // holds, so this is idempotent, not a re-instantiation. Guarded
-    // twice: only when a primary is present, and never emptying the
-    // set (a scope holding ONLY specializations keeps them, so no
-    // call that resolved before can stop resolving).
-    {
-        bool has_primary = false;
-        for (const Declaration* d : member_fns) {
-            if (d->is_template && !d->is_specialization) {
-                has_primary = true;
-                break;
-            }
-        }
-        if (has_primary) {
-            std::vector<const Declaration*> kept;
-            kept.reserve(member_fns.size());
-            for (const Declaration* d : member_fns) {
-                // No discriminator for a USER-WRITTEN explicit
-                // specialization exists on the Declaration: neither
-                // `specialization_of` nor `specialization_args` is
-                // null on a GENERATED instance (keeping decls with
-                // `specialization_args` set brought the six-function
-                // regression straight back — measured), and cpplet
-                // never selects a user-written explicit member-
-                // template specialization anyway (round-2 review,
-                // spec1-3: identical before and after — #1250).
-                if (!d->is_specialization) kept.push_back(d);
-            }
-            if (!kept.empty()) member_fns = std::move(kept);
-        }
-    }
+    std::vector<const Declaration*> member_fns =
+        member_call_candidates(*hit, is_dtor_call);
     // CB-214 step 2: field-as-callable. `parent_->fun_(arg)` where
     // `fun_` is a class-typed Field on the receiver (the lambda
     // stored inside `transform_view`). When the lookup found a
@@ -10523,6 +10567,139 @@ bool probe_assign(const Node& target_type,
 }
 
 }  // namespace
+
+namespace {
+
+// #2031 — does `n` still name a template parameter, or wait for a
+// deduction (`auto` / `decltype`)? Then no type answers without
+// materialising the specialisation.
+bool return_needs_deduction(const Node& n) {
+    if (n.is_dependent) return true;
+    if (n.kind == NodeKind::BuiltinType && n.keyword_id == KeywordId::Auto) {
+        return true;
+    }
+    if (n.kind == NodeKind::DecltypeExpr) return true;
+    for (const auto& c : n.children) {
+        if (c && return_needs_deduction(*c)) return true;
+    }
+    return false;
+}
+
+// #2031 — the return type of an unevaluated pick's winner: a concrete
+// function's declared return type; a template's declared one when it
+// names no template parameter, else that type with the ranker's OWN
+// deduced bindings substituted (`template<class T> T* h(T*)` for
+// `h("x")` → `const char*`) — the substitution instantiation performs,
+// on the return type alone. Nothing when a deduction is still needed
+// afterwards (an `auto` / `decltype` return, a pack binding).
+UnevaluatedPick unevaluated_pick_of(const PickResult& pick) {
+    UnevaluatedPick up;
+    up.is_template = pick.template_decl != nullptr;
+    up.decl = up.is_template ? pick.template_decl : pick.concrete;
+    const Declaration* d = up.decl;
+    if (!d || d->kind != DeclKind::Function || !d->ast_node) return up;
+    const Node* fn = d->ast_node;
+    if ((fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+        || fn->children.empty() || !fn->children[0]) {
+        return up;
+    }
+    const Node* ret = fn->children[0].get();
+    if (!up.is_template) {
+        if (!d->is_dependent) up.return_type = ret;
+        return up;
+    }
+    if (!return_needs_deduction(*ret)) {
+        up.return_type = ret;
+        return up;
+    }
+    if (!pick.template_pack_mapping.empty()
+        || pick.template_mapping.empty()) {
+        return up;
+    }
+    SubstitutionResult sr = substitute(*ret, pick.template_mapping);
+    if (!sr.ok || !sr.tree || return_needs_deduction(*sr.tree)) return up;
+    up.owned_return = std::move(sr.tree);
+    up.return_type = up.owned_return.get();
+    return up;
+}
+
+}  // namespace
+
+// #2031 — the ONE overload resolution for a call that is never
+// evaluated: the operand of `decltype` (and the trait / spec-pick folds
+// that type it) is a type, so `resolve_overloads` pins its CallExpr only
+// LATE — after `fold_intrinsics` and the partial-specialisation picker
+// have already answered from it. The candidate set is the one
+// `resolve_callee` ranks (`collect_call_candidates`: lookup at the call,
+// the #1601 pin re-scope, the #682 filter, the ADL merge) and the ranker
+// is its `pick_best` with a `PickProbe`; nothing is materialised (no
+// registry, no diagnostics). A template winner comes back as its
+// PRIMARY with `is_template` set and `return_type` only when that type
+// does not depend on the deduction. A callable-object re-target, an
+// ambiguous lookup or no single best → an empty pick.
+UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
+                                      const Node& callee,
+                                      Scope* scope,
+                                      const Node& args) {
+    if (callee.is_dependent || args.kind != NodeKind::ArgList) return {};
+    for (const auto& c : args.children) {
+        if (!c) return {};
+    }
+    CallCandidates cc;
+    if (!collect_call_candidates(st, callee, scope, args, nullptr, cc)) {
+        return {};
+    }
+    if (cc.went_callable_object || cc.res.is_ambiguous
+        || cc.functions.empty()) {
+        return {};
+    }
+    PickProbe probe;
+    PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
+                                explicit_template_args_of(callee),
+                                nullptr, &probe);
+    return unevaluated_pick_of(pick);
+}
+
+// #2031 — the member-call half, over the SAME set `resolve_member_call`
+// ranks (`member_call_candidates`: concrete methods AND member
+// templates) narrowed as it narrows (`narrow_ref_qualified_members`).
+// `pick_best` does not model the implicit object parameter, so the
+// receiver's cv is applied first as a preference: the same-cv members
+// are ranked, and only when they yield no single best every member the
+// receiver can call is (a const receiver cannot call a non-const one).
+// Fewer than two candidates → an empty pick (the caller's
+// single-candidate path answers).
+UnevaluatedPick pick_unevaluated_among(
+        const std::vector<Declaration*>& hit, const Node& member_access,
+        bool recv_is_const, const Node& args, SymbolTable& st,
+        const Scope* scope) {
+    if (args.kind != NodeKind::ArgList) return {};
+    std::vector<const Node*> args_v;
+    args_v.reserve(args.children.size());
+    for (const auto& c : args.children) {
+        if (!c) return {};
+        args_v.push_back(c.get());
+    }
+    std::vector<const Declaration*> all =
+        member_call_candidates(hit, /*is_dtor_call=*/false);
+    if (all.size() < 2) return {};
+    std::vector<const Declaration*> same_cv, viable_cv;
+    for (const Declaration* d : all) {
+        if (d->is_const_method == recv_is_const) same_cv.push_back(d);
+        if (!recv_is_const || d->is_const_method) viable_cv.push_back(d);
+    }
+    for (auto* set : {&same_cv, &viable_cv}) {
+        if (set->empty()) continue;
+        narrow_ref_qualified_members(*set, member_access);
+        PickProbe probe;
+        PickResult pick = pick_best(*set, args_v, st, scope, nullptr,
+                                    nullptr, &probe);
+        if (pick.template_decl || pick.concrete) {
+            return unevaluated_pick_of(pick);
+        }
+    }
+    return {};
+}
 
 const Declaration* pick_ctor_template(
         const std::vector<const Declaration*>& candidates,

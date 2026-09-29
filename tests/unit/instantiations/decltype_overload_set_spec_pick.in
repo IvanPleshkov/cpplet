@@ -1,0 +1,23 @@
+// #2031 — `decltype` of a call over an OVERLOAD SET, as a template
+// argument: the spec pick of `same<…>` reads the type the call's own
+// arguments select (`g(5)` → S1, `g("x")` → S2 through S2's converting
+// constructor, the function template `k("x")` → `const char*` by its
+// deduced binding). Through an alias the spec pick answers early: `a`
+// and `c` fold to `true` (they were `false`: the scope-less reduction
+// declined on the set and the pick fell to the primary). Written
+// directly (`b`) the early fold DEFERS — this snapshot shows the call
+// pinned to `S2 g(S2)` (14:12) and `same<…>::v` still unfolded; the
+// later fold reads the pinned callee (the program returns 42).
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+struct S1 {}; struct S2 { S2(const char*) {} };
+S1 g(int); S2 g(S2);
+template<class T> T* k(T*); S1 k(int); S1 k(double);
+int main() {
+    using R = decltype(g(5));
+    bool a = same<R, S1>::v;
+    bool b = same<decltype(g("x")), S2>::v;
+    using K = decltype(k("x"));
+    bool c = same<K, const char*>::v;
+    return a && b && c ? 42 : 50;
+}

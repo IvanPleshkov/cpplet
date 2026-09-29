@@ -217,6 +217,33 @@ int drain_object_call_requests(SymbolTable& st,
                                Diagnostics& diagnostics);
 bool has_object_call_requests(SymbolTable& st);
 
+// #2031 — overload resolution for an UNEVALUATED call (a `decltype`
+// operand, an `auto` initialiser typed before the call is pinned): the
+// candidate set a real call ranks, the same `pick_best`, nothing
+// materialised. `decl` is the winner (a template's PRIMARY, with
+// `is_template` set); `return_type` its return type: the declared one,
+// or — for a template whose return type names its parameters — that
+// type with the ranker's own deduced bindings substituted, owned by
+// `owned_return`. Null when no type answers without materialising (an
+// `auto` / `decltype` return, a pack, a binding left dependent). An
+// empty pick when there is no single best.
+struct UnevaluatedPick {
+    const Declaration* decl = nullptr;
+    bool is_template = false;
+    const Node* return_type = nullptr;
+    NodePtr owned_return;
+};
+UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
+                                      const Node& callee,
+                                      Scope* scope,
+                                      const Node& args);
+// The member call `member_access(args)`: `hit` is the class scope's
+// same-name set, ranked as `resolve_member_call` ranks it.
+UnevaluatedPick pick_unevaluated_among(
+        const std::vector<Declaration*>& hit, const Node& member_access,
+        bool recv_is_const, const Node& args, SymbolTable& st,
+        const Scope* scope);
+
 // #1939 — the user-defined leg of `is_convertible` ([meta.rel]/5):
 // the ONE best non-explicit conversion function of `from_cls` callable
 // on the source expression (value category `src_lvalue`, constness

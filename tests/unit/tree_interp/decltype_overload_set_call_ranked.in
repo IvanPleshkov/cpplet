@@ -1,0 +1,83 @@
+// #2031 — `decltype(f(args))` over an OVERLOAD SET denotes the return
+// type of the candidate overload resolution picks for THOSE arguments
+// ([dcl.type.decltype]/1). The trait / partial-specialisation folds type
+// a `decltype` operand before `resolve_overloads` pins its CallExpr, and
+// that early path answered only a UNIQUE function (`unique_callee_
+// return_type`): an overload set left the raw `decltype`, `same<R, S1>`
+// then missed `same<A, A>`, and a member call took the FIRST same-cv
+// overload. Now the one ranker (`pick_best`, via `pick_unevaluated_call`
+// / `pick_unevaluated_among`) answers, and the partial-spec matcher
+// reduces an alias-of-`decltype` in the alias's own scope and compares a
+// repeated parameter through the same reduction as a fresh argument.
+// Oracle: clang++ -std=c++20 returns 42.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+
+struct S1 { int a = 1; };
+struct S2 { int b = 2; S2(const char*) {} };
+struct S3 {};
+struct L {}; struct D {};
+
+S1 g(int) { return S1{}; }
+S2 g(S2) { return S2("q"); }
+template<class T> S3 gt(T*) { return S3{}; }
+S1 m(int);
+template<class T> S3 m(T*);
+L k(long);
+D k(double);
+
+namespace N { S1 q(int); S2 q(double*); }
+
+struct O { S1 h(int); S2 h(S2); };
+struct F { int operator()(int) const; S2 operator()(S2) const; };
+
+using NR = decltype(g(5));
+using NQ = decltype(g("x"));
+auto f1() -> decltype(g(5)) { return g(5); }
+auto f2() -> decltype(g("y")) { return g("y"); }
+
+int main() {
+    if (!same<NR, S1>::v) return 50;
+    if (!same<NQ, S2>::v) return 51;
+    using R = decltype(g(5));
+    if (!same<R, S1>::v) return 52;
+    using Q = decltype(g("x"));
+    if (!same<Q, S2>::v) return 53;
+    decltype(g(5)) v = g(5);
+    if (v.a != 1) return 54;
+    decltype(g("z")) w = g("z");
+    if (w.b != 2) return 55;
+    if (f1().a != 1) return 56;
+    if (f2().b != 2) return 57;
+    using T1 = decltype(v);
+    if (!same<T1, S1>::v) return 58;
+    int i = 0;
+    using T3 = decltype(gt(&i));
+    if (!same<T3, S3>::v) return 59;
+    using K1 = decltype(k(5L));
+    if (!same<K1, L>::v) return 60;
+    using K2 = decltype(k(1.5f));
+    if (!same<K2, D>::v) return 61;
+    using Q1 = decltype(N::q(1));
+    if (!same<Q1, S1>::v) return 62;
+    double d = 0;
+    using Q2 = decltype(N::q(&d));
+    if (!same<Q2, S2>::v) return 63;
+    O o;
+    using M1 = decltype(o.h(5));
+    if (!same<M1, S1>::v) return 64;
+    using M2 = decltype(o.h("x"));
+    if (!same<M2, S2>::v) return 65;
+    F fo;
+    using C1 = decltype(fo(1));
+    if (!same<C1, int>::v) return 66;
+    using C2 = decltype(fo("x"));
+    if (!same<C2, S2>::v) return 67;
+    if (!__is_same(decltype(g("x")), S2)) return 68;
+    if (sizeof(g("x")) != sizeof(S2)) return 69;
+    using P1 = decltype(m(&i));
+    if (!same<P1, S3>::v) return 70;
+    using P2 = decltype(m(1));
+    if (!same<P2, S1>::v) return 71;
+    return 42;
+}

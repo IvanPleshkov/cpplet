@@ -986,6 +986,32 @@ bool try_match_spec_list(SymbolTable& st,
             target = ad.children[0].get();
         }
         if (!target) return nullptr;
+        // #2031 — an alias whose target is a `decltype` is answered in
+        // the ALIAS's own scope, by the one authority (deduce.cpp
+        // `infer_decltype_type`). The key's hook asks it scope-lessly,
+        // which cannot look an overload set up (`using R =
+        // decltype(g(5));` with `S1 g(int); S2 g(S2);` inside `main`);
+        // the same question with the scope the operand was written in
+        // ranks the set through the one overload ranker.
+        std::function<bool(const Node&)> any_dependent =
+            [&](const Node& t) -> bool {
+            if (t.is_dependent) return true;
+            for (const auto& c : t.children) {
+                if (c && any_dependent(*c)) return true;
+            }
+            return false;
+        };
+        if (target->kind == NodeKind::DecltypeExpr && d->owning_scope
+            && !any_dependent(*target)) {
+            if (NodePtr ty = infer_decltype_type(*target, st,
+                                                 d->owning_scope)) {
+                if (!any_dependent(*ty)) {
+                    const Node* raw = ty.get();
+                    out.mapping_storage.push_back(std::move(ty));
+                    return raw;
+                }
+            }
+        }
         // `decltype(sizeof(X))` / `decltype(sizeof X)` produces the
         // `size_t` integer type, which cpplet treats as `unsigned
         // long`. Synthesise the BuiltinType so the spec picker can
@@ -1212,9 +1238,16 @@ bool try_match_spec_list(SymbolTable& st,
         if (!spec_tp.empty() && pattern.kind == NodeKind::NameRef) {
             auto it = out.spec_mapping.find(pattern.text);
             if (it != out.spec_mapping.end() && it->second) {
+                // #2031 — the SAME reduction the retry above applies
+                // (`reduce_arg_once`: the key's `alias_reduce_hook`,
+                // then the one-hop legs), not the alias peel alone: a
+                // first position bound to `R` with `using R =
+                // decltype(g(5));` is a `decltype` one hop down, and
+                // `same<R, S1>` missed `same<A, A>` while `same<S1, R>`
+                // (the reduction on the NEW arg) matched.
                 auto peel_all = [&](const Node* n) -> const Node* {
                     for (int hop = 0; hop < 8 && n; ++hop) {
-                        const Node* t = peel_alias_once(*n);
+                        const Node* t = reduce_arg_once(*n);
                         if (!t || t == n) break;
                         n = t;
                     }

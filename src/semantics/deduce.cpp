@@ -31,6 +31,15 @@
 
 namespace {
 
+// #2031 — the ArgList of the member call whose callee `infer_type`'s
+// MemberAccess arm is typing RIGHT NOW (set by the CallExpr arm for the
+// duration of that one nested call, cleared for everything it reaches
+// deeper). The arm has only the callee; without the arguments its
+// by-cv pick answered the FIRST same-cv overload (`o.h("x")` with
+// `S1 h(int); S2 h(S2);` typed as S1). With them, a set of several
+// same-cv candidates is ranked by the one ranker instead.
+thread_local const Node* t_member_call_args = nullptr;
+
 // Forwarding-reference deduction needs each argument's value category
 // ([temp.deduct.call]/3: an lvalue argument makes `T&&` deduce `T = U&`).
 // It reads `value_category::is_lvalue_expr_shape` DIRECTLY, as does
@@ -2492,13 +2501,26 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
             || inner->children[0]->kind == NodeKind::QualifiedName)) {
         // `unique_callee_return_type` takes a mutable scope handle
         // because `LookupRequest::from_scope` does; it only reads.
-        if (const Node* rt = semantics::unique_callee_return_type(
-                *inner->children[0], st,
-                const_cast<Scope*>(scope))) {
-            ty = deep_copy(*rt);
+        if (NodePtr rt = semantics::call_expr_return_type(
+                *inner, st, const_cast<Scope*>(scope))) {
+            ty = std::move(rt);
         }
     }
     if (!ty) return nullptr;
+    // #2031 — the operand's declared type is itself a `decltype`
+    // (`decltype(g(5)) v; decltype(v)`): answer it here, from the
+    // variable's own scope, while one is at hand — a scope-less
+    // re-ask downstream cannot look an overload set up. Kept as
+    // written when that answer is not available.
+    if (scope && ty->kind == NodeKind::DecltypeExpr
+        && inner->kind == NodeKind::NameRef && inner->resolved_decl
+        && inner->resolved_decl->kind == DeclKind::Variable
+        && inner->resolved_decl->owning_scope) {
+        if (NodePtr denoted = infer_decltype_type(
+                *ty, st, inner->resolved_decl->owning_scope, registry)) {
+            ty = std::move(denoted);
+        }
+    }
     // The operand's declared type is still an `auto` anchor — this can
     // run before `resolve_auto_types`, and a placeholder is the ABSENCE
     // of an answer, not an answer. Decline; a later pass retries.
@@ -3446,9 +3468,15 @@ NodePtr infer_type(const Node& expr,
                 && expr.children.size() >= 1
                 && expr.children[0]
                 && expr.children[0]->kind == NodeKind::MemberAccess) {
-                if (NodePtr ret = infer_type(*expr.children[0], st, scope, registry)) {
-                    return ret;
-                }
+                const Node* saved_args = t_member_call_args;
+                t_member_call_args =
+                    (expr.children.size() >= 2 && expr.children[1]
+                     && expr.children[1]->kind == NodeKind::ArgList)
+                        ? expr.children[1].get() : nullptr;
+                NodePtr ret = infer_type(*expr.children[0], st, scope,
+                                         registry);
+                t_member_call_args = saved_args;
+                if (ret) return ret;
             }
             // Brace-init / functional-cast prvalue: `CallExpr(Type,
             // InitList | ArgList)` where the callee is a type-shape
@@ -4776,6 +4804,10 @@ NodePtr infer_type(const Node& expr,
             // produce that function's return type. Otherwise look
             // up the member as a field in the receiver's class scope
             // and return its declared type.
+            // #2031 — the enclosing call's arguments, when THIS access
+            // is its callee; consumed here so nothing nested sees them.
+            const Node* call_args = t_member_call_args;
+            t_member_call_args = nullptr;
             if (expr.children.size() != 2) return nullptr;
             const Node& method = *expr.children[1];
             if (method.kind != NodeKind::NameRef) return nullptr;
@@ -5995,6 +6027,33 @@ NodePtr infer_type(const Node& expr,
                     if (d->is_const_method == recv_is_const
                         && !matching_cv) {
                         matching_cv = d;
+                    }
+                }
+                // #2031 — the FIRST same-cv overload is a guess the
+                // call's arguments decide. When this access is a call's
+                // callee, rank the class's WHOLE same-name set — member
+                // templates included, the set `resolve_member_call`
+                // ranks — through the one ranker. A concrete winner, or
+                // a template whose declared return type does not depend
+                // on the deduction, replaces the guess; a template
+                // winner whose return type names its parameters answers
+                // that type with the ranker's deduced bindings
+                // substituted, and one that still needs a deduction
+                // (`auto`, `decltype`, a pack) answers NOTHING here —
+                // the guess is known wrong; the call's own pin answers
+                // after `resolve_overloads`. No single best (an untyped
+                // argument, a tie) keeps the guess.
+                if (call_args) {
+                    UnevaluatedPick up = pick_unevaluated_among(
+                        *hit, expr, recv_is_const, *call_args, st, scope);
+                    if (up.decl) {
+                        if (up.owned_return) {
+                            return std::move(up.owned_return);
+                        }
+                        if (up.is_template && !up.return_type) {
+                            return nullptr;
+                        }
+                        matching_cv = up.decl;
                     }
                 }
                 const Declaration* picked_fn =

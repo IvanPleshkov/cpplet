@@ -1,0 +1,68 @@
+// #2031 r2 — `auto r = o.h(args)` is typed BEFORE the call is pinned
+// (deduce.cpp `infer_type`'s MemberAccess arm). The arm ranks the
+// class's WHOLE same-name set — member templates included, the set
+// `resolve_member_call` ranks — so a member TEMPLATE that wins is seen:
+// with a return type that does not depend on the deduction it answers
+// its declared type; with one that does, the arm answers nothing and
+// the pinned call types `r` (never the first concrete overload's type).
+struct S1 { int a = 7; };
+struct S2 { S2(int) {} int b = 3; };
+
+struct A {   // the template wins, non-dependent return; concretes first
+    S1 h(int) { return S1{}; }
+    S2 h(S2) { return S2(2); }
+    template<class T> S1 h(T*) { S1 s; s.a = 8; return s; }
+};
+struct B {   // the template first; the concrete loser is reached only
+             // through a user-defined conversion
+    template<class T> int h(T*) { return 9; }
+    int h(int) { return 1; }
+    S2 h(S2) { return S2(2); }
+};
+struct C {   // the template wins with a DEPENDENT return
+    S1 h(int) { return S1{}; }
+    S1 h(double) { return S1{}; }
+    template<class T> T* h(T* p) { return p; }
+};
+struct D {   // the template LOSES to an exact concrete overload
+    S1 h(int) { return S1{}; }
+    S2 h(const char*) { return S2(5); }
+    template<class T> S1 h(T*) { return S1{}; }
+};
+struct E {   // the winning template has a default argument
+    S2 h(int) { return S2(1); }
+    S2 h(S2) { return S2(2); }
+    template<class T> S1 h(T*, int k = 4) { S1 s; s.a += k; return s; }
+};
+struct F {   // static members
+    static S2 h(int) { return S2(1); }
+    static S2 h(S2) { return S2(2); }
+    template<class T> static S1 h(T*) { S1 s; s.a = 12; return s; }
+};
+
+int main() {
+    A a;
+    auto ra = a.h("x");
+    if (ra.a != 8) return 50;
+    B b;
+    auto rb = b.h("x");
+    int vb = rb;
+    if (vb != 9) return 51;
+    C c;
+    auto rc = c.h("xy");
+    if (rc[1] != 'y') return 52;
+    D d;
+    auto rd = d.h("x");
+    if (rd.b != 3) return 53;
+    E e;
+    auto re = e.h("x");
+    if (re.a != 11) return 54;
+    F f;
+    auto rf = f.h("x");
+    if (rf.a != 12) return 55;
+    auto rf2 = F::h("x");
+    if (rf2.a != 12) return 56;
+    auto ra2 = a.h(3);
+    if (ra2.a != 7) return 57;
+    return 42;
+}

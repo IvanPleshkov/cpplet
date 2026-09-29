@@ -32,6 +32,16 @@ const Node* unique_callee_return_type(const Node& callee,
                                        SymbolTable& st,
                                        Scope* from_scope);
 
+// #2031 — the declared return type of the call `call` (a CallExpr whose
+// callee is a name) in an UNEVALUATED operand: `unique_callee_return_type`
+// for a single function, otherwise the overload set ranked by the one
+// ranker (`pick_unevaluated_call`, overload.cpp) with the call's own
+// arguments (a template winner's return type substituted with its
+// deduced bindings). Null when no single best candidate answers.
+NodePtr call_expr_return_type(const Node& call,
+                              SymbolTable& st,
+                              Scope* from_scope);
+
 // Walk the AST and fold every recognised compiler intrinsic call to a
 // literal (BoolLit / IntegerLit / StringLit / FloatLit) or simpler
 // AST shape. Intrinsics are name-mangled with `__is_*`, `__has_*`,
