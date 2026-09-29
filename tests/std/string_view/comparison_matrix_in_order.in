@@ -1,0 +1,69 @@
+// [string.view.comparison] / [string.cmp] — every IN-ORDER cell of the
+// comparison matrix: the six operators over sv op sv, sv op string,
+// sv op "literal", string op "literal", and == / != over the reversed
+// forms (string op sv, "literal" op sv), on six pairs. The relational
+// REVERSED cells (`str <= sv`, `"lit" < sv`) need the synthesised
+// reversed `<=>` candidate ([over.match.oper]/3.4) — see
+// comparison_matrix_reversed (skipped on #2026).
+#include <string>
+#include <string_view>
+#include <vector>
+#include <set>
+#include <algorithm>
+
+// Six bits: == != < <= > >=, computed from the three-way sign.
+constexpr int expect(int c) {
+    return (c == 0) << 5 | (c != 0) << 4 | (c < 0) << 3 | (c <= 0) << 2 | (c > 0) << 1 | (c >= 0);
+}
+template<class A, class B>
+int six(const A& a, const B& b) {
+    return (a == b) << 5 | (a != b) << 4 | (a < b) << 3 | (a <= b) << 2 | (a > b) << 1 | (a >= b);
+}
+template<class A, class B>
+int two(const A& a, const B& b) { return (a == b) << 5 | (a != b) << 4; }
+
+int check(const char* l, const char* r, int sign) {
+    std::string_view sl = l, sr = r;
+    std::string tl = l, tr = r;
+    int e = expect(sign);
+    if (six(sl, sr) != e) return 1;
+    if (six(sl, tr) != e) return 2;
+    if (six(sl, r) != e) return 3;
+    if (six(tl, r) != e) return 4;
+    if (six(tl, tr) != e) return 5;
+    if (two(tl, sr) != (e & 0x30)) return 6;
+    if (two(l, sr) != (e & 0x30)) return 7;
+    int c = sl.compare(tr);
+    if ((c < 0) != (sign < 0) || (c > 0) != (sign > 0)) return 8;
+    c = tl.compare(0, tl.size(), sr);
+    if ((c < 0) != (sign < 0) || (c > 0) != (sign > 0)) return 9;
+    return 0;
+}
+
+int main() {
+    const char* L[] = {"zz", "ab", "ab", "ab", "abc", ""};
+    const char* R[] = {"ab", "zz", "ab", "abc", "ab", "a"};
+    int S[] = {1, -1, 0, -1, 1, -1};
+    for (int i = 0; i < 6; ++i) {
+        int f = check(L[i], R[i], S[i]);
+        if (f) return 50 + i * 10 + f;  // 51 .. 119
+    }
+    std::vector<std::string_view> v = {"zz", "ab", "abc", "", "a"};
+    std::sort(v.begin(), v.end());
+    if (!(v[0] == "" && v[1] == "a" && v[2] == "ab" && v[3] == "abc" && v[4] == "zz")) return 120;
+    std::set<std::string_view> s = {"zz", "ab", "abc", "ab"};
+    if (s.size() != 3 || *s.begin() != "ab" || *s.rbegin() != std::string_view("zz")) return 121;
+    std::string_view a = "ab", b = "abc";
+    if (std::min(b, a) != "ab" || std::max(a, b) != "abc") return 122;
+    std::wstring_view wa = L"ab", wb = L"zz";
+    if (!(wa < wb) || wb <= wa || !(wa != wb) || (wa <=> wb) >= 0) return 123;
+    // string op "literal" written directly (not through six()'s template
+    // body): [string.cmp]'s `operator<=>(const basic_string&, const charT*)`.
+    // A `const char*` operand (not an array literal) has no route but it.
+    std::string z = "zz", e;
+    const char* ab = "ab"; const char* a1 = "a"; const char* zz = "zz"; const char* z3 = "zzz";
+    if (!(z > ab) || z <= ab || z < ab || !(z >= ab)) return 124;
+    if (!(e < a1) || e >= a1 || !(z <= zz) || z > zz) return 125;
+    if ((z <=> z3) >= 0 || (z <=> zz) != 0) return 126;
+    return 42;
+}

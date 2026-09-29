@@ -1,0 +1,1 @@
+#2026 — no synthesised reversed operator<=> candidate for a relational operator ([over.match.oper]/3.4); src/semantics/overload.cpp try_relational_rewrite

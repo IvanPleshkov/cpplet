@@ -1179,6 +1179,18 @@ template<class CharT, class Traits, class Allocator>
 constexpr bool operator==(const CharT* a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
     return b == a;
 }
+// [string.cmp]: `operator<=>(const basic_string&, const charT*)`. The
+// relational `str < "lit"` / `str <= "lit"` rewrite to it ([over.match.
+// oper]/3.4); without it no user candidate was viable and the operator
+// fell through to a built-in pointer compare (a trap). The reversed form
+// `"lit" < str` needs the synthesised reversed `<=>` candidate (#2026).
+template<class CharT, class Traits, class Allocator>
+constexpr auto operator<=>(const basic_string<CharT, Traits, Allocator>& a, const CharT* b) noexcept {
+    int r = basic_string<CharT, Traits, Allocator>::__compare_ranges(a.data(), a.size(), b, Traits::length(b));
+    if (r < 0) return strong_ordering::less;
+    if (r > 0) return strong_ordering::greater;
+    return strong_ordering::equal;
+}
 template<class CharT, class Traits, class Allocator>
 constexpr bool operator!=(const basic_string<CharT, Traits, Allocator>& a, const basic_string<CharT, Traits, Allocator>& b) noexcept {
     return !(a == b);

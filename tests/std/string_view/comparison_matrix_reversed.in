@@ -1,0 +1,42 @@
+// [string.view.comparison] / [string.cmp] — the REVERSED relational
+// cells: `str op sv`, `"lit" op sv`, `"lit" op str` for op in < <= > >=.
+// Each has no in-order candidate; the only viable one is the synthesised
+// reversed `<=>` ([over.match.oper]/3.4): `x op y` == `0 op (y <=> x)`.
+// cpplet has no reversed `<=>` candidate (overload.cpp try_relational_rewrite
+// offers only the in-order spaceship), so `str <= sv` degrades to a
+// silent built-in compare of two class values and `"lit" < sv` traps.
+#include <string>
+#include <string_view>
+
+constexpr int expect(int c) {
+    return (c < 0) << 3 | (c <= 0) << 2 | (c > 0) << 1 | (c >= 0);
+}
+template<class A, class B>
+int four(const A& a, const B& b) {
+    return (a < b) << 3 | (a <= b) << 2 | (a > b) << 1 | (a >= b);
+}
+
+int check(const char* l, const char* r, int sign) {
+    std::string_view sr = r;
+    std::string tl = l, tr = r;
+    int e = expect(sign);
+    if (four(tl, sr) != e) return 1;
+    if (four(l, sr) != e) return 2;
+    if (four(l, tr) != e) return 3;
+    return 0;
+}
+
+int main() {
+    const char* L[] = {"zz", "ab", "ab", "ab", "abc", ""};
+    const char* R[] = {"ab", "zz", "ab", "abc", "ab", "a"};
+    int S[] = {1, -1, 0, -1, 1, -1};
+    for (int i = 0; i < 6; ++i) {
+        int f = check(L[i], R[i], S[i]);
+        if (f) return 50 + i * 10 + f;  // 51 .. 113
+    }
+    // #2026's own shape, written directly.
+    std::string other = "zz"; std::string_view sv = "ab";
+    if (other <= sv) return 120;
+    if (!(other > sv)) return 121;
+    return 42;
+}
