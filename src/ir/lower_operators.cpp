@@ -837,35 +837,117 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             // `a < b` with no viable `operator<` but a viable
             // `operator<=>` lowers as `(a <=> b) <op> 0`. The resolver
             // pinned the spaceship and set `is_rewritten_spaceship`;
-            // `call` is the ordering-class result. Read its single
-            // `value` field and compare against 0 with the original
-            // relational (the ordering classes' own `operator<(_, int)`
-            // friends do exactly `v.value < 0`).
-            if (n.is_rewritten_spaceship && call->type
-                && call->type->class_def
-                && !call->type->class_def->fields.empty()) {
-                Class* ord = call->type->class_def;
-                auto mat = materialize_if_class_prvalue(std::move(call), n);
-                auto fa = make_node(IrKind::FieldAccess, n);
-                fa->class_ref = ord;
-                fa->field_index = 0;
-                fa->type = ord->fields[0].type;
-                fa->children.push_back(std::move(mat));
-                auto cmp = make_node(IrKind::BinaryOp, n);
+            // `call` is the spaceship's result.
+            //
+            // #2026 — the synthesised REVERSED candidate of
+            // [over.match.oper]/3.4: `x @ y` is `0 @ (y <=> x)`
+            // (`call` already took `y` as its left operand), so the
+            // zero is the LEFT operand of the relational.
+            //
+            // `r @ 0` / `0 @ r` is itself an ordinary operator
+            // expression ([over.match.oper]/8 re-resolves it): for a
+            // comparison-category result it is the category's own
+            // `operator@(C, int)` / `operator@(int, C)` ([cmp.categories]
+            // — for `partial_ordering::unordered` every one of them is
+            // FALSE, which a bare `value @ 0` read answered TRUE for
+            // `<=` / `>=`), for a scalar result the built-in relational.
+            if (n.is_rewritten_spaceship && call->type) {
+                const bool rev = n.is_reversed_operands;
+                BinOp bop = BinOp::Lt;
+                std::string_view op_name = "operator<";
                 switch (n.punct_id) {
-                    case PunctuatorId::Less:    cmp->bin_op = BinOp::Lt; break;
-                    case PunctuatorId::Greater: cmp->bin_op = BinOp::Gt; break;
-                    case PunctuatorId::LessEqual:    cmp->bin_op = BinOp::Le; break;
-                    case PunctuatorId::GreaterEqual: cmp->bin_op = BinOp::Ge; break;
-                    default: cmp->bin_op = BinOp::Lt; break;
+                    case PunctuatorId::Less:
+                        bop = BinOp::Lt; op_name = "operator<"; break;
+                    case PunctuatorId::Greater:
+                        bop = BinOp::Gt; op_name = "operator>"; break;
+                    case PunctuatorId::LessEqual:
+                        bop = BinOp::Le; op_name = "operator<="; break;
+                    case PunctuatorId::GreaterEqual:
+                        bop = BinOp::Ge; op_name = "operator>="; break;
+                    default: break;
                 }
-                cmp->type = module_->types.bool_t();
-                cmp->children.push_back(to_rvalue(std::move(fa)));
-                auto zero = make_node(IrKind::IntConst, n);
-                zero->type = module_->types.int_t(32, true);
-                zero->int_value = 0;
-                cmp->children.push_back(std::move(zero));
-                return cmp;
+                auto make_zero = [&]() {
+                    auto zero = make_node(IrKind::IntConst, n);
+                    zero->type = module_->types.int_t(32, true);
+                    zero->int_value = 0;
+                    return zero;
+                };
+                auto make_cmp = [&](IrNodePtr res) {
+                    auto cmp = make_node(IrKind::BinaryOp, n);
+                    cmp->bin_op = bop;
+                    cmp->type = module_->types.bool_t();
+                    if (rev) {
+                        cmp->children.push_back(make_zero());
+                        cmp->children.push_back(std::move(res));
+                    } else {
+                        cmp->children.push_back(std::move(res));
+                        cmp->children.push_back(make_zero());
+                    }
+                    return cmp;
+                };
+                // A `<=>` may return the category BY REFERENCE
+                // (`const strong_ordering&`): `r @ 0` then takes the
+                // referenced object (w93rv-l / l3).
+                const bool by_ref = call->type->kind == TypeKind::Reference
+                    && call->type->pointee
+                    && call->type->pointee->kind == TypeKind::Struct;
+                TypePtr res_t = by_ref ? call->type->pointee : call->type;
+                Class* ord = res_t->kind == TypeKind::Struct
+                                 ? res_t->class_def : nullptr;
+                if (ord) {
+                    // The category's `operator@` against a literal 0,
+                    // as the RESOLVER chose it ([over.match.oper]/8,
+                    // `resolve_operator`'s `find_zero_compare`) and
+                    // recorded on the node -- no second lookup here.
+                    const std::size_t ci = rev ? 1 : 0;
+                    Function* zero_cmp = nullptr;
+                    if (const Declaration* zd = n.rewritten_zero_cmp;
+                        zd && zd->ast_node) {
+                        auto it = fn_ast_to_ir_.find(NodeKey{zd->ast_node});
+                        if (it != fn_ast_to_ir_.end()) zero_cmp = it->second;
+                    }
+                    if (zero_cmp && (zero_cmp->params.size() != 2
+                                     || !zero_cmp->params[0]
+                                     || !zero_cmp->params[1])) {
+                        zero_cmp = nullptr;
+                    }
+                    if (zero_cmp) {
+                        auto zc = make_node(IrKind::Call, n);
+                        zc->callee = zero_cmp;
+                        zc->type = zero_cmp->return_type;
+                        IrNodePtr res_arg = pass_arg(
+                            std::move(call), zero_cmp->params[ci]->type,
+                            n, InitCategory::Rvalue);
+                        IrNodePtr zero_arg = pass_arg(
+                            make_zero(), zero_cmp->params[1 - ci]->type,
+                            n, InitCategory::Rvalue);
+                        if (rev) {
+                            zc->children.push_back(std::move(zero_arg));
+                            zc->children.push_back(std::move(res_arg));
+                        } else {
+                            zc->children.push_back(std::move(res_arg));
+                            zc->children.push_back(std::move(zero_arg));
+                        }
+                        return zc;
+                    }
+                    // No such operator recorded: read the category's
+                    // single `value` field (strong / weak orderings:
+                    // exactly what their friends do). A prvalue only.
+                    if (!by_ref && !ord->fields.empty()) {
+                        auto mat =
+                            materialize_if_class_prvalue(std::move(call), n);
+                        auto fa = make_node(IrKind::FieldAccess, n);
+                        fa->class_ref = ord;
+                        fa->field_index = 0;
+                        fa->type = ord->fields[0].type;
+                        fa->children.push_back(std::move(mat));
+                        return make_cmp(to_rvalue(std::move(fa)));
+                    }
+                } else if (call->type->kind == TypeKind::Int) {
+                    // A user `operator<=>` returning an integer:
+                    // `(x <=> y) @ 0` is the built-in relational.
+                    return make_cmp(to_rvalue(std::move(call)));
+                }
             }
             return call;
         }
@@ -1849,6 +1931,15 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // silently without the output (w73rv-ss / sz). None of #1120's four
     // parked producers is a shift, and the full std + unit gates pass
     // with it armed; the other operators stay parked on #1120.
+    //
+    // w93 (#2026) tried arming the relational / equality operators too:
+    // it trapped two VALID unit tests that run right by luck —
+    // `typeid(a) == typeid(b)` (#1120's `type_info::operator==`
+    // producer) and `nt<&M::im>(m) != 2`
+    // (member_pointer_declarator_keeps_cv_and_ref_qualifiers:85) — the
+    // latter is a PARSER bug, #2055 (the `f<&x>(…)` template-id
+    // mis-parse: it reads as `nt < (&M::im > ((m) != 2))`, handing the
+    // class operand `m` to a built-in `>`) — so they stay parked.
     const bool shift_armed = op == BinOp::BitShl || op == BinOp::BitShr;
     for (std::size_t side = 0; side < 2; ++side) {
         if (!kArmBuiltinOpOnClassOperand && !shift_armed) break;   // #1120

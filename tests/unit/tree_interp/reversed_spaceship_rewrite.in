@@ -1,0 +1,97 @@
+// #2026 — [over.match.oper]/3.4: for a relational `x @ y` the rewritten
+// candidates are `(x <=> y) @ 0` AND the synthesised REVERSED
+// `0 @ (y <=> x)`. cpplet offered only the in-order spaceship, so
+// `5 <= s` with only `operator<=>(S, int)` fell to a built-in compare of
+// a scalar and a class value (always "equal": `<=` / `>=` true, `<` / `>`
+// false), silently. clang: 42.
+#include <compare>
+#include <type_traits>
+
+struct S { int v; };
+constexpr std::strong_ordering operator<=>(S a, int b) { return a.v <=> b; }
+
+struct M { int v; std::strong_ordering operator<=>(int b) const { return v <=> b; } };
+
+struct F { int v; friend std::strong_ordering operator<=>(const F& a, int b) { return a.v <=> b; } };
+
+struct Wk { int v; };
+std::weak_ordering operator<=>(Wk a, long b) { return a.v <=> b; }
+
+// std/string_view's shape: the second parameter is a non-deduced context.
+template<class T> struct W { T v; W(T x) : v(x) {} };
+template<class T>
+std::strong_ordering operator<=>(const W<T>& a, std::type_identity_t<W<T>> b) { return a.v <=> b.v; }
+
+// BOTH orders declared: the non-reversed candidate wins
+// ([over.match.best]/2.9), so each form calls its own function once.
+struct B { int v; };
+int fwd = 0, rev = 0;
+std::strong_ordering operator<=>(B a, int b) { ++fwd; return a.v <=> b; }
+std::strong_ordering operator<=>(int a, B b) { ++rev; return a <=> b.v; }
+
+// Operand evaluation: `f() <= g()` is `0 <= operator<=>(g(), f())`; clang
+// evaluates the call's arguments in order, g() first.
+int seq = 0, f_at = 0, g_at = 0;
+int f() { f_at = ++seq; return 5; }
+S g() { g_at = ++seq; return S{9}; }
+
+// w93 r2 — ONE ranking of the rewritten candidates with the built-in
+// ones ([over.match.best]/2.1, then /2.8: a NON-rewritten candidate —
+// here the built-in `int < int` reached through `operator int` — beats a
+// rewritten one on a tie; /2.9: in-order beats reversed on a tie).
+// Tie, reversed spelling: built-in wins (clang: 3 < 5 true).
+struct TS { int v; operator int() const { return v; } };
+struct TQ { int q; TQ(TS s) : q(s.v + 100) {} };
+std::strong_ordering operator<=>(int a, const TQ& b) { return a <=> b.q; }
+// Tie, in-order spelling: built-in wins too.
+struct US { int v; operator int() const { return v; } };
+struct UQ { int q; UQ(US s) : q(s.v + 100) {} };
+std::strong_ordering operator<=>(const UQ& b, int a) { return b.q <=> a; }
+// No conversion function: no built-in candidate, the reversed rewrite.
+struct VS { int v; };
+struct VQ { int q; VQ(VS s) : q(s.v + 100) {} };
+std::strong_ordering operator<=>(int a, const VQ& b) { return a <=> b.q; }
+// A strictly better REVERSED candidate beats a viable in-order one.
+struct DB { int v; };
+struct DD : DB {};
+std::strong_ordering operator<=>(const DB&, int) { return std::strong_ordering::less; }
+std::strong_ordering operator<=>(int, const DD&) { return std::strong_ordering::less; }
+
+int main() {
+    S s{9};
+    if (!(5 <= s)) return 50;
+    if (5 >= s) return 51;
+    if (!(5 < s)) return 52;
+    if (5 > s) return 53;
+    if (!(9 <= s) || !(9 >= s) || 9 < s) return 54;
+    if (!(s > 5)) return 55;               // in-order, unchanged
+
+    M m{9};
+    if (!(5 < m) || 5 >= m || !(12 > m)) return 56;
+
+    F fr{9};
+    if (!(5 <= fr) || 5 > fr) return 57;
+
+    Wk wk{3};
+    if (!(4L > wk) || 4L < wk || !(3L <= wk) || !(3L >= wk)) return 58;
+
+    W<int> w(9);
+    if (!(5 <= w) || 5 >= w || !(12 > w)) return 59;
+
+    B b{9};
+    if (!(5 < b) || !(b > 5)) return 60;
+    if (fwd != 1 || rev != 1) return 61;
+
+    if (!(f() <= g())) return 62;
+    if (g_at != 1 || f_at != 2) return 63;
+
+    TS ts{3};
+    if (!(ts < 5) || ts > 5 || !(ts <= 3)) return 64;
+    US us{3};
+    if (!(us < 5) || us > 5 || !(us <= 3)) return 65;
+    VS vs{3};
+    if (vs < 5 || !(vs > 5)) return 66;
+    DD dd; dd.v = 1;
+    if (dd < 5) return 67;
+    return 42;
+}

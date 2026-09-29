@@ -221,7 +221,10 @@ void copy_node_payload(Node& dst, const Node& src, CopyResolvedDecl rd) {
     // [E1] Site 2 (`substitute.cpp`'s `walk`) re-resolves at instance
     // scope instead; it clears the pin here and then applies its own
     // DeclKind policy.
-    if (rd == CopyResolvedDecl::No) dst.resolved_decl = nullptr;
+    if (rd == CopyResolvedDecl::No) {
+        dst.resolved_decl = nullptr;
+        dst.rewritten_zero_cmp = nullptr;   // pairs with resolved_decl
+    }
 }
 
 NodePtr deep_copy(const Node& node) {

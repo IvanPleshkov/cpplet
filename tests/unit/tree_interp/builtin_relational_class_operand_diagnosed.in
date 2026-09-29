@@ -1,0 +1,18 @@
+// #2026 (w93) — a relational operator with a CLASS operand and no
+// candidate at all (no `operator<`, no `operator<=>`, no conversion
+// function) is ill-formed (clang: "invalid operands to binary
+// expression"). cpplet lowered it to a built-in `Lt` over two struct
+// Values and ran on silently; the relational / equality arm of the
+// built-in operator's class-operand check is armed now, like the shift
+// one. A `*_diagnosed` test: the golden IS the diagnostic.
+
+struct N {
+    int v;
+};
+
+int main() {
+    N a{1};
+    N b{2};
+    if (a < b) return 50;
+    return 42;
+}

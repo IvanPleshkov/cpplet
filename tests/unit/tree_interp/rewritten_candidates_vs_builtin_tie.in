@@ -1,0 +1,106 @@
+// #2026 r2 — the rewritten candidates of `==` / `!=` / `<` … are ranked
+// TOGETHER with the built-in ones reached through a class operand's
+// conversion function ([over.match.oper]/3.4 + /7): on a tie a
+// NON-rewritten candidate wins ([over.match.best]/2.8). Also a `<=>`
+// returning its category BY REFERENCE: `r @ 0` reads the referenced
+// category through its own `operator@(C, int)`. clang: 42.
+#include <compare>
+
+// `s == 3`: reversed `3 == Q(s)` (3 exact, S -> Q user) ties the built-in
+// `int == int` (S -> int user, 3 exact): the built-in wins.
+struct S1 { int v; operator int() const { return v; } };
+struct Q1 { int q; Q1(S1 s) : q(s.v + 100) {} };
+bool operator==(int a, const Q1& b) { return a == b.q; }
+
+// `s != 3`: the in-order rewritten `!(Q(s) == 3)` ties the built-in `!=`.
+struct S2 { int v; operator int() const { return v; } };
+struct Q2 { int q; Q2(S2 s) : q(s.v + 100) {} };
+bool operator==(const Q2& b, int a) { return a == b.q; }
+
+// No conversion function: no built-in candidate, the rewrites stand.
+struct S3 { int v; };
+bool operator==(const S3& a, int b) { return a.v == b; }
+
+// A member `<=>` that beats the built-in outright (exact / exact).
+struct S4 { int v; operator int() const { return v; }
+    std::strong_ordering operator<=>(int b) const { return (v * 10) <=> b; } };
+
+// By-reference category results.
+static std::strong_ordering lt = std::strong_ordering::less;
+static std::strong_ordering gt = std::strong_ordering::greater;
+struct T5 { int x; };
+const std::strong_ordering& operator<=>(const T5& t, int) { return t.x > 0 ? gt : lt; }
+struct V5 { int x; const std::strong_ordering& operator<=>(int) const { return x > 0 ? gt : lt; } };
+
+// [over.match.oper]/3.3.4 (round 3): a built-in candidate whose
+// parameter-type-list equals a non-template non-member candidate's or a
+// rewritten non-member candidate's is NOT a candidate, so the rewrite over
+// a user `operator==(E, E)` / `operator<=>(E, E)` is taken instead of
+// tying with the built-in `operator@(E, E)`.
+namespace s6 {
+enum class E { a, b };
+bool operator==(E, E) { return false; }
+}
+namespace s7 {
+enum E { a, b, c };
+std::strong_ordering operator<=>(E x, E y) { return int(y) <=> int(x); }  // inverted
+}
+namespace s8 {
+enum E { a, b, c };
+bool operator==(E, E) { return true; }
+std::strong_ordering operator<=>(E x, int y) { return y <=> int(x); }     // inverted
+}
+// Round 4: /3.3.4 compares parameter TYPES, so an alias / typedef that
+// names E is the same parameter-type-list (w93r3rv-l / -m).
+namespace s9 {
+enum class E { a, b };
+using EE = E;
+bool operator==(EE x, EE y) { return int(x) != int(y); }   // inverted
+}
+namespace s10 {
+enum E { a, b };
+typedef E ET;
+using ET2 = ET;                                             // alias of an alias
+bool operator==(ET2 x, ET y) { return int(x) != int(y); }  // inverted
+}
+
+int main() {
+    S1 s1{3};
+    if (!(s1 == 3) || s1 != 3) return 50;
+    S2 s2{3};
+    if (s2 != 3 || !(s2 != 103)) return 51;
+    S3 s3{3};
+    if (!(3 == s3) || 3 != s3 || !(4 != s3) || s3 != 3) return 52;
+    S4 s4{3};
+    if (s4 < 5 || !(5 < s4)) return 53;
+    T5 t{1};
+    if (!(t > 0) || t < 0) return 54;
+    V5 v{1};
+    if (!(v > 0) || !(0 < v)) return 55;
+    s6::E x6 = s6::E::a;
+    if (x6 == s6::E::a) return 56;             // the user ==
+    if (!(x6 != s6::E::a)) return 57;          // rewritten !(x == a)
+    if (!(s6::E::a != x6)) return 58;
+    if (!(x6 < s6::E::b)) return 59;           // built-in <
+    s7::E x7 = s7::a;
+    if (x7 < s7::c) return 60;                 // (x <=> c) < 0, inverted
+    if (!(x7 > s7::c)) return 61;
+    if (x7 <= s7::c) return 62;
+    if (!(x7 >= s7::c)) return 63;
+    if (!(s7::c < x7) || s7::c > x7) return 64;
+    if (!(x7 == s7::a)) return 65;             // built-in ==
+    s8::E x8 = s8::a;
+    if (!(x8 == s8::c)) return 66;             // the user ==
+    if (x8 != s8::c) return 67;                // rewritten !(x == c)
+    if (s8::c != x8) return 68;
+    if (x8 < 2) return 69;                     // (x <=> 2) < 0, inverted
+    s9::E x9 = s9::E::a;
+    if (x9 == s9::E::a) return 70;             // the user == (inverted)
+    if (!(x9 != s9::E::a)) return 71;          // rewritten !(x == a)
+    if (!(s9::E::a != x9)) return 72;
+    s10::E x10 = s10::a;
+    if (x10 == s10::a) return 73;
+    if (!(x10 != s10::a)) return 74;
+    if (!(s10::a != x10)) return 75;
+    return 42;
+}

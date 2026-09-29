@@ -7805,6 +7805,79 @@ bool operand_is_class_typed(const Node& expr, SymbolTable& st,
     return false;
 }
 
+// w93 r3 — the enumeration a TYPE node names (a NameRef /
+// QualifiedName resolving to an EnumDecl), seen through top-level cv
+// and, when `peel_refs`, references; null when it names none or the
+// name does not resolve here. [over.match.oper]/3.3.4 compares
+// PARAMETER types, where `const E&` is not `E`: pass `peel_refs =
+// false` for a declared parameter.
+//
+// w93 r4 — it answers TYPE identity, not the spelling: a name bound to
+// a plain `using EE = E;` / `typedef E ET;` (or a chain of them) names
+// the SAME type ([dcl.typedef]/2), so the hop follows the alias
+// declaration's own target (`ast_helpers::alias_target_of`, the same
+// hop `value_category::alias_hop_through_pin` takes) and continues the
+// lookup from the alias's own scope; cv / references met after a hop
+// get the same treatment as at the top (`using ER = const E&;` as a
+// parameter is still not `E`). An alias TEMPLATE (`Id<E>`, a
+// TemplateId) and anything unresolvable answer null — the caller then
+// keeps the built-in, as before.
+static const Declaration* enum_decl_of_type_node(const Node* probe,
+                                                 bool peel_refs,
+                                                 SymbolTable& st,
+                                                 const Scope* scope) {
+    for (int hops = 0; hops < 8; ++hops) {
+        while (probe
+               && ((peel_refs && probe->kind == NodeKind::ReferenceType)
+                   || probe->kind == NodeKind::QualifiedType)) {
+            if (probe->children.empty() || !probe->children[0]) {
+                return nullptr;
+            }
+            probe = probe->children[0].get();
+        }
+        if (!probe) return nullptr;
+        if (probe->kind != NodeKind::NameRef
+            && probe->kind != NodeKind::QualifiedName) return nullptr;
+        const Declaration* found = nullptr;
+        if (probe->resolved_decl && probe->resolved_decl->ast_node) {
+            found = probe->resolved_decl;
+        } else {
+            std::vector<std::string_view> path;
+            if (probe->kind == NodeKind::NameRef) {
+                path.push_back(probe->text);
+            } else {
+                for (const auto& c : probe->children) {
+                    if (!c || c->kind != NodeKind::NameRef) return nullptr;
+                    path.push_back(c->text);
+                }
+            }
+            if (path.empty()) return nullptr;
+            LookupRequest req;
+            req.path = std::move(path);
+            req.from_scope = const_cast<Scope*>(scope);
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (!res.found_any() || res.is_ambiguous) return nullptr;
+            for (const Declaration* d : res.candidates) {
+                if (d->kind != DeclKind::Type || !d->ast_node) continue;
+                const NodeKind k = d->ast_node->kind;
+                if (k != NodeKind::EnumDecl && k != NodeKind::UsingAliasDecl
+                    && k != NodeKind::TypedefDecl) continue;
+                if (found && found->ast_node != d->ast_node) return nullptr;
+                found = d;
+            }
+            if (!found) return nullptr;
+        }
+        if (found->ast_node->kind == NodeKind::EnumDecl) return found;
+        if (found->kind != DeclKind::Type) return nullptr;
+        const Node* tgt = ast_helpers::alias_target_of(*found->ast_node);
+        if (!tgt) return nullptr;
+        probe = tgt;
+        if (found->owning_scope) scope = found->owning_scope;
+    }
+    return nullptr;
+}
+
 // c2-r2 — true when `expr`'s type is provably an ENUMERATION (seen
 // through references and cv): the one class-or-enumeration operand
 // kind whose operators all have a built-in reading ([over.built]:
@@ -8819,153 +8892,447 @@ void resolve_operator(SymbolTable& st,
     // the picker against the body-bearing definition. CB-167.
     drop_forward_redeclarations(functions);
 
-    // C++20 [over.match.oper]/9 — rewritten candidate path for `!=`:
-    // try the regular `operator!=` lookup first, fall back to
-    // `operator==` (and have the IR lowerer wrap the result with `!`)
-    // when no viable `!=` was found. Defined as a lambda so the same
-    // path runs whether `functions` was empty up front OR became
-    // empty after `pick_best` rejected every lookup hit via
-    // deduction (the latter shape is what `vector != vector` /
-    // `array != array` hits when an unrelated `template<I1, I2>
-    // operator!=(reverse_iterator<I1>&, reverse_iterator<I2>&)` is in
-    // scope — without a fallback `pick_best` returns null and `!=`
-    // silently degrades to a bitwise BinaryOp Ne on structs). CB-109.
+    // C++20 [over.match.oper]/3.4 — the REWRITTEN candidates of the six
+    // equality / relational operators, ranked in ONE place (#2026 r2).
     //
-    // Shared candidate search for `operator==` over an arbitrary
-    // operand order: member form first (receiver = `eq_args[0]`), then
-    // ordinary lookup + ADL for the free form. Called with `args` for
-    // the plain rewrite and with the operands swapped for the reversed
-    // candidate below.
-    auto find_eq_target =
-            [&](const std::vector<const Node*>& eq_args)
-            -> const Declaration* {
-        const Declaration* mem_eq =
-            try_member_operator(st, eq_args, scope, "operator==",
+    //   `x != y`  : `!(x == y)` and the reversed `!(y == x)`;
+    //   `x == y`  : the reversed `y == x` (the in-order `==` IS the
+    //               non-rewritten set above);
+    //   `x @ y`   : `(x <=> y) @ 0` and the reversed `0 @ (y <=> x)`
+    //               for `<` `>` `<=` `>=`.
+    //
+    // They are reached when the non-rewritten user set (`functions` /
+    // the member form) has no viable candidate — CB-109: an unrelated
+    // template that ranked incompat must not suppress the synthesised
+    // path. From there every surviving candidate competes in ONE
+    // ranking by its per-argument conversion sequences
+    // ([over.match.best]/2.1), with the two C++20 tie-breaks:
+    //   /2.8 — a NON-rewritten candidate beats a rewritten one: here the
+    //          built-in candidates of [over.built] (reached through a
+    //          class operand's conversion function, [over.match.oper]/7)
+    //          — `struct S { operator int() const; }; struct Q { Q(S); };
+    //          strong_ordering operator<=>(int, const Q&);  s < 5` ties
+    //          the built-in `int < int` (S → int user-defined, 5 exact)
+    //          with the reversed `0 < (5 <=> Q(s))` (5 exact, S → Q
+    //          user-defined), and the BUILT-IN wins (w93rv-r / r2);
+    //   /2.9 — among rewritten candidates the in-order one beats the
+    //          reversed one.
+    // Before, a "try in order, then reversed, then fall to the
+    // built-in" LADDER took the first viable rewrite whatever the
+    // built-in candidate's conversions were.
+    //
+    // A built-in candidate is modelled one-sidedly: only arithmetic
+    // `operator@(L, R)` over promoted arithmetic types ([over.built]
+    // /13–/14), and only when EVERY operand's conversion to one of them
+    // is provable (a class operand through a non-explicit conversion
+    // function); a pointer / member-pointer / enumeration-pair built-in
+    // is never assumed, so such a site keeps the rewritten candidate.
+
+    // One rewritten candidate over one operand order: member form first
+    // (receiver = `cand_args[0]`), then ordinary lookup + ADL. Nothing
+    // is materialised here — only the ranking's winner is (below).
+    struct RewriteCand {
+        bool found = false;
+        const Declaration* member = nullptr;  // materialised already
+        PickResult pick;                      // a free candidate
+        std::vector<int> ranks;  // per `cand_args` slot; empty = unknown
+    };
+    auto find_rewrite_candidate =
+            [&](std::string_view target,
+                const std::vector<const Node*>& cand_args) -> RewriteCand {
+        RewriteCand rc;
+        const Declaration* mem =
+            try_member_operator(st, cand_args, scope, target,
                                 &registry, &diagnostics);
         operand_type_memo_invalidate();
-        if (mem_eq) return mem_eq;
-        LookupRequest eq_req;
-        eq_req.path = {"operator=="};
-        eq_req.from_scope = scope;
-        eq_req.kind = LookupKind::Ordinary;
-        LookupResult eq_res = lookup(st, eq_req);
-        auto eq_fns = filter_functions(eq_res);
-        if (adl_allowed(eq_res)) {
-            auto assoc = associated_entities(eq_args, st, scope, &registry);
-            auto adl = adl_lookup_functions("operator==",
-                                             assoc.namespaces,
+        if (mem) {
+            rc.found = true;
+            rc.member = mem;
+            if (!mem->is_template && cand_args.size() >= 1) {
+                std::vector<const Node*> explicit_args(cand_args.begin() + 1,
+                                                       cand_args.end());
+                std::vector<int> r;
+                if (rank_args_vec(*mem, explicit_args, st, scope, &r)
+                        != kRankIncompat
+                    && r.size() == explicit_args.size()) {
+                    // The implicit object parameter binds the receiver.
+                    rc.ranks.push_back(kRankExact);
+                    rc.ranks.insert(rc.ranks.end(), r.begin(), r.end());
+                }
+            }
+            operand_type_memo_invalidate();
+            return rc;
+        }
+        LookupRequest t_req;
+        t_req.path = {target};
+        t_req.from_scope = scope;
+        t_req.kind = LookupKind::Ordinary;
+        LookupResult t_res = lookup(st, t_req);
+        auto t_fns = filter_functions(t_res);
+        if (adl_allowed(t_res)) {
+            auto assoc = associated_entities(cand_args, st, scope, &registry);
+            auto adl = adl_lookup_functions(target, assoc.namespaces,
                                              assoc.classes);
             if (!adl.empty()) {
-                eq_fns = dedupe_by_ast_node(eq_fns, adl);
-                drop_forward_redeclarations(eq_fns);
+                t_fns = dedupe_by_ast_node(t_fns, adl);
+                drop_forward_redeclarations(t_fns);
             }
         }
-        if (eq_fns.empty()) return nullptr;
-        PickResult eq_pick = pick_best(eq_fns, eq_args, st, scope, nullptr, &registry);
+        if (t_fns.empty()) return rc;
+        rc.pick = pick_best(t_fns, cand_args, st, scope, nullptr, &registry);
         operand_type_memo_invalidate();
-        const Declaration* eq_picked =
-            materialise_pick(eq_pick, st, registry, diagnostics);
-        operand_type_memo_invalidate();
-        return eq_picked;
-    };
-
-    auto try_ne_rewrite = [&]() -> bool {
-        if (op_node.punct_id != PunctuatorId::NotEqual) return false;
-        if (args.size() != 2) return false;
-        if (!operand_is_class_typed(*args[0], st, scope, &registry)) return false;
-        if (const Declaration* picked = find_eq_target(args)) {
-            op_node.resolved_decl = picked;
-            op_node.is_rewritten_eq = true;
-            return true;
-        }
-        return false;
-    };
-
-    // C++20 [over.match.oper]/3.4 — synthesised REVERSED candidate for
-    // the equality operators. For `x == y` the candidate set also holds
-    // every `==` candidate with the operands reversed, so
-    // `struct S { bool operator==(int) const; }; 5 == s;` selects
-    // `S::operator==` with `s` as the implicit object argument. Without
-    // this, `5 == s` found no user candidate at all and silently
-    // degraded to a primitive struct compare that is always "unequal"
-    // (`5 == s` → false, `5 != s` → true, regardless of `s`). #404.
-    //
-    // Runs only after the in-order candidates came up empty, which is
-    // the observable part of [over.match.best]'s tie-break rule that a
-    // rewritten candidate loses to an otherwise-equal non-rewritten one.
-    auto try_reversed_eq = [&]() -> bool {
-        const PunctuatorId p = op_node.punct_id;
-        if (p != PunctuatorId::Equal
-            && p != PunctuatorId::NotEqual) return false;
-        if (args.size() != 2) return false;
-        // The reversed candidate only exists when the RIGHT operand is
-        // the class-typed one; a class-typed left operand was already
-        // offered to the in-order search above.
-        if (!operand_is_class_typed(*args[1], st, scope, &registry)) return false;
-        std::vector<const Node*> rev = {args[1], args[0]};
-        if (const Declaration* picked = find_eq_target(rev)) {
-            op_node.resolved_decl = picked;
-            op_node.is_reversed_operands = true;
-            // `x != y` reversed is `!(y == x)` — both marks apply.
-            if (p == PunctuatorId::NotEqual) op_node.is_rewritten_eq = true;
-            return true;
-        }
-        return false;
-    };
-
-    // C++20 [over.match.oper]/3 — rewritten relational candidate: a
-    // `<` / `>` / `<=` / `>=` with no viable relational operator but a
-    // viable `operator<=>` resolves to that spaceship; the IR lowerer
-    // emits `(a <=> b) <op> 0`. Mirrors `try_ne_rewrite`.
-    auto try_relational_rewrite = [&]() -> bool {
-        const PunctuatorId p = op_node.punct_id;
-        if (p != PunctuatorId::Less && p != PunctuatorId::Greater
-            && p != PunctuatorId::LessEqual
-            && p != PunctuatorId::GreaterEqual) return false;
-        if (args.size() != 2) return false;
-        if (!operand_is_class_typed(*args[0], st, scope, &registry)
-            && !operand_is_class_typed(*args[1], st, scope, &registry)) return false;
-        const Declaration* mem_cmp =
-            try_member_operator(st, args, scope, "operator<=>",
-                                &registry, &diagnostics);
-        operand_type_memo_invalidate();
-        if (mem_cmp) {
-            op_node.resolved_decl = mem_cmp;
-            op_node.is_rewritten_spaceship = true;
-            return true;
-        }
-        LookupRequest cmp_req;
-        cmp_req.path = {"operator<=>"};
-        cmp_req.from_scope = scope;
-        cmp_req.kind = LookupKind::Ordinary;
-        LookupResult cmp_res = lookup(st, cmp_req);
-        auto cmp_fns = filter_functions(cmp_res);
-        if (adl_allowed(cmp_res)) {
-            auto assoc = associated_entities(args, st, scope, &registry);
-            auto adl = adl_lookup_functions("operator<=>",
-                                             assoc.namespaces,
-                                             assoc.classes);
-            if (!adl.empty()) {
-                cmp_fns = dedupe_by_ast_node(cmp_fns, adl);
-                drop_forward_redeclarations(cmp_fns);
+        if (rc.pick.concrete) {
+            rc.found = true;
+            if (rank_args_vec(*rc.pick.concrete, cand_args, st, scope,
+                              &rc.ranks) == kRankIncompat) {
+                rc.ranks.clear();
+            }
+        } else if (rc.pick.template_decl) {
+            rc.found = true;
+            SubstitutionMap mapping;
+            SubstitutionPackMap pack_mapping;
+            std::vector<NodePtr> storage;
+            if (rank_template_candidate(*rc.pick.template_decl, cand_args,
+                                        st, scope, nullptr, mapping,
+                                        pack_mapping, storage, &rc.ranks)
+                    == kRankIncompat) {
+                rc.ranks.clear();
             }
         }
-        if (cmp_fns.empty()) return false;
-        PickResult cmp_pick = pick_best(cmp_fns, args, st, scope, nullptr, &registry);
         operand_type_memo_invalidate();
-        const Declaration* cmp_picked =
-            materialise_pick(cmp_pick, st, registry, diagnostics);
+        if (rc.ranks.size() != cand_args.size()) rc.ranks.clear();
+        return rc;
+    };
+    auto materialise_rewrite = [&](RewriteCand& rc) -> const Declaration* {
+        if (!rc.found) return nullptr;
+        if (rc.member) return rc.member;
+        const Declaration* d =
+            materialise_pick(rc.pick, st, registry, diagnostics);
         operand_type_memo_invalidate();
-        if (const Declaration* picked = cmp_picked) {
-            op_node.resolved_decl = picked;
-            op_node.is_rewritten_spaceship = true;
+        return d;
+    };
+    // [over.match.best]/2.1 over two per-argument rank vectors in the
+    // WRITTEN operand order (a lower rank is a better sequence): +1 when
+    // `a` is better, -1 when `b` is, 0 when neither (equal or mixed).
+    auto compare_ranks = [](const std::vector<int>& a,
+                            const std::vector<int>& b) -> int {
+        if (a.empty() || a.size() != b.size()) return 0;
+        bool a_better = false, b_better = false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (a[i] < b[i]) a_better = true;
+            if (b[i] < a[i]) b_better = true;
+        }
+        if (a_better && !b_better) return 1;
+        if (b_better && !a_better) return -1;
+        return 0;
+    };
+    // The best built-in arithmetic candidate's per-operand ranks, in the
+    // written order, or empty when one is not provable (see above).
+    auto builtin_operand_ranks =
+            [&](const std::vector<const RewriteCand*>& user_cands)
+            -> std::vector<std::vector<int>> {
+        // Static-lifetime synthesised types, as `size_t_builtin_node`.
+        auto mk = [](KeywordId k, std::uint8_t mods) -> const Node* {
+            Node* n = new Node;
+            n->kind = NodeKind::BuiltinType;
+            n->keyword_id = k;
+            n->type_modifiers = mods;
+            return n;
+        };
+        // [over.built]/13: L and R range over the PROMOTED arithmetic
+        // types — the targets a scalar operand is ranked against.
+        static const std::vector<const Node*> promoted = {
+            mk(KeywordId::Int, 0),
+            mk(KeywordId::Int, kTypeModUnsigned),
+            mk(KeywordId::Int, kTypeModLong),
+            mk(KeywordId::Int, kTypeModUnsigned | kTypeModLong),
+            mk(KeywordId::Int, kTypeModLongLong),
+            mk(KeywordId::Int, kTypeModUnsigned | kTypeModLongLong),
+            mk(KeywordId::Float, 0),
+            mk(KeywordId::Double, 0),
+            mk(KeywordId::Double, kTypeModLong),
+        };
+        // A class operand reaches them through a conversion function to
+        // ANY arithmetic type (a user-defined conversion followed by a
+        // promotion / conversion is still user-defined rank), and the
+        // conversion-function probe is by the function's target name.
+        static const std::vector<const Node*> via_class = {
+            mk(KeywordId::Bool, 0),
+            mk(KeywordId::Char, 0),
+            mk(KeywordId::Char, kTypeModSigned),
+            mk(KeywordId::Char, kTypeModUnsigned),
+            mk(KeywordId::Short, 0),
+            mk(KeywordId::Short, kTypeModUnsigned),
+        };
+        if (args.size() != 2) return {};
+        // [over.built]/16 — `operator@(T, T)` for an enumeration T: an
+        // enum operand's own type is a target for BOTH operands (the
+        // enum type may be spelled so no promotion to int is provable
+        // here; `kind == ObjectLValue` inside the enum's class).
+        std::vector<NodePtr> enum_holds;
+        std::vector<const Node*> enum_targets;
+        for (const Node* a : args) {
+            if (!a || !operand_is_enum_typed(*a, st, scope, &registry)) {
+                continue;
+            }
+            NodePtr hold;
+            const Node* t = infer_type_memo(*a, st, scope, &registry, hold);
+            if (!t) continue;
+            if (!hold) {
+                enum_holds.push_back(deep_copy(*t));
+                t = enum_holds.back().get();
+            } else {
+                enum_holds.push_back(std::move(hold));
+            }
+            enum_targets.push_back(t);
+        }
+        operand_type_memo_invalidate();
+        // Per-operand ranks against ONE built-in candidate family: each
+        // operand's best conversion to a type of `targets`, or empty when
+        // an operand reaches none of them.
+        auto rank_family = [&](const std::vector<const Node*>& targets,
+                               bool with_via_class) -> std::vector<int> {
+            std::vector<int> out;
+            for (const Node* a : args) {
+                if (!a) return {};
+                NodePtr hold;
+                const Node* t =
+                    infer_type_memo(*a, st, scope, &registry, hold);
+                if (!t) return {};
+                const bool is_cls =
+                    operand_is_class_typed(*a, st, scope, &registry)
+                    && !operand_is_enum_typed(*a, st, scope, &registry);
+                const bool lv = value_category::is_lvalue_expr_shape(*a);
+                int best = kRankIncompat;
+                auto probe = [&](const std::vector<const Node*>& ts) {
+                    for (const Node* p : ts) {
+                        const int r = conversion_rank(*t, *p, st, scope, scope,
+                                                      /*allow_udc=*/is_cls, lv);
+                        if (r == kRankIncompat) continue;
+                        if (best == kRankIncompat || r < best) best = r;
+                    }
+                };
+                probe(targets);
+                if (is_cls && with_via_class) probe(via_class);
+                operand_type_memo_invalidate();
+                if (best == kRankIncompat) return {};
+                // A class operand's conversion is user-defined whatever
+                // the standard conversion after it ([over.best.ics]/6).
+                if (is_cls && best < kRankUserConversion) return {};
+                out.push_back(best);
+            }
+            return out;
+        };
+        std::vector<std::vector<int>> fams;
+        // [over.built]/13-/14: `operator@(L, R)`, L and R promoted
+        // arithmetic, chosen independently per operand.
+        std::vector<int> arith = rank_family(promoted, true);
+        if (!arith.empty()) fams.push_back(std::move(arith));
+        // [over.built]/16: `operator@(T, T)`, one enumeration T for BOTH.
+        for (const Node* et : enum_targets) {
+            // [over.match.oper]/3.3.4: the built-in `operator@(T, T)` is
+            // NOT a candidate when a non-member candidate or rewritten
+            // non-member candidate that is not a function template
+            // specialization has the same parameter-type-list — here a
+            // free non-template rewrite target declared `(T, T)` (by
+            // value, top-level cv ignored; its reversed synthesis has
+            // the same list). A member target, a template, a `const T&`
+            // parameter or an unresolvable spelling keeps the built-in.
+            const Declaration* ed =
+                enum_decl_of_type_node(et, true, st, scope);
+            bool same_list = false;
+            for (const RewriteCand* rc : user_cands) {
+                if (!ed || !rc || !rc->found || rc->member) continue;
+                const Declaration* f = rc->pick.concrete;
+                if (!f || f->is_template || param_count(*f) != 2) continue;
+                if (f->owning_scope
+                    && f->owning_scope->kind == ScopeKind::Class) continue;
+                const Scope* fs = f->owning_scope ? f->owning_scope : scope;
+                const Declaration* p0 = enum_decl_of_type_node(
+                    param_type_at(*f, 0), false, st, fs);
+                const Declaration* p1 = enum_decl_of_type_node(
+                    param_type_at(*f, 1), false, st, fs);
+                if (p0 && p1 && p0->ast_node == ed->ast_node
+                    && p1->ast_node == ed->ast_node) {
+                    same_list = true;
+                }
+            }
+            if (same_list) continue;
+            const std::vector<const Node*> one_enum = {et};
+            std::vector<int> er = rank_family(one_enum, false);
+            if (!er.empty()) fams.push_back(std::move(er));
+        }
+        return fams;
+    };
+
+    // [over.match.oper]/8 — the rewritten `r @ 0` (reversed: `0 @ r`)
+    // is itself an operator expression over the spaceship's result `r`.
+    // For a comparison-category result it is the category's own free
+    // `operator@(C, int)` / `operator@(int, C)` ([cmp.categories]: for
+    // `partial_ordering::unordered` every one of them is false). Found
+    // HERE, at the producer — ordinary lookup at the operator plus ADL
+    // on the category class — and recorded on the node for the lowerer.
+    // Null for a scalar result (the built-in `@`) and for a shape this
+    // does not model (a member `operator@` on the category).
+    auto find_zero_compare = [&](const Declaration& spaceship,
+                                 bool rev) -> const Declaration* {
+        const Node* ret = spaceship.ast_node
+            && (spaceship.ast_node->kind == NodeKind::FuncDef
+                || spaceship.ast_node->kind == NodeKind::FuncDecl)
+            && !spaceship.ast_node->children.empty()
+                ? spaceship.ast_node->children[0].get() : nullptr;
+        while (ret && (ret->kind == NodeKind::ReferenceType
+                       || ret->kind == NodeKind::QualifiedType)) {
+            ret = ret->children.empty() ? nullptr : ret->children[0].get();
+        }
+        if (!ret) return nullptr;
+        const Scope* ret_scope = spaceship.owning_scope
+            ? spaceship.owning_scope : scope;
+        const Declaration* cat =
+            class_decl_for_type(*ret, st, ret_scope, &registry);
+        if (!cat || !cat->owning_scope) return nullptr;
+        const std::string_view zname = op_name_for_punct(op_node.punct_id);
+        if (zname.empty()) return nullptr;
+        LookupRequest z_req;
+        z_req.path = {zname};
+        z_req.from_scope = scope;
+        z_req.kind = LookupKind::Ordinary;
+        auto z_fns = filter_functions(lookup(st, z_req));
+        std::vector<Scope*> ns;
+        for (Scope* sc = cat->owning_scope; sc; sc = sc->parent) {
+            if (sc->kind == ScopeKind::Namespace
+                || sc->kind == ScopeKind::Global) {
+                ns.push_back(sc);
+                break;
+            }
+        }
+        auto adl = adl_lookup_functions(zname, ns, {cat});
+        z_fns = dedupe_by_ast_node(z_fns, adl);
+        drop_forward_redeclarations(z_fns);
+        const std::size_t ci = rev ? 1 : 0;
+        const Declaration* found = nullptr;
+        for (const Declaration* f : z_fns) {
+            if (!f || f->is_template || param_count(*f) != 2) continue;
+            if (f->owning_scope && f->owning_scope->kind == ScopeKind::Class
+                && !f->ast_node) continue;
+            const Node* cp = param_type_at(*f, static_cast<int>(ci));
+            const Node* ip = param_type_at(*f, static_cast<int>(1 - ci));
+            if (!cp || !ip) continue;
+            while (cp && (cp->kind == NodeKind::ReferenceType
+                          || cp->kind == NodeKind::QualifiedType)) {
+                cp = cp->children.empty() ? nullptr : cp->children[0].get();
+            }
+            while (ip && ip->kind == NodeKind::QualifiedType) {
+                ip = ip->children.empty() ? nullptr : ip->children[0].get();
+            }
+            if (!cp || !ip || ip->kind != NodeKind::BuiltinType) continue;
+            const Scope* fs = f->owning_scope ? f->owning_scope : scope;
+            const Declaration* pc = class_decl_for_type(*cp, st, fs, &registry);
+            if (pc != cat) continue;
+            if (found && found->ast_node != f->ast_node) return nullptr;
+            found = f;
+        }
+        return found;
+    };
+
+    auto try_rewritten = [&]() -> bool {
+        const PunctuatorId p = op_node.punct_id;
+        const bool relational = p == PunctuatorId::Less
+            || p == PunctuatorId::Greater || p == PunctuatorId::LessEqual
+            || p == PunctuatorId::GreaterEqual;
+        const bool eq = p == PunctuatorId::Equal;
+        const bool ne = p == PunctuatorId::NotEqual;
+        if (!relational && !eq && !ne) return false;
+        if (args.size() != 2) return false;
+        const bool l_cls = operand_is_class_typed(*args[0], st, scope, &registry);
+        const bool r_cls = operand_is_class_typed(*args[1], st, scope, &registry);
+        if (!l_cls && !r_cls) return false;
+        const std::string_view target =
+            relational ? std::string_view("operator<=>")
+                       : std::string_view("operator==");
+        // The in-order rewritten candidate (`==` has none: its in-order
+        // candidates are the non-rewritten set). A member form needs a
+        // class receiver; `try_member_operator` declines otherwise.
+        // The equality rewrites keep their established operand gates:
+        // `!(x == y)` in order needs a class-typed LEFT operand (CB-109),
+        // the reversed `y == x` a class-typed RIGHT one (#404).
+        RewriteCand in_order;
+        if (relational || (ne && l_cls)) {
+            in_order = find_rewrite_candidate(target, args);
+        }
+        const std::vector<const Node*> rev_args = {args[1], args[0]};
+        RewriteCand reversed;
+        if (relational || r_cls) {
+            reversed = find_rewrite_candidate(target, rev_args);
+        }
+        // Ranks of the reversed candidate in the WRITTEN operand order.
+        std::vector<int> rev_ranks;
+        if (reversed.ranks.size() == 2) {
+            rev_ranks = {reversed.ranks[1], reversed.ranks[0]};
+        }
+        // /2.1 then /2.9 between the two rewritten candidates: the
+        // reversed one wins only when STRICTLY better (or alone).
+        bool take_reversed = false;
+        if (reversed.found && !in_order.found) {
+            take_reversed = true;
+        } else if (reversed.found && in_order.found
+                   && compare_ranks(rev_ranks, in_order.ranks) > 0) {
+            take_reversed = true;
+        }
+        RewriteCand* win = take_reversed ? &reversed
+                         : (in_order.found ? &in_order : nullptr);
+        RewriteCand* other = take_reversed
+            ? (in_order.found ? &in_order : nullptr)
+            : (reversed.found ? &reversed : nullptr);
+        if (!win) return false;
+        // /2.1 then /2.8 against the built-in candidate: the rewritten
+        // winner is taken only when it is STRICTLY better.
+        // The rewritten winner must be better than EVERY viable built-in
+        // candidate family to be the best viable function.
+        const std::vector<int>& win_ranks =
+            take_reversed ? rev_ranks : win->ranks;
+        bool builtin_wins = false;
+        if (!win_ranks.empty()) {
+            std::vector<const RewriteCand*> user_cands;
+            user_cands.push_back(&in_order);
+            user_cands.push_back(&reversed);
+            const std::vector<std::vector<int>> fams =
+                builtin_operand_ranks(user_cands);
+            for (const std::vector<int>& bi : fams) {
+                if (compare_ranks(win_ranks, bi) <= 0) builtin_wins = true;
+            }
+        }
+        if (builtin_wins) {
+            // The built-in operator: no user candidate on the node.
+            op_node.resolved_decl = nullptr;
+            op_node.is_rewritten_eq = false;
+            op_node.is_rewritten_spaceship = false;
+            op_node.is_reversed_operands = false;
+            op_node.rewritten_zero_cmp = nullptr;
             return true;
         }
-        return false;
+        const Declaration* picked = materialise_rewrite(*win);
+        bool reversed_pick = take_reversed;
+        if (!picked && other) {
+            // The winner could not be materialised: the other order.
+            picked = materialise_rewrite(*other);
+            reversed_pick = !take_reversed;
+        }
+        if (!picked) return false;
+        op_node.resolved_decl = picked;
+        op_node.is_reversed_operands = reversed_pick;
+        if (relational) {
+            op_node.is_rewritten_spaceship = true;
+            op_node.rewritten_zero_cmp =
+                find_zero_compare(*picked, reversed_pick);
+        }
+        // `x != y` (either order) is `!(x == y)` — both marks apply.
+        if (ne) op_node.is_rewritten_eq = true;
+        return true;
     };
 
     if (functions.empty()) {
-        if (!try_ne_rewrite() && !try_reversed_eq()) try_relational_rewrite();
+        try_rewritten();
         return;
     }
     PickResult pick = pick_best(functions, args, st, scope, nullptr, &registry);
@@ -8982,7 +9349,7 @@ void resolve_operator(SymbolTable& st,
     // `!=` → `==`, reversed-`==` and relational → `<=>` rewrites as a
     // fallback so an unrelated template that ranked incompat doesn't
     // suppress the synthesised path.
-    if (!try_ne_rewrite() && !try_reversed_eq()) try_relational_rewrite();
+    try_rewritten();
 }
 
 // `42_kg` / `"hi"_str` / `3.14_pi` resolution: the literal carries a

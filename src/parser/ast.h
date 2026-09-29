@@ -1039,6 +1039,14 @@ struct NodePayload {
     // `!=` sets both and lowers as `!(y == x)`. Travels through
     // deep_copy / substitute like the other two rewrite marks.
     bool is_reversed_operands = false;
+    // #2026 r2 — with `is_rewritten_spaceship`: the [over.match.oper]/8
+    // operator the resolver chose for the rewritten `r @ 0` (or, for a
+    // reversed candidate, `0 @ r`) over the spaceship's result `r` —
+    // the comparison category's own `operator@(C, int)` / `(int, C)`.
+    // Null when no such free operator was found (the lowerer then reads
+    // the category's value, or compares a scalar result built-in).
+    // Cleared with `resolved_decl` on a `CopyResolvedDecl::No` copy.
+    const Declaration* rewritten_zero_cmp = nullptr;
     // CB-201 (a): true when this Node is a TemplateArgList CHILD that the
     // instantiator appended as a default-arg fill (`vector<int>` →
     // `vector<int, allocator<int>>`'s newly-added `allocator<int>`). The

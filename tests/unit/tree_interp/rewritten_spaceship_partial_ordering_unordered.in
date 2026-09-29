@@ -1,0 +1,32 @@
+// #2026 — a rewritten relational `x @ y` over a `partial_ordering`
+// spaceship is `(x <=> y) @ 0` (or the reversed `0 @ (y <=> x)`), and
+// that comparison is the category's own `operator@` ([cmp.partialord]):
+// for `unordered` EVERY relational is false. The lowerer read only the
+// category's `value` field (0 for unordered), so `d <= 1.0` / `d >= 1.0`
+// with a NaN answered true — in-order as well as reversed. clang: 42.
+#include <compare>
+#include <limits>
+
+struct D { double v; };
+std::partial_ordering operator<=>(D a, double b) { return a.v <=> b; }
+
+int main() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    D d{nan};
+    D e{2.0};
+    // in-order
+    if (d < 1.0) return 50;
+    if (d <= 1.0) return 51;
+    if (d > 1.0) return 52;
+    if (d >= 1.0) return 53;
+    // reversed
+    if (1.0 < d) return 54;
+    if (1.0 <= d) return 55;
+    if (1.0 > d) return 56;
+    if (1.0 >= d) return 57;
+    if (nan <= e) return 58;
+    // ordered values still compare
+    if (!(1.0 < e) || !(1.0 <= e) || 1.0 >= e) return 59;
+    if (!(e > 1.0) || e < 1.0) return 60;
+    return 42;
+}
