@@ -805,6 +805,115 @@ void reduce_typename_member_aliases(Node& n, SymbolTable& st) {
 // `select_specialization` call inside the reduction cannot pick the
 // right specialisation, and the outer template's own instantiation
 // will revisit this node with the substitution applied.
+// #2033 — the TYPE operand slots of a non-type template argument's
+// expression: `sizeof(T)` / `alignof(T)` (SizeofType / SizeofExpr —
+// `sizeof(a)` with a type `a` parses as SizeofExpr) and a cast's target
+// type (CastExpr / NamedCast child 0). A concrete alias-template id or
+// `Head<args>::member` there is reduced with the SAME reducers
+// `reduce_template_args_of` applies to a whole argument; nested
+// template-argument lists are left to the caller's own walk.
+//
+// ONE-SIDED: the reducers pick a partial specialisation by matching
+// the operand's arguments, and a non-type argument that is still an
+// EXPRESSION (`__is_same(int, double)`, `N + 1`, `Tr<int>::value`) does
+// not match a value pattern (`conditional<false, T, F>`), so the pick
+// falls to the PRIMARY — a wrong type, silently (the same happens to a
+// whole argument today; filed with this change). An operand whose
+// value arguments are not ALL literals after the pipeline's own
+// constant fold is therefore left as written: the argument then stays
+// unfoldable, which is the loud `reject no-identity` it was before.
+bool value_args_all_literal(const Node& n) {
+    if (n.kind == NodeKind::TemplateArgList) {
+        for (const auto& a : n.children) {
+            if (!a) continue;
+            switch (a->kind) {
+                case NodeKind::IntegerLit:
+                case NodeKind::BoolLit:
+                case NodeKind::CharLit:
+                case NodeKind::BuiltinType:
+                case NodeKind::PointerType:
+                case NodeKind::ReferenceType:
+                case NodeKind::QualifiedType:
+                case NodeKind::TemplateId:
+                case NodeKind::PackExpansion:
+                    break;
+                case NodeKind::NameRef:
+                case NodeKind::QualifiedName: {
+                    // A name is a TYPE argument only when it is pinned
+                    // to a type; an unpinned or value-pinned name may
+                    // be an unfolded constant.
+                    const Declaration* d = a->resolved_decl;
+                    if (!d && a->kind == NodeKind::QualifiedName
+                        && !a->children.empty() && a->children.back()) {
+                        d = a->children.back()->resolved_decl;
+                    }
+                    if (!d || (d->kind != DeclKind::Type
+                               && d->kind != DeclKind::TypeAlias)) {
+                        return false;
+                    }
+                    break;
+                }
+                default:
+                    return false;
+            }
+            if (a->kind == NodeKind::TemplateId && !a->children.empty()
+                && a->children[0] && a->children[0]->resolved_decl
+                && a->children[0]->resolved_decl->kind
+                       == DeclKind::Variable) {
+                return false;   // a variable template: a value
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && !value_args_all_literal(*c)) return false;
+    }
+    return true;
+}
+
+void reduce_type_operand_slot(NodePtr& slot, SymbolTable& st) {
+    if (!slot) return;
+    if (slot->kind != NodeKind::TemplateId
+        && slot->kind != NodeKind::QualifiedName) {
+        return;
+    }
+    semantics::fold_template_arg_constants(*slot);
+    if (!value_args_all_literal(*slot)) return;
+    NodePtr rep;
+    if (slot->kind == NodeKind::TemplateId && args_are_concrete(*slot)) {
+        rep = try_reduce_alias_template_id(*slot, st);
+    } else if (slot->kind == NodeKind::QualifiedName
+               && args_are_concrete(*slot)) {
+        rep = try_reduce_qname_member(*slot, st);
+    }
+    if (rep) {
+        rep->start_loc = slot->start_loc;
+        rep->end_loc = slot->end_loc;
+        slot = std::move(rep);
+    }
+}
+
+void reduce_type_operands_in_nttp_expr(Node& e, SymbolTable& st) {
+    // A nested template-id's own argument list is reached by the
+    // caller's walk (`reduce_typename_member_aliases_in_template_args`
+    // visits every TemplateArgList), so stop there.
+    if (e.kind == NodeKind::TemplateArgList) return;
+    switch (e.kind) {
+        case NodeKind::SizeofType:
+        case NodeKind::SizeofExpr:
+            if (e.children.size() == 1) reduce_type_operand_slot(e.children[0], st);
+            break;
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
+            if (e.children.size() == 2) reduce_type_operand_slot(e.children[0], st);
+            break;
+        default:
+            break;
+    }
+    for (auto& c : e.children) {
+        if (c) reduce_type_operands_in_nttp_expr(*c, st);
+    }
+}
+
 void reduce_template_args_of(Node& n, SymbolTable& st) {
     // Intrinsic type-trait calls (`__is_convertible_to(From, To)`)
     // carry TYPE arguments in their ArgList — the same alias shapes
@@ -828,6 +937,30 @@ void reduce_template_args_of(Node& n, SymbolTable& st) {
     Node& arg_holder = intrinsic_args ? *n.children[1] : n;
     for (auto& a : arg_holder.children) {
         if (!a) continue;
+        // #2033 — a NON-TYPE argument written as an EXPRESSION
+        // (`Mx<sizeof(a) == sizeof(B) ? 5 : 1, …>`, which is what the
+        // pre-instantiation `fold_variable_templates` STEP leaves in a
+        // PATTERN when it lifts a dependent `Rk<T, H>::value` whose
+        // initializer names a class-scope alias or a defaulted
+        // parameter: `sizeof(typename Id<T>::type)`, `sizeof(id_t<T>)`)
+        // carries TYPES in its operands, and after substitution they
+        // are the same `Trait<int>::type` / `alias_t<int>` shapes this
+        // function reduces when they stand as a whole argument. The
+        // argument's identity is its VALUE ([temp.type]/1), and both
+        // the folder (`fold_template_arg_constants`) and the key
+        // speller size a type from the AST alone (`sizeof_of_type_ast`
+        // has no alias peel), so an unreduced operand left the value
+        // unfoldable and the instance was REFUSED (`reject no-identity`)
+        // — the direct use from a non-template context folds because
+        // the STEP's own type-alias inlining reached it there. Same
+        // reduction, one level down: the type OPERANDS of the
+        // expression (sizeof / alignof, cast targets), nothing else.
+        if (a->kind != NodeKind::TemplateId
+            && a->kind != NodeKind::NameRef
+            && a->kind != NodeKind::QualifiedName) {
+            reduce_type_operands_in_nttp_expr(*a, st);
+            continue;
+        }
         // Alias-template TID in arg position
         // (`is_same_v<common_reference_t<X, Y>, Z>`): the spelling
         // hook reduces it for registry KEYS, but the var-template
@@ -3242,6 +3375,170 @@ NodePtr fold_substituted_default(NodePtr arg, SymbolTable& st,
         return std::move(wrapper.children[0]);
     }
     return arg;
+}
+
+// #2033 — the NON-TYPE template arguments of a freshly SUBSTITUTED
+// instance body, folded to their VALUES by the same three folds
+// `fold_substituted_default` above applies (`fold_intrinsics`,
+// `fold_variable_templates_in` over the live TU root,
+// `fold_template_arg_constants`).
+//
+// `S1<T, U> { using type = K<Br<T, U>::value>; }` hands `instantiate_all`
+// the body `K<Br<int, int>::value>`: the pipeline's
+// `fold_variable_templates` STEP, which turns the SAME argument written
+// in `main` into its value (it inlines `Br`'s partial-specialisation
+// initializer under the mapping, recursively, and reduces the type
+// aliases the initializer names), ran before `instantiate_all` and
+// never sees an instance body, and the body's own
+// `fold_template_arg_constants` can only read an initializer through a
+// pinned declaration — `Br<int, int>` does not exist yet, and when it
+// does its initializer is itself a request (`Mx<Rk<int, int>::value,
+// …>::value`). So the key kept the NAME: `K<Br<int, int>::value>` is a
+// different instance from `K<5>` ([temp.type]/1 — the identity of a
+// non-type argument is its value), and where the named member belongs
+// to a class template the #1186 guard refuses it outright ("names a
+// constant object instead of its value") — #2023's variant design,
+// `__alt_bcount<__alt_brank<T, Ts...>::value, …>`.
+//
+// ONE-SIDED, and a VALUE change only: only an argument in a NON-TYPE
+// parameter's position (read off the head's template parameter list),
+// only a concrete one, only one the cheap folder cannot already
+// answer, and the result is taken only when it IS a literal — a type
+// argument is never touched and a partial fold is dropped, so the
+// argument is either its value or exactly what it was.
+const Node* template_param_list_of_head(const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.empty()
+        || !tid.children[0]) {
+        return nullptr;
+    }
+    const Declaration* d = tid.children[0]->resolved_decl;
+    if (!d) return nullptr;
+    const Node* td = d->template_decl_node;
+    if (!td && d->ast_node && d->ast_node->kind == NodeKind::TemplateDecl) {
+        td = d->ast_node;
+    }
+    if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
+        || !td->children[0]
+        || td->children[0]->kind != NodeKind::TemplateParamList) {
+        return nullptr;
+    }
+    return td->children[0].get();
+}
+
+void structural_signature(const Node& n, std::string& out) {
+    out += std::to_string(static_cast<int>(n.kind));
+    out += ':';
+    out.append(n.text.data(), n.text.size());
+    out += ':';
+    out += std::to_string(n.int_value);
+    out += '(';
+    for (const auto& c : n.children) {
+        if (c) structural_signature(*c, out);
+        out += ',';
+    }
+    out += ')';
+}
+
+// #2033 round 2 — a PLACEHOLDER-typed non-type parameter (`auto V`,
+// `decltype(auto) V`, `auto* P`): the argument's TYPE is deduced from
+// the argument ([temp.param]/6, [temp.arg.nontype]/1) and is part of
+// the instance's identity (`X<5L>` is not `X<5>`, [temp.type]/1). The
+// fold below produces a BARE literal whose type is the folded
+// expression's, not the argument's (`Br<T,T>::value` declared `long`
+// folds to an `int` 5), so for such a parameter the slot is left as
+// written — the pre-#2033 behaviour — instead of guessing a type.
+bool nttp_param_type_is_placeholder(const Node& t) {
+    if ((t.kind == NodeKind::BuiltinType && t.keyword_id == KeywordId::Auto)
+        || t.kind == NodeKind::ConstrainedAutoType) {
+        return true;
+    }
+    for (const auto& c : t.children) {
+        if (c && nttp_param_type_is_placeholder(*c)) return true;
+    }
+    return false;
+}
+
+bool nttp_arg_needs_value_fold(const Node& a) {
+    switch (a.kind) {
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateId:
+        case NodeKind::BinaryOp:
+        case NodeKind::UnaryOp:
+        case NodeKind::TernaryExpr:
+        case NodeKind::ParenExpr:
+        case NodeKind::CallExpr:
+        case NodeKind::SizeofExpr:
+        case NodeKind::SizeofType:
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
+            break;
+        default:
+            return false;
+    }
+    if (!args_are_concrete(a)) return false;
+    return semantics::fold_template_arg(a) == nullptr;
+}
+
+void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
+                                     const Node* tu_root) {
+    for (auto& c : n.children) {
+        if (c) fold_nttp_args_in_instance_body(*c, st, tu_root);
+    }
+    if (n.kind != NodeKind::TemplateId || n.children.size() < 2
+        || !n.children[1]
+        || n.children[1]->kind != NodeKind::TemplateArgList) {
+        return;
+    }
+    const Node* params = template_param_list_of_head(n);
+    if (!params || params->children.empty()) return;
+    Node& args = *n.children[1];
+    const std::vector<const Node*> sources{tu_root};
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        NodePtr& a = args.children[i];
+        if (!a) continue;
+        const std::size_t pi = std::min(i, params->children.size() - 1);
+        const Node* p = params->children[pi].get();
+        if (!p || p->kind != NodeKind::TemplateNonTypeParam) continue;
+        // Past the last parameter only a trailing PACK absorbs it.
+        if (i >= params->children.size() && !p->is_pack) continue;
+        if (!p->children.empty() && p->children[0]
+            && nttp_param_type_is_placeholder(*p->children[0])) {
+            continue;
+        }
+        if (!nttp_arg_needs_value_fold(*a)) continue;
+        Node wrapper;
+        wrapper.kind = NodeKind::TemplateArgList;
+        wrapper.start_loc = a->start_loc;
+        wrapper.end_loc = a->end_loc;
+        wrapper.children.push_back(deep_copy(*a));
+        // The pipeline interleaves the two folds (`fold_intrinsics`,
+        // `fold_variable_templates`, `fold_intrinsics`, …, and the
+        // post-instantiate pair): an intrinsic the var-template fold
+        // exposes (`is_same_v<int, double>` → `__is_same(int, double)`)
+        // is a value only after the NEXT intrinsic fold, and the alias
+        // it guards (`conditional_t<…>`) is inlined only by the fold
+        // after that. Same order here, to a fixpoint — the structural
+        // signature stops changing — not a fixed count.
+        std::string before;
+        for (;;) {
+            semantics::fold_intrinsics(wrapper, st);
+            semantics::fold_variable_templates_in(wrapper, sources, &st);
+            semantics::fold_template_arg_constants(wrapper);
+            if (wrapper.children.size() != 1 || !wrapper.children[0]
+                || semantics::is_template_arg_literal(
+                       *wrapper.children[0])) {
+                break;
+            }
+            std::string after;
+            structural_signature(*wrapper.children[0], after);
+            if (after == before) break;
+            before = std::move(after);
+        }
+        if (wrapper.children.size() == 1 && wrapper.children[0]
+            && semantics::is_template_arg_literal(*wrapper.children[0])) {
+            a = std::move(wrapper.children[0]);
+        }
+    }
 }
 
 // `tu_root` — the live TU root, for #1228's `fold_substituted_default`
@@ -7922,6 +8219,11 @@ Instance* materialize_one(const Node& template_decl,
         // the primary's own vocabulary (`Rev<iterator>`), which would
         // otherwise be filed as a decoy instance. #517 item 3.
         reduce_sibling_alias_template_args(*sub_result.tree);
+        // …and its non-type arguments folded to their values, #2033.
+        if (registry.root_ast()) {
+            fold_nttp_args_in_instance_body(*sub_result.tree, st,
+                                            registry.root_ast());
+        }
     }
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),

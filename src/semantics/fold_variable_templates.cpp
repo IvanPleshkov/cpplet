@@ -245,6 +245,58 @@ std::string_view class_decl_name(const Node& class_decl) {
 void pad_requested_with_primary_defaults(
         std::vector<const Node*>& requested,
         const Node* primary_tdecl,
+        std::vector<NodePtr>& storage);
+
+// #2033 — true when an argument in a NON-TYPE parameter's position of
+// `primary_tdecl` is not a VALUE yet: not a literal, and not something
+// the pipeline's constant folder (`fold_template_arg`, the evaluator
+// `select_specialization`'s own `reduce_arg_once` uses) turns into one
+// — `__is_same(int, double)` before the intrinsic fold,
+// `is_same_v<int, double>` before the var-template fold, `Tr<int>::value`
+// before its inline. When NO specialisation matched such a request the
+// answer is "undecided", not "the primary": a value pattern
+// (`conditional<false, T, F>`) cannot match an unevaluated argument.
+// The callers decline the slot instead; the fold loop revisits it once
+// the argument is a value.
+bool nttp_arg_not_yet_a_value(
+        const Node& primary_tdecl,
+        const std::vector<const Node*>& requested,
+        const std::function<bool(const Node&)>& fold_pending) {
+    if (primary_tdecl.kind != NodeKind::TemplateDecl
+        || primary_tdecl.children.empty() || !primary_tdecl.children[0]
+        || primary_tdecl.children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    const Node& params = *primary_tdecl.children[0];
+    if (params.children.empty()) return false;
+    for (std::size_t i = 0; i < requested.size(); ++i) {
+        const Node* a = requested[i];
+        if (!a) continue;
+        const std::size_t pi = std::min(i, params.children.size() - 1);
+        const Node* p = params.children[pi].get();
+        if (!p || p->kind != NodeKind::TemplateNonTypeParam) continue;
+        if (i >= params.children.size() && !p->is_pack) continue;
+        if (a->kind == NodeKind::PackExpansion) continue;
+        if (semantics::is_template_arg_literal(*a)
+            || a->kind == NodeKind::NullPtrLit) {
+            continue;
+        }
+        if (semantics::fold_template_arg(*a)) continue;
+        // Only an argument a LATER fold of this pipeline will turn into
+        // a value (a var-template reference, an intrinsic call) is
+        // "undecided". Anything else (a local constexpr name, a static
+        // member the fold does not inline) never becomes a literal
+        // here, and declining would only lose the answer the primary
+        // gave before — keep that behaviour for it.
+        if (!fold_pending(*a)) continue;
+        return true;
+    }
+    return false;
+}
+
+void pad_requested_with_primary_defaults(
+        std::vector<const Node*>& requested,
+        const Node* primary_tdecl,
         std::vector<NodePtr>& storage) {
     if (!primary_tdecl
         || primary_tdecl->kind != NodeKind::TemplateDecl
@@ -558,6 +610,28 @@ std::string_view template_id_name(const Node& tid) {
         return head.children.back()->text;
     }
     return {};
+}
+
+// #2033 — does `a` hold something a later fold of this pipeline turns
+// into a value: a variable-template reference (`is_same_v<int,
+// double>`, folded by this pass) or an intrinsic call (`__is_same(int,
+// double)`, folded by `fold_intrinsics`)? Used by
+// `nttp_arg_not_yet_a_value`.
+bool arg_has_pending_fold(const Node& a, const TargetMaps& maps) {
+    if (a.kind == NodeKind::TemplateId
+        && maps.var_templates.count(template_id_name(a)) != 0) {
+        return true;
+    }
+    if (a.kind == NodeKind::CallExpr && !a.children.empty()
+        && a.children[0] && a.children[0]->kind == NodeKind::NameRef
+        && a.children[0]->text.size() > 2
+        && a.children[0]->text[0] == '_' && a.children[0]->text[1] == '_') {
+        return true;
+    }
+    for (const auto& c : a.children) {
+        if (c && arg_has_pending_fold(*c, maps)) return true;
+    }
+    return false;
 }
 
 // Spell a TemplateId's head when it is written qualified
@@ -1288,6 +1362,13 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             if (spec_match.spec && spec_match.spec->ast_node) {
                 body_tdecl = spec_match.spec->ast_node;
                 used_spec = true;
+            } else if (!maps.st->specializations_of(primary).empty()
+                       && nttp_arg_not_yet_a_value(
+                              *primary_tdecl, requested,
+                              [&](const Node& x) {
+                                  return arg_has_pending_fold(x, maps);
+                              })) {
+                return nullptr;   // #2033 — undecided, not the primary
             }
         }
     }
@@ -1485,6 +1566,13 @@ NodePtr try_inline_class_member(
             spec_match = select_specialization(*maps.st, *primary, requested);
             if (spec_match.spec && spec_match.spec->ast_node) {
                 body_tdecl = spec_match.spec->ast_node;
+            } else if (!maps.st->specializations_of(primary).empty()
+                       && nttp_arg_not_yet_a_value(
+                              *primary_tdecl, requested,
+                              [&](const Node& x) {
+                                  return arg_has_pending_fold(x, maps);
+                              })) {
+                return nullptr;   // #2033 — undecided, not the primary
             }
         }
     }
@@ -1784,6 +1872,13 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
             if (spec_match.spec && spec_match.spec->ast_node) {
                 body_tdecl = spec_match.spec->ast_node;
                 used_spec = true;
+            } else if (!maps.st->specializations_of(primary).empty()
+                       && nttp_arg_not_yet_a_value(
+                              *primary_tdecl, requested,
+                              [&](const Node& x) {
+                                  return arg_has_pending_fold(x, maps);
+                              })) {
+                return nullptr;   // #2033 — undecided, not the primary
             }
         }
     }

@@ -1,0 +1,28 @@
+// #2033 — a partial-specialisation pick whose NON-TYPE argument is still
+// an unevaluated variable-template reference (`same_v<int, double>`)
+// must not fall to the PRIMARY: the fold inlined `cond<same_v<int,
+// double>, char, int>::type` as `char` (the primary's `T`) before the
+// argument was `false`, so `sizeof` read 1 (clang 4) silently in main,
+// and the member-alias twin (an instance body's non-type argument) was
+// unfoldable. clang: 42.
+template<class A, class B> constexpr bool same_v = false;
+template<class A> constexpr bool same_v<A, A> = true;
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+template<int N> struct K { static constexpr int v = N; };
+
+template<class T, class U> struct S {
+    using d = K<sizeof(cond_t<same_v<T, U>, char, int>)>;
+    using e = K<sizeof(typename cond<same_v<T, U>, char, long>::type) + 1>;
+};
+
+int main() {
+    if (K<sizeof(cond_t<same_v<int, double>, char, int>)>::v != 4) return 50;
+    if (K<sizeof(cond_t<same_v<int, int>, char, int>)>::v != 1) return 51;
+    if (S<int, double>::d::v != 4) return 52;
+    if (S<int, int>::d::v != 1) return 53;
+    if (S<int, double>::e::v != 9) return 54;
+    if (S<int, int>::e::v != 2) return 55;
+    return 42;
+}

@@ -1,0 +1,118 @@
+// #2033 — a non-type template argument written as an EXPRESSION inside
+// an instance body (`Mx<sizeof(a) == sizeof(B) ? 5 : 1, …>`, what the
+// variable-template fold leaves in a pattern when it lifts a dependent
+// `Rk<T, H>::value`) has TYPE operands that are aliases — a defaulted
+// alias-template parameter (`class a = id_t<A>`), a member alias of
+// another instance (`typename Id<A>::type`), a cast target. After
+// substitution they must reduce (`id_t<int>` -> `int`) or the value is
+// unfoldable and the nested instance is refused (a Placeholder at run
+// time). clang: 42.
+template<int N> struct K { static constexpr int v = N; };
+template<class X> struct Id { using type = X; };
+template<class X> using id_t = typename Id<X>::type;
+template<int A, int B> struct Mx { static constexpr int value = A < B ? B : A; };
+
+template<class A, class B, class a = id_t<A>> struct Rk {
+    static constexpr int value = sizeof(a) == sizeof(B) ? 5 : 1;
+};
+template<class T, class... Ts> struct Br;
+template<class T> struct Br<T> { static constexpr int value = 0; };
+template<class T, class H, class... Tl> struct Br<T, H, Tl...> {
+    static constexpr int value = Mx<Rk<T, H>::value, Br<T, Tl...>::value>::value;
+};
+template<class T, class U> struct S1 { using type = K<Br<T, U>::value>; };
+
+// A member alias of another instance, no default.
+template<class A, class B> struct Rk2 {
+    using a = typename Id<A>::type;
+    static constexpr int value = sizeof(a) == sizeof(B) ? 5 : 1;
+};
+template<class T, class U> struct Br2 {
+    static constexpr int value = Mx<Rk2<T, U>::value, Br<T>::value>::value;
+};
+template<class T, class U> struct S2 { using type = K<Br2<T, U>::value>; };
+
+// A defaulted NTTP and a default naming an earlier default.
+template<class A, class B, int N = sizeof(id_t<A>), class b = id_t<id_t<A>>>
+struct Rk3 { static constexpr int value = N == sizeof(B) && sizeof(b) == N ? 5 : 1; };
+template<class T, class U> struct Br3 {
+    static constexpr int value = Mx<Rk3<T, U>::value, Br<T>::value>::value;
+};
+template<class T, class U> struct S3 { using type = K<Br3<T, U>::value>; };
+
+// alignof and cast targets.
+template<class A, class B, class a = id_t<A>> struct Rk4 {
+    static constexpr int value = alignof(a) == alignof(B)
+        ? static_cast<id_t<int>>(5) : static_cast<typename Id<A>::type>(1);
+};
+template<class T, class U> struct Br4 {
+    static constexpr int value = Mx<Rk4<T, U>::value, Br<T>::value>::value;
+};
+template<class T, class U> struct S4 { using type = K<Br4<T, U>::value>; };
+
+template<class T, class U> int from_function() {
+    using Q = K<Br<T, U>::value>;
+    return Q::v;
+}
+
+constexpr int g = S1<int, int>::type::v;
+
+// #2033 round 2 — a PLACEHOLDER-typed parameter (`auto V`): the
+// argument's TYPE is part of the instance's identity, so an instance
+// body leaves `Bl<T, T>::value` (a `long`) as written instead of
+// folding it to a bare `int` 5 (round 1: `sizeof(V)` read 4).
+template<class A, class B> struct Bl { static constexpr long value = sizeof(A) == sizeof(B) ? 5 : 1; };
+template<class A> struct Bu { static constexpr unsigned value = sizeof(A); };
+template<class A> struct Bc { static constexpr char value = (char)(sizeof(A) + 64); };
+template<class A> struct Bb { static constexpr bool value = sizeof(A) == 4; };
+template<auto V> struct AV { static constexpr int v = sizeof(V); };
+template<class T> struct SA {
+    using l = AV<Bl<T, T>::value>;
+    using u = AV<Bu<T>::value>;
+    using c = AV<Bc<T>::value>;
+    using b = AV<Bb<T>::value>;
+};
+// A TYPED parameter converts the folded value to its own type: the
+// instance body's `LN<Bi<int>::value>` (an `int` 5) IS `LN<5L>`, and
+// `IN<Bl<int, int>::value>` (a `long` 5) IS `IN<5>` — one static each.
+template<class A> struct Bi { static constexpr int value = sizeof(A) + 1; };
+template<long N> struct LN { static int count; };
+template<long N> int LN<N>::count = 0;
+template<int N> struct IN { static int count; };
+template<int N> int IN<N>::count = 0;
+template<class T> struct ST { using l = LN<Bi<T>::value>; using i = IN<Bl<T, T>::value>; };
+
+// A variable-template argument of a MEMBER ALIAS in a block-scope
+// `using` (the round-2 reject, w94r2rv-k): the later fold picks the
+// specialisation — never an error.
+template<class A, class B> constexpr bool vsame_v = false;
+template<class A> constexpr bool vsame_v<A, A> = true;
+template<bool B, class T, class F> struct vcond { using type = T; };
+template<class T, class F> struct vcond<false, T, F> { using type = F; };
+
+int main() {
+    using VA = typename vcond<vsame_v<int, int>, char, int>::type;
+    if (sizeof(VA) != 1) return 69;
+    if (SA<int>::l::v != 8) return 63;
+    if (SA<int>::u::v != 4) return 64;
+    if (SA<int>::c::v != 1) return 65;
+    if (SA<int>::b::v != 1) return 66;
+    LN<5L>::count = 3;
+    if (ST<int>::l::count != 3) return 67;
+    IN<5>::count = 4;
+    if (ST<int>::i::count != 4) return 68;
+    if (K<Br<int, int, double>::value>::v != 5) return 50;
+    if (S1<int, int>::type::v != 5) return 51;
+    if (S1<int, char>::type::v != 1) return 52;
+    if (S2<int, int>::type::v != 5) return 53;
+    if (S2<char, int>::type::v != 1) return 54;
+    if (S3<int, int>::type::v != 5) return 55;
+    if (S3<int, long>::type::v != 1) return 56;
+    if (S4<int, int>::type::v != 5) return 57;
+    if (S4<int, char>::type::v != 1) return 58;
+    if (from_function<int, int>() != 5) return 59;
+    if (from_function<int, char>() != 1) return 60;
+    if (g != 5) return 61;
+    if (Br<int, char, char, int>::value != 5) return 62;
+    return 42;
+}
