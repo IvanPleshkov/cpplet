@@ -870,9 +870,14 @@ struct IrNodePayload {
     // the store is bitwise) — the census counts it bad whatever the
     // RHS's shape. 0 =
     // neither; every other constructing `Assign` (aggregate element,
-    // mem-init, array element) stays 0. Read only by the
+    // mem-init, array element, a coroutine-frame store desugared from an
+    // initialization — ast.h `is_init_assign`) stays 0. Read by the
     // `CPPLET_DBG_OWNERSHIP` census, which re-asks the SAME predicate
-    // before it exempts the node; never by the interpreter.
+    // before it exempts the node, and (#2070) by the interpreter's
+    // `is_assignment_store` (cps_interp.cpp): 1 / 2 / 4 / 5 mark an
+    // ASSIGNMENT to a live object, stored cell by cell in place so
+    // pointers into the object stay valid; 0 / 3 a CONSTRUCTING store,
+    // which adopts its source object's cells (w61).
     std::uint8_t trivial_bitwise = 0;
     // #1047 — on an array `New` carrying a braced initializer
     // (`new T[3]{x}`): how many LEADING elements the brace list

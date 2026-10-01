@@ -1080,6 +1080,14 @@ struct NodePayload {
     // a base of `obj` made that inference call the pin on the base
     // subobject.
     bool is_field_callable_pin = false;
+    // #2070 — set on a `BinaryOp =` a desugaring SYNTHESIZED from an
+    // INITIALIZATION (lower_coroutines.cpp: a spilled local's `T x = e;`
+    // → `__frame->f = e;`, an awaiter spill, a parameter copied into the
+    // frame): the store CONSTRUCTS its LHS, it does not assign a live
+    // object. lower_operators.cpp's class arm then leaves the IR
+    // `trivial_bitwise` at 0 (a constructing `Assign`, ir.h), so the
+    // interpreter adopts the source object instead of assigning in place.
+    bool is_init_assign = false;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

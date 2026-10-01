@@ -1,0 +1,106 @@
+// #2070 r2 — lower_coroutines.cpp desugars three INITIALIZATIONS into an
+// AST `=` on a frame field: a spilled local `T x = e;` → `__frame->f = e;`,
+// an awaiter spill `__frame->aw = E;`, and the copy of a parameter into
+// the frame. They are marked (`NodePayload::is_init_assign`) so the IR
+// store stays a CONSTRUCTING `Assign` that adopts the source object —
+// assigning it in place (the #2070 store for a real `a = b`) copied a
+// self-pointer that then named the dead source temporary's cells. A
+// user-written `s = mk(6)` inside the coroutine stays an ASSIGNMENT:
+// a pointer taken into `s` before it still names `s`.
+#include <coroutine>
+struct S {
+    int buf[2]; int* p;
+    S(int a) : buf{a, a + 1}, p(buf) {}
+    S(const S& o) : buf{o.buf[0], o.buf[1]}, p(buf) {}
+    ~S() {}
+};
+S mk(int a) { return S(a); }
+struct A {
+    int buf[2]; int* p;
+    A() : buf{3, 4}, p(buf) {}
+    A(const A& o) : buf{o.buf[0], o.buf[1]}, p(buf) {}
+    ~A() {}
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { return (p == buf && *p == 3) ? 1 : 0; }
+};
+A mka() { return A(); }
+struct Gen {
+  struct promise_type {
+    int current = -1;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { current = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  ~Gen() { if (h) h.destroy(); }
+};
+// a local initialised from a by-value return, then really assigned
+Gen local_init() {
+  S s = mk(5);
+  co_yield (s.p == s.buf) ? 1 : 0;
+  co_yield *s.p;
+  int* q = &s.buf[0];
+  s = mk(6);
+  co_yield *q;
+}
+// an awaiter whose `p` points into its own `buf`
+Gen awaiter() {
+  int r = co_await mka();
+  co_yield r;
+}
+// a local initialised from a prvalue (values only: its self-pointer is
+// a separate, pre-existing gap — the materialised temporary's cells)
+Gen prvalue_init() {
+  S t = S(7);
+  co_yield t.buf[1];
+}
+// a parameter copied into the frame (values only: the frame copy's
+// self-pointer is a separate, pre-existing gap — no copy constructor)
+Gen param(S s) {
+  co_yield s.buf[0] + s.buf[1];
+}
+struct Task {
+  struct promise_type {
+    int val = -1; int self = -1;
+    Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_value(S v) { val = v.buf[1]; self = (v.p == v.buf) ? 1 : 0; }
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  ~Task() { if (h) h.destroy(); }
+};
+Task ret() { co_return mk(9); }
+int main() {
+  {
+    Gen x = local_init();
+    x.h.resume(); if (x.h.promise().current != 1) return 50;  // 50: s.p == s.buf
+    x.h.resume(); if (x.h.promise().current != 5) return 51;  // 51: *s.p
+    x.h.resume(); if (x.h.promise().current != 6) return 52;  // 52: in-place `s = mk(6)`
+  }
+  {
+    Gen x = awaiter();
+    x.h.resume();
+    x.h.resume(); if (x.h.promise().current != 1) return 53;  // 53: awaiter self-pointer
+  }
+  {
+    Gen x = prvalue_init();
+    x.h.resume(); if (x.h.promise().current != 8) return 54;  // 54: S t = S(7)
+  }
+  {
+    Gen x = param(mk(3));
+    x.h.resume(); if (x.h.promise().current != 7) return 55;  // 55: parameter copy
+  }
+  {
+    Task y = ret();
+    y.h.resume();
+    if (y.h.promise().val != 10) return 56;                   // 56: co_return mk(9)
+    if (y.h.promise().self != 1) return 57;                   // 57: its self-pointer
+  }
+  return 42;
+}

@@ -1320,7 +1320,17 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // only when the ONE predicate agrees, so a class whose selected
         // operator is a real call (or deleted) and still reached here
         // stays visible to the census as the bypass it is.
-        if (assign_deferred_refusal) {
+        //
+        // #2070 — a desugared INITIALIZATION spelled `=` (ast.h
+        // `is_init_assign`: lower_coroutines.cpp's spilled local, awaiter
+        // and parameter-copy stores) is NOT an assignment: no stamp, so
+        // it stays a CONSTRUCTING `Assign` (ir.h `trivial_bitwise` 0) —
+        // the interpreter adopts the source object (a relocated by-value
+        // return keeps its self-pointers, w61 / #1941) and the census
+        // checks it as a constructing value slot.
+        if (n.is_init_assign) {
+            // constructing store: leave `trivial_bitwise` 0
+        } else if (assign_deferred_refusal) {
             out->trivial_bitwise = 4;
         } else if (assign_cls) {
             own_assign_trivial(*out, assign_cls, assign_rhs);

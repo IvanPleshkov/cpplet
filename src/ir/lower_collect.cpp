@@ -5111,6 +5111,31 @@ void Lowerer::synthesize_implicit_constructors() {
                         own_assign_trivial(*assign, ft->class_def,
                                            is_move ? AssignRhsCategory::Rvalue
                                                    : AssignRhsCategory::Lvalue);
+                    } else if (ft->kind == TypeKind::Array) {
+                        // #2070 — an ARRAY member `emit_array_assign`
+                        // left to this store ([class.copy.assign]/12:
+                        // each element assigned "in the manner
+                        // appropriate to the element type"): it is an
+                        // ASSIGNMENT too, so the interpreter writes the
+                        // elements in place (`is_assignment_store`)
+                        // and `int* p = &x.a[1]; x = y;` keeps `p`.
+                        // Scalar elements use the built-in operator —
+                        // trivial by definition; a class element gets
+                        // the leg's own verdict. (The census reads
+                        // the stamp only for a by-address CLASS LHS,
+                        // so an array LHS counts exactly as before.)
+                        TypePtr et = ft;
+                        while (et && et->kind == TypeKind::Array)
+                            et = et->array.elem;
+                        if (et && et->kind == TypeKind::Struct
+                            && et->class_def) {
+                            own_assign_trivial(
+                                *assign, et->class_def,
+                                is_move ? AssignRhsCategory::Rvalue
+                                        : AssignRhsCategory::Lvalue);
+                        } else if (et) {
+                            assign->trivial_bitwise = is_move ? 2 : 1;
+                        }
                     }
                     auto stmt = make_node(IrKind::ExprStmt, *anchor);
                     stmt->children.push_back(std::move(assign));

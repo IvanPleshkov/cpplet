@@ -305,6 +305,56 @@ Value* subobject_slot(Value* v, Class* target) {
     }
     return cur;
 }
+// #2070 — the ONE store of a class VALUE into a LIVE object.
+// [expr.ass]/2 + [class.copy.assign]/12: assignment modifies the object
+// IN PLACE — pointers, references and iterators to its subobjects stay
+// valid. A whole-`Value` move (`dst = std::move(src)`) instead hands
+// `dst` the source's `ValueList` buffer and frees the old cells under
+// every live `Value*` into the object: a HOST use-after-free whose
+// outcome was allocator luck (`int* ty = &t1.y; t1 = t2; *ty` read 0,
+// a stale value, a `length_error`, or hung). So a list cell is
+// assigned cell by cell, recursively for nested class / array
+// subobjects; only a cell whose SHAPE differs — a scalar leaf, a
+// different payload alternative, a list of another length (a union
+// member switch) — has its payload replaced, and even then the cell
+// object itself stays where it is. The cell's own non-payload state
+// (type, indeterminate bit, pointer metadata) comes from `src` exactly
+// as the whole-`Value` store gave it. Only for an ASSIGNMENT
+// (`is_assignment_store`): a constructing store adopts the source's
+// cells instead, because there the object IS the source (w61).
+void assign_in_place(Value& dst, Value&& src) {
+    auto* dl = get_list_if(&dst.payload);
+    auto* sl = get_list_if(&src.payload);
+    if (!dl || !sl || dl->size() != sl->size()) {
+        dst = std::move(src);
+        return;
+    }
+    for (std::size_t i = 0; i < dl->size(); ++i)
+        assign_in_place((*dl)[i], std::move((*sl)[i]));
+    // Take `src`'s cell state without giving up `dst`'s buffer: park
+    // the (now assigned) cells, take `src` whole, put the cells back —
+    // a vector move transfers the buffer, so no cell moves.
+    ValueList keep = std::move(*dl);
+    dst = std::move(src);
+    *get_list_if(&dst.payload) = std::move(keep);
+}
+// #2070 — is this `Assign` an ASSIGNMENT to a live class object (the
+// store `assign_in_place` serves), or a CONSTRUCTING store? The
+// lowering's assignment leg already answers it: `trivial_bitwise`
+// (ir.h, #1050) is stamped 1 / 2 (the trivial copy / move operator), 4
+// (a deferred-deleted one) or 5 (an unrouted class assignment) on
+// every class-object `a = b` the operator lowering
+// (lower_operators.cpp) and the synthesized member-wise `operator=`
+// (lower_collect.cpp) emit, and stays 0 / 3 on the constructing ones —
+// an aggregate element, a mem-init, an array element, placement new —
+// whose source object (a relocating read, w61; a by-value return,
+// #1941) BECOMES the element and must keep its own cells, so a pointer
+// the class holds into its own storage (`std::variant`'s `__active_`)
+// still names them.
+bool is_assignment_store(const IrNode& assign) {
+    return assign.trivial_bitwise == 1 || assign.trivial_bitwise == 2
+        || assign.trivial_bitwise == 4 || assign.trivial_bitwise == 5;
+}
 // Rank a candidate override against the statically-resolved
 // call target: 3 = same signature, 2 = same arity, 1 = name
 // only, 0 = not a candidate. `params[0]` is the implicit `this`
@@ -3826,6 +3876,7 @@ private:
                     Ctrl store = mk(Ctrl::KAssignStore);
                     store.held = std::move(reg_);  // w61 — see KLToR
                     store.type = c.type;
+                    store.flag = c.flag;           // #2070 in place
                     push(std::move(store));
                     push(evp(c.node));   // c.node is the lhs
                     break;
@@ -3857,7 +3908,10 @@ private:
                         Value* dsub = subobject_slot(dst, c.type->class_def);
                         Value* ssub = subobject_slot(&v, c.type->class_def);
                         if (dsub && ssub && (dsub != dst || ssub != &v)) {
-                            *dsub = std::move(*ssub);
+                            // #2070 — in place: the B subobject's cells
+                            // stay where pointers into them point.
+                            if (c.flag) assign_in_place(*dsub, std::move(*ssub));
+                            else *dsub = std::move(*ssub);
                             dst->set_indeterminate(false);
                             reg_ = *dsub;
                             break;
@@ -3895,7 +3949,12 @@ private:
                     if (c.place.view && punnable(c.place.view)
                         && punnable(v.type))
                         v = convert(v, c.place.view);
-                    *dst = std::move(v); reg_ = *dst;  // w61 — see KLToR
+                    // #2070 — an assignment (`c.flag`) writes the
+                    // object's EXISTING cells (`assign_in_place`); a
+                    // constructing store adopts its source whole (w61).
+                    if (c.flag) assign_in_place(*dst, std::move(v));
+                    else *dst = std::move(v);
+                    reg_ = *dst;  // w61 — see KLToR
                     break;
                 }
                 case Ctrl::KTernary:
@@ -5197,6 +5256,9 @@ private:
                         dt = dt->pointee;
                     lhs.type = dt;
                 }
+                // #2070 — an assignment stores in place; a constructing
+                // store adopts its source object (`is_assignment_store`).
+                lhs.flag = is_assignment_store(n);
                 push(std::move(lhs));
                 push(ev(n.children[1].get()));
                 return;

@@ -1,0 +1,136 @@
+// #2070 — [expr.ass]/2 + [class.copy.assign]/12: assigning to a class
+// object modifies it IN PLACE, so a pointer / reference / iterator to a
+// subobject taken BEFORE the assignment still names that subobject after
+// it. The interpreter used to MOVE the source's cell buffer into the
+// destination (freeing the old cells under every pointer into them): a
+// host use-after-free that read 0, a stale value, or hung. clang: 42.
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+struct Tri { int x; int y; int z; };
+struct In { int a; int b; };
+struct Out { In in; int c; };
+struct Arr { int a[3]; int n; };
+struct Base { int b0; int b1; };
+struct Der : Base { int d; };
+struct WithStr { int k; std::string s; int t; };
+struct Deep { Out o[2]; Tri t; };
+struct WithArr { std::string s; int a[3]; };
+struct WithIn { std::string s; In in; };
+union UI { int i; float f; };
+struct WithU { int k; UI u; };
+
+Tri make(int a, int b, int c) { Tri r; r.x = a; r.y = b; r.z = c; return r; }
+
+int main() {
+    // 1. pointer to a member across a whole-object assignment
+    Tri t1{1, 2, 3}, t2{4, 5, 6};
+    int* ty = &t1.y;
+    t1 = t2;
+    if (*ty != 5) return 50;
+    // 2. reference to a member
+    int& rz = t1.z;
+    t1 = Tri{7, 8, 9};
+    if (rz != 9) return 51;
+    // 3. a by-value return assigned (the callee's object is relocated)
+    int* tx = &t1.x;
+    t1 = make(11, 12, 13);
+    if (*tx != 11 || *ty != 12) return 52;
+    // 4. nested struct members, pointer into the inner struct
+    Out o1{{1, 2}, 3}, o2{{7, 8}, 9};
+    int* pa = &o1.in.a;
+    In* pin = &o1.in;
+    o1 = o2;
+    if (*pa != 7 || pin->b != 8 || o1.c != 9) return 53;
+    // 5. assigning the nested member alone
+    o1.in = In{21, 22};
+    if (*pa != 21 || pin->b != 22) return 54;
+    // 6. an array member with a pointer into it
+    Arr a1{{1, 2, 3}, 3}, a2{{4, 5, 6}, 3};
+    int* pe = &a1.a[2];
+    int* pe0 = a1.a;
+    a1 = a2;
+    if (*pe != 6 || pe0[1] != 5) return 55;
+    // 7. a base-class subobject: a pointer to the base and into it
+    Der d1, d2;
+    d1.b0 = 1; d1.b1 = 2; d1.d = 3;
+    d2.b0 = 4; d2.b1 = 5; d2.d = 6;
+    Base* pb = &d1;
+    int* pb1 = &d1.b1;
+    d1 = d2;
+    if (pb->b0 != 4 || *pb1 != 5 || d1.d != 6) return 56;
+    // 8. assignment THROUGH the base: only the base subobject changes
+    Base bb{40, 41};
+    *pb = bb;
+    if (*pb1 != 41 || d1.b0 != 40 || d1.d != 6) return 57;
+    // 9. a struct with a std::string member (member-wise operator=)
+    WithStr w1{1, "short", 2}, w2{3, "a much longer string than sso", 4};
+    int* pt = &w1.t;
+    std::string* ps = &w1.s;
+    w1 = w2;
+    if (*pt != 4 || *ps != "a much longer string than sso") return 58;
+    // 10. std::swap of two structs with a pointer into one
+    Tri s1{1, 2, 3}, s2{4, 5, 6};
+    int* psy = &s1.y;
+    std::swap(s1, s2);
+    if (*psy != 5 || s2.y != 2) return 59;
+    // 11. v[i] = s with a pointer into v[i]
+    std::vector<Tri> v(3);
+    Tri* pv = &v[1];
+    int* pvz = &v[1].z;
+    Tri nv{31, 32, 33};
+    v[1] = nv;
+    if (pv->x != 31 || *pvz != 33) return 60;
+    // 12. m[k] = S{} with a pointer into the mapped value
+    std::map<int, In> m;
+    m[1] = In{1, 1};
+    int* pm = &m[1].b;
+    m[1] = In{9, 10};
+    if (*pm != 10) return 61;
+    // 13. a move-assignment leaves the source valid and the target's
+    // pointers valid
+    Tri mv1{1, 2, 3}, mv2{14, 15, 16};
+    int* pmv = &mv1.z;
+    mv1 = std::move(mv2);
+    if (*pmv != 16 || mv2.x != 14) return 62;
+    // 14. arrays of structs nested two levels deep
+    Deep dp1{}, dp2{};
+    dp2.o[1].in.b = 77; dp2.t.z = 78;
+    int* pdeep = &dp1.o[1].in.b;
+    int* pdt = &dp1.t.z;
+    dp1 = dp2;
+    if (*pdeep != 77 || *pdt != 78) return 63;
+    // 15. self-assignment through a pointer keeps the value
+    Tri* self = &t1;
+    t1 = *self;
+    if (*tx != 11 || *ty != 12 || t1.z != 13) return 64;
+    // 16. writes through the old pointer are seen by the object
+    *ty = 99;
+    if (t1.y != 99) return 65;
+    // 17. a vector iterator to a std::string element across v[i] = s
+    std::vector<std::string> vs{"aa", "bb", "cc"};
+    auto it = vs.begin() + 1;
+    std::string zz = "zz";
+    vs[1] = zz;
+    if (*it != "zz") return 66;
+    // 18. an array member of a class whose operator= is NOT trivial (the
+    // synthesized member-wise body stores the array as one value)
+    WithArr wa1{"x", {1, 2, 3}}, wa2{"y", {4, 5, 6}};
+    int* pwa = &wa1.a[1];
+    wa1 = wa2;
+    if (*pwa != 5 || wa1.s != "y") return 67;
+    // 19. a trivially-assignable struct member of such a class
+    WithIn wi1{"x", {1, 2}}, wi2{"y", {3, 4}};
+    int* pwi = &wi1.in.b;
+    wi1 = wi2;
+    if (*pwi != 4) return 68;
+    // 20. a union member, and a union object
+    WithU wu1{1, {}}, wu2{2, {}};
+    wu1.u.i = 7; wu2.u.i = 9;
+    int* pwu = &wu1.u.i;
+    wu1 = wu2;
+    if (*pwu != 9) return 69;
+    return 42;
+}

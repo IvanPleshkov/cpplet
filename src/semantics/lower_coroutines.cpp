@@ -251,6 +251,8 @@ std::vector<NodePtr> build_spilled_protocol(
     {
         auto spill = make_node(NodeKind::BinaryOp, src);
         spill->punct_id = PunctuatorId::Assign;
+        // #2070 — the awaiter field is INITIALISED from `E` (ast.h).
+        spill->is_init_assign = true;
         spill->children.push_back(
             make_arrow_access(frame_ref(frame_decl, src), field_name, src));
         spill->children.push_back(std::move(e));
@@ -1273,6 +1275,8 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
             auto init = std::move(c.children[2]);
             auto assign = make_node(NodeKind::BinaryOp, c);
             assign->punct_id = PunctuatorId::Assign;
+            // #2070 — still the declaration's INITIALIZATION (ast.h).
+            assign->is_init_assign = true;
             assign->children.push_back(
                 make_arrow_access(frame_ref(frame_decl, c), fld, c));
             assign->children.push_back(std::move(init));
@@ -1799,6 +1803,9 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
             std::string_view fld = st.intern(fld_raw);
             auto assign = make_node(NodeKind::BinaryOp, src);
             assign->punct_id = PunctuatorId::Assign;
+            // #2070 — [dcl.fct.def.coroutine]/13: the frame's copy of a
+            // parameter is INITIALISED from it (ast.h).
+            assign->is_init_assign = true;
             assign->children.push_back(make_arrow_access(
                 frame_ref(ramp_frame, src), fld, src));
             auto rhs = make_name_ref(pname.text, src);
