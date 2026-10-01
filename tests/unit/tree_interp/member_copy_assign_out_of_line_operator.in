@@ -1,0 +1,49 @@
+// #2075 root (2), no std: an `operator=` declared in-class and defined
+// OUT OF LINE (after the enclosing classes) must be CALLED by the
+// enclosing classes' implicit copy / move assignment. It used to read
+// as declared-only to the memberwise synthesis (in-class `FuncDecl`, no
+// body yet), so the enclosing assignment was discarded as call-free and
+// bit-copied the member. `T` additionally declares a move ctor, which
+// does NOT delete its copy assignment: that one is user-declared.
+static int gc = 0, gm = 0, gt = 0;
+struct Box {
+    int v = 0;
+    Box() {}
+    Box(const Box& o) : v(o.v) {}
+    Box(Box&& o) noexcept : v(o.v) {}
+    Box& operator=(const Box& o);
+    Box& operator=(Box&& o) noexcept;
+};
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class H, class... T> struct storage<H, T...> { H head_{}; storage<T...> tail_{}; };
+struct Mono {};
+struct V { storage<Mono, long long, Box> s; };
+struct T {
+    int v = 0;
+    T() {}
+    T(T&& o) : v(o.v) {}
+    T& operator=(const T& o);
+};
+struct W { T t; int k = 0; };
+Box& Box::operator=(const Box& o) { ++gc; v = o.v + 1; return *this; }
+Box& Box::operator=(Box&& o) noexcept { ++gm; v = o.v + 2; return *this; }
+T& T::operator=(const T& o) { ++gt; v = o.v + 1; return *this; }
+int main() {
+    V a, b;
+    b.s.tail_.tail_.head_.v = 7;
+    a = b;
+    if (gc != 1 || gm != 0) return 50;              // Box::operator=(const Box&) ran once
+    if (a.s.tail_.tail_.head_.v != 8) return 51;
+    V c;
+    c = static_cast<V&&>(a);
+    if (gm != 1 || gc != 1) return 52;              // the move form: Box::operator=(Box&&)
+    if (c.s.tail_.tail_.head_.v != 10) return 53;
+    W w1, w2;
+    w2.t.v = 4;
+    w2.k = 2;
+    w1 = w2;
+    if (gt != 1) return 54;
+    if (w1.t.v != 5 || w1.k != 2) return 55;
+    return 42;
+}

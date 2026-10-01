@@ -1381,7 +1381,10 @@ struct Function {
     // predicate is asked BEFORE or AFTER the body lands is pure
     // collection order, which is why the same program compiled
     // correctly with the definition above `main` and silently wrong
-    // with it below.
+    // with it below. #2075 — out-of-line METHOD definitions set it too
+    // (an in-class `FuncDecl` + a queued body): the memberwise
+    // assignment synthesis' `find_own_assign` asks before the queue
+    // runs, and read `Box& Box::operator=(const Box&)` as uncallable.
     bool has_pending_definition = false;
     // #1053 — an OUT-OF-LINE `A::A() = default;` / `A::~A() = default;`
     // / `T& A::operator=(const A&) = default;` was found for this
@@ -1421,6 +1424,15 @@ struct Function {
     // Why (`member 'u' of 'unique_ptr<int>' …`) — the subobject that
     // deleted it, for the diagnostic at the USE site.
     std::string implicit_deleted_reason;
+    // #2075 — this Function is an IMPLICITLY-declared special member
+    // the synthesis minted (`synthesize_implicit_constructors`'
+    // `new_ctor_fn` / `new_assign_fn`), never one the program
+    // declared. [class.copy.assign]/2 asks about USER-declared move
+    // members only, and the synthesis is re-run for late-seen classes
+    // (#1127): a second scan of `c->methods` then meets the implicit
+    // move ctor the FIRST run built. Read through
+    // `is_user_declared_special` (lower_collect.cpp) only.
+    bool implicitly_declared = false;
     // Set on Functions synthesised from `CtorDef` / `CtorDecl`. The
     // ctor has a hidden `this` first param and returns void.
     // `lower_var_decl` reads this when picking which Function to

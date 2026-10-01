@@ -1,0 +1,113 @@
+// #2075 — `struct V { std::variant<std::monostate, long long, Box> payload; };
+// V a, b; a = b;` was REJECTED at std/variant:216 ("use of deleted
+// assignment operator of 'storage<…, Box>' (implicitly deleted: a
+// user-declared move constructor …)") — src/ir/ir.h's `ValueListBox`
+// inside `Value`'s payload variant, so cpplet could not compile its own
+// ir.cpp. Two roots, both in `synthesize_implicit_constructors`:
+//   (1) [class.copy.assign]/2 was asked of EVERY member in `c->methods`,
+//       and the synthesis re-runs for a class first seen during body
+//       lowering (#1127): the implicit move ctor the first run minted
+//       read as a "user-declared move constructor", so `storage<…>`
+//       (whose copy assignment is call-free, no Function kept) became
+//       deleted. Box2 below has no move member at all and hit it too.
+//   (2) an `operator=` declared in-class and defined OUT OF LINE was
+//       not "callable" to the memberwise synthesis (in-class `FuncDecl`,
+//       no body yet), so `W`'s copy assignment bit-copied Box's owning
+//       pointer instead of calling `Box::operator=` (two owners).
+#include <variant>
+#include <vector>
+#include <optional>
+#include <utility>
+static int g_ca = 0, g_ma = 0;
+struct Box {
+    int* p = nullptr;
+    Box() {}
+    Box(const Box& o) : p(o.p ? new int(*o.p) : nullptr) {}
+    Box(Box&& o) noexcept : p(o.p) { o.p = nullptr; }
+    Box& operator=(const Box& o);
+    Box& operator=(Box&& o) noexcept;
+    ~Box() { delete p; }
+};
+struct V { std::variant<std::monostate, long long, Box> payload; };
+struct W { Box b; int k = 0; };
+inline Box& Box::operator=(const Box& o) { ++g_ca; if (this != &o) { delete p; p = o.p ? new int(*o.p) : nullptr; } return *this; }
+inline Box& Box::operator=(Box&& o) noexcept { ++g_ma; if (this != &o) { delete p; p = o.p; o.p = nullptr; } return *this; }
+// A copy ctor only: the implicit copy assignment is trivial and NOTHING
+// declares a move member — root (1) alone.
+struct Box2 {
+    int v = 0;
+    Box2() {}
+    Box2(const Box2& o) : v(o.v + 100) {}
+};
+struct V2 { std::variant<std::monostate, long long, Box2> payload; };
+int main() {
+    {   // the variant member, same alternative on both sides
+        V a, b;
+        a.payload = Box{};
+        b.payload = Box{};
+        std::get<Box>(b.payload).p = new int(7);
+        g_ca = g_ma = 0;
+        a = b;
+        if (a.payload.index() != 2) return 50;
+        if (g_ca != 1 || g_ma != 0) return 51;               // member-wise, ONE call
+        if (!std::get<Box>(a.payload).p || *std::get<Box>(a.payload).p != 7) return 52;
+        if (std::get<Box>(a.payload).p == std::get<Box>(b.payload).p) return 53;
+        V c;
+        c.payload = Box{};
+        g_ca = g_ma = 0;
+        c = std::move(a);                                    // the move form
+        if (g_ca + g_ma != 1) return 54;
+        if (!std::get<Box>(c.payload).p || *std::get<Box>(c.payload).p != 7) return 55;
+    }
+    {   // a std::vector<V> element assignment
+        std::vector<V> vs(2);
+        vs[0].payload = Box{};
+        vs[1].payload = Box{};
+        std::get<Box>(vs[1].payload).p = new int(8);
+        g_ca = g_ma = 0;
+        vs[0] = vs[1];
+        if (g_ca != 1) return 56;
+        if (*std::get<Box>(vs[0].payload).p != 8) return 57;
+    }
+    {   // the plain aggregate W, copy then move
+        W w1, w2;
+        w2.b.p = new int(9);
+        w2.k = 3;
+        g_ca = g_ma = 0;
+        w1 = w2;
+        if (g_ca != 1 || g_ma != 0) return 58;
+        if (!w1.b.p || *w1.b.p != 9 || w1.b.p == w2.b.p || w1.k != 3) return 59;
+        W w3;
+        g_ca = g_ma = 0;
+        w3 = std::move(w2);
+        if (g_ma != 1 || g_ca != 0) return 60;
+        if (!w3.b.p || *w3.b.p != 9 || w2.b.p != nullptr) return 61;
+    }
+    {   // std::optional<Box>
+        std::optional<Box> o1{Box{}}, o2{Box{}};
+        o2->p = new int(4);
+        g_ca = g_ma = 0;
+        o1 = o2;
+        if (g_ca != 1) return 62;
+        if (!o1->p || *o1->p != 4 || o1->p == o2->p) return 63;
+    }
+    {   // std::pair<Box, int>
+        std::pair<Box, int> p1, p2;
+        p2.first.p = new int(5);
+        p2.second = 6;
+        g_ca = g_ma = 0;
+        p1 = p2;
+        if (g_ca != 1) return 64;
+        if (!p1.first.p || *p1.first.p != 5 || p1.second != 6) return 65;
+    }
+    {   // Box2: no move member anywhere, the variant still copy-assigns
+        V2 a, b;
+        a.payload = Box2{};
+        b.payload = Box2{};
+        std::get<Box2>(b.payload).v = 3;
+        a = b;
+        if (a.payload.index() != 2) return 66;
+        if (std::get<Box2>(a.payload).v != 3) return 67;     // trivial assign: no +100
+    }
+    return 42;
+}

@@ -1656,6 +1656,17 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                     target_fn->defaulted_out_of_line = true;
                     return;
                 }
+                // #2075 — the method IS defined; its body is merely
+                // queued. Said exactly as #928 says it for an
+                // out-of-line constructor: a callability question asked
+                // before the queue reaches this job (the memberwise
+                // assignment synthesis' `find_own_assign` runs right
+                // after collection) must not read the in-class
+                // `FuncDecl` as declared-only — it silently dropped
+                // `Box& Box::operator=(const Box&)` from `struct W {
+                // Box b; }`'s copy assignment, which then bit-copied
+                // the owning pointer.
+                target_fn->has_pending_definition = true;
                 pending_bodies_.push_back(
                     {target_fn, &fn_ast, target_class});
                 return;
@@ -3595,6 +3606,30 @@ bool class_is_closure(const Class* c) {
     return c && c->leaf.rfind("__lambda_", 0) == 0;
 }
 
+// #2075 — the ONE "did the PROGRAM declare this special member?"
+// predicate of [class.copy.assign]/2 (and of every other "user-declared"
+// rule the synthesis spells). A declaration counts whether or not its
+// definition has been seen — an in-class `X& operator=(const X&);`
+// defined out of line later in the TU (or in another TU) is exactly as
+// user-declared as an in-class definition; what does NOT count is a
+// member the synthesis itself minted (`Function::implicitly_declared`),
+// which a re-run of the synthesis (#1127) meets in `c->methods`.
+bool is_user_declared_special(const Function* m) {
+    return m && !m->implicitly_declared;
+}
+
+// #2075 — [class.copy.assign]/2: the implicitly-declared copy
+// assignment operator of a class that declares a move constructor or a
+// move assignment operator is defined as deleted. A class that DECLARES
+// its own copy assignment has no implicit one, so the answer is false
+// whatever its move members are. Asked once per class by the synthesis
+// scan, from the user-declared members alone.
+bool implicit_copy_assign_is_deleted(bool user_copy_assign,
+                                     bool user_move_ctor,
+                                     bool user_move_assign) {
+    return !user_copy_assign && (user_move_ctor || user_move_assign);
+}
+
 }  // namespace
 
 // #1050 — the assignment leg's ONE predicate (declaration comment in
@@ -3891,6 +3926,13 @@ void Lowerer::synthesize_implicit_constructors() {
         bool has_any_ctor = false, has_copy = false, has_move = false;
         bool has_own_dtor = false;
         bool has_copy_assign = false, has_move_assign = false;
+        // #2075 — the same three questions asked of the USER-declared
+        // members only (`is_user_declared_special`). The `has_*` flags
+        // above also see what an earlier run of this synthesis minted
+        // — that is what keeps a re-run idempotent — so they cannot
+        // answer [class.copy.assign]/2, which is about declarations.
+        bool user_copy_assign = false, user_move_assign = false;
+        bool user_move_ctor = false;
         Function* fill_default = nullptr;    // `= default` decls with no
         Function* fill_copy = nullptr;       // body yet — candidates for
         Function* fill_move = nullptr;       // memberwise body fill.
@@ -3912,13 +3954,16 @@ void Lowerer::synthesize_implicit_constructors() {
                     const bool defaulted_no_body_assign =
                         callable_select::is_explicitly_defaulted(m)
                         && !m->body;
+                    const bool user = is_user_declared_special(m);
                     if (callable_select::param_is_rvalue_ref(*m->params[1])) {
                         has_move_assign = true;
+                        if (user) user_move_assign = true;
                         if (defaulted_no_body_assign) {
                             fill_move_assign = m;
                         }
                     } else {
                         has_copy_assign = true;
+                        if (user) user_copy_assign = true;
                         if (defaulted_no_body_assign) {
                             fill_copy_assign = m;
                         }
@@ -3939,6 +3984,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 && ctor_param_is_selfref(*m->params[1], c)) {
                 if (callable_select::param_is_rvalue_ref(*m->params[1])) {
                     has_move = true;
+                    if (is_user_declared_special(m)) user_move_ctor = true;
                     if (defaulted_no_body) fill_move = m;
                 } else {
                     has_copy = true;
@@ -3956,8 +4002,18 @@ void Lowerer::synthesize_implicit_constructors() {
         // asks `best_assign_of`, which can only answer with a
         // Function). Stamped here, after the declared-member scan and
         // before this class is used as anybody's subobject.
-        c->implicit_copy_assign_deleted =
-            !has_copy_assign && (has_move || has_move_assign);
+        //
+        // #2075 — from the USER-declared members only. Asked with the
+        // `has_*` flags, a re-run of this pass for a late-seen class
+        // (#1127, `lower_class_init.cpp`) re-stamped every earlier
+        // class: the implicit move ctor the first run minted read as a
+        // "user-declared move constructor", and a class whose copy
+        // assignment was trivial (no Function kept) became DELETED —
+        // `std::variant<…, Box>`'s `storage` rejected `a = b` at
+        // std/variant:216 the moment any variant member template was
+        // instantiated during body lowering.
+        c->implicit_copy_assign_deleted = implicit_copy_assign_is_deleted(
+            user_copy_assign, user_move_ctor, user_move_assign);
 
         // ---- [class.copy.ctor]/10, [class.copy.assign]/7 (#1337) ---
         // An implicitly-declared — or explicitly `= default`ed
@@ -4541,6 +4597,7 @@ void Lowerer::synthesize_implicit_constructors() {
             fn->owning_class = c;
             fn->start_loc = c->start_loc;
             fn->ast_back = anchor;
+            fn->implicitly_declared = true;   // #2075
             auto this_var = std::make_unique<Variable>();
             this_var->name = st_.intern("this");
             this_var->type = module_->types.pointer_to(
@@ -4755,7 +4812,13 @@ void Lowerer::synthesize_implicit_constructors() {
                 -> Function* {
             Function* m = best_assign_of(f, want_move);
             if (!m) return nullptr;
+            // #2075 — `has_pending_definition`: an operator declared
+            // in-class and defined OUT OF LINE has an in-class
+            // `FuncDecl` and no body yet, and is as callable as an
+            // in-class definition.
             const bool callable = m->body
+                || (m->has_pending_definition
+                    && !(m->ast_back && m->ast_back->is_deleted))
                 || (m->ast_back
                     && m->ast_back->kind == NodeKind::FuncDef
                     && !m->ast_back->is_deleted);
@@ -5079,6 +5142,7 @@ void Lowerer::synthesize_implicit_constructors() {
             fn->owning_class = c;
             fn->start_loc = c->start_loc;
             fn->ast_back = anchor;
+            fn->implicitly_declared = true;   // #2075
             auto this_var = std::make_unique<Variable>();
             this_var->name = st_.intern("this");
             this_var->type = module_->types.pointer_to(
