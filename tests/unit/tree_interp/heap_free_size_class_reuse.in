@@ -1,0 +1,27 @@
+// size-class policy (cpplet-only: addresses of freed blocks compared as integers)
+typedef unsigned long U;
+int main() {
+    int* p4 = new int[4]; int* p8 = new int[8];
+    U a4 = (U)p4, a8 = (U)p8;
+    delete[] p4; delete[] p8;
+    int* q3 = new int[3];
+    if ((U)q3 != a4) return 50;        // 3 takes the freed 4 (best fit, not the 8)
+    int* q5 = new int[5];
+    if ((U)q5 != a8) return 51;        // 5 takes the freed 8
+    // now NOTHING else is free: free only a 16
+    int* p16 = new int[16]; U a16 = (U)p16; delete[] p16;
+    int* r5 = new int[5];
+    if ((U)r5 == a16) return 52;       // 5 with only a 16 free -> fresh, not the 16
+    delete[] r5;                       // free: 16, 8(r5's fresh block of 5? no: size 5)
+    int* p8b = new int[8]; U a8b = (U)p8b; delete[] p8b;   // free: 16, 5, 8
+    int* r4 = new int[4];
+    if ((U)r4 == a8b || (U)r4 == a16) return 53;   // 4 (power of two) takes only an exact 4 — here the freed 5 is out of class too
+    int* one = new int(1); U a1 = (U)one; delete one;
+    int* z = new int[0];
+    if ((U)z != a1) return 54;         // n == 0 -> the 1-cell class
+    int* r6 = new int[6];
+    if ((U)r6 == a16) return 55;       // 6: smallest >= 6 is the freed 8 (a8b), not 16
+    if ((U)r6 != a8b) return 56;
+    delete[] z; delete[] q3; delete[] q5; delete[] r4; delete[] r6;
+    return 42;
+}

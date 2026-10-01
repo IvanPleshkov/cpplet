@@ -1,0 +1,10 @@
+// #2048 — twin of heap_free_reuses_by_capacity.in: a bigger freed block
+// that serves a smaller request is re-registered with the NEW extent, so
+// the #452 bounds check still traps an index past it (6 >= 5) even though
+// the reused block's buffer holds 8 cells.
+int main() {
+    int* p = new int[8];
+    delete[] p;
+    int* q = new int[5]{};
+    return q[6];
+}

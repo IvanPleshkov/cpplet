@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -18,6 +19,9 @@
 #include <vector>
 
 #include "backends/interp_ops.h"
+#if !defined(__cpplet__)
+#include <sys/resource.h>
+#endif
 #include "ir/callable_select.h"
 #include "ir/dump.h"
 
@@ -548,12 +552,17 @@ struct Shared {
     // Issue #451 — `delete` recycles its block instead of leaking it.
     // `heap_index` maps a live block's base pointer back to its slot in
     // `heap`; `heap_free` lists the slots of freed blocks, bucketed by
-    // element count so a reused block never has to reallocate (which
-    // would move its base pointer). The block's storage is deliberately
-    // NOT released: a guest use-after-free must stay a guest-level bug,
-    // not host UB inside the interpreter.
+    // the block's SIZE (its high-water element count; #2048: ordered, so
+    // a request is served best-fit by `lower_bound`). A reused block
+    // never reallocates (which would move its base pointer): it serves
+    // any request no larger than its size and never shrinks, so every
+    // cell a stale pointer can reach stays a live host object. The
+    // block's storage is deliberately NOT released: a guest
+    // use-after-free must stay a guest-level bug, not host UB inside
+    // the interpreter (and see `free_block` for why the cells'
+    // interiors are not released yet either).
     std::unordered_map<Value*, std::size_t> heap_index;
-    std::unordered_map<std::size_t, std::vector<std::size_t>> heap_free;
+    std::map<std::size_t, std::vector<std::size_t>> heap_free;
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
     std::unordered_map<const IrNode*, Value*> string_pool_index;
     // #1696 — array-typed literals (a reference to array bound to a
@@ -609,7 +618,236 @@ struct Shared {
     // intrinsic addresses it, so a guest cannot forge it — see
     // execution_liveness.h and the design in #901.
     std::uint64_t transitions = 0;
+    // #2048 — the CPPLET_HEAP_STATS census (`print_heap_census` below).
+    // Written only when the knob is on: the alloc path pays one
+    // static-bool read otherwise. `heap_pointee` is parallel to `heap`
+    // (the pointee type of the block's CURRENT allocation), the counters
+    // are cumulative over the run, and `stat_next_pow2` is the next
+    // cumulative-cell threshold that prints a trajectory line.
+    std::vector<TypePtr> heap_pointee;
+    std::uint64_t stat_cells_allocated = 0;
+    std::uint64_t stat_blocks_allocated = 0;
+    std::uint64_t stat_blocks_reused = 0;
+    std::uint64_t stat_next_pow2 = 65536;   // 2^16
+    void note_alloc(std::size_t idx, TypePtr pointee, std::size_t n,
+                    bool reused);
 };
+
+// #2048 — CPPLET_HEAP_STATS=1: a census of the interpreter heap. One
+// cached static bool, so an unset knob costs one branch per allocation.
+bool heap_stats_enabled() {
+    static const bool on = std::getenv("CPPLET_HEAP_STATS") != nullptr;
+    return on;
+}
+
+double heap_stat_peak_rss_mb() {
+#if defined(__cpplet__)
+    return 0.0;
+#else
+    rusage ru{};
+    if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
+#if defined(__APPLE__)
+    return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);
+#else
+    return static_cast<double>(ru.ru_maxrss) / 1024.0;
+#endif
+#endif
+}
+
+// Every `Value` held INSIDE `v` (the elements of a struct's / array's
+// `ValueList`, recursively) — not `v` itself, which the caller counts
+// as a top-level cell.
+struct HeapNested {
+    std::uint64_t cells = 0;      // Values inside nested ValueLists
+    std::uint64_t cap = 0;        // their vectors' capacity, in Values
+    std::uint64_t lists = 0;      // nested ValueLists (one host buffer each)
+};
+void heap_count_nested(const Value& v, HeapNested& out) {
+    const auto* l = std::get_if<ValueList>(&v.payload);
+    if (!l) return;
+    ++out.lists;
+    out.cells += l->size();
+    out.cap += l->capacity();
+    for (const Value& e : *l) heap_count_nested(e, out);
+}
+
+struct HeapCensus {
+    std::uint64_t blocks = 0, live = 0, freed = 0, unindexed = 0;
+    std::uint64_t live_cells = 0;     // registered extents of live blocks
+    std::uint64_t live_slack = 0;     // cells of a live block past its extent
+    std::uint64_t free_cells = 0;     // size() of freed / unindexed blocks
+    std::uint64_t cap_cells = 0;      // capacity() of every block
+    HeapNested nested_live, nested_free;
+    std::uint64_t str_blocks = 0, str_cells = 0;
+    std::uint64_t est_bytes = 0;
+};
+
+HeapCensus take_heap_census(const Shared& sh) {
+    HeapCensus c;
+    c.blocks = sh.heap.size();
+    std::vector<char> state(sh.heap.size(), 0);   // 1 live, 2 free
+    for (const auto& kv : sh.heap_index)
+        if (kv.second < state.size()) state[kv.second] = 1;
+    for (const auto& kv : sh.heap_free)
+        for (std::size_t idx : kv.second)
+            if (idx < state.size()) state[idx] = 2;
+    for (std::size_t i = 0; i < sh.heap.size(); ++i) {
+        const auto& blk = sh.heap[i];
+        if (!blk) continue;
+        c.cap_cells += blk->capacity();
+        if (state[i] == 1) {
+            ++c.live;
+            Value* base = const_cast<Value*>(blk->data());
+            auto ext = sh.block_extent.find(base);
+            std::size_t n = ext != sh.block_extent.end() ? ext->second
+                                                         : blk->size();
+            if (n > blk->size()) n = blk->size();
+            c.live_cells += n;
+            c.live_slack += blk->size() - n;
+            for (const Value& v : *blk) heap_count_nested(v, c.nested_live);
+        } else {
+            if (state[i] == 2) ++c.freed; else ++c.unindexed;
+            c.free_cells += blk->size();
+            for (const Value& v : *blk) heap_count_nested(v, c.nested_free);
+        }
+    }
+    for (const auto& blk : sh.string_pool) {
+        if (!blk) continue;
+        ++c.str_blocks;
+        c.str_cells += blk->capacity();
+    }
+    // Estimated host bytes of the heap: every top-level and nested cell
+    // the vectors hold room for, plus one `std::vector` header per heap
+    // block (a nested ValueList's header lives inside its parent cell's
+    // variant, so it is already in sizeof(Value)).
+    c.est_bytes = (c.cap_cells + c.nested_live.cap + c.nested_free.cap)
+                      * sizeof(Value)
+                  + c.blocks * sizeof(std::vector<Value>);
+    return c;
+}
+
+// The teardown census: one `[heap-stat]` summary line plus the top-10
+// pointee types of the LIVE blocks by cells (top-level + nested).
+void print_heap_census(const Shared& sh) {
+    const HeapCensus c = take_heap_census(sh);
+    std::fprintf(stderr,
+        "[heap-stat] blocks=%llu live=%llu free=%llu unindexed=%llu "
+        "live_cells=%llu live_slack=%llu free_cells=%llu cap_cells=%llu "
+        "nested_live=%llu nested_free=%llu nested_lists=%llu "
+        "strpool=%llu/%llu sizeof(Value)=%zu est_bytes=%llu "
+        "allocs=%llu reused=%llu cum_cells=%llu peak_rss_mb=%.0f\n",
+        (unsigned long long)c.blocks, (unsigned long long)c.live,
+        (unsigned long long)c.freed, (unsigned long long)c.unindexed,
+        (unsigned long long)c.live_cells, (unsigned long long)c.live_slack,
+        (unsigned long long)c.free_cells, (unsigned long long)c.cap_cells,
+        (unsigned long long)c.nested_live.cells,
+        (unsigned long long)c.nested_free.cells,
+        (unsigned long long)(c.nested_live.lists + c.nested_free.lists),
+        (unsigned long long)c.str_blocks, (unsigned long long)c.str_cells,
+        sizeof(Value), (unsigned long long)c.est_bytes,
+        (unsigned long long)sh.stat_blocks_allocated,
+        (unsigned long long)sh.stat_blocks_reused,
+        (unsigned long long)sh.stat_cells_allocated,
+        heap_stat_peak_rss_mb());
+    // Top-10 by pointee type (the type of the block's last allocation):
+    // first the LIVE blocks (cells = registered extent), then the FREED
+    // ones the heap still retains (cells = the block's size).
+    struct Row { std::uint64_t blocks = 0, cells = 0, nested = 0; };
+    std::unordered_map<const Type*, std::string> spelled;
+    auto spell = [&](std::size_t idx) -> const std::string& {
+        const Type* t = idx < sh.heap_pointee.size() ? sh.heap_pointee[idx]
+                                                     : nullptr;
+        auto sp = spelled.find(t);
+        if (sp == spelled.end()) {
+            // The interpreter's own type printer (`render_type`, the one
+            // its trap messages use): no stream, so this TU keeps no
+            // call into the stream library's body-less stubs.
+            std::string s = t ? render_type(*t) : std::string("<untyped>");
+            if (s.size() > 90) { s.resize(87); s += "..."; }
+            sp = spelled.emplace(t, std::move(s)).first;
+        }
+        return sp->second;
+    };
+    auto print_rows = [&](const char* what, std::map<std::string, Row>& by) {
+        std::vector<std::pair<std::string, Row>> rows(by.begin(), by.end());
+        std::sort(rows.begin(), rows.end(),
+                  [](const std::pair<std::string, Row>& a,
+                     const std::pair<std::string, Row>& b) {
+            const std::uint64_t ta = a.second.cells + a.second.nested;
+            const std::uint64_t tb = b.second.cells + b.second.nested;
+            if (ta != tb) return ta > tb;
+            return a.first < b.first;
+        });
+        if (rows.size() > 10) rows.resize(10);
+        for (const auto& row : rows)
+            std::fprintf(stderr,
+                "[heap-stat]   %-4s %10llu cells %10llu nested %8llu blocks  %s\n",
+                what, (unsigned long long)row.second.cells,
+                (unsigned long long)row.second.nested,
+                (unsigned long long)row.second.blocks, row.first.c_str());
+    };
+    std::map<std::string, Row> live_by, free_by;
+    for (const auto& kv : sh.heap_index) {
+        const std::size_t idx = kv.second;
+        if (idx >= sh.heap.size() || !sh.heap[idx]) continue;
+        const auto& blk = *sh.heap[idx];
+        Row& r = live_by[spell(idx)];
+        ++r.blocks;
+        auto ext = sh.block_extent.find(kv.first);
+        r.cells += ext != sh.block_extent.end() ? ext->second : blk.size();
+        HeapNested nn;
+        for (const Value& v : blk) heap_count_nested(v, nn);
+        r.nested += nn.cells;
+    }
+    for (const auto& kv : sh.heap_free)
+        for (std::size_t idx : kv.second) {
+            if (idx >= sh.heap.size() || !sh.heap[idx]) continue;
+            const auto& blk = *sh.heap[idx];
+            Row& r = free_by[spell(idx)];
+            ++r.blocks;
+            r.cells += blk.size();
+            HeapNested nn;
+            for (const Value& v : blk) heap_count_nested(v, nn);
+            r.nested += nn.cells;
+        }
+    print_rows("live", live_by);
+    print_rows("free", free_by);
+}
+
+// One trajectory line per power of two of cumulative allocated cells, so
+// a run the OOM killer ends still leaves how it got there in the log.
+void heap_stat_trajectory(const Shared& sh) {
+    const HeapCensus c = take_heap_census(sh);
+    std::fprintf(stderr,
+        "[heap-stat] cum_cells=%llu allocs=%llu reused=%llu blocks=%llu "
+        "live=%llu free=%llu live_cells=%llu free_cells=%llu "
+        "nested_live=%llu nested_free=%llu est_bytes=%llu "
+        "peak_rss_mb=%.0f\n",
+        (unsigned long long)sh.stat_cells_allocated,
+        (unsigned long long)sh.stat_blocks_allocated,
+        (unsigned long long)sh.stat_blocks_reused,
+        (unsigned long long)c.blocks, (unsigned long long)c.live,
+        (unsigned long long)c.freed, (unsigned long long)c.live_cells,
+        (unsigned long long)c.free_cells,
+        (unsigned long long)c.nested_live.cells,
+        (unsigned long long)c.nested_free.cells,
+        (unsigned long long)c.est_bytes, heap_stat_peak_rss_mb());
+}
+
+// CPPLET_HEAP_STATS bookkeeping for one allocation into heap slot `idx`
+// (called by `alloc_block` only with the knob on).
+void Shared::note_alloc(std::size_t idx, TypePtr pointee, std::size_t n,
+                        bool reused) {
+    if (heap_pointee.size() <= idx) heap_pointee.resize(idx + 1);
+    heap_pointee[idx] = pointee;
+    stat_blocks_allocated += 1;
+    if (reused) stat_blocks_reused += 1;
+    stat_cells_allocated += n;
+    if (stat_cells_allocated >= stat_next_pow2) {
+        while (stat_next_pow2 <= stat_cells_allocated) stat_next_pow2 *= 2;
+        heap_stat_trajectory(*this);
+    }
+}
 
 class Scheduler;   // forward decl — Machine carries a back-pointer
 
@@ -2577,18 +2815,28 @@ private:
                        : default_value(pointee, ctor_follows);
         };
         // Issue #451 — reuse a block a previous `delete` handed back.
-        // Same element count, so the vector keeps its buffer and the
-        // base pointer stays put.
-        auto fit = shared_->heap_free.find(n);
-        if (fit != shared_->heap_free.end() && !fit->second.empty()) {
+        // #2048 — BEST FIT by size, not an exact match (an exact match
+        // never recycled a growing vector's generations 1, 2, 4, …): the
+        // smallest freed block whose size is >= n, within the waste
+        // bound `heap_reuse_fits`. The block keeps its buffer and its
+        // size — only cells [0, n) are re-initialised, the tail keeps the
+        // previous allocation's whole values (their interiors are NOT
+        // released: that is blocked on #2067) — so the base pointer
+        // stays put and every cell a stale pointer can still reach is a
+        // live host object (#451). The extent registered for
+        // the #452 bounds check is the NEW n, not the block's size.
+        auto fit = shared_->heap_free.lower_bound(n);
+        if (fit != shared_->heap_free.end() && heap_reuse_fits(fit->first, n)) {
             std::size_t idx = fit->second.back();
             fit->second.pop_back();
+            if (fit->second.empty()) shared_->heap_free.erase(fit);
             auto& blk = *shared_->heap[idx];
             for (std::size_t i = 0; i < n; ++i)
                 blk[i] = elem_init(i);
             Value* base = blk.data();
             shared_->heap_index[base] = idx;
             shared_->block_extent[base] = n;   // #452 — re-register on reuse
+            if (heap_stats_enabled()) shared_->note_alloc(idx, pointee, n, true);
             return base;
         }
         auto block = std::make_unique<std::vector<Value>>();
@@ -2599,6 +2847,8 @@ private:
         shared_->heap.push_back(std::move(block));
         shared_->heap_index[base] = shared_->heap.size() - 1;
         shared_->block_extent[base] = n;
+        if (heap_stats_enabled())
+            shared_->note_alloc(shared_->heap.size() - 1, pointee, n, false);
         return base;
     }
     // Issue #451 — return a `delete`d block to the free list. `base`
@@ -2624,13 +2874,43 @@ private:
         // loudly in `read_through` (with a source location) instead
         // of silently serving stale data whose visibility depends
         // on the allocation pattern. `alloc_block`'s reuse path
-        // re-assigns every cell, which clears the flag.
+        // re-assigns cells [0, n), which clears the flag there.
+        //
+        // #2048 — the freed cells' INTERIORS (a struct's fields, a
+        // sub-array: the nested `ValueList` buffers) are deliberately
+        // still kept until the block is reused. Releasing them here
+        // (`ValueList().swap(inner)`, measured in the w96 report: the
+        // heavy guest's retained nested cells 2.1M -> 0) turns a
+        // pre-existing SILENT double delete into a trap: std/memory has
+        // no converting move ctor, so `unique_ptr<Base> b = std::move(d)`
+        // / `pipeline.add(std::move(rfp))` (parser.cpp) is a bitwise copy
+        // under cpplet, both owners delete, and the second destructor
+        // reads the freed object — today from the retained interior.
+        // The parser rung and std/memory/make_unique_sink_converting_arg
+        // trap with the release in place; it waits on that bug.
         static const bool poison =
             std::getenv("CPPLET_HEAP_POISON") != nullptr;
         if (poison) {
             for (auto& v : *blk) v.is_indeterminate = true;
         }
         shared_->heap_free[blk->size()].push_back(idx);
+    }
+    // #2048 — the waste bound of best-fit reuse: a freed block of `size`
+    // cells (>= n) may serve a request of `n` only inside n's power-of-two
+    // SIZE CLASS, `size <= bit_ceil(n)` — a request of 3 takes a freed 4,
+    // a string's 12 cells a freed 16, but a power-of-two request takes
+    // only its exact size. Measured (w96 report): UNBOUNDED best fit lets
+    // one-cell `new Node`s eat a grown buffer's freed generations 2..2^16
+    // and the next growth allocates them all again (2x the retained
+    // cells); a plain `size <= 2n` bound cascades the same way one class
+    // up (a request of 2 takes the freed 4, 4 takes 8, …, the largest is
+    // allocated afresh). The class bound wastes < n cells per block and
+    // never crosses a class, so an exact-size generation is never stolen.
+    static bool heap_reuse_fits(std::size_t size, std::size_t n) {
+        if (n > (static_cast<std::size_t>(-1) >> 1)) return size == n;
+        std::size_t cls = 1;
+        while (cls < n) cls <<= 1;
+        return size <= cls;
     }
     // The one place the interpreter mints a data pointer into storage
     // it owns, and therefore (#452) the one place pointer provenance is
@@ -5386,6 +5666,14 @@ Value run_spawned_program(Scheduler& sched, int main_tid,
             live.entered_main = live.transitions > before;
         }
     } latch{sched, before, live};
+    // #2048 — the CPPLET_HEAP_STATS teardown census, printed on every
+    // way out (a trap leaves by exception) while the heap still exists.
+    struct HeapCensusAtExit {
+        Scheduler& sched;
+        ~HeapCensusAtExit() {
+            if (heap_stats_enabled()) print_heap_census(sched.shared());
+        }
+    } heap_census_at_exit{sched};
     // Pessimistic, corrected on the success path below: every way out of
     // here that is not the final `return` leaves by exception.
     live.completion = ExecutionLiveness::Completion::Trapped;

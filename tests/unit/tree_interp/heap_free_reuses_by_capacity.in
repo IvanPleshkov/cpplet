@@ -1,0 +1,92 @@
+// #2048 — a freed heap block serves a SMALLER later request (best fit
+// inside the request's power-of-two size class, not an exact element-count
+// match), and a string literal evaluated in a loop is one object.
+// The reused block must look exactly like a fresh allocation: every cell
+// of the new request re-initialised (NSDMI, value-init), constructors and
+// destructors balanced, the #452 extent the NEW count (the OOB twin is
+// heap_free_reuses_by_capacity_oob_diagnosed.in). Reuse itself is not
+// guest-observable (it is by design identical to a fresh block); the
+// CPPLET_HEAP_STATS census shows it (`reused=`), see the w96 report.
+
+static int ctors = 0;
+static int dtors = 0;
+
+struct S {
+    int v = 7;
+    int arr[3] = {1, 2, 3};
+    S() { ++ctors; }
+    ~S() { ++dtors; }
+};
+
+struct Node {
+    int key;
+    Node* next;
+};
+
+int main() {
+    // (a) a bigger freed int block serves a smaller value-initialised request
+    int* p = new int[8];
+    for (int i = 0; i < 8; ++i) p[i] = 100 + i;
+    delete[] p;
+    int* q = new int[5]{};
+    for (int i = 0; i < 5; ++i)
+        if (q[i] != 0) return 50;                    // 50: stale data in a reused cell
+    int* end = q + 5;                                // one-past is formable
+    if (end - q != 5) return 51;                     // 51: pointer difference
+    int sum = 0;
+    for (int* it = q; it != end; ++it) { *it = 3; sum += *it; }
+    if (sum != 15) return 52;                        // 52: walk the new extent
+    delete[] q;
+
+    // (b) class elements: NSDMI + ctor/dtor balance across a smaller reuse
+    S* a = new S[6];
+    for (int i = 0; i < 6; ++i) { a[i].v = -1; a[i].arr[1] = -1; }
+    delete[] a;
+    if (ctors != 6 || dtors != 6) return 53;         // 53: first generation balanced
+    S* b = new S[5];
+    for (int i = 0; i < 5; ++i) {
+        if (b[i].v != 7) return 54;                  // 54: NSDMI re-run on reuse
+        if (b[i].arr[0] != 1 || b[i].arr[1] != 2 || b[i].arr[2] != 3)
+            return 55;                               // 55: member array re-initialised
+    }
+    delete[] b;
+    if (ctors != 11 || dtors != 11) return 56;       // 56: second generation balanced
+
+    // (c) a manually grown buffer (1, 2, 4, …, 64) then many small requests
+    int cap = 1;
+    int* buf = new int[cap];
+    buf[0] = 0;
+    for (int n = 1; n < 64; ++n) {
+        if (n == cap) {
+            int* nb = new int[cap * 2];
+            for (int i = 0; i < cap; ++i) nb[i] = buf[i];
+            delete[] buf;
+            buf = nb;
+            cap *= 2;
+        }
+        buf[n] = n;
+    }
+    for (int i = 0; i < 64; ++i)
+        if (buf[i] != i) return 57;                  // 57: growth copies intact
+    delete[] buf;
+    Node* head = nullptr;
+    for (int i = 0; i < 40; ++i) {
+        Node* nd = new Node{i, head};
+        head = nd;
+    }
+    int keys = 0, count = 0;
+    for (Node* nd = head; nd; nd = nd->next) { keys += nd->key; ++count; }
+    if (count != 40 || keys != 780) return 58;       // 58: list over reused blocks
+    while (head) { Node* nx = head->next; delete head; head = nx; }
+
+    // (d) a string literal in a loop is ONE object (clang agrees; the
+    // interpreter must not mint a new cell block per evaluation)
+    const char* first = nullptr;
+    for (int i = 0; i < 200; ++i) {
+        const char* s = "literal";
+        if (!first) first = s;
+        if (s != first) return 59;                   // 59: a new object per evaluation
+        if (s[0] != 'l' || s[6] != 'l' || s[7] != 0) return 60;  // 60: contents
+    }
+    return 42;
+}
