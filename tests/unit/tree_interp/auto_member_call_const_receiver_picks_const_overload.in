@@ -1,0 +1,114 @@
+// #2076 — the `auto` of a member-call initializer takes the SAME callee
+// the call resolves to: on a CONST receiver reached through a data
+// member (`n.children.rbegin()`, `n` a `const N&`) that is the const
+// overload, whose return type is the const iterator. Before the fix
+// the receiver's cv was UNKNOWN (a data member is never pinned, and
+// `std::vector<int>`'s head is not either), so `auto` took the first
+// same-name overload's type and the copy-init was refused (or, for a
+// plain class, silently copied the wrong type).
+#include <vector>
+#include <string>
+#include <map>
+#include <memory>
+
+struct It { int x; };
+struct CIt { long pad; int x; };
+struct V {
+    It begin() { return It{1}; }
+    CIt begin() const { return CIt{0, 2}; }
+};
+struct N { std::vector<int> children; V v; std::string s; std::map<int, int> m; };
+struct Outer { N n; };
+
+int rsum(const N& n) {
+    int s = 0;
+    for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) s = s * 10 + *it;
+    return s;
+}
+int rsum_nc(N& n) {
+    int s = 0;
+    for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) s = s * 10 + *it;
+    return s;
+}
+int plain_const(const N& n) { auto p = n.v.begin(); CIt q = p; return q.x; }
+int plain_nonconst(N& n) { auto p = n.v.begin(); It q = p; return q.x; }
+int nested(const Outer& o) { auto p = o.n.v.begin(); CIt q = p; return q.x; }
+int through_ptr(const N* n) { auto p = n->v.begin(); CIt q = p; return q.x; }
+// A pinned member call returning the class alias `reference` is an
+// lvalue for forwarding-reference deduction (`T = int&`, not `int`).
+template<class T> struct IsRef { static constexpr int v = 0; };
+template<class T> struct IsRef<T&> { static constexpr int v = 1; };
+template<class T> int isref(T&&) { return IsRef<T>::v; }
+// The pinned call's `const_reference` is the element type: `*` on it
+// dispatches the element's `operator*`, never a builtin dereference.
+struct Leaf { int v = 7; };
+struct Tree { std::vector<std::unique_ptr<Leaf>> kids; };
+int last_leaf(const Tree& t) { return (*t.kids.back()).v; }
+int last_leaf_nc(Tree& t) { Leaf& l = *t.kids.back(); return l.v; }
+// A bare data member in a const member function is `this->m` on a const
+// object (cps_interp.cpp's `ctrl_.rbegin()` in `format_backtrace() const`).
+struct Stack {
+    std::vector<int> items;
+    int rsum() const {
+        int s = 0;
+        for (auto it = items.rbegin(); it != items.rend(); ++it) s = s * 10 + *it;
+        return s;
+    }
+    int first_nc() { auto b = items.begin(); *b = 4; return items[0]; }
+    int back_is_ref() { return isref(items.back()); }
+    int back_is_ref_c() const { return isref(items.back()); }
+};
+
+int main() {
+    N n;
+    n.children = {1, 2, 3};
+    n.s = "abc";
+    n.m[1] = 7;
+    const N& cn = n;
+    if (rsum(n) != 321) return 50;
+    if (rsum_nc(n) != 321) return 51;
+    if (plain_const(n) != 2) return 52;
+    if (plain_nonconst(n) != 1) return 53;
+    Outer o; o.n = n;
+    if (nested(o) != 2) return 54;
+    if (through_ptr(&n) != 2) return 55;
+    auto b = cn.children.begin();
+    std::vector<int>::const_iterator cb = b;
+    if (*cb != 1) return 56;
+    auto e = cn.children.end();
+    if (e - b != 3) return 57;
+    const auto& f = cn.children.front();
+    if (f != 1) return 58;
+    auto d = cn.children.data();
+    const int* cd = d;
+    if (cd[2] != 3) return 59;
+    auto sb = cn.s.begin();
+    std::string::const_iterator csb = sb;
+    if (*csb != 'a') return 60;
+    auto mf = cn.m.find(1);
+    std::map<int, int>::const_iterator cmf = mf;
+    if (cmf->second != 7) return 61;
+    auto&& rb = cn.children.rbegin();
+    std::vector<int>::const_reverse_iterator crb = rb;
+    if (*crb != 3) return 62;
+    // A non-const receiver keeps the non-const overload.
+    auto nb = n.children.begin();
+    *nb = 9;
+    if (n.children[0] != 9) return 63;
+    int tot = 0;
+    for (auto& x : cn.children) tot += x;
+    if (tot != 14) return 64;
+    Stack st;
+    st.items = {1, 2, 3};
+    if (st.rsum() != 321) return 65;
+    if (st.first_nc() != 4) return 66;
+    if (st.back_is_ref() != 1) return 67;
+    if (st.back_is_ref_c() != 1) return 68;
+    if (isref(n.children.back()) != 1) return 69;
+    if (isref(cn.children.back()) != 1) return 70;
+    Tree tr;
+    tr.kids.push_back(std::make_unique<Leaf>());
+    if (last_leaf(tr) != 7) return 71;
+    if (last_leaf_nc(tr) != 7) return 72;
+    return 42;
+}

@@ -6356,7 +6356,8 @@ MemberRefQual member_ref_qual(const Declaration* d) {
 // historical guess below (every call and cast an rvalue), which feeds
 // nothing stronger than `narrow_ref_qualified_members`' preference.
 enum class RecvCat { Unknown, LValue, RValue };
-RecvCat receiver_value_category(const Node& e);
+RecvCat receiver_value_category(const Node& e, SymbolTable* st = nullptr,
+                                const Scope* scope = nullptr);
 
 bool member_receiver_is_rvalue(const Node& e) {
     switch (receiver_value_category(e)) {
@@ -6609,6 +6610,113 @@ DeclRef declared_ref_kind(const Node* t) {
                                                   : DeclRef::Unknown;
 }
 
+// #2076 — does the written type `t` (looked up from `from`) name a
+// CLASS — a class or a class template's specialization, possibly
+// through a chain of non-template aliases (`std::string` ->
+// `basic_string<char>`) — so that it is neither cv-qualified nor a
+// reference? A pinned name answers through its pin, an unpinned one
+// through ordinary lookup of the written path. A cv / reference /
+// pointer wrapper, an alias template, a dependent or ambiguous name
+// proves nothing (false).
+bool written_type_names_class(const Node* t, SymbolTable& st,
+                              const Scope* from, int hops) {
+    if (!t || hops > 8) return false;
+    const bool is_tid = t->kind == NodeKind::TemplateId;
+    const Node* name = is_tid
+        ? (t->children.empty() ? nullptr : t->children[0].get()) : t;
+    if (!name || name->is_dependent) return false;
+    const Node* leaf = name;
+    LookupRequest req;
+    if (name->kind == NodeKind::NameRef) {
+        req.path.push_back(name->text);
+    } else if (name->kind == NodeKind::QualifiedName) {
+        if (name->children.empty() || !name->children.back()) return false;
+        leaf = name->children.back().get();
+        for (const auto& c : name->children) {
+            if (!c || c->kind != NodeKind::NameRef) return false;
+            req.path.push_back(c->text);
+        }
+    } else {
+        return false;
+    }
+    std::vector<const Declaration*> cands;
+    if (leaf->resolved_decl) {
+        cands.push_back(leaf->resolved_decl);
+    } else {
+        if (!from) return false;
+        req.from_scope = const_cast<Scope*>(from);
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.found_any() || res.is_ambiguous) return false;
+        cands.assign(res.candidates.begin(), res.candidates.end());
+    }
+    bool is_class = false;
+    for (const Declaration* d : cands) {
+        if (!d || !d->ast_node) continue;
+        const Node& dn = *d->ast_node;
+        // A non-template alias: judge its target where it is written.
+        if (!is_tid && (dn.kind == NodeKind::UsingAliasDecl
+                        || dn.kind == NodeKind::TypedefDecl)) {
+            const Node* tgt = dn.kind == NodeKind::UsingAliasDecl
+                ? (dn.children.size() >= 2 ? dn.children[1].get() : nullptr)
+                : (dn.children.empty() ? nullptr : dn.children[0].get());
+            // (A redeclared alias is found once per declaration; each
+            // must name a class.)
+            if (!written_type_names_class(tgt, st, d->owning_scope,
+                                          hops + 1)) {
+                return false;
+            }
+            is_class = true;
+            continue;
+        }
+        if (d->kind != DeclKind::Type) return false;
+        // A class (template) Declaration names its ClassDecl (the
+        // primary flagged `is_template`, an explicit specialization
+        // filed under the same name) or the wrapping TemplateDecl.
+        if (dn.kind == NodeKind::ClassDecl) {
+            is_class = true;
+            continue;
+        }
+        if (!is_tid || dn.kind != NodeKind::TemplateDecl) return false;
+        for (const auto& c : dn.children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::UsingAliasDecl
+                || c->kind == NodeKind::TypedefDecl) {
+                return false;
+            }
+            if (c->kind == NodeKind::ClassDecl) is_class = true;
+        }
+    }
+    return is_class;
+}
+
+// #2076 — a DATA MEMBER's declared type whose class name the scope
+// builder left unpinned (`std::vector<int> children;` pins only `std`),
+// so neither `type_node_cv` nor `declared_ref_kind` can prove it a plain
+// class: proven by `written_type_names_class` from the member's own
+// class scope. Only an unpinned name is judged here; a pinned one keeps
+// the pin readers' answer.
+bool unpinned_field_type_is_class(const Declaration& f, SymbolTable& st) {
+    if (!f.ast_node || !f.owning_scope
+        || f.owning_scope->kind != ScopeKind::Class) {
+        return false;
+    }
+    const Node& fn = *f.ast_node;
+    if ((fn.kind != NodeKind::VarDecl && fn.kind != NodeKind::FieldDecl)
+        || fn.children.empty() || !fn.children[0]) {
+        return false;
+    }
+    const Node* t = fn.children[0].get();
+    const Node* name = t->kind == NodeKind::TemplateId
+        ? (t->children.empty() ? nullptr : t->children[0].get()) : t;
+    if (!name) return false;
+    const Node* leaf = name->kind == NodeKind::QualifiedName
+        ? (name->children.empty() ? nullptr : name->children.back().get())
+        : name;
+    if (!leaf || leaf->resolved_decl) return false;
+    return written_type_names_class(t, st, f.owning_scope, 0);
+}
+
 const Node* declared_type_of(const Declaration* d) {
     if (!d || !d->ast_node) return nullptr;
     const Node& n = *d->ast_node;
@@ -6619,7 +6727,23 @@ const Node* declared_type_of(const Declaration* d) {
     return nullptr;
 }
 
-RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee);
+RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
+                      SymbolTable* st = nullptr);
+
+// #2076 — the declaration the member of `a.m` / `p->m` names: its pin,
+// or — when the resolver never pinned it (a DATA member is not a call:
+// `n.children` reaches here unpinned) and a symbol table is at hand —
+// the data member `infer_type`'s own class lookup finds
+// (`member_access_field_decl`, deduce.cpp). Without it a member of a
+// const object read as an UNKNOWN cv, so the implicit object argument
+// of `n.children.rbegin()` was never ranked and the `auto` it
+// initialises took the first same-name overload's return type.
+const Declaration* access_member_decl(const Node& e, SymbolTable* st,
+                                      const Scope* scope) {
+    const Declaration* f = e.children[1]->resolved_decl;
+    if (!f && st) f = member_access_field_decl(e, *st, scope);
+    return f;
+}
 
 // `this` inside the member function enclosing `scope`.
 RecvCv this_pointee_cv(const Scope* scope) {
@@ -6646,10 +6770,11 @@ RecvCv this_pointee_cv(const Scope* scope) {
 
 // The cv of the object `e` designates (`pointee`: of the object `e`
 // points to).
-RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee) {
+RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
+                      SymbolTable* st) {
     if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
         && e.children[0]) {
-        return expr_object_cv(*e.children[0], scope, pointee);
+        return expr_object_cv(*e.children[0], scope, pointee, st);
     }
     if (e.kind == NodeKind::ThisExpr) {
         return pointee ? this_pointee_cv(scope) : RecvCv::Unknown;
@@ -6658,14 +6783,18 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee) {
         const Declaration* d = e.resolved_decl;
         const Node* t = declared_type_of(d);
         if (pointee) return pointee_type_cv(t);
-        const RecvCv own = type_node_cv(t);
+        // #2076 — a data member whose class name is unpinned
+        // (`std::vector<Ctrl> ctrl_;`) is proven a class by lookup.
+        const bool plain_class = st && d && d->kind == DeclKind::Variable
+            && unpinned_field_type_is_class(*d, *st);
+        const RecvCv own = plain_class ? RecvCv::NonConst : type_node_cv(t);
         // A non-static data member named bare is `this->m`: its cv is
         // the enclosing member function's (unless `mutable`, a
         // reference, or const-declared itself).
         if (d && d->kind == DeclKind::Variable && !d->is_static_member
             && d->owning_scope && d->owning_scope->kind == ScopeKind::Class
             && own == RecvCv::NonConst && t && !d->is_mutable_member) {
-            switch (declared_ref_kind(t)) {
+            switch (plain_class ? DeclRef::NotRef : declared_ref_kind(t)) {
                 case DeclRef::NotRef: return this_pointee_cv(scope);
                 case DeclRef::Unknown: return RecvCv::Unknown;
                 default: break;   // a reference member: its referent's cv
@@ -6675,20 +6804,26 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee) {
     }
     if (e.kind == NodeKind::MemberAccess && e.children.size() == 2
         && e.children[0] && e.children[1]) {
-        const Declaration* f = e.children[1]->resolved_decl;
+        const Declaration* f = access_member_decl(e, st, scope);
         const Node* ft = declared_type_of(f);
         if (!ft) return RecvCv::Unknown;
         if (pointee) return pointee_type_cv(ft);
-        const RecvCv own = type_node_cv(ft);
+        // #2076 — an unpinned class name is proven by lookup instead.
+        const bool plain_class = st && unpinned_field_type_is_class(*f, *st);
+        const RecvCv own = plain_class ? RecvCv::NonConst : type_node_cv(ft);
         if (own == RecvCv::Const) return RecvCv::Const;
         if (own == RecvCv::Unknown) return RecvCv::Unknown;
+        // #2076 — a STATIC data member named through an object is not a
+        // subobject of it ([expr.ref]/6.1): its own cv only.
+        if (f->is_static_member) return own;
         // A reference member's referent keeps its own cv.
-        const DeclRef fref = declared_ref_kind(ft);
+        const DeclRef fref = plain_class ? DeclRef::NotRef
+                                         : declared_ref_kind(ft);
         if (fref == DeclRef::Unknown) return RecvCv::Unknown;
         if (fref != DeclRef::NotRef) return own;
         if (f->is_mutable_member) return own;
         const bool arrow = e.punct_id == PunctuatorId::Arrow;
-        return expr_object_cv(*e.children[0], scope, arrow);
+        return expr_object_cv(*e.children[0], scope, arrow, st);
     }
     if (e.kind == NodeKind::CallExpr && !e.children.empty()
         && e.children[0]) {
@@ -6758,7 +6893,8 @@ RecvCat category_of_declared_type(const Node* t) {
     return RecvCat::Unknown;
 }
 
-RecvCat receiver_value_category(const Node& e) {
+RecvCat receiver_value_category(const Node& e, SymbolTable* st,
+                                const Scope* scope) {
     using value_category::OpCallCategory;
     auto from_op = [](OpCallCategory c) {
         switch (c) {
@@ -6772,7 +6908,8 @@ RecvCat receiver_value_category(const Node& e) {
     switch (e.kind) {
         case NodeKind::ParenExpr:
             return e.children.size() == 1 && e.children[0]
-                ? receiver_value_category(*e.children[0]) : RecvCat::Unknown;
+                ? receiver_value_category(*e.children[0], st, scope)
+                : RecvCat::Unknown;
         case NodeKind::NameRef: {
             // A variable / parameter (of any reference type) or a data
             // member named bare is an lvalue; anything else is not
@@ -6797,17 +6934,23 @@ RecvCat receiver_value_category(const Node& e) {
                 || !e.children[0] || !e.children[1]) {
                 return RecvCat::Unknown;
             }
-            const Declaration* f = e.children[1]->resolved_decl;
+            const Declaration* f = access_member_decl(e, st, scope);
             if (!f || f->kind != DeclKind::Variable) return RecvCat::Unknown;
+            // [expr.ref]/6.1 — a static data member is an lvalue.
+            if (f->is_static_member) return RecvCat::LValue;
             const Node* ft = declared_type_of(f);
-            switch (declared_ref_kind(ft)) {
+            // #2076 — an unpinned class name is proven by lookup instead.
+            const DeclRef fref =
+                st && unpinned_field_type_is_class(*f, *st)
+                    ? DeclRef::NotRef : declared_ref_kind(ft);
+            switch (fref) {
                 case DeclRef::LRef:
                 case DeclRef::RRef:
                     return RecvCat::LValue;   // [expr.ref]/6.1
                 case DeclRef::Unknown: return RecvCat::Unknown;
                 case DeclRef::NotRef: break;
             }
-            return receiver_value_category(*e.children[0]);
+            return receiver_value_category(*e.children[0], st, scope);
         }
         case NodeKind::CallExpr: {
             if (e.children.empty() || !e.children[0]) return RecvCat::Unknown;
@@ -6852,16 +6995,16 @@ RecvCat receiver_value_category(const Node& e) {
 // its cv OR (r2) its value category is not known (see `RecvCv`,
 // `RecvCat`). `->` is always an lvalue.
 bool member_object_arg(const Node& member_access, const Scope* scope,
-                       ObjectArg& obj) {
+                       ObjectArg& obj, SymbolTable* st) {
     if (member_access.children.empty() || !member_access.children[0]) {
         return false;
     }
     const Node& recv = *member_access.children[0];
     const bool arrow = member_access.punct_id == PunctuatorId::Arrow;
-    const RecvCv cv = expr_object_cv(recv, scope, arrow);
+    const RecvCv cv = expr_object_cv(recv, scope, arrow, st);
     if (cv == RecvCv::Unknown) return false;
     const RecvCat cat = arrow ? RecvCat::LValue
-                              : receiver_value_category(recv);
+                              : receiver_value_category(recv, st, scope);
     if (cat == RecvCat::Unknown) return false;
     obj.is_const = cv == RecvCv::Const;
     obj.is_rvalue = cat == RecvCat::RValue;
@@ -7514,7 +7657,7 @@ void resolve_member_call(SymbolTable& st,
     // `RecvCv`: an unknown cv never pins a member by a guess).
     ObjectArg object;
     const bool object_known = !went_field_callable_object
-        && member_object_arg(member_access, scope, object);
+        && member_object_arg(member_access, scope, object, &st);
     if (!object_known) {
         narrow_ref_qualified_members(member_fns, member_access);
     }
@@ -11619,7 +11762,7 @@ UnevaluatedPick pick_unevaluated_among(
     // "same constness first" stand-in is retired): a non-const member
     // is not viable on a const receiver, a static one always is.
     ObjectArg object;
-    bool object_known = member_object_arg(member_access, scope, object);
+    bool object_known = member_object_arg(member_access, scope, object, &st);
     if (!object_known && recv_is_const) {
         // The caller read a const-qualified receiver TYPE.
         object.is_const = true;

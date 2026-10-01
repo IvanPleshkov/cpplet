@@ -40,6 +40,16 @@ namespace {
 // same-cv candidates is ranked by the one ranker instead.
 thread_local const Node* t_member_call_args = nullptr;
 
+// #2076 — the out-slot `member_access_field_decl` hands the MemberAccess
+// arm of `infer_type` for ONE access: the arm writes the DATA MEMBER its
+// class lookup found, so the receiver readers of overload.cpp
+// (`expr_object_cv`, `receiver_value_category`) learn the cv / reference
+// / `mutable` facts of an access whose member NameRef the resolver never
+// pinned (`n.children` — a data member is not a call, nothing pins it)
+// from the SAME lookup the access's type comes from, not a second one.
+// Consumed on entry like `t_member_call_args`, so nothing nested sees it.
+thread_local const Declaration** t_member_field_out = nullptr;
+
 // Forwarding-reference deduction needs each argument's value category
 // ([temp.deduct.call]/3: an lvalue argument makes `T&&` deduce `T = U&`).
 // It reads `value_category::is_lvalue_expr_shape` DIRECTLY, as does
@@ -2293,12 +2303,20 @@ const Declaration* addressed_member_decl(const Node& operand) {
 // return type (the pinned-function arm deduces and substitutes it), so
 // an lvalue-reference answer makes the call an lvalue. Every other
 // shape keeps the shape predicate's answer.
+//
+// #2076 — `inferred` is read through the ONE return-type category reader
+// (`value_category::return_type_category`), which follows a PINNED alias
+// before it tests for a reference: a call pinned to an instance member
+// answers its DECLARED return slot, `reference` (`using reference =
+// value_type&;`), not a written `T&` — so `isref(v.back())` deduced
+// `T = int` instead of `int&` once the call was pinned (the unpinned
+// arm splices the alias chain and answered `int&`).
 static bool arg_is_lvalue_for_deduction(const Node& arg,
                                         const Node& inferred) {
     if (value_category::is_lvalue_expr_shape(arg)) return true;
     return arg.kind == NodeKind::CallExpr
-        && inferred.kind == NodeKind::ReferenceType
-        && inferred.punct_id == PunctuatorId::Amp;
+        && value_category::return_type_category(&inferred)
+               == value_category::OpCallCategory::LValue;
 }
 
 // c6f4b r2 — cost of the call-through-object arm of `infer_type`.
@@ -2649,6 +2667,119 @@ static void builtin_operand_class_conversion(
     promote_unscoped_enum_operand(t, loc_src, loc_src);
     peel_arith_operand_type(t, loc_src);
     reduce_arith_alias_template_ids(t, st, loc_src);
+}
+
+// #2076 — the #935 / #731 alias-chain splice of a member function's
+// return slot, factored out of `infer_type`'s by-name method pick so the
+// PINNED call (`resolve_member_call` now pins `n.children.back()` once
+// the receiver's cv is known) answers the same type: `const_reference`
+// read verbatim made `*n.children.back()` find no class `operator*` and
+// lower to a builtin dereference of a `unique_ptr`.
+static NodePtr splice_member_alias_return(NodePtr ret,
+                                          const Scope* class_scope) {
+    if (!class_scope) return ret;
+    if (ret && ret->kind == NodeKind::NameRef) {
+        const Node* final_tgt = nullptr;
+        std::string_view alias_name = ret->text;
+        for (int hop = 0; hop < 8; ++hop) {
+            const auto* ahit =
+                class_scope->find_direct(alias_name);
+            if (!ahit) break;
+            const Node* tgt = nullptr;
+            for (const Declaration* ad : *ahit) {
+                if (!ad || !ad->ast_node) continue;
+                if (ad->ast_node->kind
+                        == NodeKind::UsingAliasDecl
+                    && ad->ast_node->children.size() >= 2) {
+                    tgt = ad->ast_node->children[1].get();
+                } else if (ad->ast_node->kind
+                               == NodeKind::TypedefDecl
+                           && !ad->ast_node->children.empty()) {
+                    tgt = ad->ast_node->children[0].get();
+                }
+                break;
+            }
+            if (!tgt) break;
+            // #731 — also splice wrapper chains whose
+            // CORE is a TemplateId (`using reference =
+            // T&;` in a `vector<unique_ptr<...>>`
+            // instance substitutes to
+            // `unique_ptr<...>&`). The opaque
+            // `reference` name blocked every
+            // downstream hop the same way the bare-
+            // TemplateId case did. Scalar aliases
+            // (`size_type`) still keep their stable
+            // spelling.
+            const Node* core = tgt;
+            while (core
+                   && (core->kind == NodeKind::ReferenceType
+                       || core->kind
+                              == NodeKind::QualifiedType
+                       || core->kind
+                              == NodeKind::PointerType)) {
+                core = core->children.empty()
+                           ? nullptr
+                           : core->children[0].get();
+            }
+            // A WRAPPED NameRef core (`using reference
+            // = T&;` substituted to `NodePtr&`) is
+            // spliced too — the wrapper is what the
+            // downstream peel needs, and the inner
+            // name, if itself an alias, is a lexically
+            // visible one the caller-side peel can
+            // chase. A BARE NameRef target (`using
+            // value_type = T;`) keeps its alias name —
+            // spelling-stable like the scalar case.
+            if (tgt->kind == NodeKind::TemplateId
+                || (core
+                    && core != tgt
+                    && (core->kind == NodeKind::TemplateId
+                        || core->kind == NodeKind::NameRef
+                        || core->kind
+                               == NodeKind::QualifiedName))) {
+                final_tgt = tgt;
+                break;
+            }
+            // …unless that bare name is itself another
+            // alias in THIS class scope, in which case
+            // it is a hop, not the endpoint.
+            if (tgt->kind == NodeKind::NameRef
+                && tgt->text != alias_name) {
+                alias_name = tgt->text;
+                continue;
+            }
+            break;
+        }
+        if (final_tgt) ret = deep_copy(*final_tgt);
+    }
+    return ret;
+}
+
+// #2076 — see `t_member_field_out` and deduce.h.
+const Declaration* member_access_field_decl(const Node& member_access,
+                                            SymbolTable& st,
+                                            const Scope* scope,
+                                            const InstanceRegistry* registry) {
+    if (member_access.kind != NodeKind::MemberAccess
+        || member_access.children.size() != 2
+        || !member_access.children[1]) {
+        return nullptr;
+    }
+    const Node& m = *member_access.children[1];
+    if (m.resolved_decl) {
+        return m.resolved_decl->kind == DeclKind::Variable ? m.resolved_decl
+                                                           : nullptr;
+    }
+    if (m.kind != NodeKind::NameRef || m.is_dependent) return nullptr;
+    const Declaration* found = nullptr;
+    const Declaration** saved_out = t_member_field_out;
+    const Node* saved_args = t_member_call_args;
+    t_member_field_out = &found;
+    t_member_call_args = nullptr;
+    (void)infer_type(member_access, st, scope, registry);
+    t_member_field_out = saved_out;
+    t_member_call_args = saved_args;
+    return found;
 }
 
 NodePtr infer_type(const Node& expr,
@@ -3452,6 +3583,20 @@ NodePtr infer_type(const Node& expr,
                                 return subst;
                             }
                         }
+                    }
+                    // #2076 — a call PINNED to a member function of a
+                    // class answers the same alias-spliced return type the
+                    // by-name pick below does (`reference` /
+                    // `const_reference` of an instance → `T&`).
+                    if (ret && expr.kind == NodeKind::CallExpr
+                        && !expr.children.empty() && expr.children[0]
+                        && expr.children[0]->kind == NodeKind::MemberAccess
+                        && !callee_decl->is_template
+                        && callee_decl->owning_scope
+                        && callee_decl->owning_scope->kind
+                               == ScopeKind::Class) {
+                        ret = splice_member_alias_return(
+                            std::move(ret), callee_decl->owning_scope);
                     }
                     return ret;
                 }
@@ -4808,6 +4953,8 @@ NodePtr infer_type(const Node& expr,
             // is its callee; consumed here so nothing nested sees them.
             const Node* call_args = t_member_call_args;
             t_member_call_args = nullptr;
+            const Declaration** field_out = t_member_field_out;
+            t_member_field_out = nullptr;
             if (expr.children.size() != 2) return nullptr;
             const Node& method = *expr.children[1];
             if (method.kind != NodeKind::NameRef) return nullptr;
@@ -4846,6 +4993,14 @@ NodePtr infer_type(const Node& expr,
                             return subst;
                         }
                     } else if (!type_contains_auto_anchor(*ret_copy)) {
+                        // #2076 — the pinned method's alias-spliced
+                        // return, as the by-name pick answers it.
+                        const Scope* owner = method.resolved_decl->owning_scope;
+                        if (owner && owner->kind == ScopeKind::Class
+                            && !method.resolved_decl->is_template) {
+                            return splice_member_alias_return(
+                                std::move(ret_copy), owner);
+                        }
                         return ret_copy;
                     }
                 }
@@ -5859,6 +6014,9 @@ NodePtr infer_type(const Node& expr,
                     break;
                 }
             }
+            if (field_out && fd && fd->kind == DeclKind::Variable) {
+                *field_out = fd;   // #2076
+            }
             // A member's type slot is written in the CLASS's own scope,
             // so a sibling class template of a namespaced container
             // comes back spelled BARE (`It<int>`, never `ns::It<int>`).
@@ -6090,80 +6248,8 @@ NodePtr infer_type(const Node& expr,
                     // so a chain that ends in a spelling-stable bare
                     // name (`using value_type = T;`) keeps the name
                     // it had rather than an intermediate alias's.
-                    if (ret && ret->kind == NodeKind::NameRef) {
-                        const Node* final_tgt = nullptr;
-                        std::string_view alias_name = ret->text;
-                        for (int hop = 0; hop < 8; ++hop) {
-                            const auto* ahit =
-                                class_scope->find_direct(alias_name);
-                            if (!ahit) break;
-                            const Node* tgt = nullptr;
-                            for (const Declaration* ad : *ahit) {
-                                if (!ad || !ad->ast_node) continue;
-                                if (ad->ast_node->kind
-                                        == NodeKind::UsingAliasDecl
-                                    && ad->ast_node->children.size() >= 2) {
-                                    tgt = ad->ast_node->children[1].get();
-                                } else if (ad->ast_node->kind
-                                               == NodeKind::TypedefDecl
-                                           && !ad->ast_node->children.empty()) {
-                                    tgt = ad->ast_node->children[0].get();
-                                }
-                                break;
-                            }
-                            if (!tgt) break;
-                            // #731 — also splice wrapper chains whose
-                            // CORE is a TemplateId (`using reference =
-                            // T&;` in a `vector<unique_ptr<...>>`
-                            // instance substitutes to
-                            // `unique_ptr<...>&`). The opaque
-                            // `reference` name blocked every
-                            // downstream hop the same way the bare-
-                            // TemplateId case did. Scalar aliases
-                            // (`size_type`) still keep their stable
-                            // spelling.
-                            const Node* core = tgt;
-                            while (core
-                                   && (core->kind == NodeKind::ReferenceType
-                                       || core->kind
-                                              == NodeKind::QualifiedType
-                                       || core->kind
-                                              == NodeKind::PointerType)) {
-                                core = core->children.empty()
-                                           ? nullptr
-                                           : core->children[0].get();
-                            }
-                            // A WRAPPED NameRef core (`using reference
-                            // = T&;` substituted to `NodePtr&`) is
-                            // spliced too — the wrapper is what the
-                            // downstream peel needs, and the inner
-                            // name, if itself an alias, is a lexically
-                            // visible one the caller-side peel can
-                            // chase. A BARE NameRef target (`using
-                            // value_type = T;`) keeps its alias name —
-                            // spelling-stable like the scalar case.
-                            if (tgt->kind == NodeKind::TemplateId
-                                || (core
-                                    && core != tgt
-                                    && (core->kind == NodeKind::TemplateId
-                                        || core->kind == NodeKind::NameRef
-                                        || core->kind
-                                               == NodeKind::QualifiedName))) {
-                                final_tgt = tgt;
-                                break;
-                            }
-                            // …unless that bare name is itself another
-                            // alias in THIS class scope, in which case
-                            // it is a hop, not the endpoint.
-                            if (tgt->kind == NodeKind::NameRef
-                                && tgt->text != alias_name) {
-                                alias_name = tgt->text;
-                                continue;
-                            }
-                            break;
-                        }
-                        if (final_tgt) ret = deep_copy(*final_tgt);
-                    }
+                    ret = splice_member_alias_return(std::move(ret),
+                                                     class_scope);
                     // CB-203: if the picked method's return-type slot
                     // is a bare NameRef referring to a nested type of
                     // the class template (its `resolved_decl` lives in

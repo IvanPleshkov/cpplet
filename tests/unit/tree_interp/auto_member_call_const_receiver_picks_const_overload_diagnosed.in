@@ -1,0 +1,13 @@
+// #2076 — the ILL-FORMED twin: a member of a const object is const
+// ([expr.ref]/6.2), so on `n.v` (`n` a `const N&`, `v` a plain data
+// member the resolver never pins) a member function with ONLY a
+// non-const overload is not viable ([over.match.funcs]/4-5) and the
+// call must be loud. Before the fix the receiver's cv read UNKNOWN and
+// the non-const `bump()` ran silently on a const object.
+struct V {
+    int k = 0;
+    int bump() { return ++k; }
+};
+struct N { V v; };
+int f(const N& n) { return n.v.bump(); }
+int main() { N n; return f(n) == 1 ? 42 : 50; }

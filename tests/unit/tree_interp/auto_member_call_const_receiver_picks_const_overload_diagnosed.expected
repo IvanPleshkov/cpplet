@@ -1,0 +1,1 @@
+<unknown>:12:32: error: no viable member function 'bump': the object is const (an lvalue) and no candidate's implicit object parameter binds it

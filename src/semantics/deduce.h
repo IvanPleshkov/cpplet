@@ -49,6 +49,16 @@ NodePtr infer_type(const Node& expr,
                     const Scope* scope,
                     const InstanceRegistry* registry = nullptr);
 
+// #2076 — the DATA MEMBER a member access `a.m` / `p->m` names: its
+// pin when the resolver set one, otherwise the declaration the class
+// lookup of `infer_type`'s MemberAccess arm finds (the ONE lookup the
+// access's type comes from). Null for a member function, an unresolved
+// receiver or a dependent name. The receiver readers of overload.cpp
+// read a field's cv / reference / `mutable` facts through it.
+const Declaration* member_access_field_decl(
+    const Node& member_access, SymbolTable& st, const Scope* scope,
+    const InstanceRegistry* registry = nullptr);
+
 // w62 — the ONE producer of an OPERAND's type for overload resolution:
 // `infer_type`, then an operand spelled through an ALIAS TEMPLATE
 // (`IndexType` = `conditional_t<…, long, Bound>`) reduced to the type it
