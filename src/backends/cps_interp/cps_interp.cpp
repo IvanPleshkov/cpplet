@@ -679,7 +679,10 @@ struct Shared {
     std::uint64_t stat_blocks_allocated = 0;
     std::uint64_t stat_blocks_reused = 0;
     std::uint64_t stat_next_pow2 = 65536;   // 2^16
-    void note_alloc(std::size_t idx, TypePtr pointee, std::size_t n,
+    // Returns true when the allocation crossed the next trajectory
+    // threshold — the CALLER (a Machine, which knows its own control
+    // and environment stacks, #2116) then prints the line.
+    bool note_alloc(std::size_t idx, TypePtr pointee, std::size_t n,
                     bool reused);
 };
 
@@ -723,6 +726,7 @@ void heap_count_nested(const Value& v, HeapNested& out) {
 
 struct HeapCensus {
     std::uint64_t blocks = 0, live = 0, freed = 0, unindexed = 0;
+    std::uint64_t free_sizes = 0;     // distinct sizes on the free list
     std::uint64_t live_cells = 0;     // registered extents of live blocks
     std::uint64_t live_slack = 0;     // cells of a live block past its extent
     std::uint64_t free_cells = 0;     // size() of freed / unindexed blocks
@@ -732,9 +736,16 @@ struct HeapCensus {
     std::uint64_t est_bytes = 0;
 };
 
-HeapCensus take_heap_census(const Shared& sh) {
+// #2116 — one row of the by-pointee-type breakdown (live blocks:
+// cells = registered extent; freed blocks: cells = the block's size).
+struct HeapTypeRow { std::uint64_t blocks = 0, cells = 0, nested = 0; };
+
+HeapCensus take_heap_census(
+        const Shared& sh,
+        std::unordered_map<const Type*, HeapTypeRow>* live_by = nullptr) {
     HeapCensus c;
     c.blocks = sh.heap.size();
+    c.free_sizes = sh.heap_free.size();
     std::vector<char> state(sh.heap.size(), 0);   // 1 live, 2 free
     for (const auto& kv : sh.heap_index)
         if (kv.second < state.size()) state[kv.second] = 1;
@@ -754,7 +765,16 @@ HeapCensus take_heap_census(const Shared& sh) {
             if (n > blk->size()) n = blk->size();
             c.live_cells += n;
             c.live_slack += blk->size() - n;
+            const std::uint64_t before = c.nested_live.cells;
             for (const Value& v : *blk) heap_count_nested(v, c.nested_live);
+            if (live_by) {
+                const Type* t = i < sh.heap_pointee.size()
+                                    ? sh.heap_pointee[i] : nullptr;
+                HeapTypeRow& r = (*live_by)[t];
+                ++r.blocks;
+                r.cells += n;
+                r.nested += c.nested_live.cells - before;
+            }
         } else {
             if (state[i] == 2) ++c.freed; else ++c.unindexed;
             c.free_cells += blk->size();
@@ -864,16 +884,40 @@ void print_heap_census(const Shared& sh) {
     print_rows("free", free_by);
 }
 
-// One trajectory line per power of two of cumulative allocated cells, so
-// a run the OOM killer ends still leaves how it got there in the log.
-void heap_stat_trajectory(const Shared& sh) {
-    const HeapCensus c = take_heap_census(sh);
+// #2116 — what the ALLOCATING Machine holds outside the heap, for the
+// trajectory line: its control stack (`ctrl_`, with the Values its
+// frames carry in `held` / `args`), its environment stack (`envs_`:
+// one Env per activation: the locals and temporaries bound in it and
+// every cell nested inside those locals), the [except.ctor] progress
+// sets, and the live exception objects. A leak the heap census cannot
+// see — a frame or a temporary that is never popped, a scope's locals
+// that outlive it — shows here as a depth that grows with the run.
+struct MachineStat {
+    std::uint64_t ctrl = 0, ctrl_vals = 0, envs = 0, env_vars = 0,
+                  env_nested = 0, constructed = 0, exc_objects = 0;
+};
+
+// One trajectory line per power of two of cumulative allocated cells up
+// to 2^24, then one per further 2^24 cells (#2116: a runaway at GB/min
+// must leave a curve, not two points), so a run the OOM killer ends
+// still leaves how it got there in the log. `ms` = the allocating
+// Machine's stacks; the top-5 LIVE pointee types follow on their own
+// `[heap-stat]   traj` lines. `why` = what crossed a threshold: `cells`
+// (cumulative allocation) or `depth` (the Machine's control or
+// environment stack doubled — a runaway recursion or a frame leak
+// allocates nothing on the heap, so it would never print otherwise).
+void heap_stat_trajectory(const Shared& sh, const MachineStat& ms,
+                          const char* why) {
+    std::unordered_map<const Type*, HeapTypeRow> live_by;
+    const HeapCensus c = take_heap_census(sh, &live_by);
     std::fprintf(stderr,
-        "[heap-stat] cum_cells=%llu allocs=%llu reused=%llu blocks=%llu "
+        "[heap-stat] at=%s cum_cells=%llu allocs=%llu reused=%llu blocks=%llu "
         "live=%llu free=%llu live_cells=%llu free_cells=%llu "
         "nested_live=%llu nested_free=%llu est_bytes=%llu "
-        "peak_rss_mb=%.0f\n",
-        (unsigned long long)sh.stat_cells_allocated,
+        "free_sizes=%llu ctrl=%llu ctrl_vals=%llu envs=%llu "
+        "env_vars=%llu env_nested=%llu constructed=%llu exc=%llu "
+        "ptr_meta=%llu peak_rss_mb=%.0f\n",
+        why, (unsigned long long)sh.stat_cells_allocated,
         (unsigned long long)sh.stat_blocks_allocated,
         (unsigned long long)sh.stat_blocks_reused,
         (unsigned long long)c.blocks, (unsigned long long)c.live,
@@ -881,22 +925,55 @@ void heap_stat_trajectory(const Shared& sh) {
         (unsigned long long)c.free_cells,
         (unsigned long long)c.nested_live.cells,
         (unsigned long long)c.nested_free.cells,
-        (unsigned long long)c.est_bytes, heap_stat_peak_rss_mb());
+        (unsigned long long)c.est_bytes,
+        (unsigned long long)c.free_sizes,
+        (unsigned long long)ms.ctrl, (unsigned long long)ms.ctrl_vals,
+        (unsigned long long)ms.envs, (unsigned long long)ms.env_vars,
+        (unsigned long long)ms.env_nested,
+        (unsigned long long)ms.constructed,
+        (unsigned long long)ms.exc_objects,
+        (unsigned long long)ptr_meta_table_size(),
+        heap_stat_peak_rss_mb());
+    std::vector<std::pair<const Type*, HeapTypeRow>> rows(live_by.begin(),
+                                                          live_by.end());
+    std::sort(rows.begin(), rows.end(),
+              [](const std::pair<const Type*, HeapTypeRow>& a,
+                 const std::pair<const Type*, HeapTypeRow>& b) {
+        const std::uint64_t ta = a.second.cells + a.second.nested;
+        const std::uint64_t tb = b.second.cells + b.second.nested;
+        if (ta != tb) return ta > tb;
+        return a.second.blocks > b.second.blocks;
+    });
+    if (rows.size() > 5) rows.resize(5);
+    for (const auto& row : rows) {
+        std::string t = row.first ? render_type(*row.first)
+                                  : std::string("<untyped>");
+        if (t.size() > 90) { t.resize(87); t += "..."; }
+        std::fprintf(stderr,
+            "[heap-stat]   traj %10llu cells %10llu nested %8llu blocks  %s\n",
+            (unsigned long long)row.second.cells,
+            (unsigned long long)row.second.nested,
+            (unsigned long long)row.second.blocks, t.c_str());
+    }
 }
 
 // CPPLET_HEAP_STATS bookkeeping for one allocation into heap slot `idx`
-// (called by `alloc_block` only with the knob on).
-void Shared::note_alloc(std::size_t idx, TypePtr pointee, std::size_t n,
+// (called by `alloc_block` only with the knob on). True = a trajectory
+// line is due; `alloc_block` prints it with its Machine's stacks.
+bool Shared::note_alloc(std::size_t idx, TypePtr pointee, std::size_t n,
                         bool reused) {
     if (heap_pointee.size() <= idx) heap_pointee.resize(idx + 1);
     heap_pointee[idx] = pointee;
     stat_blocks_allocated += 1;
     if (reused) stat_blocks_reused += 1;
     stat_cells_allocated += n;
-    if (stat_cells_allocated >= stat_next_pow2) {
-        while (stat_next_pow2 <= stat_cells_allocated) stat_next_pow2 *= 2;
-        heap_stat_trajectory(*this);
-    }
+    if (stat_cells_allocated < stat_next_pow2) return false;
+    constexpr std::uint64_t kLinearStep = std::uint64_t(1) << 24;
+    while (stat_next_pow2 <= stat_cells_allocated)
+        stat_next_pow2 = stat_next_pow2 < kLinearStep
+                             ? stat_next_pow2 * 2
+                             : stat_next_pow2 + kLinearStep;
+    return true;
 }
 
 class Scheduler;   // forward decl — Machine carries a back-pointer
@@ -1071,6 +1148,10 @@ public:
 private:
     std::vector<Env> envs_;
     std::vector<Ctrl> ctrl_;
+    // #2116 — the next `envs_` / `ctrl_` sizes that print a
+    // CPPLET_HEAP_STATS trajectory line (`enter_function`).
+    std::size_t stat_envs_next_ = 4096;
+    std::size_t stat_ctrl_next_ = 65536;
     std::unique_ptr<Shared> shared_owned_;   // entry machine only
     Shared* shared_ = nullptr;               // pointed at the live shared state
     Scheduler* sched_ = nullptr;             // multi-thread driver (or null)
@@ -2518,6 +2599,55 @@ private:
         act.node = is_entry ? nullptr : g_step_node;  // #980 — call-site, for a backtrace
         push(act);
         push(xs(fn.body.get()));
+        // #2116 — CPPLET_HEAP_STATS: a trajectory line each time this
+        // Machine's activation or control stack doubles past 4096 /
+        // 65536 entries (a runaway recursion never touches the heap).
+        if (heap_stats_enabled()
+            && (envs_.size() >= stat_envs_next_
+                || ctrl_.size() >= stat_ctrl_next_)) {
+            while (stat_envs_next_ <= envs_.size()) stat_envs_next_ *= 2;
+            while (stat_ctrl_next_ <= ctrl_.size()) stat_ctrl_next_ *= 2;
+            heap_stat_trajectory(*shared_, machine_stat(), "depth");
+            heap_stat_frames();
+        }
+    }
+    // #2116 — with a `depth` trajectory line: the innermost activations
+    // (callee names, innermost first) and the five functions holding
+    // the most activations on this Machine's stack — a runaway
+    // recursion names its own cycle here.
+    void heap_stat_frames() const {
+        std::string inner;
+        std::unordered_map<const Function*, std::uint64_t> by_fn;
+        int shown = 0;
+        for (auto it = ctrl_.rbegin(); it != ctrl_.rend(); ++it) {
+            if (it->tag != Ctrl::FActivation || !it->callee) continue;
+            ++by_fn[it->callee];
+            if (shown < 12) {
+                if (shown) inner += " <- ";
+                if (it->callee->owning_class) {
+                    inner += std::string(it->callee->owning_class->name);
+                    inner += "::";
+                }
+                inner += std::string(it->callee->name);
+                ++shown;
+            }
+        }
+        std::fprintf(stderr, "[heap-stat]   frames %s\n", inner.c_str());
+        std::vector<std::pair<const Function*, std::uint64_t>> rows(
+            by_fn.begin(), by_fn.end());
+        std::sort(rows.begin(), rows.end(),
+                  [](const std::pair<const Function*, std::uint64_t>& a,
+                     const std::pair<const Function*, std::uint64_t>& b) {
+            return a.second > b.second;
+        });
+        if (rows.size() > 5) rows.resize(5);
+        for (const auto& r : rows)
+            std::fprintf(stderr, "[heap-stat]   activations %10llu  %s%s%.*s\n",
+                (unsigned long long)r.second,
+                r.first->owning_class
+                    ? std::string(r.first->owning_class->name).c_str() : "",
+                r.first->owning_class ? "::" : "",
+                (int)r.first->name.size(), r.first->name.data());
     }
 
     // --- args helpers for direct calls ---
@@ -2877,7 +3007,9 @@ private:
             Value* base = blk.data();
             shared_->heap_index[base] = idx;
             shared_->block_extent[base] = n;   // #452 — re-register on reuse
-            if (heap_stats_enabled()) shared_->note_alloc(idx, pointee, n, true);
+            if (heap_stats_enabled()
+                && shared_->note_alloc(idx, pointee, n, true))
+                heap_stat_trajectory(*shared_, machine_stat(), "cells");
             return base;
         }
         auto block = std::make_unique<std::vector<Value>>();
@@ -2888,9 +3020,35 @@ private:
         shared_->heap.push_back(std::move(block));
         shared_->heap_index[base] = shared_->heap.size() - 1;
         shared_->block_extent[base] = n;
-        if (heap_stats_enabled())
-            shared_->note_alloc(shared_->heap.size() - 1, pointee, n, false);
+        if (heap_stats_enabled()
+            && shared_->note_alloc(shared_->heap.size() - 1, pointee, n,
+                                   false))
+            heap_stat_trajectory(*shared_, machine_stat(), "cells");
         return base;
+    }
+    // #2116 — this Machine's stacks for the CPPLET_HEAP_STATS trajectory
+    // (`MachineStat`); walked only when a trajectory line is due.
+    MachineStat machine_stat() const {
+        MachineStat ms;
+        ms.ctrl = ctrl_.size();
+        HeapNested nn;
+        for (const Ctrl& c : ctrl_) {
+            ms.ctrl_vals += 1 + c.args.size();
+            heap_count_nested(c.held, nn);
+            for (const Value& v : c.args) heap_count_nested(v, nn);
+        }
+        ms.ctrl_vals += nn.cells;
+        ms.envs = envs_.size();
+        HeapNested en;
+        for (const Env& e : envs_) {
+            ms.env_vars += e.vars.size();
+            ms.constructed += e.constructed.size();
+            for (const auto& kv : e.vars) heap_count_nested(kv.second, en);
+        }
+        ms.env_nested = en.cells;
+        for (const auto& eo : exception_objects_)
+            if (eo) ++ms.exc_objects;
+        return ms;
     }
     // Issue #451 — return a `delete`d block to the free list. `base`
     // that isn't a block base (a stack address, an interior pointer, a

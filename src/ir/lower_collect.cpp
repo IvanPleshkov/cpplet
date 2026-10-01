@@ -5908,12 +5908,37 @@ void Lowerer::lower_member_initializers() {
     }
 }
 
+namespace {
+// #2116 — does the subtree hold a `Return`? (A closure body is its own
+// Function, so a destructor's IR body never nests another function's.)
+bool ir_subtree_has_return(const IrNode* n) {
+    if (!n) return false;
+    if (n->kind == IrKind::Return) return true;
+    for (const auto& c : n->children)
+        if (ir_subtree_has_return(c.get())) return true;
+    return false;
+}
+}  // namespace
+
 // Walk every dtor body and append `Call(member_dtor, &this->field)`
 // for each class-typed field, in reverse declaration order. Runs
 // after `lower_bodies` so user-written code (including any
 // already-injected scope-exit dtor calls for the dtor's own locals)
 // sits ahead of the member-destruction tail. Reverse order matches
 // the C++ rule from [class.dtor].
+//
+// #2116 — [class.dtor]/13: the members and bases are destroyed after
+// the body however the body ends, and a `return;` in the body is one
+// way to end it. Appended as trailing STATEMENTS, the tail was skipped
+// by an early return — `InstanceRegistry::~InstanceRegistry() { if
+// (!keydbg::enabled()) return; … }` (instantiate.cpp) never destroyed
+// its registry under self-interpretation, every Instance and every
+// instance tree leaked. A body that holds a `Return` is therefore
+// wrapped: `Block { <body> ; cleanup: <tail> }` — a Block's cleanup
+// runs on every exit (ir.h), after the body's own scopes have run
+// theirs, which is the standard's order. So is a body whose top-level
+// Block owns automatic objects (below). Any other body keeps the
+// trailing statements (the same order, the same IR as before).
 void Lowerer::append_member_destruction_to_dtors() {
     for (const auto& fn : module_->functions) {
         if (!fn || !fn->is_destructor) continue;
@@ -5924,6 +5949,14 @@ void Lowerer::append_member_destruction_to_dtors() {
                                  ? nullptr
                                  : fn->params.front().get();
         if (!this_var) continue;
+        // The body's own TOP-LEVEL automatic objects are its Block's
+        // `cleanup`, which runs when that Block exits — AFTER trailing
+        // statements, so a trailing tail destroyed the members FIRST
+        // (`~C() { std::lock_guard g(mu_); }` would unlock a destroyed
+        // `mu_`). Such a body is wrapped too.
+        const bool early_exit = ir_subtree_has_return(fn->body.get())
+                                || !fn->body->cleanup.empty();
+        const std::size_t tail_begin = fn->body->children.size();
         // Walk the class's OWN fields (not inherited ones — those
         // get destroyed transitively by the base dtor calls
         // appended below). Reverse declaration order per
@@ -5969,6 +6002,21 @@ void Lowerer::append_member_destruction_to_dtors() {
             if (!base_dtor) continue;
             fn->body->children.push_back(
                 emit_base_dtor_call(this_var, cls, base, base_dtor));
+        }
+        if (early_exit && fn->body->children.size() > tail_begin) {
+            const Node* src = cls->ast_back ? cls->ast_back
+                                            : this_var->ast_back;
+            if (!src) continue;
+            auto outer = make_node(IrKind::Block, *src);
+            for (std::size_t k = tail_begin;
+                 k < fn->body->children.size(); ++k) {
+                if (fn->body->children[k])
+                    outer->cleanup.push_back(
+                        std::move(fn->body->children[k]));
+            }
+            fn->body->children.resize(tail_begin);
+            outer->children.push_back(std::move(fn->body));
+            fn->body = std::move(outer);
         }
     }
 }

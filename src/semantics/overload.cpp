@@ -9171,8 +9171,13 @@ void resolve_operator(SymbolTable& st,
     };
     // The best built-in arithmetic candidate's per-operand ranks, in the
     // written order, or empty when one is not provable (see above).
+    // `with_enum_family` adds the [over.built]/16 `operator@(T, T)` of an
+    // enumeration T — a candidate of the equality / relational operators
+    // only; an arithmetic or bitwise operator's built-in candidates are
+    // the promoted-arithmetic ones of /13–/14 alone (#2116).
     auto builtin_operand_ranks =
-            [&](const std::vector<const RewriteCand*>& user_cands)
+            [&](const std::vector<const RewriteCand*>& user_cands,
+                bool with_enum_family)
             -> std::vector<std::vector<int>> {
         // Static-lifetime synthesised types, as `size_t_builtin_node`.
         auto mk = [](KeywordId k, std::uint8_t mods) -> const Node* {
@@ -9235,6 +9240,7 @@ void resolve_operator(SymbolTable& st,
         // an operand reaches none of them.
         auto rank_family = [&](const std::vector<const Node*>& targets,
                                bool with_via_class) -> std::vector<int> {
+            // `with_via_class` marks the promoted-arithmetic family.
             std::vector<int> out;
             for (const Node* a : args) {
                 if (!a) return {};
@@ -9257,6 +9263,26 @@ void resolve_operator(SymbolTable& st,
                 };
                 probe(targets);
                 if (is_cls && with_via_class) probe(via_class);
+                // #2116 — [conv.prom]/3-/4: an UNSCOPED enumeration
+                // operand promotes to an integral type (its promoted
+                // underlying type), which is one of the promoted
+                // arithmetic targets — so its best conversion into this
+                // family is a promotion, whatever spelling the enum's
+                // type has here. A scoped enumeration has no implicit
+                // conversion at all (/16's `operator@(T, T)` is its only
+                // built-in reading).
+                if (with_via_class && !is_cls
+                    && (best == kRankIncompat || best > kRankPromotion)
+                    && operand_is_enum_typed(*a, st, scope, &registry)) {
+                    const Declaration* ed =
+                        enum_decl_of_type_node(t, true, st, scope);
+                    if (ed && ed->ast_node
+                        && ed->ast_node->kind == NodeKind::EnumDecl
+                        && ed->ast_node->keyword_id != KeywordId::Class
+                        && ed->ast_node->keyword_id != KeywordId::Struct) {
+                        best = kRankPromotion;
+                    }
+                }
                 operand_type_memo_invalidate();
                 if (best == kRankIncompat) return {};
                 // A class operand's conversion is user-defined whatever
@@ -9272,6 +9298,7 @@ void resolve_operator(SymbolTable& st,
         std::vector<int> arith = rank_family(promoted, true);
         if (!arith.empty()) fams.push_back(std::move(arith));
         // [over.built]/16: `operator@(T, T)`, one enumeration T for BOTH.
+        if (!with_enum_family) enum_targets.clear();
         for (const Node* et : enum_targets) {
             // [over.match.oper]/3.3.4: the built-in `operator@(T, T)` is
             // NOT a candidate when a non-member candidate or rewritten
@@ -9440,7 +9467,7 @@ void resolve_operator(SymbolTable& st,
             user_cands.push_back(&in_order);
             user_cands.push_back(&reversed);
             const std::vector<std::vector<int>> fams =
-                builtin_operand_ranks(user_cands);
+                builtin_operand_ranks(user_cands, /*with_enum_family=*/true);
             for (const std::vector<int>& bi : fams) {
                 if (compare_ranks(win_ranks, bi) <= 0) builtin_wins = true;
             }
@@ -9474,12 +9501,83 @@ void resolve_operator(SymbolTable& st,
         return true;
     };
 
+    // #2116 — [over.match.oper]/3 + [over.match.best]/2.1: the IN-ORDER
+    // user candidate (the non-rewritten set above) competes with the
+    // built-in candidates of [over.built] exactly as a rewritten one
+    // does below, and the built-in operator is the best viable function
+    // when its conversion sequences are STRICTLY better. Before, only
+    // `try_rewritten` asked: an in-order user candidate won whatever it
+    // cost — `a.kind == b` over two enumerators of `MP::Kind` picked
+    // `operator==(MP, MP::Kind)` through MP's converting constructor (a
+    // user-defined conversion against the built-in `Kind == Kind`'s
+    // exact match), so that operator's own body `return a.kind == b;`
+    // called itself without end (src/semantics/value_category.h's
+    // `MemberProof` under self-interpretation: the #2116 runaway). A tie
+    // or a mixed comparison keeps the user candidate (as before); an
+    // exact match on every operand cannot be beaten and skips the probe.
+    auto builtin_beats_in_order = [&](const PickResult& p) -> bool {
+        if (args.size() != 2 || !args[0] || !args[1]) return false;
+        const PunctuatorId pid = op_node.punct_id;
+        const bool cmp = pid == PunctuatorId::Equal
+            || pid == PunctuatorId::NotEqual || pid == PunctuatorId::Less
+            || pid == PunctuatorId::Greater || pid == PunctuatorId::LessEqual
+            || pid == PunctuatorId::GreaterEqual;
+        const bool arith = pid == PunctuatorId::Plus
+            || pid == PunctuatorId::Minus || pid == PunctuatorId::Star
+            || pid == PunctuatorId::Slash || pid == PunctuatorId::Percent
+            || pid == PunctuatorId::Amp || pid == PunctuatorId::Pipe
+            || pid == PunctuatorId::Caret || pid == PunctuatorId::LeftShift
+            || pid == PunctuatorId::RightShift;
+        if (!cmp && !arith) return false;
+        RewriteCand rc;   // the in-order pick, in the shape the probe reads
+        rc.pick.concrete = p.concrete;   // all the probe reads of a pick
+        if (p.concrete) {
+            rc.found = true;
+            if (rank_args_vec(*p.concrete, args, st, scope, &rc.ranks)
+                    == kRankIncompat) {
+                rc.ranks.clear();
+            }
+        } else if (p.template_decl) {
+            rc.found = true;
+            SubstitutionMap mapping;
+            SubstitutionPackMap pack_mapping;
+            std::vector<NodePtr> storage;
+            if (rank_template_candidate(*p.template_decl, args, st, scope,
+                                        nullptr, mapping, pack_mapping,
+                                        storage, &rc.ranks)
+                    == kRankIncompat) {
+                rc.ranks.clear();
+            }
+        }
+        operand_type_memo_invalidate();
+        if (rc.ranks.size() != 2) return false;
+        if (rc.ranks[0] == kRankExact && rc.ranks[1] == kRankExact) {
+            return false;
+        }
+        const std::vector<const RewriteCand*> user_cands = {&rc};
+        const std::vector<std::vector<int>> fams =
+            builtin_operand_ranks(user_cands, cmp);
+        for (const std::vector<int>& bi : fams) {
+            if (compare_ranks(rc.ranks, bi) < 0) return true;
+        }
+        return false;
+    };
+
     if (functions.empty()) {
         try_rewritten();
         return;
     }
     PickResult pick = pick_best(functions, args, st, scope, nullptr, &registry);
     operand_type_memo_invalidate();
+    if ((pick.concrete || pick.template_decl) && builtin_beats_in_order(pick)) {
+        // The built-in operator: no user candidate on the node.
+        op_node.resolved_decl = nullptr;
+        op_node.is_rewritten_eq = false;
+        op_node.is_rewritten_spaceship = false;
+        op_node.is_reversed_operands = false;
+        op_node.rewritten_zero_cmp = nullptr;
+        return;
+    }
     const Declaration* main_picked =
         materialise_pick(pick, st, registry, diagnostics);
     operand_type_memo_invalidate();

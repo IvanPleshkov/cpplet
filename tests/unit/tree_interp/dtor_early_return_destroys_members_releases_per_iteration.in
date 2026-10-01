@@ -1,0 +1,90 @@
+// #2116 — [class.dtor]/13: after the destructor's BODY (however it ends —
+// `return;` included) and the body's own automatic objects, the members
+// are destroyed in reverse declaration order, then the direct bases.
+// cpplet appended that member / base destruction as trailing statements
+// of the body, so an early `return;` skipped it: cpplet's own
+// `InstanceRegistry::~InstanceRegistry() { if (!keydbg::enabled())
+// return; … }` (src/semantics/instantiate.cpp) leaked every Instance and
+// instance tree under self-interpretation. Each check runs in a loop, so
+// a skipped release leaves `live` above zero per iteration.
+int live = 0;
+int seq[16];
+int nseq = 0;
+void note(int v) { if (nseq < 16) seq[nseq++] = v; }
+
+struct Owner {
+    int tag;
+    int* p;
+    Owner(int t = 0) : tag(t), p(new int[4]) { ++live; }
+    ~Owner() { delete[] p; --live; note(tag); }
+};
+bool quiet() { return true; }
+
+struct Early {                       // out-of-line dtor, early return
+    Owner a{1};
+    Owner b{2};
+    ~Early();
+};
+Early::~Early() {
+    if (quiet()) return;
+    live += 1000;
+}
+
+struct InClass {                     // in-class dtor, return from a loop with a local
+    Owner m{3};
+    Owner arr[2] = {Owner(4), Owner(5)};
+    ~InClass() {
+        for (int i = 0; i < 3; ++i) {
+            Owner local(9);
+            if (i == 1) return;      // `local` (9) first, then arr[1], arr[0], m
+        }
+        live += 1000;
+    }
+};
+
+struct Base { Owner bm{6}; virtual ~Base() { if (quiet()) return; live += 1000; } };
+struct Derived : Base {
+    Owner dm{7};
+    ~Derived() override { if (quiet()) return; live += 1000; }
+};
+
+struct LocalFirst {                 // no return: the body's top-level local still goes first
+    Owner m{1};
+    ~LocalFirst() { Owner local(9); }
+};
+
+template<class T> struct Box {
+    T v;
+    Owner o{8};
+    ~Box() { if (quiet()) return; live += 1000; }
+};
+
+int main() {
+    for (int i = 0; i < 3; ++i) { Early e; }
+    if (live != 0) return 50;                    // 50: Early's members released
+    nseq = 0;
+    { Early e; }
+    if (nseq != 2 || seq[0] != 2 || seq[1] != 1) return 51;   // 51: reverse declaration order
+    for (int i = 0; i < 3; ++i) { InClass c; }
+    if (live != 0) return 52;                    // 52: InClass's members + array released
+    nseq = 0;
+    { InClass c; }
+    // local(9) of round 0, local(9) of round 1 (destroyed by the return), then arr[1], arr[0], m
+    if (nseq != 5) return 53;                    // 53: five destructions
+    if (seq[0] != 9 || seq[1] != 9) return 54;   // 54: the body's locals first
+    if (seq[2] != 5 || seq[3] != 4 || seq[4] != 3) return 55;  // 55: then members, reverse order
+    for (int i = 0; i < 3; ++i) { Base* p = new Derived; delete p; }
+    if (live != 0) return 56;                    // 56: derived member + base member through delete
+    nseq = 0;
+    { Derived d; }
+    if (nseq != 2 || seq[0] != 7 || seq[1] != 6) return 57;   // 57: derived member, then the base
+    for (int i = 0; i < 3; ++i) { Box<int> b; }
+    if (live != 0) return 58;                    // 58: class-template instance
+    for (int i = 0; i < 3; ++i) { Box<Owner> b; }
+    if (live != 0) return 59;                    // 59: a member of the template parameter type too
+    nseq = 0;
+    for (int i = 0; i < 3; ++i) { LocalFirst lf; }
+    if (live != 0) return 60;                    // 60: LocalFirst released
+    if (nseq != 6 || seq[0] != 9 || seq[1] != 1) return 61;   // 61: local (9), then member (1)
+    return 42;
+}

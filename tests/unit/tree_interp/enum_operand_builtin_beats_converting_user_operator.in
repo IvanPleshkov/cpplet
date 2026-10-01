@@ -1,0 +1,78 @@
+// #2116 — [over.match.oper]/3 + [over.match.best]/2.1: the built-in
+// candidates of [over.built] compete with the user-declared operators
+// that lookup finds for the IN-ORDER operator expression, and win when
+// their conversion sequences are strictly better. A user operator
+// reachable only through a CONVERTING CONSTRUCTOR (a user-defined
+// conversion) must lose to the built-in `Kind == Kind` (exact match).
+// Before the fix cpplet took the in-order user candidate whatever it
+// cost: in cpplet's own src/semantics/value_category.h `MemberProof`'s
+// `operator==(MemberProof, Kind)` body `return a.kind == b;` called
+// itself without end — the #2116 runaway (cpplet under cpplet, ~10 GB/min
+// of activation frames in resolve_overloads). Here the user operators
+// return a sentinel instead of recursing, so a wrong pick fails a check.
+int user_calls = 0;
+
+struct MP {
+    enum Kind : unsigned char { Unknown, A, B };
+    Kind kind = Unknown;
+    int hops = 0;
+    constexpr MP(Kind k = Unknown, int h = 0) : kind(k), hops(h) {}
+};
+bool operator==(MP, MP::Kind) { ++user_calls; return false; }
+bool operator!=(MP, MP::Kind) { ++user_calls; return false; }
+bool operator<(MP, MP::Kind) { ++user_calls; return false; }
+bool operator>=(MP, MP::Kind) { ++user_calls; return false; }
+bool operator==(MP, long) { ++user_calls; return false; }
+int operator+(MP, int) { ++user_calls; return 1000; }
+
+enum Flags { F1 = 1, F2 = 2 };
+struct FS { int v; FS(Flags f) : v(f) {} };
+FS operator|(FS, FS) { ++user_calls; return FS(F1); }
+
+enum class Sc { a, b };
+struct W { Sc s; W(Sc v) : s(v) {} };
+bool operator==(W, Sc) { ++user_calls; return false; }
+
+// A class operand converting to int: the built-in `int + int` / `int ==
+// int` (user-defined conversion, exact) beats a user operator needing a
+// user-defined conversion AND a floating conversion.
+struct S2 { operator int() const { return 5; } };
+struct Q2 { Q2(S2) {} };
+int operator+(Q2, double) { ++user_calls; return 1000; }
+bool operator==(Q2, double) { ++user_calls; return false; }
+
+// A user operator that IS the best viable function stays picked.
+enum Color { Red, Green };
+bool operator==(Color, int) { ++user_calls; return true; }   // exact, exact
+enum Shade { Light, Dark };
+bool operator==(Shade, Shade) { ++user_calls; return true; } // same list: built-in excluded
+
+int main() {
+    MP p(MP::A);
+    MP::Kind k = MP::A;
+    if (!(p.kind == MP::A)) return 50;           // 50: member enum == enumerator
+    if (!(k == MP::A)) return 51;                // 51: named enum == enumerator
+    if (!(k != MP::B)) return 52;                // 52: !=
+    if (!(k < MP::B)) return 53;                 // 53: <
+    if (k >= MP::B) return 54;                   // 54: >=
+    if (!(k == 1)) return 55;                    // 55: `operator==(MP, long)` loses to int == int
+    Sc s = Sc::b;
+    if (!(s == Sc::b)) return 56;                // 56: scoped enum == enumerator
+    S2 s2;
+    if (s2 + 1 != 6) return 57;                  // 57: S2 + int is int + int
+    if (!(s2 == 5)) return 58;                   // 58: S2 == int is int == int
+    if (k + 1 != 2) return 59;                   // 59: unscoped enum + int is int + int (promotion)
+    if ((F1 | F2) != 3) return 60;               // 60: Flags | Flags is int | int
+    if (sizeof(F1 | F2) != sizeof(int)) return 61;  // 61: ... of type int
+    if (user_calls != 0) return 62;              // 62: no user operator above ran
+    // The user operator a class operand selects is unchanged.
+    if (p == MP::A) return 63;                   // 63: MP == Kind is the user operator (sentinel false)
+    if (user_calls != 1) return 64;              // 64: ... and it ran once
+    Color c = Green;
+    if (!(c == 7)) return 65;                    // 65: user (Color, int) exact beats the built-in
+    if (user_calls != 2) return 66;              // 66: ... and it ran
+    Shade sh = Dark;
+    if (!(sh == Light)) return 67;               // 67: user (Shade, Shade) replaces the built-in
+    if (user_calls != 3) return 68;              // 68: ... and it ran
+    return 42;
+}
