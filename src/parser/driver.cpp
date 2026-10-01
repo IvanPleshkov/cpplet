@@ -728,6 +728,18 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                 // …), keep the cursor near `i` so we can re-fire.
                 // Otherwise the firing is "monotone": advance past it
                 // to avoid re-scanning consumed positions.
+                //
+                // The pull-back is `lookforward` ALIVE siblings, never
+                // raw `i - lookforward` (#2048 mechanism 19): a rule
+                // peeks with alive offsets, so the earliest start that
+                // can see position `i` sits F alive steps back — the
+                // same `walk_back_alive` the cross-rule `propagate`
+                // above uses. A raw rewind lands short whenever an
+                // earlier firing left tombstones in between: after
+                // `a.b.c` folded (four tombstones) and `x + 1` folded,
+                // `a.b.c > x + 1 && y` restarted PAST `a.b.c`, so `&&`
+                // folded before `>` — `a.b.c > ((x + 1) && y)`, whose
+                // right side no longer short-circuits.
                 const bool re_match = (new_kind_idx < kind_count_
                                        && d.pos[0].kind_accept[new_kind_idx]);
                 // In MINI-SCAN we're processing a dirty window that
@@ -737,14 +749,15 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                 if (ctx.scan_pos[ri] > i) {
                     if (re_match) {
                         const std::size_t floor =
-                            (i > r_lookfwd) ? i - r_lookfwd : 0;
+                            rules::walk_back_alive(node, i, r_lookfwd);
                         ctx.dirty_windows[ri].push_back({
                             static_cast<std::uint32_t>(floor),
                             static_cast<std::uint32_t>(i + fc)});
                     }
                 } else {
                     if (re_match) {
-                        ctx.scan_pos[ri] = (i > r_lookfwd) ? i - r_lookfwd : 0;
+                        ctx.scan_pos[ri] =
+                            rules::walk_back_alive(node, i, r_lookfwd);
                     } else {
                         ctx.scan_pos[ri] = i + 1;
                     }
@@ -773,7 +786,8 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             if (restart_to >= ri) {
                 const std::size_t old_i = i;
                 if (r_bounded) {
-                    i = (i > r_lookfwd) ? i - r_lookfwd : 0;
+                    // Alive steps, as above (#2048 mechanism 19).
+                    i = rules::walk_back_alive(node, i, r_lookfwd);
                 } else {
                     i = 0;
                 }

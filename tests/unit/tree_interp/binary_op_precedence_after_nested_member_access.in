@@ -1,0 +1,52 @@
+// #2048 mechanism 19 — `n.children.size() > then_i + 1 && n.children[then_i + 1]`
+// (src/ir/lower_stmt.cpp, Lowerer::lower_if) parsed as
+// `size() > ((then_i + 1) && bool(children[then_i + 1]))`: after a
+// two-level member access (`a.b.c`, `a.b->c`) folded, the tombstones it
+// left made the parser driver's rewind after the `b + 1` fold (raw
+// `i - lookforward`) land PAST the left operand, so `&&` folded before
+// `>` and the short circuit read an element past the end. No std.
+struct P {
+    int* p;
+    explicit operator bool() const { return p != nullptr; }
+};
+struct L {
+    P d[3];
+    int n;
+    int size() const { return n; }
+    const P& operator[](int i) const { return d[i]; }
+};
+struct N { L children; int k; N* self; };
+static int reads = 0;
+struct Probe {
+    int v;
+    bool hit() const { ++reads; return v != 0; }
+};
+int lower_if(const N& n, int then_i) {
+    // The real shape: must short-circuit (2 > 2 is false).
+    if (n.children.size() > then_i + 1 && n.children[then_i + 1]) return 1;
+    return 0;
+}
+int main() {
+    N n{};
+    n.children.n = 2;
+    n.self = &n;
+    int b = 1;
+    int z = 0;
+    Probe pr{1};
+    if (lower_if(n, 1) != 0) return 50;
+    // value checks: wrong grouping `x > ((b + 1) && z == 0)` is `2 > 1` == true
+    if (n.children.n > b + 1 && z == 0) return 51;
+    if (n.self->k + 2 > b + 1 && z == 0) return 52;
+    if (n.self->children.n > b + 1 || z != 0) return 53;
+    if (n.children.n < b - 1 && z == 0) return 54;
+    bool r = n.self->children.n > b * 2 && pr.hit();
+    if (r) return 55;
+    if (reads != 0) return 56;          // the && must short-circuit
+    // a true chain still evaluates both sides once
+    if (!(n.children.n > b - 1 && pr.hit())) return 57;
+    if (reads != 1) return 58;
+    // a three-level access on the left, an arithmetic right operand
+    int t = n.self->self->children.n >= b + 1 && z == 0;
+    if (t != 1) return 59;
+    return 42;
+}

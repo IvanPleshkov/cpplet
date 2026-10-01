@@ -184,8 +184,10 @@ public:
     // How far past the pivot this rule peeks during a match attempt.
     // Used by the driver's level-local monotone scan-frontier
     // optimisation: after a firing at position `k`, no rule with
-    // `lookforward() == F` can newly match at any position `p < k - F`
-    // (its input window can't reach `k`). The driver advances its
+    // `lookforward() == F` can newly match at any position more than F
+    // ALIVE siblings before `k` (its input window can't reach `k`;
+    // tombstones in between do not count — the driver pulls back with
+    // `walk_back_alive`, #2048 mechanism 19). The driver advances its
     // scan-start cursor accordingly so re-scanning a 100K-child flat
     // parent after each compound firing stays linear instead of O(N²).
     //
@@ -193,7 +195,7 @@ public:
     // matching close token / comma / etc." — the driver treats this
     // as unbounded and re-scans the rule from position 0 every time.
     // Rules with a static, bounded peek window should override with a
-    // small constant (e.g. binary-op = 2, var-decl = 4).
+    // small constant (e.g. binary-op = 5, member-access = 4).
     virtual std::size_t lookforward() const {
         return static_cast<std::size_t>(-1);
     }
