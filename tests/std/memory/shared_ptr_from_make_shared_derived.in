@@ -1,0 +1,39 @@
+// #2067 round 2 — copy-initialising a `shared_ptr<B>` / `shared_ptr<const
+// B>` from a `make_shared` prvalue of ANOTHER instance. std/memory's
+// shared_ptr has no converting constructor from `shared_ptr<Y>` yet; its
+// only constructor template mentioning `shared_ptr<U>` is the TWO-
+// parameter aliasing ctor `shared_ptr(const shared_ptr<U>&,
+// element_type*)`, which a one-argument copy-initialisation can never
+// call. Round 1's "no viable constructor" diagnostic counted it as a
+// candidate (it looked at the first parameter only) and rejected these
+// VALID programs; the diagnostic now asks the selector's own candidate
+// set (`ctor_templates_callable_with(cls, 1)`), and these keep working.
+#include <memory>
+
+int dtors = 0;
+struct B { virtual ~B() { ++dtors; } virtual int id() const { return 1; } };
+struct D : B { int id() const override { return 2; } };
+
+int main() {
+    {
+        std::shared_ptr<B> sb = std::make_shared<D>();
+        if (!sb || sb->id() != 2) return 50;   // 50: points at the D
+        if (sb.use_count() != 1) return 51;    // 51: one owner
+        if (dtors != 0) return 52;             // 52: nothing destroyed yet
+    }
+    if (dtors != 1) return 53;                 // 53: the D destroyed once
+    {
+        std::shared_ptr<const B> cb = std::make_shared<B>();
+        if (!cb || cb->id() != 1) return 54;   // 54: points at the B
+        if (cb.use_count() != 1) return 55;    // 55: one owner
+    }
+    if (dtors != 2) return 56;                 // 56: the B destroyed once
+    {
+        std::shared_ptr<B> s2 = std::make_shared<D>();
+        std::shared_ptr<B> s3 = s2;            // same-type copy
+        if (s2.use_count() != 2) return 57;    // 57: two owners
+        if (s3->id() != 2) return 58;          // 58: same object
+    }
+    if (dtors != 3) return 59;                 // 59: destroyed once more
+    return 42;
+}

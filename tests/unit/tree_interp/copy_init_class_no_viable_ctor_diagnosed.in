@@ -1,0 +1,26 @@
+// #2067 — copy-initialisation of a class template instance from ANOTHER
+// instance of the same template, whose converting constructor template
+// is not viable, is ill-formed ([dcl.init]/17.6.3). It used to lower to
+// a bitwise copy of the source image into the destination slot (two
+// owners of one resource, a double destruction), silently. Both
+// declarations below are diagnosed; clang: "no viable conversion".
+struct B { virtual ~B() {} };
+struct D : B {};
+template<class T> struct P {
+    T* p;
+    explicit P(T* q) : p(q) {}
+    // An rvalue reference to a template-id is NOT a forwarding
+    // reference, and the constraint refuses base -> derived.
+    template<class U>
+        requires (__is_convertible_to(U*, T*))
+    P(P<U>&& o) : p(o.p) { o.p = nullptr; }
+    ~P() { delete p; }
+};
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+int main() {
+    P<D> pd(new D);
+    P<B> pb = pd;          // an lvalue: P(P<U>&&) is not viable
+    P<B> pb2(new B);
+    P<D> pd2 = mv(pb2);    // B* does not convert to D*
+    return pb.p && pd2.p ? 39 : 40;
+}

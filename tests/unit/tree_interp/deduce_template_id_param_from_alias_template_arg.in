@@ -1,0 +1,46 @@
+// #2067 — a parameter `UP<U, E>&&` deduces from an argument whose type
+// is spelled through an alias TEMPLATE whose target is a member typedef
+// (`rr_t<UP<D>&>&&` — the shape `std::move(x)`'s return type has,
+// `remove_reference_t<T>&&`). The one-level alias expander yields
+// `typename rr<…>::type`, not a template-id, so deduction failed: a
+// free function template was "call target unresolved", and a converting
+// move constructor template was never a candidate — the copy-init
+// `UP<B> b = mv(d);` stored `d`'s image bitwise (two owners, a double
+// delete, `d` still non-null).
+static int bd = 0, dd = 0;
+struct B { virtual ~B() { ++bd; } };
+struct D : B { ~D() override { ++dd; } };
+template<class T> struct del {
+    del() = default;
+    template<class U> del(const del<U>&) {}
+    void operator()(T* p) const { delete p; }
+};
+template<class T, class Dl = del<T>> struct UP {
+    T* p;
+    Dl d_{};
+    explicit UP(T* q) : p(q) {}
+    UP(UP&& u) : p(u.p) { u.p = nullptr; }
+    template<class U, class E>
+    UP(UP<U, E>&& u) : p(u.p), d_(static_cast<E&&>(u.d_)) { u.p = nullptr; }
+    ~UP() { if (p) d_(p); }
+    UP(const UP&) = delete;
+};
+template<class T> struct rr { using type = T; };
+template<class T> struct rr<T&> { using type = T; };
+template<class T> using rr_t = typename rr<T>::type;
+template<class T> rr_t<T>&& mv(T&& t) { return static_cast<rr_t<T>&&>(t); }
+
+template<class U, class E> int take(UP<U, E>&& u) { return u.p ? 7 : 0; }
+
+int main() {
+    {
+        UP<D> d(new D);
+        UP<B> b = mv(d);                 // the converting move ctor
+        if (d.p) return 50;
+        if (!b.p) return 51;
+    }
+    if (dd != 1 || bd != 1) return 52;   // destroyed exactly once
+    UP<D> e(new D);
+    if (take(mv(e)) != 7) return 53;     // a free function template
+    return 42;
+}

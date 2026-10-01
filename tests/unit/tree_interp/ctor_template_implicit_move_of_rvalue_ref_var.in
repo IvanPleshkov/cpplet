@@ -1,0 +1,67 @@
+// #2067 round 3 — [class.copy.elision]/3 (P1825, C++20): a variable
+// declared as an RVALUE REFERENCE to an object type is an implicitly
+// movable entity, so `return r;` with `r` a `W<D>&&` parameter (or a
+// local `W<D>&& q`) initialises a `W<B>` result through the converting
+// MOVE constructor template `W(W<U>&&)` — not a copy, not a bitwise
+// image. The return route only asked the implicit-move reader for a
+// Struct-typed operand, so the Reference-typed `r` reached the
+// selector as a plain NAME (an lvalue), `W(W<U>&&)` was refused, and
+// (a) the result was a bitwise image of `r` — two owners of one D —
+// and (b) the refusal was cached under the (class, argument-type) pair,
+// so a LATER valid `W<B> a = mv(d);` got no candidate at all.
+// The controls: a by-value parameter and a block local (already
+// implicitly movable), an explicit `mv(r)`, and a `throw r;` (the
+// exception object is MOVE-constructed from `r`).
+int dels = 0;
+struct B { virtual ~B() { ++dels; } };
+struct D : B {};
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+template<class T> struct W {
+  T* p;
+  explicit W(T* q) : p(q) {}
+  W(W&& o) : p(o.p) { o.p = nullptr; }
+  template<class U> W(W<U>&& o) : p(o.p) { o.p = nullptr; }
+  ~W() { delete p; }
+};
+W<B> by_rref_param(W<D>&& r) { return r; }
+W<B> by_rref_local(W<D>&& r) { W<D>&& q = mv(r); return q; }
+W<B> by_explicit_move(W<D>&& r) { return mv(r); }
+W<B> by_value_param(W<D> v) { return v; }
+W<B> by_block_local() { W<D> l(new D); return l; }
+void thrower(W<D>&& r) { throw r; }
+int main() {
+  {
+    // Defined BEFORE this point, the functions above must not change
+    // what this valid copy-initialisation gets.
+    W<D> d(new D);
+    W<B> a = mv(d);
+    if (d.p || !a.p) return 50;
+    W<D> e(new D);
+    W<B> b = by_rref_param(mv(e));
+    if (e.p || !b.p) return 51;
+    W<D> f(new D);
+    W<B> c = by_rref_local(mv(f));
+    if (f.p || !c.p) return 52;
+    W<D> g(new D);
+    W<B> h = by_explicit_move(mv(g));
+    if (g.p || !h.p) return 53;
+    W<B> i = by_value_param(W<D>(new D));
+    if (!i.p) return 54;
+    W<B> j = by_block_local();
+    if (!j.p) return 55;
+    W<D> k(new D);
+    int caught = 0;
+    try {
+      thrower(mv(k));
+    } catch (W<D>& x) {
+      if (k.p || !x.p) return 56;      // `throw r;` MOVED out of k
+      W<B> y = mv(x);
+      if (x.p || !y.p) return 57;
+      caught = 1;
+    }
+    if (!caught) return 58;
+    if (dels != 1) return 59;          // y's D only
+  }
+  if (dels != 7) return 60;            // a b c h i j + y: one delete each
+  return 42;
+}

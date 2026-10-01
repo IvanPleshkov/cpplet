@@ -2083,15 +2083,28 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
         //     #648's const veto, so a `const M` prvalue stays an
         //     lvalue-ranked operand and copies.
         //
-        // Anything else — a reference parameter, a conditional, a
-        // `static_cast<M&>(x)` — keeps `AsWritten` and copies, which is
-        // what [class.copy.elision]/3 says for an object the caller
+        // Anything else — an lvalue-reference parameter, a conditional,
+        // a `static_cast<M&>(x)` — keeps `AsWritten` and copies, which
+        // is what [class.copy.elision]/3 says for an object the caller
         // still owns.
+        //
+        // #2067 round 3 — the first source is asked for EVERY operand
+        // type, not only a `Struct`-typed one: an rvalue-REFERENCE
+        // variable (`W<B> f(W<D>&& r) { return r; }`, a local `W<D>&&
+        // q = …; return q;`) is an implicitly movable entity too
+        // (P1825), and its operand is Reference-typed. The gate read
+        // `expr->type->kind == Struct`, so `return_operand_category`'s
+        // own rvalue-reference arm was never asked, the operand reached
+        // the ctor-template selector as a plain NAME — an lvalue — and
+        // its `W(W<U>&&)` was refused (a silent bitwise image). The
+        // reader decides which names qualify (a `const S&&` or an
+        // lvalue-reference parameter still copies); this site only
+        // hands it the operand.
         InitCategory conv_cat = InitCategory::AsWritten;
-        if (ret_t && expr && expr->type
-            && expr->type->kind == TypeKind::Struct) {
+        if (ret_t && expr && expr->type) {
             conv_cat = return_operand_category(*expr);
-            if (conv_cat != InitCategory::Rvalue) {
+            if (conv_cat != InitCategory::Rvalue
+                && expr->type->kind == TypeKind::Struct) {
                 TypePtr promoted =
                     ctor_pick_arg_type(operand, expr->type,
                                        member_proof_of(expr.get()));
@@ -4648,12 +4661,136 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 // `ctor_pick_arg_type` just above already read — so the
                 // three routes now deduce from the same datum. `src`
                 // stays `n` for every location and diagnostic.
-                maybe_convert_arg_via_ctor(init, v_ptr->type, n,
-                                           /*bind_reference=*/false,
-                                           /*allow_class_arg=*/true,
-                                           ConvInit::Copy,
-                                           /*arg_ast=*/n.children[2].get(),
-                                           vd_cat);
+                const bool converted = maybe_convert_arg_via_ctor(
+                    init, v_ptr->type, n,
+                    /*bind_reference=*/false,
+                    /*allow_class_arg=*/true,
+                    ConvInit::Copy,
+                    /*arg_ast=*/n.children[2].get(),
+                    vd_cat);
+                // #2067 — the class half of #1977: copy-initialisation
+                // of `T` from a class `S` that is neither `T` nor
+                // derived from `T` ([dcl.init]/17.6.3) needs a
+                // user-defined conversion — a converting constructor of
+                // `T` (just tried, templates included) or a conversion
+                // function of `S` (`apply_user_conversion` above). When
+                // neither exists the program is ILL-FORMED, and the old
+                // lowering stored the `S` image bitwise in `T`'s slot:
+                // `std::unique_ptr<D> d2 = std::move(b);` (B* does not
+                // convert to D*) left two owners of one pointer and a
+                // double delete, SILENTLY. Loud now, at the declaration.
+                // Same one-sidedness as the non-class arm below: copy-
+                // initialisation only (a ParenExpr / InitList is not
+                // this route), and a derived → base pair is the slicing
+                // `slice_to_base_subobject` owns. Deliberately NARROW —
+                // diagnosed only where cpplet has provably examined the
+                // whole candidate set: two instances of ONE class
+                // template whose destination declares a constructor
+                // template taking an instance of its own template
+                // (`unique_ptr(unique_ptr<U, E>&&)`, `W(W<U>&&)`), none
+                // of which was viable (a failed constraint, an lvalue
+                // for `&&`). Everything else keeps the old store,
+                // because std/ itself still leans on it: a destination
+                // with no cross-instance ctor is an INCOMPLETE header
+                // today (std/optional has no `optional(optional<U>&&)`;
+                // the bitwise image of a same-layout instance reads back
+                // right), and two UNRELATED classes include std/list's
+                // own `operator==` / `<=>`, which copy-initialise a
+                // `__list_iterator<T>` from a const list's
+                // `__list_const_iterator<T>` (w101, to be filed). One
+                // registry identity (`Class::name`) under two `Class*`
+                // is ONE type (the #1024 decoy family), never diagnosed.
+                // The candidate set is the selector's own
+                // (`ctor_templates_callable_with(c, 1)` — the ctor
+                // templates a one-argument call can reach, every later
+                // parameter defaulted): `shared_ptr`'s two-parameter
+                // aliasing ctor `shared_ptr(const shared_ptr<U>&,
+                // element_type*)` is NOT one, so `shared_ptr<B> sb =
+                // make_shared<D>()` (no converting ctor in std/memory
+                // yet) keeps the old store (w101 review R1).
+                auto declares_cross_instance_ctor = [](const Class* c) {
+                    for (const Node* m :
+                         ctor_templates_callable_with(c, 1)) {
+                        const Node* ctor = template_wrapped_decl(*m);
+                        if (!ctor || ctor->children.size() < 2
+                            || !ctor->children[0] || !ctor->children[1]
+                            || ctor->children[1]->kind != NodeKind::ParamList) {
+                            continue;
+                        }
+                        const std::string_view self = ctor->children[0]->text;
+                        for (const auto& pd : ctor->children[1]->children) {
+                            if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                            const Node* t = pd->children.empty()
+                                ? nullptr : pd->children[0].get();
+                            while (t && (t->kind == NodeKind::ReferenceType
+                                         || t->kind == NodeKind::QualifiedType)
+                                   && !t->children.empty()) {
+                                t = t->children[0].get();
+                            }
+                            if (t && t->kind == NodeKind::TemplateId
+                                && !t->children.empty() && t->children[0]) {
+                                const Node& h = *t->children[0];
+                                const std::string_view head =
+                                    h.kind == NodeKind::QualifiedName
+                                        && !h.children.empty()
+                                        && h.children.back()
+                                        ? h.children.back()->text
+                                        : h.text;
+                                if (!self.empty() && head == self) return true;
+                            }
+                            break;          // the one argument's parameter
+                        }
+                    }
+                    return false;
+                };
+                auto template_head = [](std::string_view nm) {
+                    const std::size_t lt = nm.find('<');
+                    return lt == std::string_view::npos
+                        ? std::string_view{} : nm.substr(0, lt);
+                };
+                if (!converted && vd_ctx == ConvInit::Copy
+                    && init_kind != NodeKind::ParenExpr
+                    && init && init->type && v_ptr->type
+                    && v_ptr->type->kind == TypeKind::Struct
+                    && v_ptr->type->class_def) {
+                    TypePtr src_t = init->type;
+                    if (src_t->kind == TypeKind::Reference) {
+                        src_t = src_t->pointee;
+                    }
+                    Class* dst_cls = v_ptr->type->class_def;
+                    Class* src_cls = src_t && src_t->kind == TypeKind::Struct
+                        ? src_t->class_def : nullptr;
+                    std::vector<std::size_t> base_path;
+                    bool base_ambiguous = false;
+                    const bool same_template = src_cls
+                        && !template_head(src_cls->name).empty()
+                        && template_head(src_cls->name)
+                               == template_head(dst_cls->name);
+                    if (src_cls && src_cls != dst_cls
+                        && src_cls->name != dst_cls->name
+                        && same_template
+                        && declares_cross_instance_ctor(dst_cls)
+                        && !path_to_subobject(src_cls, dst_cls, base_path,
+                                              base_ambiguous)) {
+                        std::string why =
+                            "no viable constructor for copy-initialization "
+                            "of ";
+                        why.append(dst_cls->name.data(), dst_cls->name.size());
+                        why += " from ";
+                        why += spell_ir_type_for_reason(src_t);
+                        // Once per declaration: the ctor route may
+                        // already have diagnosed it (#1071's
+                        // explicit-only pick shares this set).
+                        if (!deleted_call_reported_.count(NodeKey{&n})) {
+                            deleted_call_reported_.insert(NodeKey{&n});
+                            DiagnosticLocation loc;
+                            loc.line = n.start_loc.line;
+                            loc.column = n.start_loc.column;
+                            report_lowering_error(loc, why);
+                        }
+                        init = placeholder(n, why);
+                    }
+                }
             } else if (!is_ref && init && init->type
                        && vd_ctx == ConvInit::Copy
                        && init_kind != NodeKind::ParenExpr

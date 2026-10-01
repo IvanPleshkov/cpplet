@@ -2317,10 +2317,16 @@ private:
     // so displacing a working pick on the strength of a "no provable
     // failure" answer would crown a candidate the standard excludes.
     enum class CtorTemplateConstraints { Decide, RequireUnconstrained };
+    // `first_arg_cat` — #2067: the value category of a SINGLE argument
+    // when the caller knows better than its spelling (the return route's
+    // implicit move, [class.copy.elision]/3: `return d;` names `d` but
+    // initialises the result from an rvalue). `AsWritten` reads it off
+    // the argument's AST shape.
     Function* try_instantiate_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints =
-            CtorTemplateConstraints::Decide);
+            CtorTemplateConstraints::Decide,
+        InitCategory first_arg_cat = InitCategory::AsWritten);
     // #1873 — the two halves of the above: a ctor template the class
     // declares ITSELF, and one it INHERITS through `using B::B;`
     // ([namespace.udecl]/13 — B's constructor templates are candidates
@@ -2329,10 +2335,23 @@ private:
     // the derived class gets its forwarding ctor, and returns that.
     Function* try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
-        CtorTemplateConstraints constraints);
+        CtorTemplateConstraints constraints,
+        InitCategory first_arg_cat = InitCategory::AsWritten);
     Function* try_instantiate_inherited_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
-        CtorTemplateConstraints constraints);
+        CtorTemplateConstraints constraints,
+        InitCategory first_arg_cat = InitCategory::AsWritten);
+    // #2067 round 2 — THE candidate set of the own-ctor-template
+    // selector for a call of `call_arity` arguments: the TemplateDecl
+    // nodes of `cls`'s OWN constructor templates whose arity window
+    // admits the call (every parameter past `call_arity` defaulted, or
+    // a pack). Pass 2 of `try_instantiate_own_ctor_template` deduces
+    // over exactly these; the class-to-class copy-initialisation
+    // diagnostic (lower_stmt.cpp) asks it which constructor templates a
+    // ONE-argument copy-initialisation could have called — so a
+    // two-parameter ctor (shared_ptr's aliasing ctor) is never one.
+    static std::vector<const Node*> ctor_templates_callable_with(
+        const Class* cls, std::size_t call_arity);
     // [namespace.udecl]/3 — the direct base a `using A::A;` member
     // declaration inherits constructors from (lower_collect.cpp).
     Class* inherited_ctor_base(Class* c, const Node& using_decl);
@@ -5321,6 +5340,16 @@ private:
         ctor_tmpl_conv_misses_;
     // #1940 — the cacheability test of a miss (lower_call.cpp).
     bool ctor_tmpl_source_denotes(const Node& src, TypePtr t);
+    // #2067 round 3 — how many candidates the ctor-template selector's
+    // VALUE-CATEGORY viability step (an `X&&` parameter that is not a
+    // forwarding reference never binds an lvalue argument) has refused
+    // so far. A miss that step caused is a fact about the argument's
+    // CATEGORY at one site, not about the (class, argument-type) pair
+    // the cache above is keyed by, so `convert_arg_via_ctor` does not
+    // cache it: `return r;` (an lvalue name before round 3's
+    // implicit-move fix) poisoned every later `W<B> a = std::move(d);`
+    // of the same pair, which then got no candidate at all.
+    std::size_t ctor_tmpl_category_refusals_ = 0;
 
     // Innermost-last stack of `break` targets, one entry per enclosing
     // breakable construct in the function being lowered. A LOOP pushes

@@ -579,15 +579,56 @@ public:
     unique_ptr(pointer p, const Deleter& d) noexcept : ptr_(p), del_(d) {}
     unique_ptr(pointer p, Deleter&& d) noexcept : ptr_(p), del_(static_cast<Deleter&&>(d)) {}
     unique_ptr(unique_ptr&& u) noexcept : ptr_(u.release()), del_(static_cast<Deleter&&>(u.del_)) {}
-    // Converting move-ctor omitted — picker confuses it with the
-    // same-type move-ctor.
+    // [unique.ptr.single.ctor]/10-13 — the converting move constructor:
+    // `unique_ptr<Base> b = std::move(d);` with `d` a
+    // `unique_ptr<Derived>` takes ownership (`d` is null afterwards).
+    // Constraints as the standard states them, with two spellings
+    // pinned to what cpplet evaluates today:
+    //   * /10.1 `unique_ptr<U, E>::pointer` is spelled `U*` — THIS
+    //     unique_ptr's `pointer` is always `T*` (no `Deleter::pointer`),
+    //     so the two name one type; spelled through the member alias the
+    //     intrinsic reads the PRIMARY's `pointer` (`T*` of the template,
+    //     not of `unique_ptr<U, E>`) and the constraint is always false
+    //     — BLOCKED on the w101 "typename-member of an instance in an
+    //     intrinsic" issue (intrinsics.cpp `type_node_decl` peels a
+    //     TemplateId base to its head);
+    //   * /10.3's "D is not a reference type and E is implicitly
+    //     convertible to D" arm is NOT checked: `is_convertible_v<
+    //     default_delete<D>, default_delete<B>>` reads false because a
+    //     converting constructor TEMPLATE is not modelled by
+    //     `is_convertible` (#1947) — revert to the full clause when
+    //     #1947 closes. The reference arm (`E` same as `D`) is checked.
+    // The disjunction is spelled with `&&` / `||`, not `?:`: a
+    // variable template before `?` in a requires-clause misparses
+    // (`is_reference_v<D> ? …` reads `is_reference_v < D`) — w101.
+    template<class U, class E>
+        requires (is_convertible_v<U*, pointer>
+                  && !is_array_v<U>
+                  && (!is_reference_v<Deleter> || is_same_v<E, Deleter>))
+    unique_ptr(unique_ptr<U, E>&& u) noexcept
+        : ptr_(u.release()), del_(static_cast<E&&>(u.get_deleter())) {}
     ~unique_ptr() { if (ptr_) del_(ptr_); }
 
     unique_ptr& operator=(unique_ptr&& u) noexcept { reset(u.release()); del_ = static_cast<Deleter&&>(u.del_); return *this; }
-    // Converting move-assign omitted — picker confuses it with the
-    // same-type move-assign and dispatches the stub body. Users
-    // wanting `unique_ptr<Base>& = unique_ptr<Derived>&&` should
-    // bind through `.release()` instead.
+    // [unique.ptr.single.asgn]/4-7 — the converting move assignment —
+    // is NOT declared yet:
+    //   template<class U, class E>
+    //       requires (is_convertible_v<U*, pointer> && !is_array_v<U>
+    //                 && is_assignable_v<Deleter&, E&&>)
+    //   unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept {
+    //       reset(u.release());
+    //       del_ = static_cast<E&&>(u.get_deleter());
+    //       return *this;
+    //   }
+    // BLOCKED (w101, to be filed): for a class template declared in a
+    // NAMESPACE, a same-type PRVALUE right operand (`p =
+    // std::make_unique<int>(1);`) makes the resolver crown this
+    // TEMPLATE over the non-template `operator=(unique_ptr&&)` above
+    // ([over.match.best]/2.4 says the non-template wins), and the
+    // instance's `unique_ptr&` return type does not lower (a trap).
+    // Until then `b = std::move(d)` with `d` a `unique_ptr<Derived>`
+    // converts through the converting constructor above and move-
+    // assigns — the same observable effect.
     unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }
     unique_ptr(const unique_ptr&) = delete;
     unique_ptr& operator=(const unique_ptr&) = delete;
@@ -631,6 +672,17 @@ public:
     constexpr unique_ptr(nullptr_t) noexcept : ptr_(nullptr) {}
     template<class U> explicit unique_ptr(U p) noexcept : ptr_(p) {}
     unique_ptr(unique_ptr&& u) noexcept : ptr_(u.release()) {}
+    // [unique.ptr.runtime.ctor]/4-5 and [unique.ptr.runtime.asgn]/2 —
+    // NOT declared yet:
+    //   template<class U, class E> unique_ptr(unique_ptr<U, E>&& u) noexcept;
+    //   template<class U, class E> unique_ptr& operator=(unique_ptr<U, E>&& u) noexcept;
+    // Their constraint is `unique_ptr<U, E>::element_type(*)[]`
+    // convertible to `element_type(*)[]` (a qualification conversion:
+    // `unique_ptr<const int[]>` from `unique_ptr<int[]>`, never
+    // `unique_ptr<B[]>` from `unique_ptr<D[]>`), and cpplet's
+    // `is_convertible_v<int(*)[], const int(*)[]>` reads false — BLOCKED
+    // on that intrinsic gap (w101, to be filed). Until then the
+    // conversion is diagnosed at the declaration, never a bitwise copy.
     ~unique_ptr() { if (ptr_) del_(ptr_); }
     unique_ptr& operator=(unique_ptr&& u) noexcept { reset(u.release()); return *this; }
     unique_ptr& operator=(nullptr_t) noexcept { reset(); return *this; }

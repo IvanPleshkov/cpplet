@@ -2835,13 +2835,13 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
 // Function on success, nullptr when no match. CB-72.
 Function* Lowerer::try_instantiate_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
-        CtorTemplateConstraints constraints) {
+        CtorTemplateConstraints constraints, InitCategory first_arg_cat) {
     if (Function* f = try_instantiate_own_ctor_template(
-            cls, args_holder, loc_src, constraints)) {
+            cls, args_holder, loc_src, constraints, first_arg_cat)) {
         return f;
     }
-    return try_instantiate_inherited_ctor_template(cls, args_holder,
-                                                   loc_src, constraints);
+    return try_instantiate_inherited_ctor_template(
+        cls, args_holder, loc_src, constraints, first_arg_cat);
 }
 
 // #1873 — [namespace.udecl]/13: `using B::B;` makes B's constructor
@@ -2856,7 +2856,7 @@ Function* Lowerer::try_instantiate_ctor_template(
 // return the derived class's forwarder to it.
 Function* Lowerer::try_instantiate_inherited_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
-        CtorTemplateConstraints constraints) {
+        CtorTemplateConstraints constraints, InitCategory first_arg_cat) {
     if (!cls || !cls->ast_back) return nullptr;
     const Node* class_body = nullptr;
     for (const auto& c : cls->ast_back->children) {
@@ -2869,8 +2869,8 @@ Function* Lowerer::try_instantiate_inherited_ctor_template(
         if (!ch || ch->kind != NodeKind::UsingDecl) continue;
         Class* base = inherited_ctor_base(cls, *ch);
         if (!base || base == cls) continue;
-        Function* bc = try_instantiate_ctor_template(base, args_holder,
-                                                     loc_src, constraints);
+        Function* bc = try_instantiate_ctor_template(
+            base, args_holder, loc_src, constraints, first_arg_cat);
         if (!bc) continue;
         synthesize_implicit_constructors();
         for (Function* m : cls->methods) {
@@ -2890,9 +2890,44 @@ Function* Lowerer::try_instantiate_inherited_ctor_template(
     return nullptr;
 }
 
+// #2067 round 2 — declared in lower_internal.h. The arity window is
+// `callable_select::arity_window`: a call may omit trailing DEFAULTED
+// parameters (#774 — `vector(InputIt first, InputIt last, const
+// Allocator& a = Allocator())` is a candidate for a two-argument call;
+// `a != call_arity` once rejected every range constructor spelled with
+// an allocator default and `std::vector<int> v(p, q)` lowered to a
+// Placeholder), and a pack absorbs the rest once the head parameters
+// are supplied.
+std::vector<const Node*> Lowerer::ctor_templates_callable_with(
+        const Class* cls, std::size_t call_arity) {
+    std::vector<const Node*> out;
+    if (!cls || !cls->ast_back) return out;
+    for (const auto& body : cls->ast_back->children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : body->children) {
+            if (!member || member->kind != NodeKind::TemplateDecl) continue;
+            const Node* w = template_wrapped_decl(*member);
+            if (!w || (w->kind != NodeKind::CtorDef
+                       && w->kind != NodeKind::CtorDecl)) {
+                continue;
+            }
+            const auto win = callable_select::arity_window(w);
+            if (!win) continue;
+            if (!win->has_pack
+                && (call_arity < win->required || call_arity > win->total)) {
+                continue;
+            }
+            if (win->has_pack && call_arity + 1 < win->required) continue;
+            out.push_back(member.get());
+        }
+        break;
+    }
+    return out;
+}
+
 Function* Lowerer::try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
-        CtorTemplateConstraints constraints) {
+        CtorTemplateConstraints constraints, InitCategory first_arg_cat) {
     if (!cls || !cls->ast_back) return nullptr;
     const Node& cd = *cls->ast_back;
     const Node* class_body = nullptr;
@@ -3032,7 +3067,59 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // Deduce + instantiate the ctor wrapped by template-decl `member`,
     // register the resulting Function as a method of `cls`, and return
     // it. Shared by both selection passes below.
+    // #2067 — [over.match.viable]/4 + [dcl.init.ref]/5.4.4: a parameter
+    // `X&&` that is NOT a forwarding reference (`unique_ptr(unique_ptr<
+    // U, E>&&)`, `W(W<U>&&)`, `C(T&&)` with `T` the enclosing class's
+    // parameter) never binds an LVALUE argument, so the ctor is not
+    // viable for one. Deduction succeeds regardless (`U` is deduced from
+    // the class the lvalue names), and this selector had no viability
+    // step, so `std::unique_ptr<B> b = d;` with `d` a named
+    // `unique_ptr<D>` ran the converting MOVE ctor and silently emptied
+    // `d` (clang: no viable conversion). What the parameter IS comes
+    // from deduction's own classifier (`reference_param_kind`, deduce.h
+    // — alias-transparent, reference-collapsing, and it knows every
+    // spelling of the ctor template's own type parameter: `class U`,
+    // `C U`, `std::convertible_to<T> U`, round 2); only its `RValue`
+    // answer refuses, never `Forwarding` / `Unknown`. One-sided on the
+    // argument side too: only an argument spelled as a NAME is read as
+    // an lvalue here (a variable, a parameter, a named reference — all
+    // lvalues, [expr.prim.id.unqual]/3); every other shape keeps the
+    // old answer, and so does a first argument the caller vouches for
+    // as an rvalue (`first_arg_cat`: the return route's implicit move).
+    auto rvalue_ref_param_refuses_lvalue_arg = [&](const Node& member) {
+        const Node* inner = template_wrapped_decl(member);
+        if (!inner || (inner->kind != NodeKind::CtorDef
+                       && inner->kind != NodeKind::CtorDecl)
+            || inner->children.size() < 2 || !inner->children[1]
+            || inner->children[1]->kind != NodeKind::ParamList) {
+            return false;
+        }
+        std::size_t k = 0;
+        for (const auto& pd : inner->children[1]->children) {
+            if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+            const std::size_t i = k++;
+            if (pd->is_pack) return false;       // positions shift
+            if (i >= args_holder.children.size()) break;
+            if (i == 0 && first_arg_cat == InitCategory::Rvalue) continue;
+            const Node* a = args_holder.children[i].get();
+            if (!a || (a->kind != NodeKind::NameRef
+                       && a->kind != NodeKind::QualifiedName)) {
+                continue;
+            }
+            if (pd->children.empty() || !pd->children[0]) continue;
+            if (reference_param_kind(&member, *pd->children[0])
+                == ReferenceParamKind::RValue) {
+                // Round 3 — counted, so the caller's (class, type)
+                // negative cache never records a CATEGORY verdict.
+                ++ctor_tmpl_category_refusals_;
+                return true;
+            }
+        }
+        return false;
+    };
+
     auto instantiate_member = [&](const Node& member) -> Function* {
+        if (rvalue_ref_param_refuses_lvalue_arg(member)) return nullptr;
         // Mark inner-template param uses dependent so `substitute`
         // performs the U→deduced replacement (CB-72) — the global
         // mark_dependent_names pass doesn't reliably reach inner
@@ -3343,41 +3430,8 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // what lets `span<T>(It, size_type)` (more specialised) win over
     // `span<T>(It, End)` for a `(ptr, count)` call instead of the
     // picker returning neither. CB-143.
-    auto ctor_meta = [](const Node* member,
-                        std::size_t& out_required,
-                        std::size_t& out_arity,
-                        bool& out_has_pack) -> bool {
-        out_required = 0;
-        out_arity = 0;
-        out_has_pack = false;
-        const Node* w = template_wrapped_decl(*member);
-        if (!w || (w->kind != NodeKind::CtorDef
-                   && w->kind != NodeKind::CtorDecl)) return false;
-        const auto win = callable_select::arity_window(w);
-        if (!win) return false;
-        out_required = win->required;
-        out_arity = win->total;
-        out_has_pack = win->has_pack;
-        return true;
-    };
     std::vector<const Node*> viable;   // TemplateDecl nodes
-    for (const auto& member : class_body->children) {
-        if (!member || member->kind != NodeKind::TemplateDecl) continue;
-        std::size_t req = 0;
-        std::size_t a = 0;
-        bool has_pack = false;
-        if (!ctor_meta(member.get(), req, a, has_pack)) continue;
-        // #774: the call may omit trailing DEFAULTED parameters —
-        // `vector(InputIt first, InputIt last, const Allocator& a =
-        // Allocator())` is viable for a two-argument call. Gate on
-        // the arity WINDOW, not the total: `a != call_arity` rejected
-        // every range constructor spelled with an allocator default,
-        // and pass 1 above had already skipped it (a `constexpr`
-        // ctor sits inside a DeclModifierList, where only the CB-72 /
-        // CB-103 shapes are taken), so `std::vector<int> v(p, q)`
-        // lowered to a Placeholder.
-        if (!has_pack && (call_arity < req || call_arity > a)) continue;
-        if (has_pack && call_arity + 1 < req) continue;  // need ≥ head params
+    for (const Node* member : ctor_templates_callable_with(cls, call_arity)) {
         mark_dependent_names(st_, const_cast<Node&>(*member));
         SubstitutionMap m;
         SubstitutionPackMap pm;
@@ -3390,7 +3444,11 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         // excluded template cannot dominate a satisfied sibling and
         // then hand back nothing.
         if (!constraint_satisfied(*member, m, pm)) continue;
-        viable.push_back(member.get());
+        // #2067 round 2 — the viability step `instantiate_member` takes,
+        // here too: a refused candidate must not dominate a viable one
+        // and then hand back nothing.
+        if (rvalue_ref_param_refuses_lvalue_arg(*member)) continue;
+        viable.push_back(member);
     }
     if (viable.empty()) return nullptr;
     const Node* chosen = nullptr;

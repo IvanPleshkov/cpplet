@@ -5166,8 +5166,13 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             ctor_args.start_loc = src.start_loc;
             ctor_args.end_loc = src.end_loc;
             ctor_args.children.push_back(deep_copy(deduce_src));
-            ctor = try_instantiate_ctor_template(class_t->class_def,
-                                                 ctor_args, deduce_src);
+            const std::size_t category_refusals_before =
+                ctor_tmpl_category_refusals_;
+            ctor = try_instantiate_ctor_template(
+                class_t->class_def, ctor_args, deduce_src,
+                CtorTemplateConstraints::Decide, cat);
+            const bool category_refused =
+                ctor_tmpl_category_refusals_ != category_refusals_before;
             // #1401 — [class.copy.ctor]/5: "A member function template
             // is never instantiated to produce such a constructor
             // signature". If the deduction just produced one anyway,
@@ -5242,7 +5247,17 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             // the TU skip the rescue and bind a raw `bool` to `const
             // V&` — the `execute` rung's mechanism 11
             // (interp_ops.cpp `out.payload = …`).
-            if (!ctor && !explicit_tmpl_refused
+            //
+            // #2067 round 3 — and only when no candidate was refused for
+            // the argument's VALUE CATEGORY (an `X&&` parameter that is
+            // not a forwarding reference, refused for an lvalue): that
+            // verdict belongs to this site's argument, not to the
+            // (class, argument-type) pair the key names. Cached, it made
+            // `W<B> f(W<D>&& r) { return r; }`'s refused attempt (before
+            // the implicit-move fix in lower_return) answer every later
+            // `W<B> a = std::move(d);` with "no candidate" — the
+            // instance was filed and never emitted.
+            if (!ctor && !explicit_tmpl_refused && !category_refused
                 && ctor_tmpl_source_denotes(deduce_src, probe_t)) {
                 ctor_tmpl_conv_misses_.insert(key);
             }

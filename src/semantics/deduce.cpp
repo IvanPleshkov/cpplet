@@ -7428,6 +7428,60 @@ bool deduce_pattern(const Node& pattern,
                     if (ok) return true;
                 }
             }
+            // #2067 — the ARGUMENT's head may be an alias TEMPLATE
+            // whose target is a member typedef of a class template:
+            // `std::move(u)` has the type `remove_reference_t<
+            // unique_ptr<D>&>&&`, and `[temp.alias]/2` makes that id
+            // the class it denotes. The one-level expander above
+            // yields `typename remove_reference<…>::type` (no
+            // TemplateId), so `template<class U, class E> f(
+            // unique_ptr<U, E>&&)` never deduced from `std::move(x)`
+            // and a converting move ctor template was never a
+            // candidate (a silent bitwise copy took its place).
+            // Reduce the argument through the ONE reducer the
+            // registry key and `lower_type` use
+            // (`try_reduce_alias_template_id`, ≤ 8 hops) and deduce
+            // against the class it names. Needs the SymbolTable the
+            // per-call loop publishes; one-sided — only a deduction
+            // that was about to FAIL is retried.
+            if (!strict_partial_spec && t_derived_base_ctx
+                && t_derived_base_ctx->st) {
+                const Node& ahead = *arg.children[0];
+                const Declaration* ad = ahead.resolved_decl;
+                if (!ad && ahead.kind == NodeKind::QualifiedName
+                    && !ahead.children.empty() && ahead.children.back()) {
+                    ad = ahead.children.back()->resolved_decl;
+                }
+                if (ad && ad->ast_node
+                    && ad->ast_node->kind == NodeKind::UsingAliasDecl
+                    && ad->template_decl_node) {
+                    NodePtr reduced;
+                    const Node* cur = &arg;
+                    for (int hop = 0; hop < 8 && cur
+                         && cur->kind == NodeKind::TemplateId; ++hop) {
+                        NodePtr r = try_reduce_alias_template_id(
+                            *cur, *t_derived_base_ctx->st);
+                        if (!r) break;
+                        reduced = std::move(r);
+                        cur = reduced.get();
+                    }
+                    if (reduced && reduced->kind != NodeKind::ReferenceType
+                        && reduced->kind != NodeKind::QualifiedType) {
+                        static thread_local int reduce_depth = 0;
+                        if (reduce_depth < 16) {
+                            ++reduce_depth;
+                            const bool ok = deduce_pattern(
+                                pattern, *reduced, type_param_names,
+                                mapping, owned_storage, arg_is_lvalue,
+                                strict_partial_spec, under_reference,
+                                pack_mapping);
+                            --reduce_depth;
+                            owned_storage.push_back(std::move(reduced));
+                            if (ok) return true;
+                        }
+                    }
+                }
+            }
             // [temp.deduct.call]/4.3 — the argument's class may be
             // DERIVED from a specialization of P's template (w59-r2).
             if (!strict_partial_spec
@@ -7955,6 +8009,45 @@ static bool arg_type_is_void(const Node* t) {
         && t->keyword_id == KeywordId::Void;
 }
 
+// The names deduction binds for the template-parameter list `params`
+// — THE set `deduce_template_args` deduces against, so every question
+// "is this name a template parameter of the template being deduced"
+// gets one answer. A type parameter (`class U` / `typename U`), an
+// NTTP — which is also how a TYPE-CONSTRAINT parameter parses
+// (`template<std::convertible_to<T> U>`, `template<C U>`: a
+// TemplateNonTypeParam whose type slot names the concept,
+// [temp.param]/2) — and a template template parameter (#683). Pack
+// names go to `packs` as well. #2067 round 2: `reference_param_kind`
+// collected type parameters only, so `U&&` over a constrained `U`
+// read as a plain rvalue reference and refused an lvalue.
+static void collect_deducible_param_names(
+        const Node& params,
+        std::unordered_set<std::string_view>& names,
+        std::unordered_set<std::string_view>* packs) {
+    for (const auto& p : params.children) {
+        if (!p) continue;
+        if (p->kind == NodeKind::TemplateTypeParam) {
+            if (p->children.empty() || !p->children[0]) continue;
+            if (p->children[0]->kind != NodeKind::NameRef) continue;
+            const std::string_view nm = p->children[0]->text;
+            names.insert(nm);
+            if (p->is_pack && packs) packs->insert(nm);
+        } else if (p->kind == NodeKind::TemplateNonTypeParam
+                   || p->kind == NodeKind::TemplateTemplateParam) {
+            // (type-or-param-list, NameRef [, default]) — the name lives
+            // in the second slot for both (#487). An NTTP pack (`int...
+            // I`, index_sequence's `size_t... I`) binds through
+            // pack_mapping like a type pack (#352 root); registering a
+            // template template parameter is what lets `f(C<T>)` deduce
+            // C from the argument's template name (#683).
+            if (p->children.size() < 2 || !p->children[1]) continue;
+            if (p->children[1]->kind != NodeKind::NameRef) continue;
+            names.insert(p->children[1]->text);
+            if (p->is_pack && packs) packs->insert(p->children[1]->text);
+        }
+    }
+}
+
 // Declared in deduce.h (w59-r3/r4, #1515).
 ReferenceParamKind reference_param_kind(const Node* template_decl,
                                         const Node& param_type) {
@@ -7962,13 +8055,8 @@ ReferenceParamKind reference_param_kind(const Node* template_decl,
     if (template_decl && template_decl->kind == NodeKind::TemplateDecl
         && !template_decl->children.empty() && template_decl->children[0]
         && template_decl->children[0]->kind == NodeKind::TemplateParamList) {
-        for (const auto& tp : template_decl->children[0]->children) {
-            if (tp && tp->kind == NodeKind::TemplateTypeParam
-                && !tp->children.empty() && tp->children[0]
-                && tp->children[0]->kind == NodeKind::NameRef) {
-                names.insert(tp->children[0]->text);
-            }
-        }
+        collect_deducible_param_names(*template_decl->children[0], names,
+                                      nullptr);
     }
     std::vector<NodePtr> storage;
     return classify_reference_param(param_type, names, storage, nullptr);
@@ -8074,60 +8162,17 @@ bool deduce_template_args(const Node& template_decl,
         if (call_args.children.size() < head_count + tail_count) return false;
     }
 
-    // Collect template-type-param names AND template-pack names.
-    // Non-type template parameters (`template<int N>`) are *only*
-    // added to the deducible-names set if at least one
-    // TemplateTypeParam was already seen — i.e. the template has
-    // type params to deduce. This keeps templates that are
-    // exclusively NTTP-parametrized (`template<int I>` like the
-    // structured-binding `get<I>` desugar) on the explicit-args
-    // path. For mixed templates (`template<class T, int N>`),
-    // array-size deduction picks up N alongside T.
+    // Collect the deducible names AND the template-pack names
+    // (`collect_deducible_param_names` — the one collector
+    // `reference_param_kind` shares). Non-type template parameters
+    // join the set unconditionally: `template<int N> operator&(const
+    // B<N>&, const B<N>&)` must deduce `N` from a `B<8>` arg via the
+    // TemplateId-vs-TemplateId branch, and for a pure-NTTP template an
+    // empty set left `B<N>` unresolved at rank time (CB-45 leftover).
     std::unordered_set<std::string_view> type_param_names;
     std::unordered_set<std::string_view> pack_template_names;
-    std::unordered_set<std::string_view> deducible_nttp_names;
-    for (const auto& p : params.children) {
-        if (p->kind == NodeKind::TemplateTypeParam) {
-            if (p->children.empty()) continue;
-            if (p->children[0]->kind != NodeKind::NameRef) continue;
-            const std::string_view nm = p->children[0]->text;
-            type_param_names.insert(nm);
-            if (p->is_pack) pack_template_names.insert(nm);
-        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
-            if (p->children.size() < 2) continue;
-            if (p->children[1]->kind != NodeKind::NameRef) continue;
-            deducible_nttp_names.insert(p->children[1]->text);
-            // An NTTP pack (`int... I`, index_sequence's
-            // `size_t... I`) binds through pack_mapping like a type
-            // pack; without registering it here the completeness
-            // check below demanded a SCALAR binding for `I` and
-            // every deduction over `seq<I...>` failed (#352 root).
-            if (p->is_pack) {
-                pack_template_names.insert(p->children[1]->text);
-            }
-        } else if (p->kind == NodeKind::TemplateTemplateParam) {
-            // (TemplateParamList, NameRef [, default]) — the name
-            // lives in the same slot as an NTTP's (#487). Registering
-            // it here is what lets `f(C<T>)` deduce C from the
-            // argument's template name (#683); the TemplateId branch
-            // of `deduce_pattern` does the binding.
-            if (p->children.size() < 2) continue;
-            if (p->children[1]->kind != NodeKind::NameRef) continue;
-            type_param_names.insert(p->children[1]->text);
-            if (p->is_pack) pack_template_names.insert(p->children[1]->text);
-        }
-    }
-    // NTTPs participate in deduction the same way as type params for
-    // patterns that mention them — `template<int N> operator&(const
-    // B<N>&, const B<N>&)` must deduce `N` from a `B<8>` arg via the
-    // TemplateId-vs-TemplateId branch. Previously NTTPs were only
-    // merged when at least one type param existed; for pure-NTTP
-    // function templates the deduction loop ran with an empty name
-    // set and substitution then left `B<N>` unresolved at rank time.
-    // CB-45 leftover.
-    for (auto nm : deducible_nttp_names) {
-        type_param_names.insert(nm);
-    }
+    collect_deducible_param_names(params, type_param_names,
+                                  &pack_template_names);
     // No TemplateTypeParam to deduce. Two reasons we still proceed
     // rather than bail: (1) the template may carry NTTPs that the
     // caller pre-seeded in `out_mapping` via explicit template args

@@ -1,0 +1,54 @@
+// #2067 round 2 — a constructor template's `U&&` over its OWN type
+// parameter is a FORWARDING reference ([temp.deduct.call]/3): an
+// lvalue argument deduces `U = X&`, the parameter collapses to `X&`,
+// and the ctor is viable — however `U` is spelled: `class U`, a
+// type-constraint `std::convertible_to<T> U` / `ConvTo<T> U` (parsed
+// as a TemplateNonTypeParam holding a TemplateId), a bare concept
+// `Any U`. #2067's viability step refuses an lvalue only at a NON-
+// forwarding `X&&`; round 1 asked a private walk that knew `class U`
+// only, so `Cn<long> c = i;` trapped and `Cn<S> cs = s;` silently
+// took another path. The step now asks deduction's own classifier
+// (`reference_param_kind`), whose parameter-name set is the one
+// `deduce_template_args` deduces against.
+#include <concepts>
+
+template<class U, class T> concept ConvTo = std::convertible_to<U, T>;
+template<class U> concept Any = true;
+
+template<class T> struct Cn {            // std::convertible_to<T> U
+    int how;
+    template<std::convertible_to<T> U>
+    Cn(U&& u) : how(__is_lvalue_reference(U) ? 4 : 5) {}
+};
+template<class T> struct Cu {            // class U (unconstrained twin)
+    int how;
+    template<class U> Cu(U&& u) : how(__is_lvalue_reference(U) ? 4 : 5) {}
+};
+template<class T> struct Cc {            // ConvTo<T> U (user concept)
+    int how;
+    template<ConvTo<T> U> Cc(U&& u) : how(__is_lvalue_reference(U) ? 4 : 5) {}
+};
+template<class T> struct Ca {            // Any U (concept, no arguments)
+    int how;
+    template<Any U> Ca(U&& u) : how(__is_lvalue_reference(U) ? 4 : 5) {}
+};
+
+struct S { int v = 3; };
+S make() { return S{}; }
+
+int main() {
+    int i = 1;
+    S s;
+    Cn<long> c = i;       if (c.how != 4) return 50;    // 50: constrained, int lvalue
+    Cn<S> cs = s;         if (cs.how != 4) return 51;   // 51: constrained, class lvalue
+    Cn<S> cs2(s);         if (cs2.how != 4) return 52;  // 52: direct-init, lvalue
+    Cn<S> cs3 = make();   if (cs3.how != 5) return 53;  // 53: prvalue binds as U = S
+    Cu<long> u = i;       if (u.how != 4) return 54;    // 54: unconstrained, int lvalue
+    Cu<S> us = s;         if (us.how != 4) return 55;   // 55: unconstrained, class lvalue
+    Cc<long> k = i;       if (k.how != 4) return 56;    // 56: user concept, int lvalue
+    Cc<S> ks = s;         if (ks.how != 4) return 57;   // 57: user concept, class lvalue
+    Ca<long> a = i;       if (a.how != 4) return 58;    // 58: bare concept, int lvalue
+    Ca<S> as = s;         if (as.how != 4) return 59;   // 59: bare concept, class lvalue
+    Ca<S> as2 = make();   if (as2.how != 5) return 60;  // 60: bare concept, prvalue
+    return 42;
+}

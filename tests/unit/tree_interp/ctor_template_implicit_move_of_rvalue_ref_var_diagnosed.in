@@ -1,0 +1,28 @@
+// #2067 round 3 — the twin of ctor_template_implicit_move_of_rvalue_ref_var:
+// OUTSIDE a return / throw operand a variable declared `W<D>&&` is an
+// ordinary LVALUE ([expr.prim.id.unqual]/3 — a name is an lvalue whatever
+// its declared type), so `W<B> b = r;` cannot bind `W(W<U>&&)` and has no
+// other converting constructor: ill-formed (clang: "no viable conversion"),
+// reported LOUD at its declaration. The valid `W<B> a = mv(d);` AFTER it
+// must not inherit that refusal: it is ONE error, at line 21, not two
+// (the refusal is a fact about `r`'s value category, not about the
+// (W<B>, W<D>) pair, so it is never a cached miss).
+int dels = 0;
+struct B { virtual ~B() { ++dels; } };
+struct D : B {};
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+template<class T> struct W {
+  T* p;
+  explicit W(T* q) : p(q) {}
+  W(W&& o) : p(o.p) { o.p = nullptr; }
+  template<class U> W(W<U>&& o) : p(o.p) { o.p = nullptr; }
+  ~W() { delete p; }
+};
+int sink(W<D>&& r) { W<B> b = r; return b.p ? 1 : 0; }
+int main() {
+  W<D> d(new D);
+  W<B> a = mv(d);
+  if (d.p || !a.p) return 50;
+  W<D> e(new D);
+  return sink(mv(e)) == 1 ? 42 : 51;
+}

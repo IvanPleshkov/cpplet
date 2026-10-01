@@ -1,0 +1,34 @@
+// #2067 round 3 — `std::unique_ptr<B> f(std::unique_ptr<D>&& r) { return r; }`:
+// [class.copy.elision]/3 (C++20) treats the rvalue-reference parameter
+// `r` as an rvalue in the return, so the result is built by the
+// converting move constructor `unique_ptr(unique_ptr<U, E>&&)` and the
+// caller's pointer is emptied. With `f` defined BEFORE `main`, its
+// (formerly refused) attempt must not change what the later, unrelated
+// `std::unique_ptr<B> a = std::move(d);` gets — the review's j / j0 pair:
+// the same one converting-ctor instance, called from both sites.
+#include <memory>
+#include <utility>
+int dtors = 0;
+struct B { virtual ~B() { ++dtors; } };
+struct D : B {};
+std::unique_ptr<B> from_param(std::unique_ptr<D>&& r) { return r; }
+std::unique_ptr<B> from_local(std::unique_ptr<D>&& r) {
+  std::unique_ptr<D>&& q = std::move(r);
+  return q;
+}
+int main() {
+  {
+    std::unique_ptr<D> d(new D);
+    std::unique_ptr<B> a = std::move(d);          // the j0 shape
+    if (d || !a) return 50;
+    std::unique_ptr<D> e(new D);
+    std::unique_ptr<B> b = from_param(std::move(e));
+    if (e || !b) return 51;
+    std::unique_ptr<D> f(new D);
+    std::unique_ptr<B> c = from_local(std::move(f));
+    if (f || !c) return 52;
+    if (dtors != 0) return 53;
+  }
+  if (dtors != 3) return 54;                       // one delete per owner
+  return 42;
+}

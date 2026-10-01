@@ -1,0 +1,31 @@
+// #2067 — a class template with BOTH converting constructor templates,
+// `Box(const Box<U>&)` and `Box(Box<U>&&)`: an lvalue argument takes the
+// first ([dcl.init.ref]/5: an lvalue never binds the rvalue reference,
+// which is not a forwarding reference), an xvalue / prvalue the second.
+// Before, the `&&` template did not deduce from a `move` whose return
+// type is spelled through an alias template (`rr_t<T>&&`, the shape of
+// `std::move`), so the xvalue copied (53); and the selector had no
+// viability step, so a body-order pick could hand an lvalue to `&&`.
+template<class T> struct rr { using type = T; };
+template<class T> struct rr<T&> { using type = T; };
+template<class T> using rr_t = typename rr<T>::type;
+template<class T> rr_t<T>&& mv(T&& t) { return static_cast<rr_t<T>&&>(t); }
+
+template<class T> struct Box {
+    T v;
+    Box(T x) : v(x) {}
+    template<class U> Box(Box<U>&& o) : v(o.v + 200) {}        // rvalue converting
+    template<class U> Box(const Box<U>& o) : v(o.v + 100) {}   // lvalue converting
+};
+int main() {
+    Box<int> bi(1);
+    Box<long> bl = bi;               // lvalue
+    if (bl.v != 101) return 50;
+    Box<long> br = mv(bi);           // xvalue
+    if (br.v != 201) return 51;
+    Box<long> bp = Box<int>(5);      // prvalue
+    if (bp.v != 205) return 52;
+    Box<long> bd(bi);                // direct-init, lvalue
+    if (bd.v != 101) return 53;
+    return 42;
+}

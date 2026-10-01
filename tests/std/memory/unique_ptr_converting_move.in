@@ -1,0 +1,90 @@
+// #2067 — the converting move constructor / assignment of unique_ptr
+// ([unique.ptr.single.ctor]/10-13, [unique.ptr.single.asgn]/4-7): the
+// source is left null and the object is destroyed exactly once.
+#include <memory>
+#include <utility>
+#include <vector>
+
+static int b_dtors = 0, d_dtors = 0, del_calls = 0;
+struct B { int tag = 1; virtual ~B() { ++b_dtors; } };
+struct D : B { D() { tag = 2; } ~D() override { ++d_dtors; } };
+
+struct DelD { void operator()(D* p) const { ++del_calls; delete p; } };
+struct DelB {
+    DelB() = default;
+    DelB(const DelD&) {}
+    void operator()(B* p) const { ++del_calls; delete p; }
+};
+
+static int take(std::unique_ptr<B> p) { return p ? p->tag : 0; }
+static std::unique_ptr<B> make_b() {
+    std::unique_ptr<D> d(new D);
+    return d;                                   // implicit move on return
+}
+
+static bool counts(int b, int d) { return b_dtors == b && d_dtors == d; }
+
+int main() {
+    {   // 50-52: copy-initialisation
+        std::unique_ptr<D> d(new D);
+        std::unique_ptr<B> b = std::move(d);
+        if (d) return 50;
+        if (!b || b->tag != 2) return 51;
+    }
+    if (!counts(1, 1)) return 52;
+    {   // 53-55: direct-initialisation
+        std::unique_ptr<D> d(new D);
+        std::unique_ptr<B> b(std::move(d));
+        if (d) return 53;
+        if (!b || b->tag != 2) return 54;
+    }
+    if (!counts(2, 2)) return 55;
+    {   // 56-59: converting move assignment (the old object dies first)
+        std::unique_ptr<D> d(new D);
+        std::unique_ptr<B> b(new B);
+        b = std::move(d);
+        if (d) return 56;
+        if (!b || b->tag != 2) return 57;
+        if (!counts(3, 2)) return 58;
+    }
+    if (!counts(4, 3)) return 59;
+    {   // 60-61: a by-value parameter
+        std::unique_ptr<D> d(new D);
+        if (take(std::move(d)) != 2) return 60;
+        if (d) return 61;
+    }
+    if (!counts(5, 4)) return 62;
+    {   // 63-64: implicit move on return
+        std::unique_ptr<B> b = make_b();
+        if (!b || b->tag != 2) return 63;
+    }
+    if (!counts(6, 5)) return 64;
+    {   // 65-67: into a vector
+        std::vector<std::unique_ptr<B>> v;
+        std::unique_ptr<D> d(new D);
+        v.push_back(std::move(d));
+        if (d) return 65;
+        if (v.size() != 1 || v[0]->tag != 2) return 66;
+    }
+    if (!counts(7, 6)) return 67;
+    {   // 68-69: make_unique<D>() into a unique_ptr<B>
+        std::unique_ptr<B> b = std::make_unique<D>();
+        if (!b || b->tag != 2) return 68;
+    }
+    if (!counts(8, 7)) return 69;
+    {   // 70-72: a custom deleter pair (E convertible to D)
+        std::unique_ptr<D, DelD> d(new D);
+        std::unique_ptr<B, DelB> b = std::move(d);
+        if (d) return 70;
+        if (!b || b->tag != 2) return 71;
+    }
+    if (!counts(9, 8) || del_calls != 1) return 72;
+    {   // 73-74: unique_ptr<const B> from unique_ptr<B>
+        std::unique_ptr<B> m(new B);
+        std::unique_ptr<const B> c = std::move(m);
+        if (m) return 73;
+        if (!c || c->tag != 1) return 74;
+    }
+    if (!counts(10, 8)) return 75;
+    return 42;
+}
