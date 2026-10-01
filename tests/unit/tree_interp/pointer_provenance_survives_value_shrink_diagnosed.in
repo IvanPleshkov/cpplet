@@ -1,0 +1,22 @@
+// Issue #2048 — twin of pointer_provenance_survives_value_shrink: a heap
+// pointer copied through a struct field, an array element of another
+// block, a `p + n` and a function argument still carries its block's
+// extent (#452), so `q[n + 1]` past the 4-element block traps with the
+// block named instead of reading host memory.
+struct Holder { int* p; int n; };
+typedef int* IntP;   // `new int*[n]` does not parse yet (see the #2048 report)
+
+int read_past(int* q, int n) {
+    return q[n + 1];                     // out of bounds -> diagnosed
+}
+
+int main() {
+    int* a = new int[4];
+    for (int i = 0; i < 4; ++i) a[i] = i;
+    Holder h;
+    h.p = a;
+    h.n = 4;
+    IntP* slots = new IntP[1];
+    slots[0] = h.p + 1;
+    return read_past(slots[0] - 1, h.n);
+}

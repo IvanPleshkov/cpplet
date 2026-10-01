@@ -1,0 +1,85 @@
+#include <new>
+// Issue #2048 — `ir::Value` shrank from 80 to 32 bytes: the #452
+// provenance and the #645 subobject anchor moved out of four inline
+// fields into an interned side table (`PtrMeta`, ir.h) plus an int32
+// byte offset, and the ValueList alternative went behind a box. Every
+// path that carries that metadata is pinned here: `p + n`, `n + p`,
+// `p - n`, `++p` / `p++` / `--p`, the placement-new `void* -> T*`
+// Convert, pointer difference in BYTES across struct fields and through
+// a `(char*)` view, and a pointer copied through a struct field, an
+// array element and a function argument (the `_diagnosed` twin shows the
+// same copies still TRAP past the block). Returns 42 on success.
+struct Holder { int* p; int n; };
+typedef int* IntP;   // `new int*[n]` does not parse yet (see the #2048 report)
+struct Tri { int x; int y; int z; };
+struct Outer { int head; Tri t; int tail; };
+
+int sum_via_arg(int* q, int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += q[i];
+    return s;
+}
+
+int main() {
+    int* a = new int[4];
+    for (int i = 0; i < 4; ++i) a[i] = 10 * (i + 1);   // 10 20 30 40
+
+    // p + n / n + p / p - n keep the element and the byte distance.
+    int* q = a + 2;
+    if (*q != 30) return 50;
+    if (q - a != 2) return 51;
+    if ((char*)q - (char*)a != 8) return 52;
+    int* q2 = 1 + a;
+    if (*q2 != 20) return 53;
+    int* q3 = q - 1;
+    if (q3 != q2) return 54;
+    if ((char*)q - (char*)q3 != 4) return 55;
+
+    // ++p / p++ / --p step one element and carry the anchor.
+    int* p = a;
+    ++p;
+    if (*p != 20 || p - a != 1) return 56;
+    int* old = p++;
+    if (*old != 20 || *p != 30) return 57;
+    if ((char*)p - (char*)old != 4) return 58;
+    --p;
+    if (p != old) return 59;
+    int* end = a + 4;                          // one past the end: legal
+    int steps = 0;
+    for (int* it = a; it != end; ++it) ++steps;
+    if (steps != 4) return 60;
+
+    // Placement new: the `void* -> T*` Convert keeps block and anchor.
+    void* raw = a;
+    int* pn = ::new (raw) int(7);
+    if (a[0] != 7) return 61;
+    if (pn + 3 != a + 3) return 62;
+    if ((char*)(pn + 3) - (char*)a != 12) return 63;
+
+    // Pointer difference in bytes across (nested) struct fields.
+    Outer o;
+    if (&o.t.z - &o.t.x != 2) return 64;
+    if ((char*)&o.t.z - (char*)&o.t.x != 8) return 65;
+    if ((char*)&o.tail - (char*)&o.head != 16) return 66;
+    Tri* tp = &o.t;
+    if ((char*)&tp->y - (char*)tp != 4) return 67;
+
+    // Copies through a struct field, an array element, an argument.
+    Holder h;
+    h.p = a;
+    h.n = 4;
+    if (sum_via_arg(h.p, h.n) != 7 + 20 + 30 + 40) return 68;
+    IntP* slots = new IntP[2];
+    slots[0] = h.p + 1;
+    slots[1] = slots[0] + 2;
+    if (*slots[1] != 40) return 69;
+    if (slots[1] - slots[0] != 2) return 70;
+    if ((char*)slots[1] - (char*)h.p != 12) return 71;
+    Holder h2 = h;                             // whole-struct copy
+    if (h2.p[3] != 40) return 72;
+    if (sum_via_arg(slots[0], 3) != 90) return 73;
+
+    delete[] slots;
+    delete[] a;
+    return 42;
+}

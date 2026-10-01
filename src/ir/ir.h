@@ -186,16 +186,75 @@ struct Value;
 struct Function;
 using ValueList = std::vector<Value>;
 
+// Issue #2048 — a `ValueList` held BEHIND a pointer inside `Value::payload`,
+// so the variant's widest alternative is 8 bytes instead of a 24-byte
+// vector header and every scalar cell stops paying for the aggregates'
+// header. It behaves as the `ValueList` it replaces, operation for
+// operation, because cells' HOST ADDRESSES are guest-observable
+// (a guest pointer is a `Value*` into a list's buffer):
+//   - a copy is a deep copy (a new vector copied from the source);
+//   - copy-assign from a box / a `ValueList` is the VECTOR's copy-assign
+//     into the existing vector, so the destination's cells are
+//     assigned in place exactly as before (`s = t` keeps `&s.x`);
+//   - a move steals the vector (its buffer, hence its cells, moves with
+//     it — the "a ValueList move keeps its element cells" rule the
+//     interpreter relies on); move-assign from a `ValueList` is the
+//     vector's move-assign;
+//   - a moved-from box is empty and reads as an empty list (as a
+//     moved-from vector does); the mutable accessor re-creates it.
+// Read and write it ONLY through `get_list` / `get_list_if` /
+// `holds_list` below — `std::get<ValueList>` no longer compiles.
+class ValueListBox {
+public:
+    ValueListBox(const ValueList& l);
+    ValueListBox(ValueList&& l);
+    ValueListBox(const ValueListBox& o);
+    ValueListBox(ValueListBox&& o) noexcept : p_(o.p_) { o.p_ = nullptr; }
+    ValueListBox& operator=(const ValueListBox& o);
+    ValueListBox& operator=(ValueListBox&& o) noexcept;
+    ValueListBox& operator=(const ValueList& l);
+    ValueListBox& operator=(ValueList&& l);
+    ~ValueListBox();
+    ValueList& get();
+    const ValueList& get() const;
+
+private:
+    ValueList* p_ = nullptr;
+};
+
+using ValuePayload = std::variant<
+    std::monostate,
+    std::int64_t,
+    double,
+    bool,
+    ValueListBox,
+    Value*,
+    Function*
+>;
+
+// Issue #2048 — the pointer-only metadata a `Value` carries (#452
+// provenance + #645 subobject anchor ROOT), interned in ONE process-wide
+// side table so a non-pointer cell no longer pays 32 bytes for it. A
+// record is immutable once interned and is never freed: id 0 is the
+// all-null record ("no provenance, no anchor"), and every other id names
+// one distinct `{prov_base, prov_count, obj_root}` triple. The table is
+// what `Value::ptr_meta_id()` indexes; the byte OFFSET of the anchor is
+// NOT in it (it changes on every `p + n` / `++p`) and stays in the Value.
+struct PtrMeta {
+    Value* prov_base = nullptr;
+    std::size_t prov_count = 0;
+    Value* obj_root = nullptr;
+};
+// Intern a triple; returns its id (0 for the all-null triple).
+std::uint32_t intern_ptr_meta(Value* prov_base, std::size_t prov_count,
+                              Value* obj_root);
+// The record an id names (by value: the table may grow under a caller).
+PtrMeta ptr_meta_at(std::uint32_t id);
+// Number of records interned so far (id 0 included) — the growth measure.
+std::size_t ptr_meta_table_size();
+
 struct Value {
     TypePtr type = nullptr;
-
-    // C10 / P2795 — set on the storage slot of a `[[indeterminate]] T x;`
-    // local that hasn't been written to yet. The slot exists in the env
-    // (so lvalue Assigns can target it) but reads through it trip a
-    // diagnostic. Cleared on assignment because `*slot = newValue;` copies
-    // the whole Value, and any non-VarDecl `Value` carries the default
-    // `false`.
-    bool is_indeterminate = false;
 
     // Layered representation:
     //   - monostate: void or "no value yet"
@@ -211,16 +270,18 @@ struct Value {
     //                `Pointer(Function(...))`. Lets `&f` and indirect
     //                calls through `int(*fp)(int)` round-trip without
     //                heap-allocating wrapper cells.
-    std::variant<
-        std::monostate,
-        std::int64_t,
-        double,
-        bool,
-        ValueList,
-        Value*,
-        Function*
-    > payload;
+    //
+    // #2048 — the ValueList alternative is stored as a `ValueListBox`
+    // (see above); `get_list` & co. are its accessors.
+    ValuePayload payload;
 
+    // C10 / P2795 — `is_indeterminate()` (bit 31 of `meta_bits_`, #2048)
+    // is set on the storage slot of a `[[indeterminate]] T x;` local that
+    // hasn't been written to yet. The slot exists in the env (so lvalue
+    // Assigns can target it) but reads through it trip a diagnostic.
+    // Cleared on assignment because `*slot = newValue;` copies the whole
+    // Value, and any non-VarDecl `Value` carries the default `false`.
+    //
     // Issue #452 — pointer PROVENANCE, the input to the guest bounds
     // check. Set only on a pointer the interpreter itself materialised
     // for a contiguous block it owns (a `new`/`new[]` allocation, a
@@ -247,9 +308,6 @@ struct Value {
     // HOST allocator's layout and produced flaky false traps on legal
     // std code. It was reverted for that. Attribution must come from
     // the value, never from address proximity.
-    Value* prov_base = nullptr;
-    std::size_t prov_count = 0;
-
     // Issue #645 — SUBOBJECT ANCHOR: where this pointer sits inside a
     // complete object, in BYTES. The interpreter's storage model is one
     // `Value` cell per scalar/subobject, so the host distance between
@@ -270,9 +328,144 @@ struct Value {
     // A null `obj_root` means "unknown position" — pointer difference
     // then falls back to the raw cell distance, which is still right
     // for the homogeneous-element case it has always handled.
-    Value* obj_root = nullptr;
-    std::int64_t obj_off = 0;
+    //
+    // Issue #2048 — how the three fields above are STORED. `prov_base`,
+    // `prov_count` and `obj_root` live in the interned `PtrMeta` table
+    // (the id in bits 0..30 of `meta_bits_`); `obj_off` is an int32 here.
+    // The fields stay OUTSIDE the variant, so every rule above holds
+    // unchanged: a whole-Value copy carries them, a payload-only store
+    // (`v.payload = q`) keeps them, and only the explicit setters below
+    // change them. Every reader and writer goes through these accessors.
+    //
+    // `obj_off` in int32: it is a byte offset INSIDE one complete object
+    // the interpreter holds, one cell of >= 32 host bytes per scalar of
+    // <= 16 guest bytes, so an offset past 2 GiB needs an object of
+    // >= 2^27 cells (>= 4 GiB of host cells) — and even then the setter
+    // does not wrap: an offset that does not fit DROPS the anchor, which
+    // is the documented "unknown position" fallback (raw cell distance,
+    // still right for the homogeneous-element case).
+    bool is_indeterminate() const { return (meta_bits_ & kIndetBit) != 0; }
+    void set_indeterminate(bool b) {
+        meta_bits_ = b ? (meta_bits_ | kIndetBit) : (meta_bits_ & kIdMask);
+    }
+    std::uint32_t ptr_meta_id() const { return meta_bits_ & kIdMask; }
+    Value* prov_base() const {
+        return ptr_meta_id() == 0 ? nullptr
+                                  : ptr_meta_at(ptr_meta_id()).prov_base;
+    }
+    std::size_t prov_count() const {
+        return ptr_meta_id() == 0 ? 0 : ptr_meta_at(ptr_meta_id()).prov_count;
+    }
+    Value* obj_root() const {
+        return ptr_meta_id() == 0 ? nullptr
+                                  : ptr_meta_at(ptr_meta_id()).obj_root;
+    }
+    std::int64_t obj_off() const { return obj_off_; }
+    // Replace provenance AND anchor in one step (one intern).
+    void set_ptr_meta(Value* base, std::size_t count, Value* root,
+                      std::int64_t off) {
+        if (!root || off < kOffMin || off > kOffMax) {
+            root = nullptr;
+            off = 0;
+        }
+        const std::uint32_t id = intern_ptr_meta(base, count, root);
+        meta_bits_ = (meta_bits_ & kIndetBit) | id;
+        obj_off_ = static_cast<std::int32_t>(off);
+    }
+    void set_prov(Value* base, std::size_t count) {
+        set_ptr_meta(base, count, obj_root(), obj_off());
+    }
+    void set_anchor(Value* root, std::int64_t off) {
+        set_ptr_meta(prov_base(), prov_count(), root, off);
+    }
+    // Copy `from`'s provenance + anchor (NOT its indeterminate bit —
+    // that belongs to the storage slot, not to the pointer value).
+    void copy_ptr_meta_from(const Value& from) {
+        meta_bits_ = (meta_bits_ & kIndetBit) | from.ptr_meta_id();
+        obj_off_ = from.obj_off_;
+    }
+
+private:
+    static constexpr std::uint32_t kIndetBit = 0x80000000u;
+    static constexpr std::uint32_t kIdMask = 0x7fffffffu;
+    static constexpr std::int64_t kOffMax = 2147483647;
+    static constexpr std::int64_t kOffMin = -2147483647 - 1;
+    std::uint32_t meta_bits_ = 0;   // bit 31 indeterminate, 0..30 PtrMeta id
+    std::int32_t obj_off_ = 0;      // #645 anchor byte offset
 };
+
+// #2048 — `ValueListBox` needs `Value` complete (a vector of them is
+// created and destroyed here), so its members are defined after it.
+inline ValueListBox::ValueListBox(const ValueList& l) : p_(new ValueList(l)) {}
+inline ValueListBox::ValueListBox(ValueList&& l)
+    : p_(new ValueList(std::move(l))) {}
+inline ValueListBox::ValueListBox(const ValueListBox& o)
+    : p_(new ValueList(o.get())) {}
+inline ValueListBox& ValueListBox::operator=(const ValueListBox& o) {
+    if (this != &o) get() = o.get();
+    return *this;
+}
+inline ValueListBox& ValueListBox::operator=(ValueListBox&& o) noexcept {
+    if (this != &o) {
+        // Detach the source first: it may live inside the list this box
+        // is about to destroy.
+        ValueList* taken = o.p_;
+        o.p_ = nullptr;
+        delete p_;
+        p_ = taken;
+    }
+    return *this;
+}
+inline ValueListBox& ValueListBox::operator=(const ValueList& l) {
+    get() = l;
+    return *this;
+}
+inline ValueListBox& ValueListBox::operator=(ValueList&& l) {
+    get() = std::move(l);
+    return *this;
+}
+inline ValueListBox::~ValueListBox() { delete p_; }
+inline ValueList& ValueListBox::get() {
+    if (!p_) p_ = new ValueList();
+    return *p_;
+}
+inline const ValueList& ValueListBox::get() const {
+    static const ValueList empty;
+    return p_ ? *p_ : empty;
+}
+
+// The ONE accessor set for a payload's list alternative (#2048).
+inline bool holds_list(const ValuePayload& p) {
+    return std::holds_alternative<ValueListBox>(p);
+}
+inline ValueList& get_list(ValuePayload& p) {
+    return std::get<ValueListBox>(p).get();
+}
+inline const ValueList& get_list(const ValuePayload& p) {
+    return std::get<ValueListBox>(p).get();
+}
+inline ValueList* get_list_if(ValuePayload* p) {
+    ValueListBox* b = std::get_if<ValueListBox>(p);
+    return b ? &b->get() : nullptr;
+}
+inline const ValueList* get_list_if(const ValuePayload* p) {
+    const ValueListBox* b = std::get_if<ValueListBox>(p);
+    return b ? &b->get() : nullptr;
+}
+
+// #2048 — the layout this issue bought (80 bytes before). Host-toolchain
+// only, as in `remap_declaration_links`: cpplet compiling its own src/
+// lays `Value` out over its own std/, so the number means nothing there.
+#if defined(__clang__) || defined(__GNUC__)
+static_assert(sizeof(void*) != 8 || sizeof(Value) <= 32,
+              "ir::Value grew past 32 bytes (#2048): every guest scalar "
+              "pays for it");
+// A `ValueList` reallocation MOVES its cells only when this holds; else
+// it copies them, a nested list gets a new buffer, and every guest
+// pointer into it dangles.
+static_assert(std::is_nothrow_move_constructible<Value>::value,
+              "ir::Value must stay nothrow-movable (#2048 ValueListBox)");
+#endif
 
 // Byte size of an IR type, and the byte offset of `Class::fields[i]`
 // inside its class. -1 when the layout isn't computable (incomplete

@@ -1,0 +1,3 @@
+cpplet: cps-interp: Subscript: index 5 is out of bounds for a block of 4 elements (near 10:12)
+  #0 read_past called from 21:12
+  #1 main called from <entry>

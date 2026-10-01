@@ -62,9 +62,11 @@ static std::int64_t narrow_int(std::int64_t raw, const Type* t) {
 
 void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
                       const char* what, const FailFn& fail) {
-    Value* base = carrier.prov_base;
-    if (!base || !p) return;
-    const std::size_t n = carrier.prov_count;
+    if (carrier.ptr_meta_id() == 0 || !p) return;   // #2048 fast path
+    const PtrMeta meta = ptr_meta_at(carrier.ptr_meta_id());
+    Value* base = meta.prov_base;
+    if (!base) return;
+    const std::size_t n = meta.prov_count;
     // `std::less` rather than raw `<`: `p` is derived from `base` in
     // every shape we stamp, but a cast could have moved it elsewhere
     // and only `std::less` is a total order over unrelated pointers.
@@ -82,13 +84,6 @@ void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
              + " is out of bounds for a block of " + std::to_string(n)
              + " element" + (n == 1 ? "" : "s"));
     }
-}
-
-// Issue #452 — `q = p ± n` keeps `p`'s provenance, so the block stays
-// attributable however far the pointer is carried through the program.
-static void carry_prov(Value& out, const Value& from) {
-    out.prov_base = from.prov_base;
-    out.prov_count = from.prov_count;
 }
 
 // Byte size of what a pointer/reference type points at; -1 when it
@@ -109,16 +104,29 @@ std::int64_t ptr_elem_bytes(TypePtr t) {
     return type_byte_size(pointee);
 }
 
-// Issue #645 — `q = p + k` moves `k * sizeof(*p)` BYTES along the same
-// complete object, so the anchor shifts by that much. Without a known
-// element size we cannot say where `q` landed, and leaving the old
-// offset in place would be worse than saying nothing: `q` would claim
-// to be at `p`'s position and a later difference would report 0.
-static void carry_anchor(Value& out, const Value& from, std::int64_t k) {
+// `q = p ± k` — what the fresh `q` inherits from `p`.
+//
+// Issue #452 — `q` keeps `p`'s provenance, so the block stays
+// attributable however far the pointer is carried through the program.
+//
+// Issue #645 — `q` moves `k * sizeof(*p)` BYTES along the same complete
+// object, so the anchor shifts by that much. Without a known element
+// size we cannot say where `q` landed, and leaving the old offset in
+// place would be worse than saying nothing: `q` would claim to be at
+// `p`'s position and a later difference would report 0.
+//
+// #2048 — both in ONE `set_ptr_meta` (one intern: no intermediate
+// `{base, count, null}` record enters the never-freed table).
+static void carry_ptr(Value& out, const Value& from, std::int64_t k) {
+    if (from.ptr_meta_id() == 0) return;   // nothing to carry
+    const PtrMeta meta = ptr_meta_at(from.ptr_meta_id());
     const std::int64_t elem = ptr_elem_bytes(from.type);
-    if (!from.obj_root || elem <= 0) return;   // stays unanchored
-    out.obj_root = from.obj_root;
-    out.obj_off = from.obj_off + k * elem;
+    if (!meta.obj_root || elem <= 0) {     // stays unanchored
+        out.set_ptr_meta(meta.prov_base, meta.prov_count, nullptr, 0);
+        return;
+    }
+    out.set_ptr_meta(meta.prov_base, meta.prov_count, meta.obj_root,
+                     from.obj_off() + k * elem);
 }
 
 // Issue #645 — `p - q` in units of the pointee type.
@@ -136,10 +144,11 @@ static void carry_anchor(Value& out, const Value& from, std::int64_t k) {
 static std::int64_t ptr_diff(const Value& l, const Value& r) {
     Value* const lp = *std::get_if<Value*>(&l.payload);
     Value* const rp = *std::get_if<Value*>(&r.payload);
-    if (l.obj_root && l.obj_root == r.obj_root) {
+    Value* const lroot = l.obj_root();
+    if (lroot && lroot == r.obj_root()) {
         std::int64_t elem = ptr_elem_bytes(l.type);
         if (elem <= 0) elem = ptr_elem_bytes(r.type);
-        if (elem > 0) return (l.obj_off - r.obj_off) / elem;
+        if (elem > 0) return (l.obj_off() - r.obj_off()) / elem;
     }
     return lp - rp;
 }
@@ -178,14 +187,12 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
             if (lp && !rp) {
                 const std::int64_t k = to_int(r);
                 check_ptr_bounds(l, *lp, k, "pointer arithmetic", fail);
-                out.payload = *lp + k; carry_prov(out, l);
-                carry_anchor(out, l, k); return out;
+                out.payload = *lp + k; carry_ptr(out, l, k); return out;
             }
             if (rp && !lp) {
                 const std::int64_t k = to_int(l);
                 check_ptr_bounds(r, *rp, k, "pointer arithmetic", fail);
-                out.payload = *rp + k; carry_prov(out, r);
-                carry_anchor(out, r, k); return out;
+                out.payload = *rp + k; carry_ptr(out, r, k); return out;
             }
             fail("cannot add two pointers"); return out;
         }
@@ -198,8 +205,7 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
                 const std::int64_t step = static_cast<std::int64_t>(
                     0u - static_cast<std::uint64_t>(k));
                 check_ptr_bounds(l, *lp, step, "pointer arithmetic", fail);
-                out.payload = *lp - k; carry_prov(out, l);
-                carry_anchor(out, l, step); return out;
+                out.payload = *lp - k; carry_ptr(out, l, step); return out;
             }
             fail("invalid pointer subtraction"); return out;
         }
@@ -350,7 +356,7 @@ bool try_dispatch_meta(const Function& fn, const std::vector<Value>& args,
     bool have_id = false;
     if (auto* i = std::get_if<std::int64_t>(&args[0].payload)) {
         id = *i; have_id = true;
-    } else if (auto* vl = std::get_if<ValueList>(&args[0].payload)) {
+    } else if (auto* vl = get_list_if(&args[0].payload)) {
         if (!vl->empty())
             if (auto* i2 = std::get_if<std::int64_t>(&(*vl)[0].payload)) {
                 id = *i2; have_id = true;

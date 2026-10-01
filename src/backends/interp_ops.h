@@ -34,7 +34,7 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
 
 // Issue #452 — reject a guest pointer computation that would leave the
 // block the pointer came from ([expr.add]/4). `carrier` is the pointer
-// VALUE (it holds the provenance, see `Value::prov_base`), `p` its
+// VALUE (it holds the provenance, see `Value::prov_base()`), `p` its
 // current cell and `idx` the element offset about to be applied.
 //
 // Three deliberately permissive gaps, so a legal program can never
@@ -50,7 +50,7 @@ void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
 // Issue #645 — byte size of what a pointer/reference type points at,
 // -1 when `t` isn't one or the pointee has no computable layout
 // (`void*`, an incomplete class). The step size for shifting a
-// pointer's `Value::obj_off` anchor.
+// pointer's `Value::obj_off()` anchor.
 std::int64_t ptr_elem_bytes(TypePtr t);
 
 // Pure unary-op compute for the VALUE-operand operators (`-`, `!`, `~`,

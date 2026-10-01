@@ -116,7 +116,7 @@ inline std::int64_t anchor_off(const Place& p) { return p.root ? p.off : 0; }
 // The place a pointer/reference VALUE designates, inheriting the
 // anchor the pointer carries (#645).
 inline Place place_at(Value* target, const Value& ptr) {
-    return Place{target, ptr.obj_root, ptr.obj_off};
+    return Place{target, ptr.obj_root(), ptr.obj_off()};
 }
 
 std::string render_type(const Type& t) {
@@ -299,7 +299,7 @@ Value* subobject_slot(Value* v, Class* target) {
     if (!find_subobject_path(cls, target, path)) return nullptr;
     Value* cur = v;
     for (auto idx : path) {
-        auto* f = std::get_if<ValueList>(&cur->payload);
+        auto* f = get_list_if(&cur->payload);
         if (!f || idx >= f->size()) return nullptr;
         cur = &(*f)[idx];
     }
@@ -663,7 +663,7 @@ struct HeapNested {
     std::uint64_t lists = 0;      // nested ValueLists (one host buffer each)
 };
 void heap_count_nested(const Value& v, HeapNested& out) {
-    const auto* l = std::get_if<ValueList>(&v.payload);
+    const auto* l = get_list_if(&v.payload);
     if (!l) return;
     ++out.lists;
     out.cells += l->size();
@@ -1180,10 +1180,7 @@ private:
             // #452 — the cell is freshly default-constructed, so this
             // payload-only store is the initialiser value arriving; carry
             // its provenance too or a heap pointer in a global loses it.
-            cell->prov_base = v.prov_base;
-            cell->prov_count = v.prov_count;
-            cell->obj_root = v.obj_root;      // #645 — same reason
-            cell->obj_off = v.obj_off;
+            cell->copy_ptr_meta_from(v);      // #645 — same reason
             cell->payload = std::move(v.payload);
         }
         return cell;
@@ -1214,10 +1211,7 @@ private:
             // #452 — the cell is freshly default-constructed, so this
             // payload-only store is the initialiser value arriving; carry
             // its provenance too or a heap pointer in a global loses it.
-            cell->prov_base = v.prov_base;
-            cell->prov_count = v.prov_count;
-            cell->obj_root = v.obj_root;      // #645 — same reason
-            cell->obj_off = v.obj_off;
+            cell->copy_ptr_meta_from(v);      // #645 — same reason
             cell->payload = std::move(v.payload);
         }
         return cell;
@@ -1225,7 +1219,7 @@ private:
 
     // C10 / P2795 — trap a read of an `[[indeterminate]]` slot.
     Value read_through(const IrNode* src, Value* slot) {
-        if (slot && slot->is_indeterminate) {
+        if (slot && slot->is_indeterminate()) {
             std::string name;
             if (src && src->kind == IrKind::VarRef && src->var_ref)
                 name = " '" + std::string(src->var_ref->name) + "'";
@@ -1333,7 +1327,7 @@ private:
         // that lands on the "FieldAccess index out of range" trap
         // rather than on an uninitialised value.
         Value self; self.type = self_t; self.payload = ValueList{};
-        ValueList& fields = *std::get_if<ValueList>(&self.payload);
+        ValueList& fields = *get_list_if(&self.payload);
         if (!c) return std::move(fields);
         fields.reserve(c->fields.size());
         for (std::size_t i = 0; i < c->fields.size(); ++i) {
@@ -1556,13 +1550,10 @@ private:
         // that moved the payload elsewhere: check_ptr_bounds only fires
         // on a pointer still inside its own recorded extent.
         if (std::holds_alternative<Value*>(out.payload)) {
-            out.prov_base = v.prov_base;
-            out.prov_count = v.prov_count;
             // #645 — a byte offset is type-independent, so it survives
             // any retyping cast unchanged. This is precisely what lets
             // `(char*)&s.c - (char*)&s` be answered in bytes.
-            out.obj_root = v.obj_root;
-            out.obj_off = v.obj_off;
+            out.copy_ptr_meta_from(v);
         }
         return out;
     }
@@ -1800,8 +1791,8 @@ private:
             if (!args.empty()
                 && std::holds_alternative<Value*>(args[0].payload)) {
                 Value* fp = std::get<Value*>(args[0].payload);
-                if (fp && std::holds_alternative<ValueList>(fp->payload)) {
-                    const auto& f = std::get<ValueList>(fp->payload);
+                if (fp && holds_list(fp->payload)) {
+                    const auto& f = get_list(fp->payload);
                     if (!f.empty()
                         && std::holds_alternative<std::int64_t>(f[0].payload))
                         done = std::get<std::int64_t>(f[0].payload) == -1;
@@ -1823,10 +1814,10 @@ private:
             Value* fp = std::get<Value*>(args[0].payload);
             if (!fp || !fp->type || fp->type->kind != TypeKind::Struct
                 || !fp->type->class_def
-                || !std::holds_alternative<ValueList>(fp->payload))
+                || !holds_list(fp->payload))
                 return true;
             Class* fc = fp->type->class_def;
-            auto& f = std::get<ValueList>(fp->payload);
+            auto& f = get_list(fp->payload);
             for (std::size_t i = 0;
                  i < fc->fields.size() && i < f.size(); ++i) {
                 if (fc->fields[i].name == "promise") {
@@ -1840,8 +1831,8 @@ private:
             if (!args.empty()
                 && std::holds_alternative<Value*>(args[0].payload)) {
                 Value* fp = std::get<Value*>(args[0].payload);
-                if (fp && std::holds_alternative<ValueList>(fp->payload)) {
-                    auto& f = std::get<ValueList>(fp->payload);
+                if (fp && holds_list(fp->payload)) {
+                    auto& f = get_list(fp->payload);
                     if (!f.empty()) f[0].payload = static_cast<std::int64_t>(-1);
                 }
             }
@@ -1854,8 +1845,8 @@ private:
             Value* fp = std::get<Value*>(args[0].payload);
             if (!fp || !fp->type || fp->type->kind != TypeKind::Struct
                 || !fp->type->class_def) return true;
-            if (std::holds_alternative<ValueList>(fp->payload)) {
-                const auto& f = std::get<ValueList>(fp->payload);
+            if (holds_list(fp->payload)) {
+                const auto& f = get_list(fp->payload);
                 if (!f.empty()
                     && std::holds_alternative<std::int64_t>(f[0].payload)
                     && std::get<std::int64_t>(f[0].payload) == -1) return true;
@@ -1888,9 +1879,9 @@ private:
                 for (std::size_t i = 0; i < fc->fields.size(); ++i)
                     if (fc->fields[i].name == "__this") { tf = i; break; }
                 if (tf == static_cast<std::size_t>(-1)
-                    || !std::holds_alternative<ValueList>(fp->payload))
+                    || !holds_list(fp->payload))
                     return true;
-                rargs.push_back(std::get<ValueList>(fp->payload)[tf]);
+                rargs.push_back(get_list(fp->payload)[tf]);
             }
             rargs.push_back(std::move(arg));
             Machine sub(*this, Nested{});
@@ -1923,14 +1914,14 @@ private:
                 for (std::size_t i = 0; i < fc->fields.size(); ++i)
                     if (fc->fields[i].name == "promise") { pf = i; break; }
                 if (pf != static_cast<std::size_t>(-1)
-                    && std::holds_alternative<ValueList>(fp->payload)) {
+                    && holds_list(fp->payload)) {
                     const auto& pft = fc->fields[pf].type;
                     Function* ueh = nullptr;
                     if (pft && pft->kind == TypeKind::Struct && pft->class_def)
                         for (Function* m : pft->class_def->methods)
                             if (m && m->name == "unhandled_exception"
                                 && m->owning_class == pft->class_def) { ueh = m; break; }
-                    auto& fields = std::get<ValueList>(fp->payload);
+                    auto& fields = get_list(fp->payload);
                     if (ueh && ueh->body) {
                         Value ta; ta.payload = &fields[pf];
                         Machine s2(*this, Nested{});
@@ -2014,9 +2005,9 @@ private:
                 static_cast<int>(to_int(args[2])), &consumed, &range_error);
             if (Value* res = std::get<Value*>(args[3].payload)) {
                 res[0].payload = consumed;
-                res[0].is_indeterminate = false;
+                res[0].set_indeterminate(false);
                 res[1].payload = static_cast<std::int64_t>(range_error);
-                res[1].is_indeterminate = false;
+                res[1].set_indeterminate(false);
             }
             out = Value{};
             out.payload = v;
@@ -2389,7 +2380,7 @@ private:
         string_const_cells(n, n.type->array.elem, cells);
         arr->payload = std::move(cells);
         Value* raw = arr.get();
-        auto& list = std::get<ValueList>(raw->payload);
+        auto& list = get_list(raw->payload);
         shared_->block_extent[list.data()] = list.size();
         shared_->string_array_pool.push_back(std::move(arr));
         shared_->string_array_index.emplace(&n, raw);
@@ -2609,11 +2600,11 @@ private:
     // of THIS activation qualifies; anything else keeps the image.
     void relocate_return_object(const Variable& var, Value& rv) {
         if (var.is_static || var.is_thread_local) return;
-        if (!std::holds_alternative<ValueList>(rv.payload)) return;
+        if (!holds_list(rv.payload)) return;
         auto& vars = envs_.back().vars;
         auto it = vars.find(&var);
         if (it == vars.end()) return;
-        if (!std::holds_alternative<ValueList>(it->second.payload)) return;
+        if (!holds_list(it->second.payload)) return;
         TypePtr t = rv.type;
         rv = std::move(it->second);
         it->second.payload = ValueList{};
@@ -2730,7 +2721,7 @@ private:
         // default initializer that names an EARLIER member reads the
         // value this very aggregate-init supplied for it.
         v.payload = ValueList{};
-        ValueList& fields = *std::get_if<ValueList>(&v.payload);
+        ValueList& fields = *get_list_if(&v.payload);
         fields.reserve(cls->fields.size());
         std::size_t own_pos = 0;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
@@ -2891,7 +2882,7 @@ private:
         static const bool poison =
             std::getenv("CPPLET_HEAP_POISON") != nullptr;
         if (poison) {
-            for (auto& v : *blk) v.is_indeterminate = true;
+            for (auto& v : *blk) v.set_indeterminate(true);
         }
         shared_->heap_free[blk->size()].push_back(idx);
     }
@@ -2921,16 +2912,14 @@ private:
     Value ptr_val(TypePtr t, Value* base) const {
         Value v; v.type = t; v.payload = base;
         auto it = shared_->block_extent.find(base);
-        if (it != shared_->block_extent.end()) {
-            v.prov_base = base;
-            v.prov_count = it->second;
-        }
+        const bool has_prov = it != shared_->block_extent.end();
         // #645 — every `base` handed here is the FIRST cell of some
         // object (a fresh allocation, a `this` target, an array
         // element), so it anchors a byte offset of 0. Unlike
         // provenance this needs no block registration: the anchor only
         // has to identify the object, not its extent.
-        if (base) { v.obj_root = base; v.obj_off = 0; }
+        v.set_ptr_meta(has_prov ? base : nullptr, has_prov ? it->second : 0,
+                       base, 0);
         return v;
     }
     // Begin collecting ctor args for `new T(args)` (mode 3) / placement
@@ -3438,8 +3427,8 @@ private:
                         && c.node->var_ref
                         && c.node->var_ref->relocated_by_read
                         && reg_place_.slot && !reg_place_.view
-                        && !reg_place_.slot->is_indeterminate
-                        && std::holds_alternative<ValueList>(
+                        && !reg_place_.slot->is_indeterminate()
+                        && holds_list(
                                reg_place_.slot->payload)) {
                         Value* s = reg_place_.slot;
                         reg_ = std::move(*s);
@@ -3474,8 +3463,8 @@ private:
                     Value v; v.type = c.type; v.payload = reg_place_.slot;
                     // #645 — `&x` is where a place's byte position
                     // becomes a pointer's.
-                    v.obj_root = anchor_root(reg_place_);
-                    v.obj_off = anchor_off(reg_place_);
+                    v.set_anchor(anchor_root(reg_place_),
+                                 anchor_off(reg_place_));
                     reg_ = v; break;
                 }
                 case Ctrl::KDeref: {
@@ -3525,7 +3514,7 @@ private:
                     std::int64_t idx = to_int(c.held);
                     if (c.flag) {
                         const Place base_pl = reg_place_;
-                        auto* elems = std::get_if<ValueList>(&base_pl.slot->payload);
+                        auto* elems = get_list_if(&base_pl.slot->payload);
                         if (!elems) boom("Subscript base isn't an array value");
                         // #921 — `idx == size` is the one-past-the-end
                         // position, and [expr.add]/4 makes FORMING it
@@ -3869,7 +3858,7 @@ private:
                         Value* ssub = subobject_slot(&v, c.type->class_def);
                         if (dsub && ssub && (dsub != dst || ssub != &v)) {
                             *dsub = std::move(*ssub);
-                            dst->is_indeterminate = false;
+                            dst->set_indeterminate(false);
                             reg_ = *dsub;
                             break;
                         }
@@ -4281,7 +4270,7 @@ private:
                                 if (find_subobject_path(derived, base, path)) {
                                     Value* cur = &sliced; bool ok = true;
                                     for (auto idx : path) {
-                                        auto* f = std::get_if<ValueList>(&cur->payload);
+                                        auto* f = get_list_if(&cur->payload);
                                         if (!f || idx >= f->size()) { ok = false; break; }
                                         cur = &(*f)[idx];
                                     }
@@ -4394,20 +4383,29 @@ private:
             // #645 — the step moves one element, i.e. `sizeof(*p)`
             // bytes; the slot's own anchor advances with it. Unknown
             // element size drops the anchor rather than leaving a stale
-            // offset behind (see `carry_anchor` in interp_ops.cpp).
+            // offset behind (see `carry_ptr` in interp_ops.cpp).
             const std::int64_t es = ptr_elem_bytes(p.slot->type);
-            const std::int64_t off_before = p.slot->obj_off;
-            if (p.slot->obj_root && es > 0) p.slot->obj_off += delta * es;
-            else { p.slot->obj_root = nullptr; p.slot->obj_off = 0; }
+            const std::int64_t off_before = p.slot->obj_off();
+            Value* const root_before = p.slot->obj_root();
+            if (root_before && es > 0)
+                p.slot->set_anchor(root_before, off_before + delta * es);
+            else p.slot->set_anchor(nullptr, 0);
             p.slot->payload = after;   // in-place: the slot keeps its provenance
             Value out; out.type = resultType;
             out.payload = is_pre ? after : before;
             // #452 — `++p` stays inside the same block, so the stepped
             // pointer inherits the slot's provenance.
-            out.prov_base = p.slot->prov_base;
-            out.prov_count = p.slot->prov_count;
-            out.obj_root = p.slot->obj_root;
-            out.obj_off = is_pre ? p.slot->obj_off : off_before;
+            if (is_pre) {
+                out.copy_ptr_meta_from(*p.slot);
+            } else {
+                // The post-step value: the slot's root (dropped with an
+                // unknown element size, as the slot's is) at the offset
+                // from BEFORE the step.
+                out.set_ptr_meta(p.slot->prov_base(), p.slot->prov_count(),
+                                 (root_before && es > 0) ? root_before
+                                                         : nullptr,
+                                 off_before);
+            }
             return out;
         }
         // A floating slot must be stepped in floating point: routing it
@@ -4519,7 +4517,7 @@ private:
             }
             return out;
         };
-        auto* fields = std::get_if<ValueList>(&parent->payload);
+        auto* fields = get_list_if(&parent->payload);
         if (!fields) {
             // #962 — name the field being reached for. The parent's
             // own shape is what this message already states, so the
@@ -4575,7 +4573,7 @@ private:
             if (ok) {
                 Place cur_pl = parent_pl;
                 for (std::size_t step : path) {
-                    auto* f = std::get_if<ValueList>(
+                    auto* f = get_list_if(
                         &cur_pl.slot->payload);
                     if (!f || step >= f->size())
                         // `step` indexes a SUBOBJECT PATH, not
@@ -4947,7 +4945,7 @@ private:
                                                         : nullptr,
                                               n.ctor_init_storage);  // #704
                     if (n.var_ref && n.var_ref->is_indeterminate)
-                        val.is_indeterminate = true;
+                        val.set_indeterminate(true);
                     envs_.back().vars[n.var_ref] = std::move(val);
                 }
                 break;
@@ -5027,7 +5025,7 @@ private:
                                    : nullptr;
                 if (!objp || !*objp) boom("NsdmiInit: null object");
                 Value& obj = **objp;
-                auto* slots = std::get_if<ValueList>(&obj.payload);
+                auto* slots = get_list_if(&obj.payload);
                 if (!slots || fi >= slots->size()) {
                     boom("NsdmiInit: object is not a struct value");
                 }
@@ -5557,10 +5555,7 @@ Value block_ptr(TypePtr t, Value* base, std::size_t count) {
     Value v;
     v.type = t;
     v.payload = base;
-    v.prov_base = base;
-    v.prov_count = count;
-    v.obj_root = base;
-    v.obj_off = 0;
+    v.set_ptr_meta(base, count, base, 0);
     return v;
 }
 
@@ -5752,7 +5747,7 @@ CpsInterpBackend::evaluate_to_string(const IrNode& expr) {
     if (!v.type || v.type->kind != TypeKind::Struct) return std::nullopt;
     Class* c = v.type->class_def;
     if (!c) return std::nullopt;
-    auto* fields = std::get_if<ValueList>(&v.payload);
+    auto* fields = get_list_if(&v.payload);
     if (!fields) return std::nullopt;
     std::size_t di = c->fields.size(), si = c->fields.size();
     for (std::size_t i = 0; i < c->fields.size(); ++i) {

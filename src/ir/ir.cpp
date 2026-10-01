@@ -3,6 +3,7 @@
 #include "parser/ast.h"   // `Module::synth_ast_nodes` destroys `::Node`s
 
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <utility>
 
@@ -191,5 +192,142 @@ TypePtr function_type_of(TypeArena& a, const Function& fn) {
     }
     return a.function_of(fn.return_type, std::move(params), quals);
 }
+
+// =============================================================================
+// Issue #2048 — the interned pointer-metadata table (`PtrMeta`, ir.h).
+// One process-wide table: `Value`s cross Machines, nested evaluations and
+// the lowering's constant evaluator, so the id must mean the same record
+// everywhere. Records are never freed (a `Value` holding an id outlives
+// nothing the table could know about); id 0 is the all-null record.
+// `CPPLET_DBG_PTR_META=1` prints the record count at exit — the growth
+// measure of #2048.
+// =============================================================================
+
+namespace {
+
+std::size_t ptr_meta_hash(const PtrMeta& m) {
+    std::size_t h = std::hash<const void*>()(m.prov_base);
+    h = h * 1000003u ^ std::hash<std::size_t>()(m.prov_count);
+    h = h * 1000003u ^ std::hash<const void*>()(m.obj_root);
+    // Pointers are 16-byte aligned more often than not: fold the high
+    // bits down so the low bits the probe masks with carry entropy.
+    h ^= h >> 17;
+    h *= 0x9e3779b97f4a7c15ull;
+    h ^= h >> 29;
+    return h;
+}
+
+bool ptr_meta_eq(const PtrMeta& a, const PtrMeta& b) {
+    return a.prov_base == b.prov_base && a.prov_count == b.prov_count
+        && a.obj_root == b.obj_root;
+}
+
+// The index is an open-addressing (linear probe) table of ids into
+// `records`, 0 = empty slot (id 0, the all-null record, is never looked
+// up). A record costs its 24 bytes plus <= 8 bytes of index at the <= 1/2
+// load kept here — about a third of an `unordered_map` node per record,
+// which matters because the table only grows.
+struct PtrMetaTable {
+    std::vector<PtrMeta> records;
+    std::vector<std::uint32_t> slots;
+    std::size_t mask = 0;
+    // One-entry memo: the same triple is interned back to back far more
+    // often than not (`&x` in a loop, every `ptr_val` of one block).
+    PtrMeta last;
+    std::uint32_t last_id = 0;
+    PtrMetaTable() {
+        records.push_back(PtrMeta{});
+        slots.assign(1024, 0);
+        mask = slots.size() - 1;
+    }
+    void grow() {
+        std::vector<std::uint32_t> bigger(slots.size() * 2, 0);
+        const std::size_t m = bigger.size() - 1;
+        for (std::size_t i = 1; i < records.size(); ++i) {
+            std::size_t at = ptr_meta_hash(records[i]) & m;
+            while (bigger[at] != 0) at = (at + 1) & m;
+            bigger[at] = static_cast<std::uint32_t>(i);
+        }
+        slots.swap(bigger);
+        mask = m;
+    }
+};
+
+void report_ptr_meta_table();
+
+PtrMetaTable& ptr_meta_table() {
+    static PtrMetaTable t;
+    static const bool registered = [] {
+        if (std::getenv("CPPLET_DBG_PTR_META"))
+            std::atexit(report_ptr_meta_table);
+        return true;
+    }();
+    (void)registered;
+    return t;
+}
+
+void report_ptr_meta_table() {
+    // By shape: a registered block's own pointer (`ptr_val` / `block_ptr`
+    // stamp root == base), an anchor with no provenance (a stack slot, a
+    // field, a `this`), and anything else (an interior pointer whose root
+    // moved off its block's base, a dropped anchor with provenance kept).
+    const PtrMetaTable& t = ptr_meta_table();
+    std::size_t block = 0, anchor_only = 0, other = 0;
+    for (std::size_t i = 1; i < t.records.size(); ++i) {
+        const PtrMeta& m = t.records[i];
+        if (m.prov_base && m.obj_root == m.prov_base) ++block;
+        else if (!m.prov_base && m.obj_root) ++anchor_only;
+        else ++other;
+    }
+    const std::size_t bytes = t.records.capacity() * sizeof(PtrMeta)
+                            + t.slots.size() * sizeof(std::uint32_t);
+    std::cerr << "[ptr-meta] " << t.records.size() << " records (block "
+              << block << ", anchor-only " << anchor_only << ", other "
+              << other << "), " << bytes << " bytes\n";
+}
+
+}  // namespace
+
+std::uint32_t intern_ptr_meta(Value* prov_base, std::size_t prov_count,
+                              Value* obj_root) {
+    if (!prov_base && prov_count == 0 && !obj_root) return 0;
+    PtrMetaTable& t = ptr_meta_table();
+    PtrMeta key;
+    key.prov_base = prov_base;
+    key.prov_count = prov_count;
+    key.obj_root = obj_root;
+    if (t.last_id != 0 && ptr_meta_eq(t.last, key)) return t.last_id;
+    std::size_t at = ptr_meta_hash(key) & t.mask;
+    std::uint32_t id = 0;
+    while (t.slots[at] != 0) {
+        if (ptr_meta_eq(t.records[t.slots[at]], key)) {
+            id = t.slots[at];
+            break;
+        }
+        at = (at + 1) & t.mask;
+    }
+    if (id == 0) {
+        // 31 bits of id (bit 31 of `Value::meta_bits_` is the
+        // indeterminate flag): 2^31 records is ~70 GB of table, so this
+        // is a guard, never a limit a real run meets.
+        if (t.records.size() >= 0x7fffffffu) {
+            std::cerr << "cpplet: pointer-metadata table exhausted\n";
+            std::abort();
+        }
+        id = static_cast<std::uint32_t>(t.records.size());
+        t.records.push_back(key);
+        t.slots[at] = id;
+        if (t.records.size() * 2 > t.slots.size()) t.grow();
+    }
+    t.last = key;
+    t.last_id = id;
+    return id;
+}
+
+PtrMeta ptr_meta_at(std::uint32_t id) {
+    return ptr_meta_table().records[id];
+}
+
+std::size_t ptr_meta_table_size() { return ptr_meta_table().records.size(); }
 
 }  // namespace ir
