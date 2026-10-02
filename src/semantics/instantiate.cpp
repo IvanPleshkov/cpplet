@@ -4566,21 +4566,6 @@ const Node* operand_alias_template_leaf(const Node& t, const Node** leaf_out) {
     return tid;
 }
 
-// w118 (#2136) — a `Head<Args>::member` QualifiedName anywhere in `t`:
-// the member-alias shape `reduce_inferred_alias_ids` reduces (#1428)
-// through `reduce_member_alias_for_key`, which needs no instance.
-bool spells_template_id_member(const Node& t) {
-    if (t.kind == NodeKind::QualifiedName) {
-        for (const auto& c : t.children) {
-            if (c && c->kind == NodeKind::TemplateId) return true;
-        }
-    }
-    for (const auto& c : t.children) {
-        if (c && spells_template_id_member(*c)) return true;
-    }
-    return false;
-}
-
 bool spells_alias_template_id(const Node& t) {
     if (t.kind == NodeKind::TemplateId && template_id_names_alias_template(t)) {
         return true;
@@ -4594,8 +4579,7 @@ bool spells_alias_template_id(const Node& t) {
 
 bool operand_type_spells_alias_template(const Node& t) {
     return operand_alias_template_leaf(t, nullptr) != nullptr
-           || spells_alias_template_id(t)
-           || spells_template_id_member(t);
+           || spells_alias_template_id(t);
 }
 
 void reduce_inferred_operand_type(NodePtr& slot, SymbolTable& st) {

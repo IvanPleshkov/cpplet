@@ -294,18 +294,6 @@ const Node* unique_callee_return_type(const Node& callee,
     return ret;
 }
 
-namespace {
-// w118 (#2136) — does the declared return type `t` still name a
-// template parameter (`mark_dependent_names` flags every such name)?
-bool template_param_named_in(const Node& t) {
-    if (t.is_dependent) return true;
-    for (const auto& c : t.children) {
-        if (c && template_param_named_in(*c)) return true;
-    }
-    return false;
-}
-}  // namespace
-
 // #2031 — see intrinsics.h. The unique-name answer first (a single
 // function needs no ranking, and it answers scope-lessly from a pin);
 // an overload SET goes through the one ranker, `pick_unevaluated_call`
@@ -318,53 +306,19 @@ NodePtr call_expr_return_type(const Node& call,
         return nullptr;
     }
     const Node& callee = *call.children[0];
-    // w118 (#2136) — a TemplateId callee (`dv<S>()`, `h<long>(1)`)
-    // names a function TEMPLATE with explicit arguments: its head is
-    // the name looked up, and the declared return type names the
-    // template's parameters, so only the ranker — which substitutes
-    // the explicit and the deduced bindings — answers it.
-    const bool explicit_targs = callee.kind == NodeKind::TemplateId;
-    const Node* head = &callee;
-    if (explicit_targs) {
-        if (callee.children.empty() || !callee.children[0]) return nullptr;
-        head = callee.children[0].get();
-    }
-    if (head->kind != NodeKind::NameRef
-        && head->kind != NodeKind::QualifiedName) {
+    if (callee.kind != NodeKind::NameRef
+        && callee.kind != NodeKind::QualifiedName) {
         return nullptr;
     }
-    if (!explicit_targs) {
-        if (const Node* rt =
-                unique_callee_return_type(callee, st, from_scope)) {
-            // w118 (#2136) — a unique function TEMPLATE's declared
-            // return type still names its parameters (`T h(T)` for
-            // `h(1L)` answered the bare `T`); that is no answer. The
-            // ranker below deduces and substitutes it.
-            if (!template_param_named_in(*rt)) return deep_copy(*rt);
-        }
+    if (const Node* rt = unique_callee_return_type(callee, st, from_scope)) {
+        return deep_copy(*rt);
     }
     // Ranking needs the arguments and a scope to look the set up in.
-    // w118 (#2136) — a PINNED callee is ranked too (the unique-name
-    // answer above declined: a template), from the scope the pin was
-    // declared in when the caller has none — `collect_call_candidates`
-    // re-scopes an unqualified pinned name to that set anyway (#1601).
-    const Declaration* pin = head->resolved_decl;
-    if (!pin && head->kind == NodeKind::QualifiedName
-        && !head->children.empty() && head->children.back()) {
-        pin = head->children.back()->resolved_decl;
-    }
-    Scope* rank_scope = from_scope;
-    if (!rank_scope && pin && pin->kind == DeclKind::Function) {
-        rank_scope = pin->owning_scope;
-    }
-    if (!rank_scope || call.children.size() < 2 || !call.children[1]) {
+    if (!from_scope || callee.resolved_decl || call.children.size() < 2
+        || !call.children[1]) {
         return nullptr;
     }
-    if (callee.resolved_decl && !explicit_targs
-        && callee.resolved_decl->kind != DeclKind::Function) {
-        return nullptr;
-    }
-    UnevaluatedPick up = pick_unevaluated_call(st, callee, rank_scope,
+    UnevaluatedPick up = pick_unevaluated_call(st, callee, from_scope,
                                                *call.children[1]);
     if (up.owned_return) return std::move(up.owned_return);
     return up.return_type ? deep_copy(*up.return_type) : nullptr;
@@ -2417,81 +2371,144 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
             if (a->kind != NodeKind::DecltypeExpr) continue;
             if (a->children.empty() || !a->children[0]) continue;
-            // w118 (#2136, #1052) — the ONE answer to "what type does
-            // this `decltype` denote": deduce.cpp `infer_decltype_type`
-            // (#1203), the authority the registry key, the spec picker
-            // and the IR type already ask. The private copy this
-            // replaces typed the operand with its own rules — the call
-            // inside an unevaluated operand only at the OUTERMOST level
-            // (`decltype(std::declval<S>().f(1))` had no receiver type:
-            // `std::is_same<R1, int>::value` read a silent false), the
-            // reference only for the parenthesised form
-            // (`decltype(*p)` read `int` where the declaration denotes
-            // `int&`, [dcl.type.decltype]/1.3) — so a trait could
-            // disagree with the key and the IR about one spelling. The
-            // authority types the operand as unevaluated (its calls
-            // through the one unevaluated ranker), applies the value
-            // category rule, and reduces the alias spellings an
-            // inferred type carries (#818 / #1428 — `std::move`'s
-            // `remove_reference_t<int&>&&` is `int&&` here as in a key).
-            NodePtr ty = infer_decltype_type(*a, st, scope);
-            // w118 r2 (#2136) — the authority reduces only the alias
-            // spellings a key needs (alias-template ids, `Tpl<A>::m`);
-            // a trait reads the TYPE, so every member-alias spelling an
-            // inferred type still carries is reduced here, as this fold
-            // did before it asked the authority (#818 / #1428 —
-            // `vt(V2{})` for `typename T::value_type vt(T)` answers
-            // `V2::value_type`, a member alias of a plain class the
-            // class traits must see through).
-            if (ty) reduce_inferred_alias_ids(ty, st);
-            // An answer that is not yet a value (deduce.h
-            // `decltype_answer_not_yet_a_value`): an EARLY answer that
-            // still names a member nothing has looked up (`Out::In`
-            // substituted from a template's `typename T::In` return
-            // while the call is unpinned — the traits below resolve
-            // classes by their pins, scope-less, and would read "no
-            // class" as `false`), or NO answer for a type-dependent
-            // operand in a pattern (the traits would read the raw
-            // `DecltypeExpr` the same way). Abandon the whole fold,
-            // exactly as the placeholder rule below does; a later pass
-            // retries once resolve_overloads has pinned the call, or
-            // the substituted instance is folded.
-            if (decltype_answer_not_yet_a_value(*a, ty.get())) {
-                return nullptr;
+            // `decltype((expr))` (parenthesised id) — per
+            // [dcl.type.decltype]/4 the result is wrapped in a
+            // reference based on the inner's value category:
+            //   lvalue  → T&
+            //   xvalue  → T&&  (not modelled here; falls back to T&
+            //                   the way the runtime does)
+            //   prvalue → T
+            // We unwrap the `ParenExpr` layers, infer the inner's
+            // type, and wrap with `ReferenceType` when the inner is
+            // an lvalue expression, using the shared classifier
+            // `value_category::is_lvalue_expr_shape` (#527).
+            const Node* inner = a->children[0].get();
+            const bool was_paren_form = (inner->kind == NodeKind::ParenExpr);
+            // Peel EVERY `ParenExpr` layer, not just one: `((x))` is
+            // still "a parenthesised lvalue", and the `resolved_decl`
+            // fallback below only recognises a bare `NameRef`, so a
+            // leftover wrapper left `decltype(((x)))` unfolded.
+            while (inner->kind == NodeKind::ParenExpr
+                   && !inner->children.empty()
+                   && inner->children[0]) {
+                inner = inner->children[0].get();
             }
-            if (!ty) {
-                // The operand's declared type is still a placeholder —
-                // `auto x = …`, `auto& r = …`, `const auto* p = …`.
-                // This pass runs before `resolve_auto_types`, so there
-                // is no answer to give yet: abandon the whole fold
-                // (staged rewrites included) and let a later
-                // `fold_intrinsics` pass retry once the placeholder is
-                // resolved. Committing it was the bug — the trait then
-                // classified the raw `DecltypeExpr` as "not a class" (a
-                // wrong `false`), and an `auto&` baked into the
-                // caller's AST kept every later pass answering from the
-                // placeholder. The authority declines a placeholder
-                // (no answer); the operand's own type says which.
-                const Node* inner = a->children[0].get();
-                while (inner->kind == NodeKind::ParenExpr
-                       && !inner->children.empty() && inner->children[0]) {
-                    inner = inner->children[0].get();
+            NodePtr ty = infer_type(*inner, st, scope);
+            // `infer_type(NameRef)` consults `lookup_name_decl`, which
+            // needs a scope handle. `scope` is null for an off-tree
+            // instance body (the registry walk starts scope-less), so
+            // keep the fallback to the cached `resolved_decl` populated
+            // by `mark_dependent_names`.
+            if (!ty
+                && inner->kind == NodeKind::NameRef
+                && inner->resolved_decl) {
+                const Declaration& d = *inner->resolved_decl;
+                if (d.ast_node
+                    && (d.ast_node->kind == NodeKind::VarDecl
+                         || d.ast_node->kind == NodeKind::ParamDecl
+                         || d.ast_node->kind == NodeKind::FieldDecl)
+                    && !d.ast_node->children.empty()) {
+                    ty = deep_copy(*d.ast_node->children[0]);
                 }
-                NodePtr raw = infer_unevaluated_type(*inner, st, scope);
-                if (!raw && inner->kind == NodeKind::NameRef
-                    && inner->resolved_decl) {
-                    const Declaration& d = *inner->resolved_decl;
-                    if (d.ast_node
-                        && (d.ast_node->kind == NodeKind::VarDecl
-                            || d.ast_node->kind == NodeKind::ParamDecl
-                            || d.ast_node->kind == NodeKind::FieldDecl)
-                        && !d.ast_node->children.empty()
-                        && d.ast_node->children[0]) {
-                        raw = deep_copy(*d.ast_node->children[0]);
-                    }
+            }
+            // `decltype(f(args))` — a call to a NAMED function.
+            // `infer_type` types a CallExpr only from a pin left on the
+            // node by overload resolution, and a `decltype` operand
+            // never carries one: it is a type, so nothing ever resolved
+            // it as a call. Resolve the callee by name from the
+            // enclosing scope instead and take its declared return type
+            // ([dcl.type.decltype]/1 — the type of the call
+            // expression). Without this the fold gave up, left the
+            // `DecltypeExpr` in place, and the class-shape traits
+            // classified that non-name shape as "not a class": a silent
+            // wrong `false` for `__is_class(decltype(mk()))` (and the
+            // matching wrong `true` from `__is_trivial`'s `None` arm)
+            // while the very same spelling lowered correctly as a
+            // declared type (#403).
+            //
+            // Deliberately conservative: only a UNIQUE, non-dependent
+            // Function declaration answers. An overload set resolves to
+            // several candidates and needs the arguments to pick, which
+            // is overload resolution's job, not the fold's — those keep
+            // deferring as before.
+            if (!ty
+                && inner->kind == NodeKind::CallExpr
+                && !inner->children.empty()
+                && inner->children[0]
+                && (inner->children[0]->kind == NodeKind::NameRef
+                     || inner->children[0]->kind == NodeKind::QualifiedName)) {
+                if (NodePtr rt = call_expr_return_type(*inner, st, scope)) {
+                    ty = std::move(rt);
                 }
-                if (raw && contains_placeholder(raw.get())) return nullptr;
-                continue;
+            }
+            if (!ty) continue;
+            // The operand's declared type is still a placeholder —
+            // `auto x = …`, `auto& r = …`, `const auto* p = …`. This
+            // pass runs before `resolve_auto_types`, so there is no
+            // answer to give yet: abandon the whole fold (staged
+            // rewrites included) and let a later `fold_intrinsics`
+            // pass retry once the placeholder is resolved. Committing
+            // it was the bug — bare `auto` merely `continue`d and the
+            // trait then classified the raw `DecltypeExpr` as "not a
+            // class" (a wrong `false`), while `auto&` was not caught
+            // at all and got baked into the caller's AST, so every
+            // later pass kept answering from the placeholder.
+            if (contains_placeholder(ty.get())) return nullptr;
+            // #818 — an INFERRED type can still carry an unreduced
+            // alias-template id, and a WRITTEN one never does: the
+            // template-argument path reduces `remove_reference_t<int&>`
+            // to `int` long before a trait sees it. `std::move`'s
+            // instantiated return type is exactly that shape —
+            //     ReferenceType(&&) -> remove_reference_t<int&>
+            // — so `__is_same(decltype(std::move(a)), int&&)` compared
+            // an alias id against `int` and answered a silent `false`
+            // while `__is_rvalue_reference` (which only reads the top
+            // wrapper) answered `true`. Reduce the alias ids here, with
+            // the same engine the canonical-name hook uses, so both
+            // sides of every trait speak the reduced spelling — through
+            // the ONE inferred-type walker (instantiate.h, #1052), so a
+            // member-alias spelling (`allocator<int>::value_type&` from
+            // `*v.begin()`) is reduced here exactly as a deduced
+            // `auto` slot reduces it (#1428).
+            //
+            // Bottom-up (children first) so a nested alias argument is
+            // reduced before its parent is asked; `try_reduce_alias_
+            // template_id` returns null unless it reduces FULLY, so a
+            // shape it cannot resolve is left exactly as it was.
+            reduce_inferred_alias_ids(ty, st);
+            if (was_paren_form) {
+                // Only when the inner is an lvalue do we promote to
+                // `T&`; prvalues pass through unchanged. The private
+                // shape list this used to carry (#527) knew only
+                // {NameRef, SubscriptExpr, ThisExpr, MemberAccess,
+                // `*p`, `++`/`--`}, so `decltype((N::v))` and
+                // `decltype((static_cast<int&>(x)))` reached the
+                // traits as plain `int`.
+                //
+                // The shared classifier also answers lvalue for a
+                // reference-returning `CallExpr`, and that shape DOES
+                // reach here now that the callee-name fallback above
+                // types a call. It needs no extra work: the declared
+                // return type of such a function already IS a
+                // `ReferenceType`, so the guard below leaves it alone
+                // and `decltype((mkref()))` stays `P&` — the same
+                // answer as the unparenthesised spelling, which is
+                // what [dcl.type.decltype]/4 asks for.
+                //
+                // A type slot that is ALREADY a reference is left
+                // alone — `int& r;` infers `int&` for `(r)`, and
+                // wrapping it again would spell `int& &`, which no
+                // consumer here collapses.
+                if (value_category::is_lvalue_expr_shape(*inner)
+                    && ty->kind != NodeKind::ReferenceType) {
+                    auto ref = std::make_unique<Node>();
+                    ref->kind = NodeKind::ReferenceType;
+                    ref->punct_id = PunctuatorId::Amp;  // `T&`, not `T&&`
+                    ref->start_loc = a->start_loc;
+                    ref->end_loc = a->end_loc;
+                    ref->children.push_back(std::move(ty));
+                    ty = std::move(ref);
+                }
             }
             stage(std::move(ty));
         }

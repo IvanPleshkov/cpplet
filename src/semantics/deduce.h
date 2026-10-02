@@ -180,66 +180,6 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
                              const Scope* scope,
                              const InstanceRegistry* registry = nullptr);
 
-// w118 (#2136) — while one of these is alive, `infer_type` is typing an
-// UNEVALUATED operand (a `decltype` operand): an UNPINNED call by name
-// inside it — the receiver of `declval<S>().f(1)`, the argument of
-// `E<T...>::fun(declval<T>())`, not only the outermost call — answers
-// with the return type of the candidate the one unevaluated ranker
-// picks (`call_expr_return_type` → `pick_unevaluated_call`), the type
-// the call's later pin gives it. `infer_decltype_type` opens one; so
-// does every other reader of a `decltype` operand (fold_intrinsics).
-// `scope` is the operand's scope (null: a pinned callee ranks from its
-// own declaration's scope). Nests; restores the outer one.
-class UnevaluatedOperandScope {
-public:
-    explicit UnevaluatedOperandScope(const Scope* scope);
-    ~UnevaluatedOperandScope();
-    UnevaluatedOperandScope(const UnevaluatedOperandScope&) = delete;
-    UnevaluatedOperandScope& operator=(const UnevaluatedOperandScope&) = delete;
-    const Scope* scope() const { return scope_; }
-
-private:
-    const Scope* scope_;
-    const UnevaluatedOperandScope* saved_;
-};
-
-// `infer_type` of `expr` as an unevaluated operand (inside its own
-// `UnevaluatedOperandScope`) — for readers in other TUs, so the RAII
-// object stays in this one.
-NodePtr infer_unevaluated_type(const Node& expr, SymbolTable& st,
-                               const Scope* scope);
-
-// w118 r2 (#2136) — is `answer` (what `infer_decltype_type` answered
-// for `decltype_expr`, null: no answer) not yet a value? Two arms.
-// NO ANSWER for a TYPE-DEPENDENT operand ([temp.dep.expr]/3 — a
-// dependent name, or a variable / parameter declared with a dependent
-// type, the `x` of a generic lambda's `auto x`): the operand is typed
-// in the substituted instance, not in the pattern; a reader that
-// evaluated the raw `DecltypeExpr` instead (a trait reads a non-name
-// shape as "not a class") would commit a wrong answer into the
-// PATTERN — `if constexpr (isc<decltype(ov(x)), int>::value)` in a
-// generic lambda dropped its true branch before any instance existed.
-// AN EARLY ANSWER: true
-// when the operand still holds a call by name nothing has pinned (the
-// unevaluated ranker answered it, see `UnevaluatedOperandScope`) AND
-// the answer names a member nothing has looked up: a qualified name
-// `Q::m` with neither the name nor its last component pinned. That is
-// the shape the ranker's substituted return carries when the callee is
-// a function template whose return type is a dependent qualified name
-// — `template<class T> typename T::In nested(T)` answers
-// `decltype(nested(Out{}))` with `Out::In` copied from the pattern's
-// `T::In`, `In` never looked up (no `nested<Out>` filed yet). A
-// WRITTEN `Out::In` is pinned by the resolver; this copy is not, so a
-// reader that resolves a class by its pins (fold_intrinsics' traits,
-// scope-less) finds no class and would answer `false` for a valid
-// `__is_constructible`. Such a reader DECLINES and retries after
-// resolve_overloads has pinned the call: from then on `infer_type`
-// answers from the pin (the filed instance's return type) and this
-// predicate is false, so the reader answers exactly as before the
-// unevaluated ranker existed — the decline is never permanent.
-bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
-                                     const Node* answer);
-
 // #1635 — the comparison-category CLASS a built-in `<=>` yields
 // ([expr.spaceship]/4-8): `std::partial_ordering` when the converted
 // operands are floating (`partial == true`), `std::strong_ordering` for
