@@ -5966,7 +5966,21 @@ NodePtr infer_type(const Node& expr,
                 }
             }
             if (!arrow_consumed) return nullptr;
-            const auto* hit = class_scope->find_direct(method.text);
+            // w110 (#2122) — the receiver class's OWN lookup set, built
+            // by the one producer member access reads (lookup.h
+            // `class_own_member_set`): own declarations first, each
+            // using-declaration entry as the base INSTANCE's members it
+            // denotes. The raw bucket held a using-declaration's
+            // PATTERN entries as registered (the primary's, or since
+            // w110 a specialisation's, `F(T)` with `T` unbound), which
+            // this unevaluated pick ranked as if they were members — an
+            // `F(T)` of the pattern beat nothing or tied everything,
+            // and `decltype(d().F(x))` through an unpinned call
+            // answered nothing.
+            std::vector<Declaration*> own_hits;
+            class_own_member_set(class_scope, method.text, own_hits);
+            const std::vector<Declaration*>* hit =
+                own_hits.empty() ? nullptr : &own_hits;
             // #811 — an INHERITED member is not in the receiver class's
             // own scope, and `find_direct` never leaves it, so
             // `infer_type` used to answer NOTHING for `d.base_member`.

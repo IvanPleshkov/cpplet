@@ -1616,3 +1616,33 @@ SpecMatch select_specialization(SymbolTable& st,
     stamp_spec_nttp_arguments(out);
     return out;
 }
+
+// w31 / w110 — see specialize.h.
+const Declaration* specialization_for_template_id(
+        SymbolTable& st, const Declaration& cls, const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList
+        || !cls.is_template || !cls.template_decl_node) {
+        return nullptr;
+    }
+    std::vector<const Node*> requested;
+    for (const auto& c : tid.children[1]->children) {
+        if (c) requested.push_back(c.get());
+    }
+    const Node& tdecl = *cls.template_decl_node;
+    if (tdecl.kind == NodeKind::TemplateDecl && !tdecl.children.empty()
+        && tdecl.children[0]
+        && tdecl.children[0]->kind == NodeKind::TemplateParamList) {
+        const Node& params = *tdecl.children[0];
+        for (std::size_t k = requested.size(); k < params.children.size();
+             ++k) {
+            const Node* defv =
+                ast_helpers::template_param_default(*params.children[k]);
+            if (!defv) break;
+            requested.push_back(defv);
+        }
+    }
+    SpecMatch sm = select_specialization(st, cls, requested);
+    return (sm.spec && sm.spec->introduced_scope) ? sm.spec : nullptr;
+}

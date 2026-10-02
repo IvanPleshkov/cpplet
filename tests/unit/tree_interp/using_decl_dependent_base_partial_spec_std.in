@@ -1,0 +1,66 @@
+// #2122 — libc++'s FUN(T_i) overload chain the std way: each level of a
+// partial specialisation inherits `using ov<Ts...>::F;` /
+// `using ov<Ts...>::operator();` from the next, the result is read
+// through `decltype(std::declval<…>()…)` as a `std::integral_constant`.
+// Before the fix only the most-derived overload was visible (50).
+// 42 = every check passed; 50+ names the failing check.
+#include <string>
+#include <type_traits>
+#include <utility>
+
+template<class... Ts> struct ov;
+template<> struct ov<> { void F(); void operator()() const; };
+template<class T, class... Ts> struct ov<T, Ts...> : ov<Ts...> {
+    using ov<Ts...>::F;
+    using ov<Ts...>::operator();
+    std::integral_constant<int, sizeof...(Ts)> F(T);
+    std::integral_constant<int, sizeof...(Ts)> operator()(T) const;
+};
+// Through aliases: a `static_assert(decltype(e)::value == …)` written
+// inline is not evaluated by cpplet today (a separate gap), an alias is.
+using SA0 = decltype(ov<int, long, double>{}.F(2.0));
+using SA1 = decltype(ov<int, long, double>{}.F(2L));
+using SA2 = decltype(ov<int, long, double>{}.F(2));
+static_assert(SA0::value == 0);
+static_assert(SA1::value == 1);
+static_assert(SA2::value == 2);
+
+template<class U, class... Types>
+using best = decltype(std::declval<ov<Types...>>()(std::declval<U>()));
+static_assert(best<double, int, long, double>::value == 0);
+
+template<class T, class... Types>
+using best_f = decltype(std::declval<ov<Types...>>().F(std::declval<T>()));
+template<class... Types> struct V {
+    int idx;
+    template<class T> V(T&&) : idx(int(sizeof...(Types)) - 1 - best_f<T, Types...>::value) {}
+};
+
+int main() {
+    using R0 = decltype(ov<int, long, double>{}.F(2.0));
+    if (R0::value != 0) return 50;                    // 50: deepest level
+    using R1 = decltype(std::declval<ov<int, long, double>>().F(2L));
+    if (R1::value != 1) return 51;                    // 51: middle level through std::declval
+    using R2 = decltype(std::declval<ov<std::string, long>>().F(1));
+    if (R2::value != 0) return 52;                    // 52: F(long) from int, no F(int)
+    using R3 = decltype(std::declval<ov<std::string, bool>>().F("abc"));
+    if (R3::value != 0) return 53;                    // 53: F(bool) beats F(std::string)
+    using R4 = decltype(std::declval<ov<bool, std::string>>().F("abc"));
+    if (R4::value != 1) return 54;                    // 54: ... in either order
+    if (best<long, int, long, double>::value != 1) return 55;    // 55: operator() alias
+    if (best<int, int, long, double>::value != 2) return 56;     // 56: ... own level
+    // best_f is used from the constructor below; the uses here make
+    // the operand classes exist first (a decltype alias used ONLY in a
+    // template body does not instantiate them — a separate gap).
+    if (best_f<double, int, double, char*>::value != 1) return 57;
+    if (best_f<int, int, double, char*>::value != 2) return 58;
+    if (best_f<char*, int, double, char*>::value != 0) return 59;
+    V<int, double, char*> a(2.5);
+    if (a.idx != 1) return 60;                        // 60: alias from a ctor
+    V<int, double, char*> b(7);
+    if (b.idx != 0) return 61;                        // 61
+    char c = 'x';
+    V<int, double, char*> d(&c);
+    if (d.idx != 2) return 62;                        // 62
+    return 42;
+}

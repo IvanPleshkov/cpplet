@@ -5607,43 +5607,10 @@ static const Node* peel_object_type_alias(const Node* t, SymbolTable& st,
     return un ? un : t;
 }
 
-// w31 — [temp.spec.partial.general]/7 + [temp.expl.spec]: the class a
-// TemplateId `Tmpl<args>` names is the explicit / partial specialisation
-// whose pattern matches `args` when one does, and then the PRIMARY's
-// members are not its members. Returns that specialisation (or null when
-// the primary is the pattern). The requested list is filled with the
-// primary's trailing defaults first — what `build_mapping` does at
-// instantiation time — so the pick matches the instantiator's. One
-// helper for the two member searches that start at a TemplateId's head
-// (the object-call collector and `try_member_operator`).
-static const Declaration* specialization_for_template_id(
-        SymbolTable& st, const Declaration& cls, const Node& tid) {
-    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
-        || !tid.children[1]
-        || tid.children[1]->kind != NodeKind::TemplateArgList
-        || !cls.is_template || !cls.template_decl_node) {
-        return nullptr;
-    }
-    std::vector<const Node*> requested;
-    for (const auto& c : tid.children[1]->children) {
-        if (c) requested.push_back(c.get());
-    }
-    const Node& tdecl = *cls.template_decl_node;
-    if (tdecl.kind == NodeKind::TemplateDecl && !tdecl.children.empty()
-        && tdecl.children[0]
-        && tdecl.children[0]->kind == NodeKind::TemplateParamList) {
-        const Node& params = *tdecl.children[0];
-        for (std::size_t k = requested.size(); k < params.children.size();
-             ++k) {
-            const Node* defv =
-                ast_helpers::template_param_default(*params.children[k]);
-            if (!defv) break;
-            requested.push_back(defv);
-        }
-    }
-    SpecMatch sm = select_specialization(st, cls, requested);
-    return (sm.spec && sm.spec->introduced_scope) ? sm.spec : nullptr;
-}
+// w31 — `specialization_for_template_id` lives in specialize.cpp since
+// w110 (#2122): the scope builder reads the same pick for a
+// using-declaration whose qualifier names a class-template
+// specialisation.
 
 // c6f4b — [over.call.object]/1: the `operator()` overloads a call
 // THROUGH the variable `d` (an object of class type — a lambda, a
@@ -5927,7 +5894,14 @@ static bool collect_call_operators_of_type(
     // so the picker can rank it against nothing; the filed instance's
     // own member scope holds it with `T` substituted — the same
     // receiver-instance scope member access reads.
-    if (registry && class_decl == cls) {
+    // w110 (#2122) — also when a PARTIAL / explicit specialisation's
+    // pattern was picked above: the filed instance is built from that
+    // same pattern, and only its scope holds the members with the
+    // arguments substituted and its using-declarations mapped onto the
+    // base instances (an overload chain `using ov<Ts...>::operator();`
+    // through `ov<T, Ts...>`). The pattern body stays the answer when
+    // no instance is filed (an explicit specialisation is no instance).
+    if (registry) {
         const Node* tid = t;
         if (tid->kind == NodeKind::QualifiedName && !tid->children.empty()
             && tid->children.back()

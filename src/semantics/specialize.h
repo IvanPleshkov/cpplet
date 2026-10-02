@@ -80,3 +80,18 @@ struct SpecMatch {
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args);
+
+// w31 — [temp.spec.partial.general]/7 + [temp.expl.spec]: the class a
+// TemplateId `Tmpl<args>` names is the explicit / partial specialisation
+// whose pattern matches `args` when one does, and then the PRIMARY's
+// members are not its members. Returns that specialisation (or null when
+// the primary is the pattern). The requested list is filled with the
+// primary's trailing defaults first — what `build_mapping` does at
+// instantiation time — so the pick matches the instantiator's. The ONE
+// reader of "which pattern does this TemplateId name" outside the
+// instantiator: the object-call collector and `try_member_operator`
+// (overload.cpp), and since w110 (#2122) the scope builder's
+// using-declaration whose qualifier is such a TemplateId.
+const Declaration* specialization_for_template_id(SymbolTable& st,
+                                                  const Declaration& cls,
+                                                  const Node& tid);

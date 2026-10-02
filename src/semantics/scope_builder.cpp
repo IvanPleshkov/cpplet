@@ -7,6 +7,7 @@
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
 
@@ -2690,6 +2691,69 @@ std::vector<PendingUsing>* g_pending_using = nullptr;
 // at run time. The hoist itself is deliberate (the closure type must
 // dominate the `VarDecl` that names it), so the fix belongs here: on
 // a miss, park the node and try again when every declaration is in.
+// w110 (#2122) — a scope inside a template DEFINITION (a TemplateParams
+// scope encloses it): a TemplateId written there may depend on the
+// template's parameters, so no specialisation can be chosen for it yet.
+// An instance body is registered in a namespace / class scope with no
+// TemplateParams above it, and every TemplateId in it is concrete.
+bool inside_template_definition(const Scope* s) {
+    for (; s; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams) return true;
+    }
+    return false;
+}
+
+// w110 (#2122) — the member set `using Q<args>::name;` names when
+// `Q<args>` is a class-template specialisation that is an explicit or
+// partial specialisation's: [namespace.udecl]/1 — qualified lookup of
+// `name` in the class the nested-name-specifier designates, which is
+// that specialisation's pattern ([temp.spec.partial.general]/7,
+// [temp.expl.spec]), picked by `specialization_for_template_id` (the
+// instantiator's pick). `head_path` is the qualifier's path with the
+// TemplateId reduced to its head and `name` appended (the walk
+// `apply_using_directive` builds). Appends to `out` and returns true
+// only when a specialisation was picked AND declares (or inherits)
+// `name`; every other case leaves the PRIMARY walk to the caller.
+bool using_members_from_specialization(SymbolTable& st, const Node& tgt,
+                                       const Node& tid,
+                                       const std::vector<std::string_view>&
+                                           head_path,
+                                       Scope* current,
+                                       std::string_view name,
+                                       std::vector<Declaration*>& out) {
+    if (inside_template_definition(current) || head_path.size() < 2) {
+        return false;
+    }
+    LookupRequest req;
+    req.path.assign(head_path.begin(), head_path.end() - 1);
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    apply_global_qualifier(st, tgt, req);
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return false;
+    const Declaration* cls = nullptr;
+    for (const Declaration* d : res.candidates) {
+        if (d && d->kind == DeclKind::Type && d->is_template
+            && d->template_decl_node) {
+            cls = d;
+            break;
+        }
+    }
+    if (!cls) return false;
+    const Declaration* spec = specialization_for_template_id(st, *cls, tid);
+    if (!spec) return false;
+    const Scope* body =
+        scope_pred::class_body_of_template_params(spec->introduced_scope);
+    if (!body) return false;
+    class_own_member_set(body, name, out);
+    if (out.empty() && body->owning_decl) {
+        bool ambiguous = false;
+        collect_class_base_members(body->owning_decl, name, out, ambiguous);
+        if (ambiguous) out.clear();
+    }
+    return !out.empty();
+}
+
 bool apply_using_directive(SymbolTable& st, const Node& node,
                            Scope* current) {
     // Both `UsingDirective` (`using namespace X;` and the namespace
@@ -2703,6 +2767,9 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
     if (node.children.empty() || !node.children[0]) return true;
     std::vector<std::string_view> path;
     const Node& tgt = *node.children[0];
+    // w110 (#2122) — the TemplateId that designates the class whose
+    // member a using-declaration names (`sel<B>` in `using sel<B>::F;`).
+    const Node* class_tid = nullptr;
     if (tgt.kind == NodeKind::NameRef) {
         path.push_back(tgt.text);
     } else if (tgt.kind == NodeKind::QualifiedName) {
@@ -2726,6 +2793,10 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
                 && !c->children.empty() && c->children[0]
                 && c->children[0]->kind == NodeKind::NameRef) {
                 path.push_back(c->children[0]->text);
+                if (tgt.children.size() >= 2
+                    && c.get() == tgt.children[tgt.children.size() - 2].get()) {
+                    class_tid = c.get();
+                }
                 continue;
             }
             // w10 — `using Base::operator();` (any operator-function
@@ -2747,6 +2818,39 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
     }
     if (path.empty()) return true;
     const std::string_view local_name = path.back();
+    // w110 (#2122) — when the qualifier is a TemplateId naming a
+    // class-template specialisation the scope can already decide
+    // (`using sel<B>::F;` / `using sel<>::F;` in an INSTANCE body, where
+    // the arguments are concrete), the class it designates is the
+    // explicit / partial specialisation the instance is (or will be)
+    // built from — `specialization_for_template_id`, the pick the
+    // instantiator makes — and the PRIMARY's members are not its
+    // members: the primary of libc++'s FUN(T_i) chain declares no `F`
+    // at all, so the primary walk below found nothing and the derived class's
+    // own `F` hid the whole inherited set, silently. The member set is
+    // then that pattern's, by qualified lookup in its body; lookup.cpp
+    // `map_using_primary_member_to_instance` reads each entry as the
+    // base INSTANCE's member set once the instance exists, exactly as
+    // it does for the primary's. Inside a template definition the
+    // arguments may be dependent and no pattern can be chosen: the
+    // primary's members stand in as before (the instance's own body is
+    // registered again, concrete, when it is instantiated).
+    std::vector<Declaration*> from_spec;
+    if (class_tid && node.kind == NodeKind::UsingDecl
+        && node.keyword_id != KeywordId::Enum
+        && using_members_from_specialization(st, tgt, *class_tid, path,
+                                             current, local_name,
+                                             from_spec)) {
+        auto& sslot = current->by_name[local_name];
+        for (Declaration* dd : from_spec) {
+            bool dup = false;
+            for (Declaration* e : sslot) {
+                if (e == dd) { dup = true; break; }
+            }
+            if (!dup) sslot.push_back(dd);
+        }
+        return true;
+    }
     LookupRequest req;
     req.path = path;
     req.from_scope = current;

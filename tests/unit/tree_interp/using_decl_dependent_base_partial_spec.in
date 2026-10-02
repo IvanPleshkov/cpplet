@@ -1,0 +1,114 @@
+// #2122 — `using sel<T...>::F;` naming a base that is an instance of a
+// class-template SPECIALISATION (partial or explicit) brings the base
+// instance's member set into the derived class ([namespace.udecl]/1):
+// libc++'s FUN(T_i) overload chain, level by level. Before the fix only
+// the derived class's own `F` was visible, silently: `sel<A, B>::F(B{})`
+// called `F(A)`, `sel<A>::F()` called `F(A)` with no argument.
+// 42 = every check passed; 50+ names the failing check.
+template<class T, T v> struct ic { static constexpr T value = v; };
+template<class T> T&& dv();
+
+// the issue's three shapes
+template<class... Ts> struct sel;
+template<> struct sel<> {
+    using type = long;
+    static int F() { return 0; }
+    static int F(double) { return 9; }   // the explicit spec's own, extra F
+    static int G() { return 7; }
+    int dm = 5;
+};
+template<class H, class... T> struct sel<H, T...> : sel<T...> {
+    using sel<T...>::F;
+    using typename sel<T...>::type;
+    using sel<T...>::G;
+    using sel<T...>::dm;
+    static int F(H) { return int(sizeof...(T)) + 1; }
+    static int last() { return F(); }
+    int read_dm() const { return dm; }
+};
+template<class... Ts> struct two;
+template<class H> struct two<H> { static int F(H) { return 1; } };
+template<class H, class T> struct two<H, T> : two<T> { using two<T>::F; static int F(H) { return 2; } };
+
+// the FUN chain: non-static members, an explicit `sel<>`-like bottom
+template<class... Ts> struct ov;
+template<> struct ov<> { void F() const; void operator()() const; };
+template<class T, class... Ts> struct ov<T, Ts...> : ov<Ts...> {
+    using ov<Ts...>::F;
+    using ov<Ts...>::operator();
+    ic<int, sizeof...(Ts)> F(T) const;
+    ic<int, sizeof...(Ts)> operator()(T) const;
+};
+template<class U, class... Types>
+using best = decltype(dv<ov<Types...>>()(dv<U>()));
+
+// evaluated calls through objects
+template<class... Ts> struct ev;
+template<> struct ev<> { int operator()() const { return 100; } int F() const { return 100; } };
+template<class H, class... T> struct ev<H, T...> : ev<T...> {
+    using ev<T...>::operator();
+    using ev<T...>::F;
+    int operator()(H) const { return int(sizeof...(T)); }
+    int F(H) const { return int(sizeof...(T)); }
+};
+
+// a non-template class deriving from a specialisation instance
+struct A {}; struct B {};
+struct S { S(const char*) {} };
+struct Plain : sel<A, B> { using sel<A, B>::F; static int F(int) { return 77; } };
+
+// a primary-template derived class over a partial-specialisation base
+template<class X> struct one;
+template<class X> struct one<X*> { static int G(X) { return 11; } };
+template<class H, class T> struct pd : one<T*> {
+    using one<T*>::G;
+    static int G(H) { return 12; }
+    static int via(T t) { return G(t); }
+};
+
+// inheriting constructors through specialisation bases
+template<class T> struct Bx;
+template<class T> struct Bx<T*> { int v; Bx(int a) : v(a) {} Bx(int a, int b) : v(a + b) {} };
+template<class T> struct Dx : Bx<T*> { using Bx<T*>::Bx; };
+
+int main() {
+    if (sel<A, B>::F(B{}) != 1) return 50;            // 50: partial-spec base's F(B)
+    if (sel<A, B>::F(A{}) != 2) return 51;            // 51: own F(A)
+    if (sel<A>::F() != 0) return 52;                  // 52: explicit spec base's F()
+    if (sel<A, B>::F() != 0) return 53;               // 53: two levels down
+    if (sel<A, B>::F(2.5) != 9) return 54;            // 54: the explicit spec's extra F
+    if (two<A, B>::F(B{}) != 1) return 55;            // 55: issue repro 2
+    if (sel<A, A>::F(A{}) != 2) return 56;            // 56: [namespace.udecl]/15 hiding
+    if (sizeof(sel<A, B>::type) != sizeof(long)) return 57;   // 57: type member
+    if (sel<A, B>::G() != 7) return 58;               // 58: function only at the bottom
+    if (sel<A, B>::last() != 0) return 59;            // 59: unqualified use in a member body
+    sel<A, B> s;
+    if (s.read_dm() != 5) return 60;                  // 60: data member via using
+    s.dm = 8;
+    if (s.read_dm() != 8) return 61;                  // 61: ... the same object
+    using R0 = decltype(dv<ov<int, long, double>>().F(2.0));
+    if (R0::value != 0) return 62;                    // 62: FUN, deepest level
+    using R1 = decltype(dv<ov<int, long, double>>().F(2L));
+    if (R1::value != 1) return 63;                    // 63: FUN, middle level
+    using R2 = decltype(dv<ov<int, long, double>>().F(2));
+    if (R2::value != 2) return 64;                    // 64: FUN, own level
+    using R3 = decltype(dv<ov<S, long>>().F(1));
+    if (R3::value != 0) return 65;                    // 65: F(long) from int, no F(int)
+    using R4 = decltype(dv<ov<S, bool>>().F("abc"));
+    if (R4::value != 0) return 66;                    // 66: bool beats S from "abc"
+    using R5 = decltype(dv<ov<int, long, double>>()(2.0));
+    if (R5::value != 0) return 67;                    // 67: operator() chain
+    if (best<long, int, long, double>::value != 1) return 68;  // 68: through an alias
+    ev<A, B, int> o;
+    if (o(A{}) != 2 || o(B{}) != 1 || o(5) != 0 || o() != 100) return 69;  // 69: evaluated operator()
+    if (o.F(A{}) != 2 || o.F(B{}) != 1 || o.F(5) != 0 || o.F() != 100) return 70;  // 70: evaluated F
+    const ev<A, B, int>& r = o;
+    if (r.F(B{}) != 1) return 71;                     // 71: through a const reference
+    if (Plain::F(B{}) != 1 || Plain::F(A{}) != 2 || Plain::F() != 0) return 72;  // 72: non-template derived
+    if (Plain::F(3) != 77) return 73;                 // 73: ... own F
+    if (pd<A, B>::G(B{}) != 11 || pd<A, B>::G(A{}) != 12) return 74;  // 74: primary over a spec base
+    if (pd<A, B>::via(B{}) != 11) return 75;          // 75: ... unqualified in a member body
+    Dx<long> d(3, 4);
+    if (d.v != 7) return 76;                          // 76: inheriting ctor via a spec base
+    return 42;
+}

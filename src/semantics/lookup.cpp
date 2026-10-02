@@ -616,7 +616,54 @@ bool is_inherited_invisible_ctor_entry(const Declaration* d) {
 // one of `cls`'s (transitive) class-template bases whose instance
 // exists; returns false — `d` kept as is — otherwise (a dependent base
 // inside a template body, an early resolve round, any other entry).
+//
+// w110 (#2122) — two generalisations, both about WHICH class the base
+// instance is. (1) The entry may come from any PATTERN of the base's
+// template, not only the primary's body: a using-declaration whose
+// qualifier names a specialisation (`using sel<B>::F;` where `sel<B>`
+// is instantiated from the partial specialisation `sel<H, T...>`, or
+// `using sel<>::F;` naming the explicit `sel<>`) is registered with
+// THAT pattern's members (scope_builder, through the one pick
+// `specialization_for_template_id`), because the primary may declare
+// no `F` at all (`template<class...> struct sel;`) or a different set;
+// the instance exists only later and is built from the same pick.
+// (2) What the entry denotes is the base instance's member set as
+// qualified lookup finds it ([namespace.udecl]/1) — the instance's OWN
+// set by the one producer (`append_class_own_entries`: its own
+// declarations, then the members ITS using-declarations bring in, each
+// mapped in turn), or its bases' set when it declares nothing — never
+// the raw bucket: in an overload chain (libc++'s FUN(T_i): each level
+// `using sel<T...>::F;` over the next) the raw bucket of the middle
+// level holds the next level's PATTERN entry, which is no member of
+// any class.
 bool is_invisible_dtor_entry(const Declaration* d);
+void append_class_own_entries(const Scope* s, const Declaration* owner,
+                              const std::vector<Declaration*>& direct,
+                              std::vector<Declaration*>& out);
+void collect_from_bases(const Declaration* cls,
+                        std::string_view name,
+                        std::vector<Declaration*>& out,
+                        std::unordered_set<const Declaration*>& seen,
+                        bool& ambiguous);
+// A class body that is a pattern of `primary`'s template: the
+// primary's own body, or the body of one of its explicit / partial
+// specialisations (scope_builder gives a specialisation's class scope
+// `owning_decl` = the specialisation and splices its TemplateParams
+// scope above it; an INSTANCE's class scope sits in a namespace).
+bool is_template_pattern_body_of(const Scope* body,
+                                 const Declaration* primary) {
+    if (!primary || !scope_pred::is_class(body)
+        || !scope_pred::is_template_params(body->parent)) {
+        return false;
+    }
+    if (scope_pred::class_body_of_template_params(primary->introduced_scope)
+        == body) {
+        return true;
+    }
+    const Declaration* od = body->owning_decl;
+    return od && od != primary && od->is_specialization
+           && od->specialization_of == primary;
+}
 bool map_using_primary_member_to_instance(
         const Declaration* cls, const Declaration* d,
         std::vector<Declaration*>& out,
@@ -627,11 +674,20 @@ bool map_using_primary_member_to_instance(
         Scope* inst = nullptr;
         if (scope_pred::is_template_params(base->introduced_scope)) {
             inst = instantiated_base_scope(cls, base);
-            if (inst && scope_pred::class_body_of_template_params(
-                            base->introduced_scope) == d->owning_scope) {
+            if (inst && is_template_pattern_body_of(d->owning_scope, base)) {
+                std::vector<Declaration*> found;
                 const auto* hit = inst->find_direct(d->name);
-                if (!hit || hit->empty()) return false;
-                for (Declaration* e : *hit) {
+                if (hit && !hit->empty()) {
+                    append_class_own_entries(inst, inst->owning_decl, *hit,
+                                             found);
+                } else if (inst->owning_decl) {
+                    std::unordered_set<const Declaration*> bseen;
+                    bool bamb = false;
+                    collect_from_bases(inst->owning_decl, d->name, found,
+                                       bseen, bamb);
+                }
+                if (found.empty()) return false;
+                for (Declaration* e : found) {
                     if (is_invisible_dtor_entry(e)
                         || is_inherited_invisible_ctor_entry(e)) {
                         continue;

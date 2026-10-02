@@ -2462,9 +2462,32 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 // both copies did.
                 const Node* params = fill_params;
                 const std::size_t n_params = params->children.size();
-                if (n_args > n_params) return false;
+                // w110 (#2122) — a class template's trailing parameter
+                // PACK ([temp.param]/14: it is the last one) takes every
+                // remaining argument, zero or more ([temp.arg.general]/2)
+                // — the same list the instantiator files the key with
+                // (`sel<>`, `ov<long int, double>`). Read as one ordinary
+                // position it had no default for an empty pack and no
+                // room for a second argument, so every variadic base but
+                // a one-argument one spelled nothing here and
+                // `instantiated_base_scope` never found its instance.
+                const Node* last_param =
+                    n_params ? params->children.back().get() : nullptr;
+                const bool trailing_pack = last_param && last_param->is_pack;
+                if (n_args > n_params && !trailing_pack) return false;
                 out += '<';
                 for (std::size_t i = 0; i < n_params; ++i) {
+                    if (trailing_pack && i + 1 == n_params) {
+                        for (std::size_t k = i; k < n_args; ++k) {
+                            const Node* pa = args->children[k].get();
+                            if (!pa) return false;
+                            if (k > 0) out += ", ";
+                            if (!spell_arg_via_hook(*pa, out, c)) {
+                                return false;
+                            }
+                        }
+                        break;
+                    }
                     if (i > 0) out += ", ";
                     const Node* arg_n =
                         (i < n_args) ? args->children[i].get() : nullptr;
