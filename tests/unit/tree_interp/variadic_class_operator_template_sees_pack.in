@@ -1,0 +1,108 @@
+// #2127 — a member operator TEMPLATE of a VARIADIC class template reached
+// by OPERATOR syntax (`x = 7L`, `x += …`, `x == …`, `x[…]`, `x * …`) is
+// instantiated from the receiver's instance with the class's pack
+// `Types...` bound to ALL its arguments — the instance the member-call
+// route (`x.operator=(9L)`) builds. Before: the outer binding paired the
+// pack parameter with the FIRST argument alone, so `is_alt<T, Types...>`
+// read `is_alt<long, PackExpansion(int)>` (a trap), `sizeof...(Types)` and
+// a fold had no type, and the primary's template outranked the same-type
+// copy assignment the instance ranks first.
+template<class T, class... Ts> struct is_alt { static constexpr bool value = false; };
+template<class T, class... Ts> struct is_alt<T, T, Ts...> { static constexpr bool value = true; };
+template<class T, class U, class... Ts> struct is_alt<T, U, Ts...> { static constexpr bool value = is_alt<T, Ts...>::value; };
+
+template<class H, class... Rest> struct W {
+    int how = 0;
+    W() = default;
+    W(const W&) = default;
+    W& operator=(const W&) { how = 1; return *this; }
+    W& operator=(const H&) { how = 3; return *this; }
+    template<class T> W& operator=(const T&) { how = 2; return *this; }
+};
+
+template<class... Types> struct V {
+    long v = 0; int how = 0;
+    int data[4] = {10, 20, 30, 40};
+    V() = default;
+    V(const V&) = default;
+    template<class T> V(const T& t) : v(long(t)), how(4) {}
+    V& operator=(const V& o) { v = o.v; how = 1; return *this; }
+    template<class T> V& operator=(const T& t) {
+        if constexpr (is_alt<T, Types...>::value) { v = long(t); how = 2; }
+        else { V tmp(t); *this = tmp; how = 3; }
+        return *this;
+    }
+    template<class T> V& operator+=(const T& t) {
+        if constexpr (is_alt<T, Types...>::value) v += long(t);
+        else v += 100;
+        return *this;
+    }
+    template<class T> bool operator==(const T& t) const {
+        if constexpr (is_alt<T, Types...>::value) return v == long(t);
+        else return false;
+    }
+    template<class T> int operator[](const T& t) const {
+        if constexpr (is_alt<T, Types...>::value) return data[int(t)];
+        else return -1;
+    }
+    template<class T> long operator*(const T& t) const {
+        return long(t) * 1000 + long((0 + ... + sizeof(Types))) * 10 + long(sizeof...(Types));
+    }
+};
+
+// An explicit specialisation of the variadic class: its member operator
+// templates stay METHODS of the specialisation's instance (`this`, `k`).
+template<> struct V<void> {
+    int k = 3;
+    template<class A> int operator()(A a) const { return int(a) + k; }
+    template<class A> V& operator+=(A a) { k += int(a); return *this; }
+};
+
+int main() {
+    // 50: `operator=(const H&)` — a parameter spelled in the CLASS's
+    // parameter — is an exact match for the instance and beats the template
+    W<long, int> a, b;
+    a = 1L; if (a.how != 3) return 50;
+    // 68-69: the same-type copy assignment wins the tie; a char takes the template
+    a = b; if (a.how != 1) return 68;
+    a = 'c'; if (a.how != 2) return 69;
+    V<int, long> x;
+    // 51: `long` is an alternative — the pack reaches the nested template-id
+    x = 7L; if (x.v != 7 || x.how != 2) return 51;
+    // 52: `short` is not — the converting constructor + copy assignment
+    x = short(5); if (x.v != 5 || x.how != 3) return 52;
+    // 53: compound assignment, both arms
+    x += 7L; x += short(1); if (x.v != 112) return 53;
+    // 54-56: a const comparison template
+    if (!(x == 112L)) return 54;
+    if (x == short(112)) return 55;
+    if (!(x == 112)) return 56;
+    // 57-59: a subscript template
+    if (x[2L] != 30) return 57;
+    if (x[short(1)] != -1) return 58;
+    if (x[1] != 20) return 59;
+    // 60: the pack in a fold and in sizeof...
+    if (x * 3 != 3000 + long(sizeof(int) + sizeof(long)) * 10 + 2) return 60;
+    // 61: the explicit member call (the route that always worked) agrees
+    x.operator=(9L); if (x.v != 9 || x.how != 2) return 61;
+    // 62-63: an EMPTY pack
+    V<> e;
+    e = 5; if (e.v != 5 || e.how != 3) return 62;
+    if (e * 2 != 2000) return 63;
+    // 64: three alternatives
+    V<char, short, int> t;
+    t = short(4); if (t.v != 4 || t.how != 2) return 64;
+    if (t * 1 != 1000 + long(sizeof(char) + sizeof(short) + sizeof(int)) * 10 + 3) return 65;
+    // 66-67: the same-type copy assignment beats the template on the class
+    // whose template body USES the pack (non-const and const source)
+    V<int, long> y; y.v = 77;
+    x = y; if (x.v != 77 || x.how != 1) return 66;
+    const V<int, long> cy = y;
+    x.how = 0; x = cy; if (x.v != 77 || x.how != 1) return 67;
+    // 70-72: the explicit specialisation's operator templates
+    V<void> sv;
+    if (sv(1) != 4) return 70;
+    sv += 2; if (sv.k != 5) return 71;
+    if (sv(short(2)) != 7) return 72;
+    return 42;
+}

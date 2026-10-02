@@ -1,0 +1,24 @@
+// #2127 round 3 — the base-order mirror of
+// inherited_member_template_twice_instantiated_base_ambiguous:
+// `DT<long> : B<long>, B<char>` with no using-declaration is just as
+// ambiguous (clang: "use of overloaded operator '+=' is ambiguous"),
+// and must stay just as LOUD — round 2 silently picked the first
+// base here too (exit 62). Order must never decide.
+template<class T> struct B {
+    long acc = 0;
+    template<class U> B& operator+=(U u) {
+        acc += long(u) + long(sizeof(T)) * 100;
+        return *this;
+    }
+};
+template<class T> struct DT : B<T>, B<char> {};
+int main() {
+    DT<long> t; t += 1;
+    long a = static_cast<B<long>&>(t).acc;
+    long c = static_cast<B<char>&>(t).acc;
+    // 61: silently picked B<char>.
+    if (a == 0 && c == 101) return 61;
+    // 62: silently picked B<long>.
+    if (a == 801 && c == 0) return 62;
+    return 42;
+}

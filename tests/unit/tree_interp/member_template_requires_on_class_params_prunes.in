@@ -1,0 +1,64 @@
+// #2127 — a member `operator=` TEMPLATE whose requires-clause names the
+// CLASS's own template parameters, reached by operator syntax, is judged
+// against the receiver's INSTANCE (the parameters bound): `x = short(5)`
+// fails the constraint and falls back to the converting constructor +
+// the copy assignment. Before: the template was ranked in the PRIMARY,
+// where `Types` / `A` / `B` were unbound and the constraint read as
+// satisfied, so `short` took the constrained template.
+template<class T, class U> struct same { static constexpr bool value = false; };
+template<class T> struct same<T, T> { static constexpr bool value = true; };
+
+template<class... Types> struct V {
+    long v = 0; int how = 0;
+    V() = default;
+    V(const V&) = default;
+    V(short s) : v(long(s) + 1000), how(4) {}
+    V& operator=(const V& o) { v = o.v; how = 1; return *this; }
+    template<class T> requires ((same<T, Types>::value || ...))
+    V& operator=(const T& t) { v = long(t); how = 2; return *this; }
+};
+
+template<class A, class B> struct W {
+    long v = 0; int how = 0;
+    W() = default;
+    W(const W&) = default;
+    W(short s) : v(long(s) + 1000), how(4) {}
+    W& operator=(const W& o) { v = o.v; how = 1; return *this; }
+    template<class T> requires (same<T, A>::value || same<T, B>::value)
+    W& operator=(const T& t) { v = long(t); how = 2; return *this; }
+};
+
+template<class T> struct S {
+    int how = 0;
+    S& operator=(int) { how = 1; return *this; }
+    template<class U> requires (sizeof(T) == 8) S& operator=(U) { how = 2; return *this; }
+    S& operator+=(int) { how = 3; return *this; }
+    template<class U> requires (sizeof(T) == 8) S& operator+=(U) { how = 4; return *this; }
+};
+
+int main() {
+    V<int, long> x;
+    // 50: an alternative satisfies the constraint
+    x = 7L; if (x.v != 7 || x.how != 2) return 50;
+    // 51: `short` does not — constructor + copy assignment
+    x = short(5); if (x.v != 1005 || x.how != 1) return 51;
+    // 52: the other alternative
+    x = 3; if (x.v != 3 || x.how != 2) return 52;
+    W<int, long> w;
+    // 53-55: the same through two named class parameters
+    w = 7L; if (w.v != 7 || w.how != 2) return 53;
+    w = short(5); if (w.v != 1005 || w.how != 1) return 54;
+    w = 3; if (w.v != 3 || w.how != 2) return 55;
+    // 56-61: a constraint on the class's own parameter (`sizeof(T) == 8`):
+    // satisfied for S<long> (the exact template wins), not for S<int>
+    // (the concrete member is the only viable candidate)
+    S<long> s;
+    s = 1; if (s.how != 1) return 56;
+    s = 1L; if (s.how != 2) return 57;
+    S<int> t;
+    t = 1L; if (t.how != 1) return 58;
+    s += 1; if (s.how != 3) return 59;
+    s += 'c'; if (s.how != 4) return 60;
+    t += 'c'; if (t.how != 3) return 61;
+    return 42;
+}

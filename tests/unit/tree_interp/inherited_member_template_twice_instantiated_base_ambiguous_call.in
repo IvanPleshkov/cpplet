@@ -1,0 +1,24 @@
+// #2127 round 3 — the explicit-call twin of
+// inherited_member_template_twice_instantiated_base_ambiguous:
+// `t.operator+=(1)` names a member found in two different base
+// classes `B<char>` and `B<long>` (clang: "member 'operator+=' found
+// in multiple base classes of different types"). It must stay LOUD —
+// round 2 silently ran it on the `B<char>` subobject (exit 61).
+template<class T> struct B {
+    long acc = 0;
+    template<class U> B& operator+=(U u) {
+        acc += long(u) + long(sizeof(T)) * 100;
+        return *this;
+    }
+};
+template<class T> struct DT : B<char>, B<T> {};
+int main() {
+    DT<long> t; t.operator+=(1);
+    long a = static_cast<B<long>&>(t).acc;
+    long c = static_cast<B<char>&>(t).acc;
+    // 61: silently picked the first base.
+    if (a == 0 && c == 101) return 61;
+    // 62: silently picked the second base.
+    if (a == 801 && c == 0) return 62;
+    return 42;
+}

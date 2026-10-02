@@ -1,0 +1,26 @@
+// #2127 round 3 — ILL-FORMED: `B<char>` reached through a deeper base
+// `M<long>`, `B<long>` direct, no using-declaration: the lookup of
+// `operator+=` merges two different classes' declarations and is
+// ambiguous ([class.member.lookup]/6; clang: "use of overloaded
+// operator '+=' is ambiguous"). A breadth-first FIRST match lands on
+// the direct `B<long>` — round 2 accepted it silently (exit 62). It
+// must stay LOUD.
+template<class T> struct B {
+    long acc = 0;
+    template<class U> B& operator+=(U u) {
+        acc += long(u) + long(sizeof(T)) * 100;
+        return *this;
+    }
+};
+template<class T> struct M : B<char> {};
+template<class T> struct DJ : M<T>, B<T> {};
+int main() {
+    DJ<long> t; t += 1;
+    long a = static_cast<B<long>&>(t).acc;
+    long c = static_cast<B<char>&>(static_cast<M<long>&>(t)).acc;
+    // 61: silently picked B<char>.
+    if (a == 0 && c == 101) return 61;
+    // 62: silently picked B<long>.
+    if (a == 801 && c == 0) return 62;
+    return 42;
+}

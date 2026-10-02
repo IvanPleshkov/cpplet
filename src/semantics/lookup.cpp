@@ -7,6 +7,7 @@
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/scope.h"
+#include "semantics/scope_builder.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
@@ -504,6 +505,79 @@ const Node* peel_base_spec_alias(const Node& written) {
     return n;
 }
 
+// #2127 — the filed INSTANCE a class-template-id names as WRITTEN in
+// a declaration of a derived class: a BaseSpec's type (already peeled
+// of a #1283 gap 4i alias by the caller) or a using-declaration's
+// nested-name-specifier (`using B<long>::operator+=;`). `primary` is
+// the class template the id must name; its instances are registered
+// under their canonical spelling in the primary's owning scope. Null
+// when `written` is not a template-id of `primary`, or before the
+// instance is filed. ONE speller for both sites: a BaseSpec and a
+// using-declaration naming the same base must land on the same class.
+static Scope* written_template_id_instance_scope(const Node& written,
+                                                 const Declaration* primary) {
+    if (!primary || !primary->owning_scope) return nullptr;
+    if (written.kind != NodeKind::TemplateId
+        || written.children.empty() || !written.children[0]) {
+        return nullptr;
+    }
+    // The TemplateId head is a bare NameRef (`TB<int>`) or a
+    // QualifiedName (`ns::TB<int>`); either way the registry
+    // bucket uses the bare leaf, which is `primary->name`.
+    const Node& head = *written.children[0];
+    std::string_view leaf;
+    if (head.kind == NodeKind::NameRef) {
+        leaf = head.text;
+    } else if (head.kind == NodeKind::QualifiedName
+               && !head.children.empty()
+               && head.children.back()
+               && head.children.back()->kind == NodeKind::NameRef) {
+        leaf = head.children.back()->text;
+    }
+    if (leaf.empty() || leaf != primary->name) return nullptr;
+    std::string spelled;
+    if (!spell_type_canonical_with_defaults(written, spelled)) return nullptr;
+    const auto* bucket = primary->owning_scope->find_direct(spelled);
+    if (!bucket) return nullptr;
+    for (Declaration* inst : *bucket) {
+        if (!inst || inst->kind != DeclKind::Type) continue;
+        Scope* s = inst->introduced_scope;
+        if (scope_pred::is_class(s)) return s;
+    }
+    return nullptr;
+}
+
+// Every BaseSpec of `derived`'s ClassDecl, in declaration order.
+static void base_specs_of(const Declaration* derived,
+                          std::vector<const Node*>& out) {
+    if (!derived || !derived->ast_node
+        || derived->ast_node->kind != NodeKind::ClassDecl) {
+        return;
+    }
+    for (const auto& c : derived->ast_node->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec) {
+            out.push_back(c.get());
+        } else if (c->kind == NodeKind::BaseSpecList) {
+            for (const auto& bs : c->children) {
+                if (bs && bs->kind == NodeKind::BaseSpec) {
+                    out.push_back(bs.get());
+                }
+            }
+        }
+    }
+}
+
+// The instance one BaseSpec names when it names one of `base`.
+static Scope* base_spec_instance_scope(const Node& bs,
+                                       const Declaration* base) {
+    if (bs.children.empty() || !bs.children[0]) return nullptr;
+    // #1283 gap 4i — the base may be written through an alias.
+    const Node* peeled = peel_base_spec_alias(*bs.children[0]);
+    return written_template_id_instance_scope(
+        peeled ? *peeled : *bs.children[0], base);
+}
+
 // Resolve a class-TEMPLATE base to the scope of its INSTANTIATED
 // class. `struct DT : TB<int>` records the PRIMARY template's
 // Declaration in `derived->bases` (scope_builder's CB-211 base
@@ -521,62 +595,19 @@ const Node* peel_base_spec_alias(const Node& written) {
 //
 // Returns null before the instance exists (a lookup during an early
 // resolve round, or a dependent base inside a template body) — the
-// caller then falls back to the primary's scope.
+// caller then falls back to the primary's scope. It answers with the
+// FIRST BaseSpec naming `base`: with `D : TB<char>, TB<long>` that is
+// a base-order guess (#2127) — `class_template_base_instance_scopes`
+// hands back every instance for a caller that must not guess.
 Scope* instantiated_base_scope(const Declaration* derived,
                                const Declaration* base) {
-    if (!derived || !base || !derived->ast_node || !base->owning_scope) {
-        return nullptr;
+    if (!derived || !base || !base->owning_scope) return nullptr;
+    std::vector<const Node*> specs;
+    base_specs_of(derived, specs);
+    for (const Node* bs : specs) {
+        if (Scope* s = base_spec_instance_scope(*bs, base)) return s;
     }
-    const Node& cd = *derived->ast_node;
-    if (cd.kind != NodeKind::ClassDecl) return nullptr;
-    Scope* found = nullptr;
-    auto try_spec = [&](const Node& bs) {
-        if (found || bs.children.empty() || !bs.children[0]) return;
-        // #1283 gap 4i — the base may be written through an alias.
-        const Node* peeled = peel_base_spec_alias(*bs.children[0]);
-        const Node& name = peeled ? *peeled : *bs.children[0];
-        if (name.kind != NodeKind::TemplateId
-            || name.children.empty() || !name.children[0]) {
-            return;
-        }
-        // The TemplateId head is a bare NameRef (`TB<int>`) or a
-        // QualifiedName (`ns::TB<int>`); either way the registry
-        // bucket uses the bare leaf, which is `base->name`.
-        const Node& head = *name.children[0];
-        std::string_view leaf;
-        if (head.kind == NodeKind::NameRef) {
-            leaf = head.text;
-        } else if (head.kind == NodeKind::QualifiedName
-                   && !head.children.empty()
-                   && head.children.back()
-                   && head.children.back()->kind == NodeKind::NameRef) {
-            leaf = head.children.back()->text;
-        }
-        if (leaf.empty() || leaf != base->name) return;
-        std::string spelled;
-        if (!spell_type_canonical_with_defaults(name, spelled)) return;
-        const auto* bucket = base->owning_scope->find_direct(spelled);
-        if (!bucket) return;
-        for (Declaration* inst : *bucket) {
-            if (!inst || inst->kind != DeclKind::Type) continue;
-            Scope* s = inst->introduced_scope;
-            if (scope_pred::is_class(s)) {
-                found = s;
-                return;
-            }
-        }
-    };
-    for (const auto& c : cd.children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::BaseSpec) {
-            try_spec(*c);
-        } else if (c->kind == NodeKind::BaseSpecList) {
-            for (const auto& bs : c->children) {
-                if (bs && bs->kind == NodeKind::BaseSpec) try_spec(*bs);
-            }
-        }
-    }
-    return found;
+    return nullptr;
 }
 
 // #1192 — a constructor is NOT a member found by name lookup
@@ -1569,6 +1600,57 @@ void collect_class_base_members(const Declaration* cls,
                                 bool& ambiguous) {
     std::unordered_set<const Declaration*> seen;
     collect_from_bases(cls, name, out, seen, ambiguous);
+}
+
+void class_template_base_instance_scopes(const Declaration* derived,
+                                         const Declaration* base,
+                                         std::vector<Scope*>& out) {
+    if (!derived || !base || !base->owning_scope) return;
+    std::vector<const Node*> specs;
+    base_specs_of(derived, specs);
+    for (const Node* bs : specs) {
+        Scope* s = base_spec_instance_scope(*bs, base);
+        if (s && std::find(out.begin(), out.end(), s) == out.end()) {
+            out.push_back(s);
+        }
+    }
+}
+
+void using_declared_instance_scopes(SymbolTable& st,
+                                    const Declaration* cls,
+                                    std::string_view member,
+                                    const Declaration* primary,
+                                    std::vector<Scope*>& out) {
+    if (!cls || !cls->ast_node || !primary || member.empty()
+        || cls->ast_node->kind != NodeKind::ClassDecl) {
+        return;
+    }
+    for (const auto& c : cls->ast_node->children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& u : c->children) {
+            if (!u || u->kind != NodeKind::UsingDecl
+                || u->keyword_id == KeywordId::Enum || u->children.empty()
+                || !u->children[0]
+                || u->children[0]->kind != NodeKind::QualifiedName) {
+                continue;
+            }
+            // `using Q::member;` — the QualifiedName's last component
+            // is the member, the one before it the qualifier.
+            const Node& qn = *u->children[0];
+            if (qn.children.size() < 2 || !qn.children.back()
+                || !qn.children[qn.children.size() - 2]) {
+                continue;
+            }
+            if (declared_name_of(*qn.children.back(), st) != member) {
+                continue;
+            }
+            Scope* s = written_template_id_instance_scope(
+                *qn.children[qn.children.size() - 2], primary);
+            if (s && std::find(out.begin(), out.end(), s) == out.end()) {
+                out.push_back(s);
+            }
+        }
+    }
 }
 
 bool LookupResult::is_type_only() const {

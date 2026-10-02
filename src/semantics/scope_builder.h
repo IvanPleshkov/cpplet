@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 class SymbolTable;
 struct Node;
 
@@ -18,6 +20,14 @@ void build_scopes(SymbolTable& st, const Node& root);
 // tree without rerunning `build_scopes` on the whole AST.
 struct Scope;
 void register_declaration(SymbolTable& st, const Node& decl, Scope* parent);
+
+// #2127 — the key a declaration's NAME node registers under: a
+// NameRef's text, an OperatorName's operator spelling (`operator+=`,
+// `operator()`, a conversion's interned `operator T`). The one reader
+// `register_declaration` and a using-declaration's member component
+// share, so a reader comparing the two cannot drift. Empty for any
+// other shape.
+std::string_view declared_name_of(const Node& n, SymbolTable& st);
 
 // CB-213: rebind each `Declaration::constraint_expr` to its
 // CURRENT location inside the `template_decl_node` AST. The

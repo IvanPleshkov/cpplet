@@ -4049,6 +4049,10 @@ void mark_dependent_declarations(SymbolTable& st) {
 
 }  // namespace
 
+std::string_view declared_name_of(const Node& n, SymbolTable& st) {
+    return name_of(n, st);
+}
+
 // Inject compiler-provided declarations into the global scope before
 // walking the user AST. Currently:
 //   * `__builtin_va_list` as a Type — `<cstdarg>` aliases it to

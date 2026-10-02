@@ -99,6 +99,31 @@ void collect_class_base_members(const Declaration* cls,
                                 std::vector<Declaration*>& out,
                                 bool& ambiguous);
 
+// #2127 — the Class scopes of EVERY registered instance of the class
+// template `base` among `derived`'s direct bases (`struct D : TB<int>`
+// records the PRIMARY `TB` in `derived->bases`, CB-211; each instance
+// is re-spelled from D's own BaseSpec). Appended to `out`, distinct;
+// nothing for a base not yet instantiated or not written as a
+// template-id. ALL of them, not the first: `D : TB<char>, TB<long>`
+// has two, and which one a member belongs to is the caller's question
+// to answer — or to refuse — never the BaseSpec order's.
+void class_template_base_instance_scopes(const Declaration* derived,
+                                         const Declaration* base,
+                                         std::vector<Scope*>& out);
+
+// #2127 — the Class scopes of the registered instances of the class
+// template `primary` that the using-declarations of `cls` name for
+// `member` (`using B<long>::operator+=;` in `DT<long>`: `B<long>`).
+// Such a declaration makes `member` a member of `cls`, hiding every
+// base's ([class.member.lookup]/4). Appended to `out`, distinct; a
+// qualifier that is not a template-id of `primary` (an alias, a
+// different base) or not filed yet contributes nothing.
+void using_declared_instance_scopes(SymbolTable& st,
+                                    const Declaration* cls,
+                                    std::string_view member,
+                                    const Declaration* primary,
+                                    std::vector<Scope*>& out);
+
 // #1397 — THE crossing rule of the `Scope::lambda_enclosing` edge, in
 // ONE place. A closure class is parked at namespace scope (its `parent`)
 // but its `operator()` body is lexically inside the scope the lambda was

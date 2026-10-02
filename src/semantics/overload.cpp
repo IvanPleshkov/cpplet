@@ -4096,6 +4096,117 @@ const Declaration* materialise_pick(PickResult& pick,
     return nullptr;
 }
 
+// #2127 — the class-template INSTANCE that declares the member template
+// `tmpl` a pick materialises, when that class is a BASE of the
+// RECEIVER's instance `outer` (`Base<int, long>` reached from
+// `D<int, long>`). `tmpl` picked out of an instance's own class scope
+// (the `Base<int, long>` clone a derived object inherits) belongs to
+// that instance; `tmpl` picked out of a PRIMARY's class scope (a base
+// walk that met the primary CB-211 records in `bases`, a
+// using-declaration resolved in the primary) belongs to an instance of
+// that primary among the receiver's bases — and WHICH one is a
+// member-name-lookup question ([class.member.lookup]) with ONE answer
+// or NONE: walking from the receiver, a class whose using-declaration
+// names the member through an instance of the template
+// (`using B<long>::operator+=;`) answers with the instance its
+// qualifier NAMES and hides its own bases; otherwise every instance
+// of the template among the bases (`class_template_base_instance_
+// scopes` — all BaseSpecs, never the first) is a declaring class.
+// Exactly one distinct instance is the answer; two (`DT<long> :
+// B<char>, B<long>` with no using-declaration — ill-formed, the
+// lookup is ambiguous — or a using-declaration this layer cannot
+// spell next to a second instance), an instance not filed yet, or a
+// clone of an instance the lookup does not reach, answer NULL: the
+// caller keeps its outer, as before #2127 — a first match or a
+// base-order preference would bind the body to the wrong subobject's
+// class silently. Null too when `tmpl` belongs to the receiver's OWN
+// class — in whatever guise: a user-written specialisation PATTERN
+// (`template<> struct S<void>`) whose filed instance is the receiver
+// is not a base, and its methods must stay with the instance the IR
+// binds them to —, or to a non-template class.
+static const Declaration* declaring_class_instance(
+        SymbolTable& st, const Declaration* tmpl, const Declaration* outer) {
+    const Scope* s = tmpl ? tmpl->owning_scope : nullptr;
+    if (!s || s->kind != ScopeKind::Class) return nullptr;
+    const Declaration* o = s->owning_decl;
+    if (!o || !outer || !outer->is_specialization || o == outer) {
+        return nullptr;
+    }
+    // `tmpl` is a member of the class `o` names: a filed instance (its
+    // clone's scope) or a primary class template.
+    const bool from_instance = o->is_specialization;
+    if (from_instance && !(o->specialization_of && o->introduced_scope)) {
+        return nullptr;
+    }
+    // The class template whose instances can declare `tmpl`, and the
+    // TemplateParams wrapper its `introduced_scope` is re-pointed at.
+    const Declaration* primary = from_instance ? o->specialization_of : o;
+    const Scope* primary_params =
+        from_instance ? primary->introduced_scope : s->parent;
+    auto names_primary = [&](const Declaration* d) {
+        return d && (d == primary
+                     || (d->introduced_scope && primary_params
+                         && d->introduced_scope == primary_params));
+    };
+    if (!from_instance && names_primary(outer->specialization_of)) {
+        return nullptr;
+    }
+    std::vector<const Declaration*> found;
+    bool unknown = false;
+    auto note = [&](const Declaration* inst) {
+        if (!inst || !inst->is_specialization || !inst->introduced_scope) {
+            unknown = true;
+            return;
+        }
+        if (std::find(found.begin(), found.end(), inst) == found.end()) {
+            found.push_back(inst);
+        }
+    };
+    std::vector<const Declaration*> level{outer};
+    std::unordered_set<const Declaration*> visited{outer};
+    for (int depth = 0; depth < 16 && !level.empty(); ++depth) {
+        std::vector<const Declaration*> next;
+        for (const Declaration* cur : level) {
+            std::vector<Scope*> named;
+            using_declared_instance_scopes(st, cur, tmpl->name, primary,
+                                           named);
+            if (!named.empty()) {
+                for (const Scope* ns : named) note(ns->owning_decl);
+                continue;
+            }
+            for (const Declaration* b : cur->bases) {
+                if (!b) continue;
+                if (b->is_specialization && names_primary(b->specialization_of)) {
+                    note(b);
+                    continue;
+                }
+                std::vector<Scope*> insts;
+                class_template_base_instance_scopes(cur, b, insts);
+                if (names_primary(b)) {
+                    // An instance of the template declares the member
+                    // itself; its own bases are hidden behind it.
+                    if (insts.empty()) unknown = true;
+                    for (const Scope* is : insts) note(is->owning_decl);
+                    continue;
+                }
+                if (insts.empty()) {
+                    if (visited.insert(b).second) next.push_back(b);
+                }
+                for (const Scope* is : insts) {
+                    const Declaration* step = is->owning_decl;
+                    if (step && visited.insert(step).second) {
+                        next.push_back(step);
+                    }
+                }
+            }
+        }
+        level = std::move(next);
+    }
+    if (unknown || found.size() != 1) return nullptr;
+    if (from_instance && found.front() != o) return nullptr;
+    return found.front();
+}
+
 const Declaration* materialise_pick_with_outer(
     PickResult& pick,
     const Declaration* outer_class_inst,
@@ -4104,6 +4215,18 @@ const Declaration* materialise_pick_with_outer(
     Diagnostics& diagnostics) {
     if (pick.concrete) return pick.concrete;
     if (pick.template_decl && pick.template_decl->template_decl_node) {
+        // #2127 — the outer of a member template is the instance that
+        // DECLARES it. Every caller names the RECEIVER's instance, which
+        // for a member inherited from a class-template base (`D<int,
+        // long>` reaching `Base<int, long>::operator=<T>`, directly or
+        // through `using Base<Types...>::operator=;`) is the derived
+        // class: the body's members (`v`) and the base's own
+        // parameters were then looked up in the wrong class.
+        if (const Declaration* own =
+                declaring_class_instance(st, pick.template_decl,
+                                         outer_class_inst)) {
+            outer_class_inst = own;
+        }
         // #1201 — same root, same question (see `materialise_pick`).
         // The outer instance binds the ENCLOSING class's parameters;
         // it does not make the picked member template's own deduced
@@ -8557,19 +8680,46 @@ const Declaration* try_member_operator(SymbolTable& st,
                 // clone-by-position mapping — reads that pin), but the
                 // one whose instance CLONE won with substituted types.
                 // The clone keeps its declaration's source position.
-                if (inst_pick.concrete && pick.concrete
-                    && inst_pick.concrete->ast_node) {
+                //
+                // #2127 — and the INSTANCE's verdict decides, whichever
+                // kind the primary's was: a member TEMPLATE the
+                // instance ranks best is materialised from the
+                // instance's clone with the instance as its outer — the
+                // pick `resolve_member_call` makes from the same class
+                // scope (CB-106). Kept from the primary, its body still
+                // named the class's own parameters (`Types...` of
+                // `template<class... Types> struct V`), and its
+                // requires-clause was judged with them unbound (#1909:
+                // `requires (same<T, Types>::value || ...)` read as
+                // satisfied, so `x = short(5)` took the constrained
+                // template over the copy assignment). A concrete
+                // instance winner keeps the primary pin by position, as
+                // before — now also when the primary had ranked a
+                // template.
+                if (inst_pick.concrete && inst_pick.concrete->ast_node) {
                     const SourceLocation& il =
                         inst_pick.concrete->ast_node->start_loc;
+                    const Declaration* by_pos = nullptr;
                     for (const Declaration* d : member_fns) {
                         if (d->is_template || !d->ast_node) continue;
                         const SourceLocation& dl = d->ast_node->start_loc;
                         if (dl.offset == il.offset && dl.line == il.line
                             && dl.column == il.column) {
-                            pick.concrete = d;
+                            by_pos = d;
                             break;
                         }
                     }
+                    if (by_pos) {
+                        PickResult chosen;
+                        chosen.concrete = by_pos;
+                        pick = std::move(chosen);
+                    } else if (!pick.concrete) {
+                        pick = std::move(inst_pick);
+                        tid_inst = retry_root;
+                    }
+                } else if (inst_pick.template_decl) {
+                    pick = std::move(inst_pick);
+                    tid_inst = retry_root;
                 }
             } else if (inst_pick.concrete || inst_pick.template_decl) {
                 pick = std::move(inst_pick);
