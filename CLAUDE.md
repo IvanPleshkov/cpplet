@@ -65,20 +65,21 @@ Self-interpretation ("does cpplet compile and RUN cpplet") is measured by
 three separate instruments, NOT by the suites: `tools/self-interp-sweep.sh
 [-j N] [tu…]` (per-TU compile-clean; runs `--dump-tree-ir` first and the
 earlier stages only on failure; ≈6 min at `-j4`), `tools/self-interp-ladder.sh`
-(whole-program Tree IR + Placeholder census; ~50 min and ~39 GB resident on the server as of 2026-09-03 — once per
-wave, orchestrator only) and `tools/self-interp-rung.sh <p1..p7|parser|tparser|scopes|resolve|instantiate|lower|execute> [outdir]`
+(whole-program Tree IR + Placeholder census; ~7 min and ~3 GB resident
+since the 2026-09-26 memory milestone — run it once per batch of landings,
+on a machine with headroom) and `tools/self-interp-rung.sh <p1..p7|parser|tparser|scopes|resolve|instantiate|lower|execute> [outdir]`
 (`--execute` a module under cpplet itself; `parser` passes since 2026-08-27,
 `scopes` since 2026-09-07 — mechanisms 6 #1140, 7 #1231, 8 #1243 — and
 since 2026-09-28 ALL SIX rungs pass (mechanisms 9 #1890, 10 #1922,
 11 #1940 + #1941): the whole pipeline of cpplet, through the CPS
 interpreter running a guest program, executes under cpplet; a rung that
-regresses is a landing REJECT, the server gate runs all six. `HOST=1`
+regresses is a landing REJECT; the full pre-landing gate runs all of them. `HOST=1`
 first builds and runs the probe on the host (#1938), `HOST=only` stops
 there). The INNER loop of a
 self-interp fix is `tools/self-interp-tu.sh <tu>` — one TU in seconds,
 prints the Placeholder delta against the previous run of the same TU —
 and `tools/placeholder-census.sh <dump>` clusters any dump's sites by
-reason and by file so a wave is ordered by impact, not by first sighting.
+reason and by file so a batch of fixes is ordered by impact, not by first sighting.
 `tools/untyped-ratchet.sh [-j N] [binary]` is the C6′ gate of
 docs/design/consolidation.md §5: the `CPPLET_DBG_UNTYPED` census over every
 src/ TU against the per-TU pins in `tools/untyped-baseline.txt` — a TU above
@@ -124,8 +125,8 @@ notice this diff": `tools/affected-tests.py` maps the old-side lines of
 `--run [-j N]` hands the list to `./cpplet-test --list`. The map is built
 by `make coverage && tools/coverage-map.sh [-j N] [dir…]` (clang-only;
 `$LLVM_BIN` names the matching llvm-profdata/llvm-cov; 2665 tests in
-648 s at `-j8` on the Linux box, 24 MB) and refreshed by the nightly or
-by hand after a big merge. `make coverage` stamps `build-cov/commit.txt`
+648 s at `-j8` on a 16-core Linux machine, 24 MB) and refreshed by hand
+after a big merge. `make coverage` stamps `build-cov/commit.txt`
 and `coverage-map.sh` REFUSES to map with a binary from another commit.
 
 Its **blind spots are large and are the reason it never replaces a suite
@@ -144,7 +145,7 @@ lines named); a file with no coverage at all is warned about and, under
 `--run`, the FULL unit suite runs instead of nothing. It prints how many
 tests came from exact hits versus fallback, and never exits 0 under
 `--run` having run nothing. Treat it as a way to run MORE tests cheaply
-(a minute of std instead of a night), never as licence to skip the house
+(a minute of std instead of the whole suite), never as licence to skip the house
 rule: the changed kind's directory plus the unit suite before every
 commit.
 
@@ -278,8 +279,12 @@ speller that would have hit, which is the answer #989/#1024/#1027/#1040/
 #1043 each cost a bisection to get. Quiet on a healthy run: dependent
 keys and nodes no contract can spell are filtered, and a miss the retry
 ladder recovers from is dropped — `=all` shows those too. Also prints one
-`[key-stat] N instances, M distinct keys` line at teardown, the wave's
-key-count measure — 280 instances / 280 keys on run/local/consolidation/spellers-probes/keys.in as of 2026-09-08 (#1241 part 1 merged the `time_point` decoy and the `size_t` spelling; 287/287 on 09-07 after #1228 refused the one `<expr>` decoy that was still filed there; 288/288 on 09-06 after #1192 + #1201: an unresolved name in a key is refused and SCOPE 2 of the #854 gate is gone, so the last bare-renaming decoys went with it); it was 372/371 on 09-05, 404 on 09-04 and 449 on 08-28),
+`[key-stat] N instances, M distinct keys` line at teardown, the
+key-count measure — the invariant is ONE instance per distinct key, and a
+probe file where instances exceed keys names a decoy (the spellers probe
+set reads 338/338 as of 2026-10-02; #1192 + #1201 refuse an unresolved
+name in a key, #1228 refused the last `<expr>` decoy, #1241 merged the
+`time_point` decoy and the `size_t` spelling),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
 `CPPLET_DBG_PEEL=1` (alias-peel trace: every peel_alias_by_name hop plus
@@ -334,7 +339,7 @@ measurement only, lower_byval.cpp; since C1 it also prints one
 `src/ir/require_typed.h` already turned into a Placeholder — those are
 NOT in the counts above, because a Placeholder is skipped by the walk) ·
 `CPPLET_UNTYPED_STRICT=1` (the C6 knob — OFF in a plain run, ON in every
-gate since 2026-09-25: CI's unit + std steps and the server gate set it; the
+gate since 2026-09-25: CI's unit + std steps set it; the
 unit + std corpora pass under it, own-src reads 0 — the same
 census walk, and every NON-EXEMPT site becomes a `Diagnostics` error at
 its line:col — exit 1 at the lowering gate, the program never runs;
@@ -366,9 +371,9 @@ docs/pipeline-inventory.md.
 
 ## Debugging protocol (instead of debug prints)
 
-1. Minimize the repro first (`/repro-minimize` skill; target <30 lines, no
-   std/ includes if possible).
-2. Bisect by phase (`/phase-bisect` skill): run the dump flags in pipeline
+1. Minimize the repro first (target <30 lines, no std/ includes if
+   possible).
+2. Bisect by phase: run the dump flags in pipeline
    order on the repro; the first dump that looks wrong names the module.
 3. Read that module's **docs/maps/*.md** (entry points, landmines, debug
    recipe, hotspots with file:line) BEFORE opening any source file.
@@ -486,7 +491,7 @@ docs/pipeline-inventory.md.
   scratch for as long as it reads the candidates.
 - std/ house rules: when a declaration can't compile yet, keep the signature
   as a `throw 0;` stub or a prose comment — **do not delete** it.
-  Correctness first, no half-measures (owner directive 2026-08-09): never
+  Correctness first, no half-measures: never
   paper over a compiler bug inside std/ headers to make code pass — file
   the compiler issue and mark the std task BLOCKED on it instead. A
   temporary workaround that does land must cite its blocking issue at the
@@ -514,18 +519,10 @@ Module header docs (.h) are frequently **stale or wrong** (overload.h,
 constraint.h, apply_ctad.h, lower_coroutines.h) — trust code and
 docs/audit-2026-07-06.md over headers.
 
-Delegate to cheap models: issue triage (`/issue-scan`), repro minimization
-(`/repro-minimize`), phase bisection (`/phase-bisect`), golden
-regeneration (`/golden-bless` — read every diff it returns), doc-vs-code
-sync (`/doc-sync`), suite runs + failure clustering (`/test-triage`).
-Reserve the expensive model for semantic fixes and cross-phase reasoning.
-Fix/review agents are briefed by `tools/agent-brief.sh fix|review <issue>`
-(rules in docs/agent-briefs/*.md, issue text cached in run/issues/,
-patch + ≤60-line report in run/local/ — all gitignored, shared by every
-agent, and they survive the session unlike the scratchpad);
 `tools/gh-close.sh <issue> <commit>` closes an issue with the hash
-resolved BEFORE the comment is built; `tools/token-audit.py` says where a
-wave's tokens went (by model, by tool-result category).
+resolved BEFORE the comment is built (a `$(git rev-parse …)` inside the
+comment string posts literally). Scratch files belong under run/local/
+(gitignored, survives a session) — prefix them with the issue number.
 
 ## Parallel agents in worktrees
 

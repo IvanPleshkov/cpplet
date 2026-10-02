@@ -447,7 +447,7 @@ consumers + **6** loud consumers re-pointed at the shared helper + **2**
 producer wrappers + **4** arena guards + 1 census skip = **64**, ~350 lines
 touched, nearly all one- or two-line substitutions. Opus-speed hours: step 0
 ≈ 2, 1 ≈ 3, 2 ≈ 4 + a ladder, 3 ≈ 4 × 3 issues, 4 ≈ 8, 5 ≈ 3 × 5 files, 6 ≈ 2
-— **≈ 46 agent-hours**. Steps **2 and 4 are Fable-only** (which half-types are
-load-bearing; registry-key changes #1040 proved are whole-program
-regressions); 0, 1, 3, 5, 6 delegate to Opus fix-agents via
-`tools/agent-brief.sh`, one commit each with the reviewer gate.
+— **≈ 46 hours**. Steps **2 and 4 need whole-program judgement** (which
+half-types are load-bearing; registry-key changes #1040 proved are
+whole-program regressions); 0, 1, 3, 5, 6 are self-contained, one commit
+each with a reviewed gate.

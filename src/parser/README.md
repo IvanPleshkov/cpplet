@@ -204,8 +204,8 @@ Two limits worth knowing before you read a probe result as a finding:
 Recipe: `--dump-ast` first to find *where* folding gave up, then
 `CPPLET_PARSER_STATS=12` / `CPPLET_SKEL_TRACE=1` to find *which* rule
 did (or didn't) fire, then read docs/maps/parser.md before opening the
-rule. The `/phase-bisect` skill automates the first step across the
-whole pipeline.
+rule. Running the dump flags in pipeline order (CLAUDE.md, "Debugging
+protocol") does the same across the whole pipeline.
 
 ---
 

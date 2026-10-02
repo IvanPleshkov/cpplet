@@ -17,6 +17,5 @@ structures, landmines, debug recipe, hotspots with file:line.
 | std.md | std/ headers, conventions, coverage | library |
 
 Maintenance: maps are snapshots — when a landmine listed here is defused
-or a hotspot refactored, update the map in the same PR (or run /doc-sync
-once it exists). Line numbers are verified as of the date in each header;
+or a hotspot refactored, update the map in the same PR. Line numbers are verified as of the date in each header;
 trust the map's structure over its exact line numbers.

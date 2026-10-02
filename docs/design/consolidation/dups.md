@@ -1,6 +1,6 @@
 # Family D — "one predicate, N hand-written copies" inventory
 
-Method: started from docs/self-interp-recon.md §4's five anchors (#924
+Method: started from five anchors (#924
 #928 #932 #934 #946) and brief-dups.md's night-found list, read each
 closed issue and the #1012/#1023/#1024 review files in run/local/, then
 grepped src/semantics + src/ir for repeated function names

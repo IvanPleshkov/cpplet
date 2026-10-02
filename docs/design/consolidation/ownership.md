@@ -57,7 +57,7 @@ under `CPPLET_HEAP_POISON=1` vs clang): lambda by-value capture (`cap2.cpp`, UAF
 by-value structured binding (`sb.cpp`, trap / 42); the local class array from lvalues
 (`arr2.cpp`) was the third and is #1046, and array-new elements (`newarr.cpp`) the fourth,
 now #1047 — both fixed. This is the recon doc's fifth root-cause
-family, "one predicate, N hand-written copies" (docs/self-interp-recon.md §4): N = 5 classifiers
+family, "one predicate, N hand-written copies" (docs/design/consolidation.md §1): N = 5 classifiers
 and 5 lifetime mechanisms, and every issue listed is one site missing from the copy someone last
 edited.
 
