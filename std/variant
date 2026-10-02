@@ -44,7 +44,8 @@ template<class... Types> class variant;
 // Supported subset restrictions (all deliberate, all loud when hit):
 // - Alternatives must be distinct, default-constructible, copyable
 //   types; the by-value converting ctor matches an alternative's type
-//   EXACTLY (no implicit-conversion ranking across alternatives).
+//   EXACTLY (no implicit-conversion ranking across alternatives —
+//   [variant.ctor]/14 for other sources is BLOCKED, see that ctor).
 // - No converting `operator=(T&&)` member: a forwarding/templated
 //   assign steals `variant = variant` from the copy-assign (CB-198
 //   picker rank bug, see a09d620). `v = alt_value` still works and
@@ -182,7 +183,35 @@ public:
         __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
     }
     // By-value converting ctor: T must BE one of Types (exact match) —
-    // see the subset note above.
+    // see the subset note above. For such a source that IS the answer of
+    // [variant.ctor]/14 (FUN(T) is the identity conversion, which no other
+    // FUN beats); any other source walks off the storage chain (a loud
+    // "FieldAccess index out of range … storage<>" trap).
+    //
+    // BLOCKED (#2048 mechanism 20; w113): [variant.ctor]/14 for a source
+    // that is NOT an alternative (cps_interp's `v.payload = fields;`, a
+    // ValueList into ValueListBox). The standard implementation is
+    // written and kept out of the tree until the compiler can carry it:
+    // FUN(T_i) as the libc++ chain `__fun_set<S, I, T_i, …>` (`using
+    // Base::__fun;` per partial-specialisation level, #2122), [dcl.init.
+    // list]/7 as a type table, T_j = `decltype(declval<__fun_set<…>&>()
+    // .__fun(declval<T>()))`, constrained `variant(T&&)`. Every spelling
+    // of that selection fails in cpplet once the result must be a TYPE
+    // inside a template (libc++ member call, libstdc++ static call +
+    // SFINAE'd index class, prvalue receiver, alias template, block-scope
+    // alias, default template argument, requires-clause):
+    //   #2141 — the FUN-set class named only inside a decltype in a
+    //           template is never instantiated (no-std: unforced the type
+    //           is lost — untyped, or a run-time hang; the same code with
+    //           the instance forced elsewhere: 42);
+    //   #2136 — std::declval's `add_rvalue_reference_t<T>` return leaves
+    //           the decltype of the call untyped (a `T&&` declval: 42);
+    //   #2149 — the set named namespace-qualified
+    //           (`__variant_detail::__fun_set<…>`) inside the decltype;
+    //   #2151 — the SFINAE narrowing spelling accepts
+    //           narrowing (hence the type table).
+    // Un-skip tests/std/variant/converting_{ctor,assignment}_selects_
+    // alternative when those close.
     //
     // The KNOWN LIMIT that used to sit here — "in a TU that declares
     // any operator() (a functor, even unused, or any lambda) the
@@ -221,6 +250,12 @@ public:
     // subset note above) — `v = alt_value` routes through the
     // converting ctor + this copy-assign instead (#776). emplace<T>()
     // remains the in-place spelling.
+    // BLOCKED (w113): [variant.assign]/11-13 selects T_j exactly as the
+    // converting ctor does — blocked on the same gaps (see the ctor).
+    // CB-198 itself is no longer the blocker: a converting
+    // `operator=(T&&)` constrained `!is_same<remove_cvref_t<T>, variant>`
+    // leaves `v = w` (const and non-const lvalue, prvalue) on this
+    // copy-assign in cpplet today (no-std probe, 42 = clang).
 
     // https://en.cppreference.com/w/cpp/utility/variant/emplace
     template<class T, class... Args> T& emplace(Args&&... args) {

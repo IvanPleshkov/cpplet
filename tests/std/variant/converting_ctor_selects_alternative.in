@@ -1,0 +1,107 @@
+// std::variant converting constructor — [variant.ctor]/14 (#2048
+// mechanism 20). The alternative is the T_j that overload resolution
+// picks among the imaginary FUN(T_i), excluding narrowing conversions —
+// NOT only an alternative of exactly the source type. cpplet's own
+// interpreter relies on it: `v.payload = fields;` puts a
+// `std::vector<Value>` into a payload variant whose alternative is
+// `ValueListBox` (converting ctor from the vector); the old exact-type
+// subset walked the alternative chain off its end and trapped
+// ("FieldAccess index out of range ... storage<>").
+//
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <string>
+#include <variant>
+#include <vector>
+
+struct Box {
+    Box() = default;
+    Box(const std::vector<int>& v) : n(int(v.size())) {}
+    int n = 0;
+};
+struct Base { int b = 1; };
+struct Derived : Base { int d = 2; };
+enum Color { red = 3, green = 4 };
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+
+    // 50-52: a class alternative constructible from the source (the
+    // cps_interp ValueListBox shape), direct and copy-initialisation.
+    std::variant<std::monostate, int, Box> a(v);
+    if (a.index() != 2) return 50;
+    if (std::get<Box>(a).n != 3) return 51;
+    std::variant<std::monostate, int, Box> a2 = v;
+    if (std::get<Box>(a2).n != 3) return 52;
+
+    // 53-55: exact alternatives keep their own slot.
+    std::variant<int, double, Box> b(7);
+    if (b.index() != 0 || std::get<int>(b) != 7) return 53;
+    std::variant<int, double, Box> c(2.5);
+    if (c.index() != 1 || std::get<double>(c) != 2.5) return 54;
+    Box bx(v);
+    std::variant<int, double, Box> d(bx);
+    if (d.index() != 2 || std::get<Box>(d).n != 3) return 55;
+
+    // 56-57: promotion beats conversion (short -> int, not long).
+    short sh = 5;
+    std::variant<long, int> e(sh);
+    if (e.index() != 1 || std::get<int>(e) != 5) return 56;
+    std::variant<long, Box> e2(sh);
+    if (e2.index() != 0 || std::get<long>(e2) != 5) return 57;
+
+    // 58-59: narrowing alternatives do not take part (float -> int is
+    // narrowing, so double is chosen; int -> double is narrowing, so long).
+    float f = 1.5f;
+    std::variant<int, double> g(f);
+    if (g.index() != 1 || std::get<double>(g) != 1.5) return 58;
+    int i = 9;
+    std::variant<double, long> h(i);
+    if (h.index() != 1 || std::get<long>(h) != 9) return 59;
+
+    // 60: pointer -> bool is narrowing (P1957): a `const char*` picks
+    // std::string, never bool.
+    const char* s = "abc";
+    std::variant<bool, std::string> k(s);
+    if (k.index() != 1 || std::get<std::string>(k) != "abc") return 60;
+
+    // 61: derived-to-base is a standard conversion.
+    Derived dv;
+    std::variant<int, Base> m(dv);
+    if (m.index() != 1 || std::get<Base>(m).b != 1) return 61;
+
+    // 62: an unscoped enumerator promotes to int (bool would narrow).
+    std::variant<bool, int, Box> n(green);
+    if (n.index() != 1 || std::get<int>(n) != 4) return 62;
+
+    // 63: char promotes to int, not to long / double.
+    char ch = 'x';
+    std::variant<double, long, int> p(ch);
+    if (p.index() != 2 || std::get<int>(p) != 'x') return 63;
+
+    // 64: holds_alternative / get_if agree with index().
+    if (!std::holds_alternative<Box>(a)) return 64;
+    if (std::get_if<int>(&a) != nullptr) return 65;
+
+    // 66-69: P0608 / P1957 and the exact matches that must win.
+    std::variant<std::string, bool> q = "abc";        // pointer -> bool narrows
+    if (q.index() != 0 || std::get<std::string>(q) != "abc") return 66;
+    std::variant<std::string, const char*> r = "abc"; // array-to-pointer: exact
+    if (r.index() != 1) return 67;
+    std::variant<bool, int> t = true;
+    if (t.index() != 0 || !std::get<bool>(t)) return 68;
+    std::variant<char, int> u = 'a';
+    if (u.index() != 0 || std::get<char>(u) != 'a') return 69;
+
+    // 70-71: int -> float narrows, so long; int -> double narrows, so long.
+    std::variant<float, long> w = 0;
+    if (w.index() != 1) return 70;
+    std::variant<long, double> x = 3;
+    if (x.index() != 0 || std::get<long>(x) != 3) return 71;
+
+    // 72: `variant(v)` / `variant v2 = v` stay the copy constructor.
+    std::variant<int, long> y = 7L;
+    std::variant<int, long> z(y);
+    if (z.index() != 1 || std::get<long>(z) != 7) return 72;
+    return 42;
+}

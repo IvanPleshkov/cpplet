@@ -1,0 +1,1 @@
+#2141 + #2136 + #2149 — [variant.assign]/11-13 selects T_j as the converting ctor does, BLOCKED in std/variant (see the converting ctor / operator= notes). The ready implementation is w113's run/local/w113-ready.patch; un-skip together with it.

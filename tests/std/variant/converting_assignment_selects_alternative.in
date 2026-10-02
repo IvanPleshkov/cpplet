@@ -1,0 +1,88 @@
+// std::variant converting assignment `v = x` — [variant.assign]/11–13
+// (#2048 mechanism 20). The alternative is selected exactly as by the
+// converting constructor ([variant.ctor]/14: FUN(T_i) overload
+// resolution minus narrowing), not only for a source of exactly an
+// alternative's type. cpplet's own interpreter writes
+// `v.payload = fields;` (a `std::vector<Value>` into a payload variant
+// whose alternative `ValueListBox` converts from the vector) — under
+// cpplet that trapped walking the alternative chain off its end.
+//
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <string>
+#include <variant>
+#include <vector>
+
+struct Box {
+    Box() = default;
+    Box(const std::vector<int>& v) : n(int(v.size())), first(v.empty() ? 0 : v[0]) {}
+    int n = 0;
+    int first = 0;
+};
+struct Base { int b = 1; };
+struct Derived : Base { Derived() { b = 7; } };
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+    std::vector<int> w{9, 8};
+
+    // 50-52: monostate -> Box through Box's converting constructor.
+    std::variant<std::monostate, int, Box> p;
+    if (p.index() != 0) return 50;
+    p = v;
+    if (p.index() != 2) return 51;
+    if (std::get<Box>(p).n != 3 || std::get<Box>(p).first != 1) return 52;
+
+    // 53-54: switch to an exact alternative and back.
+    p = 5;
+    if (p.index() != 1 || std::get<int>(p) != 5) return 53;
+    p = w;
+    if (p.index() != 2 || std::get<Box>(p).n != 2 || std::get<Box>(p).first != 9) return 54;
+
+    // 55: assigning while Box is already active replaces its value.
+    p = v;
+    if (p.index() != 2 || std::get<Box>(p).n != 3 || std::get<Box>(p).first != 1) return 55;
+
+    // 56: short -> long (Box is not viable).
+    std::variant<long, Box> q;
+    q = w;
+    short sh = 11;
+    q = sh;
+    if (q.index() != 0 || std::get<long>(q) != 11) return 56;
+
+    // 57: float -> double, never the narrowing int.
+    std::variant<int, double> r;
+    float f = 0.25f;
+    r = f;
+    if (r.index() != 1 || std::get<double>(r) != 0.25) return 57;
+
+    // 58: const char* -> std::string, never the narrowing bool (P1957).
+    std::variant<bool, std::string> s;
+    const char* text = "xyz";
+    s = text;
+    if (s.index() != 1 || std::get<std::string>(s) != "xyz") return 58;
+
+    // 59: derived-to-base.
+    std::variant<int, Base> t;
+    Derived d;
+    t = d;
+    if (t.index() != 1 || std::get<Base>(t).b != 7) return 59;
+
+    // 60: holds_alternative agrees.
+    if (!std::holds_alternative<Box>(p) || std::holds_alternative<int>(p)) return 60;
+
+    // 61-62: assigning the active alternative's type assigns in place
+    // ([variant.assign]/13.1): a pointer to it stays valid.
+    std::variant<int, long> u = 5;
+    int* pi = &std::get<int>(u);
+    u = 7;
+    if (u.index() != 0 || pi != &std::get<int>(u) || *pi != 7) return 61;
+    u = 9L;
+    if (u.index() != 1 || std::get<long>(u) != 9) return 62;
+
+    // 63: `variant = variant` stays the copy-assign (CB-198).
+    std::variant<int, long> u2 = 4;
+    u = u2;
+    if (u.index() != 0 || std::get<int>(u) != 4) return 63;
+    return 42;
+}
