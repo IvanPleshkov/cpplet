@@ -11,6 +11,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 #include <string_view>
 #include <utility>
@@ -79,6 +80,26 @@ bool is_lvalue_expr(const Node& e) {
             return false;
         case NodeKind::ParenExpr:
             return !e.children.empty() && is_lvalue_expr(*e.children[0]);
+        case NodeKind::QualifiedName: {
+            // w118 (#2136) — `(N::v)`: a qualified id naming a variable
+            // or data member is an lvalue ([expr.prim.id.qual]/5); an
+            // enumerator is a prvalue. `fold_intrinsics` answered this
+            // shape through the shared classifier before its private
+            // decltype copy was folded onto this rule.
+            const Declaration* d = e.resolved_decl;
+            if (!d && !e.children.empty() && e.children.back()) {
+                d = e.children.back()->resolved_decl;
+            }
+            return !d || d->kind != DeclKind::Enumerator;
+        }
+        case NodeKind::CommaExpr:
+            // w118 (#2136) — [expr.comma]/1: the built-in comma has the
+            // category of its RIGHT operand (`(arr, arr[1])` is `int&`).
+            // A user `operator,` is a call, whose reference return
+            // `infer_type` surfaces itself.
+            return !value_category::is_overloaded_comma(e)
+                && !e.children.empty() && e.children.back()
+                && is_lvalue_expr(*e.children.back());
         case NodeKind::MemberAccess:
             // `obj.field` / `ptr->field` — lvalue when the field
             // resolves to a data member.
