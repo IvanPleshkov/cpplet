@@ -1,0 +1,20 @@
+// #2141 R2 (round 3) — the POSTFIX twin of
+// decltype_default_targ_unqualified_call_adl_stays_loud: a `decltype`
+// DEFAULT template argument whose operand is `x++` on a class operand.
+// A postfix `++` / `--` may be a NON-member operator function, found by
+// ADL at the point of instantiation ([over.match.oper]/2–3,
+// [temp.dep.candidate]), so `g(N::S{})` must see `long N::operator++(
+// N::S&, int)`, not only the definition's `char operator++(Base&, int)`.
+// The default is answered from the definition scope only when no call /
+// operator in it can reach a candidate by ADL; a postfix operator is
+// such an operator (`NodeKind::PostfixUnaryOp`, which round 2's
+// predicate missed: SILENT 50 there, `X = char`). It stays unanswered —
+// LOUD (the trap pinned below), exactly as before #2141. Valid C++:
+// clang 42. When the default gets its ADL leg this test becomes a 42
+// test (re-bless).
+template<class T> T&& dv();
+struct Base {};
+char operator++(Base&, int);
+template<class T, class X = decltype(dv<T&>()++)> int g(T) { return sizeof(X); }
+namespace N { struct S : Base {}; long operator++(S&, int); }
+int main() { return g(N::S{}) == sizeof(long) ? 42 : 50; }

@@ -1,0 +1,76 @@
+// #2141 R1 — a class-template-id inside an alias template's `decltype`
+// body (`rr_t<T> = decltype(*Box<it_t<T>>::get())`) whose argument is
+// itself a decltype-computed alias-template-id the key's reduction
+// cannot answer YET (`it_t<T> = decltype(beg(dv<T&>()))`, an object
+// call through a template `operator()`): the request is deferred, never
+// keyed by the LITERAL spelling `ns::Box<it_t<V>>` — that decoy's body
+// sees no type, so a VALID `static_assert(__is_pointer(U))` failed.
+// No std. clang 42; the decoy binary 1 ("static_assert failed: ptr").
+namespace ns {
+template<class T> T&& dv();
+struct Beg { template<class R> auto operator()(R& r) const { return r.p; } };
+inline constexpr Beg beg{};
+template<class T> using it_t = decltype(ns::beg(ns::dv<T&>()));
+template<class T> using pt_t = decltype(ns::dv<T&>().p);
+template<class U> struct Box {
+    static_assert(__is_pointer(U), "ptr");
+    static U get();
+    static int id() { return sizeof(U); }
+};
+template<class U> struct Sz {
+    static_assert(sizeof(U) == sizeof(int*), "sz");
+    static U get();
+};
+template<class T> using rr_t = decltype(*Box<it_t<T>>::get());
+template<class T> using rs_t = decltype(*Sz<it_t<T>>::get());
+template<class T> using rq_t = decltype(*Box<pt_t<T>>::get());
+}
+// The same through a CLASS-scope alias of a member class template's
+// PATTERN (std/ranges' view iterators: `using Base = conditional_t<Const,
+// const V, V>;`, `iterator_t<Base>`): in `View<S>`'s body `ref_t<Base>`
+// is a DEPENDENT alias-template-id (Const unbound) although the NameRef
+// `Base` is not itself marked — it requests nothing (the decoy `Chk<Base>`
+// failed `sizeof(U) == 1`); in `View<S>::It<false>` it requests `Chk<S>`.
+template<bool B, class A, class C> struct cond { using type = A; };
+template<class A, class C> struct cond<false, A, C> { using type = C; };
+template<bool B, class A, class C> using cond_t = typename cond<B, A, C>::type;
+template<class U> struct Chk {
+    static_assert(sizeof(U) == 1, "one");
+    static U& get();
+    static int id() { return 7; }
+};
+template<class T> using ref_t = decltype(Chk<T>::get());
+template<class T> using dref_t = decltype(ns::dv<Chk<T>&>().get());
+template<class Vw> struct View {
+    template<bool Const> struct It {
+        using Base = cond_t<Const, const Vw, Vw>;
+        ref_t<Base> deref() const;
+        dref_t<Base> deref2() const;
+        int ok() const { return 42; }
+    };
+};
+struct S {};
+
+struct V { int* p; };
+struct L { long* p; };
+template<class W> struct F2 {
+    W* w;
+    ns::rr_t<W> get() const;
+    ns::rs_t<W> get2() const;
+    ns::rq_t<W> get3() const;
+    int ok() const { return 42; }
+};
+int main() {
+    V v{nullptr};
+    F2<V> g{&v};
+    if (g.ok() != 42) return 50;
+    L l{nullptr};
+    F2<L> h{&l};
+    if (h.ok() != 42) return 51;
+    if (ns::Box<int*>::id() != sizeof(int*)) return 52;
+    if (ns::Box<long*>::id() != sizeof(long*)) return 53;
+    View<S>::It<false> it;
+    if (it.ok() != 42) return 54;
+    if (Chk<S>::id() != 7) return 55;
+    return 42;
+}

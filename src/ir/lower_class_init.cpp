@@ -2564,6 +2564,17 @@ Function* Lowerer::instantiate_member_template_late(
         // (a cache hit files nothing and stops at once).
         if (after_resolve == round_start
             && !has_object_call_requests(st_)) {
+            // #2141 — a request this round's drain DEFERRED (a block
+            // alias of a `decltype` whose operand call the resolve half
+            // above has only now pinned — instantiate.cpp
+            // `local_decltype_alias_state`) is asked once more; what it
+            // files is resolved by the next round. Progress-gated: no new
+            // entry, no further round.
+            if (!reg_.deferred_requests().empty()) {
+                const std::size_t pre_retry = reg_.entries().size();
+                drain_pending_instances(st_, reg_, diag_);
+                if (reg_.entries().size() != pre_retry) continue;
+            }
             converged = true;
             break;
         }

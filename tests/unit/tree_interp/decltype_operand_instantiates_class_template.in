@@ -1,0 +1,128 @@
+// #2141 matrix: a class template specialisation named ONLY inside a decltype
+// operand, reached through different template contexts. No std.
+template<class T, T v> struct ic { static constexpr T value = v; };
+template<class T> T&& dv();
+template<class T> struct dec { using type = T; };
+template<class T> struct pr { ic<int, 3> F(T) const; };
+template<class T> struct pq { static ic<int, 5> G(T); };
+template<class T> struct pz { ic<int, 7> H(T) const; };
+template<class T> struct pw { ic<int, 9> J(T) const; };
+template<class T> struct ps { ic<int, 11> K(T) const; };
+
+// 1. alias template whose body is a decltype (the issue's b9)
+template<class T, class U> using bp = decltype(dv<pr<U>>().F(dv<T>()));
+template<class T> int own2(T&&) { return bp<T, T>::value; }
+
+
+// 3. block-scope alias in a function template
+template<class T> int own4(T) {
+    using X = decltype(dv<pz<typename dec<T>::type>>().H(dv<T>()));
+    return X::value;
+}
+
+// 4. trailing return type
+template<class T> auto own5(T) -> decltype(dv<pw<T>>().J(dv<T>())) { return {}; }
+
+// 5. static_assert operand inside a function template
+template<class T> int own6(T) {
+    static_assert(sizeof(decltype(dv<ps<T>>().K(dv<T>()))) == sizeof(ic<int, 11>), "K");
+    using R6 = decltype(dv<ps<T>>().K(dv<T>()));
+    static_assert(R6::value == 11, "K");
+    return 11;
+}
+
+// 6. block-scope alias in a CONSTRUCTOR template of a class template, the
+//    selected type feeding a recursive walker (r_2141b; a run-time hang)
+template<class S, class... Ts> struct E;
+template<class S> struct E<S> { static void fun(); };
+template<class S, class T0, class... Ts> struct E<S, T0, Ts...> : E<S, Ts...> {
+    using E<S, Ts...>::fun;
+    static T0 fun(T0);
+};
+template<class U, class... Ts> struct at;
+template<class U, class... Ts> struct at<U, U, Ts...> { static int pos() { return 0; } };
+template<class U, class H, class... Ts> struct at<U, H, Ts...> { static int pos() { return 1 + at<U, Ts...>::pos(); } };
+template<class... Types> struct V {
+    int idx = -1;
+    template<class T> V(T&&) {
+        using X = decltype(E<typename dec<T>::type, Types...>::fun(dv<T>()));
+        idx = at<X, Types...>::pos();
+    }
+};
+
+// 7. the same selection inside a FUNCTION template (the base chain is still
+//    being instantiated when the walker's key is first asked for)
+template<class T> int sel(T&&) {
+    using X = decltype(E<T, char, short, long, double>::fun(dv<T>()));
+    return at<X, char, short, long, double>::pos();
+}
+
+// 8. a defaulted template parameter computed by a decltype
+double gfun(double);
+template<class T, class X = decltype(dv<T>())> int g1(T&&) { return sizeof(X); }
+template<class T, class X = decltype(gfun(dv<T>()))> int g2(T&&) { return sizeof(X); }
+struct Fs { static double fun(double); };
+template<class T, class X = decltype(Fs::fun(dv<T>()))> int g3(T&&) { return sizeof(X); }
+struct C1 {
+    int k = 0;
+    template<class T, class X = decltype(Fs::fun(dv<T>()))> C1(T&&) { k = sizeof(X); }
+};
+
+// 9. a defaulted template parameter whose decltype names a class template
+//    over the deduced T — instantiated only for that default
+template<class... Ts> struct EF { static double fun(double); };
+template<class... Ts> struct MF { double mf(double) const; };
+template<class T, class X = decltype(EF<T>::fun(dv<T>()))> int g4(T&&) { return sizeof(X); }
+template<class T, class X = decltype(dv<MF<T>>().mf(dv<T>()))> int g5(T&&) { return sizeof(X); }
+// ... and the same as a constructor template of a class template over the
+//    overload chain of shape 6 (n33)
+template<class... Types> struct W {
+    int k = 0;
+    template<class T, class X = decltype(E<typename dec<T>::type, Types...>::fun(dv<T>()))>
+    W(T&&) { k = sizeof(X); }
+};
+
+// 10. (#2141 R2) a decltype default is answered at the definition only
+//    when no call in it can reach a candidate by ADL: an unqualified call
+//    whose ordinary lookup finds NOTHING there is ADL's alone (g6); a
+//    QUALIFIED call does no ADL (g7); an unqualified call with only
+//    fundamental arguments has no associated namespace (g8). The loud
+//    twin — `char f(...)` visible, `long N::f(N::S)` only by ADL — is
+//    decltype_default_targ_unqualified_call_adl_stays_loud.
+template<class T, class X = decltype(adlf(dv<T>()))> int g6(T) { return sizeof(X); }
+namespace A6 { struct S {}; long adlf(S); }
+struct Q7 { static short h(A6::S); static char h(...); };
+template<class T, class X = decltype(Q7::h(dv<T>()))> int g7(T) { return sizeof(X); }
+char hf(...);
+long hf(int);
+template<class T, class X = decltype(hf(dv<T>()))> int g8(T) { return sizeof(X); }
+
+int main() {
+    if (own2<double>(2.5) != 3) return 50;
+    if (own4(2L) != 7) return 52;
+    using R5 = decltype(own5('c'));
+    if (R5::value != 9) return 53;
+    if (own6(1u) != 11) return 54;
+    V<char, long> v(5L);
+    if (v.idx != 1) return 55;
+    V<char, long, short> w((short)5);
+    if (w.idx != 2) return 56;
+    if (sel(2.5) != 3) return 57;
+    if (sel(7L) != 2) return 58;
+    if (sel('x') != 0) return 59;
+    if (g1(2.5f) != 4) return 60;
+    if (g2(2.5f) != 8) return 61;
+    if (g3(2.5f) != 8) return 62;
+    C1 c(2.5f);
+    if (c.k != 8) return 63;
+    if (g4(2.5f) != 8) return 64;
+    if (g5(2.5f) != 8) return 65;
+    W<char, double> w9(2.5);
+    if (w9.k != 8) return 66;
+    W<char, short> w10('c');
+    if (w10.k != 1) return 67;
+    if (g6(A6::S{}) != sizeof(long)) return 68;
+    if (g7(A6::S{}) != sizeof(short)) return 69;
+    if (g8(5) != sizeof(long)) return 70;
+    return 42;
+}

@@ -2306,6 +2306,10 @@ struct Request {
     // do both: one round is too few for depth 3 (round 2's review,
     // F4) and any constant is arbitrary.
     int outer_waited_at = -1;
+    // #2141 — the same progress-gated wait, for a request whose key
+    // would spell a block-scope alias of a `decltype` that cannot be
+    // answered YET (`local_decltype_alias_state` below).
+    int alias_waited_at = -1;
 };
 
 // #845 — make instance-registry keys independent of default-fill
@@ -2717,6 +2721,64 @@ bool fn_template_pack_left_to_deduction(const Node& template_decl,
     return false;
 }
 
+// #2141 — the `decltype` operands of a (substituted) alias-template
+// body; see the alias-template arm of `scan_for_requests`.
+bool subtree_has_decltype(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr) return true;
+    for (const auto& c : n.children) {
+        if (c && subtree_has_decltype(*c)) return true;
+    }
+    return false;
+}
+// #2141 — does `n` name a (non-template) type ALIAS — block, class or
+// namespace scope — anywhere in it? Arm A of `scan_for_requests` (the
+// decltype operands of an alias-template body) keys every request it
+// finds by the arguments' spelling, and an alias NAME is exactly where
+// that spelling can stay literal: `using Base = conditional_t<Const,
+// const V, V>;` in a member class template's PATTERN carried by a class
+// instance (std/ranges' view iterators) reads as concrete to
+// `has_dependent` (the NameRef `Base` is not itself marked), so
+// `iterator_t<Base>` filed `declval<Base&>` / `__begin_fn::operator()
+// <Base&>` decoys — and a valid `static_assert` over the decoy's
+// parameter failed. Reached in a CONCRETE instance instead, the same
+// arm files the right keys, but early enough to change which route
+// files the CPO's `operator()` first (std/ranges transform_pipe_size
+// then left `begin` untyped under STRICT — an ordering the prefix never
+// reached). So the arm expands only arguments that name no alias — the
+// arguments a substitution wrote (`bp<double, double>`): one-sided, a
+// skipped expansion requests exactly what the prefix requested. The
+// head of a template-id is not a type alias name (an alias TEMPLATE is
+// R1's: `local_decltype_alias_state`).
+bool names_type_alias(const Node& n) {
+    if (n.kind == NodeKind::NameRef) {
+        const Declaration* d = n.resolved_decl;
+        const Node* ad = d && !d->template_decl_node ? d->ast_node : nullptr;
+        if (ad && (ad->kind == NodeKind::UsingAliasDecl
+                   || ad->kind == NodeKind::TypedefDecl)) {
+            return true;
+        }
+    }
+    if (n.kind == NodeKind::TemplateId) {
+        return n.children.size() >= 2 && n.children[1]
+               && names_type_alias(*n.children[1]);
+    }
+    for (const auto& c : n.children) {
+        if (c && names_type_alias(*c)) return true;
+    }
+    return false;
+}
+
+void collect_decltype_operands(const Node& n,
+                               std::vector<const Node*>& out) {
+    if (n.kind == NodeKind::DecltypeExpr) {
+        out.push_back(&n);
+        return;
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_decltype_operands(*c, out);
+    }
+}
+
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
@@ -3000,12 +3062,32 @@ void scan_for_requests(const Node& n,
                 if (tdecl.children.size() >= 2) {
                     const Node* wrapped =
                         template_wrapped_decl(tdecl);
-                    if (wrapped
-                        && wrapped->kind == NodeKind::UsingAliasDecl
-                        && wrapped->children.size() >= 2
-                        && wrapped->children[1]
-                        && wrapped->children[1]->kind == NodeKind::TemplateId) {
-                        const Node& body = *wrapped->children[1];
+                    // #2141 — the alias's TYPE is what the use site
+                    // names, and a `decltype` operand in it is how that
+                    // type is computed: `bp<T, U> = decltype(dv<pr<U>>()
+                    // .F(dv<T>()))` names `pr<double>` for `bp<double,
+                    // double>`, whose members the operand's call needs
+                    // complete ([temp.inst]/2–3). A bare-TemplateId body
+                    // is scanned whole (CB-29 above); any other body
+                    // shape keeps CB-29's skip for its type structure
+                    // and scans only its `decltype` operands — the same
+                    // request rule every TemplateId in an instance body
+                    // gets.
+                    const Node* body_node =
+                        (wrapped
+                         && wrapped->kind == NodeKind::UsingAliasDecl
+                         && wrapped->children.size() >= 2)
+                            ? wrapped->children[1].get() : nullptr;
+                    const bool whole_body =
+                        body_node && body_node->kind == NodeKind::TemplateId;
+                    // Only for arguments that name no type alias
+                    // (`names_type_alias` above).
+                    const bool decltype_operands =
+                        body_node && !whole_body
+                        && subtree_has_decltype(*body_node)
+                        && !names_type_alias(*n.children[1]);
+                    if (whole_body || decltype_operands) {
+                        const Node& body = *body_node;
                         SubstitutionMap mapping;
                         SubstitutionPackMap pack_map;
                         if (build_mapping(tdecl, n, mapping, pack_map, st)) {
@@ -3014,13 +3096,22 @@ void scan_for_requests(const Node& n,
                             if (sub.ok && sub.tree && expanded_storage) {
                                 const Node* expanded = sub.tree.get();
                                 expanded_storage->push_back(std::move(sub.tree));
-                                scan_for_requests(*expanded, templates,
-                                                   depth, queue, st,
-                                                   alias_templates,
-                                                   expanded_storage,
-                                                   alias_depth + 1,
-                                                   local_templates,
-                                                   surrounding_template_names);
+                                std::vector<const Node*> roots;
+                                if (whole_body) {
+                                    roots.push_back(expanded);
+                                } else {
+                                    collect_decltype_operands(*expanded,
+                                                              roots);
+                                }
+                                for (const Node* r : roots) {
+                                    scan_for_requests(*r, templates,
+                                                       depth, queue, st,
+                                                       alias_templates,
+                                                       expanded_storage,
+                                                       alias_depth + 1,
+                                                       local_templates,
+                                                       surrounding_template_names);
+                                }
                             }
                         }
                     }
@@ -3784,6 +3875,244 @@ void stamp_nttp_arguments(const std::vector<const Node*>& param_lists,
     }
 }
 
+
+// #2141 — the type-id of the BLOCK-SCOPE alias (`using X = …;` /
+// `typedef … X;` in a function body) `n` names, or null. Read on the
+// alias's OWN declaration: a block-scope alias in an instance body is
+// the instance's, pinned by the per-instance resolve.
+const Node* block_alias_target(const Node& n) {
+    if (n.kind != NodeKind::NameRef && n.kind != NodeKind::QualifiedName) {
+        return nullptr;
+    }
+    const Declaration* d = n.resolved_decl;
+    if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
+        && n.children.back()) {
+        d = n.children.back()->resolved_decl;
+    }
+    if (!d || !d->ast_node || !d->owning_scope
+        || (d->owning_scope->kind != ScopeKind::Block
+            && d->owning_scope->kind != ScopeKind::Function)) {
+        return nullptr;
+    }
+    const Node& ad = *d->ast_node;
+    if (ad.kind == NodeKind::UsingAliasDecl && ad.children.size() >= 2) {
+        return ad.children[1].get();
+    }
+    if (ad.kind == NodeKind::TypedefDecl && !ad.children.empty()) {
+        return ad.children[0].get();
+    }
+    return nullptr;
+}
+
+// An alias-template-id whose pattern computes its type with a
+// `decltype` (`__fun_t<T, Ts...> = decltype(declval<__fun_set<…>&>()
+// .__fun(declval<T>()))`, std/variant [variant.ctor]/14).
+bool alias_template_body_has_decltype(const Node& tid) {
+    if (!template_id_names_alias_template(tid)) return false;
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty()
+        && head.children.back()) {
+        d = head.children.back()->resolved_decl;
+    }
+    const Node* ad = d ? d->ast_node : nullptr;
+    return ad && ad->kind == NodeKind::UsingAliasDecl
+           && ad->children.size() >= 2 && ad->children[1]
+           && subtree_has_decltype(*ad->children[1]);
+}
+
+// The alias target whose TYPE a `decltype` computes: the `decltype`
+// itself, or an alias-template-id whose pattern is one (above). Null for
+// every other target.
+const Node* decltype_computed_target(const Node* tgt) {
+    if (!tgt) return nullptr;
+    if (tgt->kind == NodeKind::DecltypeExpr) {
+        // `decltype(<lambda-expression>)` is the closure type itself
+        // ([expr.prim.lambda.closure]/1), named by `lower_lambdas` before
+        // any key is spelled — no instantiation computes it.
+        if (tgt->children.size() == 1 && tgt->children[0]
+            && tgt->children[0]->kind == NodeKind::LambdaExpr) {
+            return nullptr;
+        }
+        return tgt;
+    }
+    if (tgt->kind == NodeKind::TemplateId
+        && alias_template_body_has_decltype(*tgt)) {
+        return tgt;
+    }
+    return nullptr;
+}
+
+// Does the key's own reduction answer it now? The same two reducers the
+// engine's alias peel asks (`alias_reduce_hook`).
+bool decltype_computed_target_answers(const Node& tgt, SymbolTable& st) {
+    if (tgt.kind == NodeKind::DecltypeExpr) {
+        return static_cast<bool>(reduce_decltype_template_arg(tgt, st));
+    }
+    NodePtr r = try_reduce_alias_template_id(tgt, st);
+    // A reduction that is itself still a `decltype` is not an answer.
+    return r && r->kind != NodeKind::DecltypeExpr
+           && !subtree_has_decltype(*r);
+}
+
+// #2141 / #2149 — a request argument that names a BLOCK-SCOPE alias
+// (`using X = decltype(E<T, char, long>::fun(dv<T>())); at<X, char,
+// long>::pos()` in a function or constructor template). When the key's
+// reduction cannot answer the alias, the engine's peel rolls back to the
+// alias's literal NAME and files a decoy (`at<X, char, long int>`) that
+// is SHARED by every instance declaring an `X`, and whose body never
+// sees X's type — r_2141b's recursive walker never finds it (a run-time
+// hang). Two states:
+//   Deferred  — the alias's type is computed by a concrete `decltype`
+//               (directly or through an alias template), whose answer
+//               needs classes the SAME request queue is still
+//               materialising: the class the operand names and its
+//               BASES, which the scan queues behind it and which carry
+//               the using-declared overload set. Asked early, inference
+//               either fails (the literal-name decoy) or — worse —
+//               answers from the incomplete class (`E<double, 0, char,
+//               short, double>` alone offers only `fun(char)`, so X read
+//               `char` for a `double` argument, w113 n29). The queue
+//               loops let such a request WAIT while the queue makes
+//               progress, and DEFER it to the next pass (after a resolve
+//               round has pinned the operand's call) if the reduction
+//               still cannot answer — never the decoy.
+//   Dependent — the alias's type-id still names an unbound template
+//               parameter (the alias sits in a member-template PATTERN
+//               that a class instance's body carries; `using X = T;` is
+//               #2149's `dd::same<X, long int>`): the argument is a
+//               dependent type ([temp.dep.type]) and has no key at all,
+//               like every other dependent request.
+// Class- and namespace-scope aliases are not this rule's: their
+// spelling is the cb105 / #1029 contract of the speller.
+enum class LocalAliasState { None, Deferred, Dependent };
+
+LocalAliasState local_decltype_alias_state(const Node& n, SymbolTable& st,
+                                           int hops = 0) {
+    // The operand of a `decltype` written IN the argument is reduced
+    // as a whole by the hook; its leaves are an expression.
+    if (n.kind == NodeKind::DecltypeExpr) return LocalAliasState::None;
+    // An alias-template-id whose pattern computes its type with a
+    // `decltype` (`it_t<V>`, `it_t<T> = decltype(beg(dv<T&>()))`),
+    // written in the argument itself or reached through the alias
+    // arm of `scan_for_requests` (`rr_t<T> = decltype(*Box<it_t<T>>
+    // ::get())` requests `Box<it_t<V>>`). It is the block alias's
+    // disease one hop away: when the key's reduction cannot answer it
+    // YET, the engine's peel rolls back to the alias-template-id's
+    // LITERAL spelling and files the decoy `Box<it_t<V>>`, whose body
+    // sees no type (a VALID `static_assert(__is_pointer(U))` fails).
+    // Answered now, the key is the reduced type and nothing changes;
+    // unanswered, the request is Deferred like the block alias (wait,
+    // then the next pass) — never keyed by the spelling. Its own
+    // arguments are read first: a dependent block alias in them makes
+    // the whole request dependent.
+    if (n.kind == NodeKind::TemplateId
+        && alias_template_body_has_decltype(n)) {
+        for (const auto& c : n.children) {
+            if (c && local_decltype_alias_state(*c, st, hops)
+                         == LocalAliasState::Dependent) {
+                return LocalAliasState::Dependent;
+            }
+        }
+        return decltype_computed_target_answers(n, st)
+                   ? LocalAliasState::None
+                   : LocalAliasState::Deferred;
+    }
+    LocalAliasState out = LocalAliasState::None;
+    if (const Node* tgt = hops < 4 ? block_alias_target(n) : nullptr) {
+        // The scan's own two-track test: the cached flag survives
+        // `substitute` verbatim, so a concrete instance copy is
+        // re-checked live.
+        const bool dependent =
+            has_dependent(*tgt) && !args_are_concrete(*tgt);
+        if (dependent) return LocalAliasState::Dependent;
+        if (decltype_computed_target(tgt)) return LocalAliasState::Deferred;
+        // `using Y = X;` / `using Y = W<X>;` — the chain's own
+        // arguments decide.
+        out = local_decltype_alias_state(*tgt, st, hops + 1);
+        if (out == LocalAliasState::Dependent) return out;
+    }
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        const LocalAliasState s = local_decltype_alias_state(*c, st, hops);
+        if (s == LocalAliasState::Dependent) return s;
+        if (s == LocalAliasState::Deferred) out = s;
+    }
+    return out;
+}
+
+LocalAliasState mapping_local_decltype_alias_state(
+        const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping, SymbolTable& st) {
+    LocalAliasState out = LocalAliasState::None;
+    auto fold = [&](const Node* v) {
+        if (!v || out == LocalAliasState::Dependent) return;
+        const LocalAliasState s = local_decltype_alias_state(*v, st);
+        if (s != LocalAliasState::None) out = s;
+    };
+    for (const auto& kv : mapping) fold(kv.second);
+    for (const auto& kv : pack_mapping) {
+        for (const Node* e : kv.second) fold(e);
+    }
+    return out;
+}
+
+// Can every `Deferred` alias the argument names be answered NOW?
+bool local_decltype_alias_answerable_at(const Node& n, SymbolTable& st,
+                                        int hops = 0) {
+    if (n.kind == NodeKind::DecltypeExpr) return true;
+    // A decltype-computed alias-template-id in the argument (the
+    // classifier's first arm): answered iff its reduction answers.
+    if (n.kind == NodeKind::TemplateId
+        && alias_template_body_has_decltype(n)) {
+        return decltype_computed_target_answers(n, st);
+    }
+    if (const Node* tgt = hops < 4 ? block_alias_target(n) : nullptr) {
+        if (const Node* dt = decltype_computed_target(tgt)) {
+            return decltype_computed_target_answers(*dt, st);
+        }
+        if (!local_decltype_alias_answerable_at(*tgt, st, hops + 1)) {
+            return false;
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && !local_decltype_alias_answerable_at(*c, st, hops)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool local_decltype_alias_answerable(const SubstitutionMap& mapping,
+                                     const SubstitutionPackMap& pack_mapping,
+                                     SymbolTable& st) {
+    for (const auto& kv : mapping) {
+        if (kv.second && !local_decltype_alias_answerable_at(*kv.second, st)) {
+            return false;
+        }
+    }
+    for (const auto& kv : pack_mapping) {
+        for (const Node* e : kv.second) {
+            if (e && !local_decltype_alias_answerable_at(*e, st)) return false;
+        }
+    }
+    return true;
+}
+
+void defer_alias_request(InstanceRegistry& registry, Request& req) {
+    if (std::getenv("CPPLET_DBG_CHAIN")) {
+        std::fprintf(stderr,
+            "[DBG-CHAIN] materialize_one defer unanswered-local-alias %s\n",
+            std::string(template_name_of(*req.template_id)).c_str());
+    }
+    InstanceRegistry::DeferredRequest d;
+    d.template_decl = req.template_decl;
+    d.template_id = req.owned_template_id
+                        ? std::move(req.owned_template_id)
+                        : deep_copy(*req.template_id);
+    d.depth = req.depth;
+    registry.deferred_requests().push_back(std::move(d));
+}
 
 // #854 / #1201 — THE predicate. "Would filing this request produce a
 // registry key that still names an unbound template parameter?"
@@ -4691,6 +5020,40 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
 
 NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st) {
     return try_reduce_decltype_arg(a, st);
+}
+
+// #2141 — see instantiate.h.
+void request_decltype_operand_classes(const Node& tree, SymbolTable& st) {
+    std::vector<const Node*> roots;
+    collect_decltype_operands(tree, roots);
+    std::function<void(const Node&)> walk = [&](const Node& n) {
+        if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
+            && n.children[0] && n.children[1]
+            && n.children[1]->kind == NodeKind::TemplateArgList
+            && args_are_concrete(*n.children[1])) {
+            const Node& head = *n.children[0];
+            const Declaration* hd = head.resolved_decl;
+            if (!hd && head.kind == NodeKind::QualifiedName
+                && !head.children.empty() && head.children.back()) {
+                hd = head.children.back()->resolved_decl;
+            }
+            const Node* td = hd ? hd->template_decl_node : nullptr;
+            const Node* wrapped = td ? template_wrapped_decl(*td) : nullptr;
+            if (td && td->kind == NodeKind::TemplateDecl && wrapped
+                && wrapped->kind == NodeKind::ClassDecl) {
+                SubstitutionMap mapping;
+                SubstitutionPackMap pack_mapping;
+                if (build_mapping(*td, n, mapping, pack_mapping, st)) {
+                    defer_object_call_request(st, *td, mapping,
+                                              pack_mapping, nullptr);
+                }
+            }
+        }
+        for (const auto& c : n.children) {
+            if (c) walk(*c);
+        }
+    };
+    for (const Node* r : roots) walk(*r);
 }
 
 namespace {
@@ -8929,6 +9292,14 @@ int instantiate_all(SymbolTable& st,
                           &inst_local_templates);
     }
 
+    // #2141 — requests a previous pass could not key yet go first.
+    for (auto& d : registry.deferred_requests()) {
+        const Node* tid = d.template_id.get();
+        queue.push_back(Request{d.template_decl, tid,
+                                std::move(d.template_id), d.depth});
+    }
+    registry.deferred_requests().clear();
+
     int created = 0;
     while (!queue.empty()) {
         Request req = std::move(queue.front());
@@ -9092,6 +9463,34 @@ int instantiate_all(SymbolTable& st,
                                      effective_pack_seed)) {
             continue;
         }
+        // #2141 — see `local_decltype_alias_state`.
+        if (const LocalAliasState las = mapping_local_decltype_alias_state(
+                effective_mapping_seed, effective_pack_seed, st);
+            las != LocalAliasState::None) {
+            if (las == LocalAliasState::Dependent) {
+                if (std::getenv("CPPLET_DBG_CHAIN")) {
+                    std::fprintf(stderr,
+                        "[DBG-CHAIN] materialize_one reject"
+                        " dependent-local-alias %s\n",
+                        std::string(template_name_of(*req.template_id))
+                            .c_str());
+                }
+                continue;
+            }
+            if (req.alias_waited_at != created && !queue.empty()) {
+                req.alias_waited_at = created;
+                queue.push_back(std::move(req));
+                continue;
+            }
+            // The queue is quiet and the operand still has no answer
+            // (an overloaded call no resolve round has pinned yet):
+            // keep the request for the next pass, never the decoy.
+            if (!local_decltype_alias_answerable(effective_mapping_seed,
+                                                 effective_pack_seed, st)) {
+                defer_alias_request(registry, req);
+                continue;
+            }
+        }
         Instance* inst = materialize_one(*effective_template_decl,
                                           effective_mapping_seed,
                                           effective_pack_seed, st,
@@ -9186,6 +9585,14 @@ void drain_pending_instances(SymbolTable& st,
         entry->scan_done = true;
         scan_for_requests(*entry->tree, templates, depth + 1, queue, st);
     }
+    // #2141 — requests a previous pass could not key yet.
+    for (auto& d : registry.deferred_requests()) {
+        const Node* tid = d.template_id.get();
+        queue.push_back(Request{d.template_decl, tid,
+                                std::move(d.template_id), d.depth});
+    }
+    registry.deferred_requests().clear();
+    int drained = 0;   // #2141 — progress counter for the alias wait
     while (!queue.empty()) {
         Request req = std::move(queue.front());
         queue.pop_front();
@@ -9202,9 +9609,25 @@ void drain_pending_instances(SymbolTable& st,
                             mapping, pack_mapping, st)) continue;
         // #1201 — a request root (see the main queue loop above).
         if (request_key_is_dependent(mapping, pack_mapping)) continue;
+        // #2141 — the main loop's local-alias wait.
+        if (const LocalAliasState las =
+                mapping_local_decltype_alias_state(mapping, pack_mapping, st);
+            las != LocalAliasState::None) {
+            if (las == LocalAliasState::Dependent) continue;
+            if (req.alias_waited_at != drained && !queue.empty()) {
+                req.alias_waited_at = drained;
+                queue.push_back(std::move(req));
+                continue;
+            }
+            if (!local_decltype_alias_answerable(mapping, pack_mapping, st)) {
+                defer_alias_request(registry, req);
+                continue;
+            }
+        }
         Instance* sub = materialize_one(*req.template_decl, mapping,
                                           pack_mapping, st, registry,
                                           diagnostics, req.depth, max_depth);
+        if (sub) ++drained;
         if (!sub || sub->pruned) continue;
         if (sub->scan_done) continue;
         sub->scan_done = true;

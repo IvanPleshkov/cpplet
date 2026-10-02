@@ -8,6 +8,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/constraint.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
 #include "semantics/key_id.h"
@@ -8212,6 +8213,101 @@ ReferenceParamKind reference_param_kind(const Node* template_decl,
     return classify_reference_param(param_type, names, storage, nullptr);
 }
 
+namespace {
+
+// #2141 R2 — a type with NO associated entity ([basic.lookup.argdep]/2:
+// a fundamental type, and pointers / references / arrays / cv of one).
+// Anything else — a class, an enum, a template-id, an unanswered or
+// unknown type — may bring an associated namespace or class.
+bool type_provably_has_no_associated_entities(const Node* t) {
+    while (t) {
+        switch (t->kind) {
+        case NodeKind::BuiltinType:
+            return true;
+        case NodeKind::ReferenceType:
+        case NodeKind::PointerType:
+        case NodeKind::QualifiedType:
+        case NodeKind::ArrayType:
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
+// #2141 R2 — can a call or an operator in this `decltype` operand find
+// a candidate by argument-dependent lookup? A dependent name in a
+// template is looked up at the DEFINITION and, by ADL, at the point of
+// INSTANTIATION ([temp.dep.candidate]); an answer read from the
+// definition scope alone misses the second half (`char f(...);` at the
+// definition, `long N::f(N::S)` found only by ADL). One-sided: the
+// answer is "no" only when every unqualified call's arguments and every
+// operator's operands have a PROVABLY fundamental type; a qualified
+// callee (`E::fun(…)`, `EF<T>::fun(…)`), a member call and a call with
+// no argument do no ADL ([basic.lookup.argdep]/1–2), and their
+// arguments are walked like everything else.
+bool decltype_operand_may_use_adl(const Node& n, SymbolTable& st,
+                                  const Scope* scope,
+                                  const InstanceRegistry* registry) {
+    auto may_associate = [&](const Node& a) {
+        NodePtr t = infer_type(a, st, scope, registry);
+        return !type_provably_has_no_associated_entities(t.get());
+    };
+    if (n.kind == NodeKind::CallExpr && n.children.size() >= 2
+        && n.children[0] && n.children[1]) {
+        const Node& callee = *n.children[0];
+        const Node* name =
+            callee.kind == NodeKind::NameRef ? &callee
+            : (callee.kind == NodeKind::TemplateId
+               && !callee.children.empty() && callee.children[0]
+               && callee.children[0]->kind == NodeKind::NameRef)
+                ? callee.children[0].get() : nullptr;
+        // Ordinary lookup at the definition finding NOTHING leaves the
+        // call to ADL alone, and `infer_type`'s call arm asks ADL in
+        // exactly that case (#1283) — its answer is the whole set.
+        bool ordinary_found_any = false;
+        if (name) {
+            LookupRequest req;
+            req.path.push_back(name->text);
+            req.from_scope = const_cast<Scope*>(scope);
+            req.kind = LookupKind::Ordinary;
+            ordinary_found_any = lookup(st, req).found_any();
+        }
+        if (name && ordinary_found_any) {
+            for (const auto& a : n.children[1]->children) {
+                if (a && may_associate(*a)) return true;
+            }
+        }
+    } else if (n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp
+               || n.kind == NodeKind::PostfixUnaryOp
+               || n.kind == NodeKind::CommaExpr
+               || n.kind == NodeKind::FoldExpr) {
+        // Every expression whose operator function may be a NON-member,
+        // i.e. found by ADL ([over.match.oper]/2–3): a binary operator
+        // (compound assignment included), a prefix unary one, a postfix
+        // `++` / `--` (`operator++(S&, int)`), the comma operator, and a
+        // fold, which expands to binary ones. `=`, `[]`, `()` and `->`
+        // must be members ([over.ass] [over.sub] [over.call] [over.ref]),
+        // `?:` and `.` are not overloadable, `new` / `delete` look in the
+        // class and then the global scope only ([expr.new]/12), and
+        // `co_await` cannot appear in an unevaluated operand
+        // ([expr.await]/2) — none of them reaches a candidate by ADL.
+        for (const auto& a : n.children) {
+            if (a && may_associate(*a)) return true;
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && decltype_operand_may_use_adl(*c, st, scope, registry)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 bool deduce_template_args(const Node& template_decl,
                            const Node& call_args,
                            SymbolTable& st,
@@ -8622,6 +8718,73 @@ bool deduce_template_args(const Node& template_decl,
             SubstitutionResult sr =
                 substitute(*default_node, out_mapping, out_pack_mapping);
             if (sr.ok && sr.tree) {
+                // #2141 — a call in the default's `decltype` operand
+                // (`class X = decltype(E::fun(dv<T>()))`) is bound at
+                // the template's DEFINITION, exactly as the substituted
+                // body of an alias template is (instantiate.cpp
+                // `try_reduce_alias_template_id_impl`): left unbound,
+                // `dv<float>()` reads as a functional cast to a class
+                // `dv<float>` and the default keyed `g<float, dv<float>>`.
+                const Scope* def_scope = st.scope_for(&template_decl);
+                if (!def_scope) def_scope = st.scope_for(&wrapped);
+                if (def_scope) {
+                    bind_zero_arg_calls_at_definition(*sr.tree, def_scope,
+                                                      st);
+                }
+                // #2141 R2 — ... but ONLY a default whose calls and
+                // operators cannot reach a candidate by ADL at the point
+                // of instantiation. A dependent unqualified call is
+                // looked up at the definition AND by ADL at the point of
+                // instantiation ([temp.dep.candidate]); every consumer
+                // below (the answer from the definition scope, the key
+                // speller's scope-less reduction once `dv<T>()` is bound
+                // as a call) has only the first half, so for
+                // `decltype(f(dv<T>()))` with `T = N::S` it would read
+                // the definition's `char f(...)` and never `long
+                // N::f(N::S)` — silently wrong where the unbound tree
+                // stayed loud. Such a default is substituted afresh and
+                // left exactly as before #2141. Asked AFTER the binding,
+                // so `dv<double>()` reads as the call it is (a
+                // fundamental `double&&`, no associated entity).
+                if (def_scope
+                    && decltype_operand_may_use_adl(
+                           *sr.tree, st, def_scope,
+                           st.instance_registry())) {
+                    SubstitutionResult fresh = substitute(
+                        *default_node, out_mapping, out_pack_mapping);
+                    if (fresh.ok && fresh.tree) {
+                        owned_storage.push_back(std::move(fresh.tree));
+                        out_mapping[name_node->text] =
+                            owned_storage.back().get();
+                        continue;
+                    }
+                }
+                // ... and the classes its `decltype` operands need
+                // complete are requested (`decltype(E<T>::fun(dv<T>()))`
+                // names `E<float>`, which nothing else instantiates).
+                request_decltype_operand_classes(*sr.tree, st);
+                // A default that IS a `decltype` denotes the type its
+                // operand computes ([dcl.type.decltype]/1); answer it
+                // here, from the template's definition scope, where a
+                // qualified call through a class-template-id
+                // (`E<float>::fun(dv<float>())`) can be looked up — the
+                // key speller's reduction runs scope-less and cannot,
+                // and the instance was refused as having no identity.
+                // Unanswered (the class not instantiated yet, see the
+                // request above) the default stays a `decltype`.
+                if (def_scope && sr.tree->kind == NodeKind::DecltypeExpr
+                    && !tree_has_dependent_name_ref(*sr.tree)) {
+                    if (NodePtr ty = infer_decltype_type(
+                            *sr.tree, st, def_scope,
+                            st.instance_registry())) {
+                        std::string probe;
+                        if (!tree_has_dependent_name_ref(*ty)
+                            && canonical::spell(*ty, probe)
+                            && !probe.empty()) {
+                            sr.tree = std::move(ty);
+                        }
+                    }
+                }
                 owned_storage.push_back(std::move(sr.tree));
                 out_mapping[name_node->text] = owned_storage.back().get();
                 continue;

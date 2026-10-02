@@ -1,0 +1,47 @@
+// #2141 / #2149 — a BLOCK-SCOPE alias used as a template argument inside a
+// member template of a class template. The class instance's body carries
+// the member template's PATTERN, where the alias still names the member
+// template's own parameter: `dd::same<X, long>` / `dd::at<X, char, long>`
+// there is a DEPENDENT key, and filing it under the alias's literal name
+// gave every instance of the member template that decoy — `same<U, U>`
+// never matched (50 silently) and the recursive walker below never found
+// its type (a run-time hang). The instance's own request is keyed by the
+// type the alias denotes. No std.
+template<class T> T mk();
+namespace dd {
+template<class U, class W> struct same { static int get() { return 0; } };
+template<class U> struct same<U, U> { static int get() { return 1; } };
+template<class U, class... Ts> struct at;
+template<class U, class... Ts> struct at<U, U, Ts...> { static int pos() { return 0; } };
+template<class U, class H, class... Ts> struct at<U, H, Ts...> { static int pos() { return 1 + at<U, Ts...>::pos(); } };
+}
+template<class A> struct V {
+    template<class T> static int f(T) {
+        using X = T;
+        return dd::same<X, A>::get();
+    }
+    template<class T> static int g(T) {
+        using X = T*;
+        return dd::same<X, A*>::get();
+    }
+};
+template<class... Types> struct W {
+    int idx = -1;
+    template<class T> W(T&&) {
+        using X = decltype(mk<T>());
+        idx = dd::at<X, Types...>::pos();
+    }
+};
+int main() {
+    if (V<long>::f(5L) != 1) return 50;
+    if (V<long>::f(5) != 0) return 51;
+    if (V<char>::g('c') != 1) return 52;
+    if (V<char>::g(1.0) != 0) return 53;
+    W<char, long> w(5L);
+    if (w.idx != 1) return 54;
+    W<char, long, double> w2(2.5);
+    if (w2.idx != 2) return 55;
+    W<char, long, double> w3('c');
+    if (w3.idx != 0) return 56;
+    return 42;
+}

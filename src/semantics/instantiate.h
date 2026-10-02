@@ -145,6 +145,24 @@ public:
     };
     RootTemplateIndex& root_templates() { return root_templates_; }
 
+    // #2141 — a batch request whose key would spell a block-scope alias
+    // of a `decltype` the inference cannot answer yet (instantiate.cpp
+    // `local_decltype_alias_state`): keying it then would file the
+    // alias's literal NAME — one decoy SHARED by every instance whose
+    // body declares an alias of that name. It is kept here instead and
+    // re-queued by the next `instantiate_all` / `drain_pending_instances`,
+    // after a resolve round has pinned the operand's call. The use site
+    // is an owned copy (pins included): the scan may have found it in a
+    // substituted alias body that lives only for one pass.
+    struct DeferredRequest {
+        const Node* template_decl = nullptr;
+        NodePtr template_id;
+        int depth = 0;
+    };
+    std::vector<DeferredRequest>& deferred_requests() {
+        return deferred_requests_;
+    }
+
     // #1049 A7 — every key this registry filed, interned. Read-only
     // for consumers: only `add` interns, so a probe for a key that was
     // never registered cannot create one.
@@ -176,6 +194,7 @@ private:
         by_template_decl_;
     const Node* root_ast_ = nullptr;
     RootTemplateIndex root_templates_;
+    std::vector<DeferredRequest> deferred_requests_;
 };
 
 // CB-212: build a `canonical::PreSpellHook` that reduces alias-
@@ -410,6 +429,19 @@ bool request_key_is_dependent(const SubstitutionMap& mapping,
 // written. Used by overload ranking so a candidate is ranked with the
 // same parameter types its instance will be built with.
 NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st);
+
+// #2141 — [temp.inst]/2–3: a class template specialisation named in a
+// `decltype` operand is implicitly instantiated when the operand needs
+// it complete (a member call, a qualified name). A tree that only
+// INFERENCE sees — the substituted default argument of a function
+// template parameter, which `deduce_template_args` builds while the
+// picker ranks the candidate — is reached by no request scan, and
+// inference never materialises (#854). So every concrete class-template
+// TemplateId inside `tree`'s `decltype` operands is RECORDED through
+// the deferred request door (overload.h `defer_object_call_request`,
+// drained at the next resolve round's head through the one request
+// path); the round after, the operand answers and the candidate ranks.
+void request_decltype_operand_classes(const Node& tree, SymbolTable& st);
 
 
 // On-demand materialisation of a single template instance from a
