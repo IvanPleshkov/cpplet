@@ -60,6 +60,20 @@
 // sides must spell, and the `<alias-depth-exceeded` / `<expr>`
 // escape hatches the speller emits for shapes it cannot name are
 // refused so two unspellable nodes never collapse into one type.
+//
+// #2128 — and identity does not depend on whether a DEFAULTED template
+// argument was written ([temp.arg]/9): `vector<int>` and
+// `vector<int, allocator<int>>` are one type. The registry-key
+// contract spells a template-id AS WRITTEN, which agrees only once
+// `build_mapping` has default-filled the node in place — and a node
+// nothing requested an instance through (`is_same<vector<int>,
+// vector<int, allocator<int>>>::value` folded straight from the
+// specialisations) never was. So when the two spellings differ but
+// name the same template, the short side is completed by the ONE
+// completer (`complete_defaulted_template_args`, specialize.cpp — the
+// partial-spec matcher's and the deducer's) on a copy and both are
+// spelled again. The head test keeps the retry off every pair of
+// unrelated types.
 bool same_canonical_type(const Node& a, const Node& b) {
     auto named_type_shape = [](const Node& n) {
         return n.kind == NodeKind::NameRef
@@ -71,7 +85,22 @@ bool same_canonical_type(const Node& a, const Node& b) {
     if (!canonical::spell(a, sa) || sa.empty()) return false;
     std::string sb;
     if (!canonical::spell(b, sb) || sb.empty()) return false;
-    if (sa != sb) return false;
+    if (sa != sb) {
+        const std::size_t ha = sa.find('<');
+        const std::size_t hb = sb.find('<');
+        if (ha == std::string::npos || hb == std::string::npos
+            || sa.compare(0, ha, sb, 0, hb) != 0) {
+            return false;
+        }
+        NodePtr ca = complete_defaulted_template_args(a);
+        NodePtr cb = complete_defaulted_template_args(b);
+        if (!ca && !cb) return false;
+        sa.clear();
+        sb.clear();
+        if (!canonical::spell(ca ? *ca : a, sa) || sa.empty()) return false;
+        if (!canonical::spell(cb ? *cb : b, sb) || sb.empty()) return false;
+        if (sa != sb) return false;
+    }
     if (sa.find("<expr>") != std::string::npos) return false;
     if (sa.find(canonical::kAliasDepthExceeded) != std::string::npos) {
         return false;
@@ -1254,9 +1283,43 @@ int user_defined_conversion(const Node& arg_type,
 // — crucial for ADL where the function's param-type is spelled in
 // the function's namespace and the caller's arg-type is spelled
 // from the call site's scope.
+//
+// #2128 — a node the resolver already PINNED to a plain class names
+// that class, whatever scope the caller looks from. The name lookup
+// below re-resolves the TEXT from `from`, which is right for an
+// unpinned spelling and wrong for a substituted one: a template
+// argument written as the bare `ValueListBox` inside `namespace ir`
+// (`using ValuePayload = std::variant<…, ValueListBox, …>`) reaches
+// `__fun2<A, B>`'s instance body as the parameter type of `F(A)` —
+// still the bare NameRef, pinned to `ir::ValueListBox` — and looking
+// `ValueListBox` up from `std::__variant_detail` finds nothing, so the
+// converting constructor was never seen and FUN(ValueListBox) was not
+// viable: the `__rank2` instance's answer depended on which request
+// spelled its argument first (milestone 2's `v.payload = fields;`
+// selected no alternative and threw). `probe_resolve_class_decl`
+// already reads the pin first for exactly this reason; this is the
+// same rule for the ranker's reader. Deliberately narrow: a NON-
+// template class only (a template PRIMARY pin is what an injected-
+// class-name in an instance body carries, and the lookup's answer
+// there is kept), never an alias (its target is the caller's peel).
 const Declaration* resolve_class_decl(const Node& t,
                                        SymbolTable& st,
                                        const Scope* from) {
+    {
+        const Declaration* pin = nullptr;
+        if (t.kind == NodeKind::NameRef) {
+            pin = t.resolved_decl;
+        } else if (t.kind == NodeKind::QualifiedName) {
+            if (!t.children.empty() && t.children.back()) {
+                pin = t.children.back()->resolved_decl;
+            }
+            if (!pin) pin = t.resolved_decl;
+        }
+        if (pin && pin->kind == DeclKind::Type && !pin->template_decl_node
+            && pin->introduced_scope) {
+            return pin;
+        }
+    }
     if (!from) return nullptr;
     std::vector<std::string_view> path;
     if (t.kind == NodeKind::NameRef) {

@@ -6883,7 +6883,19 @@ bool deduce_pattern(const Node& pattern,
         // doing the actual compatibility check on the param type. So
         // we leave the binding in place and return true here.
         if (strict_partial_spec) {
-            return types_equal(*it->second, arg);
+            // #2128 — "the same type" is CANONICAL identity, not
+            // structure: `is_same<T, T>` matched against
+            // `<C<long>, C<long, int>>` (`template<class T, class A =
+            // int> struct C`) binds T twice to ONE type spelled with
+            // and without its defaulted argument ([temp.arg]/9) — and
+            // when the trait is folded straight from the specialisations
+            // nothing ever default-filled either node. The matcher asks
+            // through the ONE predicate for the question
+            // (`same_canonical_type`, overload.cpp #1385 — named shapes
+            // only, both sides must spell, nothing dependent; it
+            // completes the defaults itself).
+            return types_equal(*it->second, arg)
+                || same_canonical_type(*it->second, arg);
         }
         return true;
     }
@@ -7663,7 +7675,45 @@ bool deduce_pattern(const Node& pattern,
             }
             return true;
         }
-        if (pn != an) return false;
+        if (pn != an) {
+            // #2128 — [temp.arg]/9: a template-id's omitted trailing
+            // arguments ARE its defaults, so `C<T>` (P) against
+            // `C<long, int>` (A, `template<class T, class A = int>`) is
+            // `C<T, int>` against `C<long, int>`, not an arity mismatch.
+            // The short side is completed by the ONE completer
+            // (specialize.cpp `fill_defaulted_args`, which the partial-
+            // spec matcher and the template-template arm above already
+            // use): the PATTERN with the deducible names opaque — a
+            // default that merely SPELLS one of them is not completed,
+            // exactly the partial-spec rule — and a dependent default
+            // (`A = T*`) arrives substituted with the pattern's own
+            // argument, so it is a deduced context like any written one.
+            // One retry; lists still unequal after completion fail.
+            NodePtr p_full;
+            NodePtr a_full;
+            if (pn < an) {
+                p_full = complete_defaulted_template_args(pattern,
+                                                          &type_param_names);
+            } else {
+                a_full = complete_defaulted_template_args(*arg_list_owner);
+            }
+            const Node& p2 = p_full ? *p_full : pattern;
+            const Node& a2 = a_full ? *a_full : *arg_list_owner;
+            if ((!p_full && !a_full) || p2.children.size() < 2
+                || a2.children.size() < 2 || !p2.children[1]
+                || !a2.children[1]
+                || p2.children[1]->children.size()
+                       != a2.children[1]->children.size()) {
+                return false;
+            }
+            const bool ok = deduce_pattern(p2, a2, type_param_names, mapping,
+                                           owned_storage, arg_is_lvalue,
+                                           strict_partial_spec,
+                                           under_reference, pack_mapping);
+            if (p_full) owned_storage.push_back(std::move(p_full));
+            if (a_full) owned_storage.push_back(std::move(a_full));
+            return ok;
+        }
         for (std::size_t k = 0; k < pn; ++k) {
             const Node* pp = p_args.children[k].get();
             const Node* ap = a_args.children[k].get();

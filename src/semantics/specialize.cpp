@@ -577,9 +577,15 @@ NodePtr strip_default_filled_args(const Node& arg) {
 // ONE default-arg core (`fill_default_arg`, default_args.h), read with
 // the ONE default reader (`template_param_default`). A TemplateId
 // whose completion is not possible — an unpinned head, a head that is
-// not a class template, a pack anywhere in the parameter list or the
-// written list, a missing parameter with no default — is left exactly
-// as written. Additive: `match_at` tries the direct match first, so a
+// not a class template, a pack expansion in the written list, a pack
+// parameter that is not the LAST one, a missing parameter with no
+// default — is left exactly as written. A TRAILING parameter pack
+// (#2128) is no obstacle: the parameters BEFORE it are completed from
+// their defaults and the pack takes the zero arguments that are left
+// ([temp.arg]/9 + [temp.variadic]/1 — `template<class T, class A =
+// int, class... R> struct PK`: `PK<int>` IS `PK<int, int>`); a list
+// that already reaches the pack (`PK<int, long, char>`) has nothing to
+// complete. Additive: `match_at` tries the direct match first, so a
 // pattern that itself spells only the prefix (`Trait<Box<T>>`) keeps
 // matching the unfilled arg.
 const Declaration* class_template_primary_of(const Node& head) {
@@ -599,6 +605,24 @@ const Declaration* class_template_primary_of(const Node& head) {
 bool mentions_any_name(const Node& n,
                        const std::unordered_set<std::string_view>& names);
 bool has_short_arg_list(const Node& n);
+
+// How many of a primary's template parameters a written list must reach
+// before nothing is left to complete: every parameter, or every one but
+// a TRAILING pack (which takes the remaining zero or more arguments —
+// it has no default to fill). A pack anywhere else, or a null
+// parameter, is a list this completer does not model: npos, and the
+// caller leaves the TemplateId as written. One answer for both
+// `has_short_arg_list` (the pre-test) and `fill_short_arg_list`.
+std::size_t completable_param_count(
+        const ChildList& params) {
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        if (!params[i]) return std::string::npos;
+        if (params[i]->is_pack) {
+            return i + 1 == params.size() ? i : std::string::npos;
+        }
+    }
+    return params.size();
+}
 
 // Completes THIS TemplateId's own list (children are handled by the
 // caller's walk). True when it appended anything.
@@ -645,9 +669,9 @@ bool fill_short_arg_list(Node& tid,
     const auto& params = td.children[0]->children;
     auto& list = tid.children[1]->children;
     const std::size_t n_written = list.size();
-    if (n_written >= params.size()) return false;
-    for (const auto& p : params) {
-        if (!p || p->is_pack) return false;
+    const std::size_t n_complete = completable_param_count(params);
+    if (n_complete == std::string::npos || n_written >= n_complete) {
+        return false;
     }
     std::unordered_set<std::string_view> foreign;
     if (opaque && !opaque->empty()) {
@@ -667,7 +691,7 @@ bool fill_short_arg_list(Node& tid,
         if (pn) bindings[pn->text] = list[k].get();
     }
     std::vector<NodePtr> tail;
-    for (std::size_t i = n_written; i < params.size(); ++i) {
+    for (std::size_t i = n_written; i < n_complete; ++i) {
         const Node* defv = ast_helpers::template_param_default(*params[i]);
         if (!defv) return false;
         if (!foreign.empty() && mentions_any_name(*defv, foreign)) {
@@ -719,7 +743,10 @@ bool has_short_arg_list(const Node& n) {
         || td.children[0]->kind != NodeKind::TemplateParamList) {
         return false;
     }
-    return n.children[1]->children.size() < td.children[0]->children.size();
+    const std::size_t n_complete =
+        completable_param_count(td.children[0]->children);
+    return n_complete != std::string::npos
+           && n.children[1]->children.size() < n_complete;
 }
 
 // nullptr when no TemplateId in `arg` could be completed. `opaque`:
@@ -1507,6 +1534,11 @@ bool try_match_spec(SymbolTable& st,
 // #1618 — see specialize.h.
 NodePtr complete_defaulted_template_args(const Node& arg) {
     return fill_defaulted_args(arg, nullptr);
+}
+
+NodePtr complete_defaulted_template_args(
+    const Node& pattern, const std::unordered_set<std::string_view>* opaque) {
+    return fill_defaulted_args(pattern, opaque);
 }
 
 // c6-r2 — see specialize.h.

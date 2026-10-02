@@ -1,0 +1,49 @@
+// #2128 (milestone 2, mechanism 20) — a class written as a BARE template
+// argument inside its own namespace (`namespace ir { using One =
+// dd::storage<VB>; }`, the shape of ir.h's `using ValuePayload =
+// std::variant<…, ValueListBox, …>`) reaches a template body in ANOTHER
+// namespace still spelled `VB`, pinned to `ir::VB`. The ranker resolved
+// that name by LOOKUP from the template's scope, found nothing (or a
+// different `VB`), never saw the converting constructor, and FUN(VB) lost
+// to FUN(...) — so the answer of `rank2<VB, T>` depended on which request
+// spelled its argument first. The pin names the class.
+template<class T> T&& declval_();
+namespace std {
+template<class T> struct allocator {};
+template<class T, class A = allocator<T>> struct vector { int n = 0; };
+}
+namespace ir {
+struct Value;
+using ValueList = std::vector<Value>;
+struct VB { VB(long) {} };
+struct Box { Box(const ValueList&) {} Box(ValueList&&) {} };
+struct Value { int x; };
+}
+namespace dd {
+template<int N> struct ic { enum { value = N }; };
+struct no_alt {};
+template<class A, class B> struct fun2 { static ic<1> F(A); static ic<2> F(B); static ic<0> F(...); };
+template<class T> using cref = const T&;
+template<class A, class B, class T> struct rank2 {
+    static constexpr int get() { using R = decltype(fun2<A, B>::F(declval_<cref<T>>())); return R::value; }
+};
+template<class... Ts> struct storage {};
+struct VB { VB(int*) {} };   // same leaf name, a different class: the pin wins
+}
+template<class V> struct grab;
+template<class A> struct grab<dd::storage<A>> {
+    template<class T> static int run(const T&) { return dd::rank2<A, dd::no_alt, T>::get(); }
+    template<class T> static int run_t() { return dd::rank2<A, dd::no_alt, T>::get(); }
+};
+namespace ir {
+using One = dd::storage<VB>;
+using Two = dd::storage<Box>;
+}
+int main() {
+    ir::ValueList f;
+    if (grab<ir::Two>::run(f) != 1) return 50;                // deduced T, ValueList → Box
+    if (grab<ir::Two>::run_t<std::vector<ir::Value>>() != 1) return 51;
+    if (grab<ir::One>::run_t<long>() != 1) return 52;         // long → ir::VB
+    if (grab<ir::One>::run_t<int*>() != 0) return 53;         // int* → dd::VB only, not ir::VB
+    return 42;
+}

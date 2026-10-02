@@ -3,6 +3,8 @@
 #include "semantics/substitute.h"
 
 #include <memory>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 class SymbolTable;
@@ -25,6 +27,11 @@ inline constexpr int kArgReductionBackstop = 16;
 // `vector<int>` written in an alias argument and the resolver's
 // default-filled `vector<int, allocator<int>>` are ONE instance key.
 NodePtr complete_defaulted_template_args(const Node& arg);
+// #2128 — the same completion for a deduction PATTERN: `opaque` names
+// the parameters being deduced (a default that merely spells one of
+// them is left uncompleted — `fill_defaulted_args`'s partial-spec rule).
+NodePtr complete_defaulted_template_args(
+    const Node& pattern, const std::unordered_set<std::string_view>* opaque);
 
 // c6-r2 (#1657) — the primary class template a TemplateId HEAD names
 // (through an explicit / partial specialisation to its primary), or

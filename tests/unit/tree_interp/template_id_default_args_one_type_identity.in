@@ -1,0 +1,144 @@
+// #2128 — ONE type identity for a template-id with and without its defaulted
+// arguments ([temp.arg]/9): through a decltype over FUN(B) with a converting
+// ctor, a partial specialisation `is_same<T, T>` folded without any instance
+// ever default-filling either spelling, deduction of `C<T>` from `C<long, int>`
+// (an arity mismatch before — "call target unresolved") including a DEPENDENT
+// default (`A = T*`, a deduced context), and overload resolution against `...`.
+// The qualification checks below (70, 72–78, 80, 81) are guards: they pass on main and
+// pin that the identity fixes leave `std::` / `::` / a user `proj::std`, a
+// member template through a qualified head and a static call through a std
+// alias exactly as they were. No std headers: `namespace std` is the test's own.
+// Checks 82–94 (round 2): the strict partial-spec path with the pattern written
+// INSIDE a namespace (`is_same_<C<X>, T>` in `namespace qa`), and a defaulted
+// parameter BEFORE a trailing parameter pack — `PK<int>` IS `PK<int, int>`, the
+// pack taking zero arguments — through the partial spec and `__is_same`, while
+// a list that reaches the pack (`PK<int, int, char>`) and the pure-pack
+// `sel<>` / `sel<A>` stay distinct.
+template<class T> T&& declval_();
+template<class T, class U> struct is_same_ { static constexpr bool value = false; };
+template<class T> struct is_same_<T, T> { static constexpr bool value = true; };
+struct ic1 { enum { value = 1 }; };
+struct ic0 { enum { value = 0 }; };
+template<class B> struct fun { static ic1 F(B); static ic0 F(...); };
+template<class B, class T> struct rk {
+    static constexpr int get() { using R = decltype(fun<B>::F(declval_<const T&>())); return R::value; }
+};
+
+template<class T, class A = int> struct C {};
+struct Box1 { Box1(const C<long>&) {} };          // bare parameter
+struct Box2 { Box2(const C<long, int>&) {} };     // default-filled parameter
+template<class T, class A = int, class B = long> struct C3 {};
+struct Box3 { Box3(const C3<char>&) {} };
+template<class T, class A = T*> struct C4 {};     // dependent default
+struct Box4 { Box4(const C4<short>&) {} };
+template<class T> struct al {};
+template<class T, class A = al<T>> struct C5 {};  // default is a template-id
+struct Box5 { Box5(const C5<int>&) {} };
+template<class T, int N = 3> struct C6 {};        // non-type default
+struct Box6 { Box6(const C6<int>&) {} };
+template<class T> struct Def {};
+template<class T, template<class> class TT = Def> struct C7 { TT<T> m; };
+struct Box7 { Box7(const C7<int>&) {} };
+template<class T> int ded(const C<T>&) { return is_same_<T, long>::value ? 1 : 2; }
+template<class T> int ded4(const C4<T>&) { return is_same_<T, short>::value ? 1 : 2; }
+int ded4(...) { return 0; }
+int ov(const C<long>&) { return 1; }
+int ov(...) { return 0; }
+
+namespace std {
+template<class T> struct allocator {};
+template<class T, class A = allocator<T>> struct vector { int n = 0; };
+struct Plain { int v = 7; };
+namespace chrono { template<class R> struct duration { R r; }; }
+struct UsesPlain { UsesPlain(const Plain&) {} };
+struct UsesDur { UsesDur(const chrono::duration<long>&) {} };
+template<class A> struct allocator_traits {
+    template<class T> static void destroy(A&, T* p) { p->~T(); }
+};
+template<long N, long D = 1> struct ratio { static constexpr long num = N; };
+namespace ch {
+template<class R, class P = ratio<1>> struct dur {
+    R r;
+    static dur zero() { dur d; d.r = 0; return d; }
+};
+using seconds = dur<long long>;
+}
+}
+struct Counted { int* c; ~Counted() { --*c; } };
+namespace proj { namespace std { struct Plain { int v = 9; }; } }
+template<class T> struct G { T t; };
+struct BoxV { BoxV(const std::vector<int>&) {} };
+struct BoxG { BoxG(const G<int>&) {} };
+namespace qa { struct X {}; template<class T, class A = int> struct C {}; }
+namespace qb { struct X {}; template<class T, class A = int> struct C {}; }
+namespace qa { template<class T> constexpr bool vs(){ return is_same_<C<X>, T>::value; } }
+template<class T, class A = int, class... R> struct PK { static constexpr int sz = sizeof...(R); };
+template<class T, class A = long, class B = char, class... R> struct PK2 {};
+template<class T, class A = int, int... N> struct PN {};
+template<class... T> struct sel {};
+template<class T> struct box {};
+template<class T, class U> struct isv_ { static constexpr bool value = __is_same(T, U); };
+
+int main() {
+    // default arguments, written or not
+    if (rk<Box1, C<long, int>>::get() != 1) return 50;
+    if (rk<Box1, C<long>>::get() != 1) return 51;
+    if (rk<Box2, C<long>>::get() != 1) return 52;
+    if (rk<Box3, C3<char, int, long>>::get() != 1) return 53;
+    if (rk<Box3, C3<char, int>>::get() != 1) return 54;
+    if (rk<Box4, C4<short, short*>>::get() != 1) return 55;
+    if (rk<Box5, C5<int, al<int>>>::get() != 1) return 56;
+    if (rk<Box6, C6<int, 3>>::get() != 1) return 57;
+    if (rk<Box6, C6<int, 4>>::get() != 0) return 58;
+    if (rk<Box7, C7<int, Def>>::get() != 1) return 59;
+    if (!is_same_<C<long>, C<long, int>>::value) return 60;
+    if (!is_same_<C3<char>, C3<char, int, long>>::value) return 61;
+    if (!is_same_<C5<int>, C5<int, al<int>>>::value) return 62;
+    if (is_same_<C<long>, C<long, long>>::value) return 63;
+    C<long, int> x;
+    if (ded(x) != 1) return 64;                    // C<T> deduced from C<long, int>
+    if (ov(x) != 1) return 65;
+    C<long, long> y;
+    if (ov(y) != 0) return 66;
+    C4<short, short*> z4;
+    if (ded4(z4) != 1) return 67;                  // dependent default is a deduced context
+    C4<short, int*> w4;
+    if (ded4(w4) != 0) return 68;                  // ... and must agree
+    // the written qualification of an argument's class
+    if (rk<BoxV, std::vector<int>>::get() != 1) return 70;
+    if (rk<BoxG, ::G<int>>::get() != 1) return 72;
+    if (!is_same_<G<int>, ::G<int>>::value) return 73;
+    if (rk<std::UsesPlain, std::Plain>::get() != 1) return 74;
+    if (rk<std::UsesPlain, proj::std::Plain>::get() != 0) return 75;  // a user `std` stays distinct
+    if (is_same_<std::Plain, proj::std::Plain>::value) return 76;
+    if (rk<std::UsesDur, std::chrono::duration<long>>::get() != 1) return 77;
+    if (rk<std::UsesDur, std::chrono::duration<int>>::get() != 0) return 78;
+    // a member template reached through a qualified head whose argument is
+    // written `std::`-qualified: the scope walk spells that argument the way
+    // the registry does
+    int live = 1;
+    Counted c{&live};
+    std::allocator<Counted> al;
+    std::allocator_traits<std::allocator<Counted>>::destroy(al, &c);
+    if (live != 0) return 80;
+    // a static member through a std alias whose defaulted argument is a std
+    // template: the alias-target chase spells the key's HEAD as the key does
+    std::ch::seconds z = std::ch::seconds::zero();
+    if (z.r != 0) return 81;
+    // a strict partial-spec bound check with the pattern written in a namespace
+    if (!qa::vs<qa::C<qa::X, int>>()) return 82;
+    if (qa::vs<qb::C<qb::X>>()) return 83;
+    // a defaulted parameter before a trailing pack: the pack takes zero arguments
+    if (!is_same_<PK<int>, PK<int, int>>::value) return 84;
+    if (!isv_<PK<int>, PK<int, int>>::value) return 85;
+    if (!isv_<PK<char, int>, PK<char>>::value) return 86;
+    if (!isv_<PK2<int>, PK2<int, long, char>>::value) return 87;
+    if (!isv_<PK2<int, long>, PK2<int, long, char>>::value) return 88;
+    if (!isv_<box<PK<int>>, box<PK<int, int>>>::value) return 89;
+    if (!isv_<PN<int>, PN<int, int>>::value) return 90;
+    if (isv_<PK<int>, PK<int, long>>::value) return 91;
+    if (isv_<PK<int>, PK<int, int, char>>::value) return 92;
+    if (is_same_<sel<>, sel<C<long>>>::value || isv_<sel<>, sel<C<long>>>::value) return 93;
+    if (PK<int>::sz != 0 || PK<int, int, char, char>::sz != 2) return 94;
+    return 42;
+}

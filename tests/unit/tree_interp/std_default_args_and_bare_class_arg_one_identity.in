@@ -1,0 +1,58 @@
+// #2128 — with real std headers: a class written as a BARE template argument
+// inside its own namespace (`namespace ir { using Alts = Pack<…, Box, …>; }`,
+// the shape of ir.h's `using ValuePayload = std::variant<…, ValueListBox, …>`)
+// reaches a FUN(T_i) ranking in another namespace still spelled `Box`; the
+// converting ctor from `std::vector<Value>` must be seen there. Plus the
+// default-argument identity of std::is_same_v / deduction / is_convertible_v,
+// including a defaulted parameter before a trailing pack (57–59: the pack takes
+// zero arguments, so `PK<int>` IS `PK<int, int>` and not `PK<int, long>`).
+#include <vector>
+#include <type_traits>
+#include <utility>
+namespace ir {
+struct Value;
+using ValueList = std::vector<Value>;
+struct Box {
+    Box(const ValueList&) {}
+    Box(ValueList&&) {}
+};
+struct Value { int x = 0; };
+}
+namespace det {
+struct no_alt {};
+template<class A, class B> struct fun2 {
+    static std::integral_constant<int, 1> F(A);
+    static std::integral_constant<int, 2> F(B);
+    static std::integral_constant<int, 0> F(...);
+};
+template<class T> using cref = const T&;
+template<class A, class B, class T> struct rank2 {
+    static constexpr int get() { using R = decltype(fun2<A, B>::F(std::declval<cref<T>>())); return R::value; }
+};
+template<class... Ts> struct pack {};
+}
+template<class P> struct pick;
+template<class A, class B> struct pick<det::pack<A, B>> {
+    template<class T> static int run(const T&) { return det::rank2<A, B, T>::get(); }
+};
+namespace ir { using Alts = det::pack<Box, int>; }
+template<class T, class A = std::allocator<T>> struct C {};
+template<class T, class A = T*> struct D {};
+template<class T> int ded(const C<T>&) { return std::is_same_v<T, long> ? 1 : 2; }
+template<class T, class A = int, class... R> struct PK {};
+int main() {
+    ir::ValueList f(2);
+    if (pick<ir::Alts>::run(f) != 1) return 50;             // ValueList → ir::Box, Box written bare in ir
+    std::vector<int> iv;
+    if (pick<ir::Alts>::run(iv) != 0) return 51;            // nothing converts
+    if (!std::is_same_v<C<int>, C<int, std::allocator<int>>>) return 52;
+    if (!std::is_same_v<D<short>, D<short, short*>>) return 53;
+    if (std::is_same_v<D<short>, D<short, int*>>) return 54;
+    C<long, std::allocator<long>> c;
+    if (ded(c) != 1) return 55;                             // C<T> deduced from the long spelling
+    if (!std::is_convertible_v<ir::ValueList, ir::Box>) return 56;
+    if (!std::is_same_v<PK<int>, PK<int, int>>) return 57;
+    if (std::is_same_v<PK<int>, PK<int, long>>) return 58;
+    if (!std::is_same_v<PK<char, int>, PK<char>>) return 59;
+    return 42;
+}
