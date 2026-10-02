@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 class SymbolTable;
 struct Node;
 class InstanceRegistry;
@@ -31,3 +33,10 @@ void mark_dependent_names(SymbolTable& st, Node& root);
 // misses the second half.
 void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
                                           InstanceRegistry& registry);
+
+// #2124 — the instance half of the above, restricted to the registry
+// entries at index >= `from` (an instance born at LOWERING time, after
+// the pipeline's own passes ran).
+void mark_dependent_names_in_registry_tail(SymbolTable& st,
+                                           InstanceRegistry& registry,
+                                           std::size_t from);

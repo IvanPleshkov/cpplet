@@ -1977,7 +1977,12 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             TypePtr et = expr->type;
             while (et && et->kind == TypeKind::Reference) et = et->pointee;
             if (et && et->kind == TypeKind::Struct) {
-                expr = apply_user_conversion(std::move(expr), ret_t, operand);
+                // #2124 r3 — the WRITTEN return type is the declared
+                // destination a conversion template deduces T from.
+                expr = apply_user_conversion(
+                    std::move(expr), ret_t, operand, ConvInit::Copy,
+                    nullptr, current_fn_ ? current_fn_->ret_type_ast
+                                         : nullptr);
             }
         }
         // #1223 r2 — the CLASS destination of the same copy-
@@ -4565,7 +4570,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     ? ConvInit::Direct : ConvInit::Copy;
             init = apply_user_conversion(std::move(init),
                                          v_ptr->type, n, vd_ctx,
-                                         n.children[2].get());
+                                         n.children[2].get(),
+                                         /*dst_decl=*/&n);
             const bool is_ref = v_ptr->type
                 && v_ptr->type->kind == TypeKind::Reference;
             // #649 — copy-init from a class PRVALUE of an unrelated

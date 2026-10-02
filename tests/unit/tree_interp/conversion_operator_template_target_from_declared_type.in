@@ -1,0 +1,98 @@
+// #2124 r3 — a conversion-function TEMPLATE (`template<class T> operator
+// T()`, #783) deduces T from the DESTINATION ([temp.deduct.conv]). The
+// lowerer built T from the IR type, which carries only width and sign:
+// `long long` became `long`, `signed char` `char`, `wchar_t` `int`,
+// `char32_t` `unsigned`, `long double` `double` … so a body testing T's
+// identity ran the wrong arm (a silent wrong value once the late
+// instance's `if constexpr` folds, #2124). T now comes from the DECLARED
+// destination — the variable's type, the callee's parameter, the written
+// return type, the cast's type-id. And a specialisation filed for ONE
+// destination is no candidate for another (`long a = s; unsigned long b
+// = s;` ran `operator T<long>` for `b`); a concrete operator wins only
+// when it yields the destination EXACTLY ([over.match.best]/2.2, /2.4).
+struct S {
+  template<class T> operator T() const {
+    if constexpr (__is_same(T, bool)) return T(1);
+    else if constexpr (__is_same(T, char)) return T(3);
+    else if constexpr (__is_same(T, signed char)) return T(4);
+    else if constexpr (__is_same(T, unsigned char)) return T(5);
+    else if constexpr (__is_same(T, wchar_t)) return T(6);
+    else if constexpr (__is_same(T, char8_t)) return T(7);
+    else if constexpr (__is_same(T, char16_t)) return T(8);
+    else if constexpr (__is_same(T, char32_t)) return T(9);
+    else if constexpr (__is_same(T, short int)) return T(10);
+    else if constexpr (__is_same(T, unsigned short)) return T(11);
+    else if constexpr (__is_same(T, int)) return T(12);
+    else if constexpr (__is_same(T, unsigned)) return T(13);
+    else if constexpr (__is_same(T, long int)) return T(14);
+    else if constexpr (__is_same(T, unsigned long)) return T(15);
+    else if constexpr (__is_same(T, long long)) return T(16);
+    else if constexpr (__is_same(T, unsigned long long)) return T(17);
+    else if constexpr (__is_same(T, float)) return T(18);
+    else if constexpr (__is_same(T, double)) return T(19);
+    else if constexpr (__is_same(T, long double)) return T(20);
+    else return T(0);
+  }
+};
+// Four routes, each with the destination written as the template's D.
+template<class D> D via_init(const S& s) { D d = s; return d; }
+template<class D> D take(D d) { return d; }
+template<class D> D via_arg(const S& s) { return take<D>(s); }
+template<class D> D via_ret(const S& s) { return s; }
+template<class D> D via_cast(const S& s) { return static_cast<D>(s); }
+template<class D> bool all(const S& s, int code) {
+  return via_init<D>(s) == D(code) && via_arg<D>(s) == D(code)
+      && via_ret<D>(s) == D(code) && via_cast<D>(s) == D(code);
+}
+// The second destination of one template must not reuse the first's
+// specialisation (no std: the signedness read as `T(-1) < T(0)`).
+struct Z { template<class T> operator T() const {
+  return T(sizeof(T) * 10 + (T(-1) < T(0) ? 1 : 0)); } };
+// A concrete operator beside the template.
+struct C {
+  operator long() const { return 1; }
+  template<class T> operator T() const { return T(2); }
+};
+typedef long long LL;
+using LL2 = LL;
+int main() {
+  S s;
+  long long a = s;            if (a != 16) return 50;   // the first `long long` arm
+  if (!all<long long>(s, 16)) return 51;
+  if (!all<unsigned long long>(s, 17)) return 52;
+  if (!all<signed char>(s, 4)) return 53;
+  if (!all<wchar_t>(s, 6)) return 54;
+  if (!all<char8_t>(s, 7)) return 55;
+  if (!all<char16_t>(s, 8)) return 56;
+  if (!all<char32_t>(s, 9)) return 57;
+  if (!all<long double>(s, 20)) return 58;
+  if (!all<char>(s, 3) || !all<unsigned char>(s, 5)) return 59;
+  if (!all<short>(s, 10) || !all<unsigned short>(s, 11)) return 60;
+  if (!all<int>(s, 12) || !all<unsigned>(s, 13)) return 61;
+  if (!all<long>(s, 14) || !all<unsigned long>(s, 15)) return 62;
+  if (!all<float>(s, 18) || !all<double>(s, 19)) return 63;
+  bool b = s;                 if (!b) return 64;
+  // Spellings of one type are one T; `short` is `short int`, `long` is
+  // `long int` (the chain above tests the long spellings).
+  short e = s;                if (e != 10) return 65;
+  signed short f = s;         if (f != 10) return 66;
+  long g = s;                 if (g != 14) return 67;
+  signed h = s;               if (h != 12) return 68;
+  LL i = s;                   if (i != 16) return 69;   // typedef
+  LL2 j = s;                  if (j != 16) return 70;   // alias of a typedef
+  decltype(a) k = s;          if (k != 16) return 71;
+  const long long l = s;      if (l != 16) return 72;
+  if (wchar_t(s) != 6 || char32_t(s) != 9) return 73;  // functional casts
+  if ((long long)s != 16) return 74;                     // C-style cast
+  Z z;
+  long za = z; unsigned long zb = z;
+  if (za != 81 || zb != 80) return 75;
+  int zc = z; unsigned zd = z;
+  if (zc != 41 || zd != 40) return 76;
+  C c;
+  long ca = c;                if (ca != 1) return 77;   // concrete, exact: wins the tie
+  unsigned long cb = c;       if (cb != 2) return 78;   // template exact beats long -> unsigned long
+  long long cc = c;           if (cc != 2) return 79;   // template exact beats long -> long long
+  int cd = c;                 if (cd != 2) return 80;
+  return 42;
+}

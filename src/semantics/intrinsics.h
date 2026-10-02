@@ -80,6 +80,16 @@ void fold_intrinsics(Node& root, SymbolTable& st,
                      Diagnostics* diagnostics = nullptr,
                      bool final_pass = false);
 
+// #2124 — the instance half of `fold_intrinsics`, restricted to the
+// registry entries at index >= `from`: the fold an instance born at
+// LOWERING time owes, run by the late-instantiation funnel
+// (`Lowerer::instantiate_member_template_late`).
+void fold_intrinsics_in_registry_tail(SymbolTable& st,
+                                      std::string_view file_name,
+                                      InstanceRegistry& registry,
+                                      Diagnostics* diagnostics,
+                                      std::size_t from, bool final_pass);
+
 // One function-body-local `using X = TARGET;` the fold walk entered.
 // Instantiation re-pins a class-MEMBER alias NameRef to the instance's
 // own declaration, but a block-scope alias keeps pointing at the

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string_view>
 
 struct Node;
 class SymbolTable;
@@ -23,10 +24,15 @@ struct Module;
 // Unsupported constructs become `IrKind::Placeholder` nodes; the
 // caller still gets a Module that backends can walk (and fail
 // gracefully on Placeholder reach).
+//   - `input_path`: the TU path the pipeline's intrinsic folds use
+//             (`__builtin_FILE()`); an instance born DURING lowering
+//             (`Lowerer::instantiate_member_template_late`) is folded
+//             against it too (#2124).
 std::unique_ptr<Module> lower_to_ir(const Node& root,
                                      SymbolTable& st,
                                      Diagnostics& diag,
-                                     InstanceRegistry& reg);
+                                     InstanceRegistry& reg,
+                                     std::string_view input_path = {});
 
 // [temp.inst]/3 (#1398) — "the specialization of the member is
 // implicitly instantiated when the specialization is referenced in a

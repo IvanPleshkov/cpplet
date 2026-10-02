@@ -214,8 +214,9 @@ std::string spell_ir_type_for_reason(TypePtr t) {
 std::unique_ptr<Module> lower_to_ir(const Node& root,
                                      SymbolTable& st,
                                      Diagnostics& diag,
-                                     InstanceRegistry& reg) {
-    detail::Lowerer L(st, diag, reg);
+                                     InstanceRegistry& reg,
+                                     std::string_view input_path) {
+    detail::Lowerer L(st, diag, reg, input_path);
     return L.lower(root);
 }
 

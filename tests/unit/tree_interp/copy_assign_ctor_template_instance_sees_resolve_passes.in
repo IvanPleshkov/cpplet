@@ -1,0 +1,106 @@
+// #2124 — a converting constructor TEMPLATE reached through the
+// copy-assignment `w = 3` (the #776 route: `W& operator=(const W&)`
+// takes a `W` built from `3`), through a by-value parameter, a
+// `return`, or `push_back` is instantiated at LOWERING time
+// (Lowerer::instantiate_member_template_late), after run_pipeline's
+// resolve fixpoint. Those instances — and every helper their bodies
+// instantiate — used to skip the per-instance passes every other
+// instance gets: `std::is_same_v<T, int>` (folded to `__is_same(T,
+// int)` on the primary) stayed an unresolved call ("call target
+// unresolved: __is_same"), both arms of `if constexpr` were lowered,
+// a `static_assert` over a std trait could not be evaluated, and a
+// declared type `decltype(fn(declval<T*>()))` never filed its
+// `operator()` instance. Each route below births its OWN instance
+// (a distinct T), so none is a cache hit of a resolver-born one;
+// direct-init (`W w(3)`) always worked and must give the same value.
+// Checks 50-60; 42 = all passed.
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+template<class T> constexpr int tw_v = int(sizeof(T));
+template<class T> struct C3 {
+    static int get() {
+        if constexpr (std::is_same_v<T, int>) return 3;
+        else if constexpr (std::is_same_v<T, long>) return 5;
+        else return 1;
+    }
+};
+template<class T> struct B2 { static int get() { return C3<T>::get() * 10; } };
+template<class T> struct A1 {
+    static int get() {
+        if constexpr (std::is_integral_v<T>) return B2<T>::get() + 1;
+        else return B2<T>::get();
+    }
+};
+template<class T, std::enable_if_t<std::is_convertible_v<T, long>, int> = 0>
+int cput(const T&) { return 100; }
+template<class T, std::enable_if_t<!std::is_convertible_v<T, long>, int> = 0>
+int cput(const T&) { return 200; }
+struct Fn { template<class T> T operator()(T t) const { return t; } };
+inline constexpr Fn fn{};
+template<class T> using R_t = decltype(fn(std::declval<T>()));
+
+struct W {
+    int v = 0;
+    W() = default;
+    W(const W&) = default;
+    W& operator=(const W& o) { v = o.v; return *this; }
+    template<class T> W(const T& t) {
+        static_assert(std::is_arithmetic_v<T>, "arithmetic only");
+        R_t<T*> p = nullptr;
+        v = A1<T>::get() + cput(t) + tw_v<T> * 1000 + (p == nullptr ? 10000 : 0);
+    }
+};
+
+struct W2 {
+    int v = 0;
+    W2() = default;
+    W2(const W2&) = default;
+    W2& operator=(const W2& o) { v = o.v; return *this; }
+    template<class T> requires (std::is_integral_v<T>) W2(const T& t) {
+        if constexpr (std::is_same_v<T, int>) v = int(t) * 2;
+        else v = -1;
+    }
+};
+
+// The conversion-operator template route (#783) shares the late
+// funnel; its target type must be spelled as the parser spells
+// `long` / `short` (`long int` / `short int`) or `is_same_v<T, long>`
+// folds to false in the instance.
+struct Cv {
+    template<class T> operator T() const {
+        if constexpr (std::is_same_v<T, long>) return T(7);
+        else return T(1);
+    }
+};
+long take_long(long x) { return x; }
+
+int by_value(W w) { return w.v; }
+W by_return() { return (short)2; }
+
+int main() {
+    W w;
+    w = 3;                                   // int: 31 + 100 + 4000 + 10000
+    if (w.v != 14131) return 50;
+    if (by_value(5L) != 18151) return 51;    // long: 51 + 100 + 8000 + 10000
+    if (by_return().v != 12111) return 52;   // short: 11 + 100 + 2000 + 10000
+    std::vector<W> vs;
+    vs.push_back((unsigned char)1);          // 11 + 100 + 1000 + 10000
+    if (vs.size() != 1 || vs[0].v != 11111) return 53;
+    w = 2.5;                                 // double: 10 + 100 + 8000 + 10000
+    if (w.v != 18110) return 54;
+    if (C3<int>::get() != 3) return 55;      // the helper the born ctor shares
+    W d(3);                                  // direct-init: the same instance
+    if (d.v != 14131) return 56;
+    W2 x;
+    x = 7;                                   // a requires-clause ctor template
+    if (x.v != 14) return 57;
+    Cv cv;
+    long cl = cv;
+    if (cl != 7) return 58;
+    if (take_long(cv) != 7) return 59;
+    short cs = cv;
+    if (cs != 1) return 60;
+    return 42;
+}

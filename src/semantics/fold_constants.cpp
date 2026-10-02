@@ -1874,7 +1874,14 @@ void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
                                           SymbolTable* st) {
     evaluate_if_constexpr(root, st);
-    for (const auto& inst : registry.entries()) {
+    evaluate_if_constexpr_in_registry_tail(registry, st, 0);
+}
+
+void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
+                                            SymbolTable* st,
+                                            std::size_t from) {
+    for (std::size_t i = from; i < registry.entries().size(); ++i) {
+        const auto& inst = registry.entries()[i];
         // Pruned instances are ill-formed by construction and are kept
         // only so dumps can show their shape — leave them untouched.
         if (!inst || inst->pruned || !inst->tree) continue;

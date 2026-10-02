@@ -1,0 +1,100 @@
+// #2124 r4 — a conversion-function TEMPLATE (`template<class T> operator
+// T()`, #783) at an argument of an INDIRECT call deduces T from the
+// parameter type of the callee's FUNCTION TYPE ([temp.deduct.conv]):
+// the function-pointer declarator, `(*fp)`, `auto fp = &f`, a function
+// reference, a member-function pointer through `.*` / `->*`, a generic
+// lambda's `auto f`, a function template's `F f` / `F& f`, a function-
+// pointer data member, an alias / typedef, an array element, a call
+// returning a pointer, a converted lambda, a `?:` callee, a function-
+// pointer parameter, a static member, `decltype(&f)`. The prefix read T off the IR type (64-bit signed
+// -> `long`, so `long long` ran as `long`: check 50); round 3 refused
+// every such call loudly (an IR width names more than one type). The
+// `long` / `int` checks pin that the commonest widths keep working.
+template<class T> struct tag { static constexpr int v = 0; };
+template<> struct tag<long> { static constexpr int v = 1; };
+template<> struct tag<long long> { static constexpr int v = 2; };
+template<> struct tag<signed char> { static constexpr int v = 3; };
+template<> struct tag<char> { static constexpr int v = 4; };
+template<> struct tag<wchar_t> { static constexpr int v = 5; };
+template<> struct tag<int> { static constexpr int v = 6; };
+template<> struct tag<unsigned long long> { static constexpr int v = 8; };
+template<> struct tag<char32_t> { static constexpr int v = 9; };
+template<> struct tag<short> { static constexpr int v = 7; };
+struct S { template<class T> operator T() const { return T(tag<T>::v); } };
+long long idll(long long x) { return x; }
+long long idll2(long long x) { return x; }
+short idsh(short x) { return x; }
+int take_cb(long long (*cb)(long long), const S& s) { return (int)cb(s); }
+signed char idsc(signed char x) { return x; }
+wchar_t idwc(wchar_t x) { return x; }
+long idl(long x) { return x; }
+int idi(int x) { return x; }
+unsigned long long idull(unsigned long long x) { return x; }
+char32_t idc32(char32_t x) { return x; }
+int two(int a, long long b) { return a * 10 + (int)b; }
+struct X {
+  long long m = 0;
+  long long get(long long a) const { return m + a; }
+  static long long sget(long long a) { return a; }
+};
+struct H { long long (*fp)(long long); };
+using FP = long long (*)(long long);
+typedef signed char (*FPS)(signed char);
+FP getfp() { return idll; }
+template<class F> auto call(F f, const S& x) { return f(x); }
+template<class F> auto callr(F& f, const S& x) { return f(x); }
+int main(int argc, char**) {
+  S s;
+  long long (*fp)(long long) = idll;
+  if (fp(s) != 2) return 50;
+  if ((*fp)(s) != 2) return 51;
+  auto afp = &idll;
+  if (afp(s) != 2) return 52;
+  auto bfp = idll;
+  if (bfp(s) != 2) return 53;
+  auto& rf = idll;
+  if (rf(s) != 2) return 54;
+  X x;
+  const X* px = &x;
+  long long (X::*pm)(long long) const = &X::get;
+  if ((x.*pm)(s) != 2) return 55;
+  if ((px->*pm)(s) != 2) return 56;
+  auto lam = [](auto f, const S& y) { return f(y); };
+  if (lam(idll, s) != 2) return 57;
+  if (call(idll, s) != 2) return 58;
+  if (callr(fp, s) != 2) return 59;
+  H h{idll};
+  if (h.fp(s) != 2) return 60;
+  FP tfp = idll;
+  if (tfp(s) != 2) return 61;
+  FPS sfp = idsc;
+  if (sfp(s) != 3) return 62;
+  wchar_t (*wfp)(wchar_t) = idwc;
+  if (wfp(s) != 5) return 63;
+  long (*lfp)(long) = idl;
+  if (lfp(s) != 1) return 64;
+  FP arr[2] = {idll, idll};
+  if (arr[1](s) != 2) return 65;
+  if (getfp()(s) != 2) return 66;
+  int (*tw)(int, long long) = two;
+  if (tw(s, s) != 62) return 67;
+  unsigned long long (*ufp)(unsigned long long) = idull;
+  if (ufp(s) != 8) return 68;
+  char32_t (*cfp)(char32_t) = idc32;
+  if (cfp(s) != 9) return 69;
+  int (*ifp)(int) = idi;
+  if (ifp(s) != 6) return 70;
+  if (call(idl, s) != 1) return 71;
+  if (call(idi, s) != 6) return 72;
+  long long (*lam_fp)(long long) = [](long long v) { return v; };
+  if (lam_fp(s) != 2) return 73;
+  if ((argc > 5 ? idll : idll2)(s) != 2) return 74;
+  if (take_cb(idll, s) != 2) return 75;
+  auto sfp2 = &X::sget;
+  if (sfp2(s) != 2) return 76;
+  decltype(&idll) dfp = idll;
+  if (dfp(s) != 2) return 77;
+  short (*shfp)(short) = idsh;
+  if (shfp(s) != 7) return 78;
+  return 42;
+}

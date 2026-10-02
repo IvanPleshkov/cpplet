@@ -197,6 +197,12 @@ void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
                                           SymbolTable* st = nullptr);
 
+// #2124 — the instance half of the above, restricted to the registry
+// entries at index >= `from`.
+void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
+                                            SymbolTable* st,
+                                            std::size_t from);
+
 // Phase N v2.5 — second-wave NTTP folding that uses a fully-built
 // ir::Module + Backend to evaluate `CallExpr`-bearing template args.
 // Run AFTER the first lower_to_ir + backend.compile_module so callee

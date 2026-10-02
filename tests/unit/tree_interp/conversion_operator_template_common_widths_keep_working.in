@@ -1,0 +1,57 @@
+// #2124 r4 — VALID programs the pre-#2124 compiler already ran right and
+// round 3 of the fix rejected ("the destination type is not known
+// exactly"): a conversion-function TEMPLATE at an `int` / `long`
+// parameter reached through a function pointer, a member-function
+// pointer, a generic callback or a std algorithm's callable, and at an
+// enum destination. Every check here must keep passing; a destination
+// with no declared node keeps the IR-type reading (#2131's residue),
+// it is never refused.
+#include <algorithm>
+#include <vector>
+struct S { template<class T> operator T() const { return T(7); } };
+struct SC {
+  operator int() const { return 7; }
+  template<class T> operator T() const { return T(7); }
+};
+struct J { int v; template<class T> operator T() const { return static_cast<T>(v); } };
+enum class Color { Red = 1, Green = 2 };
+enum E { E0, E7 = 7 };
+enum class F : unsigned char { Z, Seven = 7 };
+long id(long x) { return x; }
+long idp(long x) { return x + 1; }
+int idi(int x) { return x; }
+bool big(int x) { return x > 5; }
+struct X { long m; X(long q) : m(q) {} long get(long a) const { return m + a; } };
+struct K { static int k(E e) { return int(e); } };
+int main() {
+  S s;
+  long (*fp)(long) = id;
+  if (fp(s) != 7) return 50;
+  if ((*fp)(s) != 7) return 51;
+  auto afp = &id;
+  if (afp(s) != 7) return 52;
+  int (*ifp)(int) = idi;
+  if (ifp(s) != 7) return 53;
+  X x(1);
+  long (X::*pm)(long) const = &X::get;
+  if ((x.*pm)(s) != 8) return 54;
+  auto call = [](auto f, const S& y) { return f(y); };
+  if (call(id, s) != 7) return 55;
+  std::vector<S> v(3);
+  std::vector<long> out(3);
+  std::transform(v.begin(), v.end(), out.begin(), idp);
+  if (out[2] != 8) return 56;
+  if (std::count_if(v.begin(), v.end(), big) != 3) return 57;
+  SC sc;
+  long (*fp2)(long) = id;
+  if (fp2(sc) != 7) return 58;
+  E e = s;
+  if (e != E7) return 59;
+  F f = s;
+  if (f != F::Seven) return 60;
+  if (K::k(s) != 7) return 61;
+  J j{2};
+  Color c = j;
+  if (c != Color::Green) return 62;
+  return 42;
+}

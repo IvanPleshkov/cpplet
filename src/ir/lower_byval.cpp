@@ -316,8 +316,14 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
         // from filtering the same set a second time
         // (`contextual_to_integral` passes `Direct` for the same
         // reason).
+        // #2124 r3 — the destination IS the picked function's own
+        // return type, so its written return type is the declared
+        // destination (a specialisation of a conversion template is
+        // then found again under its own T, never re-deduced from the
+        // IR type).
         return apply_user_conversion(std::move(expr), only, src,
-                                     ConvInit::Direct);
+                                     ConvInit::Direct, nullptr,
+                                     only_fn->ret_type_ast);
     }
     // The function lives on a BASE. `apply_user_conversion` cannot emit
     // it — its `find_scalar_conversion_op` (lower_internal.h:3303) skips

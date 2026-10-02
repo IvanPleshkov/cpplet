@@ -3684,8 +3684,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     // targets) yields null and leaves the old
                     // restamp behaviour alone.
                     Class* src_cls = inner_class_t->class_def;
+                    // #2124 r3 — a conversion-function TEMPLATE's
+                    // specialisation for the written type yields it
+                    // exactly too (the static_cast gate's rule); T is
+                    // deduced from the callee type node itself.
+                    const Node* fc_tid =
+                        n.children.empty() ? nullptr : n.children[0].get();
                     TypePtr dst =
-                        find_scalar_conversion_op(src_cls, target_type)
+                        (find_scalar_conversion_op(src_cls, target_type)
+                         || try_instantiate_conversion_template(
+                                src_cls, target_type, n,
+                                declared_scalar_builtin(fc_tid,
+                                                        target_type)))
                             ? target_type
                             : pick_builtin_operand_conversion(
                                   src_cls, target_type,
@@ -3698,7 +3708,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         IrNodePtr conv = recv
                             ? apply_user_conversion(std::move(recv),
                                                     dst, n,
-                                                    ConvInit::Direct)
+                                                    ConvInit::Direct,
+                                                    nullptr, fc_tid)
                             : nullptr;
                         if (conv && conv->kind == IrKind::Call) {
                             inner = std::move(conv);
@@ -5690,6 +5701,103 @@ IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
     return nullptr;
 }
 
+// #2124 r4 — declared in lower_internal.h. ONE reader for every
+// indirect callee kind: the member-pointer operand of `.*` / `->*`
+// through `member_pointer_type_of` (the reader the #611 call arm
+// uses), every other expression through `infer_type` — a variable's or
+// parameter's written type (`long (*fp)(long)`, a deduced `F f` in an
+// instance, `auto fp = &id`), a function name's synthesised
+// `FunctionType`, a forwarding call's return type (`std::forward<F>(f)`
+// in `std::invoke`). Pointer / reference / cv layers and pinned aliases
+// are peeled to the `FunctionType`; its ParamList holds the ParamDecl.
+// A parameter pack or C varargs at or before `arg_index` answers null
+// (the caller then keeps its IR-type reading).
+const Node* Lowerer::indirect_callee_param_decl(const Node& callee_expr,
+                                                std::size_t arg_index) {
+    const Node* e = &callee_expr;
+    while (e->kind == NodeKind::ParenExpr && e->children.size() == 1
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    NodePtr owner;
+    const Node* t = nullptr;
+    if (e->kind == NodeKind::BinaryOp && e->children.size() >= 2
+        && e->children[1]
+        && (e->punct_id == PunctuatorId::DotStar
+            || e->punct_id == PunctuatorId::ArrowStar)) {
+        const Node* mpt = nullptr;
+        owner = member_pointer_type_of(*e->children[1], mpt);
+        t = (mpt && !mpt->children.empty()) ? mpt->children[0].get()
+                                            : nullptr;
+    } else {
+        owner = infer_type(*e, st_, current_scope_, &reg_);
+        t = owner.get();
+    }
+    for (int hop = 0; t && hop < 16; ++hop) {
+        switch (t->kind) {
+            case NodeKind::PointerType:
+            case NodeKind::ReferenceType:
+                t = t->children.empty() ? nullptr : t->children[0].get();
+                continue;
+            case NodeKind::QualifiedType:
+                t = t->children.empty() ? nullptr : t->children.back().get();
+                continue;
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName: {
+                const Declaration* d = t->resolved_decl;
+                if (!d && t->kind == NodeKind::QualifiedName
+                    && !t->children.empty() && t->children.back()) {
+                    d = t->children.back()->resolved_decl;
+                }
+                const Node* ad = d ? d->ast_node : nullptr;
+                if (ad && ad->children.size() >= 2
+                    && ad->kind == NodeKind::UsingAliasDecl) {
+                    t = ad->children[1].get();
+                    continue;
+                }
+                if (ad && ad->children.size() >= 2
+                    && ad->kind == NodeKind::TypedefDecl) {
+                    t = ad->children[0].get();
+                    continue;
+                }
+                return nullptr;
+            }
+            case NodeKind::DecltypeExpr: {
+                // `decltype(&f) fp = f;` — the type it denotes, by the
+                // inference `lower_type`'s own DecltypeExpr arm asks.
+                NodePtr denoted = infer_decltype_type(*t, st_, current_scope_,
+                                                      &reg_);
+                if (!denoted) return nullptr;
+                t = denoted.get();
+                module_->synth_ast_nodes.push_back(std::move(denoted));
+                continue;
+            }
+            case NodeKind::FunctionType: {
+                if (t->children.size() < 2 || !t->children[1]
+                    || t->children[1]->kind != NodeKind::ParamList) {
+                    return nullptr;
+                }
+                const Node& pl = *t->children[1];
+                if (arg_index >= pl.children.size()) return nullptr;
+                for (std::size_t k = 0; k <= arg_index; ++k) {
+                    const Node* pd = pl.children[k].get();
+                    if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack) {
+                        return nullptr;
+                    }
+                }
+                const Node* pd = pl.children[arg_index].get();
+                // The answer may live in `owner` (an inferred type):
+                // keep it as long as the module.
+                if (owner) module_->synth_ast_nodes.push_back(std::move(owner));
+                return pd;
+            }
+            default:
+                return nullptr;
+        }
+    }
+    return nullptr;
+}
+
 void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                       IrNodePtr /*this_arg*/) {
     if (call_ast.children.size() < 2) return;
@@ -5810,7 +5918,30 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // a converted temp needs lifetime handling `bind_ref`
         // doesn't do yet.
         if (!ref_type && pt) {
-            lowered = apply_user_conversion(std::move(lowered), pt, *a);
+            // #2124 r3 — the callee's ParamDecl is the declared
+            // destination a conversion template deduces T from. r4: an
+            // INDIRECT call (`fp(s)`, `(x.*pm)(s)`, a deduced callable)
+            // reads it off the callee expression's function type —
+            // asked only for a class argument, the one kind a
+            // conversion function applies to.
+            const Node* param_decl =
+                (callee && pidx < callee->params.size()
+                 && callee->params[pidx])
+                    ? callee->params[pidx]->ast_back : nullptr;
+            if (!callee && lowered && lowered->type
+                && !call_ast.children.empty() && call_ast.children[0]) {
+                TypePtr at = lowered->type;
+                if (at->kind == TypeKind::Reference && at->pointee) {
+                    at = at->pointee;
+                }
+                if (at->kind == TypeKind::Struct) {
+                    param_decl = indirect_callee_param_decl(
+                        *call_ast.children[0], i);
+                }
+            }
+            lowered = apply_user_conversion(std::move(lowered), pt, *a,
+                                            ConvInit::Copy, nullptr,
+                                            param_decl);
         } else if (ref_type && pt && pt->pointee
                    && pt->pointee->kind == TypeKind::Struct) {
             // #1223 r2 — ... except where no temporary is involved: a

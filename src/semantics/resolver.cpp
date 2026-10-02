@@ -979,6 +979,12 @@ void mark_dependent_names(SymbolTable& st, Node& root) {
 void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
                                           InstanceRegistry& registry) {
     mark_walk(st, root, &st.root(), NodeKind::Root, 0);
+    mark_dependent_names_in_registry_tail(st, registry, 0);
+}
+
+void mark_dependent_names_in_registry_tail(SymbolTable& st,
+                                           InstanceRegistry& registry,
+                                           std::size_t from) {
     // Iterate by index rather than range-for so we still cover any
     // instance entries appended during the walk (none today, but
     // future passes that lazily materialise from the resolver
@@ -986,7 +992,7 @@ void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
     // — a walk that triggers new instantiation can extend the
     // registry, and we want those new bodies covered on this same
     // pass.
-    for (std::size_t i = 0; i < registry.entries().size(); ++i) {
+    for (std::size_t i = from; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         if (!inst || inst->pruned || !inst->tree) continue;
         // For a function-template instance whose decl was registered

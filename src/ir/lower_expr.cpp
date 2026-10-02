@@ -742,7 +742,19 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 && inner_struct_t->class_def
                 && is_scalar_kind(target_type)) {
                 Class* cls = inner_struct_t->class_def;
-                if (find_scalar_conversion_op(cls, target_type)) {
+                // #2124 r3 — a conversion-function TEMPLATE is a
+                // candidate too ([over.match.conv]/1): its
+                // specialisation for the cast's type-id, deduced from
+                // the type-id itself (`static_cast<long long>(s)`
+                // names a type the IR one cannot). The gate used to
+                // see only a concrete operator, so `static_cast<int>`
+                // through `template<class T> operator T()` restamped
+                // the struct: 0, silently.
+                const Node* cast_tid = n.children[0].get();
+                if (find_scalar_conversion_op(cls, target_type)
+                    || try_instantiate_conversion_template(
+                           cls, target_type, n,
+                           declared_scalar_builtin(cast_tid, target_type))) {
                     // Re-lower the operand as an LVALUE (not the
                     // to_rvalue'd `inner`) so the receiver is the
                     // referent itself (the tree-interp auto-derefs a
@@ -761,7 +773,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return apply_user_conversion(std::move(recv),
                                                  target_type, n,
                                                  ConvInit::Direct,
-                                                 n.children[1].get());
+                                                 n.children[1].get(),
+                                                 cast_tid);
                 }
                 // w59-r3 (#1515) — `static_cast<bool>(x)` / `(bool)x`
                 // is the direct-initialisation `bool t(x);`, which IS
@@ -1637,11 +1650,25 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                             // sequence ends in the SECOND standard
                             // conversion `via` -> `S` (`operator int` at
                             // a bool operand yields true, not the int).
+                            // #2124 r3 — the destination is the OTHER
+                            // arm's type ([expr.cond]/4.3); its AST type
+                            // (`1LL` is `long long`, not the IR's
+                            // 64-bit `long`) is what a conversion
+                            // template deduces T from. Kept alive with
+                            // the module, like every synthesised node.
+                            const Node* sc_decl = nullptr;
+                            if (NodePtr it = infer_type(sc_ast, st_,
+                                                        current_scope_,
+                                                        &reg_)) {
+                                sc_decl = it.get();
+                                module_->synth_ast_nodes.push_back(
+                                    std::move(it));
+                            }
                             cls_arm = promote_integral_if_needed(
                                 sc_t,
                                 apply_user_conversion(
                                     std::move(cls_arm), sc_t, cls_ast,
-                                    ConvInit::Copy, &cls_ast),
+                                    ConvInit::Copy, &cls_ast, sc_decl),
                                 cls_ast);
                         } else if (ctor_leg != CtorProbe::NotFormable) {
                             maybe_convert_arg_via_ctor(sc_arm, cls_t, sc_ast,

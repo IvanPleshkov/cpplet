@@ -605,8 +605,9 @@ class Lowerer {
         const std::string& what, const Node& src);
 
 public:
-    Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg)
-        : st_(st), diag_(diag), reg_(reg) {}
+    Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg,
+            std::string_view input_path = {})
+        : st_(st), diag_(diag), reg_(reg), input_path_(input_path) {}
 
     std::unique_ptr<Module> lower(const Node& root) {
         module_ = std::make_unique<Module>();
@@ -2362,8 +2363,48 @@ private:
         const SubstitutionPackMap& pack_mapping, Class* cls,
         const Declaration* outer_inst, const Node& loc_src);
     // #783 — `template<class T> operator T()` instantiated for `dst`.
+    // `dst_bt` (#2124 r3): the DECLARED destination, peeled by
+    // `declared_scalar_builtin` — T is deduced from it
+    // ([temp.deduct.conv]); null at a site that has only the IR type.
     Function* try_instantiate_conversion_template(Class* cls, TypePtr dst,
-                                                  const Node& loc_src);
+                                                  const Node& loc_src,
+                                                  const Node* dst_bt = nullptr);
+    // #2124 r3 — the declared destination TYPE of a conversion, as the
+    // BuiltinType node it denotes: `n` is a type node, or a VarDecl /
+    // ParamDecl (its type child); cv (`QualifiedType`), a reference
+    // (`ReferenceType`, [temp.deduct.conv]/2-3) and resolver-pinned
+    // alias names (`using D = long long;`, `typedef`) are peeled.
+    // Null unless the node found lowers to EXACTLY `dst` — the IR type
+    // stays the authority; the node only adds the identity the IR type
+    // cannot carry (`long` vs `long long`, `char` vs `signed char`,
+    // `wchar_t` / `charN_t` vs `int` / `unsigned`). #2124 r4: a name
+    // pinned to an ENUM is an answer too — the enum is T itself.
+    const Node* declared_scalar_builtin(const Node* n, const TypePtr& dst);
+    // Does type node `type_node` lower to exactly `dst` (kind, width,
+    // sign)?
+    bool lowers_exactly_to(const Node& type_node, const TypePtr& dst);
+    // The fundamental type a BuiltinType node names, one code per type
+    // (`long` == `long int` == `signed long`; `char`, `signed char` and
+    // `unsigned char` distinct); 0 for anything else.
+    static int builtin_scalar_identity(const Node& bt);
+    // #2124 r4 — the EnumDecl a type name is pinned to, or null.
+    static const Node* enum_named_by(const Node& n);
+    // Two `declared_scalar_builtin` answers name the same type: one
+    // fundamental type, or one enum.
+    static bool same_declared_scalar(const Node& a, const Node& b);
+    // #2124 r4 — the ParamDecl of parameter `arg_index` of the function
+    // TYPE an indirect callee expression has (`fp(s)`, `(*fp)(s)`,
+    // `(x.*pm)(s)`, a deduced `F f; f(s)`, `std::invoke`'s forwarded
+    // callable): the written declarator's, or the one `infer_type`
+    // synthesises. Null when the callee's type is not reachable here.
+    const Node* indirect_callee_param_decl(const Node& callee_expr,
+                                           std::size_t arg_index);
+    // Does conversion function `m` yield EXACTLY `dst` — no standard
+    // conversion after it ([over.ics.rank]/3.3, [over.match.best]/2.2)?
+    // IR equality (kind, width, sign); with a declared destination
+    // `dst_bt` and a declared return type, the two fundamental types.
+    bool conversion_yields_exactly(const Function* m, const TypePtr& dst,
+                                   const Node* dst_bt);
 
     // #1071 — `init_ctx` is the initialisation context of the
     // declaration this block serves, and it decides ONE thing: whether
@@ -4250,9 +4291,13 @@ private:
     // `allow_explicit == false` restricts the search to the candidate
     // set of an IMPLICIT conversion ([over.match.conv]/1) — see #656.
     // `src_const`: see `viable_on_object`.
+    // `skip_template_instances` (#2124 r3): leave out the
+    // specialisations the late route filed for a conversion-function
+    // template — each is a candidate only for its own destination.
     static Function* find_scalar_conversion_op(Class* cls, TypePtr dst,
                                                bool allow_explicit = true,
-                                               bool src_const = false) {
+                                               bool src_const = false,
+                                               bool skip_template_instances = false) {
         if (!cls || !is_scalar_kind(dst)) return nullptr;
         // Among viable members yielding `dst`, the implicit object
         // decides as in `pick_by_implicit_object` ([over.ics.rank]/
@@ -4262,6 +4307,7 @@ private:
         for (Function* m : cls->methods) {
             if (!m || m->owning_class != cls) continue;
             if (!is_conversion_op(m)) continue;
+            if (skip_template_instances && m->is_template_instance) continue;
             if (!viable_on_object(m, src_const)) continue;
             if (!allow_explicit && m->is_explicit) continue;
             if (!same_scalar_type(m->return_type, dst)) continue;
@@ -4400,10 +4446,17 @@ private:
         report_lowering_error(diag_loc(src), std::move(msg));
     }
 
+    // `dst_decl` (#2124 r3): the DECLARED destination type node when
+    // the site has one — a VarDecl, the callee's ParamDecl, the
+    // function's written return type, a cast's type-id. Only a
+    // conversion-function TEMPLATE reads it (`declared_scalar_builtin`
+    // above): the IR type `dst` cannot name `long long`, `signed char`,
+    // `wchar_t` or `charN_t`, and T is deduced from the destination.
     IrNodePtr apply_user_conversion(IrNodePtr expr, TypePtr dst,
                                     const Node& src,
                                     ConvInit init_ctx = ConvInit::Copy,
-                                    const Node* operand = nullptr) {
+                                    const Node* operand = nullptr,
+                                    const Node* dst_decl = nullptr) {
         if (!expr || !expr->type || !dst) return expr;
         // A `const F&` parameter reaches here typed `Reference(Struct)`;
         // the referent's class owns the conversion operator and `AddrOf`
@@ -4435,21 +4488,45 @@ private:
         };
         Function* op_fn = nullptr;
         if (is_scalar_kind(dst)) {
-            op_fn = find_scalar_conversion_op(cls, dst, allow_explicit,
-                                              src_const);
-            // #783 — a conversion-operator TEMPLATE has no concrete
-            // method until it is instantiated for this target.
-            if (!op_fn) {
-                op_fn = try_instantiate_conversion_template(cls, dst, src);
+            // #2124 r3 — [over.match.conv]/1 + [over.match.best]/2.2:
+            // a conversion-function TEMPLATE contributes the
+            // specialisation deduced for THIS destination
+            // ([temp.deduct.conv]), which yields it exactly. So a
+            // non-template operator wins only when it too yields `dst`
+            // exactly (the /2.4 tie-break); one that needs a standard
+            // conversion after it (`operator long()` for an `unsigned
+            // long` or a `long long` destination) loses to the
+            // template. A specialisation already filed for ANOTHER
+            // destination is no member of this candidate set: before
+            // this, `long a = s; unsigned long b = s;` ran
+            // `operator T<long>` for `b` (the matcher compares width,
+            // not sign nor the fundamental type).
+            const Node* dst_bt = declared_scalar_builtin(dst_decl, dst);
+            op_fn = find_scalar_conversion_op(
+                cls, dst, allow_explicit, src_const,
+                /*skip_template_instances=*/true);
+            if (!op_fn || !conversion_yields_exactly(op_fn, dst, dst_bt)) {
+                // #783 — a conversion-operator TEMPLATE has no concrete
+                // method until it is instantiated for this target.
+                Function* spec = try_instantiate_conversion_template(
+                    cls, dst, src, dst_bt);
                 // #1069 — a conversion-operator template is subject to
                 // the same candidate-set rule; the instance carries the
                 // `explicit` of the template it came from.
-                if (op_fn && !allow_explicit && op_fn->is_explicit) {
-                    op_fn = nullptr;
+                if (spec && !allow_explicit && spec->is_explicit) {
+                    spec = nullptr;
                 }
-                if (op_fn && !viable_on_object(op_fn, src_const)) {
-                    op_fn = nullptr;
+                if (spec && !viable_on_object(spec, src_const)) {
+                    spec = nullptr;
                 }
+                if (spec) op_fn = spec;
+            }
+            if (!op_fn) {
+                // A target the template route cannot spell (a pointer)
+                // keeps the pre-r3 width-only match, filed
+                // specialisations included.
+                op_fn = find_scalar_conversion_op(cls, dst, allow_explicit,
+                                                  src_const);
             }
             if (!op_fn && !allow_explicit) {
                 // #1069 — no NON-explicit operator produces `dst`
@@ -5111,6 +5188,10 @@ private:
     SymbolTable& st_;
     Diagnostics& diag_;
     InstanceRegistry& reg_;
+    // #2124 — the TU path the pipeline's `fold_intrinsics` passes fold
+    // `__builtin_FILE()` against; the late-instantiation funnel folds
+    // the instances it births against the same one.
+    std::string_view input_path_;
     std::unique_ptr<Module> module_;
 
     // c4 — message spellings of `undefined_template_member_head`.

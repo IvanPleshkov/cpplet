@@ -486,7 +486,9 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             // `reference::operator=(bool)` with a class-typed RHS; the
             // RHS class's `operator bool()` has to run or the struct is
             // passed raw and the callee reads its first field.
-            rhs_ir = apply_user_conversion(std::move(rhs_ir), rhs_pt, rhs_n);
+            rhs_ir = apply_user_conversion(
+                std::move(rhs_ir), rhs_pt, rhs_n, ConvInit::Copy, nullptr,
+                target->params[1] ? target->params[1]->ast_back : nullptr);
         }
         // #266 — the mirror direction, and the same one `lower_call_args`
         // already covers at an ordinary argument site (#267 / #516): an
@@ -536,7 +538,9 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             // Same conversion for a free operator's by-value
             // parameters — `q + n` with `operator+(Q, int)` and an
             // `n` whose class has `operator int()`.
-            arg = apply_user_conversion(std::move(arg), pt, arg_n);
+            arg = apply_user_conversion(
+                std::move(arg), pt, arg_n, ConvInit::Copy, nullptr,
+                target->params[i] ? target->params[i]->ast_back : nullptr);
         }
         // #266 — converting-ctor materialisation, as in the member
         // branch above.

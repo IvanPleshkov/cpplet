@@ -1,0 +1,107 @@
+// #2124 r4 — a conversion-function TEMPLATE (`template<class T> operator
+// T()`, #783) converting to an ENUM deduces T = the enum itself
+// ([temp.deduct.conv]/1; clang: `E e = s;` calls `operator E()`). The
+// lowerer read T off the IR type, which for an enum is its underlying
+// integer, so the body ran as `operator int()` / `operator unsigned
+// char()` (a silent wrong value once the body tests T: check 50 on the
+// prefix); round 3 of the fix refused the enum destination loudly. T is
+// now the enum named by the declared destination — a variable, a
+// parameter, a return type, a cast, an alias of the enum, an enum in a
+// namespace or a class, an enum through a template parameter. A
+// concrete `operator int()` beside the template loses an enum
+// destination to it (int -> E is no implicit conversion); a concrete
+// `operator Color()` keeps the tie ([over.match.best]/2.4).
+template<class T> struct tag { static constexpr int v = 0; };
+template<> struct tag<int> { static constexpr int v = 6; };
+template<> struct tag<unsigned char> { static constexpr int v = 11; };
+enum E { E0, E7 = 7, E13 = 13 };
+enum class F { Z, Seven = 7, Thirteen = 13 };
+enum class G : unsigned char { Z, Seven = 7, Thirteen = 13 };
+enum U : long long { U0, U13 = 13 };
+namespace ns { enum N { N0, N13 = 13 }; }
+struct K { enum M { M0, M13 = 13 }; };
+enum Color { Red = 1, Green = 2, Blue = 13 };
+enum class Mode : short { Off, On = 13 };
+template<> struct tag<E> { static constexpr int v = 13; };
+template<> struct tag<F> { static constexpr int v = 13; };
+template<> struct tag<G> { static constexpr int v = 13; };
+template<> struct tag<U> { static constexpr int v = 13; };
+template<> struct tag<ns::N> { static constexpr int v = 13; };
+template<> struct tag<K::M> { static constexpr int v = 13; };
+template<> struct tag<Color> { static constexpr int v = 13; };
+template<> struct tag<Mode> { static constexpr int v = 13; };
+struct S { template<class T> operator T() const { return T(tag<T>::v); } };
+struct SC {
+  operator int() const { return 6; }
+  template<class T> operator T() const { return T(tag<T>::v); }
+};
+struct SE {
+  operator Color() const { return Green; }
+  template<class T> operator T() const { return T(tag<T>::v); }
+};
+struct J {  // the json idiom: `Color c = j;`
+  int v;
+  template<class T> operator T() const { return static_cast<T>(v); }
+};
+int takeE(E e) { return int(e); }
+int takeF(F f) { return int(f); }
+E retE(const S& s) { return s; }
+G retG(const S& s) { return s; }
+using CF = F;
+using FE = int (*)(E);
+template<class En> En conv(const S& s) { En e = s; return e; }
+template<class En> En conv2(const S& s) { return s; }
+template<class T> struct Box {
+  using kind = T;
+  kind k;
+  Box(const S& s) : k(T(0)) { kind q = s; k = q; }
+};
+int main() {
+  S s;
+  E e = s;
+  if (e != E13) return 50;
+  F f = s;
+  if (f != F::Thirteen) return 51;
+  G g = s;
+  if (g != G::Thirteen) return 52;
+  U u = s;
+  if (u != U13) return 53;
+  ns::N n = s;
+  if (n != ns::N13) return 54;
+  K::M m = s;
+  if (m != K::M13) return 55;
+  if (takeE(s) != 13) return 56;
+  if (takeF(s) != 13) return 57;
+  if (retE(s) != E13) return 58;
+  if (retG(s) != G::Thirteen) return 59;
+  CF cf = s;
+  if (cf != F::Thirteen) return 60;
+  E eb{s};
+  if (eb != E13) return 61;
+  switch (static_cast<E>(s)) {
+    case E13: break;
+    default: return 62;
+  }
+  E ec(s);
+  if (ec != E13) return 63;
+  FE fpE = takeE;
+  if (fpE(s) != 13) return 64;
+  int i = s;
+  if (i != 6) return 65;
+  if (conv<Color>(s) != Blue) return 66;
+  if (conv2<Mode>(s) != Mode::On) return 67;
+  SC sc;
+  Color c1 = sc;
+  if (c1 != Blue) return 68;
+  int i1 = sc;
+  if (i1 != 6) return 69;
+  SE se;
+  Color c2 = se;
+  if (c2 != Green) return 70;
+  Box<Mode> b(s);
+  if (b.k != Mode::On) return 71;
+  J j{2};
+  Color jc = j;
+  if (jc != Green) return 72;
+  return 42;
+}

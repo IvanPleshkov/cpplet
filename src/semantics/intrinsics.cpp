@@ -4288,7 +4288,39 @@ void walk(Node& node, SymbolTable& st,
     }
 }
 
+// The registry half of every fold: each non-pruned instance tree at
+// index >= `from`. ONE loop for the pipeline's whole-registry passes
+// (`from == 0`) and the late-instantiation funnel's tail (#2124).
+// Index-based on purpose: a fold that materialises (the
+// `std::meta::substitute` bridge) appends entries this walk must see.
+void fold_registry_entries(SymbolTable& st, std::string_view file_name,
+                           InstanceRegistry& registry,
+                           Diagnostics* diagnostics, std::size_t from,
+                           bool fold_in_defaults, bool* deferred) {
+    const auto& entries = registry.entries();
+    for (std::size_t i = from; i < entries.size(); ++i) {
+        const auto& entry = entries[i];
+        if (!entry || entry->pruned || !entry->tree) continue;
+        walk(*entry->tree, st, file_name, {}, nullptr, &registry,
+             diagnostics, fold_in_defaults, deferred);
+    }
+}
+
 }  // namespace
+
+void fold_intrinsics_in_registry_tail(SymbolTable& st,
+                                      std::string_view file_name,
+                                      InstanceRegistry& registry,
+                                      Diagnostics* diagnostics,
+                                      std::size_t from, bool final_pass) {
+    bool deferred = false;
+    fold_registry_entries(st, file_name, registry, diagnostics, from,
+                          /*fold_in_defaults=*/false, &deferred);
+    if (final_pass && deferred) {
+        fold_registry_entries(st, file_name, registry, diagnostics, from,
+                              /*fold_in_defaults=*/true, nullptr);
+    }
+}
 
 void fold_intrinsics(Node& root, SymbolTable& st,
                      std::string_view file_name,
@@ -4320,13 +4352,8 @@ void fold_intrinsics(Node& root, SymbolTable& st,
     // dependent — get rewritten now that the substitution has
     // replaced T with a concrete type.
     if (registry) {
-        const auto& entries = registry->entries();
-        for (std::size_t i = 0; i < entries.size(); ++i) {
-            const auto& entry = entries[i];
-            if (entry->pruned || !entry->tree) continue;
-            walk(*entry->tree, st, file_name, {}, nullptr, registry,
-                 diagnostics, /*fold_in_defaults=*/false, &deferred);
-        }
+        fold_registry_entries(st, file_name, *registry, diagnostics, 0,
+                              /*fold_in_defaults=*/false, &deferred);
     }
     // Backstop, last pass only: a location-sensitive default that no
     // resolved call site materialised (an uncalled function, a call the
@@ -4337,13 +4364,8 @@ void fold_intrinsics(Node& root, SymbolTable& st,
         walk(root, st, file_name, {}, nullptr, registry, diagnostics,
              /*fold_in_defaults=*/true);
         if (registry) {
-            const auto& entries = registry->entries();
-            for (std::size_t i = 0; i < entries.size(); ++i) {
-                const auto& entry = entries[i];
-                if (entry->pruned || !entry->tree) continue;
-                walk(*entry->tree, st, file_name, {}, nullptr, registry,
-                     diagnostics, /*fold_in_defaults=*/true);
-            }
+            fold_registry_entries(st, file_name, *registry, diagnostics, 0,
+                                  /*fold_in_defaults=*/true, nullptr);
         }
     }
 }

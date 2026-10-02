@@ -6,6 +6,9 @@
 #include "semantics/constraint.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/overload.h"
+#include "semantics/resolver.h"
+#include "semantics/intrinsics.h"
+#include "semantics/fold_constants.h"
 #include <algorithm>
 #include <functional>
 #include <cstdio>
@@ -2472,14 +2475,15 @@ Function* Lowerer::instantiate_member_template_late(
     // must then walk, and the resolve pass' picker can itself
     // instantiate — and THOSE were never drained, so their own
     // nested TemplateIds stayed unmaterialised. Alternate until a
-    // resolve round adds nothing. The resolve half is restricted
+    // round adds nothing (#2124: anywhere in the round, the
+    // pipeline's own test). The resolve half is restricted
     // to the registry TAIL each round so no pre-existing,
     // already-correct pin is re-derived — the same caution the
     // `has_synth_closure` gate above encodes.
     //
     // Bounded like run_pipeline's two resolve fixpoints (#446):
-    // real input settles in one round (the very first resolve adds
-    // nothing), so exhausting the cap means the loop is not
+    // real input settles in two rounds (the second files nothing),
+    // so exhausting the cap means the loop is not
     // converging, and per #446 that is a HARD ERROR rather than a
     // silent hand-off of a half-resolved tree to the lowerer. The
     // cap mirrors `--max-resolve-rounds`' default of 8; it is a
@@ -2492,9 +2496,48 @@ Function* Lowerer::instantiate_member_template_late(
     // loop actually minted anything (see the comment there).
     const std::size_t pre_drain_entries = reg_.entries().size();
     bool converged = false;
+    //
+    // #2124 — and the rest of the round. `run_pipeline`'s residual
+    // loop (compiler.cpp, CB200) gives an instance born in a round
+    // every per-instance pass of that round, in this order: the #1618
+    // declared-type sweep + the object-call request drain, the
+    // instantiation drain, mark dependent names, fold intrinsics, fold
+    // `if constexpr` (#772), resolve, `auto` — and the FINAL segment
+    // folds intrinsics and `if constexpr` once more just before
+    // lowering (#876). The instances born here used to get only the
+    // drain / resolve / `auto` third of that, so a
+    // `std::is_same_v<T, int>` that the primary's variable-template
+    // fold had turned into `__is_same(T, int)` stayed an unresolved
+    // CALL in the substituted body (a trap at run time: "call target
+    // unresolved: __is_same"), both arms of every `if constexpr` were
+    // lowered, and a declared type `decltype(fn(declval<T*>()))`
+    // through an object with a template `operator()` never filed its
+    // `operator()` instance (an untyped Placeholder). The SAME helpers
+    // the pipeline's passes run on their instance half
+    // (`*_in_registry_tail`, which those passes call with `from == 0`;
+    // the sweep's own incremental state), restricted to the tail this
+    // call created, in the pipeline's order — so an instance gets the
+    // same tree whichever phase it was born in (an instance the
+    // resolver already filed is a cache hit above and the tail is
+    // empty: nothing re-runs). The root is never re-walked: the
+    // pipeline finished it.
+    DeclaredTypeSweepState late_sweep;
+    late_sweep.root_done = true;
+    late_sweep.instances_done = pre_inst_entries;
     for (int round = 0; round < kMaxLateInstanceRounds; ++round) {
+        const std::size_t round_start = reg_.entries().size();
+        if (lower_root_) {
+            sweep_declared_type_object_calls(st_, *lower_root_, reg_,
+                                             late_sweep);
+        }
+        drain_object_call_requests(st_, reg_, diag_);
         drain_pending_instances(st_, reg_, diag_);
-        const std::size_t before_resolve = reg_.entries().size();
+        mark_dependent_names_in_registry_tail(st_, reg_, pre_inst_entries);
+        semantics::fold_intrinsics_in_registry_tail(
+            st_, input_path_, reg_, &diag_, pre_inst_entries,
+            /*final_pass=*/false);
+        semantics::evaluate_if_constexpr_in_registry_tail(
+            reg_, &st_, pre_inst_entries);
         resolve_overloads_in_new_instances(st_, reg_, diag_,
                                             walked_upto);
         // #1606 R1 — the third completion step the phase-time path
@@ -2514,10 +2557,25 @@ Function* Lowerer::instantiate_member_template_late(
         // everything below `after_resolve` is resolved; the next
         // round only has to look past it.
         walked_upto = after_resolve;
-        if (after_resolve == before_resolve) {
+        // The pipeline's own fixpoint test (#2124): a round that filed
+        // nothing anywhere — sweep, drain or resolve — and left no
+        // object-call request behind. An entry the drain filed this
+        // round has not been swept yet, so it earns one more round
+        // (a cache hit files nothing and stops at once).
+        if (after_resolve == round_start
+            && !has_object_call_requests(st_)) {
             converged = true;
             break;
         }
+    }
+    if (converged) {
+        // #2124 — the FINAL segment's two instance folds (compiler.cpp
+        // `fold_intrinsics#final`, `evaluate_if_constexpr#final`).
+        semantics::fold_intrinsics_in_registry_tail(
+            st_, input_path_, reg_, &diag_, pre_inst_entries,
+            /*final_pass=*/true);
+        semantics::evaluate_if_constexpr_in_registry_tail(
+            reg_, &st_, pre_inst_entries);
     }
     if (!converged) {
         DiagnosticLocation eloc;
@@ -2728,33 +2786,286 @@ Function* Lowerer::instantiate_member_template_late(
 // parameter to `dst`, and instantiate through the same late route the
 // ctor-template fallback uses. Builtin integral / floating / bool
 // targets only; everything else keeps the old (no-op) answer.
+// #2124 r3 — declared in lower_internal.h.
+int Lowerer::builtin_scalar_identity(const Node& t) {
+    if (t.kind != NodeKind::BuiltinType) return 0;
+    const auto m = t.type_modifiers;
+    const bool u = (m & kTypeModUnsigned) != 0;
+    const bool sg = (m & kTypeModSigned) != 0;
+    const bool sh = (m & kTypeModShort) != 0;
+    const bool lg = (m & kTypeModLong) != 0;
+    const bool ll = (m & kTypeModLongLong) != 0;
+    switch (t.keyword_id) {
+        case KeywordId::Bool:    return 1;
+        case KeywordId::Char:    return u ? 4 : sg ? 3 : 2;
+        case KeywordId::Char8T:  return 5;
+        case KeywordId::Char16T: return 6;
+        case KeywordId::Char32T: return 7;
+        case KeywordId::WCharT:  return 8;
+        case KeywordId::Short:   return u ? 10 : 9;
+        case KeywordId::Long:    return ll ? (u ? 18 : 17) : (u ? 16 : 15);
+        case KeywordId::Int:
+            if (sh) return u ? 10 : 9;
+            if (ll) return u ? 18 : 17;
+            if (lg) return u ? 16 : 15;
+            return u ? 12 : 11;
+        case KeywordId::Float:   return lg ? 21 : 19;
+        case KeywordId::Double:  return lg ? 21 : 20;
+        default:                 return 0;
+    }
+}
+
+const Node* Lowerer::declared_scalar_builtin(const Node* n,
+                                             const TypePtr& dst) {
+    if (!dst) return nullptr;
+    for (int hop = 0; n && hop < 16; ++hop) {
+        switch (n->kind) {
+            case NodeKind::VarDecl:
+            case NodeKind::ParamDecl:
+            case NodeKind::ReferenceType:
+            case NodeKind::ParenExpr:   // `(D)(s)`: a parenthesised type
+                n = n->children.empty() ? nullptr : n->children[0].get();
+                continue;
+            case NodeKind::QualifiedType:
+                n = n->children.empty() ? nullptr : n->children.back().get();
+                continue;
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName: {
+                // The resolver's pin on the name (a QualifiedName's
+                // last component carries it when the node does not).
+                const Declaration* d = n->resolved_decl;
+                if (!d && n->kind == NodeKind::QualifiedName
+                    && !n->children.empty() && n->children.back()) {
+                    d = n->children.back()->resolved_decl;
+                }
+                const Node* ad = d ? d->ast_node : nullptr;
+                if (ad && ad->children.size() >= 2
+                    && ad->kind == NodeKind::UsingAliasDecl) {
+                    n = ad->children[1].get();
+                    continue;
+                }
+                if (ad && ad->children.size() >= 2
+                    && ad->kind == NodeKind::TypedefDecl) {
+                    n = ad->children[0].get();
+                    continue;
+                }
+                // #2124 r4 — an ENUM destination (unscoped or scoped,
+                // with or without a fixed underlying type): T is the
+                // enum itself ([temp.deduct.conv]/1 — clang deduces
+                // T = E for `E e = s;`), so the name IS the answer.
+                if (ad && ad->kind == NodeKind::EnumDecl) {
+                    return lowers_exactly_to(*n, dst) ? n : nullptr;
+                }
+                // No alias pin: the peel `infer_type` uses (lookup,
+                // member-type paths through an instance's scope), then
+                // a `Cls<args>::member` alias reduced by substitution.
+                if (const Node* p = peel_type_alias_chain(n, st_,
+                                                          current_scope_,
+                                                          &reg_);
+                    p && p != n) {
+                    n = p;
+                    continue;
+                }
+                if (n->kind == NodeKind::QualifiedName) {
+                    if (NodePtr r = reduce_member_alias_for_key(*n, st_)) {
+                        n = r.get();
+                        module_->synth_ast_nodes.push_back(std::move(r));
+                        continue;
+                    }
+                }
+                return nullptr;
+            }
+            case NodeKind::TemplateId: {
+                // An alias-template specialisation (`Al<long long>`).
+                NodePtr r = try_reduce_alias_template_id(*n, st_);
+                if (!r) return nullptr;
+                n = r.get();
+                module_->synth_ast_nodes.push_back(std::move(r));
+                continue;
+            }
+            case NodeKind::DecltypeExpr: {
+                // The type `decltype(e)` denotes, by the inference
+                // `lower_type`'s own DecltypeExpr arm asks; the node
+                // lives as long as the module (`synth_ast_nodes`).
+                NodePtr denoted = infer_decltype_type(*n, st_, current_scope_,
+                                                      &reg_);
+                if (!denoted) return nullptr;
+                n = denoted.get();
+                module_->synth_ast_nodes.push_back(std::move(denoted));
+                continue;
+            }
+            case NodeKind::BuiltinType: {
+                if (builtin_scalar_identity(*n) == 0) return nullptr;
+                return lowers_exactly_to(*n, dst) ? n : nullptr;
+            }
+            default:
+                return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+// The IR type stays the authority: a node that does not lower to
+// exactly `dst` (kind, width, sign) is not this destination.
+bool Lowerer::lowers_exactly_to(const Node& type_node, const TypePtr& dst) {
+    TypePtr t = lower_type(type_node);
+    if (!t || !dst || t->kind != dst->kind) return false;
+    if (t->kind == TypeKind::Int
+        && (t->int_.bits != dst->int_.bits
+            || t->int_.sgn != dst->int_.sgn)) {
+        return false;
+    }
+    if (t->kind == TypeKind::Float && t->float_.bits != dst->float_.bits) {
+        return false;
+    }
+    return true;
+}
+
+// #2124 r4 — the EnumDecl a type NAME is pinned to (the node's own pin,
+// or a QualifiedName's last component — `lower_type`'s enum arm reads
+// the same two); null for anything else.
+const Node* Lowerer::enum_named_by(const Node& n) {
+    if (n.kind != NodeKind::NameRef && n.kind != NodeKind::QualifiedName) {
+        return nullptr;
+    }
+    const Declaration* d = n.resolved_decl;
+    if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
+        && n.children.back()) {
+        d = n.children.back()->resolved_decl;
+    }
+    const Node* ad = d ? d->ast_node : nullptr;
+    return ad && ad->kind == NodeKind::EnumDecl ? ad : nullptr;
+}
+
+bool Lowerer::same_declared_scalar(const Node& a, const Node& b) {
+    if (const int ia = builtin_scalar_identity(a)) {
+        return ia == builtin_scalar_identity(b);
+    }
+    const Node* ea = enum_named_by(a);
+    return ea && ea == enum_named_by(b);
+}
+
+bool Lowerer::conversion_yields_exactly(const Function* m,
+                                        const TypePtr& dst,
+                                        const Node* dst_bt) {
+    const TypePtr& rt = m ? m->return_type : TypePtr{};
+    if (!rt || !dst || rt->kind != dst->kind) return false;
+    switch (rt->kind) {
+        case TypeKind::Bool: break;
+        case TypeKind::Int:
+            if (rt->int_.bits != dst->int_.bits
+                || rt->int_.sgn != dst->int_.sgn) {
+                return false;
+            }
+            break;
+        case TypeKind::Float:
+            if (rt->float_.bits != dst->float_.bits) return false;
+            break;
+        default:
+            // Pointers: the width-and-pointee match it always was.
+            return same_scalar_type(rt, dst);
+    }
+    if (!dst_bt) return true;
+    const Node* rbt = declared_scalar_builtin(m->ret_type_ast, rt);
+    if (!rbt) return true;
+    return same_declared_scalar(*rbt, *dst_bt);
+}
+
 Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
-                                                       const Node& loc_src) {
+                                                       const Node& loc_src,
+                                                       const Node* dst_bt) {
     static const bool dbg = std::getenv("CPPLET_DBG_PICK") != nullptr;
     if (dbg) std::fprintf(stderr, "[conv-tmpl] cls=%s ast=%p dst=%d\n",
                           cls ? std::string(cls->name).c_str() : "?", cls ? (const void*)cls->ast_back : nullptr,
                           dst ? (int)dst->kind : -1);
     if (!cls || !cls->ast_back || !dst) return nullptr;
-    NodePtr target = std::make_unique<Node>();
-    target->kind = NodeKind::BuiltinType;
-    target->start_loc = loc_src.start_loc;
-    target->end_loc = loc_src.end_loc;
-    switch (dst->kind) {
-        case TypeKind::Bool: target->keyword_id = KeywordId::Bool; break;
-        case TypeKind::Int:
-            switch (dst->int_.bits) {
-                case 8:  target->keyword_id = KeywordId::Char; break;
-                case 16: target->keyword_id = KeywordId::Short; break;
-                case 32: target->keyword_id = KeywordId::Int; break;
-                case 64: target->keyword_id = KeywordId::Long; break;
-                default: return nullptr;
+    // T, deduced from the destination ([temp.deduct.conv]/1-3: cv and
+    // a reference already peeled by `declared_scalar_builtin`). From
+    // the DECLARED node when the site has one — a copy of the
+    // fundamental type the program wrote, in the parser's own
+    // spelling (`short` / `long` are `int` + a width modifier — #2124:
+    // a bare `Long` keyword filed `operator T<long>` beside the
+    // resolver's `operator T<long int>` and folded `is_same_v<T,
+    // long>` to false); an ENUM destination names the enum itself
+    // (T = E, as clang deduces). Without a node (#2124 r4 — a route
+    // that reaches none; the indirect calls reach one through
+    // `indirect_callee_param_decl`), T is the pre-r3 reading of the IR
+    // type: `bool`, `char` / `unsigned char`, `short`, `int`, `long`,
+    // `float`, `double`, `long double`, with the destination's sign.
+    // Where ONE fundamental type lowers to that IR type it is exact;
+    // where several share it (`long` / `long long`, `char` / `signed
+    // char`, `int` / `wchar_t`, `unsigned` / `char32_t`, …) it names
+    // the commonest and stays #2131's residue — the identity is not in
+    // the IR type, and refusing here rejected valid programs the
+    // prefix ran right (round 3's REJECT: every indirect call at an
+    // `int` / `long` parameter). Built only once a conversion template
+    // is found below.
+    auto make_target = [&]() -> NodePtr {
+        if (dst_bt) {
+            NodePtr t = deep_copy(*dst_bt);
+            // One spelling per type: `short` / `long` as `int` + the
+            // width modifier, `signed int` as `int` (an enum name is
+            // copied as written).
+            if (t->kind == NodeKind::BuiltinType) {
+                if (t->keyword_id == KeywordId::Short) {
+                    t->keyword_id = KeywordId::Int;
+                    t->type_modifiers |= kTypeModShort;
+                } else if (t->keyword_id == KeywordId::Long) {
+                    t->keyword_id = KeywordId::Int;
+                    if (!(t->type_modifiers & kTypeModLongLong)) {
+                        t->type_modifiers |= kTypeModLong;
+                    }
+                }
+                if (t->keyword_id == KeywordId::Int) {
+                    t->type_modifiers &=
+                        static_cast<std::uint8_t>(~kTypeModSigned);
+                }
             }
-            if (!dst->int_.sgn) target->type_modifiers |= kTypeModUnsigned;
-            break;
-        case TypeKind::Float:
-            target->keyword_id = dst->float_.bits == 32 ? KeywordId::Float
-                                                        : KeywordId::Double;
-            break;
+            t->start_loc = loc_src.start_loc;
+            t->end_loc = loc_src.end_loc;
+            return t;
+        }
+        NodePtr target = std::make_unique<Node>();
+        target->kind = NodeKind::BuiltinType;
+        target->start_loc = loc_src.start_loc;
+        target->end_loc = loc_src.end_loc;
+        switch (dst->kind) {
+            case TypeKind::Bool: target->keyword_id = KeywordId::Bool; break;
+            case TypeKind::Int:
+                switch (dst->int_.bits) {
+                    case 8:  target->keyword_id = KeywordId::Char; break;
+                    case 16:
+                        target->keyword_id = KeywordId::Int;
+                        target->type_modifiers |= kTypeModShort;
+                        break;
+                    case 32: target->keyword_id = KeywordId::Int; break;
+                    case 64:
+                        target->keyword_id = KeywordId::Int;
+                        target->type_modifiers |= kTypeModLong;
+                        break;
+                    default: return nullptr;
+                }
+                if (!dst->int_.sgn) {
+                    target->type_modifiers |= kTypeModUnsigned;
+                }
+                break;
+            case TypeKind::Float:
+                switch (dst->float_.bits) {
+                    case 32: target->keyword_id = KeywordId::Float; break;
+                    case 64: target->keyword_id = KeywordId::Double; break;
+                    case 128:
+                        target->keyword_id = KeywordId::Double;
+                        target->type_modifiers |= kTypeModLong;
+                        break;
+                    default: return nullptr;
+                }
+                break;
+            default: return nullptr;
+        }
+        return target;
+    };
+    switch (dst->kind) {
+        case TypeKind::Bool: case TypeKind::Int: case TypeKind::Float: break;
         default: return nullptr;
     }
     const Node* class_body = nullptr;
@@ -2815,6 +3126,8 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         const std::string_view tparam =
             member->children[0]->children[0]->children[0]->text;
         if (conv_target != tparam) continue;
+        NodePtr target = make_target();
+        if (!target) return nullptr;
         mark_dependent_names(st_, const_cast<Node&>(*member));
         SubstitutionMap mapping;
         mapping[tparam] = target.get();
