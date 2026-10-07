@@ -1,0 +1,48 @@
+// #2058 round 4 (G1): a member class template named THROUGH a class-template
+// instance (`O<int>::tr<int>`, `D::tr<int>` with `D : O<int>`,
+// `n::O2<char>::tr<int>`, `D2<P>::tr<int>`) reaches the NTTP pick with NO pin
+// on `tr`. A namespace-scope `a::tr` declared first owns the bare name in the
+// fold's first-wins maps, so evaluating the argument read `a::tr<int>::value`
+// (true) and picked `K<true>`. The pick must never decide on such a guess:
+// an unpinned head whose bare name names several class templates is not read
+// by the evaluation, and the pick answers as before #2058 (the primary here,
+// which is right because every member `tr` below says false).
+// The alias-template route (`OA<int>::al<int>` beside `a::al`) is the same.
+// Prefix: 42 (it never evaluated); round 3: 50.
+template<bool B> struct K { static constexpr int v = 1; };
+template<> struct K<true> { static constexpr int v = 4; };
+template<bool B> struct K2 { static constexpr int w = 7; };
+template<> struct K2<true> { static constexpr int w = 9; };
+template<int N> struct KN { static constexpr int v = 1; };
+template<> struct KN<7> { static constexpr int v = 4; };
+namespace a {
+  template<class T> struct tr { static constexpr bool value = true; static constexpr bool val = true; };
+}
+template<class T> struct sz { static constexpr int n = 7; };
+template<class U> struct O {
+  template<class T> struct tr { static constexpr bool value = false; static constexpr bool val = false; };
+  template<class T> struct sz { static constexpr int n = 3; };
+};
+struct P { template<class T> struct tr { static constexpr bool val = false; }; };
+struct D : O<int> {};
+template<class X> struct D2 : X {};
+template<class T> struct no { static constexpr bool value = false; };
+template<class T> struct yes { static constexpr bool value = true; };
+namespace a { template<class T> using al = yes<T>; }
+template<class U> struct OA { template<class T> using al = no<T>; };
+namespace n {
+  template<class U> struct O2 { template<class T> struct tr { static constexpr bool val = false; }; };
+}
+int main() {
+  if (K<O<int>::tr<int>::value>::v != 1) return 50;            // `::value` route
+  if (K<O<int>::tr<int>::val>::v != 1) return 51;              // generic member route
+  if (K<D::tr<int>::val>::v != 1) return 52;                   // through a base
+  if (K<n::O2<char>::tr<int>::val>::v != 1) return 53;         // a namespace's class template
+  if (K<D2<P>::tr<int>::val>::v != 1) return 54;               // a dependent base, a plain class
+  if (K<O<int>::tr<long>::val>::v + K<O<char>::tr<int>::val>::v != 2) return 55;   // two instances
+  if (KN<O<int>::sz<int>::n>::v != 1) return 56;               // an int NTTP beside a global `sz`
+  // the enclosing pick must not decide on its nested pick's guess either
+  if (K2<K<O<int>::tr<int>::value>::v == 4>::w != 7) return 57;
+  if (K<OA<int>::al<int>::value>::v != 1) return 58;            // a member ALIAS template
+  return 42;
+}

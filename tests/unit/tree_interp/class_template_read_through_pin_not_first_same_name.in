@@ -1,0 +1,54 @@
+#include <type_traits>
+// #2058 round 3 (G1): a user class template named like a std one (or like
+// another namespace's), in EVERY read route of fold_variable_templates —
+// `::value`, `::type`, an alias template, a member through a base, a nested
+// namespace, a using-directive, a global twin — reads the template the use's
+// PIN names (`class_template_for_use`), not the first same-named one.
+// Prefix: 51 (`my::conditional<...>::type` read as std's); round 2: 50.
+template<bool B> struct K { static constexpr int v = 1; };
+template<> struct K<true> { static constexpr int v = 4; };
+template<class T> struct is_integral { static constexpr bool value = false; };   // a GLOBAL twin
+namespace my {
+  template<class T> struct is_integral { static constexpr bool value = false; };
+  template<bool B, class T, class F> struct conditional { using type = F; };
+  template<bool B, class T, class F> using conditional_t = typename conditional<B, T, F>::type;
+  template<class T> using int_alias = is_integral<T>;
+  template<class T> struct is_signed : std::false_type {};          // a value through a base
+  inline int value_route() { return K<is_integral<int>::value>::v; }
+  inline int type_route() { return sizeof(conditional<true, char, double>::type); }
+  inline int alias_route() { return sizeof(conditional_t<true, char, double>); }
+  inline int alias_over_it() { return K<int_alias<int>::value>::v; }
+  inline int base_route() { return K<is_signed<int>::value>::v; }
+  namespace inner {
+    template<class T> struct is_integral { static constexpr bool value = false; };
+    inline int nested() { return K<is_integral<long>::value>::v; }
+  }
+}
+namespace u {
+  using namespace std;
+  template<class T> struct is_integral { static constexpr bool value = false; };
+  inline int with_directive() { return K<is_integral<int>::value>::v; }
+}
+int global_twin() { return K<is_integral<int>::value>::v; }
+// round 4: a MEMBER class template named through a class-template instance —
+// its head carries no pin, so std's first-wins `is_integral` must not be read.
+// Round 3: 62.
+template<class U> struct O { template<class T> struct is_integral { static constexpr bool value = false; }; };
+struct DO : O<int> {};
+int main() {
+  if (my::value_route() != 1) return 50;
+  if (my::type_route() != 8) return 51;
+  if (my::alias_route() != 8) return 52;
+  if (my::alias_over_it() != 1) return 53;
+  if (my::base_route() != 1) return 54;
+  if (my::inner::nested() != 1) return 55;
+  if (u::with_directive() != 1) return 56;
+  if (global_twin() != 1) return 57;
+  if (K<std::is_integral<int>::value>::v != 4) return 58;   // std's own still read
+  if (K<std::is_signed<int>::value>::v != 4) return 59;
+  if (sizeof(std::conditional_t<true, char, double>) != 1) return 60;
+  if (K<::is_integral<int>::value>::v != 1) return 61;
+  if (K<O<int>::is_integral<int>::value>::v != 1) return 62;
+  if (K<DO::is_integral<long>::value>::v != 1) return 63;
+  return 42;
+}

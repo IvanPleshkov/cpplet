@@ -844,6 +844,25 @@ FoldedValue cast_to_builtin(const Node* t, const FoldedValue& v) {
     return int_of(narrow_to_builtin(raw, *t), promoted_ity(*t));
 }
 
+// #2058 — the EnumDecl a cast's target type names (cv peeled; a name
+// pinned to the enumeration, or a qualified name whose last component
+// is); null for anything else.
+const Node* enum_decl_of_type(const Node* t) {
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t) return nullptr;
+    const Declaration* d = t->resolved_decl;
+    if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
+        && t->children.back()) {
+        d = t->children.back()->resolved_decl;
+    }
+    if (!d || !d->ast_node || d->ast_node->kind != NodeKind::EnumDecl) {
+        return nullptr;
+    }
+    return d->ast_node;
+}
+
 // Well-formed code never nests constant initializers this deep.
 constexpr int kMaxNameFoldDepth = 32;
 
@@ -978,8 +997,24 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 || !expr.children[1]) {
                 return {};
             }
-            return cast_to_builtin(expr.children[0].get(),
-                                   eval(*expr.children[1], depth, ctx));
+            const FoldedValue operand = eval(*expr.children[1], depth, ctx);
+            const FoldedValue r = cast_to_builtin(expr.children[0].get(),
+                                                  operand);
+            if (r.kind != FoldedValue::None || ctx.leg != EnumLeg::Any) {
+                return r;
+            }
+            // #2058 — a cast to an ENUMERATION ([expr.static.cast]/10):
+            // the operand converted to the enum's underlying type. A
+            // VALUE question only (`EnumLeg::Any`, `nttp_value`): the
+            // KEY leg keeps `(E)4` as written, exactly as it keeps a
+            // namespace-scope enumerator (#1040 — see `EnumLeg`).
+            if (const Node* ed = enum_decl_of_type(expr.children[0].get())) {
+                NodePtr storage;
+                if (const Node* ut = enum_underlying_type(*ed, storage)) {
+                    return cast_to_builtin(ut, operand);
+                }
+            }
+            return r;
         }
         case NodeKind::CallExpr: {
             // #1833 — a scalar FUNCTIONAL cast `T(x)` / `T{x}` / `T()`
@@ -1195,6 +1230,117 @@ NodePtr try_fold_constant(const Node& expr) {
     }
     if (v.kind == FoldedValue::Bool) return make_bool_lit(v.bool_val, expr);
     return nullptr;
+}
+
+std::optional<std::int64_t> nttp_value(const Node& arg) {
+    EvalCtx ctx;
+    ctx.leg = EnumLeg::Any;
+    const FoldedValue v = eval(arg, 0, ctx);
+    if (v.kind == FoldedValue::Int) return v.int_val;
+    if (v.kind == FoldedValue::Bool) return v.bool_val ? 1 : 0;
+    return std::nullopt;
+}
+
+NttpIdentity nttp_identity_of_param(const Node& param) {
+    if (param.kind != NodeKind::TemplateNonTypeParam
+        || param.children.empty() || !param.children[0]) {
+        return NttpIdentity::Structural;
+    }
+    const Node* t = param.children[0].get();
+    for (int hop = 0; t && hop < kArgReductionBackstop; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (!t) break;
+        if (t->kind == NodeKind::BuiltinType) {
+            switch (t->keyword_id) {
+                case KeywordId::Auto:
+                    return NttpIdentity::TypedValue;
+                case KeywordId::Bool:
+                case KeywordId::Char:
+                case KeywordId::Char8T:
+                case KeywordId::Char16T:
+                case KeywordId::Char32T:
+                case KeywordId::WCharT:
+                case KeywordId::Short:
+                case KeywordId::Int:
+                case KeywordId::Long:
+                    return NttpIdentity::Value;
+                default:
+                    return NttpIdentity::Structural;
+            }
+        }
+        if (t->kind == NodeKind::ConstrainedAutoType) {
+            return NttpIdentity::TypedValue;
+        }
+        if (t->kind == NodeKind::DecltypeExpr) {
+            // `decltype(auto)` is a placeholder; any other decltype is
+            // not classified here.
+            const Node* in = t->children.empty() ? nullptr
+                                                 : t->children[0].get();
+            return (in && in->kind == NodeKind::BuiltinType
+                    && in->keyword_id == KeywordId::Auto)
+                       ? NttpIdentity::TypedValue
+                       : NttpIdentity::Structural;
+        }
+        if (t->is_dependent) return NttpIdentity::Structural;
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
+            && t->children.back()) {
+            d = t->children.back()->resolved_decl;
+        }
+        if (!d || !d->ast_node) return NttpIdentity::Structural;
+        if (d->ast_node->kind == NodeKind::EnumDecl) {
+            return NttpIdentity::Value;
+        }
+        t = ast_helpers::alias_target_of(*d->ast_node);   // typedef / using
+    }
+    return NttpIdentity::Structural;
+}
+
+std::optional<NttpLiteralType> nttp_literal_type(const Node& arg) {
+    switch (arg.kind) {
+        case NodeKind::BoolLit:
+            return NttpLiteralType{1, 0};
+        case NodeKind::CharLit:
+            // The prefix (`L`, `u8`, `u`, `U`) lives in `keyword_id`
+            // (see `char_lit_element_shape`); a plain literal is `char`.
+            return NttpLiteralType{
+                2, static_cast<std::uint32_t>(arg.keyword_id)};
+        case NodeKind::IntegerLit: {
+            if (!arg.ud_suffix.empty() || arg.int_value < 0) {
+                return std::nullopt;
+            }
+            const std::uint8_t mods = arg.type_modifiers
+                & (kTypeModUnsigned | kTypeModLong | kTypeModLongLong);
+            // Only where the suffix alone decides the type: an
+            // unsuffixed literal past `int` (or a `u` one past
+            // `unsigned`) takes the next candidate type, which also
+            // depends on its base — not modelled, so not answered.
+            if ((mods & (kTypeModLong | kTypeModLongLong)) == 0) {
+                const std::int64_t cap = (mods & kTypeModUnsigned)
+                    ? std::int64_t{std::numeric_limits<std::uint32_t>::max()}
+                    : std::int64_t{std::numeric_limits<std::int32_t>::max()};
+                if (arg.int_value > cap) return std::nullopt;
+            }
+            return NttpLiteralType{3, mods};
+        }
+        case NodeKind::UnaryOp:
+            // `-1`: the operand's type (an integer literal is already
+            // at least `int`, so no promotion changes it).
+            if ((arg.punct_id == PunctuatorId::Minus
+                 || arg.punct_id == PunctuatorId::Plus)
+                && !arg.children.empty() && arg.children[0]
+                && arg.children[0]->kind == NodeKind::IntegerLit) {
+                return nttp_literal_type(*arg.children[0]);
+            }
+            return std::nullopt;
+        case NodeKind::ParenExpr:
+            if (!arg.children.empty() && arg.children[0]) {
+                return nttp_literal_type(*arg.children[0]);
+            }
+            return std::nullopt;
+        default:
+            return std::nullopt;
+    }
 }
 
 bool is_template_arg_literal(const Node& arg) {
@@ -1644,6 +1790,96 @@ void fold_noexcept_operator(Node& n) {
     fold_noexcept_operator_rec(n, index);
 }
 
+namespace {
+// #2058 (round 2, N1) — [temp.arg.nontype]/2 + [temp.type]/1.3: a
+// non-type argument IS the value of the parameter's type it converts
+// to, so `K<false>` and `K<0>` name ONE specialisation of `template<int
+// N> struct K` — and must name one REGISTRY KEY, or each gets its own
+// statics (`K<false>::c = 7; K<0>::c` read 0) and its own type. The
+// key speller spells a literal as written (`false` vs `0`; a CharLit
+// is already spelled by its value, #1228), so the boolean / integer
+// mismatch is converted HERE, in the template-id itself, where every
+// key path (the use-site speller and the instantiator's mapping) reads
+// it: a BoolLit for a non-bool integral parameter becomes the
+// IntegerLit 0 / 1 of that type, an IntegerLit 0 / 1 for a `bool`
+// parameter the BoolLit. Only a CLASS template pinned at the head,
+// only a parameter whose declared type is a fixed builtin (cv /
+// typedef / alias peeled — `nttp_param_builtin`), only positions before
+// any pack; an `auto` parameter keeps `true` and `1` apart (they are
+// different arguments there).
+void convert_bool_int_nttp_args(Node& tid) {
+    if (tid.children.size() < 2 || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return;
+    }
+    const Node* h = tid.children[0].get();
+    const Declaration* d = h->resolved_decl;
+    if (!d && h->kind == NodeKind::QualifiedName && !h->children.empty()
+        && h->children.back()) {
+        d = h->children.back()->resolved_decl;
+    }
+    if (!d || !d->template_decl_node || !d->ast_node
+        || d->ast_node->kind != NodeKind::ClassDecl) {
+        return;
+    }
+    const Node& td = *d->template_decl_node;
+    if (td.kind != NodeKind::TemplateDecl || td.children.empty()
+        || !td.children[0]
+        || td.children[0]->kind != NodeKind::TemplateParamList) {
+        return;
+    }
+    const Node& params = *td.children[0];
+    Node& args = *tid.children[1];
+    const std::size_t n = std::min(params.children.size(),
+                                   args.children.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const Node* p = params.children[i].get();
+        if (!p || p->is_pack) break;
+        if (p->kind != NodeKind::TemplateNonTypeParam || p->children.empty()
+            || !p->children[0] || !args.children[i]) {
+            continue;
+        }
+        const Node* t = nttp_param_builtin(*p->children[0]);
+        if (!t) continue;
+        Node& a = *args.children[i];
+        if (t->keyword_id == KeywordId::Bool) {
+            if (a.kind == NodeKind::IntegerLit && a.ud_suffix.empty()
+                && (a.int_value == 0 || a.int_value == 1)) {
+                auto b = std::make_unique<Node>();
+                b->kind = NodeKind::BoolLit;
+                b->keyword_id = a.int_value ? KeywordId::True
+                                            : KeywordId::False;
+                b->int_value = a.int_value;
+                b->start_loc = a.start_loc;
+                b->end_loc = a.end_loc;
+                args.children[i] = std::move(b);
+            }
+            continue;
+        }
+        switch (t->keyword_id) {
+            case KeywordId::Short:
+            case KeywordId::Int:
+            case KeywordId::Long:
+                break;
+            default:
+                continue;   // character types / floating: not converted
+        }
+        if (a.kind != NodeKind::BoolLit) continue;
+        const bool on = a.keyword_id == KeywordId::True || a.int_value != 0;
+        NodePtr lit = make_int_lit(on ? 1 : 0, a);
+        stamp_literal_as_type(*lit, *p->children[0]);
+        args.children[i] = std::move(lit);
+    }
+}
+}  // namespace
+
+void convert_bool_int_nttp_args_in(Node& n) {
+    if (n.kind == NodeKind::TemplateId) convert_bool_int_nttp_args(n);
+    for (auto& c : n.children) {
+        if (c) convert_bool_int_nttp_args_in(*c);
+    }
+}
+
 void fold_template_arg_constants(Node& n) {
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
@@ -1656,6 +1892,11 @@ void fold_template_arg_constants(Node& n) {
     for (auto& c : n.children) {
         if (c) fold_template_arg_constants(*c);
     }
+    // #2058 N1 — AFTER the arguments are folded (post-order): `Raw<(bool)7>`
+    // folds to `Raw<true>` above and is converted to `Raw<1>` here, in the
+    // same pass, so no request ever sees the intermediate spelling (a
+    // request filed between two passes would key a second instance).
+    if (n.kind == NodeKind::TemplateId) convert_bool_int_nttp_args(n);
 }
 
 namespace {

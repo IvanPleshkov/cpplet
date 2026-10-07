@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <deque>
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -942,7 +943,8 @@ bool try_match_spec_list(SymbolTable& st,
                          const Declaration& spec,
                          const std::vector<const Node*>& args,
                          const std::vector<const Node*>& requested_args,
-                         SpecMatch& out) {
+                         SpecMatch& out,
+                         const Node* primary_params) {
     auto spec_tp = spec_type_params(spec);
     // c6-r2 (#1657) — the spec's template-template parameters, for the
     // ttp arm's [temp.arg.template]/3 fit check (deduce.h).
@@ -1206,7 +1208,59 @@ bool try_match_spec_list(SymbolTable& st,
         }
         return nullptr;
     };
+    // #2058 — the PRIMARY's parameter at the position being matched
+    // (set by the position loops below; null when unknown).
+    const Node* cur_param = nullptr;
+    // Set by `match_once` when the VALUE rule decided the position:
+    // the reduction retries in `match_at` cannot change a value, and a
+    // literal's reduction drops its TYPE (`0L` comes back as `0`).
+    bool value_decided = false;
+    auto param_at = [&](std::size_t j) -> const Node* {
+        if (!primary_params || primary_params->children.empty()) {
+            return nullptr;
+        }
+        const std::size_t n = primary_params->children.size();
+        if (j < n) return primary_params->children[j].get();
+        const Node* last = primary_params->children[n - 1].get();
+        return (last && last->is_pack) ? last : nullptr;
+    };
     auto match_once = [&](const Node& pattern, const Node& arg) -> bool {
+        // #2058 — a non-type argument is a converted constant
+        // expression of the PARAMETER's type ([temp.arg.nontype]/2),
+        // and two of them are the same argument when they have the same
+        // type and the same value ([temp.type]/1.3). For a parameter of
+        // a fixed integral or enumeration type the conversion makes the
+        // types equal, so the VALUES decide: for `template<int N>` the
+        // argument `false` (what `narrow<double, double>::value` folds
+        // to) IS `K<0>`, and for `template<E e>` `(E)4` IS `X<E::b>`.
+        // For a placeholder parameter (`template<auto V>`) the TYPES
+        // must agree as well — `Q<true>` is not `Q<1>`, `Q<'a'>` is not
+        // `Q<97>`, `Ap<0L>` is not `Ap<0>`. Any other parameter (or an
+        // argument whose type is not certain) keeps the structural
+        // compare below.
+        value_decided = false;
+        const semantics::NttpIdentity ident =
+            cur_param ? semantics::nttp_identity_of_param(*cur_param)
+                      : semantics::NttpIdentity::Structural;
+        if (ident == semantics::NttpIdentity::Value) {
+            if (const auto pv = semantics::nttp_value(pattern)) {
+                if (const auto av = semantics::nttp_value(arg)) {
+                    value_decided = true;
+                    return *pv == *av;
+                }
+            }
+        } else if (ident == semantics::NttpIdentity::TypedValue) {
+            const auto pt = semantics::nttp_literal_type(pattern);
+            const auto at = semantics::nttp_literal_type(arg);
+            if (pt && at) {
+                value_decided = true;
+                if (!(*pt == *at)) return false;
+                const auto pv = semantics::nttp_value(pattern);
+                const auto av = semantics::nttp_value(arg);
+                if (pv && av) return *pv == *av;
+                value_decided = false;
+            }
+        }
         if (spec_tp.empty()) {
             // Explicit spec — literal equality.
             if (types_equal(pattern, arg)) return true;
@@ -1233,6 +1287,7 @@ bool try_match_spec_list(SymbolTable& st,
     };
     auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
         if (match_once(pattern, arg)) return true;
+        if (value_decided) return false;   // #2058 — see `value_decided`
         if (g_dbg_spec) {
             std::fprintf(stderr, "spec-match: direct miss pattern kind=%d arg kind=%d\n",
                          (int)pattern.kind, (int)arg.kind);
@@ -1292,16 +1347,19 @@ bool try_match_spec_list(SymbolTable& st,
 
     // Head positions.
     for (std::size_t i = 0; i < head_count; ++i) {
+        cur_param = param_at(i);
         if (!match_at(*args[i], *requested_args[i])) return false;
     }
     // Tail positions.
     if (tail_count > 0) {
         const std::size_t tail_base = requested_args.size() - tail_count;
         for (std::size_t k = 0; k < tail_count; ++k) {
+            cur_param = param_at(tail_base + k);
             if (!match_at(*args[pack_pos + 1 + k],
                           *requested_args[tail_base + k])) return false;
         }
     }
+    cur_param = nullptr;
     // Pack position: collect middle args into the spec's pack mapping.
     if (pack_pos != SIZE_MAX) {
         const std::string_view spec_pack_name =
@@ -1510,10 +1568,18 @@ bool try_match_spec(SymbolTable& st,
     if (spec.specialization_args->kind != NodeKind::TemplateArgList) {
         return false;
     }
+    const Node* primary_params = nullptr;
+    if (primary.template_decl_node
+        && !primary.template_decl_node->children.empty()
+        && primary.template_decl_node->children[0]
+        && primary.template_decl_node->children[0]->kind
+               == NodeKind::TemplateParamList) {
+        primary_params = primary.template_decl_node->children[0].get();
+    }
     if (try_match_spec_list(
             st, spec,
             completed_spec_args(primary, spec, requested_args.size()),
-            requested_args, out)) {
+            requested_args, out, primary_params)) {
         return true;
     }
     std::vector<NodePtr> storage;
@@ -1521,7 +1587,8 @@ bool try_match_spec(SymbolTable& st,
         primary, spec, requested_args.size(), storage);
     if (storage.empty()) return false;
     SpecMatch retry;
-    if (!try_match_spec_list(st, spec, full, requested_args, retry)) {
+    if (!try_match_spec_list(st, spec, full, requested_args, retry,
+                             primary_params)) {
         return false;
     }
     for (NodePtr& n : storage) retry.mapping_storage.push_back(std::move(n));

@@ -1,0 +1,41 @@
+// #2058 round 3 — the NTTP pick evaluates its argument first, so the
+// argument's own `Tr<int>::value` must be read from the template the
+// use DENOTES (its pin), not the first same-named one; and a chain
+// deeper than the fold's budget collapses linearly. No std.
+template<bool B> struct K { static constexpr int v = 1; };
+template<> struct K<true> { static constexpr int v = 4; };
+// G1: `a::tr` (true) is declared first; `b`'s own `tr` (false) is meant.
+namespace a { template<class T> struct tr { static constexpr bool value = true; }; }
+namespace b {
+  template<class T> struct tr { static constexpr bool value = false; };
+  inline int f() { return K<tr<int>::value>::v; }
+}
+// G1: a global trait and a namespace twin named alike, each read where
+// it is the one ordinary lookup finds — the one declared SECOND.
+template<class T> struct gtr { static constexpr bool value = true; };
+namespace c {
+  template<class T> struct gtr { static constexpr bool value = false; };
+  inline int f() { return K<gtr<int>::value>::v; }
+}
+namespace d { template<class T> struct htr { static constexpr bool value = true; }; }
+template<class T> struct htr { static constexpr bool value = false; };
+inline int g() { return K<htr<int>::value>::v; }
+// G2: `L<N>::v = K2<L<N-1>::v>::v`, 48 and 44 levels — past the fold's
+// per-slot budget (2 retries per level). The round-2 patch unrolled it
+// into a `K2<K2<…>::v>::v` tower: 44 levels took seconds, 48 minutes.
+template<int N> struct K2 { static constexpr int v = N; };
+template<> struct K2<1000> { static constexpr int v = 0; };
+template<int N> struct L { static constexpr int v = K2<L<N - 1>::v>::v; };
+template<> struct L<0> { static constexpr int v = 3; };
+constexpr int three() { return 3; }
+template<int N> struct M { static constexpr int v = K2<M<N - 1>::v>::v; };
+template<> struct M<0> { static constexpr int v = three(); };
+int main() {
+    if (b::f() != 1) return 50;
+    if (c::f() != 1) return 51;
+    if (g() != 1) return 52;
+    if (L<48>::v != 3) return 53;
+    if (L<44>::v != 3) return 54;
+    if (M<24>::v != 3) return 55;
+    return 42;
+}

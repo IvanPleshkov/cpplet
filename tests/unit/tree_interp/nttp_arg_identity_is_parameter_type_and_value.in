@@ -1,0 +1,72 @@
+// #2058 round 2 — a non-type argument's identity is the parameter's
+// TYPE plus the value ([temp.type]/1.3), and the evaluate-first pick
+// stays linear. No std.
+// F1: `template<auto V>` keeps each argument's own type.
+template<auto V> struct Q { static constexpr int v = 0; };
+template<> struct Q<true> { static constexpr int v = 1; };
+template<> struct Q<'a'> { static constexpr int v = 2; };
+template<> struct Q<1u> { static constexpr int v = 3; };
+template<auto V> struct Qs { int a[1]; };
+template<> struct Qs<true> { int a[4]; };
+template<auto P> struct Ap { static constexpr int v = 0; };
+template<> struct Ap<0> { static constexpr int v = 5; };
+template<> struct Ap<'\0'> { static constexpr int v = 6; };
+// ... while a fixed `int` / `bool` parameter converts: K<false> IS K<0>.
+template<int N> struct K { static constexpr int v = 1; static inline int c = 0; };
+template<> struct K<0> { static constexpr int v = 4; static inline int c = 0; };
+template<int N> struct Kc { static inline int c = 0; };
+template<bool B> struct Bk { static inline int c = 0; };
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+// F3: constant members however the declaration spells `const`.
+template<class T> struct S2 { const static int n = 5; };
+using cint = const int;
+typedef const int tcint;
+template<class T> struct S4 { static cint n = 6; };
+template<class T> struct S5 { static tcint n = 0; };
+template<class T> struct S6 { const inline static int n = 0; };
+// F4: the same template name in two namespaces, members out of line.
+namespace na { template<class T> struct S { static const int v; };
+               template<class T> const int S<T>::v = 1; }
+namespace nb { template<class T> struct S { static const int v; };
+               template<class T> const int S<T>::v = 0; }
+namespace ia { template<class T> struct I { static constexpr int v = 1; }; }
+namespace ib { template<class T> struct I { static constexpr int v = 0; }; }
+// F2: a 24-deep chain ending in a constexpr call (never a value in the
+// fold) and a member needing itself — both must finish at once.
+constexpr int f() { return 3; }
+template<int N> struct Kk { static constexpr int v = N; };
+template<> struct Kk<1000> { static constexpr int v = 0; };
+template<int N> struct L { static constexpr int v = Kk<L<N - 1>::v>::v; };
+template<> struct L<0> { static constexpr int v = f(); };
+int main() {
+    if (Q<1>::v != 0) return 50;
+    if (Q<true>::v != 1) return 51;
+    if (Q<97>::v != 0) return 52;
+    if (Q<'a'>::v != 2) return 53;
+    if (Q<1u>::v != 3) return 54;
+    Qs<1> qs;
+    if (sizeof(qs) != 4) return 55;
+    if (Ap<0>::v != 5) return 56;
+    if (Ap<'\0'>::v != 6) return 57;
+    if (Ap<0L>::v != 0) return 58;
+    if (Ap<false>::v != 0) return 59;
+    if (K<false>::v != 4) return 60;
+    Kc<false>::c = 7;
+    if (Kc<0>::c != 7) return 61;
+    Bk<1>::c = 9;
+    if (Bk<true>::c != 9) return 62;
+    if (!same<Kc<false>, Kc<0>>::v) return 63;
+    if (!same<Bk<true>, Bk<1>>::v) return 64;
+    if (K<S2<int>::n>::v != 1) return 65;
+    if (K<S4<int>::n>::v != 1) return 66;
+    if (K<S5<int>::n>::v != 4) return 67;
+    if (K<S6<int>::n>::v != 4) return 68;
+    int x = nb::S<int>::v;
+    if (x != 0) return 69;
+    if (K<nb::S<int>::v>::v != 4) return 70;
+    if (K<na::S<int>::v>::v != 1) return 71;
+    if (K<ib::I<int>::v>::v != 4) return 72;
+    if (L<24>::v != 3) return 73;
+    return 42;
+}

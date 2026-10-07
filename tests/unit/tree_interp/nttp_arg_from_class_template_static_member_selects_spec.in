@@ -1,0 +1,113 @@
+// #2058 — a non-type template argument that names a member of a
+// class-template SPECIALISATION (`narrow<double, double>::value`) takes
+// part in the specialisation pick: it is evaluated first (the variable-
+// template fold folds the slot's own arguments before the slot), and a
+// non-type argument is compared by VALUE ([temp.type]/1.3), so `false`
+// selects `K<0>` for `template<int N>` and `(E)4` selects `X<E::b>`.
+// Before: the slot was matched against the specialisations as written,
+// nothing matched, and the PRIMARY was taken silently.
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+template<class D, class S> struct narrow { static constexpr bool value = sizeof(D) < sizeof(S); };
+template<class D, class S> struct lit_false { static constexpr bool value = false; };
+template<int I> struct nofun { char c[16]; };
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<int N> struct K { static constexpr int v = 1; };
+template<> struct K<0> { static constexpr int v = 4; };
+template<> struct K<4> { static constexpr int v = 5; };
+template<bool B> struct bc { static constexpr bool value = B; };
+template<class D, class S> struct narrow_b : bc<(sizeof(D) < sizeof(S))> {};
+template<bool B, class T> struct onT { using type = char; };
+template<class T> struct onT<true, T> { using type = T; };
+template<class T> struct isptr { static constexpr bool value = false; };
+template<class T> struct isptr<T*> { static constexpr bool value = true; };
+template<class A, class B> struct both { static constexpr bool value = same<A, B>::v && !narrow<A, B>::value; };
+namespace ns { template<class T> struct big { static constexpr bool value = sizeof(T) > 4; }; }
+enum class E { a = 1, b = 4, c = 9 };
+template<E e> struct X { static constexpr int v = 1; };
+template<> struct X<E::b> { static constexpr int v = 7; };
+template<class T> struct Id { using type = T; };
+template<class T> struct ord { static constexpr E value = sizeof(T) == 1 ? E::b : E::c; };
+template<class T, class U> struct pick { using type = typename cond<same<T, U>::v, char, U>::type; };
+template<class S, int I, class Ti> using fq_t = cond_t<narrow<Ti, S>::value, nofun<I>, Ti>;
+template<bool B> constexpr int vt = 1;
+template<> constexpr int vt<false> = 9;
+template<class T> int in_fn() { return K<narrow<T, T>::value>::v; }
+template<class T> struct En { enum { value = sizeof(T) == 8 ? 0 : 1 }; };
+template<class T> struct Oo { static const int value; };
+template<class T> const int Oo<T>::value = sizeof(T) == 8 ? 0 : 1;
+template<class T> struct counter { static inline int count = 0; };
+template<class T> struct tr { static constexpr bool value = false; };
+template<> struct tr<int> { static constexpr bool value = true; };
+template<class T> struct tr<T*> { static constexpr bool value = true; };
+template<bool B> struct Xb { int a[1]; };
+template<> struct Xb<true> { int a[4]; };
+template<int N> struct Yi { int a[1]; };
+template<> struct Yi<1> { int a[3]; };
+int main() {
+    if (narrow<double, double>::value) return 50;
+    // 51-53: issue repros (v6_cond_direct, c8_literal_false_member)
+    if (sizeof(typename cond<narrow<double, double>::value, nofun<1>, double>::type) != 8) return 51;
+    if (sizeof(cond_t<narrow<double, double>::value, nofun<1>, double>) != 8) return 52;
+    if (K<lit_false<double, double>::value>::v != 4) return 53;
+    // 54: the issue's original nested shape
+    if (K<sizeof(typename cond<same<int, double>::v, char, int>::type)>::v != 5) return 54;
+    // 55-56: the member read before the pick
+    bool rb = narrow<char, int>::value;
+    if (!rb) return 55;
+    if (sizeof(cond_t<narrow<char, int>::value, nofun<1>, double>) != 16) return 56;
+    // 57: a bool_constant-like BASE supplies `value`
+    if (sizeof(typename cond<narrow_b<double, double>::value, nofun<1>, double>::type) != 8) return 57;
+    // 58-59: a partial specialisation on `true`
+    if (sizeof(typename onT<narrow<char, int>::value, double>::type) != 8) return 58;
+    if (sizeof(typename onT<narrow<int, char>::value, double>::type) != 1) return 59;
+    // 60-61: a member of a PARTIAL specialisation instance
+    if (sizeof(typename cond<isptr<int*>::value, char, double>::type) != 1) return 60;
+    if (sizeof(typename cond<isptr<int>::value, char, double>::type) != 8) return 61;
+    // 62-63: two levels (the member's initialiser reads other members)
+    if (sizeof(typename cond<both<int, int>::value, char, double>::type) != 1) return 62;
+    if (sizeof(typename cond<both<int, long>::value, char, double>::type) != 8) return 63;
+    // 64-65: a class template in a namespace
+    if (sizeof(typename cond<ns::big<double>::value, char, double>::type) != 1) return 64;
+    if (sizeof(typename cond<ns::big<short>::value, char, double>::type) != 8) return 65;
+    // 66-68: an enum NTTP — a member, a cast
+    if (X<ord<char>::value>::v != 7) return 66;
+    if (X<ord<int>::value>::v != 1) return 67;
+    if (X<(E)sizeof(typename Id<int>::type)>::v != 7) return 68;
+    // 69-70: a class template's member typedef
+    if (sizeof(typename pick<int, double>::type) != 8) return 69;
+    if (sizeof(typename pick<int, int>::type) != 1) return 70;
+    // 71-72: an alias template over the member (w117 v5)
+    if (sizeof(fq_t<double, 3, double>) != 8) return 71;
+    if (sizeof(fq_t<double, 3, int>) != 16) return 72;
+    // 73-74: a variable-template specialisation
+    if (vt<narrow<double, double>::value> != 9) return 73;
+    if (vt<narrow<char, double>::value> != 1) return 74;
+    // 75: the same pick in a function-template body (`K<false>` IS `K<0>`)
+    if (in_fn<double>() != 4) return 75;
+    // 76-77: the primary IS the answer
+    if (K<same<int, int>::v>::v != 1) return 76;
+    if (K<same<int, char>::v>::v != 4) return 77;
+    // 78-79: an enumerator member (the fold leaves it; the instantiator decides)
+    if (K<En<int>::value>::v != 1) return 78;
+    if (K<En<double>::value>::v != 4) return 79;
+    // 80-81: a static const member defined OUT of line
+    if (K<Oo<int>::value>::v != 1) return 80;
+    if (K<Oo<double>::value>::v != 4) return 81;
+    // 82: a NON-const static member is an object, not its initialiser
+    counter<int>::count += 5;
+    if (counter<int>::count != 5) return 82;
+    // 83-86: the INSTANTIATOR's pick (a declaration's type), a member a
+    // specialisation overrides, `true` for an `int` parameter
+    Xb<tr<int>::value> x1;
+    Xb<tr<char>::value> x2;
+    Xb<tr<char*>::value> x3;
+    Yi<tr<int>::value> y1;
+    if (sizeof(x1) != 16) return 83;
+    if (sizeof(x2) != 4) return 84;
+    if (sizeof(x3) != 16) return 85;
+    if (sizeof(y1) != 12) return 86;
+    return 42;
+}

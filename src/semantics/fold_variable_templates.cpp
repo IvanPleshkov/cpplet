@@ -7,12 +7,16 @@
 #include "semantics/default_args.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
+#include "semantics/intrinsics.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <unordered_set>
 #include <unordered_map>
@@ -94,6 +98,81 @@ const Node* static_data_member_decl(const Node& member) {
     return probe;
 }
 
+// #2058 — a static data member whose VALUE is its initialiser for the
+// whole program: one usable in constant expressions ([expr.const]/4).
+// Only those may be REPLACED by their initialiser. A non-const static
+// (`static inline int count = 0;`) is an OBJECT: folding it made
+// `S<int>::count += 5` assign to the constant `0` (a run-time trap),
+// and once the NTTP pick folds its own arguments first it would have
+// accepted the ill-formed `K<S<int>::count>` with the member's INITIAL
+// value. Left unfolded, such a name lowers as the static member it is,
+// and as a template argument it is refused where the key is spelled.
+//
+// Round 2 (F3) — the answer comes from the DECLARATION, not from where
+// a token happens to sit:
+//   - `constexpr` among its decl-specifiers (a specifier, not a type);
+//   - its TYPE is const-qualified, read through every typedef / alias
+//     (`static cint n = 6;` with `using cint = const int;`);
+//   - a `const` decl-specifier the parser left as the member's
+//     preceding ClassBody sibling (`const static int n = 5;` parses as
+//     `(TokenKw const) (DeclModifierList static (VarDecl int n 5))` —
+//     the type node then carries no `const` at all);
+//   - [class.static.data]/4: an in-class initialiser on a static data
+//     member that is NOT `inline` is allowed only for a const member of
+//     integral or enumeration type (or a constexpr one), so such a
+//     member IS const in every well-formed program, whatever the parse
+//     kept of its `const`.
+// `body` is the ClassBody, `idx` the member's position in it.
+bool type_is_const_through_aliases(const Node* t) {
+    for (int hop = 0; t && hop < kArgReductionBackstop; ++hop) {
+        if (t->kind == NodeKind::QualifiedType) {
+            if (t->keyword_id == KeywordId::Const) return true;
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        if (t->is_dependent) return false;
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
+            && t->children.back()) {
+            d = t->children.back()->resolved_decl;
+        }
+        if (!d || !d->ast_node) return false;
+        t = ast_helpers::alias_target_of(*d->ast_node);
+    }
+    return false;
+}
+
+const Node* constant_static_data_member_decl(const Node& body,
+                                             std::size_t idx) {
+    if (idx >= body.children.size() || !body.children[idx]) return nullptr;
+    const Node& member = *body.children[idx];
+    const Node* vd = static_data_member_decl(member);
+    if (!vd) return nullptr;
+    bool is_inline = false;
+    for (const Node* probe = &member;
+         probe && probe->kind == NodeKind::DeclModifierList
+         && !probe->children.empty();
+         probe = probe->children.back().get()) {
+        for (const auto& kw : probe->children) {
+            if (!kw || kw->kind != NodeKind::TokenKw) continue;
+            if (kw->keyword_id == KeywordId::Constexpr) return vd;
+            if (kw->keyword_id == KeywordId::Inline) is_inline = true;
+        }
+    }
+    if (!vd->children.empty()
+        && type_is_const_through_aliases(vd->children[0].get())) {
+        return vd;
+    }
+    for (std::size_t k = idx; k > 0; --k) {
+        const Node* prev = body.children[k - 1].get();
+        if (!prev || prev->kind != NodeKind::TokenKw) break;
+        if (prev->keyword_id == KeywordId::Const) return vd;
+    }
+    const bool has_init = vd->children.size() >= 3 && vd->children[2];
+    if (has_init && !is_inline) return vd;   // [class.static.data]/4
+    return nullptr;
+}
+
 // `select_specialization` returns a `Declaration*` whose `ast_node`
 // points at the wrapped decl (ClassDecl / FuncDef) rather than the
 // surrounding TemplateDecl — `make_specialization` is wired with
@@ -168,12 +247,12 @@ const Node* extract_value_expr(
     // anyone, defines `value` directly in the class body.
     for (const auto& c : class_decl.children) {
         if (!c || c->kind != NodeKind::ClassBody) continue;
-        for (const auto& member : c->children) {
-            if (!member) continue;
+        for (std::size_t mi = 0; mi < c->children.size(); ++mi) {
+            if (!c->children[mi]) continue;
             // Static data members only — a non-static `value` with a
             // default member initializer names a subobject, not a
-            // constant (#581).
-            const Node* probe = static_data_member_decl(*member);
+            // constant (#581); and a CONSTANT one (#2058).
+            const Node* probe = constant_static_data_member_decl(*c, mi);
             if (!probe) continue;
             if (probe->children.size() < 3) continue;
             const Node& name = *probe->children[1];
@@ -431,6 +510,31 @@ struct TargetMaps {
     // `static constexpr` field with a literal initialiser) so traits
     // like `std::ratio<3, 4>::num` can collapse to `3` at fold time.
     std::unordered_map<std::string_view, const Node*> class_templates;
+    // #2058 (round 3, G1) — the maps above are FIRST-WINS by bare name,
+    // so `my::is_integral` and `std::is_integral`, or `a::tr` and
+    // `b::tr`, share one entry. These keep EVERY same-named primary
+    // (all redeclarations, declaration order) and the classification of
+    // each TemplateDecl, so `template_for_use` can answer with the
+    // template a use's PIN names instead of whichever came first.
+    std::unordered_map<std::string_view, std::vector<const Node*>>
+        class_templates_all;
+    std::unordered_map<std::string_view, std::vector<const Node*>>
+        alias_templates_all;
+    std::unordered_set<const Node*> value_alias_set;
+    std::unordered_set<const Node*> type_alias_set;
+    std::unordered_set<const Node*> class_member_alias_set;
+    // #2058 — OUT-OF-LINE definitions of a class template's static data
+    // members (`template<class T> const int Oo<T>::value = …;`), keyed
+    // by the class template's DECLARATION (the pin on the definition's
+    // own `Oo`, see `member_definition_owner`) and the member's name,
+    // to the wrapping TemplateDecl — never by the bare spelling
+    // `"Oo::value"`, which a same-named template in another namespace
+    // shares (round 2, F4: `b::S<int>::v` read `a::S<T>::v`'s `= 1`).
+    // Only the primary's own (its template-id spells exactly its
+    // parameters, in order); the member fold reads one when the
+    // in-class declaration has no initialiser.
+    std::map<std::pair<const Declaration*, std::string>, const Node*>
+        member_definitions;
     // Nodes displaced by an in-place rewrite that one of the maps
     // above may still point at: `type_aliases` stores the target slot
     // of a `UsingAliasDecl`, and the alias fixpoint in `rewrite`
@@ -438,6 +542,55 @@ struct TargetMaps {
     // the map's pointer valid for the rest of the pass instead of
     // leaving it dangling (#377).
     mutable std::vector<NodePtr> retired;
+    // #2058 (round 2, F2) — the `inline_depth` of the `rewrite` slot
+    // whose fold is running: a pick's argument evaluation continues the
+    // SAME #480 depth count (`rewrite(copy, maps, depth + 1)`) instead
+    // of restarting it at 0, so nested evaluations add to one bound
+    // rather than multiply theirs.
+    mutable int cur_inline_depth = 0;
+    // #2058 (round 2, F2) — picks whose argument evaluation already
+    // answered `Undecided` or `Primary` in this pass, by
+    // `pick_fingerprint` (the primary plus its requested arguments,
+    // structurally, pins included). A recursive chain (`L<N>::v =
+    // K<L<N-1>::v>::v`) meets every level's request once inside the
+    // evaluation of the level above and again in the descent; asking
+    // it afresh each time re-evaluated every level once per enclosing
+    // level — exponential. A `Spec` answer is not kept: its bindings
+    // live in the evaluated copies, and a decided slot is replaced, so
+    // it is not met again.
+    // A request still being evaluated is filed `InProgress`.
+    //
+    // #2058 (round 3, G2) — `Cut`: the evaluation, or one nested in it,
+    // was CUT — by the #480 depth bound or by the per-slot retry cap
+    // (`kMaxSlotRetries`), which a chain `L<N>::v = K<L<N-1>::v>::v`
+    // reaches first (2 retries per level: an evaluation more than 32
+    // levels deep stops part-way) — and its argument is still not a
+    // value. Such a request gets the answer the pass gave before #2058
+    // (`pre_2058_pick`), never "undecided": undecided, its slot was
+    // left and the descent unrolled the arguments in place level after
+    // level, a `K<K<K<…>::v>::v>::v` tower every later pick re-reduced
+    // — exponential in the chain's height past the cut (44 levels:
+    // 3.6 s, 48: > 150 s), where the prefix collapsed it linearly.
+    //
+    // #2058 (round 4, G1) — `Untrusted`: the evaluation met an unpinned
+    // head it could not read (`untrusted_reads`); answered like `Cut`,
+    // and met again it taints the enclosing evaluation the same way.
+    enum class Settled { InProgress, Undecided, Primary, Cut, Untrusted };
+    mutable std::unordered_map<std::string, Settled> settled_picks;
+    // #2058 (round 3, G2) — every CUT counted (a slot whose fold the
+    // depth bound or the retry cap stopped, a pick answered past the
+    // bound), so an evaluation can tell whether one happened inside it.
+    mutable long bound_cuts = 0;
+    // #2058 (round 4, G1) — > 0 while a pick evaluates COPIES of its
+    // arguments (`pick_specialization_for_fold`). Inside it an UNPINNED
+    // head whose bare name names several templates is not read
+    // (`unpinned_head_is_a_guess`) but counted in `untrusted_reads`:
+    // every pick whose evaluation met one — directly or through a
+    // nested pick (`Settled::Untrusted`) — answers as this pass did
+    // before #2058 (`pre_2058_pick`), Spec match or not, so an enclosing
+    // pick never decides on a value its nested pick only guessed.
+    mutable int evaluating_pick_args = 0;
+    mutable long untrusted_reads = 0;
     // Optional SymbolTable handle used by the value-alias fold to
     // call `select_specialization`. Null disables the spec-picker
     // step — the fold then collapses through the primary template
@@ -473,6 +626,82 @@ void collect_type_aliases(const Node& n, TargetMaps& out) {
     }
 }
 
+// #2058 — the class template a declaration denotes, as ONE
+// Declaration: a pin on a redeclaration or on the definition is mapped
+// to the primary its TemplateDecl registered (`primary_for_template_
+// decl`), so the definition's `Oo` and the use's `Oo` meet.
+const Declaration* member_definition_owner(const Declaration* d,
+                                           const SymbolTable* st) {
+    if (d && d->template_decl_node && st) {
+        if (const Declaration* p =
+                st->primary_for_template_decl(d->template_decl_node)) {
+            return p;
+        }
+    }
+    return d;
+}
+
+// #2058 (round 2, F4) — the class template a template-id's head is
+// PINNED to (a bare `S` or a qualified `b::S`), as one Declaration;
+// null when the head carries no pin.
+const Declaration* pinned_class_template(const Node& tid,
+                                         const SymbolTable* st) {
+    const Node* h = tid.children.empty() ? nullptr : tid.children[0].get();
+    if (!h) return nullptr;
+    const Declaration* d = h->resolved_decl;
+    if (!d && h->kind == NodeKind::QualifiedName && !h->children.empty()
+        && h->children.back()) {
+        d = h->children.back()->resolved_decl;
+    }
+    if (!d || !d->template_decl_node) return nullptr;
+    return member_definition_owner(d, st);
+}
+
+// #2058 — `template<class T> const int Oo<T>::value = INIT;`: file it
+// under (the class template `Oo` its pin names, `value`) when the
+// qualifier's arguments are exactly the declaration's own parameters,
+// in order (the primary's member, not a partial specialisation's). An
+// unpinned `Oo` is not filed: a name alone cannot say WHICH `Oo`.
+void record_member_definition(const Node& tdecl, const Node& vd,
+                              TargetMaps& out) {
+    if (vd.children.size() < 3 || !vd.children[1] || !vd.children[2]) return;
+    const Node& qn = *vd.children[1];
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2
+        || !qn.children[0] || !qn.children[1]
+        || qn.children[0]->kind != NodeKind::TemplateId
+        || qn.children[1]->kind != NodeKind::NameRef) {
+        return;
+    }
+    const Node& tid = *qn.children[0];
+    if (tid.children.size() < 2 || !tid.children[0] || !tid.children[1]
+        || tid.children[0]->kind != NodeKind::NameRef
+        || tid.children[1]->kind != NodeKind::TemplateArgList
+        || tdecl.children.empty() || !tdecl.children[0]
+        || tdecl.children[0]->kind != NodeKind::TemplateParamList) {
+        return;
+    }
+    const Node& params = *tdecl.children[0];
+    const Node& args = *tid.children[1];
+    if (params.children.size() != args.children.size()) return;
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        const Node* a = args.children[i].get();
+        if (a && a->kind == NodeKind::PackExpansion && !a->children.empty()) {
+            a = a->children[0].get();
+        }
+        const Node* pn = params.children[i]
+            ? ast_helpers::template_param_name_node(*params.children[i])
+            : nullptr;
+        if (!a || !pn || a->kind != NodeKind::NameRef || a->text != pn->text) {
+            return;
+        }
+    }
+    const Declaration* owner =
+        member_definition_owner(tid.children[0]->resolved_decl, out.st);
+    if (!owner) return;
+    out.member_definitions.emplace(
+        std::make_pair(owner, std::string(qn.children[1]->text)), &tdecl);
+}
+
 // Second pass — variable templates and value-alias class
 // templates. Relies on `out.type_aliases` already being populated.
 //
@@ -490,6 +719,7 @@ void collect_templates(const Node& n, TargetMaps& out,
                         const std::string& ns_prefix = std::string()) {
     if (n.kind == NodeKind::TemplateDecl) {
         if (const Node* vd = var_decl_from_template(n)) {
+            record_member_definition(n, *vd, out);
             std::string_view nm = var_decl_name(*vd);
             if (!nm.empty()) {
                 // First-wins per qualified spelling, mirroring the
@@ -515,6 +745,10 @@ void collect_templates(const Node& n, TargetMaps& out,
             if (!ad->children.empty()
                 && ad->children[0]->kind == NodeKind::NameRef) {
                 std::string_view nm = ad->children[0]->text;
+                if (!nm.empty()) {   // #2058 G1 — every one, see TargetMaps
+                    out.alias_templates_all[nm].push_back(&n);
+                    if (in_class_body) out.class_member_alias_set.insert(&n);
+                }
                 if (!nm.empty()
                     && out.alias_templates.find(nm)
                         == out.alias_templates.end()) {
@@ -525,7 +759,11 @@ void collect_templates(const Node& n, TargetMaps& out,
                 }
             }
         } else if (const Node* cd = class_decl_from_template(n)) {
+            if (!class_decl_name(*cd).empty()) {   // #2058 G1
+                out.class_templates_all[class_decl_name(*cd)].push_back(&n);
+            }
             if (extract_value_expr(*cd, &out.type_aliases)) {
+                out.value_alias_set.insert(&n);   // #2058 G1
                 std::string_view nm = class_decl_name(*cd);
                 if (!nm.empty()
                     && out.value_alias_classes.find(nm)
@@ -534,6 +772,7 @@ void collect_templates(const Node& n, TargetMaps& out,
                 }
             }
             if (extract_type_alias_target(*cd)) {
+                out.type_alias_set.insert(&n);   // #2058 G1
                 std::string_view nm = class_decl_name(*cd);
                 if (!nm.empty()
                     && out.type_alias_classes.find(nm)
@@ -577,17 +816,22 @@ void collect_indirect_value_aliases(const Node& n, TargetMaps& out,
     if (n.kind == NodeKind::TemplateDecl) {
         if (const Node* cd = class_decl_from_template(n)) {
             std::string_view nm = class_decl_name(*cd);
-            if (!nm.empty()
-                && out.value_alias_classes.find(nm)
-                    == out.value_alias_classes.end()) {
+            // #2058 (round 3, G1) — every same-named template is
+            // classified on its own (`value_alias_set`); the bare-name
+            // map stays first-wins and alone drives `changed`.
+            if (!nm.empty() && !out.value_alias_set.count(&n)) {
                 std::string_view base_name =
                     class_decl_base_template_name(*cd, out.type_aliases);
                 if (!base_name.empty()
                     && (out.value_alias_classes.count(base_name)
                         || base_name == "bool_constant"
                         || base_name == "integral_constant")) {
-                    out.value_alias_classes[nm] = &n;
-                    changed = true;
+                    out.value_alias_set.insert(&n);
+                    if (out.value_alias_classes.find(nm)
+                        == out.value_alias_classes.end()) {
+                        out.value_alias_classes[nm] = &n;
+                        changed = true;
+                    }
                 }
             }
         }
@@ -612,12 +856,166 @@ std::string_view template_id_name(const Node& tid) {
     return {};
 }
 
-// #2033 — does `a` hold something a later fold of this pipeline turns
-// into a value: a variable-template reference (`is_same_v<int,
-// double>`, folded by this pass) or an intrinsic call (`__is_same(int,
-// double)`, folded by `fold_intrinsics`)? Used by
-// `nttp_arg_not_yet_a_value`.
-bool arg_has_pending_fold(const Node& a, const TargetMaps& maps) {
+// #2058 (round 3, G1) — the ONE answer to "which class template does
+// this use's head denote" for every bare-name map read of the fold
+// (#1052): the value-alias fold (`::value`), the type-alias fold
+// (`::type`) and the generic member fold. The maps are first-wins by
+// bare name, so `my::is_integral<int>::value` read `std::is_integral`
+// (declared first by `<type_traits>`) and, once the NTTP pick
+// evaluates its arguments first, fed that answer into the pick
+// (`K<is_integral<int>::value>` took `K<true>`). The head's PIN is the
+// resolver's scope-correct answer and decides:
+//   - no pin → `mapped`, the map's entry (one-sided: the bare read the
+//     fold always made);
+//   - pinned to `mapped`'s own template → `mapped`;
+//   - pinned to ANOTHER same-named template → its redeclaration of
+//     `kind` (null `kind`: any; one with a class body preferred), or
+//     null when it is not of that kind — another template's body is
+//     never read;
+//   - pinned to a template none of the collected ones is → its own
+//     TemplateDecl when `kind` is null and it has a class body (the
+//     member fold, round 2's F4), else null.
+bool class_template_has_body(const Node* tdecl) {
+    const Node* cd = (tdecl && tdecl->kind == NodeKind::TemplateDecl)
+        ? class_decl_from_template(*tdecl) : nullptr;
+    if (!cd) return false;
+    for (const auto& c : cd->children) {
+        if (c && c->kind == NodeKind::ClassBody) return true;
+    }
+    return false;
+}
+// #2058 (round 4, G1) — does the bare name `nm` name more than one
+// template a map read could reach — class templates (distinct
+// primaries: redeclarations of one count once) and alias templates
+// together? Then the first-wins map entry is only a guess for a use
+// whose head carries no pin.
+bool names_several_templates(std::string_view nm, const TargetMaps& maps) {
+    const void* first = nullptr;
+    auto several = [&](const void* key) {
+        if (!first) { first = key; return false; }
+        return key != first;
+    };
+    if (auto it = maps.class_templates_all.find(nm);
+        it != maps.class_templates_all.end() && maps.st) {
+        for (const Node* cand : it->second) {
+            const Declaration* d = member_definition_owner(
+                maps.st->primary_for_template_decl(cand), maps.st);
+            if (several(d ? static_cast<const void*>(d)
+                          : static_cast<const void*>(cand))) {
+                return true;
+            }
+        }
+    }
+    if (auto it = maps.alias_templates_all.find(nm);
+        it != maps.alias_templates_all.end()) {
+        for (const Node* cand : it->second) {
+            if (several(cand)) return true;
+        }
+    }
+    return false;
+}
+// #2058 (round 4, G1) — the ONE rule for an UNPINNED head met while a
+// pick evaluates its arguments: when its bare name names several
+// templates, it is not read (true) and the evaluation is marked
+// untrusted, so the pick answers as before #2058 (`pre_2058_pick`).
+// A member template named THROUGH a class-template instance
+// (`O<int>::tr<int>`, `D::tr<int>` with `D : O<int>`) is such a head:
+// the resolver leaves `tr` unpinned, and the first-wins map entry is
+// whichever `tr` came first (a namespace-scope `a::tr`).
+bool unpinned_head_is_a_guess(std::string_view nm, const TargetMaps& maps) {
+    if (maps.evaluating_pick_args <= 0 || !names_several_templates(nm, maps)) {
+        return false;
+    }
+    ++maps.untrusted_reads;
+    return true;
+}
+const Node* class_template_for_use(
+        const Node& tid, const Node* mapped, const TargetMaps& maps,
+        const std::unordered_set<const Node*>* kind) {
+    const Declaration* pinned = pinned_class_template(tid, maps.st);
+    if (!pinned && unpinned_head_is_a_guess(template_id_name(tid), maps)) {
+        return nullptr;   // #2058 (round 4, G1) — a guess decides no pick
+    }
+    if (!pinned || !maps.st) return mapped;
+    auto owner = [&](const Node* tdecl) -> const Declaration* {
+        return tdecl ? member_definition_owner(
+                           maps.st->primary_for_template_decl(tdecl), maps.st)
+                     : nullptr;
+    };
+    if (mapped && owner(mapped) == pinned) return mapped;
+    const Node* pick = nullptr;
+    bool found = false;
+    if (auto it = maps.class_templates_all.find(template_id_name(tid));
+        it != maps.class_templates_all.end()) {
+        for (const Node* cand : it->second) {
+            if (owner(cand) != pinned) continue;
+            found = true;
+            if (kind && !kind->count(cand)) continue;
+            if (!pick || (!class_template_has_body(pick)
+                          && class_template_has_body(cand))) {
+                pick = cand;
+            }
+        }
+    }
+    if (found) return pick;
+    if (kind) return nullptr;
+    const Node* ptd = pinned->template_decl_node;
+    return class_template_has_body(ptd) ? ptd : nullptr;
+}
+// The `::value` fold's class template (a value-alias class), through
+// `class_template_for_use`; null when the use denotes none.
+const Node* value_alias_template_for_use(const Node& tid,
+                                         const TargetMaps& maps) {
+    auto it = maps.value_alias_classes.find(template_id_name(tid));
+    if (it == maps.value_alias_classes.end()) return nullptr;
+    return class_template_for_use(tid, it->second, maps,
+                                  &maps.value_alias_set);
+}
+// The `::type` fold's class template: one carrying `using type = X;`,
+// else any class template (CB-52 / CB-53: an empty primary whose
+// specialisations carry the alias), through `class_template_for_use`.
+const Node* type_alias_template_for_use(const Node& tid,
+                                        const TargetMaps& maps) {
+    std::string_view nm = template_id_name(tid);
+    if (auto it = maps.type_alias_classes.find(nm);
+        it != maps.type_alias_classes.end()) {
+        if (const Node* t = class_template_for_use(tid, it->second, maps,
+                                                   &maps.type_alias_set)) {
+            return t;
+        }
+    }
+    auto cit = maps.class_templates.find(nm);
+    if (cit == maps.class_templates.end()) return nullptr;
+    return class_template_for_use(tid, cit->second, maps, nullptr);
+}
+
+// #2033 / #2058 — the ONE "not a value yet" answer for an argument in
+// a non-type position (`nttp_arg_not_yet_a_value`): does `a` hold
+// something a fold of this pipeline that runs BEFORE the instantiator
+// still turns into a value?
+//   (1) a variable-template reference (`is_same_v<int, double>`,
+//       folded by this pass);
+//   (2) an intrinsic call (`__is_same(int, double)`, folded by
+//       `fold_intrinsics`);
+//   (3) a static data member or an enumerator of a class-template
+//       SPECIALISATION — a qualified name whose owner is a template-id
+//       (`narrow<double, double>::value`, `cond<B, T, F>::type::v`) or
+//       an alias of one: its value is the member's initialiser in the
+//       specialisation the arguments SELECT ([temp.spec]/4), which this
+//       pass's own member folds (`try_inline_value_alias` /
+//       `try_inline_class_member`) or, for an enumerator, the
+//       instantiator's key evaluate. As written it is not a value, so
+//       matching it against the specialisations' value patterns proves
+//       nothing and the primary is not the answer.
+// A CALL is not looked into past its arguments: `Sf<int>::f()` and
+// `is8<int>()` are constexpr calls only the backend-aware second wave
+// evaluates, after this decision is long made, and declining such a
+// slot leaves a name nothing before it can resolve. They keep the
+// primary as before (a gap of its own, not this predicate's).
+// `class_member_reads` false: (1) and (2) only, the calls walked whole —
+// the pre-#2058 rule a CUT pick answers by (`pre_2058_pick`).
+bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
+                          bool class_member_reads = true) {
     if (a.kind == NodeKind::TemplateId
         && maps.var_templates.count(template_id_name(a)) != 0) {
         return true;
@@ -628,10 +1026,222 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps) {
         && a.children[0]->text[0] == '_' && a.children[0]->text[1] == '_') {
         return true;
     }
-    for (const auto& c : a.children) {
-        if (c && arg_has_pending_fold(*c, maps)) return true;
+    if (class_member_reads
+        && a.kind == NodeKind::QualifiedName && a.children.size() >= 2) {
+        for (std::size_t k = 0; k + 1 < a.children.size(); ++k) {
+            const Node* owner = a.children[k].get();
+            if (!owner) continue;
+            if (owner->kind == NodeKind::TemplateId) return true;
+            if (owner->kind == NodeKind::NameRef) {
+                auto it = maps.type_aliases.find(owner->text);
+                if (it != maps.type_aliases.end() && it->second
+                    && (it->second->kind == NodeKind::TemplateId
+                        || it->second->kind == NodeKind::QualifiedName)) {
+                    return true;
+                }
+            }
+        }
+    }
+    const std::size_t first = (class_member_reads
+                               && a.kind == NodeKind::CallExpr)
+                                  ? 1 : 0;   // a call: its arguments only
+    for (std::size_t k = first; k < a.children.size(); ++k) {
+        if (a.children[k]
+            && arg_has_pending_fold(*a.children[k], maps,
+                                    class_member_reads)) {
+            return true;
+        }
     }
     return false;
+}
+
+// #2058 — the ONE specialisation pick of this pass, shared by the
+// value-alias (`Cls<args>::value`), type-alias (`Cls<args>::type`),
+// class-member (`Cls<args>::m`) and variable-template (`v<args>`)
+// folds. Three answers: a specialisation matched (`Spec`, its bindings
+// in `spec_match`); none matched and every argument is decided
+// (`Primary`); none matched while an argument in a non-type position is
+// still not a value (`Undecided` — never the primary: a value pattern
+// such as `cond<false, T, F>` or `K<0>` cannot match an unevaluated
+// argument, and the caller leaves the slot to the instantiator).
+//
+// EVALUATE FIRST. This walk is pre-order: the slot `K<narrow<double,
+// double>::value>::v` is reached BEFORE its own argument, which this
+// very pass folds to `false` one level down — and a defaulted
+// argument the pick pads in (`bool = is_enum<S>::value`) is reached by
+// no walk at all. So when the arguments as written decide nothing, a
+// COPY of them (the padded defaults included) goes through the folds
+// the pipeline would give them before the instantiator — intrinsics,
+// this pass, intrinsics again for what the member folds exposed, the
+// constant folder — and the pick is asked again on the values. The
+// copies are parked in `pad_storage`: a specialisation's bindings
+// borrow from them.
+void rewrite(Node& n, const TargetMaps& maps, int inline_depth,
+             const std::string& ns_prefix);
+constexpr int kMaxInlineDepth = 64;   // #480 — see `rewrite`
+enum class FoldSpecPick { Primary, Spec, Undecided };
+
+// #2058 (round 2, F2) — a structural fingerprint of one pick request:
+// the primary's identity and every requested argument's shape, text,
+// literal value and pin. Two requests with the same fingerprint are
+// answered the same way by one pass (same maps, same arguments).
+void append_pick_fingerprint(const Node& n, std::string& out) {
+    out += std::to_string(static_cast<int>(n.kind));
+    out += ':';
+    out.append(n.text.data(), n.text.size());
+    out += ':';
+    out += std::to_string(n.int_value);
+    out += ':';
+    out += std::to_string(static_cast<int>(n.keyword_id));
+    out += ':';
+    out += std::to_string(static_cast<int>(n.punct_id));
+    out += ':';
+    out += std::to_string(static_cast<int>(n.type_modifiers));
+    out += ':';
+    out += std::to_string(reinterpret_cast<std::uintptr_t>(n.resolved_decl));
+    out += n.is_dependent ? "d(" : "(";
+    for (const auto& c : n.children) {
+        if (c) append_pick_fingerprint(*c, out);
+        else out += '-';
+        out += ',';
+    }
+    out += ')';
+}
+std::string pick_fingerprint(const Node& primary_tdecl,
+                             const std::vector<const Node*>& requested) {
+    std::string out =
+        std::to_string(reinterpret_cast<std::uintptr_t>(&primary_tdecl));
+    out += '<';
+    for (const Node* r : requested) {
+        if (r) append_pick_fingerprint(*r, out);
+        else out += '-';
+        out += ';';
+    }
+    out += '>';
+    return out;
+}
+FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
+                                          const Node& primary_tdecl,
+                                          const Node& args,
+                                          SpecMatch& spec_match,
+                                          std::vector<NodePtr>& pad_storage) {
+    if (!maps.st || args.kind != NodeKind::TemplateArgList) {
+        return FoldSpecPick::Primary;
+    }
+    Declaration* primary = maps.st->primary_for_template_decl(&primary_tdecl);
+    if (!primary) return FoldSpecPick::Primary;
+    std::vector<const Node*> requested;
+    for (const auto& c : args.children) requested.push_back(c.get());
+    pad_requested_with_primary_defaults(requested, &primary_tdecl, pad_storage);
+    spec_match = select_specialization(*maps.st, *primary, requested);
+    if (spec_match.spec && spec_match.spec->ast_node) return FoldSpecPick::Spec;
+    auto not_yet_a_value = [&](const std::vector<const Node*>& req) {
+        return nttp_arg_not_yet_a_value(
+            primary_tdecl, req,
+            [&](const Node& x) { return arg_has_pending_fold(x, maps); });
+    };
+    // #2058 (round 3, G2) — a CUT request's answer: the one this pass
+    // gave before #2058 evaluated arguments — undecided only for an
+    // argument still holding a variable-template or intrinsic fold
+    // (#2033), the primary otherwise (a class member read was not a
+    // pending fold then).
+    auto pre_2058_pick = [&](const std::vector<const Node*>& req) {
+        return nttp_arg_not_yet_a_value(
+                   primary_tdecl, req,
+                   [&](const Node& x) {
+                       return arg_has_pending_fold(
+                           x, maps, /*class_member_reads=*/false);
+                   })
+                   ? FoldSpecPick::Undecided
+                   : FoldSpecPick::Primary;
+    };
+    if (maps.st->specializations_of(primary).empty()
+        || !not_yet_a_value(requested)) {
+        return FoldSpecPick::Primary;
+    }
+    // The evaluation continues the caller's #480 depth (one bound for
+    // every nested evaluation together, not one per level).
+    const int depth = maps.cur_inline_depth;
+    std::string fingerprint = pick_fingerprint(primary_tdecl, requested);
+    if (auto sit = maps.settled_picks.find(fingerprint);
+        sit != maps.settled_picks.end()) {
+        // Asked before in this pass: the same answer, no re-evaluation.
+        // A request met again INSIDE its own evaluation needs its own
+        // value — a cycle, never a constant expression ([expr.const]):
+        // it keeps the answer this pass gave before #2058, the primary,
+        // instead of unrolling itself into the tree until the depth
+        // bound (`A<T>::v = Bq<A<T>::v>::w == 2`).
+        switch (sit->second) {
+        case TargetMaps::Settled::Cut:
+            ++maps.bound_cuts;
+            return pre_2058_pick(requested);
+        case TargetMaps::Settled::Untrusted:   // #2058 (round 4, G1)
+            ++maps.untrusted_reads;
+            return pre_2058_pick(requested);
+        case TargetMaps::Settled::Undecided:
+            return FoldSpecPick::Undecided;
+        case TargetMaps::Settled::InProgress:
+        case TargetMaps::Settled::Primary:
+            return FoldSpecPick::Primary;
+        }
+    }
+    // #2058 (round 3, G2) — past the #480 bound nothing is evaluated:
+    // the pre-#2058 answer, FILED (unfiled, every enclosing level asked
+    // it again).
+    if (depth + 1 >= kMaxInlineDepth) {
+        maps.settled_picks[fingerprint] = TargetMaps::Settled::Cut;
+        ++maps.bound_cuts;
+        return pre_2058_pick(requested);
+    }
+    Node holder;
+    holder.kind = NodeKind::TemplateArgList;
+    holder.start_loc = args.start_loc;
+    holder.end_loc = args.end_loc;
+    for (const Node* r : requested) {
+        if (!r) return FoldSpecPick::Undecided;
+        holder.children.push_back(deep_copy(*r));
+    }
+    maps.settled_picks[fingerprint] = TargetMaps::Settled::InProgress;
+    const long cuts_before = maps.bound_cuts;
+    const long untrusted_before = maps.untrusted_reads;
+    ++maps.evaluating_pick_args;   // #2058 (round 4, G1)
+    fold_intrinsics(holder, *maps.st);
+    rewrite(holder, maps, depth + 1, std::string());
+    maps.cur_inline_depth = depth;
+    fold_intrinsics(holder, *maps.st);
+    fold_template_arg_constants(holder);
+    --maps.evaluating_pick_args;
+    // #2058 (round 4, G1) — the evaluation met a head it could not
+    // read: whatever it computed rests on a guess, so the pick is the
+    // pre-#2058 one (the prefix's), never a Spec or "undecided" chosen
+    // from it.
+    if (maps.untrusted_reads != untrusted_before) {
+        maps.settled_picks[fingerprint] = TargetMaps::Settled::Untrusted;
+        return pre_2058_pick(requested);
+    }
+    std::vector<const Node*> evaluated;
+    for (auto& c : holder.children) {
+        evaluated.push_back(c.get());
+        pad_storage.push_back(std::move(c));
+    }
+    SpecMatch again = select_specialization(*maps.st, *primary, evaluated);
+    if (again.spec && again.spec->ast_node) {
+        maps.settled_picks.erase(fingerprint);
+        spec_match = std::move(again);
+        return FoldSpecPick::Spec;
+    }
+    const bool undecided = not_yet_a_value(evaluated);
+    // Not a value with a fold below CUT (the depth bound or the slot
+    // retry cap): the cut's answer (`Settled::Cut`), not "undecided".
+    if (undecided && maps.bound_cuts != cuts_before) {
+        maps.settled_picks[fingerprint] = TargetMaps::Settled::Cut;
+        ++maps.bound_cuts;
+        return pre_2058_pick(requested);
+    }
+    maps.settled_picks[fingerprint] = undecided
+                                          ? TargetMaps::Settled::Undecided
+                                          : TargetMaps::Settled::Primary;
+    return undecided ? FoldSpecPick::Undecided : FoldSpecPick::Primary;
 }
 
 // Spell a TemplateId's head when it is written qualified
@@ -889,9 +1499,7 @@ const Node* resolve_value_alias_head(const Node* head, const TargetMaps& maps,
     if (nm == "bool_constant" || nm == "integral_constant") {
         return head;
     }
-    if (maps.value_alias_classes.find(nm) == maps.value_alias_classes.end()) {
-        return nullptr;
-    }
+    if (!value_alias_template_for_use(*head, maps)) return nullptr;  // G1
     return head;
 }
 
@@ -1304,9 +1912,10 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             return copy;
         }
     }
-    auto it = maps.value_alias_classes.find(nm);
-    if (it == maps.value_alias_classes.end()) return nullptr;
-    const Node* primary_tdecl = it->second;
+    // #2058 (round 3, G1) — the template the head's pin names, not the
+    // first same-named one (`value_alias_template_for_use`).
+    const Node* primary_tdecl = value_alias_template_for_use(head, maps);
+    if (!primary_tdecl) return nullptr;
     // An UNEXPANDED dependent pack in the request defers the fold
     // unconditionally — a stronger bail than the spec check below,
     // and independent of it. `build_mapping` binds the pack parameter
@@ -1347,29 +1956,18 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     SpecMatch spec_match;
     std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     bool used_spec = false;
-    if (maps.st) {
-        Declaration* primary =
-            maps.st->primary_for_template_decl(primary_tdecl);
-        if (primary && head.children.size() >= 2
-            && head.children[1]
-            && head.children[1]->kind == NodeKind::TemplateArgList) {
-            std::vector<const Node*> requested;
-            for (const auto& c : head.children[1]->children) {
-                requested.push_back(c.get());
-            }
-            pad_requested_with_primary_defaults(requested, primary_tdecl, pad_storage);
-            spec_match = select_specialization(*maps.st, *primary, requested);
-            if (spec_match.spec && spec_match.spec->ast_node) {
-                body_tdecl = spec_match.spec->ast_node;
-                used_spec = true;
-            } else if (!maps.st->specializations_of(primary).empty()
-                       && nttp_arg_not_yet_a_value(
-                              *primary_tdecl, requested,
-                              [&](const Node& x) {
-                                  return arg_has_pending_fold(x, maps);
-                              })) {
-                return nullptr;   // #2033 — undecided, not the primary
-            }
+    if (head.children.size() >= 2 && head.children[1]) {
+        switch (pick_specialization_for_fold(maps, *primary_tdecl,
+                                             *head.children[1],
+                                             spec_match, pad_storage)) {
+        case FoldSpecPick::Spec:
+            body_tdecl = spec_match.spec->ast_node;
+            used_spec = true;
+            break;
+        case FoldSpecPick::Undecided:
+            return nullptr;   // #2033 / #2058 — undecided, not the primary
+        case FoldSpecPick::Primary:
+            break;
         }
     }
     const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
@@ -1548,32 +2146,29 @@ NodePtr try_inline_class_member(
     if (tmpl_nm.empty()) return nullptr;
     auto it = maps.class_templates.find(tmpl_nm);
     if (it == maps.class_templates.end()) return nullptr;
-    const Node* primary_tdecl = it->second;
+    // #2058 (round 2, F4; round 3, G1) — `class_templates` is keyed by
+    // the BARE name (first wins), so `b::S<int>::v` found `a::S` when
+    // both exist. The head's PIN is the resolver's namespace-correct
+    // answer: `class_template_for_use` reads the template it names — or,
+    // when that has no class body to read, nothing is folded here
+    // (never the other namespace's member).
+    const Node* primary_tdecl =
+        class_template_for_use(head, it->second, maps, nullptr);
+    if (!primary_tdecl) return nullptr;
     const Node* body_tdecl = primary_tdecl;
     SpecMatch spec_match;
     std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
-    if (maps.st) {
-        Declaration* primary =
-            maps.st->primary_for_template_decl(primary_tdecl);
-        if (primary && head.children.size() >= 2
-            && head.children[1]
-            && head.children[1]->kind == NodeKind::TemplateArgList) {
-            std::vector<const Node*> requested;
-            for (const auto& c : head.children[1]->children) {
-                requested.push_back(c.get());
-            }
-            pad_requested_with_primary_defaults(requested, primary_tdecl, pad_storage);
-            spec_match = select_specialization(*maps.st, *primary, requested);
-            if (spec_match.spec && spec_match.spec->ast_node) {
-                body_tdecl = spec_match.spec->ast_node;
-            } else if (!maps.st->specializations_of(primary).empty()
-                       && nttp_arg_not_yet_a_value(
-                              *primary_tdecl, requested,
-                              [&](const Node& x) {
-                                  return arg_has_pending_fold(x, maps);
-                              })) {
-                return nullptr;   // #2033 — undecided, not the primary
-            }
+    if (head.children.size() >= 2 && head.children[1]) {
+        switch (pick_specialization_for_fold(maps, *primary_tdecl,
+                                             *head.children[1],
+                                             spec_match, pad_storage)) {
+        case FoldSpecPick::Spec:
+            body_tdecl = spec_match.spec->ast_node;
+            break;
+        case FoldSpecPick::Undecided:
+            return nullptr;   // #2033 / #2058 — undecided, not the primary
+        case FoldSpecPick::Primary:
+            break;
         }
     }
     const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
@@ -1582,22 +2177,50 @@ NodePtr try_inline_class_member(
     // member. The DeclModifierList wraps `static` / `constexpr`; the
     // wrapped VarDecl owns the init.
     const Node* init = nullptr;
+    bool declared_without_init = false;
     for (const auto& c : cd->children) {
         if (!c || c->kind != NodeKind::ClassBody) continue;
-        for (const auto& member : c->children) {
-            if (!member) continue;
-            // Static data members only (#581) — see
-            // `static_data_member_decl`.
-            const Node* probe = static_data_member_decl(*member);
+        for (std::size_t mi = 0; mi < c->children.size(); ++mi) {
+            if (!c->children[mi]) continue;
+            // CONSTANT static data members only (#581, #2058) — see
+            // `constant_static_data_member_decl`.
+            const Node* probe = constant_static_data_member_decl(*c, mi);
             if (!probe) continue;
-            if (probe->children.size() < 3) continue;
+            if (probe->children.size() < 2 || !probe->children[1]) continue;
             const Node& name = *probe->children[1];
             if (name.kind != NodeKind::NameRef
                 || name.text != leaf.text) continue;
+            if (probe->children.size() < 3 || !probe->children[2]) {
+                declared_without_init = true;
+                continue;
+            }
             init = probe->children[2].get();
             break;
         }
         if (init) break;
+    }
+    // #2058 — `static const int value;` defined OUT of line
+    // (`template<class T> const int Oo<T>::value = INIT;`): the value is
+    // that definition's initialiser, its parameters bound by the
+    // definition's OWN parameter list.
+    const Node* mapping_tdecl = primary_tdecl;
+    if (!init && declared_without_init && body_tdecl == primary_tdecl) {
+        const Declaration* owner = member_definition_owner(
+            maps.st ? maps.st->primary_for_template_decl(primary_tdecl)
+                    : nullptr,
+            maps.st);
+        auto dit = owner ? maps.member_definitions.find(
+                               std::make_pair(owner,
+                                              std::string(leaf.text)))
+                         : maps.member_definitions.end();
+        if (dit != maps.member_definitions.end()) {
+            if (const Node* dvd = var_decl_from_template(*dit->second)) {
+                if (dvd->children.size() >= 3 && dvd->children[2]) {
+                    init = dvd->children[2].get();
+                    mapping_tdecl = dit->second;
+                }
+            }
+        }
     }
     if (!init) return nullptr;
     // Substitute the template params with the request's args. Reuse
@@ -1622,7 +2245,7 @@ NodePtr try_inline_class_member(
         // spec body's pack.)
         mapping = std::move(spec_match.spec_mapping);
         pack_map = std::move(spec_match.spec_pack_mapping);
-    } else if (!build_mapping(*primary_tdecl, head, mapping, &pack_map,
+    } else if (!build_mapping(*mapping_tdecl, head, mapping, &pack_map,
                               &owned_defaults)) {
         return nullptr;
     }
@@ -1719,13 +2342,9 @@ const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps,
         || head->children.size() < 2) {
         return nullptr;
     }
-    std::string_view nm = template_id_name(*head);
     // Primary check: class templates whose own ClassDecl body carries
     // `using type = X;` directly (e.g. `add_lvalue_reference` partial
     // specs, `add_const`, etc.).
-    if (maps.type_alias_classes.find(nm) != maps.type_alias_classes.end()) {
-        return head;
-    }
     // Fallback: traits whose PRIMARY is an empty forward declaration
     // (`template<class T> struct make_signed;`) but whose explicit
     // specs carry the `using type = X;` member
@@ -1735,10 +2354,9 @@ const Node* resolve_type_alias_head(const Node* head, const TargetMaps& maps,
     // `select_specialization` to pick the matching spec and reads the
     // spec's `using type`. CB-52 (make_signed/make_unsigned), CB-53
     // (enable_if).
-    if (maps.class_templates.find(nm) != maps.class_templates.end()) {
-        return head;
-    }
-    return nullptr;
+    // #2058 (round 3, G1): both reads go through
+    // `type_alias_template_for_use` — the template the head's pin names.
+    return type_alias_template_for_use(*head, maps) ? head : nullptr;
 }
 
 // Sibling of `inline_value_alias_expr` for the `Cls<args>::type` shape.
@@ -1833,7 +2451,6 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
             if (c && any_dependent_name_ref(*c)) return nullptr;
         }
     }
-    std::string_view nm = template_id_name(head);
     // Look up the primary template's TemplateDecl. Prefer the
     // `type_alias_classes` entry when present (primary carries
     // `using type = X;` directly). Fall back to the generic
@@ -1842,44 +2459,25 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     // make_signed/make_unsigned, CB-53 enable_if). The downstream
     // `select_specialization` then picks the matching spec and
     // `extract_type_alias_target` reads from the spec's class body.
-    const Node* primary_tdecl = nullptr;
-    {
-        auto it = maps.type_alias_classes.find(nm);
-        if (it != maps.type_alias_classes.end()) {
-            primary_tdecl = it->second;
-        } else {
-            auto cit = maps.class_templates.find(nm);
-            if (cit == maps.class_templates.end()) return nullptr;
-            primary_tdecl = cit->second;
-        }
-    }
+    // #2058 (round 3, G1): the template the head's pin names.
+    const Node* primary_tdecl = type_alias_template_for_use(head, maps);
+    if (!primary_tdecl) return nullptr;
     const Node* body_tdecl = primary_tdecl;
     SpecMatch spec_match;
     std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     bool used_spec = false;
-    if (maps.st) {
-        Declaration* primary =
-            maps.st->primary_for_template_decl(primary_tdecl);
-        if (primary && head.children.size() >= 2
-            && head.children[1]
-            && head.children[1]->kind == NodeKind::TemplateArgList) {
-            std::vector<const Node*> requested;
-            for (const auto& c : head.children[1]->children) {
-                requested.push_back(c.get());
-            }
-            pad_requested_with_primary_defaults(requested, primary_tdecl, pad_storage);
-            spec_match = select_specialization(*maps.st, *primary, requested);
-            if (spec_match.spec && spec_match.spec->ast_node) {
-                body_tdecl = spec_match.spec->ast_node;
-                used_spec = true;
-            } else if (!maps.st->specializations_of(primary).empty()
-                       && nttp_arg_not_yet_a_value(
-                              *primary_tdecl, requested,
-                              [&](const Node& x) {
-                                  return arg_has_pending_fold(x, maps);
-                              })) {
-                return nullptr;   // #2033 — undecided, not the primary
-            }
+    if (head.children.size() >= 2 && head.children[1]) {
+        switch (pick_specialization_for_fold(maps, *primary_tdecl,
+                                             *head.children[1],
+                                             spec_match, pad_storage)) {
+        case FoldSpecPick::Spec:
+            body_tdecl = spec_match.spec->ast_node;
+            used_spec = true;
+            break;
+        case FoldSpecPick::Undecided:
+            return nullptr;   // #2033 / #2058 — undecided, not the primary
+        case FoldSpecPick::Primary:
+            break;
         }
     }
     const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
@@ -1938,7 +2536,6 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     }
     const Node* tdecl = it->second;
     const Node* ad = alias_decl_from_template(*tdecl);
-    if (!ad || ad->children.size() < 2) return nullptr;
     // Confirm the user's head actually resolves to *this* alias. The
     // alias_templates map is keyed by bare name, so a primary class
     // template that shares its identifier with a same-named alias
@@ -1958,9 +2555,31 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
             head_decl = head.children.back()->resolved_decl;
         }
     }
-    if (head_decl && head_decl->ast_node && head_decl->ast_node != ad) {
-        return nullptr;
+    // #2058 (round 3, G1) — `alias_templates` is first-wins by bare
+    // name: a head PINNED to another same-named ALIAS template
+    // (`my::cond_t` beside `std::cond_t`) reads that one's body; a head
+    // pinned to anything else is not this fold's (nothing is folded).
+    bool pinned_other = false;
+    if (!head_decl && unpinned_head_is_a_guess(nm, maps)) {
+        return nullptr;   // #2058 (round 4, G1) — a guess decides no pick
     }
+    if (head_decl && head_decl->ast_node && head_decl->ast_node != ad) {
+        const Node* hit = nullptr;
+        if (auto ait = maps.alias_templates_all.find(nm);
+            ait != maps.alias_templates_all.end()) {
+            for (const Node* cand : ait->second) {
+                if (alias_decl_from_template(*cand) == head_decl->ast_node) {
+                    hit = cand;
+                    break;
+                }
+            }
+        }
+        if (!hit) return nullptr;
+        tdecl = hit;
+        ad = alias_decl_from_template(*tdecl);
+        pinned_other = true;
+    }
+    if (!ad || ad->children.size() < 2) return nullptr;
     // CLASS-MEMBER alias-templates (`allocator_traits::rebind_alloc<U>`,
     // `pointer_traits::rebind<U>`) only resolve INSIDE a concrete
     // outer-class instance — the alias body references the outer
@@ -1977,7 +2596,8 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     // `<iterator>` translation units that pin neither side of the
     // chain.
     const bool is_class_member =
-        maps.class_member_alias_templates.count(nm) > 0;
+        pinned_other ? maps.class_member_alias_set.count(tdecl) > 0
+                     : maps.class_member_alias_templates.count(nm) > 0;
     // The qualifier naming the outer class-template specialisation:
     // written directly (`Cls<X>::alias<U>`) or through an alias of it
     // (`using AT = allocator_traits<A>; AT::rebind_alloc<U>` — the
@@ -2253,15 +2873,17 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     bool used_spec = false;
     if (has_specs) {
-        std::vector<const Node*> requested;
-        for (const auto& c : use_tid->children[1]->children) {
-            requested.push_back(c.get());
-        }
-        pad_requested_with_primary_defaults(requested, primary_tdecl, pad_storage);
-        spec_match = select_specialization(*maps.st, *primary, requested);
-        if (spec_match.spec && spec_match.spec->ast_node) {
+        switch (pick_specialization_for_fold(maps, *primary_tdecl,
+                                             *use_tid->children[1],
+                                             spec_match, pad_storage)) {
+        case FoldSpecPick::Spec:
             body_vd = var_decl_from_spec_node(*spec_match.spec->ast_node);
             used_spec = body_vd != nullptr;
+            break;
+        case FoldSpecPick::Undecided:
+            return nullptr;   // #2058 — undecided, not the primary
+        case FoldSpecPick::Primary:
+            break;
         }
     }
     if (!body_vd) body_vd = var_decl_from_template(*primary_tdecl);
@@ -2330,7 +2952,6 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
 // folds through paths 2/2b/2c and is self-feeding in exactly the
 // same way; ungated it grew the tree until the stack blew.
 constexpr int kMaxSlotRetries = 64;
-constexpr int kMaxInlineDepth = 64;
 
 void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
               const std::string& ns_prefix = std::string()) {
@@ -2445,7 +3066,11 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             // and blows the stack. Marking `slot_inlined` for each
             // path is what makes `inline_depth` actually count those
             // chains.
-            if (inline_depth >= kMaxInlineDepth) break;
+            if (inline_depth >= kMaxInlineDepth) {
+                ++maps.bound_cuts;   // #2058 G2 — a fold cut by the bound
+                break;
+            }
+            maps.cur_inline_depth = inline_depth;   // #2058 F2
             // 1) Variable-template inline expansion (with
             // specialisation dispatch — see the helper).
             if (child->kind == NodeKind::TemplateId
@@ -2520,6 +3145,10 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 }
             }
         }
+        // #2058 (round 3, G2) — the slot's fold was still progressing
+        // when the per-slot retry cap stopped it: a cut like the depth
+        // bound's (`TargetMaps::Settled::Cut`).
+        if (changed) ++maps.bound_cuts;
         if (n.children[i]) {
             rewrite(*n.children[i], maps,
                     slot_inlined ? inline_depth + 1 : inline_depth,
@@ -2551,6 +3180,10 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
         && maps.class_templates.empty()) {
         return;
     }
+    // #2058 (round 2, N1) — before any pick compares two template-ids
+    // (`same<K<false>, K<0>>`), each spells its non-type arguments as the
+    // parameter's type does.
+    convert_bool_int_nttp_args_in(root);
     rewrite(root, maps);
 }
 
@@ -2583,6 +3216,7 @@ void fold_variable_templates_in(Node& subtree,
         && maps.class_templates.empty()) {
         return;
     }
+    convert_bool_int_nttp_args_in(subtree);   // #2058 N1 — see above
     rewrite(subtree, maps);
 }
 

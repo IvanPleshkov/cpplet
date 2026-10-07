@@ -40,6 +40,49 @@ NodePtr try_fold_constant(const Node& expr);
 // constant of the PARAMETER's type, and a char literal already is one).
 bool is_template_arg_literal(const Node& arg);
 
+// #2058 — the VALUE a non-type template argument denotes, as an integer
+// (`true` → 1, `'a'` → 97, an enumerator — of any enum, scoped or not,
+// namespace-scope or not — its value, `(E)4` → 4, `sizeof(T) == 1 ?
+// E::b : E::c` → E::b's value); nullopt when it does not fold. A VALUE
+// question ([temp.type]/1.3: two non-type arguments are the same when
+// their values are), never a key spelling — `try_fold_constant` is the
+// key's folder and keeps a namespace-scope enumerator as written (#1040).
+std::optional<std::int64_t> nttp_value(const Node& arg);
+
+// #2058 (round 2, F1) — [temp.type]/1.3: two non-type arguments are the
+// same when they have the same TYPE and the same value. For a parameter
+// of a fixed integral or enumeration type both arguments are converted
+// to that type ([temp.arg.nontype]/2), so equal VALUES suffice
+// (`K<false>` IS `K<0>` for `template<int N>`). For a placeholder
+// parameter (`auto`, `decltype(auto)`, `C auto`) each argument keeps its
+// OWN type: `Q<true>`, `Q<1>`, `Q<1u>` and `Q<'\1'>` are four different
+// arguments. Any other parameter type (a pointer, a class, a type named
+// by an earlier parameter, an unpinned name) is compared as it always
+// was — structurally.
+enum class NttpIdentity { Structural, Value, TypedValue };
+NttpIdentity nttp_identity_of_param(const Node& param);
+
+// The TYPE a literal non-type argument has as written, for the
+// `TypedValue` compare: a BoolLit, a CharLit (by its prefix), an
+// IntegerLit by suffix and value ([lex.icon]/3, only when the type is
+// certain), `-` over one of those. nullopt for anything else — the
+// caller then compares structurally, as before.
+struct NttpLiteralType {
+    int category = 0;            // 1 bool, 2 character, 3 integer
+    std::uint32_t detail = 0;    // character prefix / integer suffix bits
+    bool operator==(const NttpLiteralType& o) const {
+        return category == o.category && detail == o.detail;
+    }
+};
+std::optional<NttpLiteralType> nttp_literal_type(const Node& arg);
+
+// #2058 (round 2, N1) — in every class-template-id under `n`: a BoolLit
+// argument for a parameter of a fixed non-bool integral type becomes the
+// IntegerLit 0 / 1, an IntegerLit 0 / 1 for a `bool` parameter the
+// BoolLit — so `K<false>` and `K<0>` spell ONE registry key. Also done
+// by `fold_template_arg_constants` for each template-id it visits.
+void convert_bool_int_nttp_args_in(Node& n);
+
 // The ONE rewrite every site that REPLACES a template-argument node
 // with its folded value goes through: null for an argument that is
 // already a literal (kept as written), otherwise `try_fold_constant`.

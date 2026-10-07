@@ -1,0 +1,46 @@
+// #2058 — the std spelling: a trait's `::value` (a static member of a
+// class-template specialisation) as the condition of std::conditional /
+// std::enable_if / std::integral_constant selects the specialisation it
+// names. Before: `std::conditional_t<std::is_same<S, T>::value, char, T>`
+// in an alias template was `char` for `<int, double>` (the primary).
+#include <type_traits>
+template<class S, class T> using pick_t = std::conditional_t<std::is_same<S, T>::value, char, T>;
+template<class T> struct is_big { static constexpr bool value = sizeof(T) >= 8; };
+template<class T> using wide_t = std::conditional_t<is_big<T>::value, T, long long>;
+template<class T> struct holder { static constexpr bool value = std::is_integral<T>::value; };
+template<int N> struct K { static constexpr int v = 1; };
+template<class T> using if_int_t = std::enable_if_t<std::is_integral<T>::value, T>;
+template<> struct K<0> { static constexpr int v = 4; };
+// 63 (round 3, G1): a user trait named like std's, read unqualified in
+// its own namespace — the pick evaluates `is_integral<int>::value` and
+// must read `my::is_integral`, not `<type_traits>`' (declared first).
+namespace my {
+  template<class T> struct is_integral { static constexpr bool value = true; };
+  template<bool B> struct Kb { static constexpr int v = 1; };
+  template<> struct Kb<false> { static constexpr int v = 4; };
+  inline int f() { return Kb<is_integral<double>::value>::v; }
+}
+int main() {
+    // 50-51: the issue's d3c shape
+    if (sizeof(pick_t<int, double>) != 8) return 50;
+    if (sizeof(pick_t<int, int>) != 1) return 51;
+    // 52-53: std::conditional directly in a function body
+    if (sizeof(std::conditional<std::is_same<int, double>::value, char, int>::type) != 4) return 52;
+    if (sizeof(std::conditional<std::is_same<int, int>::value, char, int>::type) != 1) return 53;
+    // 54-55: a user trait's member through an alias template
+    if (sizeof(wide_t<char>) != 8) return 54;
+    if (sizeof(wide_t<double>) != 8) return 55;
+    // 56-57: std::is_convertible's member
+    if (sizeof(std::conditional_t<std::is_convertible<int, double>::value, char, double>) != 1) return 56;
+    if (sizeof(std::conditional_t<std::is_convertible<int*, double>::value, char, double>) != 8) return 57;
+    // 58-59: integral_constant / bool_constant over a member
+    if (std::integral_constant<bool, std::is_same<int, double>::value>::value) return 58;
+    if (!std::bool_constant<holder<int>::value>::value) return 59;
+    // 60-61: an explicit specialisation `K<0>` picked by a std trait's `false`
+    if (K<std::is_same<int, double>::value>::v != 4) return 60;
+    if (K<holder<double>::value>::v != 4) return 61;
+    // 62: enable_if_t over a member
+    if (sizeof(if_int_t<short>) != 2) return 62;
+    if (my::f() != 1) return 63;
+    return 42;
+}
