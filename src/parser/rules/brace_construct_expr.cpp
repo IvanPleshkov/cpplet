@@ -50,8 +50,43 @@ public:
             && p.kind != NodeKind::ArgList
             && p.kind != NodeKind::Block
             && p.kind != NodeKind::Root
-            && p.kind != NodeKind::NamespaceBody) {
+            && p.kind != NodeKind::NamespaceBody
+            && p.kind != NodeKind::ClassBody) {
             return {};
+        }
+        // #1677 — a CLASS body holds expressions only inside a member's
+        // initialiser (`static constexpr P p = P{40};`, a default member
+        // initialiser `P q = P{1};`, `w = P{2}.v`). There the brace group
+        // stayed a raw `Block`, `var-decl` never folded and the member
+        // was dropped. Accept it only after a punctuator that is an
+        // expression introducer — never after `;` / `{` (the start of a
+        // member, where `Name {` cannot be an expression) and never via
+        // `,` (a member-declarator separator, `P a{1}, b{2};`).
+        const bool in_class_body = p.kind == NodeKind::ClassBody;
+        if (in_class_body) {
+            if (i == 0) return {};
+            const Node* prev = peek(p, i, -1);
+            if (!prev || prev->kind != NodeKind::TokenPunct
+                || prev->punct_id == PunctuatorId::Semicolon
+                || prev->punct_id == PunctuatorId::LeftBrace
+                || prev->punct_id == PunctuatorId::Comma) {
+                return {};
+            }
+            // A trailing requires-clause puts a constraint expression
+            // right before a member function's BODY: `void f()
+            // requires A<T> && B<T> { … }` — the `{` there is the body,
+            // never a brace-init of `B<T>`. Stand down when a `requires`
+            // sits between the previous member boundary and here.
+            for (std::size_t k = i; k-- > 0;) {
+                const Node* x = p.children[k].get();
+                if (!x) continue;
+                if (is_punct(x, PunctuatorId::Semicolon)
+                    || x->kind == NodeKind::Block
+                    || x->kind == NodeKind::ClassBody) {
+                    break;
+                }
+                if (is_kw(x, KeywordId::Requires)) return {};
+            }
         }
 
         // The previous sibling must put us in expression position.
@@ -99,6 +134,7 @@ public:
             const bool comma_is_decl_sep =
                 (p.kind == NodeKind::Root
                  || p.kind == NodeKind::NamespaceBody
+                 || p.kind == NodeKind::ClassBody
                  || block_is_function_body);
             bool ok_prev =
                 is_punct(prev, PunctuatorId::Semicolon)

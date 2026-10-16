@@ -2959,11 +2959,6 @@ void Lowerer::collect_static_data_members(const Node& root) {
                     }
                 }
                 if (!d) continue;
-                // `static constexpr` members are folded to their
-                // literal at every use site (`lower_qualified_name` /
-                // `lower_name_ref`); giving them storage would change
-                // which of the two paths fires.
-                if (d->is_constexpr) continue;
                 if (global_var_map_.count(d)) continue;
                 // Where does the initializer live? Either on the
                 // declaration itself (`static inline T m = e;`, or an
@@ -2986,6 +2981,19 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 TypePtr type = lower_type(*vd->children[0]);
                 current_scope_ = saved_scope;
                 if (!type) continue;
+                // `static constexpr` members of SCALAR type are folded
+                // to their literal at every use site
+                // (`lower_qualified_name` / `lower_name_ref`); giving
+                // them storage would change which of the two paths
+                // fires. A CLASS- or ARRAY-typed one has no literal to
+                // fold to (#1677: `static constexpr P p = P{40};`
+                // then `R::p.v` read an untyped Placeholder), so it
+                // gets storage like any other static data member —
+                // initialised by its in-class initialiser.
+                if (d->is_constexpr && type->kind != TypeKind::Struct
+                    && type->kind != TypeKind::Array) {
+                    continue;
+                }
                 auto gv = std::make_unique<GlobalVar>();
                 gv->name = st_.intern(std::string(cls->name) + "::"
                                        + std::string(member_name));
@@ -5864,8 +5872,37 @@ void Lowerer::lower_member_initializers() {
                 // #1834 #1862 — `float m = 0.1;` / `double d = 3;` /
                 // `bool b{7};` as an NSDMI: the member's implicit
                 // arithmetic conversion.
-                ir = promote_integral_if_needed(
-                    field_t, to_rvalue(lower_expr(*ast)), *ast);
+                IrNodePtr e = to_rvalue(lower_expr(*ast));
+                // #1914 — a CLASS operand at a SCALAR member (`long m =
+                // S{};` with `operator T()`, `int f = Conv{8};`): the
+                // conversion function runs, as on every other scalar
+                // destination (#2159 / #2160). The value was stored RAW
+                // (silently wrong; reachable through `= T{…}` since the
+                // class-body brace-init folds, #1677). When no
+                // conversion applies, the class value never reaches the
+                // scalar slot — a HARD refusal instead.
+                auto is_class_t = [](const TypePtr& t) {
+                    if (!t) return false;
+                    const TypePtr& u = (t->kind == TypeKind::Reference)
+                                           ? t->pointee : t;
+                    return u && u->kind == TypeKind::Struct;
+                };
+                if (e && e->kind != IrKind::Placeholder && field_t
+                    && field_t->kind != TypeKind::Struct
+                    && field_t->kind != TypeKind::Array
+                    && is_class_t(e->type)) {
+                    e = apply_user_conversion(
+                        std::move(e), field_t, *ast,
+                        ast->kind == NodeKind::InitList ? ConvInit::Direct
+                                                        : ConvInit::Copy,
+                        ast);
+                    if (e && is_class_t(e->type)) {
+                        e = hard_placeholder(*ast,
+                            "default member initialiser: no conversion "
+                            "from a class operand to a scalar member");
+                    }
+                }
+                ir = promote_integral_if_needed(field_t, std::move(e), *ast);
             }
             current_scope_ = saved;
             current_fn_ = saved_fn;

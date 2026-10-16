@@ -3298,6 +3298,36 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
         const Node* leaf = n.children.back().get();
         if (leaf) d = leaf->resolved_decl;
     }
+    // #1719 — a STATIC data member pinned to a declaration that owns no
+    // storage: `using A = X<int>; A::n` — the resolver walks the alias
+    // to the class TEMPLATE and pins the PRIMARY's `n`, while the
+    // storage is the instance `X<int>`'s (`collect_static_data_members`
+    // files one GlobalVar per instance). `X<int>::n` and `A::bump()`
+    // were right; the data member read Placeholdered "unsupported decl
+    // kind". Walk the qualifier as written (the CB-36 walk below, which
+    // lowers the head through `lower_type` — aliases included) and take
+    // the member it finds there; keep the pin when the walk finds
+    // nothing. Only for a NON-constexpr member: a constexpr one is
+    // folded from the pinned declaration's initialiser (the existing
+    // path below) and has no storage to find; walking it would reach a
+    // decoy instance keyed on an unevaluated argument (corpus rows
+    // v87_select2 / 3).
+    // Not for a template with user-written specialisations: the walk
+    // can reach a partial / explicit specialisation's instance, whose
+    // out-of-line static definitions are not bound yet (the written-out
+    // `X<int*>::n` reads wrong storage too) — there the pin stays and
+    // the read stays loud, as before.
+    const Declaration* pinned_static = nullptr;
+    const Declaration* pinned_owner =
+        d && d->owning_scope ? d->owning_scope->owning_decl : nullptr;
+    if (d && d->kind == DeclKind::Variable && d->is_static_member
+        && !d->is_constexpr && !global_var_map_.count(d)
+        && pinned_owner && st_.specializations_of(pinned_owner).empty()
+        && n.children.size() >= 2 && n.children.back()
+        && n.children.back()->kind == NodeKind::NameRef) {
+        pinned_static = d;
+        d = nullptr;
+    }
     // Multi-step qualified-name fallback. When the resolver
     // couldn't pin `traits<int>::flag::value` end-to-end —
     // typically because the alias `flag` has a dependent body
@@ -3360,11 +3390,46 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                 cur_cls = current_class_;
             }
         }
+        // #1719 — a NAMESPACE head (`ns::B::n` with `namespace ns {
+        // using B = X<char>; }`): step through the namespace
+        // components by their resolver pin / direct lookup, then lower
+        // the first non-namespace component as a type IN that
+        // namespace — the alias / class the rest of the walk stands in.
+        std::size_t mid_begin = 1;
+        if (!cur_scope && n.children[0]
+            && n.children[0]->kind == NodeKind::NameRef
+            && n.children[0]->resolved_decl
+            && n.children[0]->resolved_decl->kind == DeclKind::Namespace
+            && n.children[0]->resolved_decl->introduced_scope) {
+            Scope* ns = n.children[0]->resolved_decl->introduced_scope;
+            for (std::size_t k = 1; ns && k + 1 < n.children.size(); ++k) {
+                const Node* c = n.children[k].get();
+                if (!c || c->kind != NodeKind::NameRef) break;
+                const auto* hit = ns->find_direct(c->text);
+                if (!hit || hit->empty() || !hit->front()) break;
+                const Declaration* first = hit->front();
+                if (first->kind == DeclKind::Namespace) {
+                    ns = first->introduced_scope;
+                    continue;
+                }
+                Scope* saved_scope = current_scope_;
+                current_scope_ = ns;
+                TypePtr t = lower_type(*c);
+                current_scope_ = saved_scope;
+                if (t && t->kind == TypeKind::Struct && t->class_def
+                    && t->class_def->ast_back) {
+                    cur_scope = st_.scope_for(t->class_def->ast_back);
+                    cur_cls = t->class_def;
+                    mid_begin = k + 1;
+                }
+                break;
+            }
+        }
         // Intermediate components: each must be a type-bearing
         // member of cur_scope (typedef / using-alias / nested
         // class). Substitute through the alias chain via
         // `lower_type` on the target body.
-        for (std::size_t i = 1;
+        for (std::size_t i = mid_begin;
              cur_scope && i + 1 < n.children.size(); ++i) {
             if (!n.children[i]
                 || n.children[i]->kind != NodeKind::NameRef) {
@@ -3449,6 +3514,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             if (!d) d = find_member_in_bases(cur_cls, leaf_n.text);
         }
     }
+    if (!d) d = pinned_static;
     // #1447 — a QUALIFIED function name in expression position whose
     // resolver pin is EMPTY. `namespace ns { int g(int); }` plus
     // `namespace ns { int g(int v) { … } }` is one entity spelled by
