@@ -1,0 +1,121 @@
+// #2175 round 3 — a function-scope `static` / `thread_local` REFERENCE:
+// EVERY temporary its initialiser binds lives as long as the reference
+// ([class.temporary]/6) — one per arm of a conditional of converted
+// lvalues, the tail of a comma, a prvalue, a member of a temporary —
+// and is NOT re-used by a later call's frame. A class temporary the
+// reference does not bind (`S{4}.get()`'s object, an argument) still
+// dies at the end of the initialiser. `clobber` reuses the frame.
+// clang 42.
+int dtors = 0;
+int gi = 5, gj = 6, flag = 1;
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v + 100) {}
+    ~S() { ++dtors; }
+    long get() const { return v; }
+    const int& ref() const { return gi; }
+};
+struct B { int b; ~B() { ++dtors; } };
+struct D : B { int d; };
+S gs(1);
+S mk(int x) { return S(x); }
+long mkl() { return 77; }
+long take(const S& s) { return s.v * 2; }
+int clobber(int a, int b, int c, int d) {
+    int x[8] = {a, b, c, d, a, b, c, d};
+    return x[3] + x[7];
+}
+
+long s1() { static const long& r = flag ? gi : gj; return r; }
+long s2() { static const long& r = ((void)0, gj); return r; }
+long s3() { static const long& r = flag ? gi + 0L : gj + 0L; return r; }
+long t1() { thread_local const long& r = gi; return r; }
+long t2() { thread_local const long& r = mkl(); return r; }
+long t3() { static thread_local const long& r = gj; return r; }
+int g1() { static int&& r = gi + 1; return ++r; }
+int g5() { static const int& r = 5; return r; }
+template <class T> T g4(T x) { static const T& r = x + 1; return r; }
+
+int f1() { static const S& r = S{3}; return r.v; }
+int f2() { static const long& r = S{4}.get(); return (int)r; }
+int f3() { static const int& r = S{5}.ref(); return r; }
+int f4() { static const S& r = flag ? S{6} : S{7}; return r.v; }
+int f5() { static const S& r = mk(8); return r.v; }
+int f6() { static const B& r = D{{10}, 11}; return r.b; }
+int f7() { static const int& r = S{12}.v; return r; }
+int f8() { static S&& r = S{13}; return r.v; }
+int f9() { static const long& r = take(S{7}); return (int)r; }
+int f10() { static const S& r = flag ? gs : S{2}; return r.v; }
+int f11() { thread_local const S& r = S{9}; return r.v; }
+// [dcl.init.ref]/5.4.2: the temporary is an object of the REFERENCED
+// type, so a narrower integer holds the converted value.
+int big = 300;
+int n1() { static const unsigned char& r = big; return r; }
+
+int main() {
+    if (s1() != 5 || s2() != 6 || s3() != 5) return 50;
+    if (t1() != 5 || t2() != 77 || t3() != 6) return 51;
+    gi = 100; gj = 200;
+    clobber(91, 92, 93, 94);
+    if (s1() != 5) return 52;
+    clobber(91, 92, 93, 94);
+    if (s2() != 6) return 53;
+    clobber(91, 92, 93, 94);
+    if (s3() != 5) return 54;
+    clobber(91, 92, 93, 94);
+    if (t1() != 5) return 55;
+    clobber(91, 92, 93, 94);
+    if (t2() != 77) return 56;
+    clobber(91, 92, 93, 94);
+    if (t3() != 6) return 57;
+    gi = 5; gj = 6;
+    if (g1() != 7 || g1() != 8) return 58;
+    clobber(1, 2, 3, 4);
+    if (g1() != 9) return 59;
+    if (g5() != 5) return 60;
+    clobber(1, 2, 3, 4);
+    if (g5() != 5) return 61;
+    if (g4(10) != 11 || g4(20) != 11 || g4(1.5) != 2.5) return 62;
+    clobber(1, 2, 3, 4);
+    if (g4(30) != 11) return 63;
+
+    if (f1() != 3 || dtors != 0) return 64;
+    clobber(1, 2, 3, 4);
+    if (f1() != 3 || dtors != 0) return 65;
+    if (f2() != 4 || dtors != 1) return 66;
+    clobber(1, 2, 3, 4);
+    if (f2() != 4 || dtors != 1) return 67;
+    if (f3() != 5 || dtors != 2) return 68;
+    gi = 19;
+    if (f3() != 19 || dtors != 2) return 69;
+    if (f4() != 6 || dtors != 2) return 70;
+    clobber(1, 2, 3, 4);
+    if (f4() != 6 || dtors != 2) return 71;
+    if (f5() != 8 || dtors != 2) return 72;
+    clobber(1, 2, 3, 4);
+    if (f5() != 8 || dtors != 2) return 73;
+    if (f6() != 10 || dtors != 2) return 74;
+    clobber(1, 2, 3, 4);
+    if (f6() != 10 || dtors != 2) return 75;
+    if (f7() != 12 || dtors != 2) return 76;
+    clobber(1, 2, 3, 4);
+    if (f7() != 12 || dtors != 2) return 77;
+    if (f8() != 13 || dtors != 2) return 78;
+    clobber(1, 2, 3, 4);
+    if (f8() != 13 || dtors != 2) return 79;
+    if (f9() != 14 || dtors != 3) return 80;
+    clobber(1, 2, 3, 4);
+    if (f9() != 14 || dtors != 3) return 81;
+    if (f10() != 101 || dtors != 3) return 82;
+    clobber(1, 2, 3, 4);
+    if (f10() != 101 || dtors != 3) return 83;
+    if (f11() != 9 || dtors != 3) return 84;
+    clobber(1, 2, 3, 4);
+    if (f11() != 9 || dtors != 3) return 85;
+    const char& lc = big;
+    if (lc != (char)300 || n1() != 44) return 86;
+    big = 7; clobber(1, 2, 3, 4);
+    if (lc != (char)300 || n1() != 44) return 87;
+    return 42;
+}

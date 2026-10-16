@@ -1,0 +1,180 @@
+// #2175 — a namespace-scope REFERENCE must alias its referent: its
+// initialiser binds an ADDRESS (as a block-scope reference's does), and
+// every read / write through it reaches the referent. The global used to
+// be initialised with a COPY (`LValueToRValue`), so `S g; S& r = g;
+// r.v = 3;` left `g.v` unchanged. Also pinned: a prvalue initialiser
+// binds a temporary of static storage duration ([class.temporary]/6), a
+// DERIVED class prvalue is materialised as itself ([dcl.init.ref]/5.3),
+// and an arithmetic lvalue of another type binds a converted temporary,
+// never the source ([dcl.init.ref]/5.4.2).
+struct S { int v; int w; };
+S g;
+S& r = g;
+
+int gi;
+int& ri = gi;
+const int& cri = gi;
+
+int x1 = 1, y1 = 2;
+int* gp = &x1;
+int*& rp = gp;
+
+struct B { int b = 1; virtual int f() const { return b; } virtual ~B() {} };
+struct D : B { int d = 2; int f() const override { return b + d + 100; } };
+D gd;
+B& rb = gd;
+
+struct MA { int a = 1; };
+struct MB { int b = 2; };
+struct MC : MA, MB { int c = 3; };
+MC gmc;
+MB& rmb = gmc;
+
+struct V { int v = 1; };
+struct VL : virtual V {};
+struct VR : virtual V {};
+struct VM : VL, VR {};
+VM gvm;
+V& rv = gvm;
+
+namespace n { S ng; }
+namespace m { S& nr = n::ng; }
+
+S& rr = r;                       // a reference to a reference: the same object
+S& get_g() { return g; }
+S& rf = get_g();
+
+int arr[3] = {1, 2, 3};
+int (&rarr)[3] = arr;
+int& relem = arr[1];
+int& rfield = g.w;
+
+bool pick = true;
+int& rtern = pick ? x1 : y1;
+int& rderef = *gp;
+
+int copied = (r.v = 5, r.v);     // r is usable in a later initialiser
+int* pv = &r.v;
+
+int dt = 0;
+struct T { int v; T(int x) : v(x) {} ~T() { ++dt; } };
+const int& cr5 = 5;
+const T& ct = T(4);
+T&& rt = T(6);
+const B& rbd = D();
+const long& cl = gi;             // a converted temporary, not gi
+
+// #2175 round 2 — a reference CAST that is not an initialisation names
+// the operand's own object: reinterpret_cast ([expr.reinterpret.cast]/11,
+// a char-type glvalue may access any object) and a C-style cast to a
+// non-const lvalue reference (static_cast cannot perform it). Only a cast
+// static_cast can perform binds a converted temporary.
+typedef const long& CLR;
+int casts_alias() {
+    bool b = false;
+    reinterpret_cast<unsigned char&>(b) = 1;
+    if (!b) return 77;
+    short s = 0;
+    char& lo = reinterpret_cast<char&>(s);
+    lo = 5;
+    if (s != 5) return 78;
+    bool t = true;
+    const unsigned char& v = reinterpret_cast<const unsigned char&>(t);
+    t = false;
+    if (v != 0) return 79;
+    bool cb = false;
+    (unsigned char&)cb = 1;
+    if (!cb) return 80;
+    short cs = 0;
+    (char&)cs = 3;
+    if (cs != 3) return 81;
+    int i = 1;
+    const long& sl = static_cast<const long&>(i);
+    const long& cl2 = (const long&)i;
+    i = 2;
+    if (sl != 1 || cl2 != 1) return 82;
+    bool vb = true;
+    const unsigned char& vv = (const unsigned char&)vb;   // static_cast-able
+    vb = false;
+    if (vv != 1) return 85;
+    int k = 4;
+    const long& kl = (CLR)k;                              // through a typedef
+    k = 5;
+    if (kl != 4) return 86;
+    unsigned u = 0;
+    (int&)u = 7;
+    if (u != 7) return 87;
+    return 0;
+}
+
+// #2175 round 2 — a function-static reference's temporary lives as long
+// as the reference ([class.temporary]/6): static storage, not the frame.
+int gs = 3;
+int pad_frame() { volatile long pad[4] = {7, 7, 7, 7}; return (int)pad[0]; }
+int sref() { int pad = 1; static const long& r = gs; return (int)r + pad - 1; }
+int sref_pr() { static const long& r = gs + 0L; return (int)r; }
+int sref_d() { static const double& d = gs; return (int)d; }
+
+void set_through(S& s, int x) { s.v = x; }
+int read_copy(S s) { return s.v; }
+
+int main() {
+    r.v = 3;
+    if (g.v != 3) return 50;
+    g.v = 7;
+    if (r.v != 7) return 51;
+    if (&r != &g) return 52;
+    ri = 4;
+    if (gi != 4 || cri != 4) return 53;
+    if (&ri != &gi) return 54;
+    rp = &y1;
+    if (gp != &y1) return 55;
+    rb.b = 5;
+    if (gd.b != 5) return 56;
+    if (rb.f() != 107) return 57;
+    rmb.b = 20;
+    if (gmc.b != 20) return 58;
+    rv.v = 9;
+    if (gvm.v != 9) return 59;
+    m::nr.v = 11;
+    if (n::ng.v != 11) return 60;
+    rr.w = 12;
+    if (g.w != 12) return 61;
+    rf.v = 13;
+    if (g.v != 13) return 62;
+    rarr[0] = 10;
+    relem = 20;
+    if (arr[0] != 10 || arr[1] != 20) return 63;
+    rfield = 14;
+    if (g.w != 14) return 64;
+    rtern = 15;
+    if (x1 != 15) return 65;
+    gp = &x1;
+    rderef = 16;                 // bound to *gp when gp was &x1
+    if (x1 != 16) return 66;
+    if (copied != 5) return 67;
+    if (pv != &g.v) return 68;
+    set_through(r, 17);
+    if (g.v != 17) return 69;
+    if (read_copy(r) != 17) return 70;
+    if (cr5 != 5) return 71;
+    if (ct.v != 4) return 72;
+    rt.v = 9;
+    if (rt.v != 9) return 73;
+    if (dt != 0) return 74;
+    if (rbd.f() != 103) return 75;
+    gi = 99;
+    if (cl != 0) return 76;      // gi was 0 when cl was bound
+    if (int c = casts_alias()) return c;
+    int a1 = sref(), p1 = sref_pr();
+    gs = 9;
+    pad_frame();
+    if (sref() != a1 || a1 != 3) return 83;
+    pad_frame();
+    if (sref_pr() != p1 || p1 != 3) return 84;
+    int d1 = sref_d();
+    gs = 4;
+    pad_frame();
+    if (sref_d() != d1 || d1 != 9) return 88;
+    return 42;
+}

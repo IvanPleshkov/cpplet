@@ -3461,6 +3461,50 @@ void Lowerer::lower_global_initializers() {
         // #690 — the global's declared type is the [over.over]
         // target, same as at the local-var site in `lower_var_decl`:
         // `int (*gp)(double) = f;` picks the matching overload.
+        // #2175 — a namespace-scope REFERENCE binds exactly as a
+        // block-scope one does (`lower_var_decl`'s `is_ref` leg): its
+        // cell holds the referent's ADDRESS, which the interpreter's
+        // `GlobalRef` arms follow like `VarRef`'s. The value route
+        // below stored a COPY of the referent (`LValueToRValue`), so
+        // `S g; S& r = g; r.v = 3;` wrote into the copy and left `g`
+        // unchanged. A prvalue initialiser materialises (`bind_ref`'s
+        // own fallback) into a temporary whose lifetime is the
+        // reference's ([class.temporary]/6) — static storage: the
+        // initialiser is lowered with NO current function, so every
+        // temporary it mints is a namespace-scope one
+        // (`Module::init_temps`, never one of the STALE body job's
+        // locals, #1092), and those slots are marked static so the
+        // interpreter keeps them in the stable Shared cells instead of
+        // the nested evaluation's env. A temporary the full-expression
+        // would destroy is leaked instead, as every namespace-scope
+        // temporary already is (D5 §4).
+        if (gv->type && gv->type->kind == TypeKind::Reference) {
+            const std::size_t temps_before = module_->init_temps.size();
+            Function* saved_fn = current_fn_;
+            current_fn_ = nullptr;
+            IrNodePtr bound;
+            {
+                TargetTypeScope tts(*this, gv->type);
+                bound = lower_expr(init_ast);
+            }
+            if (bound && bound->kind != IrKind::Placeholder) {
+                bound = apply_user_conversion(std::move(bound), gv->type,
+                                              vd, ConvInit::Copy,
+                                              &init_ast, /*dst_decl=*/&vd);
+                bound = bind_ref(std::move(bound), gv->type, init_ast);
+            }
+            current_fn_ = saved_fn;
+            for (std::size_t t = temps_before;
+                 t < module_->init_temps.size(); ++t) {
+                if (module_->init_temps[t]) module_->init_temps[t]->is_static = true;
+            }
+            // #1106 — a HARD Placeholder is kept, as below.
+            if (bound && (bound->kind != IrKind::Placeholder
+                          || bound->int_value == 1)) {
+                gv->init = std::move(bound);
+            }
+            continue;
+        }
         IrNodePtr init_ir;
         {
             TargetTypeScope tts(*this, gv->type);

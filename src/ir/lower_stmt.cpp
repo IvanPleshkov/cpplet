@@ -178,9 +178,25 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     promo = std::make_unique<FullExprFrame>(
                         *this, FrameKind::Speculative);
                 }
+                // #2175 — every slot the declaration mints, by
+                // watermark: a static REFERENCE's temporaries live
+                // as long as it does, and not all of them join a
+                // frame (a scalar 5.4.2 temporary does not), nor is
+                // there only one (`flag ? gi : gj` binds a converted
+                // temporary per arm).
+                const std::size_t locals_before =
+                    fn_static ? current_fn_->locals.size() : 0;
                 out = lower_stmt(*w);
                 std::vector<Variable*> decl_locals;
                 if (promo) decl_locals = promo->take();
+                std::vector<Variable*> init_temps;
+                if (fn_static) {
+                    for (std::size_t t = locals_before;
+                         t < current_fn_->locals.size(); ++t) {
+                        Variable* v = current_fn_->locals[t].get();
+                        if (v && v->is_temp) init_temps.push_back(v);
+                    }
+                }
                 // `static T x;` inside a function body — promote
                 // the resulting Variable to persistent storage.
                 // The interpreter routes its slot through a per-
@@ -204,7 +220,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 // `wrap_static_local_once` (#640).
                 if (fn_static) {
                     out = wrap_static_local_once(std::move(out),
-                                                 std::move(decl_locals), n,
+                                                 std::move(decl_locals),
+                                                 std::move(init_temps), n,
                                                  has_static_kw,
                                                  has_thread_local_kw);
                 }
@@ -2979,6 +2996,58 @@ static Variable* declared_object_of(const IrNode& node) {
     return nullptr;
 }
 
+// #2175 — the `VarDecl` of `obj`, through Blocks only, the same
+// descent as `declared_object_of`.
+static const IrNode* declaration_of(const IrNode& node, const Variable* obj) {
+    if (node.kind == IrKind::VarDecl)
+        return node.var_ref == obj ? &node : nullptr;
+    if (node.kind != IrKind::Block) return nullptr;
+    for (const auto& c : node.children) {
+        if (!c) continue;
+        if (const IrNode* d = declaration_of(*c, obj)) return d;
+    }
+    return nullptr;
+}
+
+// #2175 — the temporaries a reference initialiser BINDS
+// ([class.temporary]/6): walk the operand positions through which the
+// reference reaches an object — the bound glvalue itself, a member
+// subobject of it, both arms of a conditional, the tail of a comma
+// (an `ExprBlock`'s value) — and collect the temporary slot found
+// there. Any other node ends the walk without an answer, so a class
+// temporary this cannot place keeps its end-of-initialiser
+// destruction (one-sided).
+static void collect_ref_bound_temps(const IrNode* e,
+                                    std::vector<Variable*>& out) {
+    while (e) {
+        switch (e->kind) {
+            case IrKind::Materialize:
+            case IrKind::VarRef:
+                if (e->var_ref && e->var_ref->is_temp) out.push_back(e->var_ref);
+                return;
+            case IrKind::UnaryOp:
+                if (e->un_op != UnOp::AddrOf || e->children.empty()) return;
+                e = e->children[0].get();
+                break;
+            case IrKind::FieldAccess:
+                if (e->children.empty()) return;
+                e = e->children[0].get();
+                break;
+            case IrKind::ExprBlock:
+                if (e->children.empty()) return;
+                e = e->children.back().get();
+                break;
+            case IrKind::Ternary:
+                if (e->children.size() < 3) return;
+                collect_ref_bound_temps(e->children[1].get(), out);
+                e = e->children[2].get();
+                break;
+            default:
+                return;
+        }
+    }
+}
+
 // [stmt.dcl]/4 + [basic.start.term]/1 (#640) — a block-scope variable
 // with static storage duration is initialised the FIRST time control
 // passes through its declaration and destroyed at program exit.
@@ -3022,6 +3091,7 @@ static Variable* declared_object_of(const IrNode& node) {
 // objects are left out: per-thread termination is not modelled.
 IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
                                           std::vector<Variable*> decl_locals,
+                                          std::vector<Variable*> init_temps,
                                           const Node& src,
                                           bool has_static,
                                           bool has_thread_local) {
@@ -3030,6 +3100,50 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
     if (!obj) return decl;
     if (has_static) obj->is_static = true;
     if (has_thread_local) obj->is_thread_local = true;
+    // #2175 — a static / thread_local REFERENCE: the temporaries its
+    // initialiser binds (`static const long& r = gi;` —
+    // [dcl.init.ref]/5.4.2 — a prvalue `= mk()`, one per arm of
+    // `flag ? gi : gj`, the tail of `((void)0, gj)`) live as long as
+    // the reference does ([class.temporary]/6), so they take its
+    // storage class, exactly as a namespace-scope reference's
+    // initialiser temporaries are module-static
+    // (`lower_global_initializers`). Left in the call frame, their
+    // slots were reused by the next call and the reference read
+    // whatever landed there. The STORAGE of every temporary minted by
+    // the declaration is promoted — no IR shape is matched, as the
+    // global leg promotes every `init_temps` slot; the initialiser runs
+    // once, so a full-expression temporary in a static cell is still
+    // built and destroyed exactly once. WHEN a class temporary is
+    // destroyed is the [class.temporary]/6 question: one the reference
+    // binds (`collect_ref_bound_temps`) gets `lives_with_declaration`,
+    // so the B7 loop below destroys it at program exit; any other
+    // (`S{4}.get()`'s object) still dies at the end of the initialiser.
+    const bool obj_is_ref =
+        obj->type && obj->type->kind == TypeKind::Reference;
+    bool ref_exit_dtors = true;
+    if (obj_is_ref) {
+        for (Variable* tmp : init_temps) {
+            if (!tmp || tmp == obj || !tmp->is_temp) continue;
+            tmp->is_static = obj->is_static;
+            tmp->is_thread_local = obj->is_thread_local;
+        }
+        std::vector<Variable*> bound;
+        if (const IrNode* vd = declaration_of(*decl, obj);
+            vd && !vd->children.empty())
+            collect_ref_bound_temps(vd->children.back().get(), bound);
+        std::size_t bound_classes = 0;
+        for (Variable* tmp : bound) {
+            if (tmp != obj
+                && std::find(init_temps.begin(), init_temps.end(), tmp)
+                       != init_temps.end()) {
+                tmp->lives_with_declaration = true;
+                if (tmp->type && (tmp->type->kind == TypeKind::Struct
+                                  || tmp->type->kind == TypeKind::Array))
+                    ++bound_classes;
+            }
+        }
+        ref_exit_dtors = bound_classes <= 1;
+    }
 
     // A single `VarDecl` is already gated by the backend's own
     // first-reach check — leave the IR (and its goldens) exactly as
@@ -3107,9 +3221,19 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
         if ((*it)->lives_with_declaration) {
             (*it)->is_static = obj->is_static;
             (*it)->is_thread_local = obj->is_thread_local;
-            if (!has_thread_local) {
+            // #2175 — a reference's bound temporary has no `VarDecl`
+            // of its own, so it is never in the backend's record of
+            // reached declarations: its exit-time destructor is filed
+            // under the REFERENCE, whose declaration is. Two bound
+            // class temporaries (`flag ? S{1} : S{2}`) mean only one
+            // was built, and nothing at exit can tell which (the
+            // #1184 progress marks are per activation) — those are
+            // left undestroyed rather than destroying an unbuilt one.
+            const bool ref_temp = obj_is_ref;
+            if (!has_thread_local && (!ref_temp || ref_exit_dtors)) {
                 if (auto d = emit_local_dtor_call(*it, src)) {
-                    module_->static_local_dtors.push_back({*it, std::move(d), gp});
+                    module_->static_local_dtors.push_back(
+                        {ref_temp ? obj : *it, std::move(d), gp});
                 }
             }
             continue;

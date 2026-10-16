@@ -1,5 +1,6 @@
 #include "ir/lower_internal.h"
 #include "semantics/fold_constants.h"
+#include "semantics/ast_helpers.h"
 
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
@@ -559,7 +560,52 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         return call;
                     }
                 }
-                IrNodePtr ref = bind_ref(std::move(operand_lv), target_type, n);
+                // #2175 — only a cast that IS a reference initialisation
+                // (`static_cast`, and a C-style cast that static_cast
+                // can perform: to an rvalue reference or to an lvalue
+                // reference to CONST — [expr.cast]/4) may bind a
+                // converted temporary ([dcl.init.ref]/5.4.2). A
+                // reinterpret_cast / const_cast — and a C-style cast to
+                // a non-const lvalue reference, which static_cast cannot
+                // perform from an object of another type and so falls to
+                // reinterpret_cast — designates the operand's own object.
+                // The written type is read through typedef / alias
+                // names (`typedef const long& CLR; (CLR)i`); a name
+                // that does not resolve answers "not static_cast" —
+                // the direct binding the prefix gave every cast.
+                const auto peel_alias = [](const Node* t) -> const Node* {
+                    for (int hop = 0; t && hop < 32; ++hop) {
+                        if (t->kind != NodeKind::NameRef
+                            && t->kind != NodeKind::QualifiedName) {
+                            return t;
+                        }
+                        if (t->is_dependent) return nullptr;
+                        const Declaration* d = t->resolved_decl;
+                        if (!d && t->kind == NodeKind::QualifiedName
+                            && !t->children.empty() && t->children.back()) {
+                            d = t->children.back()->resolved_decl;
+                        }
+                        if (!d || !d->ast_node) return nullptr;
+                        t = ast_helpers::alias_target_of(*d->ast_node);
+                    }
+                    return nullptr;
+                };
+                const auto c_style_is_static = [&]() {
+                    const Node* t = peel_alias(n.children[0].get());
+                    if (!t || t->kind != NodeKind::ReferenceType) return false;
+                    if (t->punct_id == PunctuatorId::LogicalAnd) return true;
+                    const Node* r = peel_alias(
+                        t->children.empty() ? nullptr : t->children[0].get());
+                    return r && r->kind == NodeKind::QualifiedType
+                        && r->keyword_id == KeywordId::Const;
+                };
+                const bool same_object =
+                    n.keyword_id == KeywordId::ReinterpretCast
+                    || n.keyword_id == KeywordId::ConstCast
+                    || (n.kind == NodeKind::CastExpr && !c_style_is_static());
+                IrNodePtr ref = bind_ref(std::move(operand_lv), target_type, n,
+                                         same_object ? RefBind::SameObject
+                                                     : RefBind::Initialise);
                 if (ref && ref->kind == IrKind::UnaryOp
                     && ref->un_op == UnOp::AddrOf) {
                     ref->int_value = 1;

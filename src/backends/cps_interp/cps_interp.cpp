@@ -1110,19 +1110,20 @@ public:
         if (!module_ || module_->static_local_dtors.empty()) return;
         const auto& order = shared_->static_init_order;
         for (auto it = order.rbegin(); it != order.rend(); ++it) {
-            const IrNode* stmt = nullptr;
-            const Variable* guard = nullptr;
-            for (const auto& d : module_->static_local_dtors)
-                if (d.object == *it) { stmt = d.stmt.get(); guard = d.guard; break; }
-            if (!stmt) continue;
-            // Reaching the declaration is not constructing the object:
-            // an initializer that threw left the once-flag false and
-            // there is nothing to destroy (#651).
-            if (guard && !guard_is_set(guard)) continue;
-            envs_.push_back({});
-            push(xs(stmt));
-            trampoline();
-            envs_.pop_back();
+            // #2175 — EVERY entry filed under the declaration, in
+            // filing order: a static reference files the temporary it
+            // binds under its own name (`wrap_static_local_once`).
+            for (const auto& d : module_->static_local_dtors) {
+                if (d.object != *it || !d.stmt) continue;
+                // Reaching the declaration is not constructing the
+                // object: an initializer that threw left the once-flag
+                // false and there is nothing to destroy (#651).
+                if (d.guard && !guard_is_set(d.guard)) continue;
+                envs_.push_back({});
+                push(xs(d.stmt.get()));
+                trampoline();
+                envs_.pop_back();
+            }
         }
     }
 
@@ -1270,6 +1271,13 @@ private:
             v, std::make_unique<Value>(
                    default_value(v ? v->type : nullptr, ctor_follows)));
         return pos->second.get();
+    }
+
+    // #2175 — a namespace-scope reference: its cell holds the address
+    // its initialiser bound (`lower_global_initializers`), never an
+    // object of its own.
+    static bool global_is_reference(const GlobalVar* g) {
+        return g && g->type && g->type->kind == TypeKind::Reference;
     }
 
     // Globals: stable-address cells, lazily initialised. The init value is
@@ -3775,15 +3783,32 @@ private:
                     const IrNode& mn = *c.node;
                     Value v = std::move(reg_);  // #1941 — see KVarBind
                     if (mn.type) v.type = mn.type;
-                    auto [it, _] = envs_.back().vars.insert_or_assign(
-                        mn.var_ref, std::move(v));
+                    // #2175 — a temporary a namespace-scope REFERENCE's
+                    // initialiser binds has static storage
+                    // ([class.temporary]/6): its slot is the stable
+                    // Shared cell `construct_slot` / `var_slot` use for
+                    // the same flag, not the nested evaluation's env.
+                    // So has one a function-scope static / thread_local
+                    // reference binds (`wrap_static_local_once`), and
+                    // `var_slot`'s order decides the cell: per thread
+                    // first, then per process.
+                    Value* cell = nullptr;
+                    if (mn.var_ref && (mn.var_ref->is_static
+                                       || mn.var_ref->is_thread_local)) {
+                        cell = var_slot(mn.var_ref);
+                        *cell = std::move(v);
+                    } else {
+                        auto [it, _] = envs_.back().vars.insert_or_assign(
+                            mn.var_ref, std::move(v));
+                        cell = &it->second;
+                    }
                     // #1184 — the store COMPLETES the temporary, so it
                     // arms the slot exactly as a returning ctor does:
                     // a `Materialize` is the other route that fills a
                     // full-expression slot, and a mixed conditional
                     // (#1000) reaches ONE slot through both.
                     arm_ctor_progress(mn);
-                    reg_place_ = Place{&it->second, &it->second, 0};
+                    reg_place_ = Place{cell, cell, 0};
                     break;
                 }
                 case Ctrl::KDerefPlace: {
@@ -3823,7 +3848,16 @@ private:
                     // lowerer stamped is tracked, so an untracked
                     // temporary costs nothing here.
                     arm_ctor_progress(*c.node);
-                    reg_ = envs_.back().vars[c.node->var_ref];
+                    // #2175 — the temp lives where `construct_slot`
+                    // built it: a static / thread_local one (a
+                    // function-static reference's temporary) in its
+                    // stable cell, never in the call frame's env.
+                    if (c.node->var_ref->is_thread_local
+                        || c.node->var_ref->is_static) {
+                        reg_ = *var_slot(c.node->var_ref);
+                    } else {
+                        reg_ = envs_.back().vars[c.node->var_ref];
+                    }
                     break;
                 case Ctrl::KNewAlloc: {
                     const IrNode& nn = *c.node;
@@ -5310,7 +5344,17 @@ private:
                 }
                 reg_ = *slot; return;
             }
-            case IrKind::GlobalRef: reg_ = *global_slot(n.global_ref); return;
+            case IrKind::GlobalRef: {
+                // #2175 — a namespace-scope REFERENCE's cell holds the
+                // referent's address, exactly like a reference local's
+                // slot (the `VarRef` arm above): read the referent.
+                Value* g = global_slot(n.global_ref);
+                if (global_is_reference(n.global_ref)) {
+                    auto* tgt = std::get_if<Value*>(&g->payload);
+                    if (tgt && *tgt) { reg_ = **tgt; return; }
+                }
+                reg_ = *g; return;
+            }
             case IrKind::FieldAccess:
             case IrKind::MemberPtrAccess:
             case IrKind::Subscript:
@@ -5550,6 +5594,13 @@ private:
             }
             case IrKind::GlobalRef: {
                 Value* g = global_slot(n.global_ref);
+                // #2175 — the referent IS the place, as for a
+                // reference local (`VarRef` above).
+                if (global_is_reference(n.global_ref)) {
+                    auto* tgt = std::get_if<Value*>(&g->payload);
+                    if (!tgt || !*tgt) boom("use of uninitialised reference");
+                    reg_place_ = place_at(*tgt, *g); return;
+                }
                 reg_place_ = Place{g, g, 0}; return;
             }
             case IrKind::StringConst: {

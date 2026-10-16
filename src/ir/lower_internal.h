@@ -1729,8 +1729,11 @@ private:
     // #640 — wrap a block-scope `static`/`thread_local` declaration in
     // a run-once guard and register its program-exit destruction. See
     // the definition (lower_stmt.cpp) for the emitted shape.
+    // `init_temps` (#2175) is EVERY temporary slot minted while the
+    // declaration was lowered, whatever frame (if any) it joined.
     IrNodePtr wrap_static_local_once(IrNodePtr decl,
                                      std::vector<Variable*> decl_locals,
+                                     std::vector<Variable*> init_temps,
                                      const Node& src,
                                      bool has_static,
                                      bool has_thread_local);
@@ -4001,11 +4004,76 @@ private:
         return eb > 0 && expr->text.size() % eb == 0;
     }
 
-    IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src) {
+    // #2175 — [dcl.init.ref]/5.4.2: an ARITHMETIC lvalue whose type is
+    // not reference-related to the referenced arithmetic type (`const
+    // long& r = int_lvalue;`, `const double& d = i;`) does not bind
+    // directly — the reference binds a TEMPORARY holding the converted
+    // value, so a later write to the source is not seen through it.
+    // One-sided: only a difference of category (bool / integer /
+    // floating) or of width counts; a signedness-only difference
+    // (same representation) keeps the direct binding.
+    static bool arithmetic_lvalue_needs_temporary(TypePtr lv,
+                                                  const TypePtr& ref_type) {
+        if (!lv || !ref_type || ref_type->kind != TypeKind::Reference
+            || !ref_type->pointee) return false;
+        // A name of a REFERENCE (`int& ri; const long& cl = ri;`) is an
+        // lvalue of the referenced type.
+        if (lv->kind == TypeKind::Reference) lv = lv->pointee;
+        if (!lv) return false;
+        const TypePtr& to = ref_type->pointee;
+        auto arith = [](const TypePtr& t) {
+            return t->kind == TypeKind::Bool || t->kind == TypeKind::Int
+                || t->kind == TypeKind::Float;
+        };
+        if (!arith(lv) || !arith(to)) return false;
+        if (lv->kind != to->kind) return true;
+        if (lv->kind == TypeKind::Int) return lv->int_.bits != to->int_.bits;
+        if (lv->kind == TypeKind::Float) return lv->float_.bits != to->float_.bits;
+        return false;
+    }
+
+    // #2175 — WHICH binding `bind_ref` performs on a glvalue.
+    // `Initialise` is [dcl.init.ref]/5 (a declaration, a parameter, a
+    // return, a member initialiser, `static_cast<const T&>(e)` —
+    // [expr.static.cast]/4 is direct-initialisation of a `T&` from `e`):
+    // an arithmetic lvalue of another category / width binds a converted
+    // TEMPORARY (5.4.2). `SameObject` is a reference cast that is NOT an
+    // initialisation — `reinterpret_cast<T&>(e)` designates the SAME
+    // object ([expr.reinterpret.cast]/11; a char / unsigned char glvalue
+    // may access any object, [basic.lval]/11), as do `const_cast` and a
+    // C-style cast that falls to either — so a glvalue binds DIRECTLY,
+    // whatever its type.
+    enum class RefBind { Initialise, SameObject };
+
+    IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src,
+                       RefBind how = RefBind::Initialise) {
         if (!expr) return expr;
         const bool is_lv = is_lvalue_kind(expr->kind)
                               || (expr->kind == IrKind::UnaryOp
                                    && expr->un_op == UnOp::Deref);
+        if (is_lv && how == RefBind::Initialise
+            && arithmetic_lvalue_needs_temporary(expr->type, ref_type)) {
+            IrNodePtr rv = promote_integral_if_needed(
+                ref_type->pointee, to_rvalue(std::move(expr)), src);
+            // An integer of another WIDTH is converted here too: the
+            // temporary is a fresh object of the referenced type, and a
+            // `Materialize` stores its payload verbatim (`const char& c
+            // = int_300;` must read 44, not 300).
+            if (rv && rv->type && rv->type->kind == TypeKind::Int
+                && ref_type->pointee->kind == TypeKind::Int
+                && rv->type->int_.bits != ref_type->pointee->int_.bits) {
+                auto cv = make_node(IrKind::Convert, src);
+                cv->type = ref_type->pointee;
+                cv->children.push_back(std::move(rv));
+                rv = std::move(cv);
+            }
+            auto mat = make_materialize(std::move(rv), ref_type->pointee, src);
+            auto addr = make_node(IrKind::UnaryOp, src);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = ref_type;
+            addr->children.push_back(std::move(mat));
+            return addr;
+        }
         if (is_lv) {
             auto addr = make_node(IrKind::UnaryOp, src);
             addr->un_op = UnOp::AddrOf;
@@ -4077,9 +4145,9 @@ private:
             && !ternary_arms_differ_in_glvalue_category(
                    expr->children[1].get(), expr->children[2].get())) {
             auto then_addr = bind_ref(std::move(expr->children[1]),
-                                       ref_type, src);
+                                       ref_type, src, how);
             auto else_addr = bind_ref(std::move(expr->children[2]),
-                                       ref_type, src);
+                                       ref_type, src, how);
             auto wrapped = make_node(IrKind::Ternary, src);
             wrapped->type = ref_type;
             wrapped->children.push_back(std::move(expr->children[0]));
@@ -4176,7 +4244,7 @@ private:
                              && tail->un_op == UnOp::Deref)
                          || tail->kind == IrKind::Ternary
                          || tail->kind == IrKind::ExprBlock)) {
-                IrNodePtr bound = bind_ref(std::move(tail), ref_type, src);
+                IrNodePtr bound = bind_ref(std::move(tail), ref_type, src, how);
                 const bool is_addr = bound && bound->type
                     && bound->type->kind == TypeKind::Reference;
                 tail = std::move(bound);
@@ -4189,6 +4257,21 @@ private:
         // Prvalue of an addressable type — materialise it.
         TypePtr underlying = ref_type ? ref_type->pointee : expr->type;
         if (!underlying) return expr;  // nothing to bind to, fall through
+        // #2175 — [dcl.init.ref]/5.3: a class prvalue of a class
+        // DERIVED from the referenced one is materialised as ITSELF and
+        // the reference binds its base subobject. Materialising it as
+        // the BASE stamped the temporary with the base's type, so
+        // `const B& b = D();` dispatched `b.f()` to `B::f` and the
+        // cleanup ran `~B` on a `D` (the namespace-scope form surfaced
+        // when the global reference started binding like a local one).
+        if (underlying->kind == TypeKind::Struct && underlying->class_def
+            && expr->type && expr->type->kind == TypeKind::Struct
+            && expr->type->class_def
+            && expr->type->class_def != underlying->class_def
+            && callable_select::class_is_base_of(underlying->class_def,
+                                expr->type->class_def)) {
+            underlying = expr->type;
+        }
         auto mat = make_materialize(std::move(expr), underlying, src);
         auto addr = make_node(IrKind::UnaryOp, src);
         addr->un_op = UnOp::AddrOf;
