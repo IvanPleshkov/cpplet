@@ -1,0 +1,31 @@
+// #2150 — the "no viable candidate" verdict on a QUALIFIED call needs the
+// WHOLE set qualified lookup names: a using-declaration, an inline
+// namespace (Scope::find_direct answers the own bucket alone — the set
+// is then partial and the verdict stays unknown), a using-directive,
+// an inherited member — and a derived member HIDING the base's (55).
+namespace N { int f(long) { return 1; } }
+namespace M { using N::f; int f(int*) { return 2; } }
+namespace I { inline namespace v1 { int f(long) { return 1; } } int f(int*) { return 2; } }
+namespace K { int f(long) { return 1; } }
+namespace J { using namespace K; }
+struct B { static int f(long) { return 1; } };
+struct D : B { static int f(int*) { return 2; } };
+struct D3 : B {};
+template<class Q, class U> concept C1 = requires(U u) { Q::f(u); };
+template<class U> concept CM = requires(U u) { M::f(u); };
+template<class U> concept CI = requires(U u) { I::f(u); };
+template<class U> concept CJ = requires(U u) { J::f(u); };
+template<class U> concept CN = requires(U u) { ::N::f(u); };
+template<class U, class = decltype(M::f(U()))> int sm(U, int) { return 1; }
+template<class U> int sm(U, long) { return 2; }
+int main() {
+    if (!CM<long>) return 50;       // using-declaration in a namespace
+    if (!CI<long>) return 51;       // inline namespace member
+    if (!CJ<long>) return 52;       // using-directive, no own f
+    if (!CN<long>) return 53;       // ::N::f
+    if (!C1<D3, long>) return 54;   // inherited static member
+    if (C1<D, long>) return 55;     // hidden by D::f (clang: false)
+    if (sm(7L, 0) != 1) return 56;
+    if (!CM<int*>) return 57;
+    return 42;
+}

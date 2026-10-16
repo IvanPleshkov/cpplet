@@ -11,6 +11,7 @@
 #include "semantics/symbol_table.h"
 
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -1021,6 +1022,18 @@ ConstraintResult eval_requires_expr(const Node& re,
                 }
             }
         }
+        // #2150 — a QUALIFIED call by name whose whole candidate set is
+        // provably not viable is ill-formed, not "untyped": the one
+        // decided answer of the overload ranker
+        // (`call_provably_has_no_viable_candidate`, overload.cpp).
+        // Every other call keeps the permissive default.
+        if (e.kind == NodeKind::CallExpr && e.children.size() == 2
+            && e.children[0]
+            && e.children[0]->kind == NodeKind::QualifiedName
+            && call_provably_has_no_viable_candidate(
+                   st, e, const_cast<Scope*>(eval_scope))) {
+            return false;
+        }
         // Recurse children first; if any sub-expression is
         // ill-formed the whole is ill-formed.
         for (const auto& c : e.children) {
@@ -1363,6 +1376,14 @@ ConstraintResult eval_requires_expr(const Node& re,
                                                       pack_mapping);
                 if (!sub.ok || !sub.tree
                     || !is_type_shaped(sub.tree->kind)) {
+                    return {false, next};
+                }
+                // #2150 — an alias-template-id whose expansion is
+                // provably ill-formed (a `decltype` of a call with no
+                // viable candidate) names no type.
+                if (sub.tree->kind == NodeKind::TemplateId
+                    && !tree_has_dependent_name_ref(*sub.tree)
+                    && type_provably_ill_formed(*sub.tree, st, eval_scope)) {
                     return {false, next};
                 }
                 // Member-type existence check for `T::name` shape.

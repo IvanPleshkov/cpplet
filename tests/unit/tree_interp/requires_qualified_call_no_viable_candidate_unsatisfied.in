@@ -1,0 +1,140 @@
+// #2150 — a QUALIFIED call with no viable candidate is ill-formed in a
+// requires-expression, a SFINAE default and a trailing decltype
+// ([expr.prim.req]/5, [temp.deduct]/8): the constrained arm (1) drops
+// out and the fallback (2) is chosen. Viable through an overload, a
+// using-declared base, a user-defined conversion, a deduced template,
+// a default argument, a null pointer constant, pointer -> bool: kept.
+// A deleted best candidate is ill-formed too.
+// Round 2 (78-87): a specialisation on `false` that supplies `type` is
+// not an enable_if selector (return type, unnamed default, type
+// requirement; pack and non-pack alias), and default arguments
+// accumulate across redeclarations ([dcl.fct.default]/4).
+// Round 3 (88-92): a default added by an OUT-OF-LINE definition counts
+// ([dcl.fct.default]/4,6), and a member class template's partial spec
+// declared out of class (`O::in<false, T, Ts...>`) may supply `type`.
+template<class T> T&& dv();
+struct A { static int f(int*); };
+struct A2 { static int f(int*); static int f(long); };
+struct B { static int f(long); };
+struct D : B { using B::f; static int f(int*); };
+struct C { operator int*() const { return nullptr; } };
+struct T1 { template<class X> static int f(X*); };
+struct G { static int f(long, int = 0); };
+struct G2 { static int f(int*, int = 0); };
+struct Dl { static int f(long) = delete; static int f(int*); };
+struct P { static int f(long); };
+struct Pb { static int f(bool); };
+struct Ar { static int f(int*, int*); };
+template<class T> struct Tm { static int f(T*); };
+enum En { e0 };
+struct NP { static int f(int*); };
+
+template<class Q, class U> concept CallsF = requires(U u) { Q::f(u); };
+template<class Q, class U> int pick(U) requires CallsF<Q, U> { return 1; }
+template<class Q, class U> int pick(U) { return 2; }
+
+template<class Q, class U> concept CallsF0 = requires { Q::f(U()); };
+template<class Q, class U> int pick0(U) requires CallsF0<Q, U> { return 1; }
+template<class Q, class U> int pick0(U) { return 2; }
+
+template<class Q, class U, class = decltype(Q::f(dv<U>()))> int sf(U, int) { return 1; }
+template<class Q, class U> int sf(U, long) { return 2; }
+
+template<class Q, class U> auto tr(U u, int) -> decltype(Q::f(u), 1) { return 1; }
+template<class Q, class U> int tr(U, long) { return 2; }
+
+template<class Q, class U> concept CallsF2 = requires(U u) { Q::f(u, u); };
+template<class Q, class U> int pick2(U) requires CallsF2<Q, U> { return 1; }
+template<class Q, class U> int pick2(U) { return 2; }
+
+template<bool B, class... Ts> struct selp;
+template<class T, class... Ts> struct selp<false, T, Ts...> { using type = T; };
+template<class... Ts> using selp_t = typename selp<false, Ts...>::type;
+template<class T> using selp1_t = typename selp<false, T>::type;
+template<class T> selp_t<T, int> rf(T t) { return t; }
+long rf(...) { return 7; }
+template<class T, class = selp_t<T, char>> int df(T) { return 1; }
+int df(...) { return 2; }
+template<class T> concept HasSel = requires { typename selp_t<T, int>; };
+template<class T> selp1_t<T> rf1(T t) { return t; }
+long rf1(...) { return 7; }
+template<class T, class = selp1_t<T>> int df1(T) { return 1; }
+int df1(...) { return 2; }
+
+namespace RN { int f(long, int); int f(long, int = 1); }
+namespace RN2 { int f(int*, int); int f(long, int); int f(long, int = 1); }
+namespace RN3 { int f(long, int); int f(int*, int); }
+template<class U> concept CallsRN = requires(U u) { RN::f(u); };
+template<class U> concept CallsRN2 = requires(U u) { RN2::f(u); };
+template<class U> concept CallsRN3 = requires(U u) { RN3::f(u); };
+template<class T, class = decltype(RN::f(dv<T>()))> int rg(T) { return 1; }
+int rg(...) { return 2; }
+template<class T> requires requires(T t) { RN::f(t); } int rh(T) { return 1; }
+int rh(...) { return 2; }
+
+template<class U> concept NullOk = requires(U u) { NP::f(0); };
+
+namespace OL { int f(long, int); }
+int OL::f(long a, int b = 1) { return (int)a + b; }
+struct OA { static int f(long, int); };
+int OA::f(long a, int b = 2) { return (int)a + b; }
+template<class U> concept CallsOL = requires(U u) { OL::f(u); };
+template<class U> concept CallsOA = requires(U u) { OA::f(u); };
+template<class T, class = decltype(OA::f(dv<T>()))> int og(T) { return 1; }
+int og(...) { return 2; }
+
+struct OO { template<bool B, class... Ts> struct in; };
+template<class T, class... Ts> struct OO::in<false, T, Ts...> { using type = T; };
+template<class... Ts> using ooin_t = typename OO::template in<false, Ts...>::type;
+template<class T, class = ooin_t<T, int>> int od(T) { return 1; }
+int od(...) { return 2; }
+template<class T> concept HasOoin = requires { typename ooin_t<T, int>; };
+
+int main() {
+    int* p = nullptr;
+    long l = 7;
+    if (pick<A>(l) != 2) return 50;           // no viable f
+    if (pick<A>(p) != 1) return 51;
+    if (pick<A2>(l) != 1) return 52;          // overload set, one viable
+    if (pick<D>(l) != 1) return 53;           // viable via using-declared base
+    if (pick<A>(C{}) != 1) return 54;         // user-defined conversion
+    if (pick<T1>(l) != 2) return 55;          // template: deduction fails
+    if (pick<T1>(p) != 1) return 56;          // template: deduction succeeds
+    if (pick<G>(l) != 1) return 57;           // default argument
+    if (pick<G2>(l) != 2) return 58;
+    if (pick<Dl>(l) != 2) return 59;          // deleted best -> ill-formed
+    if (pick<Dl>(p) != 1) return 60;
+    if (pick<P>(p) != 2) return 61;           // pointer -> long: none
+    if (pick<Pb>(p) != 1) return 62;          // pointer -> bool: boolean conv
+    if (pick<Tm<int>>(l) != 2) return 63;     // member of an instance
+    if (pick<Tm<int>>(p) != 1) return 64;
+    if (pick<A>(nullptr) != 1) return 65;     // nullptr_t -> int*
+    if (pick0<A>(l) != 2) return 66;          // U() prvalue
+    if (pick0<A>(p) != 1) return 67;
+    if (sf<A>(l, 0) != 2) return 68;          // SFINAE default
+    if (sf<A>(p, 0) != 1) return 69;
+    if (sf<A2>(l, 0) != 1) return 70;
+    if (tr<A>(l, 0) != 2) return 71;          // trailing decltype
+    if (tr<A>(p, 0) != 1) return 72;
+    if (pick2<Ar>(l) != 2) return 73;         // two args
+    if (pick2<Ar>(p) != 1) return 74;
+    if (!NullOk<long>) return 75;             // literal 0 is a null pointer constant
+    if constexpr (CallsF<A, long>) return 76; // if constexpr
+    if constexpr (!CallsF<A, int*>) return 77;
+    if (rf(5) != 5) return 78;                // spec on `false` supplies type
+    if (df(3) != 1) return 79;
+    if (!HasSel<int>) return 80;
+    if (rf1(5) != 5) return 81;               // the same, non-pack alias
+    if (df1(3) != 1) return 82;
+    if (!CallsRN<long>) return 83;            // default from a redeclaration
+    if (!CallsRN2<long>) return 84;
+    if (rg(3L) != 1) return 85;
+    if (rh(3L) != 1) return 86;
+    if (CallsRN3<long>) return 87;            // no default anywhere: no viable f
+    if (!CallsOL<long>) return 88;            // default from an out-of-line definition
+    if (!CallsOA<long>) return 89;
+    if (og(3L) != 1) return 90;
+    if (od(5) != 1) return 91;                // out-of-class member partial spec
+    if (!HasOoin<int>) return 92;
+    return 42;
+}

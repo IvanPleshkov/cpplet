@@ -3295,9 +3295,29 @@ NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
     const Node& params = *tdecl.children[0];
     const Node& args = *tid.children[1];
     SubstitutionMap m;
+    SubstitutionPackMap pm;
     for (std::size_t i = 0; i < params.children.size(); ++i) {
         const Node* tp = params.children[i].get();
-        if (!tp || tp->is_pack) return nullptr;
+        if (!tp) return nullptr;
+        if (tp->is_pack) {
+            // #2150 — a TRAILING type pack (`template<class T, class...
+            // Ts> using sel_t = …`) binds every remaining argument, as
+            // long as each is a concrete argument (an unexpanded
+            // `Us...` would be a pack of unknown length).
+            if (i + 1 != params.children.size()
+                || tp->kind != NodeKind::TemplateTypeParam
+                || tp->children.empty() || !tp->children[0]
+                || tp->children[0]->kind != NodeKind::NameRef) {
+                return nullptr;
+            }
+            std::vector<const Node*>& elems = pm[tp->children[0]->text];
+            for (std::size_t k = i; k < args.children.size(); ++k) {
+                const Node* a = args.children[k].get();
+                if (!a || a->kind == NodeKind::PackExpansion) return nullptr;
+                elems.push_back(a);
+            }
+            break;
+        }
         const Node* name = nullptr;
         const Node* dflt = nullptr;
         if (tp->kind == NodeKind::TemplateTypeParam) {
@@ -3319,8 +3339,7 @@ NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
         if (!value) return nullptr;
         m[name->text] = value;
     }
-    SubstitutionResult sub = substitute(*wrapped->children[1], m,
-                                        SubstitutionPackMap{});
+    SubstitutionResult sub = substitute(*wrapped->children[1], m, pm);
     if (!sub.ok || !sub.tree) return nullptr;
     return std::move(sub.tree);
 }
@@ -3403,22 +3422,63 @@ bool qualified_member_provably_missing(const Node& qn,
         if (!prim || !prim->is_template || !prim->introduced_scope) {
             return false;
         }
-        const Scope* member_scope = prim->introduced_scope;
-        if (member_scope->kind == ScopeKind::TemplateParams) {
-            for (Scope* c : member_scope->children) {
-                if (c && c->kind == ScopeKind::Class) {
-                    member_scope = c;
-                    break;
+        // The class body of `d` (a primary or a specialisation)
+        // provably declares no `leaf`: its own bucket has none and no
+        // base can supply one.
+        auto class_provably_lacks_leaf = [&](const Declaration* d) -> bool {
+            if (!d || !d->introduced_scope) return false;
+            const Scope* member_scope = d->introduced_scope;
+            if (member_scope->kind == ScopeKind::TemplateParams) {
+                for (Scope* c : member_scope->children) {
+                    if (c && c->kind == ScopeKind::Class) {
+                        member_scope = c;
+                        break;
+                    }
                 }
             }
+            if (member_scope->kind != ScopeKind::Class) return false;
+            const auto* hit = member_scope->find_direct(leaf->text);
+            if (hit && !hit->empty()) return false;
+            return !bases_may_hide_member(member_scope);
+        };
+        if (!class_provably_lacks_leaf(prim)) return false;
+        // #2150 r3 — `specializations_of` lists only specialisations
+        // whose head is a bare TemplateId; one declared through a
+        // QUALIFIED head (a member template's out-of-class partial
+        // spec `template<class T> struct O::in<false, T> { … };`, a
+        // namespace template's `template<> struct N::X<int>`) is not
+        // in it. The list is then incomplete — nothing below is a
+        // proof, unless every such specialisation of the same leaf
+        // name (whichever template it belongs to — an
+        // over-approximation) is written on the literal `true` in
+        // position 0 and so cannot match the decided `false` below.
+        bool unlisted_spec_may_match = false;
+        for (const Node* sa : st.qualified_specializations_named(prim->name)) {
+            const Node* p0 = (sa && !sa->children.empty())
+                                 ? sa->children[0].get() : nullptr;
+            while (p0 && p0->kind == NodeKind::ParenExpr
+                   && p0->children.size() == 1) {
+                p0 = p0->children[0].get();
+            }
+            if (!(p0 && p0->kind == NodeKind::BoolLit
+                  && p0->keyword_id == KeywordId::True)) {
+                unlisted_spec_may_match = true;
+            }
         }
-        if (member_scope->kind != ScopeKind::Class) return false;
-        const auto* hit = member_scope->find_direct(leaf->text);
-        if (hit && !hit->empty()) return false;
-        if (bases_may_hide_member(member_scope)) return false;
+        if (unlisted_spec_may_match) {
+            if (dbg) {
+                std::fprintf(stderr, "sfinae-probe   a qualified "
+                             "specialisation of %s may supply ::%s\n",
+                             std::string(prim->name).c_str(),
+                             std::string(leaf->text).c_str());
+            }
+            return false;
+        }
         // No specialisation at all: nothing can supply the member,
-        // whatever the arguments are (`Box2<int>::missing`).
-        if (st.specializations_of(prim).empty()) {
+        // whatever the arguments are (`Box2<int>::missing`) — not even
+        // an unlisted one on `true` (that one waits for the selector).
+        if (st.specializations_of(prim).empty()
+            && st.qualified_specializations_named(prim->name).empty()) {
             if (dbg) {
                 std::fprintf(stderr, "sfinae-probe   no-spec prim=%s is_template=%d\n",
                              std::string(prim->name).c_str(), (int)prim->is_template);
@@ -3428,7 +3488,102 @@ bool qualified_member_provably_missing(const Node& qn,
         ConstraintResult cr = evaluate_constraint(*args_list.children[0],
                                                   mapping, pack_mapping,
                                                   st, scope);
-        return !cr.satisfied;
+        if (cr.satisfied) return false;
+        // #2150 r2 — a DECIDED `false` leading argument proves the member
+        // missing only when no class it can select supplies `leaf`.
+        // The primary lacks it (above); a specialisation written on the
+        // literal `true` in that position cannot match a `false` there
+        // (the enable_if shape); any other specialisation — on `false`,
+        // on a parameter (`B`), on a pack — MAY be the one selected, and
+        // counts only when its own body provably lacks `leaf` too
+        // (`pick<false, T, Ts...>` supplying `type` is no proof). The
+        // evaluator's `satisfied` is fail-open, so only its `false` is
+        // read, never its `true`.
+        bool may_supply = false;
+        for (const Declaration* spec : st.specializations_of(prim)) {
+            const Node* sa = spec ? spec->specialization_args : nullptr;
+            const Node* p0 = (sa && sa->kind == NodeKind::TemplateArgList
+                              && !sa->children.empty())
+                                 ? sa->children[0].get() : nullptr;
+            while (p0 && p0->kind == NodeKind::ParenExpr
+                   && p0->children.size() == 1) {
+                p0 = p0->children[0].get();
+            }
+            if (p0 && p0->kind == NodeKind::BoolLit
+                && p0->keyword_id == KeywordId::True) {
+                continue;                       // cannot match `false`
+            }
+            if (class_provably_lacks_leaf(spec)) continue;
+            may_supply = true;
+        }
+        if (!may_supply) return true;
+        // A specialisation that supplies `leaf` may match: ask THE pick
+        // (`select_specialization`, the instantiator's own) on the
+        // substituted arguments — every one concrete, none left to a
+        // default (a default may name an earlier parameter). The class
+        // `Tmpl<args>` names is then the one the instantiation would
+        // build: a specialisation supplying `leaf` → present; the
+        // primary (or a specialisation lacking it) → missing. Anything
+        // the pick cannot be asked → keep.
+        SubstitutionResult sub_tid = substitute(tid, mapping, pack_mapping);
+        bool askable = sub_tid.ok && sub_tid.tree
+            && !tree_has_dependent_name_ref(*sub_tid.tree)
+            && sub_tid.tree->children.size() >= 2 && sub_tid.tree->children[1]
+            && prim->template_decl_node
+            && !prim->template_decl_node->children.empty()
+            && prim->template_decl_node->children[0];
+        if (askable) {
+            std::size_t required = 0;
+            for (const auto& tp : prim->template_decl_node->children[0]->children) {
+                if (tp && !tp->is_pack) ++required;
+            }
+            for (const auto& a : sub_tid.tree->children[1]->children) {
+                if (!a || a->kind == NodeKind::PackExpansion) askable = false;
+            }
+            if (sub_tid.tree->children[1]->children.size() < required) {
+                askable = false;
+            }
+        }
+        if (!askable) {
+            if (dbg) {
+                std::fprintf(stderr, "sfinae-probe   a specialisation that may "
+                             "match supplies ::%s: selector undecided\n",
+                             std::string(leaf->text).c_str());
+            }
+            return false;
+        }
+        std::vector<const Node*> requested;
+        for (const auto& a : sub_tid.tree->children[1]->children) {
+            requested.push_back(a.get());
+        }
+        // The leading argument is DECIDED false above: hand the pick
+        // that value (`nttp_value` compares by value, so a `false`
+        // reaches a specialisation written `0` too), not an expression
+        // its own evaluation may not fold.
+        const Node* tp0 =
+            prim->template_decl_node->children[0]->children.empty()
+                ? nullptr
+                : prim->template_decl_node->children[0]->children[0].get();
+        Node decided_false;
+        if (tp0 && tp0->kind == NodeKind::TemplateNonTypeParam
+            && !requested.empty()) {
+            decided_false.kind = NodeKind::BoolLit;
+            decided_false.keyword_id = KeywordId::False;
+            decided_false.int_value = 0;
+            decided_false.start_loc = tid.start_loc;
+            decided_false.end_loc = tid.end_loc;
+            requested[0] = &decided_false;
+        }
+        SpecMatch sm = select_specialization(st, *const_cast<Declaration*>(prim),
+                                             requested);
+        if (sm.ambiguous) return false;
+        const bool missing = !sm.spec || class_provably_lacks_leaf(sm.spec);
+        if (dbg) {
+            std::fprintf(stderr, "sfinae-probe   pick -> %s: %s\n",
+                         sm.spec ? "specialisation" : "primary",
+                         missing ? "lacks" : "supplies");
+        }
+        return missing;
     };
     if (qual->kind == NodeKind::TemplateId) {
         return verdict("tid", nullptr, template_id_lacks_member(*qual));
@@ -3548,6 +3703,84 @@ bool signature_type_prunes(const Node& t,
             return false;
     }
 }
+
+}  // namespace
+
+// #2150 — the signature oracle on an already-substituted TYPE, for a
+// requires-expression's type requirement (`typename sel_t<T, Ts...>;`,
+// [expr.prim.req.type]): an alias-template-id whose expansion is
+// provably ill-formed names no type.
+bool type_provably_ill_formed(const Node& type, SymbolTable& st,
+                              const Scope* scope) {
+    return signature_type_prunes(type, SubstitutionMap{},
+                                 SubstitutionPackMap{}, st, scope);
+}
+
+// #2150 — [temp.deduct]/5: a default template argument that is USED
+// (an UNNAMED type parameter — nothing can deduce it; given explicitly,
+// the argument in its slot) is substituted into the declaration, and a provably
+// ill-formed result — `class = decltype(Q::f(x))`, or an alias template
+// naming one, with no viable `f` — is a substitution failure that
+// removes the template from the candidate set (SFINAE). The verdict is
+// the signature's one oracle (`signature_type_prunes`), one-sided: a
+// default still naming a parameter, or any shape it cannot prove,
+// keeps the candidate.
+bool used_template_default_prunes(const Node& template_decl,
+                                  const SubstitutionMap& mapping,
+                                  const SubstitutionPackMap& pack_mapping,
+                                  SymbolTable& st, const Scope* scope,
+                                  const Node* explicit_template_args) {
+    if (template_decl.kind != NodeKind::TemplateDecl
+        || template_decl.children.empty() || !template_decl.children[0]) {
+        return false;
+    }
+    const Node* wrapped = template_wrapped_decl(template_decl);
+    const Node* pl = nullptr;
+    if (wrapped) {
+        const std::size_t pl_idx =
+            (wrapped->kind == NodeKind::CtorDef
+             || wrapped->kind == NodeKind::CtorDecl) ? 1 : 2;
+        if (wrapped->children.size() > pl_idx && wrapped->children[pl_idx]
+            && wrapped->children[pl_idx]->kind == NodeKind::ParamList) {
+            pl = wrapped->children[pl_idx].get();
+        }
+    }
+    const std::size_t explicit_count =
+        (explicit_template_args
+         && explicit_template_args->kind == NodeKind::TemplateArgList)
+            ? explicit_template_args->children.size() : 0;
+    std::size_t index = 0;
+    for (const auto& tp : template_decl.children[0]->children) {
+        const std::size_t this_index = index++;
+        if (!tp || tp->kind != NodeKind::TemplateTypeParam) continue;
+        // Unnamed with a default: `[default]` (see the CB-42 loop in
+        // `rank_template_candidate` for the shapes).
+        if (tp->children.size() != 1 || !tp->children[0]
+            || tp->children[0]->kind == NodeKind::NameRef || tp->is_pack) {
+            continue;
+        }
+        // Given explicitly, the ARGUMENT is what is substituted (and an
+        // ill-formed one fails deduction the same way); a call's list
+        // may also carry the default padded in by an earlier
+        // instantiation (substitute.h: the input AST is mutated).
+        const Node* used = tp->children[0].get();
+        if (this_index < explicit_count) {
+            used = explicit_template_args->children[this_index].get();
+            if (!used || used->kind == NodeKind::PackExpansion) continue;
+        }
+        SubstitutionResult sd = substitute(*used, mapping, pack_mapping);
+        if (!sd.ok || !sd.tree || tree_has_dependent_name_ref(*sd.tree)) {
+            continue;
+        }
+        if (signature_type_prunes(*sd.tree, SubstitutionMap{},
+                                  SubstitutionPackMap{}, st, scope, pl)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+namespace {
 
 int rank_template_candidate(const Declaration& cand,
                              const std::vector<const Node*>& args,
@@ -3733,6 +3966,13 @@ int rank_template_candidate(const Declaration& cand,
                                                     out_pack_mapping,
                                                     st, scope);
         if (!cr.satisfied) return kRankIncompat;
+    }
+    // #2150 — a USED default template argument that is provably
+    // ill-formed after substitution removes the candidate.
+    if (used_template_default_prunes(template_decl, out_mapping,
+                                     out_pack_mapping, st, scope,
+                                     explicit_template_args)) {
+        return kRankIncompat;
     }
     // C++17 SFINAE via default template arg: `template<class T,
     // class = enable_if_t<P<T>>> f(T)`. After binding T, evaluate
@@ -12068,6 +12308,322 @@ UnevaluatedPick pick_unevaluated_among(
         return unevaluated_pick_of(pick);
     }
     return {};
+}
+
+namespace {
+
+// #2150 — a parameter position the argument PROVABLY cannot reach,
+// whatever the ranker's own reason was ([over.match.viable]/4: no
+// implicit conversion sequence exists). Only the fundamental /
+// pointer split, where no user-defined conversion can take part:
+//   - a pointer (or pointer-to-member) parameter — by value or by
+//     reference, a template pattern included (`T*` deduces from no
+//     arithmetic argument, [temp.deduct.call]) — against an
+//     ARITHMETIC argument that is not a literal (only an integer
+//     literal 0 is a null pointer constant, [conv.ptr]/1);
+//   - an arithmetic parameter other than `bool` against a pointer
+//     argument (pointer → bool is the one boolean conversion).
+// A class on either side, `nullptr_t`, an enum, anything unreadable:
+// no proof.
+bool builtin_is_arithmetic(const Node& n) {
+    if (n.kind != NodeKind::BuiltinType) return false;
+    switch (n.keyword_id) {
+        case KeywordId::Void:
+        case KeywordId::Auto:
+        case KeywordId::Nullptr:
+            return false;
+        default:
+            return true;
+    }
+}
+
+bool arg_may_be_null_pointer_constant(const Node& arg) {
+    const Node* a = &arg;
+    while (a->kind == NodeKind::ParenExpr && !a->children.empty()
+           && a->children[0]) {
+        a = a->children[0].get();
+    }
+    return a->kind == NodeKind::IntegerLit;
+}
+
+bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
+                                const Node& arg) {
+    const RefCvShape p = peel_ref_cv(param_type);
+    const RefCvShape a = peel_ref_cv(arg_type);
+    if (!p.core || !a.core) return false;
+    if ((p.core->kind == NodeKind::PointerType
+         || p.core->kind == NodeKind::MemberPointerType)
+        && builtin_is_arithmetic(*a.core)
+        && !arg_may_be_null_pointer_constant(arg)) {
+        return true;
+    }
+    if (a.core->kind == NodeKind::PointerType
+        && builtin_is_arithmetic(*p.core)
+        && p.core->keyword_id != KeywordId::Bool) {
+        return true;
+    }
+    return false;
+}
+
+// #2150 r2 — [dcl.fct.default]/4: the default arguments of a function
+// are the UNION of those its declarations in a scope supply
+// (`int f(long, int); int f(long, int = 1);` is callable with one
+// argument). The candidate set is already collapsed to one survivor per
+// function, and the collapse's default carry
+// (`carry_default_args_forward`) cannot move a default onto an UNNAMED
+// undefaulted parameter, so `param_count_min` of the survivor is not
+// the merged answer. Here every declaration that MAY be the same
+// function — same name, same template-ness, same parameter count, in
+// the lookup's raw result or the declaring scope's own bucket — lends
+// its defaulted positions; over-approximating "the same function" only
+// adds defaults, so the arity proof can only get weaker (one-sided).
+// -1 when a parameter list cannot be read.
+const Node* function_param_list_node(const Declaration& d) {
+    if (!d.ast_node) return nullptr;
+    const Node& fn = *d.ast_node;
+    const std::size_t pl_idx =
+        (fn.kind == NodeKind::CtorDef || fn.kind == NodeKind::CtorDecl) ? 1 : 2;
+    if (fn.children.size() <= pl_idx || !fn.children[pl_idx]
+        || fn.children[pl_idx]->kind != NodeKind::ParamList) {
+        return nullptr;
+    }
+    return fn.children[pl_idx].get();
+}
+
+int merged_param_count_min(SymbolTable& st, const Declaration& d,
+                           const std::vector<const Declaration*>& raw) {
+    const int pc = param_count(d);
+    if (pc < 0) return -1;
+    std::vector<bool> defaulted(static_cast<std::size_t>(pc), false);
+    auto lend_list = [&](const Node* pl) -> bool {
+        if (!pl) return false;
+        std::size_t k = 0;
+        for (const auto& c : pl->children) {
+            if (!c || c->kind != NodeKind::ParamDecl) continue;
+            if (k >= defaulted.size()) return false;
+            if (c->children.size() >= 3) defaulted[k] = true;
+            ++k;
+        }
+        return k == defaulted.size();
+    };
+    auto lend = [&](const Declaration& x) -> bool {
+        return lend_list(function_param_list_node(x));
+    };
+    if (!lend(d)) return -1;
+    // r3 — an OUT-OF-LINE definition (`int A::f(long a, int b = 2) { … }`,
+    // `int N::f(…) { … }`) binds to no Declaration, so neither list
+    // below holds it, yet its defaults are added to the declaration's
+    // ([dcl.fct.default]/4,6). Every qualified declarator of the same
+    // leaf name and parameter count whose qualifier names the scope
+    // `d` is declared in (or an enclosing scope of which that one is
+    // an inline namespace, or a qualifier the scope builder could not
+    // resolve) lends its defaults (over-approximation, as above); one
+    // whose list cannot be read → no proof.
+    auto owner_may_be_d_scope = [&](const Scope* owner) -> bool {
+        if (!owner) return true;
+        for (const Scope* s = d.owning_scope; s; s = s->parent) {
+            if (s == owner) return true;
+            if (!s->is_inline_namespace) break;
+        }
+        return false;
+    };
+    for (const SymbolTable::OutOfLineFunction& ool :
+         st.out_of_line_functions_named(d.name)) {
+        if (!owner_may_be_d_scope(ool.owner)) continue;
+        const Node* fn = ool.fn;
+        if (!fn || fn->children.size() < 3 || !fn->children[2]
+            || fn->children[2]->kind != NodeKind::ParamList) {
+            return -1;
+        }
+        int n = 0;
+        for (const auto& c : fn->children[2]->children) {
+            if (!c) return -1;
+            if (c->kind == NodeKind::PackExpansion || c->is_pack) return -1;
+            if (c->kind == NodeKind::ParamDecl) ++n;
+        }
+        if (n != pc) continue;
+        if (!lend_list(fn->children[2].get())) return -1;
+    }
+    auto consider = [&](const Declaration* x) -> bool {
+        if (!x || x == &d || x->kind != DeclKind::Function
+            || x->name != d.name || x->is_template != d.is_template
+            || param_count(*x) != pc) {
+            return true;
+        }
+        return lend(*x);
+    };
+    for (const Declaration* x : raw) {
+        if (!consider(x)) return -1;
+    }
+    if (d.owning_scope) {
+        if (const auto* own = d.owning_scope->find_direct(d.name)) {
+            for (const Declaration* x : *own) {
+                if (!consider(x)) return -1;
+            }
+        }
+    }
+    int required = pc;
+    while (required > 0 && defaulted[static_cast<std::size_t>(required - 1)]) {
+        --required;
+    }
+    return required;
+}
+
+bool param_list_has_pack(const Declaration& d) {
+    if (!d.ast_node) return true;
+    const Node& fn = *d.ast_node;
+    const std::size_t pl_idx =
+        (fn.kind == NodeKind::CtorDef || fn.kind == NodeKind::CtorDecl) ? 1 : 2;
+    if (fn.children.size() <= pl_idx || !fn.children[pl_idx]
+        || fn.children[pl_idx]->kind != NodeKind::ParamList) {
+        return true;
+    }
+    for (const auto& c : fn.children[pl_idx]->children) {
+        if (!c) return true;
+        if (c->kind == NodeKind::ParamDecl && c->is_pack) return true;
+        if (c->kind == NodeKind::PackExpansion) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+// #2150 — the DECIDED half of "this call has no type": the call
+// `Q::f(args)` names a COMPLETE candidate set and every candidate in it
+// is provably not viable. A requires-expression's simple / type
+// requirement, a SFINAE default and a decltype in a signature read a
+// `true` here as a substitution failure ([expr.prim.req]/5,
+// [temp.deduct]/8); `false` is "typed or unknown" — the one-sided
+// silence of every other oracle. Deliberately narrow:
+//   - QUALIFIED callees only: qualified lookup has no ADL leg and does
+//     not depend on the scope the question is asked from, so the set
+//     `collect_call_candidates` returns is the whole set wherever the
+//     constraint is evaluated (an unqualified call needs the
+//     definition context + ADL — not decided here);
+//   - nothing dependent, every argument typed by the ranker itself
+//     (`PickProbe::arg_types`), the ranker found no winner and no
+//     ambiguity;
+//   - and then a PROOF per candidate independent of the ranker (which
+//     refuses valid calls it cannot model — #1394's lesson): the arity
+//     excludes the call (no pack, no C ellipsis), or one position is
+//     `param_provably_unreachable`. One unprovable candidate → false.
+bool call_provably_has_no_viable_candidate(SymbolTable& st,
+                                           const Node& call,
+                                           Scope* scope) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2
+        || !call.children[0] || !call.children[1]) {
+        return false;
+    }
+    const Node& callee = *call.children[0];
+    const Node& args = *call.children[1];
+    if (callee.kind != NodeKind::QualifiedName
+        || args.kind != NodeKind::ArgList) {
+        return false;
+    }
+    if (callee.is_dependent || tree_has_dependent_name_ref(call)) return false;
+    std::vector<const Node*> args_v;
+    for (const auto& c : args.children) {
+        if (!c) return false;
+        if (c->kind == NodeKind::PackExpansion
+            || c->kind == NodeKind::InitList) {
+            return false;
+        }
+        args_v.push_back(c.get());
+    }
+    CallCandidates cc;
+    if (!collect_call_candidates(st, callee, scope, args, nullptr, cc)) {
+        return false;
+    }
+    if (cc.went_callable_object || cc.res.is_ambiguous
+        || cc.functions.empty()) {
+        return false;
+    }
+    // Complete? `Scope::find_direct` answers a namespace's OWN bucket
+    // whole and folds its inline-namespace children in only when the
+    // own bucket is empty, so `I::f` with `f` declared in `I` AND in an
+    // `inline namespace v1` of `I` names a partial set. Any declaration
+    // of the name in an inline child of a candidate's scope that the set
+    // does not hold → unknown.
+    {
+        std::string_view leaf;
+        if (!callee.children.empty() && callee.children.back()) {
+            const Node& l = *callee.children.back();
+            if (l.kind == NodeKind::NameRef) {
+                leaf = l.text;
+            } else if (l.kind == NodeKind::TemplateId && !l.children.empty()
+                       && l.children[0]
+                       && l.children[0]->kind == NodeKind::NameRef) {
+                leaf = l.children[0]->text;
+            }
+        }
+        if (leaf.empty()) return false;
+        for (const Declaration* d : cc.functions) {
+            const Scope* os = d ? d->owning_scope : nullptr;
+            if (!os) return false;
+            if (const auto* extra = os->find_direct_inline_children(leaf)) {
+                for (const Declaration* x : *extra) {
+                    if (std::find(cc.functions.begin(), cc.functions.end(), x)
+                        == cc.functions.end()) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    // A requirement / decltype operand is UNEVALUATED: an argument that
+    // is itself an unpinned call (`dv<T>()` after substitution) is typed
+    // by the one unevaluated ranker (#2136), as `decltype` types it.
+    UnevaluatedOperandScope unevaluated(scope);
+    PickProbe probe;
+    PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
+                                explicit_template_args_of(callee),
+                                nullptr, &probe);
+    // A winner decides nothing here unless it is DELETED: the proof
+    // below then still has to show every non-deleted candidate is not
+    // viable (the best viable function, whatever the ranker thinks,
+    // is then a deleted one — ill-formed, [over.match.best]/2 +
+    // [dcl.fct.def.delete]/2).
+    const Declaration* winner =
+        pick.template_decl ? pick.template_decl : pick.concrete;
+    if ((winner && !winner->is_deleted) || probe.ambiguous) return false;
+    // The ranker's own argument types; one untyped / dependent → unknown.
+    std::vector<NodePtr> arg_types;
+    if (probe.arg_types.size() == args_v.size()) {
+        arg_types = std::move(probe.arg_types);
+    } else {
+        for (const Node* a : args_v) {
+            arg_types.push_back(infer_operand_type(*a, st, scope, nullptr));
+        }
+    }
+    for (const NodePtr& t : arg_types) {
+        if (!t || tree_has_dependent_name_ref(*t)) return false;
+    }
+    const int n_args = static_cast<int>(args_v.size());
+    for (const Declaration* d : cc.functions) {
+        if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
+        if (d->is_deleted) continue;            // viable or not: ill-formed
+        if (decl_has_c_ellipsis(*d) || param_list_has_pack(*d)) return false;
+        const int pc = param_count(*d);
+        const int pmin = merged_param_count_min(st, *d, cc.res.candidates);
+        if (pc < 0 || pmin < 0) return false;
+        if (n_args > pc || n_args < pmin) continue;     // arity excludes it
+        bool proved = false;
+        for (int i = 0; i < n_args && !proved; ++i) {
+            const Node* pt = param_type_at(*d, i);
+            if (!pt) return false;
+            proved = param_provably_unreachable(*pt, *arg_types[i], *args_v[i]);
+        }
+        if (!proved) return false;
+    }
+    if (std::getenv("CPPLET_DBG_SFINAE")) {
+        std::fprintf(stderr,
+                     "no-viable-call: %zu candidate(s) all provably not viable"
+                     " at %u:%u\n",
+                     cc.functions.size(),
+                     static_cast<unsigned>(call.start_loc.line),
+                     static_cast<unsigned>(call.start_loc.column));
+    }
+    return true;
 }
 
 const Declaration* pick_ctor_template(

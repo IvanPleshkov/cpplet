@@ -3413,6 +3413,12 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         if (!constraint_satisfied(member, mapping, pack_mapping)) {
             return nullptr;
         }
+        // #2150 — a used default template argument that is provably
+        // ill-formed is a substitution failure: not a candidate.
+        if (used_template_default_prunes(member, mapping, pack_mapping,
+                                         st_, enclosing_scope)) {
+            return nullptr;
+        }
         return instantiate_member_template_late(member, mapping, pack_mapping,
                                                 cls, outer_inst, loc_src);
     };
@@ -3717,6 +3723,10 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         // excluded template cannot dominate a satisfied sibling and
         // then hand back nothing.
         if (!constraint_satisfied(*member, m, pm)) continue;
+        if (used_template_default_prunes(*member, m, pm, st_,
+                                         enclosing_scope)) {
+            continue;
+        }
         // #2067 round 2 — the viability step `instantiate_member` takes,
         // here too: a refused candidate must not dominate a viable one
         // and then hand back nothing.

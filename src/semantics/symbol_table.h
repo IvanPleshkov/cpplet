@@ -181,6 +181,33 @@ public:
     const std::vector<Declaration*>& specializations_of(
         const Declaration* primary) const;
 
+    // #2150 r3 — two kinds of declaration the scope builder SEES but
+    // binds to no Declaration, recorded by their leaf name so a
+    // completeness proof can tell its list is partial:
+    //   - an out-of-line function definition (`int A::f(long a, int b
+    //     = 2) { … }`, `int N::f(…) { … }`): [dcl.fct.default]/4,6 —
+    //     its defaults ADD to the declaration's; nothing merges them;
+    //   - a class-template specialisation whose head is QUALIFIED
+    //     (`template<class T> struct O::in<false, T> { … };`, `template<>
+    //     struct N::X<int> { … };`): `wrapped_template_id_head` reads a
+    //     bare TemplateId only, so it is never in `specializations_of`.
+    // `owner` is the scope the qualifier names (null when the scope
+    // builder could not resolve it — then it may be any).
+    struct OutOfLineFunction {
+        const Node* fn = nullptr;
+        const Scope* owner = nullptr;
+    };
+    void note_out_of_line_function(std::string_view leaf, const Node* fn,
+                                   const Scope* owner);
+    const std::vector<OutOfLineFunction>& out_of_line_functions_named(
+        std::string_view leaf) const;
+    // The specialisation's argument list (`TemplateArgList`; null when
+    // unreadable) is kept per leaf name.
+    void note_qualified_specialization(std::string_view leaf,
+                                       const Node* args);
+    const std::vector<const Node*>& qualified_specializations_named(
+        std::string_view leaf) const;
+
     // CB-211: instances of a class template, indexed by primary
     // Declaration. Separate from `specializations_of` because
     // user-written partial / explicit specs and implicit
@@ -307,6 +334,11 @@ private:
     // (which IS in the scope by_name map) reach them.
     std::unordered_map<const Declaration*, std::vector<Declaration*>>
         specializations_;
+    // #2150 r3 — see `note_out_of_line_function`.
+    std::unordered_map<std::string, std::vector<OutOfLineFunction>>
+        out_of_line_functions_;
+    std::unordered_map<std::string, std::vector<const Node*>>
+        qualified_specializations_;
     // CB-211: implicit instantiator instances of class templates,
     // indexed by primary Declaration. Kept SEPARATE from
     // `specializations_` so the partial-spec picker keeps seeing

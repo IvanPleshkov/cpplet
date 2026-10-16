@@ -269,6 +269,43 @@ const std::vector<Declaration*>& SymbolTable::specializations_of(
     return it->second;
 }
 
+void SymbolTable::note_out_of_line_function(std::string_view leaf,
+                                            const Node* fn,
+                                            const Scope* owner) {
+    if (leaf.empty() || !fn) return;
+    auto& v = out_of_line_functions_[std::string(leaf)];
+    for (const OutOfLineFunction& e : v) {
+        if (e.fn == fn) return;
+    }
+    v.push_back({fn, owner});
+}
+
+const std::vector<SymbolTable::OutOfLineFunction>&
+SymbolTable::out_of_line_functions_named(std::string_view leaf) const {
+    static const std::vector<OutOfLineFunction> empty;
+    auto it = out_of_line_functions_.find(std::string(leaf));
+    if (it == out_of_line_functions_.end()) return empty;
+    return it->second;
+}
+
+void SymbolTable::note_qualified_specialization(std::string_view leaf,
+                                                const Node* args) {
+    if (leaf.empty()) return;
+    auto& v = qualified_specializations_[std::string(leaf)];
+    for (const Node* e : v) {
+        if (e == args) return;
+    }
+    v.push_back(args);
+}
+
+const std::vector<const Node*>& SymbolTable::qualified_specializations_named(
+    std::string_view leaf) const {
+    static const std::vector<const Node*> empty;
+    auto it = qualified_specializations_.find(std::string(leaf));
+    if (it == qualified_specializations_.end()) return empty;
+    return it->second;
+}
+
 void SymbolTable::register_instance(Declaration* primary,
                                     Declaration* instance) {
     if (!primary || !instance) return;

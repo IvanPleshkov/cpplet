@@ -249,6 +249,17 @@ UnevaluatedPick pick_unevaluated_among(
         bool recv_is_const, const Node& args, SymbolTable& st,
         const Scope* scope, std::size_t min_candidates = 2);
 
+// #2150 — the DECIDED "no viable candidate" answer for a call (an empty
+// pick conflates it with "unknown"): true only when `call` is a
+// qualified, non-dependent call whose whole candidate set is provably
+// not viable (arity, or a fundamental / pointer mismatch no conversion
+// can bridge). Read as a substitution failure by every SFINAE context
+// through `expression_well_formed` (constraint.cpp); false = typed or
+// unknown.
+bool call_provably_has_no_viable_candidate(SymbolTable& st,
+                                           const Node& call,
+                                           Scope* scope);
+
 // #1939 — the user-defined leg of `is_convertible` ([meta.rel]/5):
 // the ONE best non-explicit conversion function of `from_cls` callable
 // on the source expression (value category `src_lvalue`, constness
@@ -303,6 +314,24 @@ bool can_assign_type(const Node& target_type,
 // after the as-written spellings missed.
 bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
                                       std::string& out);
+
+// #2150 — `signature_type_prunes` on a type with nothing left to
+// substitute: true when it is provably ill-formed (one-sided).
+bool type_provably_ill_formed(const Node& type, SymbolTable& st,
+                              const Scope* scope);
+
+// #2150 — [temp.deduct]/5,8: an UNNAMED defaulted type parameter — or
+// the explicit argument given in its slot — is substituted with
+// `mapping`; true when the result is provably ill-formed
+// (`signature_type_prunes`, one-sided — e.g. a `decltype` of a
+// qualified call with no viable candidate). The ranker
+// (`rank_template_candidate`) and the ctor-template selector
+// (lower_class_init.cpp) drop such a template.
+bool used_template_default_prunes(const Node& template_decl,
+                                  const SubstitutionMap& mapping,
+                                  const SubstitutionPackMap& pack_mapping,
+                                  SymbolTable& st, const Scope* scope,
+                                  const Node* explicit_template_args = nullptr);
 
 // #742: [temp.deduct]/8 signature probe, shared with the instantiation
 // scanner. True when substituting `mapping` into `template_decl`'s

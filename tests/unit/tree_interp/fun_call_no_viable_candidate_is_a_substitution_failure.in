@@ -1,0 +1,48 @@
+// #2150 — the std/variant FUN shape ([variant.ctor]/14) in the three
+// SFINAE contexts: a requires-expression over the call, a type
+// requirement on the decltype alias, a SFINAE default. With no viable
+// `fun` (int* / char* alternatives for a `long`) each must read as a
+// substitution failure and take the fallback (2); with one (a `long`
+// alternative, also two bases down) the constrained arm (1).
+using size_t = decltype(sizeof(0));
+template<class T> T&& dv();
+template<class T> struct dec { using type = T; };
+template<class T> struct dec<T&> { using type = T; };
+template<class S, size_t I, class... Ts> struct E;
+template<class S, size_t I> struct E<S, I> { static void fun(); };
+template<class S, size_t I, class T0, class... Ts>
+struct E<S, I, T0, Ts...> : E<S, I + 1, Ts...> {
+    using E<S, I + 1, Ts...>::fun;
+    static T0 fun(T0);
+};
+template<class T, class... Ts>
+using sel_t = decltype(E<typename dec<T>::type, 0, Ts...>::fun(dv<T>()));
+template<class... Ts> struct TL {};
+template<class T, class... Ts> int via_req(TL<Ts...>) {
+    if constexpr (requires { E<typename dec<T>::type, 0, Ts...>::fun(dv<T>()); }) return 1;
+    else return 2;
+}
+template<class T, class... Ts> int via_type(TL<Ts...>) {
+    if constexpr (requires { typename sel_t<T, Ts...>; }) return 1;
+    else return 2;
+}
+template<class T, class L> struct Def;
+template<class T, class... Ts> struct Def<T, TL<Ts...>> {
+    template<class U = T, class = sel_t<U, Ts...>> static int f(int) { return 1; }
+    template<class U = T> static int f(long) { return 2; }
+};
+int main() {
+    TL<int*, char*> bad;
+    TL<int*, long> good;
+    TL<char*, int*, long> deep;
+    if (via_req<long>(bad) != 2) return 50;
+    if (via_type<long>(bad) != 2) return 51;
+    if (Def<long, TL<int*, char*>>::f(0) != 2) return 52;
+    if (via_req<long>(good) != 1) return 53;
+    if (via_type<long>(good) != 1) return 54;
+    if (Def<long, TL<int*, long>>::f(0) != 1) return 55;
+    if (via_req<long&>(deep) != 1) return 56;
+    if (Def<long&, TL<char*, int*, long>>::f(0) != 1) return 57;
+    if (via_req<double>(TL<int*, long*>{}) != 2) return 58;
+    return 42;
+}

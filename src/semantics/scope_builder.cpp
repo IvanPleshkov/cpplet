@@ -633,11 +633,31 @@ Scope* out_of_line_owner_scope(SymbolTable& st, const Node& qn,
 // DECLARATOR, so it belongs to a non-template declaration too.
 const Node* trailing_requires_of(const Node& wrapped);
 
+// #2150 r3 — a function declarator whose name is QUALIFIED binds to no
+// Declaration of its own; record it by its leaf name so the defaults it
+// adds ([dcl.fct.default]/4,6) are not invisible to a proof that reads
+// the redeclarations (overload.cpp `merged_param_count_min`).
+void note_qualified_function_declarator(SymbolTable& st, const Node& fd,
+                                        Scope* parent) {
+    if (fd.children.size() < 2 || !fd.children[1]) return;
+    const Node& name_node = *fd.children[1];
+    if (name_node.kind != NodeKind::QualifiedName
+        || name_node.children.empty() || !name_node.children.back()) {
+        return;
+    }
+    const Node& leaf = *name_node.children.back();
+    if (leaf.kind == NodeKind::NameRef) {
+        st.note_out_of_line_function(
+            leaf.text, &fd, out_of_line_owner_scope(st, name_node, parent));
+    }
+}
+
 void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     if (fd.children.size() < 2) return;
     const Node& name_node = *fd.children[1];
     const std::string_view nm = name_of(name_node, st);
     if (nm.empty()) {
+        note_qualified_function_declarator(st, fd, parent);
         // Out-of-line (`int C::get() { return v_; }`) — no fresh
         // declaration in `parent`, but the body still needs a
         // Function scope nested in the OWNER's scope, otherwise
@@ -742,7 +762,10 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
 void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     if (fd.children.size() < 2) return;
     const std::string_view nm = name_of(*fd.children[1], st);
-    if (nm.empty()) return;
+    if (nm.empty()) {
+        note_qualified_function_declarator(st, fd, parent);
+        return;
+    }
     Declaration* decl = st.make_declaration(nm, DeclKind::Function,
                                             parent, &fd);
     decl->location = fd.start_loc;
@@ -2320,6 +2343,39 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         // a DeclModifierList, and the TemplateId declarator sits on
         // the inner VarDecl. For class / function specs the two are
         // the same node.
+        // #2150 r3 — a QUALIFIED class specialisation head
+        // (`template<class T> struct O::in<false, T> { … };`) is not
+        // registered below: record that the primary named by its leaf
+        // has a specialisation `specializations_of` does not list.
+        // The parser spells the head either way round:
+        // `(TemplateId (QualifiedName O in) args)` or
+        // `(QualifiedName O (TemplateId in args))`.
+        if (inner_decl.kind == NodeKind::ClassDecl
+            && !inner_decl.children.empty() && inner_decl.children[0]) {
+            const Node* h = inner_decl.children[0].get();
+            const Node* tid = nullptr;
+            const Node* leaf = nullptr;
+            if (h->kind == NodeKind::TemplateId && !h->children.empty()
+                && h->children[0]
+                && h->children[0]->kind == NodeKind::QualifiedName
+                && !h->children[0]->children.empty()) {
+                tid = h;
+                leaf = h->children[0]->children.back().get();
+            } else if (h->kind == NodeKind::QualifiedName
+                       && !h->children.empty() && h->children.back()
+                       && h->children.back()->kind == NodeKind::TemplateId
+                       && !h->children.back()->children.empty()) {
+                tid = h->children.back().get();
+                leaf = tid->children[0].get();
+            }
+            if (leaf && leaf->kind == NodeKind::NameRef) {
+                const Node* args =
+                    (tid->children.size() >= 2 && tid->children[1]
+                     && tid->children[1]->kind == NodeKind::TemplateArgList)
+                        ? tid->children[1].get() : nullptr;
+                st.note_qualified_specialization(leaf->text, args);
+            }
+        }
         if (wrapped_template_id_head(inner_decl, spec_name, spec_args)) {
             // Locate the primary by the spec's bare name. For a
             // function template with multiple primary overloads, this
