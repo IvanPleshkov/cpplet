@@ -1,0 +1,22 @@
+// #2172 (round 2) — the alias-typed overload is declared FIRST and is
+// the right one (`sm<long>::value` is false, so `pk_t<long, long>` is
+// `long`), but the specialisation pick inside the alias meets a member
+// read through an `integral_constant`-style base, which neither the
+// evaluate-first pick nor lowering can evaluate yet: the alias walker
+// and the lowering read the PRIMARY's arm, `nofun<1>`. The ranker must
+// not take that guess as a verdict (round 1 ranked `nofun<1>` as
+// Incompat and silently called `fun(int)`, 50): it keeps its lenient
+// path and the conversion to the wrongly lowered parameter traps.
+// Re-bless to 42 once such a member is evaluated (clang: 42).
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+template<int I> struct nofun { char pad[16]; };
+template<class T, T v> struct ic { static constexpr T value = v; };
+template<class T> struct sm : ic<bool, (sizeof(T) < 4)> {};
+template<class S, class T> using pk_t = cond_t<sm<T>::value, nofun<1>, long>;
+template<class S, class T> struct funset {
+    static int fun(pk_t<S, T>) { return 1; }
+    static int fun(int) { return 2; }
+};
+int main() { return funset<long, long>::fun(7L) == 1 ? 42 : 50; }

@@ -1671,8 +1671,9 @@ SpecMatch select_specialization(SymbolTable& st,
         // VALUES, through the ONE evaluate-first pick of #2058
         // (fold_variable_templates.h) — its trust / cut / cycle rules.
         SpecMatch again;
+        bool undecided = false;
         if (semantics::pick_specialization_evaluating_args(
-                st, primary, requested_args, again)) {
+                st, primary, requested_args, again, &undecided)) {
             if (g_dbg_spec) {
                 std::fprintf(stderr, "spec-match: evaluated a non-type "
                              "argument of %s, picking again\n",
@@ -1680,6 +1681,7 @@ SpecMatch select_specialization(SymbolTable& st,
             }
             return again;
         }
+        none.undecided = undecided;   // #2172 — see SpecMatch
         return none;
     }
     if (matches.size() == 1) {

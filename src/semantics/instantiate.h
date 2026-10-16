@@ -258,6 +258,19 @@ NodePtr reduce_member_alias_for_key(const Node& qname, SymbolTable& st);
 // Pure read of `st`; doesn't mutate `tid`.
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
 
+// #2172 — the same reduction, null when ANY specialisation pick on the
+// way was UNDECIDED (specialize.h `SpecMatch::undecided`: no
+// specialisation matched only because a non-type argument is not a
+// value yet and the #2058 / #2171 evaluate-first pick could not make it
+// one). The plain walker then reads the member from the primary — the
+// answer keys and lowering have always used — but that answer is a
+// guess, not a verdict: `cond_t<sm<T>::value, long, nofun<1>>` with
+// `sm` an `integral_constant`-style trait is `long` for every T. A
+// reader that ranks on the answer (overload.cpp `conversion_rank`)
+// asks this one and keeps its own path on null.
+NodePtr try_reduce_alias_template_id_decided(const Node& tid,
+                                             SymbolTable& st);
+
 // True when `tid` is a TemplateId whose head names an ALIAS TEMPLATE
 // (a `template<…> using X = …;`). Exported for #1846 (overload.cpp's
 // template-candidate ranker asks it before reducing a parameter type).

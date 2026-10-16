@@ -1,0 +1,173 @@
+// #2172 — an overload whose parameter is spelled through an ALIAS
+// TEMPLATE in a class-template INSTANCE ranks as the type the alias
+// names. The instance's signature keeps the substituted alias-template-id
+// (`fp_t<long, 0, char>`), and the ranker's one-layer alias expansion
+// could not see through the class-template specialisation pick inside
+// (`cond_t<B, X, Y>` = `typename cond<B, X, Y>::type`): every such
+// parameter ranked as a lenient "conversion", two overloads differing
+// only through the alias tied, and the FIRST declared won — so
+// `funset<long, char, long>::fun(7L)` called `fun(nofun<0>)` (the libc++
+// FUN(T_i) selection of std::variant's converting constructor).
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+template<int I> struct nofun { char pad[16]; };
+template<class S, int I, class Ti>
+using fp_t = cond_t<(sizeof(Ti) < sizeof(S)), nofun<I>, Ti>;
+template<class T> using cr_t = const T&;
+
+// the issue's shape, both declaration orders
+template<class S, class T0, class T1> struct funset {
+    static int fun(fp_t<S, 0, T0>) { return 0; }
+    static int fun(fp_t<S, 1, T1>) { return 1; }
+};
+template<class S, class T0, class T1> struct funset_rev {
+    static int fun(fp_t<S, 1, T1>) { return 1; }
+    static int fun(fp_t<S, 0, T0>) { return 0; }
+};
+
+// the alias names a class (one viable through a converting ctor)
+struct A { int v; A(int x) : v(x) {} };
+struct Bq { int v; Bq(const char*) : v(9) {} };
+template<class T> struct by_class {
+    static int f(cond_t<(sizeof(T) > 4), A, Bq>) { return 1; }
+    static int f(cond_t<(sizeof(T) > 4), Bq, A>) { return 2; }
+};
+
+// the alias names a reference / a pointer / a const T& (alias of alias)
+template<class T> struct by_ref {
+    static int f(cond_t<(sizeof(T) > 4), int&, double&>) { return 1; }
+    static int f(cond_t<(sizeof(T) > 4), double&, int&>) { return 2; }
+};
+template<class T> struct by_ptr {
+    static int f(cond_t<(sizeof(T) > 4), int*, double*>) { return 1; }
+    static int f(cond_t<(sizeof(T) > 4), double*, int*>) { return 2; }
+};
+struct X { int v = 7; };
+struct Y { int w = 8; };
+template<class T> struct by_cref {
+    static int f(cr_t<cond_t<(sizeof(T) > 4), X, Y>>) { return 1; }
+    static int f(cr_t<cond_t<(sizeof(T) > 4), Y, X>>) { return 2; }
+};
+
+// an alias-typed overload that is NOT viable beside a plain one
+template<class S, class T0> struct beside_plain {
+    static int fun(fp_t<S, 0, T0>) { return 0; }
+    static int fun(int) { return 1; }
+};
+
+// the std::variant `__fun_set` shape: one overload per alternative,
+// collected by inheritance + `using Base::fun`
+template<class S, int I, class... Ts> struct fs { void fun() const; };
+template<class S, int I, class T0, class... Ts>
+struct fs<S, I, T0, Ts...> : fs<S, I + 1, Ts...> {
+    using fs<S, I + 1, Ts...>::fun;
+    int fun(fp_t<S, I, T0>) const { return I; }
+};
+template<class S, int I, class... Ts> struct sfs { static void fun(); };
+template<class S, int I, class T0, class... Ts>
+struct sfs<S, I, T0, Ts...> : sfs<S, I + 1, Ts...> {
+    using sfs<S, I + 1, Ts...>::fun;
+    static int fun(fp_t<S, I, T0>) { return I; }
+};
+
+// a cv-qualified alias-template-id: `const rr_t<T>&` beside `rr_t<T>&&`
+// (the std::remove_reference_t shape) and a by-value `const fp_t<…>`
+template<class T> struct rr { using type = T; };
+template<class T> struct rr<T&> { using type = T; };
+template<class T> using rr_t = typename rr<T>::type;
+template<class T> struct by_cv {
+    static int g(rr_t<T>&&) { return 3; }
+    static int g(const rr_t<T>&) { return 4; }
+};
+template<class S, class T0, class T1> struct funset_const {
+    static int fun(const fp_t<S, 0, T0>) { return 0; }
+    static int fun(const fp_t<S, 1, T1>) { return 1; }
+};
+
+// controls that were right before: an identity alias and a plain overload
+template<class T> using id_t = T;
+template<class T> struct ident {
+    static int f(id_t<T>) { return 1; }
+    static int f(long) { return 2; }
+};
+
+// #2172 (round 2) — an UNDECIDED specialisation pick inside the alias
+// (an NTTP argument the evaluate-first pick of #2058 / #2171 cannot make
+// a value: a member read through an `integral_constant`-style BASE, a
+// C++03 `enum { value }` trait, a constexpr CALL) is a guess, not a
+// verdict: the walker reads the primary's arm (`long`) for every T, and
+// the ranker must not rank that as the parameter's type. Each trait is
+// false for `long`, so the alias names `nofun<1>` and only `f(int)` is
+// viable (round 1 ranked `long` as Exact and called the alias overload).
+template<class T, T v> struct ic { static constexpr T value = v; };
+template<class T> struct sm : ic<bool, (sizeof(T) < 4)> {};
+template<class T> struct en { enum { value = sizeof(T) < 4 }; };
+template<class T> constexpr bool small_t() { return sizeof(T) < 4; }
+template<class S, class T>
+using pk_base_t = cond_t<sm<T>::value, long, nofun<1>>;
+template<class S, class T>
+using pk_enum_t = cond_t<en<T>::value, long, nofun<1>>;
+template<class S, class T>
+using pk_call_t = cond_t<small_t<T>(), long, nofun<1>>;
+template<class S, class T> struct undecided {
+    static int f(int) { return 1; }
+    static int f(pk_base_t<S, T>) { return 2; }
+    static int g(int) { return 1; }
+    static int g(pk_enum_t<S, T>) { return 2; }
+    static int h(int) { return 1; }
+    static int h(pk_call_t<S, T>) { return 2; }
+};
+
+// a qualification adjustment adding `volatile` is Exact Match rank
+// ([conv.qual], [over.ics.scs]/3) and beats a boolean conversion —
+// spelled plainly and through the alias; adding BOTH qualifiers is worse
+// than adding one ([over.ics.rank]/3.2.5)
+int qv(const volatile int*) { return 1; }
+int qv(bool) { return 2; }
+int qv2(const volatile int*) { return 1; }
+int qv2(volatile int*) { return 2; }
+template<class T> struct by_qual {
+    static int f(cond_t<(sizeof(T) > 1), const volatile int*, X>) { return 1; }
+    static int f(cond_t<(sizeof(T) > 1), bool, X>) { return 2; }
+    static int g(cond_t<(sizeof(T) > 1), volatile int*, X>) { return 1; }
+    static int g(cond_t<(sizeof(T) > 1), bool, X>) { return 2; }
+};
+
+int main() {
+    if (funset<long, char, long>::fun(7L) != 1) return 50;
+    if (funset<long, long, char>::fun(7L) != 0) return 51;
+    if (funset_rev<long, char, long>::fun(7L) != 1) return 52;
+    if (by_class<long>::f(3) != 1) return 53;
+    if (by_class<char>::f(3) != 2) return 54;
+    int i = 0;
+    double d = 0;
+    if (by_ref<long>::f(i) != 1) return 55;
+    if (by_ref<long>::f(d) != 2) return 56;
+    if (by_ref<char>::f(i) != 2) return 57;
+    if (by_ptr<long>::f(&d) != 2) return 58;
+    if (by_ptr<char>::f(&i) != 2) return 59;
+    X x;
+    Y y;
+    if (by_cref<long>::f(y) != 2) return 60;
+    if (by_cref<char>::f(x) != 2) return 61;
+    if (beside_plain<long, char>::fun(7L) != 1) return 62;
+    fs<long, 0, char, long, short> f;
+    if (f.fun(7L) != 1) return 63;
+    if (sfs<long, 0, char, long, short>::fun(7L) != 1) return 64;
+    if (ident<int>::f(3) != 1) return 65;
+    if (ident<int>::f(3L) != 2) return 66;
+    long lv = 3;
+    if (by_cv<long>::g(lv) != 4) return 67;
+    if (by_cv<long>::g(4L) != 3) return 68;
+    if (funset_const<long, char, long>::fun(7L) != 1) return 69;
+    if (undecided<long, long>::f(7L) != 1) return 70;
+    if (undecided<long, long>::g(7L) != 1) return 71;
+    if (undecided<long, long>::h(7L) != 1) return 72;
+    int iv = 1;
+    if (qv(&iv) != 1) return 73;
+    if (qv2(&iv) != 2) return 74;
+    if (by_qual<int>::f(&iv) != 1) return 75;
+    if (by_qual<int>::g(&iv) != 1) return 76;
+    return 42;
+}

@@ -1,0 +1,85 @@
+// #2172 round 3 — a reference parameter is viable only when the
+// argument can BIND to it ([dcl.init.ref]/4-5), not whenever the
+// referent conversion has a good rank. `int*` -> `volatile int*` is a
+// qualification adjustment (Exact Match as a conversion sequence), yet
+// `volatile int*&` does not bind an `int*` lvalue: `int**` ->
+// `volatile int**` is not a qualification conversion, so the referent
+// is not reference-compatible, the binding would need a temporary, and
+// a non-const (or volatile) lvalue reference refuses one. The same for
+// `const int*&`, `B*&` from `D*`, `void*&` from `int*`, `long&` from
+// `int`. A `const` (non-volatile) lvalue reference and an rvalue
+// reference from a prvalue DO bind through the temporary; a
+// reference-compatible referent (`const int* const&`) binds directly.
+// Returns 42; check N fails with N (prefix 50 / round 2 50 at the
+// first check; clang 42).
+struct B { int v = 1; };
+struct D : B {};
+int f1(volatile int*&) { return 1; }               int f1(bool) { return 2; }
+int f2(const int*&) { return 1; }                  int f2(bool) { return 2; }
+int f3(const volatile int*&) { return 1; }         int f3(bool) { return 2; }
+int g(volatile int*& r) { static volatile int z = 5; r = &z; return 1; }
+int g(bool) { return 2; }
+int f4(B*&) { return 1; }                          int f4(bool) { return 2; }
+int f5(long&) { return 1; }                        int f5(bool) { return 2; }
+int f6(const volatile long&) { return 1; }         int f6(bool) { return 2; }
+int f7(const int* const*&) { return 1; }           int f7(bool) { return 2; }
+int f8(void*&) { return 1; }                       int f8(bool) { return 2; }
+int f9(const int*&&) { return 1; }                 int f9(bool) { return 2; }
+int f10(volatile int*&&) { return 1; }             int f10(bool) { return 2; }
+// controls: these DO bind
+int c1(const int* const&) { return 1; }            int c1(bool) { return 2; }
+int c2(int* const&) { return 1; }                  int c2(bool) { return 2; }
+int c3(B* const&) { return 1; }                    int c3(bool) { return 2; }
+int c4(const volatile int* const&) { return 1; }   int c4(bool) { return 2; }
+int c5(const int* const* const&) { return 1; }     int c5(bool) { return 2; }
+int c6(void* const&) { return 1; }                 int c6(bool) { return 2; }
+int c7(const long&) { return 1; }                  int c7(const char*) { return 2; }
+int c8(int*&) { return 1; }                        int c8(bool) { return 2; }
+int c9(int*&&) { return 1; }                       int c9(const int* const&) { return 2; }
+typedef int I;
+using IP = int*;
+int c10(I*&) { return 1; }                         int c10(bool) { return 2; }
+int c11(IP&) { return 1; }                         int c11(bool) { return 2; }
+int c12(const int*&) { return 1; }                 int c12(bool) { return 2; }
+int main() {
+    int i = 1;
+    int* p = &i;
+    const int* cp = &i;
+    D d;
+    D* dp = &d;
+    int** pp = &p;
+    if (f1(p) != 2) return 50;
+    if (f2(p) != 2) return 51;
+    if (f3(p) != 2) return 52;
+    if (g(p) != 2) return 53;
+    if (*p != 1) return 54;
+    if (f4(dp) != 2) return 55;
+    if (f5(i) != 2) return 56;
+    if (f6(i) != 2) return 57;
+    if (f7(pp) != 2) return 58;
+    if (f8(p) != 2) return 59;
+    if (f9(p) != 2) return 60;
+    if (f9(&i) != 1) return 61;
+    if (f10(p) != 2) return 62;
+    if (f10(&i) != 1) return 63;
+    if (c1(p) != 1) return 64;
+    if (c1(&i) != 1) return 65;
+    if (c2(p) != 1) return 66;
+    if (c2(&i) != 1) return 67;
+    if (c3(dp) != 1) return 68;
+    if (c4(p) != 1) return 69;
+    if (c5(pp) != 1) return 70;
+    if (c6(p) != 1) return 71;
+    if (c7(i) != 1) return 72;
+    if (c8(p) != 1) return 73;
+    if (c9(p) != 2) return 74;
+    if (c9(&i) != 1) return 75;
+    if (c10(p) != 1) return 76;
+    if (c11(p) != 1) return 77;
+    if (c12(cp) != 1) return 78;
+    auto& r = p;
+    int j = 7;
+    r = &j;
+    if (*p != 7) return 79;
+    return 42;
+}

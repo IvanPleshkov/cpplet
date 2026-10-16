@@ -1651,6 +1651,11 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
     return std::move(sr.tree);
 }
 
+// #2172 — bumped by every alias-member read whose specialisation pick
+// was undecided (SpecMatch::undecided); see
+// `try_reduce_alias_template_id_decided`.
+static long g_undecided_alias_picks = 0;
+
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
@@ -1999,6 +2004,16 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     }
     if (!st.specializations_of(primary).empty()) {
         SpecMatch sm = select_specialization(st, *primary, spec_requested);
+        // #2172 — no specialisation matched only because a non-type
+        // argument is not a value yet (SpecMatch::undecided): the
+        // primary is NOT proven (`cond_t<sm<T>::value, long, X>` with
+        // `sm` an `integral_constant`-style trait reads `long` for
+        // every T). The member is still read from the primary — keys,
+        // lowering and deduction keep the answer they always had —
+        // but the walk is marked, so a reader that must not take a
+        // guess for a verdict (`try_reduce_alias_template_id_decided`,
+        // the overload ranker) sees it.
+        if (sm.undecided) ++g_undecided_alias_picks;
         if (sm.spec && sm.spec->ast_node
             && sm.spec->ast_node->kind == NodeKind::ClassDecl) {
             body_decl = sm.spec;
@@ -4602,6 +4617,14 @@ NodePtr try_reduce_alias_nameref(const Node& a, SymbolTable& st) {
 
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
     return try_reduce_alias_template_id_impl(tid, st, 0);
+}
+
+NodePtr try_reduce_alias_template_id_decided(const Node& tid,
+                                             SymbolTable& st) {
+    const long before = g_undecided_alias_picks;
+    NodePtr r = try_reduce_alias_template_id_impl(tid, st, 0);
+    if (g_undecided_alias_picks != before) return nullptr;
+    return r;
 }
 
 // #1618 — see instantiate.h. Every question asked here is one the

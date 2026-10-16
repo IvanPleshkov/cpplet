@@ -1178,11 +1178,37 @@ void evaluate_arg_copies(
     }
 }
 
+// #2172 — true when an argument in a non-type slot of `primary_tdecl`
+// still WANTS evaluation (`nttp_arg_wants_evaluation`, the #2171
+// predicate: concrete, not a literal, not foldable) — the stricter
+// question than this pass's `not_yet_a_value`, which keeps the primary
+// for a call or a member it never inlines.
+bool some_nttp_arg_wants_evaluation(const Node& primary_tdecl,
+                                    const std::vector<const Node*>& req) {
+    if (primary_tdecl.kind != NodeKind::TemplateDecl
+        || primary_tdecl.children.empty() || !primary_tdecl.children[0]
+        || primary_tdecl.children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    const Node& params = *primary_tdecl.children[0];
+    for (std::size_t i = 0; i < req.size(); ++i) {
+        if (req[i] && nttp_arg_wants_evaluation(*req[i], params, i)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// `decided` (optional, #2172): set when a Primary answer is PROVEN —
+// no specialisation, or every argument in a non-type slot is a value
+// (as written, or after this very evaluation, with nothing cut or
+// untrusted on the way) and none matched. Left false otherwise.
 FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                                           const Node& primary_tdecl,
                                           const Node& args,
                                           SpecMatch& spec_match,
-                                          std::vector<NodePtr>& pad_storage) {
+                                          std::vector<NodePtr>& pad_storage,
+                                          bool* decided = nullptr) {
     if (!maps.st || args.kind != NodeKind::TemplateArgList) {
         return FoldSpecPick::Primary;
     }
@@ -1213,8 +1239,15 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                    ? FoldSpecPick::Undecided
                    : FoldSpecPick::Primary;
     };
-    if (maps.st->specializations_of(primary).empty()
-        || !not_yet_a_value(requested)) {
+    if (maps.st->specializations_of(primary).empty()) {
+        if (decided) *decided = true;
+        return FoldSpecPick::Primary;
+    }
+    if (!not_yet_a_value(requested)) {
+        if (decided) {
+            *decided = !some_nttp_arg_wants_evaluation(primary_tdecl,
+                                                       requested);
+        }
         return FoldSpecPick::Primary;
     }
     // The evaluation continues the caller's #480 depth (one bound for
@@ -1296,6 +1329,9 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     maps.settled_picks[fingerprint] = undecided
                                           ? TargetMaps::Settled::Undecided
                                           : TargetMaps::Settled::Primary;
+    if (decided && !undecided && maps.bound_cuts == cuts_before) {
+        *decided = !some_nttp_arg_wants_evaluation(primary_tdecl, evaluated);
+    }
     return undecided ? FoldSpecPick::Undecided : FoldSpecPick::Primary;
 }
 
@@ -3293,6 +3329,7 @@ namespace {
 // what the bindings borrow (the evaluated copies), for the TU.
 struct EvaluatedPick {
     Declaration* spec = nullptr;
+    bool decided_primary = false;   // #2172 — no spec, PROVEN
     SubstitutionMap spec_mapping;
     SubstitutionPackMap spec_pack_mapping;
     std::vector<NodePtr> storage;
@@ -3315,17 +3352,15 @@ void reset_evaluate_first_pick_memo() {
 
 bool pick_specialization_evaluating_args(
         SymbolTable& st, const Declaration& primary,
-        const std::vector<const Node*>& requested, SpecMatch& out) {
-    if (nttp_arg_evaluation_suppressed()) return false;
+        const std::vector<const Node*>& requested, SpecMatch& out,
+        bool* undecided) {
+    if (undecided) *undecided = false;
     const Node* tdecl = primary.template_decl_node;
     if (!tdecl || tdecl->kind != NodeKind::TemplateDecl
         || tdecl->children.empty() || !tdecl->children[0]
         || tdecl->children[0]->kind != NodeKind::TemplateParamList) {
         return false;
     }
-    const InstanceRegistry* reg = st.instance_registry();
-    const Node* tu_root = reg ? reg->root_ast() : nullptr;
-    if (!tu_root) return false;   // before `instantiate_all`
     const Node& params = *tdecl->children[0];
     bool wants = false;
     for (std::size_t i = 0; i < requested.size() && !wants; ++i) {
@@ -3333,6 +3368,16 @@ bool pick_specialization_evaluating_args(
         wants = nttp_arg_wants_evaluation(*requested[i], params, i);
     }
     if (!wants) return false;
+    // #2172 — from here on a false answer is "undecided" unless the
+    // evaluation below proves the primary: an argument wanted a value
+    // and none was computed (the pick is off inside this pass and
+    // inside an evaluation, and has no TU root before
+    // `instantiate_all`).
+    if (undecided) *undecided = true;
+    if (nttp_arg_evaluation_suppressed()) return false;
+    const InstanceRegistry* reg = st.instance_registry();
+    const Node* tu_root = reg ? reg->root_ast() : nullptr;
+    if (!tu_root) return false;   // before `instantiate_all`
     // An evaluation never starts another one; the pick below runs this
     // pass's own evaluate-first.
     NttpArgEvaluationGuard no_reentry;
@@ -3355,9 +3400,14 @@ bool pick_specialization_evaluating_args(
             convert_bool_int_nttp_args_in(holder);   // #2058 N1
             SpecMatch m;
             std::vector<NodePtr> pad;
-            if (pick_specialization_for_fold(maps, *tdecl, holder, m, pad)
-                    == FoldSpecPick::Spec
-                && m.spec) {
+            bool decided = false;
+            const FoldSpecPick pick = pick_specialization_for_fold(
+                maps, *tdecl, holder, m, pad, &decided);
+            if (pick == FoldSpecPick::Primary && decided
+                && maps.untrusted_reads == 0 && maps.cut_picks == 0) {
+                ep.decided_primary = true;
+            }
+            if (pick == FoldSpecPick::Spec && m.spec) {
                 ep.spec = m.spec;
                 ep.spec_mapping = std::move(m.spec_mapping);
                 ep.spec_pack_mapping = std::move(m.spec_pack_mapping);
@@ -3372,7 +3422,11 @@ bool pick_specialization_evaluating_args(
         }
         it = memo.emplace(std::move(key), std::move(ep)).first;
     }
-    if (!it->second.spec) return false;
+    if (!it->second.spec) {
+        if (undecided) *undecided = !it->second.decided_primary;
+        return false;
+    }
+    if (undecided) *undecided = false;
     out.spec = it->second.spec;
     out.spec_mapping = it->second.spec_mapping;
     out.spec_pack_mapping = it->second.spec_pack_mapping;

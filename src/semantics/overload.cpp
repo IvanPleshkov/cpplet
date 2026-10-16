@@ -915,6 +915,105 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                      bool allow_udc,
                      bool arg_is_lvalue = false);
 
+// #2172 — reference compatibility ([dcl.init.ref]/4), as a TEST, not
+// as a rank band. The reference arm of `conversion_rank` (and every
+// consumer reading "inner <= kRankCvAdjust" as "reference-related")
+// used the rank of the REFERENT conversion as the answer — but that
+// rank is an implicit-conversion-sequence rank: `int*` → `volatile
+// int*` / `const int*` is a qualification ADJUSTMENT, Exact Match
+// ([conv.qual], [over.ics.scs]/3), and still `volatile int*&` /
+// `const int*&` can NOT bind an `int*` lvalue — `int**` → `const
+// int**` is not a qualification conversion, so the referent is not
+// reference-compatible and the binding needs a temporary, which a
+// non-const (or volatile) lvalue reference refuses ([dcl.init.ref]
+// /5.4). The same for `B*&` from `D*`, `void*&` from `int*`, `long&`
+// from `int`.
+//
+// ONE-SIDED: answers `Unknown` unless both sides are shapes it can
+// read completely — a chain of pointers (cv at every level) ending in
+// a fundamental type or a concrete class on BOTH sides, or two
+// fundamental types. A class referent at the top (derived → base
+// binding, a conversion function) and every dependent / alias-template
+// spelling stay `Unknown`, so the caller keeps its historical answer.
+enum class RefBinding {
+    Unknown,
+    Compatible,          // binds directly ([dcl.init.ref]/5.1)
+    RelatedNotCompatible,// similar types, not a qualification conversion
+    Unrelated,           // not similar: the binding needs a temporary
+};
+
+RefBinding classify_reference_binding(const Node& arg_type,
+                                      const Node& referent,
+                                      SymbolTable& st,
+                                      const Scope* scope,
+                                      const Scope* param_scope) {
+    auto peel_cv = [](const Node* x, unsigned& q) {
+        q = 0;
+        while (x && x->kind == NodeKind::QualifiedType
+               && !x->children.empty()) {
+            if (x->keyword_id == KeywordId::Const) q |= kCvConst;
+            if (x->keyword_id == KeywordId::Volatile) q |= kCvVolatile;
+            x = x->children[0].get();
+        }
+        return x;
+    };
+    const Node* x = &arg_type;
+    if (x->kind == NodeKind::ReferenceType && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    unsigned cv2 = 0, cv1 = 0;
+    x = peel_cv(x, cv2);
+    const Node* y = peel_cv(&referent, cv1);
+    if (!x || !y) return RefBinding::Unknown;
+    // [conv.qual]/3 over `T2*` → `T1*`: level 0 is the pointer the
+    // binding adds, level 1 the referent itself. At every level j ≥ 1
+    // cv1_j ⊇ cv2_j, and where they differ (j ≥ 2) every cv1_k,
+    // 0 < k < j, has const.
+    bool compatible = true;
+    bool const_so_far = true;
+    int level = 1;
+    for (;;) {
+        if ((cv2 & ~cv1) != 0) compatible = false;
+        if (level >= 2 && cv1 != cv2 && !const_so_far) compatible = false;
+        const_so_far = const_so_far && (cv1 & kCvConst) != 0;
+        if (x->kind == NodeKind::PointerType && y->kind == NodeKind::PointerType
+            && !x->children.empty() && !y->children.empty()
+            && x->children[0] && y->children[0]) {
+            x = peel_cv(x->children[0].get(), cv2);
+            y = peel_cv(y->children[0].get(), cv1);
+            if (!x || !y) return RefBinding::Unknown;
+            ++level;
+            continue;
+        }
+        break;
+    }
+    const bool x_builtin = x->kind == NodeKind::BuiltinType;
+    const bool y_builtin = y->kind == NodeKind::BuiltinType;
+    if (x->kind == NodeKind::PointerType || y->kind == NodeKind::PointerType) {
+        // Pointer depth differs: not similar — provable only when the
+        // other side is a fundamental type (an alias NameRef may name
+        // a pointer), and only below the referent's own level.
+        if (level >= 2 && (x_builtin || y_builtin)) {
+            return RefBinding::Unrelated;
+        }
+        return RefBinding::Unknown;
+    }
+    if (level == 1) {
+        // No pointer at all: only two fundamental types are read; a
+        // class referent binds by derived → base / conversion function.
+        if (!x_builtin || !y_builtin) return RefBinding::Unknown;
+    } else if (!is_concrete_referent(*x) || !is_concrete_referent(*y)) {
+        return RefBinding::Unknown;
+    }
+    // Identity of the two bottoms through the ranker's own identity
+    // arms (alias peels included: `I*&` from `int*`).
+    const int r = conversion_rank(*x, *y, st, scope, param_scope,
+                                    /*allow_udc=*/false);
+    if (r != kRankExact) return RefBinding::Unrelated;
+    return compatible ? RefBinding::Compatible
+                      : RefBinding::RelatedNotCompatible;
+}
+
 const Declaration* resolve_class_decl(const Node& t,
                                        SymbolTable& st,
                                        const Scope* from);
@@ -1143,7 +1242,20 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                 // to cv (a rank no worse than a cv adjustment), or a
                 // class source reaching the referent by derived → base
                 // (no other STANDARD conversion leaves a class).
-                const bool related = inner <= kRankCvAdjust || src_is_class;
+                // #2172 — asked of the one test, not of the rank band
+                // (a qualification adjustment ranks Exact and still
+                // does not make `const int*` reference-compatible with
+                // `int*`); `Unknown` keeps the band reading.
+                const Node& referent =
+                    ctor_param_type.kind == NodeKind::ReferenceType
+                        && !ctor_param_type.children.empty()
+                        && ctor_param_type.children[0]
+                    ? *ctor_param_type.children[0] : ctor_param_type;
+                const RefBinding rb = classify_reference_binding(
+                    arg_type, referent, st, scope, ctor_param_scope);
+                const bool related = rb == RefBinding::Compatible
+                    || (rb == RefBinding::Unknown
+                        && (inner <= kRankCvAdjust || src_is_class));
                 if (related) {
                     bind = probe_bind_score(ps, *source);
                 } else {
@@ -2176,6 +2288,75 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
             return sx != sy;
         };
+        // #2172 — an alias-template-id the ONE alias-reduction walker
+        // (`try_reduce_alias_template_id`, instantiate.h — the
+        // walker keys and lowering already use) reduces to a
+        // CONCRETE type is ranked as that type, and its verdict is
+        // final, Incompat included. The private one-layer expansion
+        // below substitutes the alias body and nothing more, so an
+        // alias whose body goes through a class-template
+        // specialisation pick (`cond_t<B, nofun<I>, T>` =
+        // `typename cond<B, nofun<I>, T>::type`, std's
+        // `conditional_t`) left `cond<…>::type` unresolved, the
+        // recursion answered Incompat, the softening made EVERY such
+        // parameter a kRankConversion — and two overloads differing
+        // only through the alias tied, the first declared winning:
+        // `funset<long, char, long>::fun(7L)` over
+        // `fun(fp_t<S, 0, T0>)` / `fun(fp_t<S, 1, T1>)` picked
+        // `fun(nofun<0>)`. Outside a template the
+        // `fold_variable_templates` STEP writes the same reduction
+        // into the parameter's AST, so the ranker saw `nofun<0>` /
+        // `long` and was right; an instance member's signature keeps
+        // the substituted alias-template-id, and this is where the
+        // two now agree. A null / dependent / non-progressing answer
+        // leaves the expansion below exactly as before — and so does a
+        // walk through an UNDECIDED specialisation pick (an NTTP
+        // argument the evaluate-first pick could not make a value:
+        // `cond_t<sm<T>::value, …>` over an `integral_constant`-style
+        // base, an `enum { value }` trait, a constexpr call), whose
+        // primary answer is a guess, not a verdict
+        // (`try_reduce_alias_template_id_decided`, instantiate.h).
+        auto reduce_alias_template_id =
+            [&](const Node& t) -> NodePtr {
+            if (t.kind != NodeKind::TemplateId) return nullptr;
+            NodePtr r = try_reduce_alias_template_id_decided(t, st);
+            if (!r || !concrete_shape(*r) || !progressed(t, *r)) {
+                return nullptr;
+            }
+            return r;
+        };
+        if (NodePtr arg_reduced = reduce_alias_template_id(arg_type)) {
+            ++peel_depth;
+            int r = conversion_rank(*arg_reduced, param_type, st, scope,
+                                      param_scope, allow_udc, arg_is_lvalue);
+            --peel_depth;
+            return r;
+        }
+        if (NodePtr param_reduced = reduce_alias_template_id(param_type)) {
+            ++peel_depth;
+            int r = conversion_rank(arg_type, *param_reduced, st, scope,
+                                      param_scope, allow_udc, arg_is_lvalue);
+            --peel_depth;
+            return r;
+        }
+        // The same reduction under a cv-qualifier (`const
+        // remove_reference_t<T>&`'s referent, a `const fp_t<…>`
+        // parameter) is fed the cv-STRIPPED node and held to the
+        // stripped-side GATE above: it may prove that the two
+        // spellings name one type (Exact → kRankCvAdjust, the answer
+        // the strip_const identity arm at the top gives), never
+        // enable a conversion.
+        if (&p != &param_type) {
+            if (NodePtr param_reduced = reduce_alias_template_id(p)) {
+                ++peel_depth;
+                int r = conversion_rank(arg_type, *param_reduced, st, scope,
+                                          param_scope, allow_udc,
+                                          arg_is_lvalue);
+                --peel_depth;
+                if (r == kRankExact) return kRankCvAdjust;
+                if (r != kRankIncompat && r < kRankConversion) return r;
+            }
+        }
         if (NodePtr arg_expanded = try_alias_template_expand(arg_type)) {
             ++peel_depth;
             int r = conversion_rank(*arg_expanded, param_type, st, scope,
@@ -2734,6 +2915,44 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 && is_concrete_referent(p_pointee)) {
                 return kRankIncompat;
             }
+            // #2172 — the ADDING direction is a qualification
+            // adjustment, Exact Match rank ([conv.qual],
+            // [over.ics.scs]/3), for `volatile` as for `const`. The
+            // recursion below reaches the symmetric `strip_const` arm,
+            // which peels ONE `const` only, so `int* → volatile int*`
+            // / `const volatile int*` fell to the lenient fallback and
+            // tied with — or lost to — a boolean conversion (`k(&iv)`
+            // picked `k(bool)`). One level only: the pointees must be
+            // the same type once their OWN top-level cv is peeled
+            // (`int*` → `const int**` keeps the recursion).
+            if (is_concrete_referent(a_pointee)
+                && is_concrete_referent(p_pointee)) {
+                auto strip_top_cv = [](const Node& x) -> const Node& {
+                    const Node* y = &x;
+                    while (y->kind == NodeKind::QualifiedType
+                           && !y->children.empty() && y->children[0]) {
+                        y = y->children[0].get();
+                    }
+                    return *y;
+                };
+                const Node& au = strip_top_cv(a_pointee);
+                const Node& pu = strip_top_cv(p_pointee);
+                if ((types_equal(au, pu)
+                     && structural_equality_is_type_identity(au, pu))
+                    || same_pinned_type(au, pu)) {
+                    // [over.ics.rank]/3.2.5: of two such adjustments
+                    // the one adding a proper subset of the other's
+                    // qualifiers is better — `int* → const int*` (or
+                    // `volatile int*`) beats `const volatile int*`;
+                    // adding one qualifier keeps the historical
+                    // kRankCvAdjust exactly.
+                    const unsigned added = top_cv_quals(p_pointee)
+                                           & ~top_cv_quals(a_pointee);
+                    if (added == 0) return kRankExact;
+                    return added == (kCvConst | kCvVolatile)
+                               ? kRankCvAdjust + 1 : kRankCvAdjust;
+                }
+            }
         }
         return conversion_rank(*a.children[0], *p.children[0],
                                 st, scope, param_scope, allow_udc);
@@ -2934,6 +3153,32 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                             && pr->resolved_decl
                             && pr->resolved_decl->kind == DeclKind::Type));
             if (concrete_pointee) return kRankIncompat;
+        } else {
+            // #2172 — a viable REFERENT conversion is not a viable
+            // BINDING. When the referent is not reference-compatible
+            // with the argument ([dcl.init.ref]/4: `volatile int*` /
+            // `const int*` with `int*`, `B*` with `D*`, `long` with
+            // `int`), the reference binds a temporary
+            // ([dcl.init.ref]/5.4) — refused by an lvalue reference
+            // to a non-const or volatile type (5.4 opening), and by
+            // an rvalue reference when the two types are
+            // reference-RELATED and the argument is an lvalue
+            // (5.4.4). The rank of the referent conversion — Exact for
+            // a qualification adjustment — says nothing about this.
+            const RefBinding rb = classify_reference_binding(
+                arg_type, pointee, st, scope, param_scope);
+            if (rb == RefBinding::RelatedNotCompatible
+                || rb == RefBinding::Unrelated) {
+                const unsigned rq = top_cv_quals(pointee);
+                if (!param_is_rvalue_ref
+                    && ((rq & kCvConst) == 0 || (rq & kCvVolatile) != 0)) {
+                    return kRankIncompat;
+                }
+                if (param_is_rvalue_ref && arg_is_lvalue
+                    && rb == RefBinding::RelatedNotCompatible) {
+                    return kRankIncompat;
+                }
+            }
         }
         // CB-11 tiebreaker: when the inner comparison fell back to
         // `kRankConversion` (the alias-template-TemplateId fallback
@@ -12974,6 +13219,20 @@ bool user_conversion_exists(const Node& from_type,
                                         st, from_scope, &cs,
                                         /*allow_udc=*/false);
                     if (r == kRankIncompat || r > kRankCvAdjust) continue;
+                    // #2172 — the band is not the binding: a returned
+                    // `int*&` does not bind `const int*&`.
+                    {
+                        const Node& tr = to_type.kind == NodeKind::ReferenceType
+                                && !to_type.children.empty()
+                                && to_type.children[0]
+                            ? *to_type.children[0] : to_type;
+                        const RefBinding rb = classify_reference_binding(
+                            ret, tr, st, from_scope, &cs);
+                        if (rb == RefBinding::RelatedNotCompatible
+                            || rb == RefBinding::Unrelated) {
+                            continue;
+                        }
+                    }
                 } else {
                     r = conversion_rank(ret, to_type, st, from_scope, &cs,
                                         /*allow_udc=*/false);

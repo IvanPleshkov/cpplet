@@ -73,9 +73,17 @@ void fold_variable_templates_in(Node& subtree,
 // answers a SPECIALISATION; false = the answer the arguments as written
 // gave (one-sided). Off inside this pass (it evaluates its own picks)
 // and inside an evaluation; memoised per TU.
+// #2172 — `undecided` (optional) is set when the answer is false and
+// it is NOT a decided primary: an argument in a non-type slot wanted
+// evaluation and the evaluation did not turn every such argument into
+// a value (it stayed a member read / a call, a head was untrusted, a
+// pick inside was cut, or the pick is off / has no TU root yet). False
+// with `undecided` clear = the evaluated values matched no
+// specialisation (the primary, proven) or nothing wanted evaluation.
 bool pick_specialization_evaluating_args(
     SymbolTable& st, const Declaration& primary,
-    const std::vector<const Node*>& requested, SpecMatch& out);
+    const std::vector<const Node*>& requested, SpecMatch& out,
+    bool* undecided = nullptr);
 // #2171 (N1) — the same evaluation BEFORE a key is spelled: every
 // class template-id in `n` (an alias template's substituted body at
 // key / request time, `K<narrow<long, int>::value>`) whose argument in

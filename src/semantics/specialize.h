@@ -66,6 +66,17 @@ struct SpecMatch {
     // [temp.inst] consumer points and the alias-spelled ordering misses
     // closed first — until then "none dominates" is not proof.
     bool ambiguous = false;
+    // #2172 — no specialisation matched, but ONLY because an argument
+    // in a non-type position is not a value yet and the evaluate-first
+    // pick (#2058 / #2171) could not make it one (`sm<T>::value` read
+    // through an `integral_constant`-style base, an `enum { value }`
+    // trait, a constexpr call, a cut / untrusted evaluation, or the
+    // pick being off). `spec` is null as for "the primary", but the
+    // primary is NOT proven: a value pattern (`cond<false, T, F>`)
+    // cannot match an unevaluated argument. A reader that must not
+    // guess (the alias walker `try_reduce_qname_member`) treats it as
+    // "no answer"; every other caller keeps the primary, as before.
+    bool undecided = false;
 };
 
 // Specialisation selection — given a primary template Declaration
