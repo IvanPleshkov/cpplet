@@ -2104,7 +2104,22 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
                     obj_cls = pt->class_def;
                 }
             }
-            if (obj_cls != target->owning_class) {
+            // #2176 — a member operator INHERITED from a base
+            // (`struct D : B {}; *d` with `B::operator*`) is found by
+            // [over.match.oper]/3.1's member lookup in D and binds its
+            // implicit object parameter to D's B subobject
+            // ([over.match.funcs]/5) — the very receiver the named
+            // spelling `d.operator*()` / `d.get()` and the binary
+            // member path build with no explicit adjustment. Only a
+            // receiver whose class neither IS nor DERIVES FROM the
+            // operator's class is the CB-205 mis-pin this falls back
+            // from; treating a derived receiver as one lowered `*d` as
+            // the BUILT-IN deref of a class object (a null-pointer
+            // trap), `!d` as a built-in `!` (silently wrong).
+            if (obj_cls != target->owning_class
+                && !(obj_cls
+                     && callable_select::class_is_base_of(
+                         target->owning_class, obj_cls))) {
                 target = nullptr;
                 operand_cached = std::move(obj_ir);
             } else {

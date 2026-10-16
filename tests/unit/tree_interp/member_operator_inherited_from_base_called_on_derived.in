@@ -1,0 +1,101 @@
+// #2176 — a member operator INHERITED from a base, applied to a DERIVED
+// object. [over.match.oper]/3.1 finds `B::operator*` by member lookup in
+// D and binds its implicit object parameter to D's B subobject; the
+// lowering took a receiver whose class was not EXACTLY the operator's
+// class for a mis-pin and fell back to the BUILT-IN operator: `*d`
+// trapped ("null pointer deref"), `!d` / `&d` were silently built-in.
+// The named spelling (`d.get()`) and the binary member path were right.
+int g[3] = {3, 4, 5};
+
+struct B { int* p; int& operator*() const { return *p; } };
+struct D : B {};
+struct E : D { int q = 1; };
+
+struct A0 { int z = 7; };
+struct M : A0, B { int w = 5; };            // B is NOT the first base
+
+struct VB { int* p; virtual int& operator*() const { return *p; } virtual ~VB() {} };
+struct VD : VB {};                          // virtual, not overridden
+struct VO : VB { int& operator*() const override { return p[1]; } };
+
+struct VV : virtual B { int k = 1; };       // virtual base
+
+template<class Der> struct It {             // CRTP
+    int& operator*() const { return static_cast<const Der&>(*this).ref(); }
+    Der& operator++() { Der& d = static_cast<Der&>(*this); d.p++; return d; }
+};
+struct P : It<P> { int* p; int& ref() const { return *p; } };
+
+namespace n { template<class T> struct TB {
+    T* p; T& operator*() const { return *p; } T* operator->() const { return p; } }; }
+struct S { int v; };
+namespace m { struct TD : n::TB<S> {}; }
+
+struct C { int v;
+    C& operator++() { ++v; return *this; } C operator++(int) { C t = *this; ++v; return t; }
+    C& operator--() { --v; return *this; }
+    int operator-() const { return -v; } bool operator!() const { return v == 0; }
+    int operator~() const { return ~v; } int operator&() const { return 77; } };
+struct CD : C {};
+
+struct K { int* p; int& operator*() { return p[0]; } const int& operator*() const { return p[1]; } };
+struct KD : K {};
+
+struct PB : private B { using B::operator*; void set(int* x) { p = x; } };
+
+template<class T> struct TT : n::TB<T> { T twice() const { return **this * 2; } };
+template<class T> T deref_t(const TT<T>& d) { return *d; }
+
+struct H : B { int& operator*() const { return p[1]; } };   // hides B's
+struct H2 : H {};
+
+D mk() { D d; d.p = g + 1; return d; }
+
+int main() {
+    D d{{g}};
+    if (*d != 3) return 50;                                  // the issue
+    const D cd{{g}};
+    if (*cd != 3) return 51;
+    E e{}; e.p = g;
+    if (*e != 3) return 52;
+    E* pe = &e;
+    if (**pe != 3) return 53;
+    M mm{{}, {g + 1}, 5};
+    if (*mm != 4 || mm.z != 7 || mm.w != 5) return 54;
+    VD vd; vd.p = g; VO vo; vo.p = g;
+    if (*vd != 3) return 55;
+    if (*vo != 4) return 56;
+    VB& vr = vo;
+    if (*vr != 4) return 57;
+    VV vv; vv.p = g;
+    if (*vv != 3) return 58;
+    P px; px.p = g;
+    if (*px != 3) return 59;
+    if (*++px != 4) return 60;
+    S s{7}; m::TD td; td.p = &s;
+    if ((*td).v != 7 || td->v != 7) return 61;
+    CD c; c.v = 1;
+    ++c; c++;
+    if (c.v != 3) return 62;
+    --c;
+    if (c.v != 2) return 63;
+    if (-c != -2 || ~c != ~2) return 64;
+    if (!c) return 65;
+    CD z; z.v = 0;
+    if (!(!z)) return 66;
+    if (&c != 77) return 67;
+    KD kd; kd.p = g; const KD& kc = kd;
+    if (*kd != 3 || *kc != 4) return 68;
+    PB pb; pb.set(g);
+    if (*pb != 3) return 69;
+    int x = 21; TT<int> tt; tt.p = &x;
+    if (tt.twice() != 42 || deref_t(tt) != 21) return 70;
+    H2 h; h.p = g;
+    if (*h != 4) return 71;
+    if (*mk() != 4) return 72;
+    D ds[2]; ds[0].p = g; ds[1].p = g + 2;
+    if (*ds[0] + *ds[1] != 8) return 73;
+    *d = 9;
+    if (g[0] != 9) return 74;
+    return 42;
+}
