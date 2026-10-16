@@ -163,6 +163,23 @@ public:
         return deferred_requests_;
     }
 
+    // w118 r4 (#2136) — the templates with a request `materialize_one`
+    // REFUSED as having no identity (`reject no-identity`: an argument
+    // no contract can spell, e.g. a `decltype` default nothing could
+    // answer). The call that raised such a request is left unpinned,
+    // and bind_callsites' by-name rescue must not bind it — or any
+    // other unpinned call of that template — to an instance some
+    // OTHER call created (`g(N::S{})` running `g<int, int>`).
+    void note_refused_no_identity(const Node* template_decl) {
+        refused_no_identity_.push_back(template_decl);
+    }
+    bool had_refused_no_identity(const Node* template_decl) const {
+        for (const Node* t : refused_no_identity_) {
+            if (t == template_decl) return true;
+        }
+        return false;
+    }
+
     // #1049 A7 — every key this registry filed, interned. Read-only
     // for consumers: only `add` interns, so a probe for a key that was
     // never registered cannot create one.
@@ -195,6 +212,7 @@ private:
     const Node* root_ast_ = nullptr;
     RootTemplateIndex root_templates_;
     std::vector<DeferredRequest> deferred_requests_;
+    std::vector<const Node*> refused_no_identity_;
 };
 
 // CB-212: build a `canonical::PreSpellHook` that reduces alias-
@@ -372,6 +390,31 @@ void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st);
 // the reduction could change anything.
 void reduce_inferred_operand_type(NodePtr& slot, SymbolTable& st);
 bool operand_type_spells_alias_template(const Node& t);
+
+// w118 r3 (#2136) — the guard of the UNEVALUATED-operand readers only
+// (`infer_decltype_type`'s answer; under an `UnevaluatedOperandScope`,
+// an unpinned call's ranked return and a member call's receiver): the
+// operand guard above, plus a `Head<Args>::member` qualified name
+// anywhere in `t` — the substituted `typename ar<S>::type` a function
+// template's return carries, which `reduce_inferred_alias_ids` reduces
+// through `reduce_member_alias_for_key` with no instance. NOT the
+// guard of `infer_operand_type`: an evaluated operator operand typed
+// `move_iterator<std::vector<int>::iterator>` keeps its written member
+// alias there (deduce.h `infer_operand_type` — reducing it re-keys
+// deduction away from the instance filed under the written spelling;
+// round 2 widened the shared guard and lost every `<=>` / `==` over
+// `std::move_iterator<std::vector<int>::iterator>`).
+bool unevaluated_type_spells_reducible_alias(const Node& t);
+
+// w118 r3 (#2136) — the operand type's LEAF (under its reference / cv /
+// pointer wrappers) is a `Head<Args>::member` qualified name: the
+// operand IS spelled through a member alias of a template-id (a pinned
+// `dv<long>()`'s substituted `arr<long>::type`). `infer_operand_type`
+// adopts its reduction when that names a FUNDAMENTAL type or a PINNED
+// name (`long&&`, `S2&&` decide which candidate is viable); a fresh
+// class TEMPLATE-ID, or a member alias NESTED in a template argument
+// (`std::move_iterator<std::vector<int>::iterator>`), stays as written.
+bool operand_leaf_spells_template_id_member(const Node& t);
 
 // c6f4 (#1496 family 4) — [temp.dep.candidate]'s definition-context
 // half for an ALIAS TEMPLATE expansion: in `n` (a copy of the alias's

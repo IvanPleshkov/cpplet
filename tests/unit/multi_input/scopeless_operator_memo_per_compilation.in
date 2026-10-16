@@ -1,0 +1,25 @@
+// Multi-input driver: the per-TU memo of the scope-less `*` fallback
+// (deduce.cpp `tu_declares_nonmember_operator`, #2136 w118 r7) is keyed
+// by the SymbolTable's address, which the next Compiler in the same
+// process reuses. aux_scopeless_star_no_nonmember.cpp runs FIRST (via
+// `.args`) and scans a small TU that declares no non-member operator*;
+// this second input declares a better global `int& operator*(A::X&)`
+// EARLY, then more declarations than the first TU had — an inherited
+// memo resumes its scan PAST it and the fallback picks the member's
+// by-value `int`. Must print "ok": N inputs behave as N processes (#291).
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> T&& dv();
+int gi = 4;
+namespace A { struct X { int v; int operator*() const { return v; } }; }
+int& operator*(A::X&) { return gi; }
+int d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20;
+int d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31, d32, d33, d34, d35, d36, d37, d38, d39, d40;
+int f1() { return 1; } int f2() { return 2; } int f3() { return 3; } int f4() { return 4; } int f5() { return 5; }
+template<class I> using ref_t = decltype(*dv<I&>());
+int main() {
+    if (same<ref_t<A::X>, int&>::value) __cpplet_write_stdout("ok\n", 3);
+    else __cpplet_write_stdout("bad\n", 4);
+    return 0;
+}

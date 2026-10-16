@@ -26,3 +26,7 @@ template <class T, class = decltype(f(T{}))>
 int h(T a) { return 1; }
 
 int main() { return h(1); }
+// w118 r4 (#2136): the engine now answers this shape — the unnamed default
+// takes the named default's rule (`substitute_template_param_default`) and
+// `decltype(f(int{}))` is `int` (clang: `h(1)` is 1) — so the golden is the
+// real `h<int, int>` function, re-blessed as the paragraph above asks.

@@ -1,0 +1,110 @@
+// #2136 — `decltype` of a call through `std::declval` (whose return is
+// spelled `add_rvalue_reference_t<T>`) is the TYPE the call returns, as
+// `std::is_same` (`__is_same`, fold_intrinsics), `is_same_v`, a
+// `static_assert`, a key and `sizeof` read it. Before: `std::is_same<R1,
+// int>::value` was false (53 silent) because the receiver
+// `std::declval<S>()` of the member call, unpinned in the unevaluated
+// operand, had no type; and a call through a declval'd functor
+// (`std::invoke_result`'s `decltype(declval<Fn>()(declval<Args>()...))`)
+// had none either.
+#include <type_traits>
+#include <utility>
+// w118 r3 — 64-67: an EVALUATED operator operand typed through a member
+// alias NESTED in a template argument keeps its written spelling: round 2
+// reduced it and `std::move_iterator<std::vector<int>::iterator>`'s
+// `<=>` / `==` lost their candidate (tests/std/iterator/
+// move_iterator_spaceship: "spaceship: non-arith operands").
+#include <compare>
+#include <iterator>
+#include <vector>
+
+struct S {
+    int f(int) { return 0; }
+    double g(int) const { return 0; }
+    long& h() & { return m; }
+    static char st(int) { return 0; }
+    long m = 0;
+};
+struct Fn {
+    short operator()(int) const { return 0; }
+    double operator()(double) const { return 0; }
+};
+template<class F, class... Args> struct result_of_call {
+    using type = decltype(std::declval<F>()(std::declval<Args>()...));
+};
+
+using R1 = decltype(std::declval<S>().f(1));
+using R2 = decltype(std::declval<const S&>().g(1));
+using R3 = decltype(std::declval<S&>().h());
+using R4 = decltype(S::st(1));
+using R5 = decltype(std::declval<Fn>()(1));
+using R6 = decltype(std::declval<Fn>()(1.0));
+using R7 = decltype(std::declval<S>());
+using R8 = result_of_call<Fn, int>::type;
+using R9 = result_of_call<Fn, double>::type;
+
+// Round 2: `std::is_constructible_v` / `is_base_of_v` over the decltype of
+// a call to a template returning a DEPENDENT QUALIFIED name — the early
+// substituted answer (`Out::In`, `In` never looked up) must not fold to a
+// silent false; the prefix got these right (regression guards).
+struct Out { struct In { int q; }; };
+template<class T> typename T::In nested(T) { return {}; }
+struct Pl { int q; Pl() = default; Pl(int v) : q(v) {} };
+struct DPl : Pl {};
+struct V2 { using value_type = Pl; using derived = DPl; };
+template<class T> typename T::value_type vt(T) { return {}; }
+template<class T> typename T::derived vd(T) { return {}; }
+// w118 r5 — 68-70: `std::iter_reference_t` (`decltype(*declval<T&>())`)
+// of an iterator whose `operator*` returns BY VALUE is that value type,
+// never `T&` (r2..r4: `int&`, 68); a reference-returning one and a
+// pointer stay `int&` (69, 70).
+struct R5It { int v; int operator*() const { return v; } };
+struct R5Jt { int v; int& operator*() const { static int s; return s; } };
+
+int main() {
+    if (sizeof(R1) != sizeof(int)) return 50;
+    bool b1 = std::is_same<R1, int>::value;
+    if (!b1) return 51;
+    bool b2 = std::is_same<R2, double>::value;
+    if (!b2) return 52;
+    bool b3 = std::is_same<R3, long&>::value;
+    if (!b3) return 53;
+    bool b4 = std::is_same<R4, char>::value;
+    if (!b4) return 54;
+    bool b5 = std::is_same<R5, short>::value;
+    if (!b5) return 55;
+    bool b6 = std::is_same<R6, double>::value;
+    if (!b6) return 56;
+    bool b7 = std::is_same_v<R7, S&&>;
+    if (!b7) return 57;
+    static_assert(std::is_same_v<R1, int>);
+    static_assert(std::is_same_v<decltype(std::declval<S&>().f(1)), int>);
+    static_assert(std::is_same_v<R5, short>);
+    if (sizeof(R8) != sizeof(short)) return 58;
+    if (sizeof(R9) != sizeof(double)) return 59;
+    R8 v = 3;
+    if (v != 3) return 60;
+    constexpr bool c61 = std::is_constructible_v<decltype(nested(Out{})), Out::In>; if (!c61) return 61;
+    constexpr bool c62 = std::is_constructible_v<decltype(vt(V2{})), int>; if (!c62) return 62;
+    constexpr bool c63 = std::is_base_of_v<Pl, decltype(vd(V2{}))>; if (!c63) return 63;
+    std::vector<int> vec{1, 2, 3};
+    std::move_iterator<std::vector<int>::iterator> mi0(vec.begin()), mi2(vec.begin() + 2);
+    if ((mi0 <=> mi0) != 0) return 64;
+    if ((mi0 <=> mi2) >= 0) return 64;
+    if ((mi2 <=> mi0) <= 0) return 64;
+    if (!(mi0 == mi0)) return 65;
+    if (mi0 == mi2) return 65;
+    if (mi2 - mi0 != 2) return 66;
+    // 67: the operand's WHOLE type is a member alias naming a class
+    // template-id (`reverse_iterator<iterator>`) — kept as written too.
+    std::vector<int>::reverse_iterator r0 = vec.rbegin(), r2 = vec.rbegin() + 2;
+    if ((r0 <=> r2) >= 0) return 67;
+    if (r0 == r2) return 67;
+    constexpr bool c68 = std::is_same_v<std::iter_reference_t<R5It>, int>;
+    if (!c68) return 68;
+    constexpr bool c69 = std::is_same_v<std::iter_reference_t<R5Jt>, int&>;
+    if (!c69) return 69;
+    constexpr bool c70 = std::is_same_v<std::iter_reference_t<int*>, int&>;
+    if (!c70) return 70;
+    return 42;
+}

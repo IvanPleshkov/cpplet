@@ -10,5 +10,13 @@
     (Body
       (Block
         (Return
-          (Placeholder "call target unresolved: h (1 args: <IntegerLit>)" @28:21)))))
+          (Call h<int, int>
+            (IntConst 1))))))
+  (Function h<int, int>
+    (Returns (Int 32 signed))
+    (Param a (Int 32 signed))
+    (Body
+      (Block
+        (Return
+          (IntConst 1)))))
   (Entry main))

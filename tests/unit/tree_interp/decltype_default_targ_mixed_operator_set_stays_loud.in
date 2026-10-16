@@ -1,0 +1,22 @@
+// w118 r4 (#2136) — a `decltype` DEFAULT template argument over `x++`
+// whose candidate set has BOTH a member (`M::operator++(int)`, returning
+// long) and a non-member (`operator++(Base&, int)`, reached by ordinary
+// lookup and by ADL through the base). Ranking a member against a free
+// function is the full operator resolver's job ([over.match.oper]/3,
+// resolve_operator), which never walks a substituted default, so the
+// default stays unanswered and the instance `g<M, …>` has no identity.
+// The call must then be LOUD: before w118 r4 bind_callsites' by-name
+// rescue bound `g(M{})` to the only existing instance, `g<int, int>` (from
+// `g(1)`), and ran it on an `M` SILENTLY (51). Valid C++ (clang 42: the
+// member is an exact match on the object, the free one a derived-to-base
+// conversion); re-bless to 42 once a substituted default's mixed operator
+// set is ranked. No std.
+template<class T> T&& dv();
+struct Base {};
+char operator++(Base&, int);
+struct M : Base { long operator++(int) { return 0; } };
+template<class T, class X = decltype(dv<T&>()++)> int g(T) { return sizeof(X); }
+int main() {
+    if (g(1) != sizeof(int)) return 50;
+    return g(M{}) == sizeof(long) ? 42 : 51;
+}

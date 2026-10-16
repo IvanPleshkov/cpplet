@@ -67,10 +67,10 @@ const Declaration* member_access_field_decl(
 // enum classifiers, `try_member_operator`, ADL's associated entities)
 // and both rankers (`pick_best`'s per-call-site argument types,
 // `rank_args_vec`, `rank_template_candidate`) take it from here, so
-// none of them reads `long` as a class. Guarded by
-// `operand_type_spells_alias_template`: a plain member alias
-// (`vector<int>::iterator`) is NOT reduced — reducing it re-keys
-// deduction away from the instance filed under the written spelling.
+// none of them reads `long` as a class. A member alias is reduced only
+// as the operand's WHOLE type naming a fundamental or pinned type (w118
+// r3, `arr<long>::type`); nested in a template argument it is NOT —
+// reducing it re-keys deduction away from the instance filed as written.
 NodePtr infer_operand_type(const Node& expr,
                            SymbolTable& st,
                            const Scope* scope,
@@ -179,6 +179,116 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,
                              const Scope* scope,
                              const InstanceRegistry* registry = nullptr);
+
+// w118 (#2136) — while one of these is alive, `infer_type` is typing an
+// UNEVALUATED operand (a `decltype` operand): an UNPINNED call by name
+// inside it — the receiver of `declval<S>().f(1)`, the argument of
+// `E<T...>::fun(declval<T>())`, not only the outermost call — answers
+// with the return type of the candidate the one unevaluated ranker
+// picks (`call_expr_return_type` → `pick_unevaluated_call`), the type
+// the call's later pin gives it. `infer_decltype_type` opens one; so
+// does every other reader of a `decltype` operand (fold_intrinsics).
+// `scope` is the operand's scope (null: a pinned callee ranks from its
+// own declaration's scope). Nests; restores the outer one.
+class UnevaluatedOperandScope {
+public:
+    explicit UnevaluatedOperandScope(const Scope* scope);
+    ~UnevaluatedOperandScope();
+    UnevaluatedOperandScope(const UnevaluatedOperandScope&) = delete;
+    UnevaluatedOperandScope& operator=(const UnevaluatedOperandScope&) = delete;
+    const Scope* scope() const { return scope_; }
+
+private:
+    const Scope* scope_;
+    const UnevaluatedOperandScope* saved_;
+};
+
+// `infer_type` of `expr` as an unevaluated operand (inside its own
+// `UnevaluatedOperandScope`) — for readers in other TUs, so the RAII
+// object stays in this one.
+NodePtr infer_unevaluated_type(const Node& expr, SymbolTable& st,
+                               const Scope* scope);
+
+// w118 r2 (#2136) — is `answer` (what `infer_decltype_type` answered
+// for `decltype_expr`, null: no answer) not yet a value? Two arms.
+// NO ANSWER for a TYPE-DEPENDENT operand ([temp.dep.expr]/3 — a
+// dependent name, or a variable / parameter declared with a dependent
+// type, the `x` of a generic lambda's `auto x`): the operand is typed
+// in the substituted instance, not in the pattern; a reader that
+// evaluated the raw `DecltypeExpr` instead (a trait reads a non-name
+// shape as "not a class") would commit a wrong answer into the
+// PATTERN — `if constexpr (isc<decltype(ov(x)), int>::value)` in a
+// generic lambda dropped its true branch before any instance existed.
+// AN EARLY ANSWER: true
+// when the operand still holds a call by name nothing has pinned (the
+// unevaluated ranker answered it, see `UnevaluatedOperandScope`) AND
+// the answer names a member nothing has looked up: a qualified name
+// `Q::m` with neither the name nor its last component pinned. That is
+// the shape the ranker's substituted return carries when the callee is
+// a function template whose return type is a dependent qualified name
+// — `template<class T> typename T::In nested(T)` answers
+// `decltype(nested(Out{}))` with `Out::In` copied from the pattern's
+// `T::In`, `In` never looked up (no `nested<Out>` filed yet). A
+// WRITTEN `Out::In` is pinned by the resolver; this copy is not, so a
+// reader that resolves a class by its pins (fold_intrinsics' traits,
+// scope-less) finds no class and would answer `false` for a valid
+// `__is_constructible`. Such a reader DECLINES and retries after
+// resolve_overloads has pinned the call: from then on `infer_type`
+// answers from the pin (the filed instance's return type) and this
+// predicate is false, so the reader answers exactly as before the
+// unevaluated ranker existed — the decline is never permanent.
+bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
+                                     const Node* answer);
+
+// w118 r4 (#2136) — the type of an UNPINNED operator expression
+// (`PostfixUnaryOp`, `UnaryOp`, `BinaryOp`) whose left operand is of
+// class type, when its candidate set is MEMBER-ONLY: unqualified
+// lookup of `operator@` from `scope` finds no non-member and ADL over
+// the operands' associated entities finds none ([over.match.oper]/3).
+// Then the expression IS the member call `(a).operator@(b)` /
+// `(a).operator@()` / `(a).operator@(0)` and is answered as that call
+// by the one member ranker. Null otherwise — a non-member candidate,
+// an untyped operand, a non-class left operand, no member, no scope,
+// or an equality / relational / `<=>` operator (rewritten candidates,
+// [over.match.oper]/3.4) — and the caller keeps its own arms. Used by
+// `infer_type` inside a `decltype` operand, where nothing pins an
+// operator, and by the substituted-default rule below.
+NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
+                                         const Scope* scope,
+                                         const InstanceRegistry* registry);
+
+// w118 r6 (#2136) — the return type of the `operator@` that overload
+// resolution SELECTS for an unpinned operator expression over a class
+// operand (`*x`, `++x`, `x--`, `a + b`, and `x[i]` — `(x).operator[](i)`,
+// member-only by [over.sub]/1): the selection above, ranked by the one
+// member ranker over arity, the object's cv and its value category
+// against each member's cv- and ref-qualifier (`object_param_rank`).
+// With no scope, the open `decltype` operand's scope is used. Null when
+// nothing is SELECTED — no viable member, no single best, a mixed
+// member / non-member set, an untyped operand, no scope — and then
+// nobody may read a return type or a category as the selected
+// operator's: a by-name first `operator@` is not a selection.
+NodePtr selected_operator_return_type(const Node& expr, SymbolTable& st,
+                                      const Scope* scope,
+                                      const InstanceRegistry* registry);
+
+// w118 r4 (#2136) — a function or class template parameter's DEFAULT
+// argument ([temp.param]/14), substituted through the bindings
+// `mapping` / `pack_mapping` hold. ONE rule for a NAMED parameter
+// (`deduce_template_args`' default fallback) and an UNNAMED one
+// (instantiate.cpp's key synthesis): the calls in its `decltype`
+// operands are bound at the template's DEFINITION, the classes they
+// need are requested, and a default that IS a `decltype` is answered
+// from the definition scope — unless a call or operator in it may
+// reach a candidate the definition scope cannot see (ADL at the point
+// of instantiation, a non-member operator), in which case the default
+// is substituted afresh and left exactly as written (#2141 R2). Null
+// when the substitution fails.
+NodePtr substitute_template_param_default(const Node& default_node,
+                                          const Node& template_decl,
+                                          const SubstitutionMap& mapping,
+                                          const SubstitutionPackMap& pack_mapping,
+                                          SymbolTable& st);
 
 // #1635 — the comparison-category CLASS a built-in `<=>` yields
 // ([expr.spaceship]/4-8): `std::partial_ordering` when the converted

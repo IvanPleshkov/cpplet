@@ -3,7 +3,9 @@
 #include "parser/ast.h"
 
 struct Node;
+struct Scope;
 class SymbolTable;
+class InstanceRegistry;
 
 // [dcl.type.decltype]/1's value-category rule, applied to the type
 // `infer_type` produced for `operand`:
@@ -26,7 +28,24 @@ class SymbolTable;
 // `LogicalAnd`), which is load-bearing — an unstamped ReferenceType
 // is UNDEFINED, not defaulted (lower_type reads it as `&`,
 // substitute's [dcl.ref]/6 collapser as `&&`).
-NodePtr apply_decltype_category(NodePtr inferred, const Node& operand);
+//
+// w118 r5 (#2136) — the context is what lets the rule tell a BUILT-IN
+// operator from a CALL of a user one: `*x`, `++x`, `--x` and `x[i]`
+// are lvalues only as built-ins; over an operand of class or
+// enumeration type they are calls of the operator overload resolution
+// selects ([over.match.oper]/1–2), whose category is their return
+// type's ([expr.call]/14) — a by-value `int operator*()` makes
+// `decltype(*it)` `int`, never `int&` (`std::iter_reference_t` of
+// every proxy / by-value iterator). `st` = null (no context) keeps the
+// pinned-operator answer only: an unpinned operator then reads by the
+// built-in rule, as it always did.
+struct DecltypeCategoryContext {
+    SymbolTable* st = nullptr;
+    const Scope* scope = nullptr;
+    const InstanceRegistry* registry = nullptr;
+};
+NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
+                                const DecltypeCategoryContext& ctx = {});
 
 // M5 (narrow): infer `auto` types from initializers and rewrite the
 // type slots in place. Runs after overload resolution so call sites

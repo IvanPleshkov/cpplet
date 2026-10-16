@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "semantics/substitute.h"
@@ -239,10 +240,14 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
                                       const Node& args);
 // The member call `member_access(args)`: `hit` is the class scope's
 // same-name set, ranked as `resolve_member_call` ranks it.
+// `min_candidates` (w118 r4): below it the pick is empty; 1 ranks even a
+// lone member, so a NON-VIABLE one is no pick (the operator arm of
+// deduce.cpp, where a lone member answered regardless turned an
+// expression-SFINAE default silent).
 UnevaluatedPick pick_unevaluated_among(
         const std::vector<Declaration*>& hit, const Node& member_access,
         bool recv_is_const, const Node& args, SymbolTable& st,
-        const Scope* scope);
+        const Scope* scope, std::size_t min_candidates = 2);
 
 // #1939 — the user-defined leg of `is_convertible` ([meta.rel]/5):
 // the ONE best non-explicit conversion function of `from_cls` callable
@@ -312,3 +317,10 @@ bool function_template_signature_prunes(const Node& template_decl,
                                         const SubstitutionPackMap& pack_mapping,
                                         SymbolTable& st,
                                         const Scope* scope);
+
+// Punctuator -> operator-function name (`PlusPlus` -> "operator++");
+// empty for a punctuator that names no overloadable operator. The ONE
+// spelling the operator resolver uses (overload.cpp); w118 r4 (#2136)
+// shares it with deduce.cpp's unevaluated operator arm.
+enum class PunctuatorId;
+std::string_view op_name_for_punct(PunctuatorId p);

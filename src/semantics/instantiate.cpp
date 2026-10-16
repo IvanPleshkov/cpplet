@@ -3771,14 +3771,31 @@ NodePtr synth_template_id(const Node& template_decl,
             // Substitute through the mapping in case the unnamed
             // param's default references earlier named params.
             SubstitutionPackMap empty_packs;
-            SubstitutionResult sub =
-                substitute(*unnamed_default, mapping, empty_packs);
-            if (!sub.ok || !sub.tree) return nullptr;
+            // w118 r4 (#2136) — a FUNCTION template's unnamed default
+            // takes the ONE substituted-default rule its NAMED twin
+            // takes in `deduce_template_args` (deduce.h
+            // `substitute_template_param_default`): `class =
+            // decltype(dv<T&>()++)` gets its calls bound at the
+            // definition and is answered there, instead of reaching
+            // the scope-less key speller unbound (no identity — the
+            // call left unresolved).
+            NodePtr sub_tree;
+            if (tmpl_name_node && (wrapped.kind == NodeKind::FuncDef
+                                   || wrapped.kind == NodeKind::FuncDecl)) {
+                sub_tree = substitute_template_param_default(
+                    *unnamed_default, template_decl, mapping, empty_packs,
+                    st);
+            } else {
+                SubstitutionResult sub =
+                    substitute(*unnamed_default, mapping, empty_packs);
+                if (sub.ok) sub_tree = std::move(sub.tree);
+            }
+            if (!sub_tree) return nullptr;
             // #1228 — the two folds `run_pipeline` ran before
             // `instantiate_all`, applied to the one argument that pass
             // order skipped. Without this the key speller sees a live
             // `!std::is_integral_v<float>` and has to decline.
-            NodePtr folded = fold_substituted_default(std::move(sub.tree),
+            NodePtr folded = fold_substituted_default(std::move(sub_tree),
                                                        st, tu_root);
             if (!folded) return nullptr;
             args->children.push_back(std::move(folded));
@@ -4895,6 +4912,21 @@ const Node* operand_alias_template_leaf(const Node& t, const Node** leaf_out) {
     return tid;
 }
 
+// w118 (#2136) — a `Head<Args>::member` QualifiedName anywhere in `t`:
+// the member-alias shape `reduce_inferred_alias_ids` reduces (#1428)
+// through `reduce_member_alias_for_key`, which needs no instance.
+bool spells_template_id_member(const Node& t) {
+    if (t.kind == NodeKind::QualifiedName) {
+        for (const auto& c : t.children) {
+            if (c && c->kind == NodeKind::TemplateId) return true;
+        }
+    }
+    for (const auto& c : t.children) {
+        if (c && spells_template_id_member(*c)) return true;
+    }
+    return false;
+}
+
 bool spells_alias_template_id(const Node& t) {
     if (t.kind == NodeKind::TemplateId && template_id_names_alias_template(t)) {
         return true;
@@ -4909,6 +4941,28 @@ bool spells_alias_template_id(const Node& t) {
 bool operand_type_spells_alias_template(const Node& t) {
     return operand_alias_template_leaf(t, nullptr) != nullptr
            || spells_alias_template_id(t);
+}
+
+bool unevaluated_type_spells_reducible_alias(const Node& t) {
+    return operand_type_spells_alias_template(t)
+           || spells_template_id_member(t);
+}
+
+bool operand_leaf_spells_template_id_member(const Node& t) {
+    const Node* leaf = &t;
+    for (int peel = 0; leaf && peel < 8; ++peel) {
+        if (leaf->kind != NodeKind::ReferenceType
+            && leaf->kind != NodeKind::QualifiedType
+            && leaf->kind != NodeKind::PointerType) {
+            break;
+        }
+        leaf = leaf->children.empty() ? nullptr : leaf->children[0].get();
+    }
+    if (!leaf || leaf->kind != NodeKind::QualifiedName) return false;
+    for (const auto& c : leaf->children) {
+        if (c && c->kind == NodeKind::TemplateId) return true;
+    }
+    return false;
 }
 
 void reduce_inferred_operand_type(NodePtr& slot, SymbolTable& st) {
@@ -7682,6 +7736,7 @@ Instance* materialize_one(const Node& template_decl,
         }
     }
     if (reject_no_identity) {
+        registry.note_refused_no_identity(&template_decl);
         if (std::getenv("CPPLET_DBG_CHAIN")) {
             std::string key;
             if (!spell_canonical(template_decl, mapping, st, pack_mapping,
@@ -7771,6 +7826,7 @@ Instance* materialize_one(const Node& template_decl,
     // `spell_canonical`'s ordinary shape bail, which still falls back
     // to `synth_template_id`.
     auto refuse_no_identity = [&](const NoIdentityArg& n) {
+        registry.note_refused_no_identity(&template_decl);
         if (std::getenv("CPPLET_DBG_CHAIN")) {
             std::fprintf(stderr,
                           "[DBG-CHAIN] materialize_one reject no-identity"

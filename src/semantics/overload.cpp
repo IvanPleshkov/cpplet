@@ -7963,9 +7963,11 @@ void resolve_member_call(SymbolTable& st,
     }
 }
 
+}  // namespace
+
 // Punctuator → operator-function name. Returns empty for puncts
 // that aren't overloadable operators (matches the slice-8 operator-
-// name rule).
+// name rule). Declared in overload.h (w118 r4: deduce.cpp shares it).
 std::string_view op_name_for_punct(PunctuatorId p) {
     switch (p) {
         case PunctuatorId::Plus:           return "operator+";
@@ -8008,6 +8010,8 @@ std::string_view op_name_for_punct(PunctuatorId p) {
         default:                           return {};
     }
 }
+
+namespace {
 
 // Is the operand's static type a class (`struct`/`class`) rather
 // than a builtin? Used by the C++20 `!=` rewrite to skip the
@@ -12031,7 +12035,7 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
 UnevaluatedPick pick_unevaluated_among(
         const std::vector<Declaration*>& hit, const Node& member_access,
         bool recv_is_const, const Node& args, SymbolTable& st,
-        const Scope* scope) {
+        const Scope* scope, std::size_t min_candidates) {
     if (args.kind != NodeKind::ArgList) return {};
     std::vector<const Node*> args_v;
     args_v.reserve(args.children.size());
@@ -12041,7 +12045,7 @@ UnevaluatedPick pick_unevaluated_among(
     }
     std::vector<const Declaration*> all =
         member_call_candidates(hit, /*is_dtor_call=*/false);
-    if (all.size() < 2) return {};
+    if (all.empty() || all.size() < min_candidates) return {};
     // #2043 — the receiver is the implicit object argument, ranked by
     // `pick_best` exactly as `resolve_member_call` ranks it (the
     // "same constness first" stand-in is retired): a non-const member

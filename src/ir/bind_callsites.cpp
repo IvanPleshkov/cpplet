@@ -1582,8 +1582,35 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
         bool rescue_decided = false;
         std::vector<Function*> viable_fns;
         if (res.found_any() && !res.is_ambiguous) {
+            // w118 r4 (#2136) — an instance of a function template one
+            // of whose requests the instantiator REFUSED as having no
+            // identity (`materialize_one reject no-identity` — e.g. a
+            // `decltype` default nothing could answer) is not a rescue
+            // target: the refused request's call is left unpinned and
+            // reaches this by-name lookup, which cannot tell it from
+            // any other unpinned call of the template, and binding it
+            // to the instance ANOTHER call created ran `g<int, int>` on
+            // an `N::S` silently. The loud `Placeholder "call target
+            // unresolved"` stands instead. Templates with no refusal
+            // keep the historical rescue.
+            const InstanceRegistry* reg = st_.instance_registry();
+            const auto is_instance_of_found_template =
+                [&res, reg](const Declaration* d) {
+                    if (!reg || !d || !d->is_specialization
+                        || !d->specialization_of
+                        || !d->specialization_of->template_decl_node
+                        || !reg->had_refused_no_identity(
+                               d->specialization_of->template_decl_node)) {
+                        return false;
+                    }
+                    for (const Declaration* o : res.candidates) {
+                        if (o == d->specialization_of) return true;
+                    }
+                    return false;
+                };
             for (const Declaration* d : res.candidates) {
-                if (d && d->ast_node && arity_ok(d)) {
+                if (d && d->ast_node && arity_ok(d)
+                    && !is_instance_of_found_template(d)) {
                     auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
                     if (it != fn_ast_to_ir_.end()) {
                         ++viable;

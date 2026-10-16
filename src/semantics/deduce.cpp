@@ -41,6 +41,17 @@ namespace {
 // same-cv candidates is ranked by the one ranker instead.
 thread_local const Node* t_member_call_args = nullptr;
 
+// w118 (#2136) — the innermost open `UnevaluatedOperandScope`
+// (deduce.h): the `decltype` operand `infer_type` is typing, if any.
+thread_local const UnevaluatedOperandScope* t_unevaluated_operand = nullptr;
+
+// w118 r4 (#2136) — set by `unevaluated_member_operator_type` for the
+// member call it synthesises (`(a).operator@(b)`): the MemberAccess arm
+// then ranks even a LONE member and answers nothing when no member is
+// viable, instead of its single-candidate guess — the operator's
+// candidate set is decided, not guessed ([over.match.oper]/3).
+thread_local const Node* t_operator_member_call = nullptr;
+
 // #2076 — the out-slot `member_access_field_decl` hands the MemberAccess
 // arm of `infer_type` for ONE access: the arm writes the DATA MEMBER its
 // class lookup found, so the receiver readers of overload.cpp
@@ -2437,12 +2448,412 @@ NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
     return q;
 }
 
+namespace {
+// The per-TU memo of `tu_declares_nonmember_operator`. Keyed by the
+// SymbolTable's address, which is a local of `run_pipeline` and so is
+// REUSED by the next Compiler in the same process — hence it lives here
+// and `reset_deduce_process_state` clears it (#291: N inputs behave as N
+// processes; w118 r8).
+struct NonmemberOperatorMemo {
+    const SymbolTable* st;
+    std::string op;
+    std::size_t n;
+    std::size_t scanned;
+    bool found;
+};
+std::vector<NonmemberOperatorMemo>& nonmember_operator_memos() {
+    static thread_local std::vector<NonmemberOperatorMemo> memos;
+    return memos;
+}
+}  // namespace
+
 // See deduce.h. The address test above stays as the in-run guard; this
 // is the per-Compiler one (#291: N inputs behave as N processes).
 void reset_deduce_process_state() {
     C6f4bObjectCallMemo& memo = c6f4b_object_call_memo_storage();
     memo.answers.clear();
     memo.st = nullptr;
+    nonmember_operator_memos().clear();
+}
+
+// w118 (#2136) — see deduce.h.
+UnevaluatedOperandScope::UnevaluatedOperandScope(const Scope* scope)
+    : scope_(scope), saved_(t_unevaluated_operand) {
+    t_unevaluated_operand = this;
+}
+
+UnevaluatedOperandScope::~UnevaluatedOperandScope() {
+    t_unevaluated_operand = saved_;
+}
+
+NodePtr infer_unevaluated_type(const Node& expr, SymbolTable& st,
+                               const Scope* scope) {
+    UnevaluatedOperandScope unevaluated(scope);
+    return infer_type(expr, st, scope);
+}
+
+namespace {
+// w118 r2 (#2136) — a qualified name `Q::m` in a type with neither the
+// name nor its last component pinned (and not dependent).
+bool names_unlooked_member(const Node& t) {
+    if (t.is_dependent) return false;
+    if (t.kind == NodeKind::QualifiedName && !t.resolved_decl
+        && !t.children.empty() && t.children.back()
+        && t.children.back()->kind == NodeKind::NameRef
+        && !t.children.back()->resolved_decl
+        && !t.children.back()->is_dependent) {
+        return true;
+    }
+    for (const auto& c : t.children) {
+        if (c && names_unlooked_member(*c)) return true;
+    }
+    return false;
+}
+
+// w118 r2 (#2136) — does the operand hold a call by name that nothing
+// has pinned yet — the calls `infer_type`'s unevaluated arm answers
+// through the ranker (the same guard)?
+bool has_unpinned_named_call(const Node& n) {
+    if (n.kind == NodeKind::CallExpr && !n.resolved_decl
+        && n.children.size() >= 2 && n.children[0] && n.children[1]
+        && n.children[1]->kind == NodeKind::ArgList
+        && (n.children[0]->kind == NodeKind::NameRef
+            || n.children[0]->kind == NodeKind::QualifiedName
+            || n.children[0]->kind == NodeKind::TemplateId)) {
+        return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && has_unpinned_named_call(*c)) return true;
+    }
+    return false;
+}
+
+// w118 r2 (#2136) — is the operand TYPE-DEPENDENT ([temp.dep.expr]/3):
+// a dependent name in it, or an id-expression naming a variable /
+// parameter / member declared with a dependent type (`x` of a generic
+// lambda's `auto x`, `t` of `T t`)?
+bool operand_is_type_dependent(const Node& n) {
+    if (n.is_dependent) return true;
+    if (n.kind == NodeKind::NameRef && n.resolved_decl
+        && n.resolved_decl->ast_node) {
+        const Node& an = *n.resolved_decl->ast_node;
+        if ((an.kind == NodeKind::VarDecl || an.kind == NodeKind::ParamDecl
+             || an.kind == NodeKind::FieldDecl)
+            && !an.children.empty() && an.children[0]
+            && c6f4b_any_dependent(*an.children[0])) {
+            return true;
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && operand_is_type_dependent(*c)) return true;
+    }
+    return false;
+}
+}  // namespace
+
+// w118 r2 (#2136) — see deduce.h.
+bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
+                                     const Node* answer) {
+    if (!answer) return operand_is_type_dependent(decltype_expr);
+    return names_unlooked_member(*answer)
+        && has_unpinned_named_call(decltype_expr);
+}
+
+// w118 r4 (#2136) — see deduce.h.
+NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
+                                         const Scope* scope,
+                                         const InstanceRegistry* registry) {
+    if (!scope || expr.resolved_decl) return nullptr;
+    const bool postfix = expr.kind == NodeKind::PostfixUnaryOp;
+    const bool unary = expr.kind == NodeKind::UnaryOp;
+    const bool binary = expr.kind == NodeKind::BinaryOp;
+    // w118 r6 — `a[i]` over a class is `(a).operator[](i)`, and
+    // `operator[]` must be a member ([over.sub]/1): its candidate set
+    // is member-only by definition.
+    const bool subscript = expr.kind == NodeKind::SubscriptExpr;
+    if (!postfix && !unary && !binary && !subscript) return nullptr;
+    if (subscript ? expr.children.size() < 2
+                  : expr.children.size() != (binary ? 2u : 1u)) {
+        return nullptr;
+    }
+    for (const auto& c : expr.children) {
+        if (!c) return nullptr;
+    }
+    // [over.match.oper]/3.4: an equality / relational / three-way
+    // operator also has REWRITTEN and synthesized candidates (`b == a`,
+    // `(a <=> b) < 0`), which a member lookup of the written name does
+    // not see — not answered here.
+    if (!subscript) {
+        switch (expr.punct_id) {
+        case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+        case PunctuatorId::Less: case PunctuatorId::Greater:
+        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+        case PunctuatorId::Spaceship:
+            return nullptr;
+        default:
+            break;
+        }
+    }
+    const std::string_view name = subscript
+        ? std::string_view("operator[]") : op_name_for_punct(expr.punct_id);
+    if (name.empty()) return nullptr;
+    // Only a CLASS left operand has a member `operator@`; a fundamental
+    // or pointer one (seen through references and cv) is the built-in
+    // arms' below, untouched.
+    {
+        NodePtr lt = infer_type(*expr.children[0], st, scope, registry);
+        const Node* l = lt.get();
+        while (l && (l->kind == NodeKind::ReferenceType
+                     || l->kind == NodeKind::QualifiedType)) {
+            l = l->children.empty() ? nullptr : l->children[0].get();
+        }
+        if (!l || l->kind == NodeKind::BuiltinType
+            || l->kind == NodeKind::PointerType
+            || l->kind == NodeKind::ArrayType) {
+            return nullptr;
+        }
+    }
+    // The non-member half of the candidate set ([over.match.oper]/3.2):
+    // unqualified lookup of `operator@` in the context of the
+    // expression (class members dropped, exactly as resolve_operator
+    // drops them) and ADL over the operands' associated entities. An
+    // operand nothing types declines.
+    bool non_member = false;
+    {
+        LookupRequest req;
+        req.path.push_back(name);
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        for (const Declaration* d : res.candidates) {
+            if (subscript) break;   // [over.sub]/1: members only
+            if (d && !(d->owning_scope
+                       && d->owning_scope->kind == ScopeKind::Class)) {
+                non_member = true;
+                break;
+            }
+        }
+        std::vector<const Node*> args;
+        for (const auto& c : expr.children) {
+            if (!infer_type(*c, st, scope, registry)) return nullptr;
+            args.push_back(c.get());
+        }
+        if (!non_member && !subscript) {
+            AdlAssociated assoc =
+                associated_entities(args, st, scope, registry);
+            non_member = !adl_lookup_functions(name, assoc.namespaces,
+                                               assoc.classes).empty();
+        }
+    }
+    // The member half: `a @ b` is `(a).operator@(b)`, `@a` is
+    // `(a).operator@()`, and `a@` (postfix `++` / `--`) is
+    // `(a).operator@(0)` ([over.match.oper]/2 table, [over.inc]/1) —
+    // answered as that member call, by the one member ranker. A left
+    // operand of non-class type has no member and answers null.
+    const Node& obj = *expr.children[0];
+    auto mname = std::make_unique<Node>();
+    mname->kind = NodeKind::NameRef;
+    mname->text = name;
+    mname->start_loc = obj.start_loc;
+    mname->end_loc = obj.end_loc;
+    auto access = std::make_unique<Node>();
+    access->kind = NodeKind::MemberAccess;
+    access->punct_id = PunctuatorId::Dot;
+    access->start_loc = obj.start_loc;
+    access->end_loc = obj.end_loc;
+    access->children.push_back(deep_copy(obj));
+    access->children.push_back(std::move(mname));
+    auto arglist = std::make_unique<Node>();
+    arglist->kind = NodeKind::ArgList;
+    arglist->start_loc = expr.start_loc;
+    arglist->end_loc = expr.end_loc;
+    if (subscript) {
+        for (std::size_t i = 1; i < expr.children.size(); ++i) {
+            arglist->children.push_back(deep_copy(*expr.children[i]));
+        }
+    } else if (binary) {
+        arglist->children.push_back(deep_copy(*expr.children[1]));
+    } else if (postfix) {
+        auto zero = std::make_unique<Node>();
+        zero->kind = NodeKind::IntegerLit;
+        zero->text = "0";
+        zero->int_value = 0;
+        zero->start_loc = expr.start_loc;
+        zero->end_loc = expr.end_loc;
+        arglist->children.push_back(std::move(zero));
+    }
+    NodePtr free_args = deep_copy(*arglist);
+    Node member_call;
+    member_call.kind = NodeKind::CallExpr;
+    member_call.start_loc = expr.start_loc;
+    member_call.end_loc = expr.end_loc;
+    member_call.children.push_back(std::move(access));
+    member_call.children.push_back(std::move(arglist));
+    UnevaluatedOperandScope unevaluated(scope);
+    const Node* saved_op_call = t_operator_member_call;
+    t_operator_member_call = member_call.children[1].get();
+    NodePtr member_answer = infer_type(member_call, st, scope, registry);
+    t_operator_member_call = saved_op_call;
+    if (!non_member) return member_answer;
+    // A set with BOTH halves is the full operator ranker's
+    // (resolve_operator's member-vs-free comparison) — declined.
+    if (member_answer) return nullptr;
+    // The non-member half alone: `a @ b` is `operator@(a, b)`, `@a`
+    // `operator@(a)`, `a@` `operator@(a, 0)` — ranked by the one
+    // unevaluated call ranker over the set `resolve_callee` collects
+    // for that call (lookup here plus the ADL merge, #2031).
+    free_args->children.insert(free_args->children.begin(),
+                               deep_copy(obj));
+    Node callee;
+    callee.kind = NodeKind::NameRef;
+    callee.text = name;
+    callee.start_loc = expr.start_loc;
+    callee.end_loc = expr.end_loc;
+    UnevaluatedPick up = pick_unevaluated_call(
+        st, callee, const_cast<Scope*>(scope), *free_args);
+    if (up.owned_return) return std::move(up.owned_return);
+    return up.return_type ? deep_copy(*up.return_type) : nullptr;
+}
+
+namespace {
+// w118 r6 — the function's parameter list as written (a template's
+// wrapped declaration), or null.
+const Node* operator_param_list(const Declaration& d) {
+    const Node* fn = d.ast_node;
+    if (fn && fn->kind == NodeKind::TemplateDecl) {
+        fn = template_wrapped_decl(*fn);
+    }
+    if (!fn || (fn->kind != NodeKind::FuncDef
+                && fn->kind != NodeKind::FuncDecl)) {
+        return nullptr;
+    }
+    for (const auto& c : fn->children) {
+        if (c && c->kind == NodeKind::ParamList) return c.get();
+    }
+    return nullptr;
+}
+
+// w118 r6 — can the operator function `d` take `n` arguments? An
+// operator function has no default arguments ([over.oper]/8), so its
+// arity is its parameter count; a pack, a `...` or a list nothing can
+// read answers "may" (it stays a candidate).
+bool operator_may_take(const Declaration& d, std::size_t n) {
+    const Node* pl = operator_param_list(d);
+    if (!pl) return true;
+    std::size_t params = 0;
+    for (const auto& c : pl->children) {
+        if (!c) return true;
+        if (c->kind == NodeKind::VariadicEllipsis) return true;
+        if (c->kind != NodeKind::ParamDecl) continue;
+        if (c->is_pack) return true;
+        ++params;
+    }
+    return params == n;
+}
+
+// w118 r7 — does ANY non-member operator function `op` that may take
+// `n` arguments exist anywhere in the TU? A non-member is every
+// Declaration whose owning scope is not a class: a namespace-scope or
+// block-scope function, a function template, and a friend (a friend is
+// filed in its enclosing namespace scope, the hidden ones too — they
+// stay in `all_decls` after `by_name` drops them). This over-
+// approximates BOTH halves of the non-member candidate set of
+// [over.match.oper]/3.2 — unqualified lookup at the definition and ADL
+// — for a caller that has no scope to look either up from: "no" here
+// PROVES the set empty. Memoised per table and name; declarations only
+// append, so the scan resumes where it stopped.
+bool tu_declares_nonmember_operator(const SymbolTable& st,
+                                    std::string_view op, std::size_t n) {
+    std::vector<NonmemberOperatorMemo>& memos = nonmember_operator_memos();
+    const auto& decls = st.all_decls();
+    NonmemberOperatorMemo* m = nullptr;
+    for (NonmemberOperatorMemo& e : memos) {
+        if (e.st == &st && e.n == n && e.op == op) { m = &e; break; }
+    }
+    if (!m) {
+        memos.push_back(NonmemberOperatorMemo{&st, std::string(op), n, 0, false});
+        m = &memos.back();
+    }
+    if (m->scanned > decls.size()) { m->scanned = 0; m->found = false; }
+    for (; !m->found && m->scanned < decls.size(); ++m->scanned) {
+        const Declaration* d = decls[m->scanned].get();
+        if (!d || d->name != op || d->kind != DeclKind::Function) continue;
+        if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class) {
+            continue;
+        }
+        if (operator_may_take(*d, n)) m->found = true;
+    }
+    return m->found;
+}
+}  // namespace
+
+// w118 r6 (#2136) — see deduce.h.
+NodePtr selected_operator_return_type(const Node& expr, SymbolTable& st,
+                                      const Scope* scope,
+                                      const InstanceRegistry* registry) {
+    const Scope* sc = scope ? scope
+        : (t_unevaluated_operand ? t_unevaluated_operand->scope() : nullptr);
+    if (sc) return unevaluated_member_operator_type(expr, st, sc, registry);
+    // No scope (the scope-less key hook, a decltype typed before its
+    // scope is known): the unqualified half of [over.match.oper]/3.2
+    // cannot be looked up, so the set is not known and nothing is
+    // ranked. ONE case is still a selection without a ranking — the
+    // one `infer_type`'s #729 arm answers by name: a unary `*` whose
+    // class declares exactly ONE `operator*`, a non-template taking no
+    // argument with no ref-qualifier (viable for every object category
+    // and the only member candidate), and for which the non-member
+    // candidate set is PROVABLY empty: no non-member `operator*` taking
+    // one argument is declared anywhere in the TU (w118 r7 — ADL alone
+    // is not the set: ordinary unqualified lookup at the definition
+    // finds a global `int& operator*(A::X&)` ADL over `A::X` never
+    // reaches, and it may be the better candidate).
+    if (expr.resolved_decl || expr.kind != NodeKind::UnaryOp
+        || expr.punct_id != PunctuatorId::Star
+        || expr.children.size() != 1 || !expr.children[0]) {
+        return nullptr;
+    }
+    if (tu_declares_nonmember_operator(st, "operator*", 1)) return nullptr;
+    NodePtr t = infer_type(*expr.children[0], st, nullptr, registry);
+    if (!t) return nullptr;
+    reduce_inferred_alias_ids(t, st);
+    const Node* d = t.get();
+    while (d && (d->kind == NodeKind::ReferenceType
+                 || d->kind == NodeKind::QualifiedType)) {
+        d = d->children.empty() ? nullptr : d->children[0].get();
+    }
+    if (!d || (d->kind != NodeKind::NameRef
+               && d->kind != NodeKind::QualifiedName
+               && d->kind != NodeKind::TemplateId)) {
+        return nullptr;
+    }
+    const Declaration* cd =
+        resolve_class_decl_for_type(d, st, nullptr, registry);
+    const Scope* cs = cd ? class_scope_of(*cd) : nullptr;
+    if (!cs) return nullptr;
+    const auto* hit = cs->find_direct(std::string_view("operator*"));
+    if (!hit) return nullptr;
+    const Declaration* only = nullptr;
+    for (const Declaration* m : *hit) {
+        if (!m || m->kind != DeclKind::Function) continue;
+        if (only && only->ast_node == m->ast_node) continue;
+        if (only) return nullptr;            // overloaded: not ranked here
+        only = m;
+    }
+    if (!only || only->is_template || !only->ast_node
+        || only->ast_node->punct_id == PunctuatorId::Amp
+        || only->ast_node->punct_id == PunctuatorId::LogicalAnd
+        || !operator_may_take(*only, 0)) {
+        return nullptr;
+    }
+    {
+        std::vector<const Node*> args{expr.children[0].get()};
+        AdlAssociated assoc = associated_entities(args, st, nullptr, registry);
+        for (const Declaration* f : adl_lookup_functions(
+                 "operator*", assoc.namespaces, assoc.classes)) {
+            if (f && operator_may_take(*f, 1)) return nullptr;
+        }
+    }
+    return member_return_type(*cs, "operator*");
 }
 
 // c6f4 — see deduce.h.
@@ -2478,6 +2889,10 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
            && inner->children[0]) {
         inner = inner->children[0].get();
     }
+    // w118 (#2136) — the operand is unevaluated: an unpinned call in
+    // it answers through the one unevaluated ranker (see
+    // `UnevaluatedOperand`).
+    UnevaluatedOperandScope unevaluated(scope);
     NodePtr ty = infer_type(*inner, st, scope, registry);
     // A `decltype` operand inside a SUBSTITUTED instance body was
     // copied from wherever the use site wrote it — `array<decltype
@@ -2553,7 +2968,32 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
             for (const auto& c : cur->children) work.push_back(c.get());
         }
     }
-    return apply_decltype_category(std::move(ty), operand);
+    // w118 (#2136) — the answer is the TYPE the operand has, so every
+    // alias spelling an inferred type can still carry is reduced here,
+    // once, for every consumer (the key hook, the spec picker, the IR
+    // type, `fold_intrinsics`' traits): a call pinned to a function
+    // template answers its SUBSTITUTED return spelling — `art<S>`,
+    // `typename add_rvalue_reference<S>::type` — which a key would
+    // otherwise file verbatim beside the reduced `S&&` (`Box<art<S>>`
+    // next to `Box<S&&>`, one type, two classes). The ONE inferred-type
+    // walker (#1052); anything it cannot reduce stays as it was.
+    //
+    // Not re-entered: the walker answers a nested `decltype` through
+    // this function again (`try_reduce_decltype_arg`), and a variable
+    // DEFINED with its own declaration's type — `decltype(H::m) H::m =
+    // …;` — would recurse without end. The outer reduction completes
+    // the answer; an inner one only types.
+    static thread_local int t_reducing_answer = 0;
+    if (t_reducing_answer == 0 && unevaluated_type_spells_reducible_alias(*ty)) {
+        ++t_reducing_answer;
+        reduce_inferred_alias_ids(ty, st);
+        --t_reducing_answer;
+    }
+    // w118 r5 — with the context, so an operator over a class / enum
+    // operand reads as the CALL it is (`operator_expr_category`).
+    return apply_decltype_category(
+        std::move(ty), operand,
+        DecltypeCategoryContext{&st, scope, registry});
 }
 
 const Declaration* class_decl_for_type(const Node& type_node,
@@ -3288,6 +3728,51 @@ NodePtr infer_type(const Node& expr,
                     return make_builtin(KeywordId::Bool, expr);
                 }
             }
+            // w118 (#2136) — an UNPINNED call by name inside a
+            // `decltype` operand (see `UnevaluatedOperand`): the
+            // return type of the candidate the one unevaluated ranker
+            // picks, its alias spellings reduced as an operand's are
+            // (`typename ar<T>::type` substituted to `ar<S>::type`
+            // is `S&&` — [temp.alias]/2, [dcl.typedef]/2 — whether or
+            // not `ar<S>` has been instantiated yet). A type callee
+            // (`S()`, a functional cast) and a callee nothing ranks
+            // answer null here and keep the arms below.
+            if (t_unevaluated_operand && expr.kind == NodeKind::CallExpr
+                && !expr.resolved_decl && expr.children.size() >= 2
+                && expr.children[0] && expr.children[1]
+                && expr.children[1]->kind == NodeKind::ArgList
+                && (expr.children[0]->kind == NodeKind::NameRef
+                    || expr.children[0]->kind == NodeKind::QualifiedName
+                    || expr.children[0]->kind == NodeKind::TemplateId)) {
+                const Scope* sc =
+                    scope ? scope : t_unevaluated_operand->scope();
+                if (NodePtr rt = semantics::call_expr_return_type(
+                        expr, st, const_cast<Scope*>(sc))) {
+                    if (unevaluated_type_spells_reducible_alias(*rt)) {
+                        reduce_inferred_operand_type(rt, st);
+                    }
+                    return rt;
+                }
+            }
+            // w118 r4 (#2136) — an UNPINNED operator over a class
+            // operand inside a `decltype` operand: nothing pins it
+            // (resolve_overloads never walks a substituted default),
+            // and the built-in arms below answer `c++` with `C` whatever
+            // `C::operator++(int)` returns. When the candidate set is
+            // member-only, it is the member call's type (see
+            // `unevaluated_member_operator_type`); otherwise the arms
+            // below, as before.
+            if (t_unevaluated_operand && !expr.resolved_decl
+                && (expr.kind == NodeKind::PostfixUnaryOp
+                    || expr.kind == NodeKind::UnaryOp
+                    || expr.kind == NodeKind::BinaryOp)) {
+                const Scope* sc =
+                    scope ? scope : t_unevaluated_operand->scope();
+                if (NodePtr rt = unevaluated_member_operator_type(
+                        expr, st, sc, registry)) {
+                    return rt;
+                }
+            }
             // #1241 — a CONSTRUCTOR pin. Since `param_type_at` learned
             // the ctor ParamList slot, `resolve_callee` pins a
             // constructor-call-by-class-name (`S(v + n)` inside a
@@ -3672,6 +4157,17 @@ NodePtr infer_type(const Node& expr,
                     // if every candidate for the head name is a
                     // function, this is a call, not a value-init
                     // shape. #268.
+                    // w118 (#2136) — with NO scope the lookup below
+                    // finds nothing for ANY name, and "nothing found"
+                    // then reads as "a type": inside a `decltype`
+                    // operand typed scope-less (the key hook) an
+                    // unpinned FUNCTION template head — two
+                    // declarations of one template leave it unpinned
+                    // (std::declval in <type_traits> and <utility>) —
+                    // answered the call `da<S>()` with its own callee
+                    // `da<S>` as the TYPE (#1721's shape; the key
+                    // `Box<da<S>>`). No lookup is no proof of a type.
+                    if (!scope && t_unevaluated_operand) return false;
                     std::vector<std::string_view> head_path;
                     if (head.kind == NodeKind::NameRef) {
                         head_path.push_back(head.text);
@@ -4087,6 +4583,48 @@ NodePtr infer_type(const Node& expr,
                     }
                 }
             }
+            // w118 (#2136) — a call THROUGH an OBJECT that is not a
+            // named variable ([over.call.object]): `declval<F>()(a)`,
+            // `std::invoke_result`'s `decltype(declval<Fn>()(declval<
+            // Args>()...))`. In an UNEVALUATED operand nothing pins it,
+            // and the variable arm above needs a Declaration. The call
+            // IS `(e).operator()(args)` ([over.call.object]/1 — the
+            // object is the implied object argument of the surrogate-
+            // free candidate set, the class's `operator()`s), so it is
+            // answered as that member call — the MemberAccess arm, the
+            // one member ranker (`pick_unevaluated_among`). A receiver
+            // of non-class type has no `operator()` and answers null.
+            if (t_unevaluated_operand && expr.kind == NodeKind::CallExpr
+                && !expr.resolved_decl && expr.children.size() >= 2
+                && expr.children[0] && expr.children[1]
+                && expr.children[1]->kind == NodeKind::ArgList
+                && (expr.children[0]->kind == NodeKind::CallExpr
+                    || expr.children[0]->kind == NodeKind::ParenExpr
+                    || expr.children[0]->kind == NodeKind::SubscriptExpr
+                    || expr.children[0]->kind == NodeKind::UnaryOp)) {
+                const Node& obj = *expr.children[0];
+                auto name = std::make_unique<Node>();
+                name->kind = NodeKind::NameRef;
+                name->text = "operator()";
+                name->start_loc = obj.start_loc;
+                name->end_loc = obj.end_loc;
+                auto access = std::make_unique<Node>();
+                access->kind = NodeKind::MemberAccess;
+                access->punct_id = PunctuatorId::Dot;
+                access->start_loc = obj.start_loc;
+                access->end_loc = obj.end_loc;
+                access->children.push_back(deep_copy(obj));
+                access->children.push_back(std::move(name));
+                Node member_call;
+                member_call.kind = NodeKind::CallExpr;
+                member_call.start_loc = expr.start_loc;
+                member_call.end_loc = expr.end_loc;
+                member_call.children.push_back(std::move(access));
+                member_call.children.push_back(deep_copy(*expr.children[1]));
+                if (NodePtr ret = infer_type(member_call, st, scope, registry)) {
+                    return ret;
+                }
+            }
             // Built-in subscript: `arr[i]` / `ptr[i]` yields the
             // element type of the array / pointer's pointee. Used by
             // `decltype(auto)` value-category preservation and
@@ -4297,6 +4835,23 @@ NodePtr infer_type(const Node& expr,
                         if (const Declaration* cd =
                                 resolve_class_decl_for_type(
                                     d, st, scope, registry)) {
+                            // w118 r6 (#2136) — the `operator*` overload
+                            // resolution SELECTS (arity, the object's cv
+                            // and value category against each member's
+                            // cv- / ref-qualifier), not the first one by
+                            // name: `int operator*(int) const; int&
+                            // operator*() const;` is `int&`. Inside a
+                            // decltype operand the r4 arm above already
+                            // asked. Nothing selected: the by-name first
+                            // member below, as before — and its category
+                            // is never read as a call's
+                            // (`selected_operator_return_type`).
+                            if (!t_unevaluated_operand && scope) {
+                                if (NodePtr r = selected_operator_return_type(
+                                        expr, st, scope, registry)) {
+                                    return r;
+                                }
+                            }
                             if (const Scope* cs = class_scope_of(*cd)) {
                                 if (NodePtr r = member_return_type(
                                         *cs, "operator*")) {
@@ -5008,6 +5563,18 @@ NodePtr infer_type(const Node& expr,
             }
             NodePtr recv = infer_type(*expr.children[0], st, scope, registry);
             if (!recv) return nullptr;
+            // w118 (#2136) — inside a `decltype` operand the receiver
+            // is typed before anything is instantiated: a call PINNED
+            // to a function template answers its substituted return
+            // spelling (`typename add_rvalue_reference<S>::type`,
+            // std::declval's <utility> declaration), whose class the
+            // lookup below cannot reach until that member's class is
+            // instantiated. Reduced as an operand's type is (the
+            // member-alias reduction needs no instance).
+            if (t_unevaluated_operand
+                && unevaluated_type_spells_reducible_alias(*recv)) {
+                reduce_inferred_operand_type(recv, st);
+            }
             const Node* base = recv.get();
             // #731 — remember whether the `->` was satisfied by a raw
             // pointer peel; a class-typed receiver keeps the arrow
@@ -6217,8 +6784,16 @@ NodePtr infer_type(const Node& expr,
                 // after `resolve_overloads`. No single best (an untyped
                 // argument, a tie) keeps the guess.
                 if (call_args) {
+                    // w118 r4 — the synthesised operator member call
+                    // (`t_operator_member_call`) ranks a lone member
+                    // too, and a non-viable set answers nothing.
+                    const bool operator_call =
+                        t_operator_member_call
+                        && t_operator_member_call == call_args;
                     UnevaluatedPick up = pick_unevaluated_among(
-                        *hit, expr, recv_is_const, *call_args, st, scope);
+                        *hit, expr, recv_is_const, *call_args, st, scope,
+                        operator_call ? 1 : 2);
+                    if (operator_call && !up.decl) return nullptr;
                     if (up.decl) {
                         if (up.owned_return) {
                             return std::move(up.owned_return);
@@ -6448,8 +7023,50 @@ NodePtr infer_operand_type(const Node& expr,
                            const Scope* scope,
                            const InstanceRegistry* registry) {
     NodePtr t = infer_type(expr, st, scope, registry);
-    if (t && operand_type_spells_alias_template(*t)) {
+    if (!t) return t;
+    if (operand_type_spells_alias_template(*t)) {
         reduce_inferred_operand_type(t, st);
+        return t;
+    }
+    // w118 r3 (#2136) — a member alias of a template-id that IS the
+    // operand's type (its leaf, under reference / cv / pointer) is
+    // answered by the type it names ([dcl.typedef]/2) when that type is
+    // FUNDAMENTAL or a name PINNED to its declaration: `fun(dv<T>())`
+    // with `dv<long>()` pinned is typed by the substituted
+    // `arr<long>::type` = `long&&` (`S2&&` for a class `S2`) — left
+    // opaque, `fun(char)` won by source order and `at<X, …>` recursed
+    // forever (#2136's hang). Everything else keeps the written
+    // spelling (the doc above, deduce.h): a member alias NESTED in a
+    // template argument (`std::move_iterator<std::vector<int>::
+    // iterator>`) or one whose reduction is a fresh, unpinned class
+    // TEMPLATE-ID (`std::vector<int>::reverse_iterator` →
+    // `reverse_iterator<…>`), which the operand classifiers would have
+    // to re-find by spelling — round 2 reduced every `Head<Args>::
+    // member` here and every `<=>` / `==` over those lost its candidate
+    // (tests/std/iterator/move_iterator_spaceship).
+    if (operand_leaf_spells_template_id_member(*t)) {
+        NodePtr r = deep_copy(*t);
+        reduce_inferred_operand_type(r, st);
+        const Node* leaf = r.get();
+        for (int peel = 0; leaf && peel < 8; ++peel) {
+            if (leaf->kind != NodeKind::ReferenceType
+                && leaf->kind != NodeKind::QualifiedType
+                && leaf->kind != NodeKind::PointerType) {
+                break;
+            }
+            leaf = leaf->children.empty() ? nullptr : leaf->children[0].get();
+        }
+        if (!leaf) return t;
+        if (leaf->kind == NodeKind::BuiltinType) return r;
+        if (leaf->kind == NodeKind::NameRef
+            || leaf->kind == NodeKind::QualifiedName) {
+            const Declaration* d = leaf->resolved_decl;
+            if (!d && leaf->kind == NodeKind::QualifiedName
+                && !leaf->children.empty() && leaf->children.back()) {
+                d = leaf->children.back()->resolved_decl;
+            }
+            if (d && d->kind == DeclKind::Type) return r;
+        }
     }
     return t;
 }
@@ -8294,8 +8911,30 @@ bool decltype_operand_may_use_adl(const Node& n, SymbolTable& st,
         // class and then the global scope only ([expr.new]/12), and
         // `co_await` cannot appear in an unevaluated operand
         // ([expr.await]/2) — none of them reaches a candidate by ADL.
+        //
+        // w118 r4 — one exception, computed rather than assumed: a
+        // prefix / postfix / binary operator whose candidate set is
+        // provably MEMBER-ONLY (`unevaluated_member_operator_type`: no
+        // non-member `operator@` by unqualified lookup at the
+        // definition, none by ADL over the operands' associated
+        // entities — the set at the point of instantiation, which is
+        // HERE — and a member the ranker picks) has nothing ADL could
+        // add, and the definition-scope answer below is that member's.
+        bool associates = false;
         for (const auto& a : n.children) {
-            if (a && may_associate(*a)) return true;
+            if (a && may_associate(*a)) { associates = true; break; }
+        }
+        if (associates) {
+            if (n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp
+                || n.kind == NodeKind::PostfixUnaryOp) {
+                UnevaluatedOperandScope unevaluated(scope);
+                if (!unevaluated_member_operator_type(n, st, scope,
+                                                      registry)) {
+                    return true;
+                }
+            } else {
+                return true;
+            }
         }
     }
     for (const auto& c : n.children) {
@@ -8307,6 +8946,79 @@ bool decltype_operand_may_use_adl(const Node& n, SymbolTable& st,
 }
 
 }  // namespace
+
+// w118 r4 (#2136) — see deduce.h. The body is #2141's named-default
+// block, moved here unchanged so the UNNAMED parameter's key synthesis
+// (instantiate.cpp `synth_template_id`) asks the same rule: before, an
+// unnamed `class = decltype(dv<T&>()++)` reached the scope-less key
+// speller with its calls unbound and nothing answered it.
+NodePtr substitute_template_param_default(const Node& default_node,
+                                          const Node& template_decl,
+                                          const SubstitutionMap& mapping,
+                                          const SubstitutionPackMap& pack_mapping,
+                                          SymbolTable& st) {
+    SubstitutionResult sr = substitute(default_node, mapping, pack_mapping);
+    if (!sr.ok || !sr.tree) return nullptr;
+    // #2141 — a call in the default's `decltype` operand
+    // (`class X = decltype(E::fun(dv<T>()))`) is bound at the
+    // template's DEFINITION, exactly as the substituted body of an
+    // alias template is (instantiate.cpp
+    // `try_reduce_alias_template_id_impl`): left unbound, `dv<float>()`
+    // reads as a functional cast to a class `dv<float>` and the default
+    // keyed `g<float, dv<float>>`.
+    const Scope* def_scope = st.scope_for(&template_decl);
+    if (!def_scope) {
+        if (const Node* wrapped = template_wrapped_decl(template_decl)) {
+            def_scope = st.scope_for(wrapped);
+        }
+    }
+    if (def_scope) {
+        bind_zero_arg_calls_at_definition(*sr.tree, def_scope, st);
+    }
+    // #2141 R2 — ... but ONLY a default whose calls and operators
+    // cannot reach a candidate by ADL at the point of instantiation. A
+    // dependent unqualified call is looked up at the definition AND by
+    // ADL at the point of instantiation ([temp.dep.candidate]); every
+    // consumer below (the answer from the definition scope, the key
+    // speller's scope-less reduction once `dv<T>()` is bound as a call)
+    // has only the first half, so for `decltype(f(dv<T>()))` with
+    // `T = N::S` it would read the definition's `char f(...)` and never
+    // `long N::f(N::S)` — silently wrong where the unbound tree stayed
+    // loud. Such a default is substituted afresh and left exactly as
+    // before #2141. Asked AFTER the binding, so `dv<double>()` reads as
+    // the call it is (a fundamental `double&&`, no associated entity).
+    if (def_scope
+        && decltype_operand_may_use_adl(*sr.tree, st, def_scope,
+                                        st.instance_registry())) {
+        SubstitutionResult fresh =
+            substitute(default_node, mapping, pack_mapping);
+        if (fresh.ok && fresh.tree) return std::move(fresh.tree);
+    }
+    // ... and the classes its `decltype` operands need complete are
+    // requested (`decltype(E<T>::fun(dv<T>()))` names `E<float>`, which
+    // nothing else instantiates).
+    request_decltype_operand_classes(*sr.tree, st);
+    // A default that IS a `decltype` denotes the type its operand
+    // computes ([dcl.type.decltype]/1); answer it here, from the
+    // template's definition scope, where a qualified call through a
+    // class-template-id (`E<float>::fun(dv<float>())`) can be looked up
+    // — the key speller's reduction runs scope-less and cannot, and the
+    // instance was refused as having no identity. Unanswered (the class
+    // not instantiated yet, see the request above) the default stays a
+    // `decltype`.
+    if (def_scope && sr.tree->kind == NodeKind::DecltypeExpr
+        && !tree_has_dependent_name_ref(*sr.tree)) {
+        if (NodePtr ty = infer_decltype_type(*sr.tree, st, def_scope,
+                                             st.instance_registry())) {
+            std::string probe;
+            if (!tree_has_dependent_name_ref(*ty)
+                && canonical::spell(*ty, probe) && !probe.empty()) {
+                sr.tree = std::move(ty);
+            }
+        }
+    }
+    return std::move(sr.tree);
+}
 
 bool deduce_template_args(const Node& template_decl,
                            const Node& call_args,
@@ -8715,77 +9427,13 @@ bool deduce_template_args(const Node& template_decl,
         if (out_mapping.count(name_node->text)) continue;
         if (!default_node) continue;
         if (references_bound_param(*default_node)) {
-            SubstitutionResult sr =
-                substitute(*default_node, out_mapping, out_pack_mapping);
-            if (sr.ok && sr.tree) {
-                // #2141 — a call in the default's `decltype` operand
-                // (`class X = decltype(E::fun(dv<T>()))`) is bound at
-                // the template's DEFINITION, exactly as the substituted
-                // body of an alias template is (instantiate.cpp
-                // `try_reduce_alias_template_id_impl`): left unbound,
-                // `dv<float>()` reads as a functional cast to a class
-                // `dv<float>` and the default keyed `g<float, dv<float>>`.
-                const Scope* def_scope = st.scope_for(&template_decl);
-                if (!def_scope) def_scope = st.scope_for(&wrapped);
-                if (def_scope) {
-                    bind_zero_arg_calls_at_definition(*sr.tree, def_scope,
-                                                      st);
-                }
-                // #2141 R2 — ... but ONLY a default whose calls and
-                // operators cannot reach a candidate by ADL at the point
-                // of instantiation. A dependent unqualified call is
-                // looked up at the definition AND by ADL at the point of
-                // instantiation ([temp.dep.candidate]); every consumer
-                // below (the answer from the definition scope, the key
-                // speller's scope-less reduction once `dv<T>()` is bound
-                // as a call) has only the first half, so for
-                // `decltype(f(dv<T>()))` with `T = N::S` it would read
-                // the definition's `char f(...)` and never `long
-                // N::f(N::S)` — silently wrong where the unbound tree
-                // stayed loud. Such a default is substituted afresh and
-                // left exactly as before #2141. Asked AFTER the binding,
-                // so `dv<double>()` reads as the call it is (a
-                // fundamental `double&&`, no associated entity).
-                if (def_scope
-                    && decltype_operand_may_use_adl(
-                           *sr.tree, st, def_scope,
-                           st.instance_registry())) {
-                    SubstitutionResult fresh = substitute(
-                        *default_node, out_mapping, out_pack_mapping);
-                    if (fresh.ok && fresh.tree) {
-                        owned_storage.push_back(std::move(fresh.tree));
-                        out_mapping[name_node->text] =
-                            owned_storage.back().get();
-                        continue;
-                    }
-                }
-                // ... and the classes its `decltype` operands need
-                // complete are requested (`decltype(E<T>::fun(dv<T>()))`
-                // names `E<float>`, which nothing else instantiates).
-                request_decltype_operand_classes(*sr.tree, st);
-                // A default that IS a `decltype` denotes the type its
-                // operand computes ([dcl.type.decltype]/1); answer it
-                // here, from the template's definition scope, where a
-                // qualified call through a class-template-id
-                // (`E<float>::fun(dv<float>())`) can be looked up — the
-                // key speller's reduction runs scope-less and cannot,
-                // and the instance was refused as having no identity.
-                // Unanswered (the class not instantiated yet, see the
-                // request above) the default stays a `decltype`.
-                if (def_scope && sr.tree->kind == NodeKind::DecltypeExpr
-                    && !tree_has_dependent_name_ref(*sr.tree)) {
-                    if (NodePtr ty = infer_decltype_type(
-                            *sr.tree, st, def_scope,
-                            st.instance_registry())) {
-                        std::string probe;
-                        if (!tree_has_dependent_name_ref(*ty)
-                            && canonical::spell(*ty, probe)
-                            && !probe.empty()) {
-                            sr.tree = std::move(ty);
-                        }
-                    }
-                }
-                owned_storage.push_back(std::move(sr.tree));
+            // #2141 / w118 r4 — the ONE substituted-default rule
+            // (`substitute_template_param_default`, shared with the
+            // unnamed parameter's key synthesis in instantiate.cpp).
+            if (NodePtr sub = substitute_template_param_default(
+                    *default_node, template_decl, out_mapping,
+                    out_pack_mapping, st)) {
+                owned_storage.push_back(std::move(sub));
                 out_mapping[name_node->text] = owned_storage.back().get();
                 continue;
             }

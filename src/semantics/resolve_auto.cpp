@@ -11,6 +11,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 #include <string_view>
 #include <utility>
@@ -49,13 +50,123 @@ const Node* cast_target_reference(const Node& e) {
     return tgt->kind == NodeKind::ReferenceType ? tgt : nullptr;
 }
 
+// w118 r5 (#2136) — is the operand's type PROVABLY a class or an
+// enumeration ([over.match.oper]/1: only then is a user operator a
+// candidate)? Read through references, cv and aliases. A type nothing
+// can resolve — a dependent spelling, a class-template id not filed
+// yet — answers false, and the caller keeps the built-in reading it
+// always had (one-sided: only a proof flips the category).
+bool operand_type_is_class_or_enum(const Node& operand,
+                                   const DecltypeCategoryContext& ctx) {
+    if (!ctx.st) return false;
+    NodePtr t = infer_type(operand, *ctx.st, ctx.scope, ctx.registry);
+    // `std::declval<It&>()` answers `add_rvalue_reference_t<It&>`: the
+    // ONE inferred-type walker reduces such alias-template spellings
+    // (a dependent or unreducible id is left as it was).
+    if (t) reduce_inferred_alias_ids(t, *ctx.st);
+    const Node* d = t.get();
+    for (int hop = 0; d && hop < 16; ++hop) {
+        if (d->kind == NodeKind::ReferenceType
+            || d->kind == NodeKind::QualifiedType) {
+            d = d->children.empty() ? nullptr : d->children[0].get();
+            continue;
+        }
+        if (d->kind != NodeKind::NameRef
+            && d->kind != NodeKind::QualifiedName
+            && d->kind != NodeKind::TemplateId) {
+            return false;   // built-in, pointer, array, function, ...
+        }
+        if (class_decl_for_type(*d, *ctx.st, ctx.scope, ctx.registry)) {
+            return true;
+        }
+        const Declaration* pin = d->resolved_decl;
+        if (pin && pin->kind == DeclKind::Type && pin->ast_node
+            && pin->ast_node->kind == NodeKind::EnumDecl) {
+            return true;
+        }
+        const Node* u =
+            peel_type_alias_chain(d, *ctx.st, ctx.scope, ctx.registry);
+        if (!u || u == d) return false;
+        d = u;
+    }
+    return false;
+}
+
+// w118 r5 (#2136) — the ONE category question for an operator
+// expression whose BUILT-IN form has a fixed category (`*x`, `++x`,
+// `--x`, `x[i]` are lvalues). An overloaded operator is a CALL, and
+// [dcl.type.decltype]/1.3 with [expr.call]/14 gives it its return
+// type's category, so:
+//   * pinned to a user `operator@` — `value_category::
+//     operator_call_result_category` (#1405: the predicate
+//     `is_lvalue_expr_shape` asks first, and the one every binary /
+//     postfix / compound reader already goes through); a pinned
+//     operator whose return category is not provable there is still a
+//     call → `PRValue` here, because the type `infer_type` produced
+//     IS that return type (a reference return surfaces as a
+//     ReferenceType, which `apply_decltype_category` keeps as is);
+//   * unpinned over an operand of class or enumeration type — the type
+//     `infer_type` answered came from the operator function the one
+//     unevaluated ranker selected (`unevaluated_member_operator_type`,
+//     or the #729 member `operator*` arm) → `PRValue` likewise; an
+//     operator nothing could select leaves the expression untyped
+//     upstream (no answer; the fold declines), never a built-in guess;
+//   * otherwise (`Builtin`) — the built-in rule.
+// Never decided by the operand's spelling.
+value_category::OpCallCategory operator_expr_category(
+        const Node& e, const DecltypeCategoryContext& ctx) {
+    using C = value_category::OpCallCategory;
+    const C pinned = value_category::operator_call_result_category(e);
+    if (pinned != C::Builtin) return pinned;
+    const Declaration* d = e.resolved_decl;
+    if (d && d->kind == DeclKind::Function
+        && d->name.rfind("operator", 0) == 0) {
+        return C::PRValue;
+    }
+    if (e.children.empty() || !e.children[0]) return C::Builtin;
+    if (!ctx.st || !operand_type_is_class_or_enum(*e.children[0], ctx)) {
+        return C::Builtin;
+    }
+    // w118 r6 — a call only when the operator is SELECTED: its category
+    // is the SELECTED operator's return type's. The type `infer_type`
+    // produced is not that proof — outside a decltype operand the #729
+    // member arm used to answer the FIRST `operator*` by name, and a
+    // by-value `int operator*(int)` declared before the selected `int&
+    // operator*()` made `decltype(auto) r = *x;` a copy. No selection
+    // (no viable / no single best / a mixed member and non-member set /
+    // an untyped operand) keeps the built-in reading, as before r5.
+    NodePtr sel = selected_operator_return_type(e, *ctx.st, ctx.scope,
+                                                ctx.registry);
+    if (!sel) return C::Builtin;
+    // A selected `T&` / `T&&` return gives the call its category
+    // directly. Any other spelling — a class-scope alias (`reference
+    // operator*()` with `using reference = int&;`) included — is the
+    // type `infer_type` answered through this same selection (the r4
+    // arm inside a decltype operand, the #729 arm outside one), so it
+    // is taken AS WRITTEN: a reference behind the alias is already in
+    // it, and adding a built-in `&` would spell `reference&`.
+    if (sel->kind == NodeKind::ReferenceType) {
+        if (sel->punct_id == PunctuatorId::Amp) return C::LValue;
+        if (sel->punct_id == PunctuatorId::LogicalAnd) return C::XValue;
+        return C::Builtin;   // unstamped: undefined, keep the old reading
+    }
+    return C::PRValue;
+}
+
+bool operator_expr_is_builtin_or_lvalue(const Node& e,
+                                        const DecltypeCategoryContext& ctx) {
+    const value_category::OpCallCategory c = operator_expr_category(e, ctx);
+    return c == value_category::OpCallCategory::Builtin
+        || c == value_category::OpCallCategory::LValue;
+}
+
 // Conservative AST-shape lvalue classification — covers the common
 // shapes that drive `decltype(auto)` deduction. Anything not on the
 // list is treated as a prvalue (so the inferred type is taken as-is
 // without a reference wrap). Function-call expressions are prvalues
 // unless overload resolution annotated them with a reference return
 // type, which `infer_type` already surfaces.
-bool is_lvalue_expr(const Node& e) {
+bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
     if (const Node* r = cast_target_reference(e)) {
         // [expr.static.cast]/1: a cast to `T&` is an lvalue, a cast to
         // `T&&` is an xvalue (see `is_xvalue_expr`). A synthesised
@@ -65,20 +176,45 @@ bool is_lvalue_expr(const Node& e) {
     }
     switch (e.kind) {
         case NodeKind::NameRef:
-        case NodeKind::SubscriptExpr:
         case NodeKind::ThisExpr:
             return true;
+        case NodeKind::SubscriptExpr:
+            // The built-in subscript is an lvalue; an `operator[]` call
+            // has its return type's category (w118 r5).
+            return operator_expr_is_builtin_or_lvalue(e, ctx);
         case NodeKind::UnaryOp:
-            // `*p` yields an lvalue. Prefix `++` / `--` too —
-            // postfix returns a prvalue.
-            if (e.punct_id == PunctuatorId::Star) return true;
-            if (e.punct_id == PunctuatorId::PlusPlus
+            // The built-in `*p` yields an lvalue. Prefix `++` / `--`
+            // too — postfix returns a prvalue. Over a class / enum
+            // operand they are calls (w118 r5, `operator_expr_category`).
+            if (e.punct_id == PunctuatorId::Star
+                || e.punct_id == PunctuatorId::PlusPlus
                 || e.punct_id == PunctuatorId::MinusMinus) {
-                return true;
+                return operator_expr_is_builtin_or_lvalue(e, ctx);
             }
             return false;
         case NodeKind::ParenExpr:
-            return !e.children.empty() && is_lvalue_expr(*e.children[0]);
+            return !e.children.empty()
+                && is_lvalue_expr(*e.children[0], ctx);
+        case NodeKind::QualifiedName: {
+            // w118 (#2136) — `(N::v)`: a qualified id naming a variable
+            // or data member is an lvalue ([expr.prim.id.qual]/5); an
+            // enumerator is a prvalue. `fold_intrinsics` answered this
+            // shape through the shared classifier before its private
+            // decltype copy was folded onto this rule.
+            const Declaration* d = e.resolved_decl;
+            if (!d && !e.children.empty() && e.children.back()) {
+                d = e.children.back()->resolved_decl;
+            }
+            return !d || d->kind != DeclKind::Enumerator;
+        }
+        case NodeKind::CommaExpr:
+            // w118 (#2136) — [expr.comma]/1: the built-in comma has the
+            // category of its RIGHT operand (`(arr, arr[1])` is `int&`).
+            // A user `operator,` is a call, whose reference return
+            // `infer_type` surfaces itself.
+            return !value_category::is_overloaded_comma(e)
+                && !e.children.empty() && e.children.back()
+                && is_lvalue_expr(*e.children.back(), ctx);
         case NodeKind::MemberAccess:
             // `obj.field` / `ptr->field` — lvalue when the field
             // resolves to a data member.
@@ -115,6 +251,14 @@ bool is_xvalue_expr(const Node& e) {
     if (e.kind == NodeKind::ParenExpr && !e.children.empty()
         && e.children[0]) {
         return is_xvalue_expr(*e.children[0]);
+    }
+    // w118 r5 (#2136) — a user operator pinned with a `T&&` return is
+    // an xvalue call ([expr.call]/14); `infer_type` usually surfaces
+    // that reference itself, this covers a return slot it spells
+    // through an alias.
+    if (e.kind == NodeKind::UnaryOp || e.kind == NodeKind::SubscriptExpr) {
+        return value_category::operator_call_result_category(e)
+            == value_category::OpCallCategory::XValue;
     }
     return false;
 }
@@ -161,14 +305,15 @@ bool decltype_names_an_entity(const Node& e) {
 // and the `ReferenceType` it built carried NO `punct_id` — the `&` vs
 // `&&` discriminator every consumer reads and two of them default
 // OPPOSITE ways. One rule, one definition.
-NodePtr apply_decltype_category(NodePtr inferred, const Node& e) {
+NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
+                                const DecltypeCategoryContext& ctx) {
     if (!inferred) return inferred;
     if (decltype_names_an_entity(e)) return inferred;
     if (inferred->kind == NodeKind::ReferenceType) return inferred;
     PunctuatorId spelling;
     if (is_xvalue_expr(e)) {
         spelling = PunctuatorId::LogicalAnd;
-    } else if (is_lvalue_expr(e)) {
+    } else if (is_lvalue_expr(e, ctx)) {
         spelling = PunctuatorId::Amp;
     } else {
         return inferred;                       // prvalue
@@ -614,7 +759,9 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
         // not `const int&`. A non-naming lvalue (`(ci)`, `arr[0]`,
         // `*p`, `static_cast<int&>(i)`) yields `T&`, an xvalue
         // (`static_cast<int&&>(i)`) yields `T&&`.
-        inferred = apply_decltype_category(std::move(inferred), init);
+        inferred = apply_decltype_category(
+            std::move(inferred), init,
+            DecltypeCategoryContext{&st, scope, reg});
     } else if (wrapper_chain_has_reference(type)) {
         inferred = strip_top_reference(std::move(inferred));
     } else if (wrapper_chain_has_pointer(type)) {
@@ -1127,8 +1274,9 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
         // id-expression) stays `int` (#628). `return
         // static_cast<T&&>(t);` — the return of every perfect-
         // forwarding wrapper — is an xvalue and gives `T&&` (#765).
-        inferred = apply_decltype_category(std::move(inferred),
-                                           *returns[ref].expr);
+        inferred = apply_decltype_category(
+            std::move(inferred), *returns[ref].expr,
+            DecltypeCategoryContext{&st, returns[ref].scope, reg});
     } else if (wrapper_chain_has_reference(type)) {
         inferred = strip_top_reference(std::move(inferred));
     } else {

@@ -1,0 +1,304 @@
+// #2136 — the TYPE `decltype(<call>)` denotes is the callee's return type
+// (substituted, alias-reduced) with the call's value category, and that
+// type is usable everywhere a type is: an alias, a template argument (a
+// partial specialisation pick, a registry key), a base, a parameter type,
+// `sizeof`, a `static_assert`. A `decltype` operand is UNEVALUATED and its
+// calls are pinned only late (`resolve_overloads`), so every call in it —
+// the receiver of `dv<S>().f(1)`, the argument of `E<…>::fun(dv<T>())`,
+// a call through a prvalue object `dv<F>()(1)` — is answered by the one
+// unevaluated ranker. Before: `same<R1, int>` picked the PRIMARY (silent
+// false, 57), the `typename ar<T>::type` (std::declval's) return spelling
+// left the argument opaque so `fun(char)` won and `at<X, …>` recursed
+// forever at run time (a HANG). No std. (The static-DATA-member face,
+// `at<X, Types...>::value`, also needs the decoy key `at<X, char, long>`
+// gone — #2141's request side, not this test.)
+template<class T> T&& dv();
+template<class T> struct ar { using type = T&&; };
+template<class T> typename ar<T>::type dva();          // std::declval's spelling
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> struct Cnt { static int n; };
+template<class T> int Cnt<T>::n = 0;
+
+struct C { int v = 7; };
+struct S {
+    int f(int) { return 0; }
+    long g(int) const { return 0; }
+    C& r() { return c; }
+    static double st(int) { return 0; }
+    C c;
+};
+struct F { short operator()(int) const { return 0; } };
+
+int fi(int);
+int& fl(int);
+int&& fx(int);
+const int& fc(int);
+C fcls();
+int* fp();
+void fv();
+S&& dvs();
+template<class T> T h(T);
+template<class T> T& hr(T&);
+int x = 0;
+
+using R1 = decltype(dv<S>().f(1));
+using R2 = decltype(dv<S&>().f(1));
+using R3 = decltype(dv<const S&>().g(1));
+using R4 = decltype(dv<S&&>().r());
+using R5 = decltype(S::st(1));
+using R6 = decltype(dv<F>()(1));
+using R7 = decltype(dva<S>().f(1));
+using R8 = decltype(dva<long>());
+using R9 = decltype(h(1L));
+using R10 = decltype(h<char>(1));
+using R11 = decltype(hr(x));
+using R12 = decltype(dvs().f(1));
+
+template<class T> auto tr(T t) -> decltype(fi(t)) { return t + 1; }
+template<class T> struct Base { static constexpr int tag = 9; };
+struct D : Base<decltype(dv<S>().f(1))> {};
+int take(decltype(dv<S>().f(1)) a) { return a + 1; }
+
+constexpr bool c50 = same<decltype(fi(1)), int>::value;
+constexpr bool c51 = same<decltype(fl(1)), int&>::value;
+constexpr bool c52 = same<decltype(fx(1)), int&&>::value;
+constexpr bool c53 = same<decltype(fc(1)), const int&>::value;
+constexpr bool c54 = same<decltype(fcls()), C>::value;
+constexpr bool c55 = same<decltype(fp()), int*>::value;
+constexpr bool c56 = same<decltype(fv()), void>::value;
+constexpr bool c68 = same<decltype(x), int>::value;
+constexpr bool c69 = same<decltype((x)), int&>::value;
+constexpr bool c70 = same<decltype(tr(3)), int>::value;
+
+// The std/variant [variant.ctor]/14 shape (#2048 mechanism 20): the
+// alternative a converting constructor selects, as a TYPE. `force` names
+// the overload-set instance elsewhere (#2141).
+template<class... Ts> struct E;
+template<> struct E<> { static void fun(); };
+template<class T0, class... Ts> struct E<T0, Ts...> : E<Ts...> {
+    using E<Ts...>::fun;
+    static T0 fun(T0);
+};
+template<class U, class... Ts> struct at;
+template<class U, class... Ts> struct at<U, U, Ts...> {
+    static int pos() { return 0; }
+};
+template<class U, class H, class... Ts> struct at<U, H, Ts...> {
+    static int pos() { return 1 + at<U, Ts...>::pos(); }
+};
+template<class... Types> struct V {
+    int idx = -1;
+    int idx2 = -1;
+    template<class T> V(T&&) {
+        using X = decltype(E<Types...>::fun(dva<T>()));
+        idx = at<X, Types...>::pos();
+        using Y = decltype(E<Types...>::fun(dv<T>()));
+        idx2 = at<Y, Types...>::pos();
+    }
+};
+E<char, long> force;
+
+// Round 2 (review of #2136): a CLASS trait over `decltype(<call>)` whose
+// callee is a function template returning a DEPENDENT QUALIFIED name. The
+// unevaluated ranker answers such a call early with the substituted
+// spelling (`Out::In` from `typename T::In`) in which `In` was never looked
+// up; the traits resolve classes by their pins, so folding that early
+// answer read "no class" and wrote a silent `false`. Not yet a value: the
+// fold waits for the call's pin (`Out::In`), or reduces a member ALIAS
+// (`V2::value_type` is `Pl`) at once. Prefix-right shapes — regression
+// guards. 88-90: answers that are resolvable at once (a plain class, a
+// nested class of a non-template, through a member call) keep folding.
+template<class T, class... A> struct isc { static constexpr bool value = __is_constructible(T, A...); };
+template<class B, class Dd> struct isb { static constexpr bool value = __is_base_of(B, Dd); };
+struct Out { struct In { int q; }; };
+template<class T> typename T::In nested(T) { return {}; }
+struct Pl { int q; Pl() = default; Pl(int v) : q(v) {} };
+struct DPl : Pl {};
+struct V2 { using value_type = Pl; using derived = DPl; };
+template<class T> typename T::value_type vt(T) { return {}; }
+template<class T> typename T::derived vd(T) { return {}; }
+template<class T> int tin() {
+    constexpr bool b = isc<decltype(nested(dv<T>())), typename T::In>::value;
+    return b ? 0 : 1;
+}
+Pl mkpl();
+Out::In mkin();
+struct Out2 { struct In { int q; In() = default; In(int v) : q(v) {} }; In get(); };
+
+// w118 r3 — an EVALUATED operator operand spelled with a member alias
+// NESTED in a template argument (`std::move_iterator<std::vector<int>::
+// iterator>`'s shape) keeps its written spelling: round 2 reduced every
+// `Head<Args>::member` in an operand type and the `<=>` / `==` below lost
+// their candidate (Placeholder "spaceship: non-arith operands", 91). The
+// namespace matters: the same in another namespace passed on round 2.
+namespace std {
+template<class T> struct w118al { using pointer = T*; };
+template<class T, class A = w118al<T>> struct w118vec { using iterator = typename A::pointer; };
+template<class It> struct w118mi { It cur; };
+template<class I1, class I2>
+constexpr int operator<=>(const w118mi<I1>& x, const w118mi<I2>& y) { return x.cur < y.cur ? -1 : (y.cur < x.cur ? 1 : 0); }
+template<class I1, class I2>
+constexpr bool operator==(const w118mi<I1>& x, const w118mi<I2>& y) { return x.cur == y.cur; }
+}
+
+// 93-97 (w118 r4): a `decltype` DEFAULT template argument over a postfix
+// `++` is the type of that expression ([dcl.type.decltype]/1), answered at
+// instantiation. 93 an UNNAMED default over a fundamental operand (it never
+// reached the named-default rule; r3: "call target unresolved"), 94-95 a
+// NAMED one used for `int` and then for a class whose MEMBER
+// `operator++(int)` is the only candidate (r3: unresolved, the `int`
+// instance), 96-97 a member returning `long`, not the operand's class (r3:
+// the existing `r4g<int, int>` instance ran on an `R4M` — 97).
+template<class T, class = decltype(dv<T&>()++)> int r4inc(T& t) { t++; return 1; }
+struct R4C { int v = 0; R4C operator++(int) { R4C o = *this; ++v; return o; } };
+template<class T, class X = decltype(dv<T&>()++)> int r4incx(T& t) { t++; return 1; }
+struct R4M { long operator++(int) { return 0; } };
+template<class T, class X = decltype(dv<T&>()++)> int r4g(T) { return sizeof(X); }
+// w118 r5 — a UNARY `*` / prefix `++` / `--` over a class (or enum)
+// operand is a CALL of the selected operator, so its category is the
+// operator's return type's ([dcl.type.decltype]/1.3, [expr.call]/14),
+// never the built-in lvalue: a by-value `operator*` makes `decltype(*it)`
+// `int`, not `int&`. r4 answered `int&` — 98 a DANGLING `R deref(const
+// I&)`, 99-101 the by-value `*` / `++` / `--` defaults, 104 the
+// `iter_reference_t`-style alias, 107 an enum's by-value user `++`;
+// 102-103 / 105-106 / 108-110 are the reference-returning and built-in
+// controls (pointer, array, `++` on int).
+struct R5It { int v; int operator*() const { return v * 2; } };
+template<class I, class R = decltype(*dv<I&>())> R r5deref(const I& i) { return *i; }
+struct R5A1 { short operator*() const { return 0; } };
+struct R5A2 { short& operator*() const { static short s; return s; } };
+struct R5A3 { short&& operator*() const { static short s; return static_cast<short&&>(s); } };
+struct R5A4 { R5A4 operator++() { return *this; } };
+struct R5A8 { long operator--() { return 0; } };
+// (in a namespace: a global `operator++` would make 93-97's postfix
+// candidate set MIXED, which r4 declines by design)
+namespace r5n { enum R5E { r5e0, r5e1 }; R5E operator++(R5E& e) { e = r5e1; return e; } }
+template<class T, class R = decltype(*dv<T&>())> int r5q1(T) { return same<R, short>::value ? 1 : 2; }
+template<class T, class R = decltype(*dv<T&>())> int r5q2(T) { return same<R, short&>::value ? 1 : 2; }
+template<class T, class R = decltype(*dv<T&>())> int r5q3(T) { return same<R, short&&>::value ? 1 : 2; }
+template<class T, class R = decltype(++dv<T&>())> int r5q4(T) { return same<R, R5A4>::value ? 1 : 2; }
+template<class T, class R = decltype(--dv<T&>())> int r5q8(T) { return same<R, long>::value ? 1 : 2; }
+template<class T, class R = decltype(++dv<T&>())> int r5qe(T) { return same<R, r5n::R5E>::value ? 1 : 2; }
+template<class T, class R = decltype(++dv<T&>())> int r5qi(T) { return same<R, int&>::value ? 1 : 2; }
+template<class T> using r5iref = decltype(*dv<T&>());
+int r5arr[2] = {1, 2};
+// w118 r6 — the category of `*x` / `x[i]` over a class is the SELECTED
+// operator's, and the selection ranks arity, the object's cv and its value
+// category against each member's cv- / ref-qualifier — never the FIRST
+// member named `operator*`. r5 read the first one by name in the evaluated
+// `decltype(auto)` legs (a COPY where the program needs an alias): 111 a
+// binary `*` declared before the unary `int&` one, 112 a `&&` / `&`
+// ref-qualified pair on an lvalue, 113 a non-const by-value / const `int&`
+// pair on a const object, 114 the 112 class through a `decltype(auto)`
+// function template (r5: a trap); 115-116 a by-value unary `*` declared
+// AFTER a binary `int&` one (the flip stays a prvalue), 117 a template `*`
+// beside a non-template `int&` one, 118 a const `operator[]` pair.
+int r6g[2] = {1, 2};
+struct R6X { int* p; int operator*(int k) const { return *p * k; } int& operator*() const { return *p; } };
+struct R6Rq { int* p; int operator*() && { return *p; } int& operator*() & { return *p; } };
+struct R6Cq { int* p; int operator*() { return *p; } int& operator*() const { return *p; } };
+struct R6Bv { int* p; int& operator*(int) const { return *p; } int operator*() const { return *p; } };
+struct R6Tn { int* p; template<class U> U operator*(U) const { return U(); } int& operator*() const { return *p; } };
+struct R6Sq { int* p; int operator[](int i) const { return p[i]; } int& operator[](int i) { return p[i]; } };
+template<class T> decltype(auto) r6deref(T& t) { return *t; }
+int r6checks() {
+    R6X x{r6g};
+    decltype(auto) a = *x; a = 5; if (r6g[0] != 5) return 111;
+    R6Rq r{r6g};
+    decltype(auto) b = *r; b = 6; if (r6g[0] != 6) return 112;
+    const R6Cq c{r6g};
+    decltype(auto) d = *c; d = 7; if (r6g[0] != 7) return 113;
+    r6deref(r) = 8; if (r6g[0] != 8) return 114;
+    R6Bv bv{r6g};
+    decltype(auto) e = *bv; e = 9; if (r6g[0] != 8) return 115;
+    using R6T116 = decltype(*bv); if (!same<R6T116, int>::value) return 116;
+    R6Tn tn{r6g};
+    decltype(auto) f = *tn; f = 10; if (r6g[0] != 10) return 117;
+    const R6Sq sq{r6g};
+    decltype(auto) h = sq[1]; h = 30; if (r6g[1] != 2) return 118;
+    return 0;
+}
+
+int main() {
+    if (!c50) return 50;
+    if (!c51) return 51;
+    if (!c52) return 52;
+    if (!c53) return 53;
+    if (!c54) return 54;
+    if (!c55) return 55;
+    if (!c56) return 56;
+    if (!same<R1, int>::value) return 57;
+    if (!same<R2, int>::value) return 58;
+    if (!same<R3, long>::value) return 59;
+    if (!same<R4, C&>::value) return 60;
+    if (!same<R5, double>::value) return 61;
+    if (!same<R6, short>::value) return 62;
+    if (!same<R7, int>::value) return 63;
+    if (!same<R8, long&&>::value) return 64;
+    if (!same<R9, long>::value) return 65;
+    if (!same<R10, char>::value) return 66;
+    if (!same<R11, int&>::value) return 67;
+    if (!c68) return 68;
+    if (!c69) return 69;
+    if (!c70) return 70;
+    if (tr(3) != 4) return 71;
+    if (D::tag != 9) return 72;
+    if (take(4) != 5) return 73;
+    if (sizeof(R1) != sizeof(int) || sizeof(R3) != sizeof(long)) return 74;
+    static_assert(same<R1, int>::value, "R1");
+    static_assert(same<R8, long&&>::value, "R8");
+    // ONE key: Cnt<R1> and Cnt<int> are the same class.
+    Cnt<R1>::n += 2;
+    Cnt<int>::n += 3;
+    if (Cnt<R1>::n != 5 || Cnt<int>::n != 5) return 75;
+    R1 i = 6;
+    if (i != 6) return 76;
+    if (!same<R12, int>::value) return 77;
+    V<char, long> v(5L);
+    if (v.idx != 1) return 78;
+    if (v.idx2 != 1) return 79;
+    V<char, long> w('c');
+    if (w.idx != 0 || w.idx2 != 0) return 80;
+    constexpr bool c81 = isc<decltype(nested(Out{})), Out::In>::value; if (!c81) return 81;
+    constexpr bool c82 = isc<decltype(nested(Out{})), const Out::In&>::value; if (!c82) return 82;
+    if (tin<Out>() != 0) return 83;
+    constexpr bool c84 = isc<decltype(nested(dv<Out>())), Out::In>::value; if (!c84) return 84;
+    constexpr bool c85 = isc<decltype(vt(V2{})), int>::value; if (!c85) return 85;
+    constexpr bool c86 = isc<decltype(vt(V2{})), Pl>::value; if (!c86) return 86;
+    constexpr bool c87 = isb<Pl, decltype(vd(V2{}))>::value; if (!c87) return 87;
+    constexpr bool c88 = isc<decltype(mkpl()), int>::value; if (!c88) return 88;
+    constexpr bool c89 = isc<decltype(mkin()), Out::In>::value; if (!c89) return 89;
+    constexpr bool c90 = isc<decltype(Out2{}.get()), int>::value; if (!c90) return 90;
+    int w118v[3] = {1, 2, 3};
+    std::w118mi<std::w118vec<int>::iterator> w118m0{w118v}, w118m2{w118v + 2};
+    if ((w118m0 <=> w118m0) != 0) return 91;
+    if ((w118m0 <=> w118m2) >= 0) return 91;
+    if (!(w118m0 == w118m0)) return 92;
+    if (w118m0 == w118m2) return 92;
+    int r4i = 0;
+    if (r4inc(r4i) != 1 || r4i != 1) return 93;
+    int r4j = 0;
+    if (r4incx(r4j) != 1 || r4j != 1) return 94;
+    R4C r4c;
+    if (r4incx(r4c) != 1 || r4c.v != 1) return 95;
+    if (r4g(1) != sizeof(int)) return 96;
+    if (r4g(R4M{}) != sizeof(long)) return 97;
+    if (r5deref(R5It{20}) != 40) return 98;
+    if (r5q1(R5A1{}) != 1) return 99;
+    if (r5q4(R5A4{}) != 1) return 100;
+    if (r5q8(R5A8{}) != 1) return 101;
+    if (r5q2(R5A2{}) != 1) return 102;
+    if (r5q3(R5A3{}) != 1) return 103;
+    constexpr bool c104 = same<r5iref<R5It>, int>::value; if (!c104) return 104;
+    constexpr bool c105 = same<r5iref<R5A2>, short&>::value; if (!c105) return 105;
+    constexpr bool c106 = same<r5iref<int*>, int&>::value; if (!c106) return 106;
+    if (r5qe(r5n::r5e0) != 1) return 107;
+    int r5i = 0;
+    if (r5qi(r5i) != 1) return 108;
+    int* r5p = r5arr;
+    constexpr bool c109 = same<decltype(*r5p), int&>::value; if (!c109) return 109;
+    constexpr bool c110 = same<decltype(*r5arr), int&>::value; if (!c110) return 110;
+    if (int rc = r6checks()) return rc;
+    return 42;
+}

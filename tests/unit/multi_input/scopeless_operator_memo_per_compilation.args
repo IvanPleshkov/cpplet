@@ -1,0 +1,2 @@
+# First input in argv order: reaches the scope-less fallback with no non-member operator*.
+tests/unit/multi_input/aux_scopeless_star_no_nonmember.cpp

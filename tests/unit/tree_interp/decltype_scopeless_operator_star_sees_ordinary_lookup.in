@@ -1,0 +1,48 @@
+// w118 r7 (#2136) — `decltype(*dv<I&>())` in an ALIAS template is typed
+// scope-less (the registry-key hook), where the unqualified half of the
+// non-member candidate set of [over.match.oper]/3.2 cannot be looked up.
+// The scope-less fallback may read a class's single by-value `operator*`
+// member as the selected operator ONLY when the non-member set is provably
+// empty: r6 asked ADL alone, so a better non-member found by ORDINARY
+// lookup at the alias template's definition was never asked about and the
+// member's by-value `int` won (50, 51 — r6 fails 50; the prefix's built-in
+// reading happened to be right). 52-53: a non-member ADL finds (namespace
+// scope, hidden friend) — r6 declined those already.
+//
+// Kept in its OWN file on purpose: the decline is a TU-wide over-
+// approximation (any non-member `operator*` that can take one argument,
+// anywhere in the TU), so in this TU the fallback never selects a member;
+// the rows the fallback exists for (one by-value member, no non-member in
+// the TU) are pinned by decltype_of_call_is_the_return_type's 104.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> T&& dv();
+int gi = 4;
+
+// 50: the review's f — a GLOBAL non-member, invisible to ADL over A::X.
+namespace A { struct X { int v; int operator*() const { return v; } }; }
+int& operator*(A::X&) { return gi; }
+template<class I> using ref_t = decltype(*dv<I&>());
+
+// 51: the same, the non-member and the alias inside namespace B.
+namespace A2 { struct X { int v; int operator*() const { return v; } }; }
+namespace B {
+int& operator*(A2::X&) { return gi; }
+template<class I> using ref_t = decltype(*dv<I&>());
+}
+
+// 52: the non-member in the class's own namespace (ADL finds it).
+namespace A3 { struct X { int v; int operator*() const { return v; } };
+               int& operator*(X&) { return gi; } }
+
+// 53: a hidden friend (ADL finds it).
+struct Hf { int v; int operator*() const { return v; }
+            friend int& operator*(Hf&) { return gi; } };
+
+int main() {
+    if (!same<ref_t<A::X>, int&>::value) return 50;
+    if (!same<B::ref_t<A2::X>, int&>::value) return 51;
+    if (!same<ref_t<A3::X>, int&>::value) return 52;
+    if (!same<ref_t<Hf>, int&>::value) return 53;
+    return 42;
+}

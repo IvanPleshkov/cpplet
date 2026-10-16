@@ -1,0 +1,25 @@
+// #2141 R2 / w118 r4 (#2136) — a `decltype` DEFAULT template argument whose
+// operand is `x++` on a class operand. A postfix `++` / `--` may be a
+// NON-member operator function found by ADL at the point of instantiation
+// ([over.match.oper]/2–3, [temp.dep.candidate]), so `g(N::S{})` must see
+// `long N::operator++(N::S&, int)` (an exact match), not only the
+// definition's `char operator++(Base&, int)` (a derived-to-base one).
+// History: before #2141 the default keyed the decoy `g<N::S, dv<N::S&>>`
+// and trapped ("sizeof: type unresolved"); #2141 R2 left it unanswered
+// (this test was `..._adl_stays_loud`, exit 1); w118 r3 dropped the decoy
+// and the call was then bound to the only existing instance — with the
+// earlier `g(1)` below, `g<int, int>` ran on an `N::S` SILENTLY (51). Since
+// w118 r4 the default is answered at instantiation: an operator whose
+// candidate set is non-member-only is ranked over the SAME set a call
+// `operator++(a, 0)` collects (lookup at the definition + the ADL merge).
+// Valid C++: clang 42. No std.
+template<class T> T&& dv();
+struct Base {};
+char operator++(Base&, int);
+template<class T, class X = decltype(dv<T&>()++)> int g(T) { return sizeof(X); }
+namespace N { struct S : Base {}; long operator++(S&, int); }
+int main() {
+    if (g(1) != sizeof(int)) return 50;
+    if (g(N::S{}) != sizeof(long)) return 51;
+    return 42;
+}
