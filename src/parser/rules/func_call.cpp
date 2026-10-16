@@ -53,6 +53,35 @@ inline bool is_unnamed_type_param_list(const Node& pl) {
     return true;
 }
 
+// #2164 — is the declarator at `i` preceded, past any function /
+// constructor decl-specifier keywords, by the closing `>` of a
+// still-unfolded `template < … >` head (angle::closes_template_head)?
+bool follows_unfolded_template_head(const Node& p, std::size_t i) {
+    std::size_t k = i;
+    for (;;) {
+        const std::size_t prev = index_alive_offset(p, k, -1);
+        if (prev == static_cast<std::size_t>(-1)) return false;
+        const Node* n = p.children[prev].get();
+        if (n && n->kind == NodeKind::TokenKw) {
+            switch (n->keyword_id) {
+                case KeywordId::Explicit:
+                case KeywordId::Constexpr:
+                case KeywordId::Consteval:
+                case KeywordId::Inline:
+                case KeywordId::Static:
+                case KeywordId::Virtual:
+                case KeywordId::Friend:
+                case KeywordId::Extern:
+                    k = prev;
+                    continue;
+                default:
+                    return false;
+            }
+        }
+        return angle::closes_template_head(p, prev);
+    }
+}
+
 // `Expr <tail>` → CallExpr, where `tail` is one of these call shapes:
 //   - empty `ParenGroup` (zero args)
 //   - `ParenGroup{ArgList}` (≥2 args, already grouped by `arg-list`)
@@ -251,6 +280,18 @@ public:
             && condition_keyword_before(p, i, -1)) {
             return {};
         }
+        // #2164 — `template < … > [decl-specifiers] Name ( … )`: the
+        // `>` behind the callee (past any decl-specifier keywords)
+        // closes a TEMPLATE-HEAD the template-param-list rule has not
+        // folded yet, because a default still needs the expression
+        // rules (`template<class T, class X = decltype(1)> V(T&& t)`,
+        // `template<class T, int N = sizeof(T)> explicit W(T& t)`). A
+        // template-head is followed by a declaration ([temp.pre]/1),
+        // so `Name(…)` is a declarator, never a call. In a ClassBody
+        // the default's `=` has already read as an in-class init
+        // above, so this is the refusal that holds there; claiming the
+        // constructor declarator as a call lost the member template.
+        if (follows_unfolded_template_head(p, i)) return {};
         // Look-behind: a `>` immediately to our left that's the
         // closing punctuator of a still-unfolded template-arg-list
         // also means this is a declarator, not a call. The

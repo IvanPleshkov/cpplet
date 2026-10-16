@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -258,9 +259,14 @@ public:
         // between the head and the FuncDef, `template-decl` never folds
         // the two together, and the function is registered as a plain
         // non-template whose parameter types never resolve.
+        // #2164 — or the raw `>` closing a template-head that has not
+        // folded yet because a default still needs the expression rules
+        // (`template<class T, int N = sizeof(T)> typename T::type f(T)`).
         const bool after_template_head =
             i > 0 && peek(p, i, -1)
-            && peek(p, i, -1)->kind == NodeKind::TemplateParamList;
+            && (peek(p, i, -1)->kind == NodeKind::TemplateParamList
+                || angle::closes_template_head(
+                       p, index_alive_offset(p, i, -1)));
         // #1421 — the same disambiguator, but with a DECL-SPECIFIER run
         // in front of it:
         //   template <class T> const typename rr<T>::type& f(T&);

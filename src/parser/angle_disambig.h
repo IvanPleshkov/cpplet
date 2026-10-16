@@ -124,7 +124,10 @@
 //  head kinds    | NameRef,     | NameRef,  | NameRef,  | NameRef,  | (n/a)
 //   accepted     | QualifiedName| Qualified | Qualified | Qualified |
 //                | SpliceExpr,  | Name      | Name,     | Name      |
-//                | `template`kw,|           | TemplateId|           |
+//                | `template`kw,|           | TemplateId| (W4':     |
+//                |              |           |           | `template`|
+//                |              |           |           | kw only,  |
+//                |              |           |           | #2164)    |
 //                | static_cast /|           |           |           |
 //                | dynamic_cast/|           |           |           |
 //                | const_cast / |           |           |           |
@@ -440,6 +443,16 @@ inline constexpr HeadMask kHeadNameOrQualified{
     true, true, false, false, false, false};
 inline constexpr HeadMask kHeadNameQualifiedOrTemplateId{
     true, true, true, false, false, false};
+// W4' (#2164) — `closes_template_head` below: only the `template`
+// keyword — the `>` closes a still-unfolded TEMPLATE-HEAD (a default
+// that needs the expression rules, `class X = decltype(1)` /
+// `int N = sizeof(T)`, keeps template-param-list from folding first).
+// Asked by func-call, binary-op, pointer-type, reference-type,
+// qualified-type-const and typename-prefix wherever they read a `>` to
+// their left as an operator or a template-id close.
+inline constexpr HeadMask kHeadTemplateHead{
+    /*name_ref=*/false, /*qualified_name=*/false, /*template_id=*/false,
+    /*splice_expr=*/false, /*template_kw=*/true, /*named_cast_kw=*/false};
 
 // ---- primitives ----
 
@@ -469,6 +482,18 @@ Enclosing find_enclosing_angle(const Node& p, std::size_t from,
 
 // Does `head` name a template per `mask`? Null head → false.
 bool head_matches(const Node* head, const HeadMask& mask);
+
+// #2164 — does the `>` at raw index `gt_idx` close a still-unfolded
+// TEMPLATE-HEAD (`template < … >`)? Walk W4 from it (start_depth 1,
+// stops at `;` / `{` / `}`, `>>` counted) and require the `template`
+// keyword in front of its `<` (kHeadTemplateHead). Decl-scope parents
+// only (Root / NamespaceBody / ClassBody — a template-head cannot open
+// anywhere else; inside a ParenGroup the `<` / `>` are comparisons).
+// [temp.param]/15: the first non-nested `>` ends the
+// template-parameter-list, and [temp.pre]/1: a declaration follows —
+// so that `>` is never a relational operator and the `Name ( … )`
+// after it is never a call.
+bool closes_template_head(const Node& p, std::size_t gt_idx);
 
 // ------------------------------------------------------------
 //  COMMA CONTEXT — three predicates, one judgement (#482)

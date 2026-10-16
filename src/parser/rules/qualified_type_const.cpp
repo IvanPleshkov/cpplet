@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -71,10 +72,18 @@ public:
             // `[TemplateId, const]`, where the suffix path fires. A
             // cv-qualifier can never legally follow a `>` in an
             // expression, so the deferral needs no further context.
+            // #2164 — except a `>` that closes a template-HEAD the
+            // skeleton could not fold (a default that still needs the
+            // expression rules, `template<class T, int N = sizeof(T)>
+            // const T& f(const T& t)`): no later fold turns it into a
+            // type, and a cv-qualifier there is the prefix of the
+            // declaration's type.
             if (i > 0
                 && (is_punct(peek(p, i, -1), PunctuatorId::Greater)
                     || is_punct(peek(p, i, -1),
-                                PunctuatorId::RightShift))) {
+                                PunctuatorId::RightShift))
+                && !angle::closes_template_head(
+                       p, index_alive_offset(p, i, -1))) {
                 return {};
             }
             // Method-trailing pseudo-keyword guard: in

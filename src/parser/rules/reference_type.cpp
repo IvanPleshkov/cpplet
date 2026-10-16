@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -312,7 +313,13 @@ public:
                     // must fold `Tmpl<X>&&` into a ReferenceType so
                     // the enclosing named-cast can claim it.
                     && !(prev->punct_id == PunctuatorId::Less
-                         && t->kind == NodeKind::TemplateId)) return {};
+                         && t->kind == NodeKind::TemplateId)
+                    // #2164 — the CB-74 case for EVERY type slot: a `>`
+                    // that closes a still-unfolded template-head is not
+                    // a comparison ([temp.param]/15) — `template<class
+                    // T, int N = sizeof(T)> T& f(T& t)`.
+                    && !angle::closes_template_head(
+                           p, index_alive_offset(p, i, -1))) return {};
                 // Mirror pointer-type: defer when an unfolded qualified-
                 // name's `::` is sitting just left of the type slot.
                 if (is_punct(prev, PunctuatorId::ScopeResolution)) return {};

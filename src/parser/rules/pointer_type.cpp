@@ -300,7 +300,14 @@ public:
                 if (ok && prev) {
                     if (is_expr_kind(prev->kind)) ok = false;
                     else if (prev->kind == NodeKind::TokenPunct
-                             && op_precedence(prev->punct_id) > 0) ok = false;
+                             && op_precedence(prev->punct_id) > 0
+                             // #2164 — the `>` closing a still-unfolded
+                             // template-head is not an operator
+                             // ([temp.param]/15): `template<class T,
+                             // int N = sizeof(T)> T* f(T* t)`.
+                             && !angle::closes_template_head(
+                                    p, index_alive_offset(p, i, -1)))
+                        ok = false;
                     else if (is_punct(prev, PunctuatorId::ScopeResolution))
                         ok = false;
                     else if (left_punct_pins_expression_operand(prev)
@@ -688,7 +695,10 @@ public:
             if (prev) {
                 if (is_expr_kind(prev->kind)) return {};
                 if (prev->kind == NodeKind::TokenPunct
-                    && op_precedence(prev->punct_id) > 0) return {};
+                    && op_precedence(prev->punct_id) > 0
+                    // #2164 — not the `>` closing a template-head.
+                    && !angle::closes_template_head(
+                           p, index_alive_offset(p, i, -1))) return {};
                 // `::` to the left means we're inside a still-unfolded
                 // qualified-name (`ns :: Foo * p`). Defer so
                 // `qualified-name` can fold first; otherwise we'd

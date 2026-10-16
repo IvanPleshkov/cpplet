@@ -261,4 +261,55 @@ std::size_t skip_angle_span_back(const std::vector<NodePtr>& sibs,
     return depth == 0 ? back : static_cast<std::size_t>(-1);
 }
 
+bool closes_template_head(const Node& p, std::size_t gt_idx) {
+    if (p.kind != NodeKind::Root && p.kind != NodeKind::NamespaceBody
+        && p.kind != NodeKind::ClassBody) {
+        return false;
+    }
+    if (gt_idx >= p.children.size()) return false;
+    const Node* gt = p.children[gt_idx].get();
+    if (!gt || gt->kind != NodeKind::TokenPunct
+        || gt->punct_id != PunctuatorId::Greater) {
+        return false;
+    }
+    const Enclosing e = find_enclosing_angle(p, gt_idx, kBackFuncCallDeclarator);
+    if (!(e.found && head_matches(e.head, kHeadTemplateHead))) return false;
+    // A head NO later fold can turn into a TemplateParamList is left to
+    // the old reading: an UNNAMED type parameter whose default is spelled
+    // with the `typename` disambiguator (`class = typename X::type`) —
+    // typename-prefix's #1496 context strips it only after a NAME. Treating
+    // such a `>` as a head close would fold the declaration WITHOUT its
+    // head (a non-template ctor with an untyped `U&&`, corpus row
+    // 1128rv-enableif); folding the head instead makes SFINAE defaults
+    // compete that the ranker cannot prune yet (`class = typename
+    // Tr<T>::type` with no `type` in the primary; corpus rows w124 def /
+    // w89r2rv-u — the same programs fail with an alias spelling the
+    // prefix already folds). Both wait for that downstream gap.
+    for (std::size_t k = e.lt_idx + 1; k < gt_idx; ++k) {
+        const Node* intro = p.children[k].get();
+        if (!intro || intro->kind != NodeKind::TokenKw
+            || (intro->keyword_id != KeywordId::Class
+                && intro->keyword_id != KeywordId::Typename)) {
+            continue;
+        }
+        std::size_t a = k + 1;
+        while (a < gt_idx && !p.children[a]) ++a;
+        if (a >= gt_idx) break;
+        const Node* as = p.children[a].get();
+        if (as->kind != NodeKind::TokenPunct
+            || as->punct_id != PunctuatorId::Assign) {
+            continue;
+        }
+        std::size_t t = a + 1;
+        while (t < gt_idx && !p.children[t]) ++t;
+        if (t >= gt_idx) break;
+        const Node* tk = p.children[t].get();
+        if (tk->kind == NodeKind::TokenKw
+            && tk->keyword_id == KeywordId::Typename) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace angle

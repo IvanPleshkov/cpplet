@@ -1,0 +1,11 @@
+// #2164 — a template-head with a parenthesised default (one that still
+// needs the expression rules) folds into TemplateDecl(TemplateParamList,
+// decl) exactly like a plain default: the constructor is not a CallExpr
+// `V(T && t)`, the closing `>` is not a comparison, and the type
+// composers do not read it as an operator.
+struct V {
+    template<class T, class X = decltype(1)> V(T&& t) {}
+    template<class T, int N = sizeof(T)> explicit V(T& t, int) {}
+};
+template<class T, int N = sizeof(T)> const T* f(const T* p);
+template<class T, int N = sizeof(T)> T id(T t);

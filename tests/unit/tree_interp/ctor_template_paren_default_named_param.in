@@ -1,0 +1,115 @@
+// #2164 — a constructor TEMPLATE whose template-head carries a default
+// with PARENTHESES (`decltype(…)`, `sizeof(…)`, `noexcept(…)`) and whose
+// function parameter is NAMED. The default keeps template-param-list
+// from folding until the expression rules have run, and func-call used
+// to claim the declarator `V(T&& t)` as a CALL `V(T && t)` first: the
+// template was lost and `V v(2.5f)` silently stored the float
+// member-wise. A template-head is followed by a declaration
+// ([temp.pre]/1), never an expression; and the `>` that closes it is
+// never a comparison ([temp.param]/15) — `sizeof(T) > T` used to fold
+// when a NAME return type followed the head (`T id(T t)`), and the
+// type composers read it as an operator to their left (`T* f`, `T& f`,
+// `const T& f`, `V& set` were left as loose tokens).
+namespace ns {
+struct E { static int fun(int) { return 0; } };
+template<class T> T dv();
+}
+
+struct V {
+    int k = 0;
+    template<class T, class X = decltype(1)> V(T&& t) { k = 42; }
+};
+struct W {
+    int k = 0;
+    template<class T, int N = sizeof(T)> W(T& t) { k = 40 + (N == sizeof(float) ? 2 : 0); }
+};
+struct MI {
+    int k = 0;
+    template<class T, class X = decltype(1)> MI(T&& t) : k(42) {}
+};
+struct EX {
+    int k = 0;
+    template<class T, int N = sizeof(T)> explicit EX(T& t) { k = 42; }
+};
+struct CE {
+    int k = 0;
+    template<class T, class X = decltype(1)> constexpr CE(T* t) { k = 42; }
+};
+struct DC {
+    int k = 0;
+    template<class T, class X = decltype(ns::E::fun(ns::dv<T>()))> DC(T&& t) { k = 42; }
+};
+struct NX {
+    int k = 0;
+    template<class T, bool B = noexcept(T())> NX(T&& t) noexcept { k = 42; }
+};
+template<class U>
+struct CT {
+    U k = 0;
+    template<class T, int N = sizeof(T)> CT(T& t) { k = 42; }
+};
+namespace inner {
+struct NS {
+    int k = 0;
+    template<class T, int N = sizeof(T)> NS(T& t, int add) { k = 40 + add; }
+};
+}
+template<class T, int N = sizeof(T)> T id(T t) { return t + N - 4; }
+struct R { int v; };
+struct MK {
+    template<class T, int N = sizeof(T)> R make(T t) { R r; r.v = t + N - 4; return r; }
+};
+template<class T, int N = sizeof(T)> T* pid(T* t) { return t; }
+template<class T, int N = sizeof(T)> T& rid(T& t) { return t; }
+template<class T, int N = sizeof(T)> const T& crid(const T& t) { return t; }
+struct SET {
+    int k = 0;
+    template<class T, class X = decltype(1)> SET& set(T&& t) { k = 42; return *this; }
+    template<class T, int N = sizeof(T)> T* get(T* p) { return p; }
+};
+// The in-class initialiser of a static member still folds its calls,
+// including one right after a `>` comparison.
+struct ST {
+    static constexpr int f(int x) { return x; }
+    static constexpr int N = 5;
+};
+struct SI {
+    static constexpr bool b = ST::N > ST::f(1);
+    static constexpr int c = ST::f(3) + 39;
+};
+
+int main() {
+    V v(2.5f);
+    if (v.k != 42) return 50;
+    float f = 1.5f;
+    W w(f);
+    if (w.k != 42) return 51;
+    MI mi(7L);
+    if (mi.k != 42) return 52;
+    EX ex(f);
+    if (ex.k != 42) return 53;
+    int a = 0;
+    CE ce(&a);
+    if (ce.k != 42) return 54;
+    DC dc(2);
+    if (dc.k != 42) return 55;
+    NX nx(3);
+    if (nx.k != 42) return 56;
+    CT<long> ct(f);
+    if (ct.k != 42) return 57;
+    inner::NS n(f, 2);
+    if (n.k != 42) return 58;
+    if (!SI::b) return 59;
+    if (SI::c != 42) return 60;
+    if (id(42) != 42) return 61;
+    MK mk;
+    if (mk.make(42).v != 42) return 62;
+    int x = 42;
+    if (*pid(&x) != 42) return 63;
+    if (&rid(x) != &x) return 64;
+    if (crid(x) != 42) return 65;
+    SET st;
+    if (st.set(1).k != 42) return 66;
+    if (st.get(&x) != &x) return 67;
+    return 42;
+}

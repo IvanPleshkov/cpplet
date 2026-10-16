@@ -1,0 +1,77 @@
+(Root
+  (ClassDecl struct
+    (NameRef V)
+    (ClassBody struct
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef X)
+            (DecltypeExpr
+              (IntegerLit 1))))
+        (CtorDef
+          (NameRef V)
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (NameRef T))
+              (NameRef t)))
+          (Block)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateNonTypeParam
+            (BuiltinType int)
+            (NameRef N)
+            (SizeofExpr
+              (NameRef T))))
+        (DeclModifierList
+          (TokenKw explicit)
+          (CtorDef
+            (NameRef V)
+            (ParamList
+              (ParamDecl
+                (ReferenceType
+                  (NameRef T))
+                (NameRef t))
+              (ParamDecl
+                (BuiltinType int)))
+            (Block))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N)
+        (SizeofExpr
+          (NameRef T))))
+    (FuncDecl
+      (PointerType
+        (QualifiedType const
+          (NameRef T)))
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (QualifiedType const
+              (NameRef T)))
+          (NameRef p)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N)
+        (SizeofExpr
+          (NameRef T))))
+    (FuncDecl
+      (NameRef T)
+      (NameRef id)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef t))))))

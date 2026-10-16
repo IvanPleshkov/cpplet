@@ -47,6 +47,17 @@ public:
         const int my_prec = op_precedence(o->punct_id);
         if (my_prec == 0) return {};
         if (!r || !is_expr_kind(r->kind)) return {};
+        // #2164 — the `>` that closes a still-unfolded template-head is
+        // never a relational operator ([temp.param]/15: the first
+        // non-nested `>` ends the template-parameter-list). A default
+        // that needs the expression rules (`int N = sizeof(T)`) keeps
+        // template-param-list from folding first, and `sizeof(T) > T`
+        // (the return type of `T id(T t)`) was folded as a comparison:
+        // the whole function template was lost.
+        if (o->punct_id == PunctuatorId::Greater
+            && angle::closes_template_head(p, index_alive_offset(p, i, 1))) {
+            return {};
+        }
         // #896 — a stacked prefix-unary chain to our left is still
         // half-folded (`* UnaryOp(*,pp) = 9`). Every prefix unary
         // binds tighter than every binary operator, so the pending
