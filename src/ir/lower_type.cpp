@@ -2,6 +2,7 @@
 
 #include "ir/lower_internal.h"
 #include "semantics/fold_constants.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/value_category.h"
 
 // Type lowering — converts AST type-spec nodes into ir::Type
@@ -2393,6 +2394,12 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         if (sr.ok && sr.tree && leaf_decl->owning_scope) {
                             bind_zero_arg_calls_at_definition(
                                 *sr.tree, leaf_decl->owning_scope, st_);
+                        }
+                        // #2171 (N1) — keyed by the VALUES, as the
+                        // engine's reduction and the request scan are.
+                        if (sr.ok && sr.tree) {
+                            semantics::evaluate_nttp_args_for_key_in(
+                                *sr.tree, st_);
                         }
                         if (sr.ok && sr.tree) {
                             if (TypePtr peeled = lower_type(*sr.tree)) {

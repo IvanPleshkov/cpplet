@@ -3094,6 +3094,12 @@ void scan_for_requests(const Node& n,
                             SubstitutionResult sub =
                                 substitute(body, mapping, pack_map);
                             if (sub.ok && sub.tree && expanded_storage) {
+                                // #2171 (N1) — the request is keyed by
+                                // the VALUES the pick chooses by.
+                                if (whole_body) {
+                                    semantics::evaluate_nttp_args_for_key_in(
+                                        *sub.tree, st);
+                                }
                                 const Node* expanded = sub.tree.get();
                                 expanded_storage->push_back(std::move(sub.tree));
                                 std::vector<const Node*> roots;
@@ -3586,17 +3592,8 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
     const std::vector<const Node*> sources{tu_root};
     for (std::size_t i = 0; i < args.children.size(); ++i) {
         NodePtr& a = args.children[i];
-        if (!a) continue;
-        const std::size_t pi = std::min(i, params->children.size() - 1);
-        const Node* p = params->children[pi].get();
-        if (!p || p->kind != NodeKind::TemplateNonTypeParam) continue;
-        // Past the last parameter only a trailing PACK absorbs it.
-        if (i >= params->children.size() && !p->is_pack) continue;
-        if (!p->children.empty() && p->children[0]
-            && nttp_param_type_is_placeholder(*p->children[0])) {
-            continue;
-        }
-        if (!nttp_arg_needs_value_fold(*a)) continue;
+        // #2171 — the one slot / argument test (instantiate.h).
+        if (!a || !nttp_arg_wants_evaluation(*a, *params, i)) continue;
         Node wrapper;
         wrapper.kind = NodeKind::TemplateArgList;
         wrapper.start_loc = a->start_loc;
@@ -3806,6 +3803,25 @@ NodePtr synth_template_id(const Node& template_decl,
 }
 
 }  // namespace
+
+// #2171 — see instantiate.h.
+bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
+                               std::size_t index) {
+    if (params.kind != NodeKind::TemplateParamList
+        || params.children.empty()) {
+        return false;
+    }
+    const std::size_t pi = std::min(index, params.children.size() - 1);
+    const Node* p = params.children[pi].get();
+    if (!p || p->kind != NodeKind::TemplateNonTypeParam) return false;
+    // Past the last parameter only a trailing PACK absorbs it.
+    if (index >= params.children.size() && !p->is_pack) return false;
+    if (!p->children.empty() && p->children[0]
+        && nttp_param_type_is_placeholder(*p->children[0])) {
+        return false;
+    }
+    return nttp_arg_needs_value_fold(arg);
+}
 
 // w11-r2 — [temp.arg.nontype]/2: the value a non-type parameter stands
 // for in a substituted BODY is a converted constant expression of the
@@ -4532,6 +4548,9 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     // expansion as the lowerer's inline expander would lower it; it
     // never reaches a key.
     if (!sub.tree) return nullptr;
+    // #2171 (N1) — a class template-id the reduction produced is keyed
+    // by the VALUES its non-type arguments evaluate to (the pick's).
+    if (depth == 0) semantics::evaluate_nttp_args_for_key_in(*sub.tree, st);
     if (!allow_partial && !tree_is_fully_reduced(*sub.tree)) return nullptr;
     return std::move(sub.tree);
 }
@@ -9041,6 +9060,7 @@ Instance* materialize_one(const Node& template_decl,
 }  // namespace
 
 void reset_instantiation_process_state() {
+    semantics::reset_evaluate_first_pick_memo();   // #2171
     // #291 — this TU's cross-pass mutable state outlives the Compiler
     // (function-local static / namespace scope / thread_local), so a
     // second compilation in the same process would start from the

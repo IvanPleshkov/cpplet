@@ -88,6 +88,33 @@ SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args);
 
+// #2171 — EVALUATE FIRST, the #2058 rule at every pick. When no
+// specialisation matched the arguments as written and an argument in a
+// non-type position is not yet a value (`narrow<long, int>::value`,
+// substituted out of an alias template at key / lowering time, where
+// no fold pass reaches it), `select_specialization` hands the request
+// to THE evaluate-first pick of `fold_variable_templates`
+// (`pick_specialization_evaluating_args`, fold_variable_templates.h —
+// the very `pick_specialization_for_fold` that pass makes, with its
+// trust / cut / cycle rules), and returns the specialisation it chose.
+// One-sided: no specialisation there keeps the answer the arguments as
+// written gave. OFF while it is suppressed: inside
+// `fold_variable_templates` (which makes that pick itself) and inside
+// an evaluation (an evaluation never starts another one).
+namespace semantics {
+bool nttp_arg_evaluation_suppressed();
+void suppress_nttp_arg_evaluation(bool on);
+// Defined here, not in specialize.cpp: a guard's constructor every TU
+// can see (a single-TU `--dump-tree-ir` of a user TU has no body for an
+// out-of-line one).
+struct NttpArgEvaluationGuard {
+    NttpArgEvaluationGuard() { suppress_nttp_arg_evaluation(true); }
+    ~NttpArgEvaluationGuard() { suppress_nttp_arg_evaluation(false); }
+    NttpArgEvaluationGuard(const NttpArgEvaluationGuard&) = delete;
+    NttpArgEvaluationGuard& operator=(const NttpArgEvaluationGuard&) = delete;
+};
+}  // namespace semantics
+
 // w31 — [temp.spec.partial.general]/7 + [temp.expl.spec]: the class a
 // TemplateId `Tmpl<args>` names is the explicit / partial specialisation
 // whose pattern matches `args` when one does, and then the PRIMARY's

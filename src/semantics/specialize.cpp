@@ -1,4 +1,5 @@
 #include "semantics/specialize.h"
+#include "semantics/fold_variable_templates.h"
 
 #include "semantics/ast_helpers.h"
 
@@ -1626,6 +1627,22 @@ static void stamp_spec_nttp_arguments(SpecMatch& m) {
                          m.mapping_storage, &m.spec_pack_mapping);
 }
 
+namespace semantics {
+namespace {
+int g_nttp_arg_evaluation_off = 0;
+}  // namespace
+bool nttp_arg_evaluation_suppressed() {
+    return g_nttp_arg_evaluation_off > 0;
+}
+void suppress_nttp_arg_evaluation(bool on) {
+    if (on) {
+        ++g_nttp_arg_evaluation_off;
+    } else {
+        --g_nttp_arg_evaluation_off;
+    }
+}
+}  // namespace semantics
+
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args) {
@@ -1649,7 +1666,22 @@ SpecMatch select_specialization(SymbolTable& st,
             matches.push_back(std::move(cand));
         }
     }
-    if (matches.empty()) return none;
+    if (matches.empty()) {
+        // #2171 — evaluate first (specialize.h): the pick on the
+        // VALUES, through the ONE evaluate-first pick of #2058
+        // (fold_variable_templates.h) — its trust / cut / cycle rules.
+        SpecMatch again;
+        if (semantics::pick_specialization_evaluating_args(
+                st, primary, requested_args, again)) {
+            if (g_dbg_spec) {
+                std::fprintf(stderr, "spec-match: evaluated a non-type "
+                             "argument of %s, picking again\n",
+                             std::string(primary.name).c_str());
+            }
+            return again;
+        }
+        return none;
+    }
     if (matches.size() == 1) {
         SpecMatch out;
         out.spec = matches.front().spec;

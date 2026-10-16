@@ -292,6 +292,16 @@ void sweep_declared_type_object_calls(SymbolTable& st, const Node& root,
 // `lower_type`'s strip-defaults canonical retry (CB-167).
 bool template_arg_is_default_filled(const Node& arg);
 
+// #2171 — the argument at position `index` of a list headed by the
+// template parameter list `params` sits in a NON-TYPE slot of a fixed
+// (non-placeholder) type and is concrete but not yet a value the
+// constant folder answers (`narrow<long, int>::value` substituted out
+// of an alias template) — the cheap gate in front of the evaluate-first
+// pick (fold_variable_templates.h), the same test #2033's instance-body
+// fold applies before it evaluates an argument.
+bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
+                               std::size_t index);
+
 // Drive instantiation across an entire (resolved + dependent-name-
 // marked) AST. Walks `root`, finds every `TemplateId` whose head
 // resolves to a `is_template` Declaration, queues an instantiation

@@ -5,6 +5,8 @@
 #include <vector>
 
 class SymbolTable;
+struct Declaration;
+struct SpecMatch;
 
 namespace semantics {
 
@@ -54,5 +56,36 @@ void fold_variable_templates(Node& root, SymbolTable* st = nullptr);
 void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
                                  SymbolTable* st = nullptr);
+
+// #2171 — the ONE evaluate-first pick (#2058) for a pick made OUTSIDE
+// this pass: `select_specialization` at key / lowering time, where an
+// alias template's body was substituted (`typename K<narrow<long, int>
+// ::value>::t`) and no fold pass ever reaches the argument. When an
+// argument in a non-type slot is concrete but not a value
+// (`nttp_arg_wants_evaluation`, instantiate.h), the request goes through
+// the very pick this pass makes (`pick_specialization_for_fold`) with
+// the maps collected from the live TU root: a COPY of the arguments is
+// evaluated INSIDE the pick-argument context — an unpinned head whose
+// bare name names several templates is not read and makes the answer
+// the pre-#2058 one (`Settled::Untrusted`), the #480 depth bound and
+// the per-slot retry cap cut it the same way (`Settled::Cut`), a cycle
+// keeps the primary. True with `out` filled only when that pick
+// answers a SPECIALISATION; false = the answer the arguments as written
+// gave (one-sided). Off inside this pass (it evaluates its own picks)
+// and inside an evaluation; memoised per TU.
+bool pick_specialization_evaluating_args(
+    SymbolTable& st, const Declaration& primary,
+    const std::vector<const Node*>& requested, SpecMatch& out);
+// #2171 (N1) — the same evaluation BEFORE a key is spelled: every
+// class template-id in `n` (an alias template's substituted body at
+// key / request time, `K<narrow<long, int>::value>`) whose argument in
+// a non-type slot is concrete but not a value gets that argument's
+// VALUE, when the evaluation above produces a literal under the same
+// trust / cut rules — so the key is `K<0>`, the class the pick chose,
+// not a decoy `K<narrow<long int, int>::value>` with its own statics.
+// One-sided: an argument with no trusted literal stays as written.
+// True when something was replaced. Off where the pick is off.
+bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st);
+void reset_evaluate_first_pick_memo();
 
 }  // namespace semantics

@@ -1,0 +1,184 @@
+// w121 — the lowering / key-time twin of #2058: an alias template whose
+// body names a class-template static member as a NON-TYPE argument
+// (`cond_t<narrow<Ti, S>::value, nofun<I>, Ti>`) is reduced only when an
+// instance uses it (`fp_t<int, 0, long>` in `f3<int, long>`), and the
+// reduction's specialisation pick (`select_specialization`) met the
+// still-unevaluated `narrow<long, int>::value`, matched no value pattern
+// and took the PRIMARY. Each check is right on clang; the prefix fails
+// the first one (53 before this test numbered it 50).
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
+template<class D, class S> struct narrow { static constexpr bool value = sizeof(D) < sizeof(S); };
+template<int I> struct nofun { char pad[16]; };
+template<class S, int I, class Ti> using fp_t = cond_t<narrow<Ti, S>::value, nofun<I>, Ti>;
+
+// the issue's repro: a function template instance
+template<class S, class T> int f3() { return sizeof(fp_t<S, 0, T>); }
+// a local variable, a return type
+template<class S, class T> int loc() { fp_t<S, 3, T> x{}; return sizeof(x); }
+template<class S, class T> fp_t<S, 2, T> ret() { return fp_t<S, 2, T>{}; }
+// a class-template member, a member function body, a static member
+template<class S, class T> struct H {
+    fp_t<S, 0, T> m;
+    int sz() { return sizeof(m); }
+    static constexpr int k = sizeof(fp_t<S, 1, T>);
+};
+// two levels of alias
+template<class S, class T> using fp2_t = fp_t<S, 0, fp_t<S, 1, T>>;
+template<class S, class T> int two() { return sizeof(fp2_t<S, T>); }
+// the alias inside a partial-spec pick
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class S, class T> bool is_t() { return same<fp_t<S, 0, T>, T>::value; }
+// a constructor parameter
+template<class S, class T> struct W { int r; W(fp_t<S, 0, T>) : r(1) {} W(...) : r(2) {} };
+template<class S, class T> int ctor(T t) { W<S, T> w(t); return w.r; }
+
+// an explicit full specialisation `K<0>` picked by a `bool` member (by
+// value: `false` IS `0`)
+template<int N> struct K { using t = char; };
+template<> struct K<0> { using t = long; };
+template<class A, class B> using kt = typename K<narrow<A, B>::value>::t;
+template<class A, class B> int kf() { return sizeof(kt<A, B>); }
+template<class A, class B> struct KC { int g() { return sizeof(kt<A, B>); } };
+
+// an enumeration non-type parameter
+enum class E { a, b, c };
+template<class T> struct kind { static constexpr E value = sizeof(T) == 8 ? E::c : E::a; };
+template<E e> struct P { using t = char; };
+template<> struct P<E::c> { using t = long; };
+template<class T> using pt = typename P<kind<T>::value>::t;
+template<class T> int ef() { return sizeof(pt<T>); }
+
+// the TRUE arm of a partial specialisation
+template<bool B, class T, class F> struct tcond { using type = T; };
+template<class T, class F> struct tcond<true, T, F> { using type = F; };
+template<class D> struct big { static constexpr bool value = sizeof(D) > 4; };
+template<class T> using bt = typename tcond<big<T>::value, char, T>::type;
+template<class T> int tf() { return sizeof(bt<T>); }
+
+// a member read through another member
+template<int N> struct M { using t = char; };
+template<> struct M<1> { using t = long; };
+template<class T> struct one { static constexpr int value = 1; };
+template<class T> struct via { static constexpr int value = one<T>::value; };
+template<class T> using mt = typename M<via<T>::value>::t;
+template<class T> int vf() { return sizeof(mt<T>); }
+
+// same-named traits in two namespaces: the pinned one is read
+namespace na { template<class T> struct tr { static constexpr bool value = true; }; }
+namespace nb {
+template<class T> struct tr { static constexpr bool value = false; };
+template<bool B> struct Q { using t = char; };
+template<> struct Q<false> { using t = long; };
+template<class T> using qt = typename Q<tr<T>::value>::t;
+template<class T> int qf() { return sizeof(qt<T>); }
+}
+
+// controls: the PRIMARY is right
+template<int N> struct R { using t = char; };
+template<> struct R<5> { using t = long; };
+template<class T> struct szof { static constexpr int value = sizeof(T); };
+template<class T> using rt = typename R<szof<T>::value>::t;
+template<class T> int rf() { return sizeof(rt<T>); }
+
+// #2171 round 2 — the pick's evaluation is #2058's: it reads no head the
+// fold's own pick would not read. A member class template named THROUGH
+// a class-template instance (`O<U>::template tr<T>`) has no pin after
+// substitution; beside a namespace-scope `tr` declared first (ra), or
+// with the outer class explicitly specialised with its own `tr` (rg2),
+// or reached through a base class (rg5), reading the first `tr` guessed
+// `true` and selected `K<true>` (round 1: 77 / 79 / 80). The primary is
+// right in all of them.
+namespace ra {
+template<bool B> struct K { using t = char; };
+template<> struct K<true> { using t = long; };
+namespace a { template<class T> struct tr { static constexpr bool value = true; }; }
+template<class U> struct O { template<class T> struct tr { static constexpr bool value = false; }; };
+template<class U, class T> using kt = typename K<O<U>::template tr<T>::value>::t;
+template<class U, class T> int f() { return sizeof(kt<U, T>); }
+template<class U, class T> struct H { int g() { kt<U, T> x{}; return sizeof(x); } };
+}
+namespace rg2 {
+template<bool B> struct K { using t = char; };
+template<> struct K<true> { using t = long; };
+template<class U> struct O { template<class T> struct tr { static constexpr bool value = true; }; };
+template<> struct O<int> { template<class T> struct tr { static constexpr bool value = false; }; };
+template<class U, class T> using kt = typename K<O<U>::template tr<T>::value>::t;
+template<class U, class T> int f() { return sizeof(kt<U, T>); }
+}
+namespace rg5 {
+template<bool B> struct K { using t = char; };
+template<> struct K<true> { using t = long; };
+namespace a { template<class T> struct tr { static constexpr bool value = true; }; }
+template<class U> struct O { template<class T> struct tr { static constexpr bool value = false; }; };
+struct D : O<int> {};
+template<class X, class T> using kt = typename K<X::template tr<T>::value>::t;
+template<class X, class T> int f() { return sizeof(kt<X, T>); }
+}
+// ONE class, ONE identity: the class the pick chooses (`K<0>`) is the
+// class the key names — `kt<long, int>::count` is `K<0>::count`, not a
+// decoy instance keyed `K<narrow<long int, int>::value>` with its own
+// static (prefix 82 — the pick read the primary; round 1 83).
+// (At namespace scope: the same program inside a namespace is loud on
+// every binary — a separate gap.)
+template<int N> struct DK { static int count; using t = char; };
+template<int N> int DK<N>::count = 0;
+template<> struct DK<0> { static int count; using t = long; };
+int DK<0>::count = 0;
+template<class A, class B> using dkt = DK<narrow<A, B>::value>;
+template<class A, class B> int dbump() { dkt<A, B>::count += 1; return sizeof(typename dkt<A, B>::t); }
+// A 100-level chain: the evaluation continues past the #480 depth
+// bound when the cut only left a slot unfolded (prefix 84).
+namespace rch {
+template<int N> struct L { static constexpr int v = L<N - 1>::v; };
+template<> struct L<0> { static constexpr int v = 0; };
+template<int N> struct K { using t = char; };
+template<> struct K<0> { using t = long; };
+template<class T> using kt = typename K<L<sizeof(T) + 92>::v>::t;
+template<class T> int f() { return sizeof(kt<T>); }
+}
+
+int main() {
+    if (f3<int, long>() != 8) return 50;
+    if (f3<long, int>() != 16) return 51;
+    if (loc<int, long>() != 8) return 52;
+    if (loc<long, int>() != 16) return 53;
+    if (sizeof(ret<int, long>()) != 8) return 54;
+    if (sizeof(ret<long, int>()) != 16) return 55;
+    H<int, long> h;
+    if (h.sz() != 8) return 56;
+    if (H<int, long>::k != 8) return 57;
+    H<long, int> g;
+    if (g.sz() != 16) return 58;
+    if (two<long, long>() != 8) return 59;
+    if (two<long, int>() != 16) return 60;
+    if (!is_t<int, long>()) return 61;
+    if (is_t<long, int>()) return 62;
+    if (ctor<int>(5L) != 1) return 63;
+    if (kf<long, int>() != 8) return 64;
+    if (kf<int, long>() != 1) return 65;
+    KC<long, int> kc;
+    if (kc.g() != 8) return 66;
+    if (ef<long>() != 8) return 67;
+    if (ef<int>() != 1) return 68;
+    if (tf<long>() != 8) return 69;
+    if (tf<int>() != 1) return 70;
+    if (vf<int>() != 8) return 71;
+    if (nb::qf<int>() != 8) return 72;
+    if (rf<int>() != 1) return 73;
+    if (rf<char>() != 1) return 74;
+    if (sizeof(fp_t<int, 0, long>) != 8) return 75;
+    if (sizeof(fp_t<long, 0, int>) != 16) return 76;
+    if (ra::f<int, int>() != 1) return 77;
+    ra::H<int, long> rh;
+    if (rh.g() != 1) return 78;
+    if (rg2::f<int, int>() != 1) return 79;
+    if (rg5::f<rg5::D, int>() != 1) return 80;
+    if (rg5::f<rg5::O<long>, int>() != 1) return 81;
+    if (dbump<long, int>() != 8) return 82;
+    if (DK<0>::count != 1) return 83;
+    if (rch::f<long>() != 8) return 84;
+    return 42;
+}

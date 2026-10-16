@@ -591,6 +591,10 @@ struct TargetMaps {
     // pick never decides on a value its nested pick only guessed.
     mutable int evaluating_pick_args = 0;
     mutable long untrusted_reads = 0;
+    // #2171 — every pick ANSWERED on a cut (`pre_2058_pick` for a
+    // `Settled::Cut` request): whatever an enclosing evaluation computed
+    // after one rests on that answer, so it may not be continued.
+    mutable long cut_picks = 0;
     // Optional SymbolTable handle used by the value-alias fold to
     // call `select_specialization`. Null disables the spec-picker
     // step — the fold then collapses through the primary template
@@ -1079,6 +1083,7 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
 void rewrite(Node& n, const TargetMaps& maps, int inline_depth,
              const std::string& ns_prefix);
 constexpr int kMaxInlineDepth = 64;   // #480 — see `rewrite`
+constexpr int kMaxEvalRounds = 32;    // #2171 — see `pick_specialization_for_fold`
 enum class FoldSpecPick { Primary, Spec, Undecided };
 
 // #2058 (round 2, F2) — a structural fingerprint of one pick request:
@@ -1120,6 +1125,59 @@ std::string pick_fingerprint(const Node& primary_tdecl,
     out += '>';
     return out;
 }
+// #2058 / #2171 — THE evaluation of a pick's argument copies (`holder`,
+// a TemplateArgList owned by the caller): intrinsics, this pass,
+// intrinsics again for what the member folds exposed, the constant
+// folder — INSIDE the pick-argument context (`evaluating_pick_args`:
+// an unpinned head naming several templates is not read but counted in
+// `untrusted_reads`), at the caller's #480 depth. The caller reads the
+// counters (`untrusted_reads`, `bound_cuts`, `cut_picks`) around it.
+void evaluate_arg_copies(
+        const TargetMaps& maps, Node& holder, int depth,
+        const std::function<bool(const std::vector<const Node*>&)>&
+            not_yet_a_value) {
+    // #2171 — the OUTERMOST evaluation continues from where a cut
+    // stopped it, as the pipeline's repeated passes continue a WRITTEN
+    // argument's fold in the live tree (`K<L<100>::v>::t` written in
+    // `main` folds over several passes; the same argument substituted
+    // out of an alias template at key / lowering time has only this
+    // evaluation). Only a cut that LEFT a slot unfolded is continued:
+    // once a pick inside was answered on a cut (`cut_picks`) or a head
+    // was not read (`untrusted_reads`), what the copy holds rests on
+    // that answer and the caller's cut answer stands. Each round is
+    // bounded like the first (the #480 depth, the slot retry cap), so
+    // the cost stays linear in the chain; at most `kMaxEvalRounds`.
+    const bool outermost = maps.evaluating_pick_args == 0;
+    const long untrusted_before = maps.untrusted_reads;
+    const long cut_picks_before = maps.cut_picks;
+    std::string round_signature;
+    for (int round = 0;; ++round) {
+        const long round_cuts = maps.bound_cuts;
+        ++maps.evaluating_pick_args;   // #2058 (round 4, G1)
+        fold_intrinsics(holder, *maps.st);
+        rewrite(holder, maps, depth + 1, std::string());
+        maps.cur_inline_depth = depth;
+        fold_intrinsics(holder, *maps.st);
+        fold_template_arg_constants(holder);
+        --maps.evaluating_pick_args;
+        if (!outermost || round + 1 >= kMaxEvalRounds
+            || maps.bound_cuts == round_cuts
+            || maps.cut_picks != cut_picks_before
+            || maps.untrusted_reads != untrusted_before) {
+            break;
+        }
+        std::vector<const Node*> so_far;
+        std::string sig;
+        for (const auto& c : holder.children) {
+            so_far.push_back(c.get());
+            if (c) append_pick_fingerprint(*c, sig);
+            sig += ';';
+        }
+        if (!not_yet_a_value(so_far) || sig == round_signature) break;
+        round_signature = std::move(sig);
+    }
+}
+
 FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                                           const Node& primary_tdecl,
                                           const Node& args,
@@ -1174,6 +1232,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         switch (sit->second) {
         case TargetMaps::Settled::Cut:
             ++maps.bound_cuts;
+            ++maps.cut_picks;
             return pre_2058_pick(requested);
         case TargetMaps::Settled::Untrusted:   // #2058 (round 4, G1)
             ++maps.untrusted_reads;
@@ -1191,6 +1250,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     if (depth + 1 >= kMaxInlineDepth) {
         maps.settled_picks[fingerprint] = TargetMaps::Settled::Cut;
         ++maps.bound_cuts;
+        ++maps.cut_picks;
         return pre_2058_pick(requested);
     }
     Node holder;
@@ -1204,13 +1264,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     maps.settled_picks[fingerprint] = TargetMaps::Settled::InProgress;
     const long cuts_before = maps.bound_cuts;
     const long untrusted_before = maps.untrusted_reads;
-    ++maps.evaluating_pick_args;   // #2058 (round 4, G1)
-    fold_intrinsics(holder, *maps.st);
-    rewrite(holder, maps, depth + 1, std::string());
-    maps.cur_inline_depth = depth;
-    fold_intrinsics(holder, *maps.st);
-    fold_template_arg_constants(holder);
-    --maps.evaluating_pick_args;
+    evaluate_arg_copies(maps, holder, depth, not_yet_a_value);
     // #2058 (round 4, G1) — the evaluation met a head it could not
     // read: whatever it computed rests on a guess, so the pick is the
     // pre-#2058 one (the prefix's), never a Spec or "undecided" chosen
@@ -1236,6 +1290,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     if (undecided && maps.bound_cuts != cuts_before) {
         maps.settled_picks[fingerprint] = TargetMaps::Settled::Cut;
         ++maps.bound_cuts;
+        ++maps.cut_picks;
         return pre_2058_pick(requested);
     }
     maps.settled_picks[fingerprint] = undecided
@@ -3160,6 +3215,9 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
 }  // namespace
 
 void fold_variable_templates(Node& root, SymbolTable* st) {
+    // #2171 — this pass evaluates its own picks (#2058):
+    // `pick_specialization_evaluating_args` stays off inside it.
+    NttpArgEvaluationGuard own_evaluation;
     TargetMaps maps;
     maps.st = st;
     collect_type_aliases(root, maps);
@@ -3187,15 +3245,15 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     rewrite(root, maps);
 }
 
-void fold_variable_templates_in(Node& subtree,
-                                 const std::vector<const Node*>& decl_sources,
-                                 SymbolTable* st) {
-    TargetMaps maps;
-    maps.st = st;
-    // Same two-phase collection as above (aliases first — the class-
-    // template classifier peels `: true_type` bases through them),
-    // but over the caller-supplied declarations rather than over the
-    // tree being rewritten.
+namespace {
+// The maps of `fold_variable_templates_in` (#371), over declarations
+// that are not the tree being rewritten. False: nothing to fold.
+bool collect_maps_from(const std::vector<const Node*>& decl_sources,
+                       TargetMaps& maps) {
+    // Same two-phase collection as `fold_variable_templates` (aliases
+    // first — the class-template classifier peels `: true_type` bases
+    // through them), but over the caller-supplied declarations rather
+    // than over the tree being rewritten.
     for (const Node* src : decl_sources) {
         if (src) collect_type_aliases(*src, maps);
     }
@@ -3209,15 +3267,244 @@ void fold_variable_templates_in(Node& subtree,
         }
         if (!changed) break;
     }
-    if (maps.var_templates.empty()
-        && maps.value_alias_classes.empty()
-        && maps.type_alias_classes.empty()
-        && maps.alias_templates.empty()
-        && maps.class_templates.empty()) {
-        return;
-    }
+    return !(maps.var_templates.empty()
+             && maps.value_alias_classes.empty()
+             && maps.type_alias_classes.empty()
+             && maps.alias_templates.empty()
+             && maps.class_templates.empty());
+}
+}  // namespace
+
+void fold_variable_templates_in(Node& subtree,
+                                 const std::vector<const Node*>& decl_sources,
+                                 SymbolTable* st) {
+    NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
+    TargetMaps maps;
+    maps.st = st;
+    if (!collect_maps_from(decl_sources, maps)) return;
     convert_bool_int_nttp_args_in(subtree);   // #2058 N1 — see above
     rewrite(subtree, maps);
+}
+
+namespace {
+// #2171 — one answer per request per TU (`pick_fingerprint`: the
+// primary and every argument structurally, pins included). `spec` null:
+// the evaluate-first pick answered no specialisation. `storage` owns
+// what the bindings borrow (the evaluated copies), for the TU.
+struct EvaluatedPick {
+    Declaration* spec = nullptr;
+    SubstitutionMap spec_mapping;
+    SubstitutionPackMap spec_pack_mapping;
+    std::vector<NodePtr> storage;
+};
+std::unordered_map<std::string, EvaluatedPick>& evaluate_first_memo() {
+    static std::unordered_map<std::string, EvaluatedPick> memo;
+    return memo;
+}
+}  // namespace
+
+namespace {
+std::unordered_map<std::string, std::vector<NodePtr>>&
+evaluated_key_args_memo();
+}  // namespace
+
+void reset_evaluate_first_pick_memo() {
+    evaluate_first_memo().clear();
+    evaluated_key_args_memo().clear();
+}
+
+bool pick_specialization_evaluating_args(
+        SymbolTable& st, const Declaration& primary,
+        const std::vector<const Node*>& requested, SpecMatch& out) {
+    if (nttp_arg_evaluation_suppressed()) return false;
+    const Node* tdecl = primary.template_decl_node;
+    if (!tdecl || tdecl->kind != NodeKind::TemplateDecl
+        || tdecl->children.empty() || !tdecl->children[0]
+        || tdecl->children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    const InstanceRegistry* reg = st.instance_registry();
+    const Node* tu_root = reg ? reg->root_ast() : nullptr;
+    if (!tu_root) return false;   // before `instantiate_all`
+    const Node& params = *tdecl->children[0];
+    bool wants = false;
+    for (std::size_t i = 0; i < requested.size() && !wants; ++i) {
+        if (!requested[i]) return false;
+        wants = nttp_arg_wants_evaluation(*requested[i], params, i);
+    }
+    if (!wants) return false;
+    // An evaluation never starts another one; the pick below runs this
+    // pass's own evaluate-first.
+    NttpArgEvaluationGuard no_reentry;
+    std::string key =
+        std::to_string(reinterpret_cast<std::uintptr_t>(tu_root));
+    key += '|';
+    key += pick_fingerprint(*tdecl, requested);
+    auto& memo = evaluate_first_memo();
+    auto it = memo.find(key);
+    if (it == memo.end()) {
+        EvaluatedPick ep;
+        TargetMaps maps;
+        maps.st = &st;
+        if (collect_maps_from({tu_root}, maps)) {
+            Node holder;
+            holder.kind = NodeKind::TemplateArgList;
+            for (const Node* r : requested) {
+                holder.children.push_back(deep_copy(*r));
+            }
+            convert_bool_int_nttp_args_in(holder);   // #2058 N1
+            SpecMatch m;
+            std::vector<NodePtr> pad;
+            if (pick_specialization_for_fold(maps, *tdecl, holder, m, pad)
+                    == FoldSpecPick::Spec
+                && m.spec) {
+                ep.spec = m.spec;
+                ep.spec_mapping = std::move(m.spec_mapping);
+                ep.spec_pack_mapping = std::move(m.spec_pack_mapping);
+                for (auto& c : holder.children) {
+                    ep.storage.push_back(std::move(c));
+                }
+                for (auto& c : pad) ep.storage.push_back(std::move(c));
+                for (auto& c : m.mapping_storage) {
+                    ep.storage.push_back(std::move(c));
+                }
+            }
+        }
+        it = memo.emplace(std::move(key), std::move(ep)).first;
+    }
+    if (!it->second.spec) return false;
+    out.spec = it->second.spec;
+    out.spec_mapping = it->second.spec_mapping;
+    out.spec_pack_mapping = it->second.spec_pack_mapping;
+    return true;
+}
+
+namespace {
+// #2171 — the values `evaluate_nttp_args_for_key_in` found for one
+// class template-id's arguments (`pick_fingerprint`), per TU: one entry
+// per argument, null where the argument is kept as written.
+std::unordered_map<std::string, std::vector<NodePtr>>&
+evaluated_key_args_memo() {
+    static std::unordered_map<std::string, std::vector<NodePtr>> memo;
+    return memo;
+}
+
+// The class template a TemplateId's head is pinned to (never an alias
+// template — that is reduced, not keyed — nor a function template).
+const Node* class_template_decl_of(const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return nullptr;
+    }
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty()
+        && head.children.back()) {
+        d = head.children.back()->resolved_decl;
+    }
+    if (!d || d->kind != DeclKind::Type || !d->ast_node
+        || d->ast_node->kind == NodeKind::UsingAliasDecl) {
+        return nullptr;
+    }
+    const Node* td = d->template_decl_node;
+    if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
+        || !td->children[0]
+        || td->children[0]->kind != NodeKind::TemplateParamList) {
+        return nullptr;
+    }
+    return td;
+}
+
+bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
+                                const Node& tu_root) {
+    const Node* tdecl = class_template_decl_of(tid);
+    if (!tdecl) return false;
+    const Node& params = *tdecl->children[0];
+    Node& args = *tid.children[1];
+    bool wants = false;
+    for (std::size_t i = 0; i < args.children.size() && !wants; ++i) {
+        if (!args.children[i]) return false;
+        wants = nttp_arg_wants_evaluation(*args.children[i], params, i);
+    }
+    if (!wants) return false;
+    std::vector<const Node*> requested;
+    for (const auto& c : args.children) requested.push_back(c.get());
+    std::string key =
+        std::to_string(reinterpret_cast<std::uintptr_t>(&tu_root));
+    key += '|';
+    key += pick_fingerprint(*tdecl, requested);
+    auto& memo = evaluated_key_args_memo();
+    auto it = memo.find(key);
+    if (it == memo.end()) {
+        std::vector<NodePtr> values(requested.size());
+        TargetMaps maps;
+        maps.st = &st;
+        if (collect_maps_from({&tu_root}, maps)) {
+            Node holder;
+            holder.kind = NodeKind::TemplateArgList;
+            for (const Node* r : requested) {
+                holder.children.push_back(deep_copy(*r));
+            }
+            convert_bool_int_nttp_args_in(holder);   // #2058 N1
+            const long untrusted_before = maps.untrusted_reads;
+            const long cut_picks_before = maps.cut_picks;
+            evaluate_arg_copies(
+                maps, holder, 0,
+                [&](const std::vector<const Node*>& req) {
+                    return nttp_arg_not_yet_a_value(
+                        *tdecl, req,
+                        [&](const Node& x) {
+                            return arg_has_pending_fold(x, maps);
+                        });
+                });
+            // The pick's trust rule: a value computed on an unread head
+            // or after a pick answered on a cut is a guess — no value.
+            if (maps.untrusted_reads == untrusted_before
+                && maps.cut_picks == cut_picks_before
+                && holder.children.size() == requested.size()) {
+                for (std::size_t i = 0; i < requested.size(); ++i) {
+                    if (holder.children[i]
+                        && nttp_arg_wants_evaluation(*requested[i], params, i)
+                        && is_template_arg_literal(*holder.children[i])) {
+                        values[i] = std::move(holder.children[i]);
+                    }
+                }
+            }
+        }
+        it = memo.emplace(std::move(key), std::move(values)).first;
+    }
+    bool changed = false;
+    for (std::size_t i = 0; i < it->second.size(); ++i) {
+        if (!it->second[i]) continue;
+        args.children[i] = deep_copy(*it->second[i]);
+        changed = true;
+    }
+    if (changed) convert_bool_int_nttp_args_in(tid);
+    return changed;
+}
+
+void evaluate_nttp_args_for_key_walk(Node& n, SymbolTable& st,
+                                     const Node& tu_root, bool& changed) {
+    for (auto& c : n.children) {
+        if (c) evaluate_nttp_args_for_key_walk(*c, st, tu_root, changed);
+    }
+    if (n.kind == NodeKind::TemplateId
+        && evaluate_nttp_args_for_key(n, st, tu_root)) {
+        changed = true;
+    }
+}
+}  // namespace
+
+bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st) {
+    if (nttp_arg_evaluation_suppressed()) return false;
+    const InstanceRegistry* reg = st.instance_registry();
+    const Node* tu_root = reg ? reg->root_ast() : nullptr;
+    if (!tu_root) return false;   // before `instantiate_all`
+    NttpArgEvaluationGuard no_reentry;
+    bool changed = false;
+    evaluate_nttp_args_for_key_walk(n, st, *tu_root, changed);
+    return changed;
 }
 
 }  // namespace semantics
