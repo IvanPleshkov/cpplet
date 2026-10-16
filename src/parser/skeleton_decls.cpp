@@ -22,7 +22,7 @@ namespace func_decl_logic          { struct Match { NodePtr node; std::size_t co
 // with-declarator form (`struct { int x; } s;`) folds only the class and
 // hands the type name back for the declarator (#566). Keep this layout
 // identical to the definition in rules/class_decl.cpp.
-namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); std::optional<Match> try_match_before_compose(Node& p, std::size_t i); }
 namespace ctor_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace ctor_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace namespace_decl_logic     { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
@@ -31,7 +31,7 @@ namespace linkage_spec_logic       { struct Match { NodePtr node; std::size_t co
 // enum-specifier-with-declarator form (#584), same design as
 // class_decl_logic (#566). Keep the layout identical to the definition
 // in rules/enum_decl.cpp.
-namespace enum_decl_logic          { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace enum_decl_logic          { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); std::optional<Match> try_match_before_compose(Node& p, std::size_t i); }
 namespace template_param_list_logic {
     struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; };
     std::optional<Match> try_match(Node& p, std::size_t i);
@@ -108,6 +108,59 @@ const TypeLedDeclRules& type_led_decl_rules() {
 // specific first: func-def has a Block at the end, func-decl has
 // a `;`, so we try func-def first — its try_match returns nullopt
 // for the decl shape.
+// #2173 — split every class- / enum-specifier that carries a declarator
+// (`struct Q { … } qs[2], *p;`, `enum E { A } es[2];`) into the
+// specifier and a type name in front of the declarators, at every scope
+// a class can be defined in, BEFORE this scope's compose pass. Two
+// reasons, one rule:
+//   * a Block has no skeleton decl pass, and in the main fixpoint
+//     `class-decl` / `enum-decl` rank far below the expression rules —
+//     `subscript-expr` folded `qs[2]`, `unary-prefix` `*p`, the
+//     specifier then saw no identifier after its `}` and the whole local
+//     declaration stayed loose tokens ("use of undeclared identifier");
+//   * at ANY scope a ptr-operator declarator (`} *p;`, `} &r = x;`) needs
+//     the type name present while pointer-type / reference-type run, and
+//     those run only in the compose pass (spike_rules.cpp
+//     `skeleton_only`) — the decl pass below comes too late for them.
+// After the split the scope holds `ClassDecl, Q, <declarators> ;`, the
+// same shape the written `struct Q { … }; Q qs[2], *p;` produces, and
+// the existing var-decl / multi-decl / typedef-decl fold it. A shape the
+// before-compose matcher cannot read (a base-clause or an enumerator
+// value still raw, a template-id or qualified head) answers nullopt and
+// keeps today's path.
+void split_specifiers_with_declarators(Node& parent) {
+    for (std::size_t i = 0; i < parent.children.size(); ++i) {
+        const Node* c = parent.children[i].get();
+        if (!c || c->kind != NodeKind::TokenKw) continue;
+        const bool class_key = c->keyword_id == KeywordId::Class
+            || c->keyword_id == KeywordId::Struct
+            || c->keyword_id == KeywordId::Union;
+        if (class_key) {
+            // `enum class E { … }` / `enum struct E { … }` — the key
+            // belongs to the enum-specifier, never a class head.
+            const Node* prev = (i > 0) ? peek(parent, i, -1) : nullptr;
+            if (is_kw(prev, KeywordId::Enum)) continue;
+            if (auto m = class_decl_logic::try_match_before_compose(parent, i)) {
+                const std::size_t consumed = m->consumed;
+                NodePtr trailing = std::move(m->trailing);
+                std::vector<NodePtr> lead = std::move(m->trailing_lead);
+                commit_match(parent, i, *m, "class_decl_logic");
+                commit_trailing_seq(parent, i, consumed, std::move(lead),
+                                    std::move(trailing));
+            }
+        } else if (c->keyword_id == KeywordId::Enum) {
+            if (auto m = enum_decl_logic::try_match_before_compose(parent, i)) {
+                const std::size_t consumed = m->consumed;
+                NodePtr trailing = std::move(m->trailing);
+                std::vector<NodePtr> lead = std::move(m->trailing_lead);
+                commit_match(parent, i, *m, "enum_decl_logic");
+                commit_trailing_seq(parent, i, consumed, std::move(lead),
+                                    std::move(trailing));
+            }
+        }
+    }
+}
+
 bool try_decl_at(Node& parent, std::size_t i) {
     const Node* first = parent.children[i].get();
     if (!first) return false;

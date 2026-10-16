@@ -147,9 +147,46 @@ bool starts_declarator(const Node* n) {
     return is_assign_declarator(n) || is_call_declarator(n);
 }
 
+// #2173 — the declarator a class-specifier hands its type to, read
+// BEFORE the skeleton's compose pass at that scope (`try_match_
+// before_compose`): nothing is folded yet, so besides an identifier a
+// ptr-operator ([dcl.decl]/4: `*`, `&`, `&&`) starts one — the type
+// NameRef spliced in front of it is then composed into a PointerType /
+// ReferenceType by the same composers as a written `Q *p;`, which is
+// exactly what the after-compose path above cannot offer.
+bool starts_declarator_before_compose(const Node* n) {
+    if (!n) return false;
+    if (n->kind == NodeKind::NameRef || n->kind == NodeKind::TokenId) {
+        return true;
+    }
+    return is_punct(n, PunctuatorId::Star)
+        || is_punct(n, PunctuatorId::Amp)
+        || is_punct(n, PunctuatorId::LogicalAnd);
+}
+
 }  // namespace
 
+std::optional<Match> try_match_impl(Node& p, std::size_t i,
+                                    bool before_compose);
+
 std::optional<Match> try_match(Node& p, std::size_t i) {
+    return try_match_impl(p, i, /*before_compose=*/false);
+}
+
+// #2173 — the class-specifier-WITH-DECLARATOR form only, split before
+// the skeleton's compose pass at ANY scope a class can be defined in
+// (Root / NamespaceBody / ClassBody / Block). In a Block nothing else
+// folds a declaration before the main fixpoint, where `class-decl`
+// sits near the end of the priority list: `subscript-expr` ate
+// `} qs[2];` as an expression, `unary-prefix` `} *p;`, and the whole
+// declaration stayed loose tokens. Plain definitions / forward
+// declarations are left to the existing paths (nullopt here).
+std::optional<Match> try_match_before_compose(Node& p, std::size_t i) {
+    return try_match_impl(p, i, /*before_compose=*/true);
+}
+
+std::optional<Match> try_match_impl(Node& p, std::size_t i,
+                                    bool before_compose) {
     const Node* k = peek(p, i);
     if (!k || k->kind != NodeKind::TokenKw) return std::nullopt;
     if (k->keyword_id != KeywordId::Class
@@ -193,7 +230,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     // a declaration ([dcl.type.elab]/1 — an elaborated-type-specifier
     // with a nested-name-specifier cannot introduce a name), so leaving
     // it unfolded keeps this rule one-sided about the shape it accepts.
-    if (name_idx != SIZE_MAX && !qualified_head) {
+    if (name_idx != SIZE_MAX && !qualified_head && !before_compose) {
         const Node* maybe_semi = p.children[body_idx].get();
         if (is_punct(maybe_semi, PunctuatorId::Semicolon)) {
             auto rep = fresh(NodeKind::ClassDecl, *k, *maybe_semi);
@@ -243,8 +280,11 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                           || p.children[name_idx]->kind == NodeKind::NameRef;
     const bool plain_definition = is_punct(s, PunctuatorId::Semicolon);
     const bool declarator_form =
-        !plain_definition && named_ok && starts_declarator(s);
+        !plain_definition && named_ok
+        && (before_compose ? starts_declarator_before_compose(s)
+                           : starts_declarator(s));
     if (!plain_definition && !declarator_form) return std::nullopt;
+    if (before_compose && !declarator_form) return std::nullopt;
 
     if (declarator_form && is_assign_declarator(s)) {
         // Unfold the pre-folded `s = Init` back into raw `s`, `=`,

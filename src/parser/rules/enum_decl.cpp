@@ -118,6 +118,19 @@ bool starts_declarator(const Node* n) {
     }
     return is_assign_declarator(n);
 }
+
+// #2173 — class-decl's twin (rules/class_decl.cpp
+// `starts_declarator_before_compose`): read before the skeleton's
+// compose pass, a ptr-operator also starts a declarator.
+bool starts_declarator_before_compose(const Node* n) {
+    if (!n) return false;
+    if (n->kind == NodeKind::NameRef || n->kind == NodeKind::TokenId) {
+        return true;
+    }
+    return is_punct(n, PunctuatorId::Star)
+        || is_punct(n, PunctuatorId::Amp)
+        || is_punct(n, PunctuatorId::LogicalAnd);
+}
 }  // namespace
 
 namespace {
@@ -169,7 +182,22 @@ bool scan_enumerator(const ChildList& bc, std::size_t j, EnumeratorShape& out) {
 }
 }  // namespace
 
+std::optional<Match> try_match_impl(Node& p, std::size_t i,
+                                    bool before_compose);
+
 std::optional<Match> try_match(Node& p, std::size_t i) {
+    return try_match_impl(p, i, /*before_compose=*/false);
+}
+
+// #2173 — the enum-specifier-WITH-DECLARATOR form only, split before the
+// skeleton's compose pass at every scope (see class_decl_logic::
+// try_match_before_compose for why a Block needs it).
+std::optional<Match> try_match_before_compose(Node& p, std::size_t i) {
+    return try_match_impl(p, i, /*before_compose=*/true);
+}
+
+std::optional<Match> try_match_impl(Node& p, std::size_t i,
+                                    bool before_compose) {
     const Node* k = peek(p, i);
     if (!is_kw(k, KeywordId::Enum)) return std::nullopt;
     // Refuse `using enum Name;` — that's a using-enum-declaration
@@ -201,6 +229,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     }
     // Forward-declaration form: no body, just `;`.
     if (is_punct(peek(p, cur), PunctuatorId::Semicolon)) {
+        if (before_compose) return std::nullopt;
         if (name_idx == SIZE_MAX) return std::nullopt;
         auto rep = fresh(NodeKind::EnumDecl, *k, *peek(p, cur));
         if (scoped) rep->keyword_id = KeywordId::Class;
@@ -218,8 +247,12 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     // #584 — enum-specifier with a declarator: fold the specifier only
     // and hand the type name back as `trailing` (see the file header).
     const bool declarator_form =
-        !plain_definition && starts_declarator(term);
-    if (!plain_definition && !declarator_form) return std::nullopt;
+        !plain_definition
+        && (before_compose ? starts_declarator_before_compose(term)
+                           : starts_declarator(term));
+    if (!declarator_form && (before_compose || !plain_definition)) {
+        return std::nullopt;
+    }
     // The declarator run must reach a `;` among this parent's
     // children — otherwise decline and leave everything unfolded.
     std::size_t decl_end = SIZE_MAX;

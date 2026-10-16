@@ -1,0 +1,107 @@
+// #2173 — a BLOCK-scope class / union / enum definition followed by a
+// declarator that is not a bare identifier never folded: in a Block the
+// specifier was split off only by the main-fixpoint `class-decl` /
+// `enum-decl` rules, which rank below the expression rules, so
+// `subscript-expr` ate `} qs[2];` and `unary-prefix` `} *p;` first and
+// the whole declaration stayed loose tokens ("use of undeclared
+// identifier 'Q'"). The ptr-operator forms (`} *p;`, `} &r = x;`)
+// failed at NAMESPACE scope too: the type name came back after the
+// skeleton's compose pass, the only place pointer-/reference-type run.
+// The prefix exits 1 (undeclared identifiers); clang 42.
+struct B { int w; };
+
+struct N1 { int v; } n1s[2], *n1p;          // namespace scope, for contrast
+static struct N2 { int v; } n2s[2];
+enum NE { NA, NB } *nep;
+
+int main() {
+    struct Q { int v; } qs[2];
+    qs[1].v = 7;
+    if (qs[1].v != 7) return 50;
+
+    struct P { int v; } *p;
+    P pv; pv.v = 8; p = &pv;
+    if (p->v != 8) return 51;
+
+    struct PA { int v; } *pas[3];
+    PA pa; pa.v = 9; pas[2] = &pa;
+    if (pas[2]->v != 9) return 52;
+
+    struct R { int v; } other, &r = other;
+    r.v = 10;
+    if (other.v != 10) return 53;
+
+    struct M { int v; } a, b[2], *c;
+    a.v = 40; b[1].v = 2; c = &a;
+    if (c->v + b[1].v != 42) return 54;
+
+    struct I { int v; } is[2] = {{1}, {41}};
+    if (is[0].v + is[1].v != 42) return 55;
+
+    struct BR { int v; } br{11}, eq = {12};
+    if (br.v != 11 || eq.v != 12) return 56;
+
+    const struct C { int v; } cq{13}, cqs[2] = {{1}, {14}};
+    if (cq.v != 13 || cqs[1].v != 14) return 57;
+
+    static struct S { int v; } ss[2];
+    ss[1].v = 15;
+    if (ss[1].v != 15) return 58;
+
+    union U { int v; char ch; } us[2];
+    us[1].v = 16;
+    if (us[1].v != 16) return 59;
+
+    enum E { EA, EB } es[2], *ep;
+    es[1] = EB; ep = &es[1];
+    if (*ep != EB) return 60;
+
+    enum class F { A, B } fs[2];
+    fs[1] = F::B;
+    if (fs[1] != F::B) return 61;
+
+    struct { int v; } anon[2];
+    anon[1].v = 17;
+    if (anon[1].v != 17) return 62;
+
+    struct G { int v; } grid[2][3];
+    grid[1][2].v = 18;
+    if (grid[1][2].v != 18) return 63;
+
+    struct Z { int v; } *zp = nullptr;
+    if (zp != nullptr) return 64;
+
+    typedef struct T { int v; } TA[2];
+    TA ta; ta[1].v = 19;
+    if (ta[1].v != 19) return 65;
+
+    struct D : B { int v; } ds[2];
+    ds[1].v = 20; ds[1].w = 22;
+    if (ds[1].v + ds[1].w != 42) return 66;
+
+    struct K { int k; explicit K(int x) : k(x) {} } k1(21), k2(21);
+    if (k1.k + k2.k != 42) return 67;
+
+    class CL { public: int v; } cls[2];
+    cls[1].v = 23;
+    if (cls[1].v != 23) return 68;
+
+    // The expression reading stays intact around the declarations.
+    int xs[3] = {1, 2, 3};
+    xs[2];
+    int i = 1;
+    xs[i] = 24;
+    { int z = 0; (void)z; }
+    xs[0];
+    if (xs[1] != 24) return 69;
+
+    // Namespace-scope twins.
+    n1s[1].v = 25; n1p = &n1s[1];
+    if (n1p->v != 25) return 70;
+    n2s[0].v = 26;
+    if (n2s[0].v != 26) return 71;
+    NE ne = NB; nep = &ne;
+    if (*nep != NB) return 72;
+
+    return 42;
+}

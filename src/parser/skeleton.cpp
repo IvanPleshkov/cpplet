@@ -277,6 +277,16 @@ void walk_recursive(Node& parent) {
 
         // Step 2: canon leaves at this container level.
         compose_leaves_at_scope(parent);
+        // Step 2b (#2173): a class- / enum-specifier with a declarator
+        // is split into the specifier and a type name BEFORE the
+        // composers run, at every scope a class can be defined in —
+        // see split_specifiers_with_declarators (skeleton_decls.cpp).
+        if (parent.kind == NodeKind::Root
+            || parent.kind == NodeKind::NamespaceBody
+            || parent.kind == NodeKind::ClassBody
+            || parent.kind == NodeKind::Block) {
+            split_specifiers_with_declarators(parent);
+        }
         // Step 3: compose types. Composer rules' internal guards keep
         // them from mis-firing in expression contexts, so safe to run
         // at every container (Block, ParenGroup, ArgList, …) not just

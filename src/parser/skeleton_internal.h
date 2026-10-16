@@ -94,6 +94,9 @@ void compose_types_at_scope(Node& parent);
 // Returns true if a fold committed at position `i`.
 bool try_decl_at(Node& parent, std::size_t i);
 
+// #2173 — skeleton_decls.cpp; runs before compose_types_at_scope.
+void split_specifiers_with_declarators(Node& parent);
+
 // Like try_decl_at but inside a ClassBody — also attempts
 // ctor_def / ctor_decl rules on NameRef-leading shapes.
 bool try_class_member_at(Node& parent, std::size_t i);

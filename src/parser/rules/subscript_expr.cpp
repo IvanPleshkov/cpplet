@@ -57,6 +57,17 @@ public:
         // tombstone (#314) — see the same guard in func-call.
         const Node* left_of_sub = (i > 0) ? peek(p, i, -1) : nullptr;
         if (left_of_sub && is_type_kind(left_of_sub->kind)) return {};
+        // #2173 — a still-unfolded class-specifier's `}` to our left
+        // (a raw ClassBody sibling) means `Name [...]` is the first
+        // init-declarator of `struct D : B { … } ds[2];`, never an
+        // expression: [dcl.dcl]/1 — what follows a class-specifier up
+        // to the `;` is its init-declarator-list. The skeleton splits
+        // the specifier off before compose when it can read the head
+        // (skeleton_decls.cpp split_specifiers_with_declarators); a
+        // head it cannot read yet (a base-clause still raw) reaches
+        // class-decl in the main fixpoint, which ranks below us. Same
+        // defer as expr-stmt's for the `s ;` of `struct {…} s;`.
+        if (left_of_sub && left_of_sub->kind == NodeKind::ClassBody) return {};
         // #763 — an UNFOLDED `.` / `->` immediately left means our
         // callee is the right-hand side of an in-flight member access:
         // `h.back()->kid[0]` is `(h.back()->kid)[0]`, so member-access

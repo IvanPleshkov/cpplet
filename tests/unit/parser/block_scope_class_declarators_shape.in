@@ -1,0 +1,12 @@
+// #2173 — a block-scope class / enum definition followed by array,
+// pointer and reference declarators. The specifier must fold into a
+// ClassDecl / EnumDecl followed by ordinary VarDecls (ArrayType /
+// PointerType / ReferenceType), exactly as for the written
+// `struct Q { … }; Q qs[2];` — no SubscriptExpr / UnaryOp declarator
+// and no loose TokenKw / ClassBody left at statement position.
+int f() {
+    struct Q { int v; } qs[2], *p, &r = qs[0];
+    enum E { A, B } es[2];
+    struct D : Q { } ds[1];
+    return 0;
+}

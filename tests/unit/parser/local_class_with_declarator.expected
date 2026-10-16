@@ -27,9 +27,8 @@
       (VarDecl
         (NameRef G)
         (NameRef g)
-        (ParenGroup
-          (ArgList
-            (IntegerLit 1))))
+        (ParenExpr
+          (IntegerLit 1)))
       (ReturnStmt
         (MemberAccess .
           (NameRef g)
