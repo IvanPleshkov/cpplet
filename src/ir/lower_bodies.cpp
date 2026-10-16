@@ -1715,7 +1715,16 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (field_type && field_type->kind == TypeKind::Reference) {
             rhs = bind_ref(lower_expr(init_expr), field_type, init_expr);
         } else {
-            rhs = to_rvalue(lower_expr(init_expr));
+            // #2160 — a CLASS initialiser of a scalar member (`W(const
+            // S& s) : v(s)` with `S::operator long()`) is converted
+            // through its conversion function, by the one emitter every
+            // other scalar copy / direct initialisation uses. A
+            // mem-initializer is DIRECT-initialisation ([class.base.init]
+            // /7 → [dcl.init]/16), so an `explicit` one is a candidate.
+            // Before, the class object was stored into the scalar slot.
+            rhs = to_rvalue(apply_user_conversion(lower_expr(init_expr),
+                                                  field_type, init_expr,
+                                                  ConvInit::Direct));
         }
         if (!rhs) continue;
         // `*this` lvalue → field access.

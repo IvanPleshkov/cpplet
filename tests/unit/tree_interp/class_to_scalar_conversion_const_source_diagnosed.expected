@@ -1,0 +1,2 @@
+<unknown>:11:9: error: no viable conversion from a const 'S': conversion function 'operator long int' is not const-qualified
+<unknown>:12:5: error: no matching constructor for initialisation of 'X': none is viable, or several are equally good, and a class with a declared constructor is not an aggregate

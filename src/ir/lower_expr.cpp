@@ -1516,8 +1516,11 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // with `operator bool` handed the raw struct to the
             // interpreter's `to_bool`, which reads it as FALSE. Silent:
             // the wrong arm is a perfectly good value.
-            auto cond = contextual_to_bool(
-                to_rvalue(lower_expr(*n.children[0])), *n.children[0]);
+            // #2159 — through the one contextual conversion, so any
+            // conversion function (not only `operator bool`) applies.
+            auto cond = contextual_convert(
+                to_rvalue(lower_expr(*n.children[0])), BuiltinOperand::Bool,
+                "condition of `?:`", *n.children[0]);
             // Lower the arms without to_rvalue first so we can detect
             // the glvalue-glvalue shape ([expr.cond]/4-9) — when both
             // arms are lvalues of the same lowered type, the ternary

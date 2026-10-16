@@ -8,26 +8,36 @@
     (Field c (Int 32 signed))
     (Methods ~Base ~D))
   (Class C
-    (Methods ~C))
+    (Methods ~C operator T<int>))
   (Function main
     (Returns (Int 32 signed))
     (Local d (Struct D))
+    (Local __tmp_0 (Struct C))
     (Body
       (Block
         (Block
-          (VarDecl d)
-          (ExprStmt
-            (Assign
-              (FieldAccess Base.a
-                (FieldAccess D.Base
-                  (VarRef d)))
-              (Construct C)))
-          (ExprStmt
-            (Assign
-              (FieldAccess Base.b
-                (FieldAccess D.Base
-                  (VarRef d)))
-              (IntConst 5))))
+          (Block
+            (VarDecl d)
+            (ExprStmt
+              (Assign
+                (FieldAccess Base.a
+                  (FieldAccess D.Base
+                    (VarRef d)))
+                (Call operator T<int>
+                  (UnaryOp AddrOf
+                    (Materialize
+                      (Construct C))))))
+            (ExprStmt
+              (Assign
+                (FieldAccess Base.b
+                  (FieldAccess D.Base
+                    (VarRef d)))
+                (IntConst 5))))
+          (Cleanup
+            (ExprStmt
+              (Call ~C
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0))))))
         (Return
           (Ternary
             (BinaryOp Eq
@@ -63,4 +73,11 @@
     (Param this (Pointer (Struct C)))
     (Body
       (Block)))
+  (Function C::operator T<int>
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct C)))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
   (Entry main))

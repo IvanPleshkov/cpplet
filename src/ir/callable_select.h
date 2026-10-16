@@ -348,9 +348,50 @@ bool class_declares_ctor_template(const Class* cls);
 // the difference, and the `nullptr_t`-parameter arm needs it — `nullptr`
 // binds to a `nullptr_t` parameter by the identity conversion, a `void*`
 // value does not bind to it at all. #1157.
+// `arg_is_const` (#2160 r3) says the argument EXPRESSION is a const
+// glvalue (`ast_receiver_is_const`): the UDC tier asks
+// `pick_scalar_conversion` with it, the SAME constness the emitter
+// (`apply_user_conversion`) asks with — unknown reads non-const.
 int ctor_param_score(const Function& ctor, std::size_t param_idx,
                      const TypePtr& arg_type, bool allow_udc = false,
-                     bool arg_is_null_constant = false);
+                     bool arg_is_null_constant = false,
+                     bool arg_is_const = false);
+
+// #2160 r2 — the ONE answer to "which conversion function converts an
+// object of class `cls` to the scalar type `dst`" ([over.match.conv]/1
+// + [over.match.best]/2.2), asked by the constructor scorer's UDC tier
+// (viability) AND by `Lowerer::apply_user_conversion` (the emitter), so
+// the two cannot disagree (#1052). Candidates: the conversion functions
+// of `cls` and its bases that a nearer class does not hide (same
+// destination), non-explicit unless `allow_explicit` and the function
+// yields `dst` exactly, viable on a `src_const` object. Best =
+// [over.match.best]/2 compares the implicit-object conversion FIRST
+// (r3): on a non-const object a non-const member binds `S&` better
+// than a const one binds `const S&` ([over.ics.rank]/3.2.6), so a
+// viable non-const function beats every const one whatever its
+// return type; among the survivors the best SECOND standard
+// conversion wins (`rank`: exact > promotion > conversion >
+// pointer-to-bool; a pointer to another pointer type is no conversion
+// here); still several → `ambiguous`, no `fn`. Conversion-function TEMPLATES are not seen (they own no
+// `Function` until instantiated) — see
+// `class_declares_conversion_template`.
+constexpr int kScalarConvPointerToBool = 1;
+constexpr int kScalarConvConversion = 2;
+constexpr int kScalarConvPromotion = 3;
+constexpr int kScalarConvExact = 4;
+struct ScalarConversionPick {
+    Function* fn = nullptr;
+    int rank = 0;
+    bool ambiguous = false;
+};
+int second_standard_conversion_rank(const TypePtr& from, const TypePtr& to);
+ScalarConversionPick pick_scalar_conversion(const Class* cls,
+                                            const TypePtr& dst,
+                                            bool allow_explicit,
+                                            bool src_const);
+bool class_declares_conversion_template(const Class* cls, int depth = 0);
+// Is `base` a (direct or indirect) base class of `derived`?
+bool class_is_base_of(const Class* base, const Class* derived);
 
 // Site 3 — type-scored ctor pick: arity window via
 // ctor_trailing_defaults, per-arg ctor_param_score, CB-155
@@ -380,7 +421,9 @@ Function* pick_constructor_by_types(Class* cls,
                                     const std::vector<bool>* arg_is_null
                                         = nullptr,
                                     const std::vector<std::size_t>*
-                                        arg_brace_elems = nullptr);
+                                        arg_brace_elems = nullptr,
+                                    const std::vector<bool>* arg_is_const
+                                        = nullptr);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later

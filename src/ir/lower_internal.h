@@ -9,6 +9,7 @@
 #include "ir/lower.h"
 
 #include "diagnostics/diagnostics.h"
+#include "ir/callable_select.h"
 #include "ir/ir.h"
 #include "ir/require_typed.h"
 #include "parser/ast.h"
@@ -1893,8 +1894,13 @@ private:
     // for callers that then run `maybe_convert_arg_via_ctor` over the
     // arguments; run it AFTER the plain pick and the template-ctor
     // fallback, so a direct or deduced match always wins.
+    // #2160 r3 — `arg_asts` (parallel to `arg_types`, may be shorter)
+    // gives each argument's constness to the UDC tier
+    // (`ast_receiver_is_const`, the emitter's own reading).
     Function* pick_constructor_via_conversion(
-        Class* cls, const std::vector<TypePtr>& arg_types);
+        Class* cls, const std::vector<TypePtr>& arg_types,
+        const std::vector<const Node*>* arg_asts = nullptr);
+    std::vector<bool> arg_constness(const std::vector<const Node*>& arg_asts);
 
     // Value-category-correct arg type for `pick_constructor`.
     // `callable_select::ctor_param_score` reads a top-level
@@ -4280,6 +4286,18 @@ private:
     IrNodePtr finish_scalar_functional_cast(IrNodePtr inner,
                                             TypePtr target,
                                             const Node& n);
+    // #698 / #2160 — the destination a CLASS operand of a functional
+    // cast `T(x)` to scalar `T` converts to through its conversion
+    // function ([over.match.conv]/1: an exact one even if explicit, one
+    // followed by a standard conversion only if not), or null when the
+    // operand is not a class or no unique destination exists. Asked by
+    // BOTH functional-cast legs (the BuiltinType callee and the
+    // alias-routed NameRef twin); the caller then runs
+    // `apply_user_conversion(…, dst, …, ConvInit::Direct, …)`.
+    TypePtr functional_cast_conversion_dst(TypePtr operand_t,
+                                           TypePtr target_type,
+                                           const Node& n,
+                                           const Node* fc_tid);
     // Step (1) of it, shared with lower_expr.cpp's `(T)x` /
     // `static_cast<T>(x)` arm: a Reference-typed to_rvalue'd operand
     // with a bool / int / floating / pointer referent becomes that
@@ -4294,6 +4312,43 @@ private:
     // `skip_template_instances` (#2124 r3): leave out the
     // specialisations the late route filed for a conversion-function
     // template — each is a candidate only for its own destination.
+    // #2160 — the class whose conversion functions a class → scalar
+    // conversion of a `cls` object searches: `cls` itself when it
+    // declares any, else the ONE base that (transitively) does
+    // ([over.match.conv]/1: the conversion functions of the class and
+    // its bases). None, or several bases each declaring some, keeps
+    // `cls` — the pre-#2160 own-tier search, so an ambiguity is never
+    // resolved by picking one.
+    static bool declares_conversion_op(const Class* c) {
+        if (!c) return false;
+        for (const Function* m : c->methods) {
+            if (m && m->owning_class == c && is_conversion_op(m)) return true;
+        }
+        return false;
+    }
+    static bool declares_conversion_op_deep(const Class* c, int depth = 0) {
+        if (!c || depth > 16) return false;
+        if (declares_conversion_op(c)) return true;
+        for (const Class* b : c->bases) {
+            if (declares_conversion_op_deep(b, depth + 1)) return true;
+        }
+        return false;
+    }
+    static Class* scalar_conversion_owner(Class* cls) {
+        Class* c = cls;
+        for (int guard = 0; c && guard < 16; ++guard) {
+            if (declares_conversion_op(c)) return c;
+            Class* next = nullptr;
+            int n = 0;
+            for (Class* b : c->bases) {
+                if (b && declares_conversion_op_deep(b)) { next = b; ++n; }
+            }
+            if (n != 1) return cls;
+            c = next;
+        }
+        return cls;
+    }
+
     static Function* find_scalar_conversion_op(Class* cls, TypePtr dst,
                                                bool allow_explicit = true,
                                                bool src_const = false,
@@ -4476,10 +4531,11 @@ private:
             ast_receiver_is_const(operand ? *operand : src);
         // The first conversion function skipped ONLY for constness —
         // what `report_cv_blocked_conversion` names.
+        Class* cv_cls = cls;
         auto cv_blocked_where = [&](auto&& yields) -> Function* {
             if (!src_const) return nullptr;
-            for (Function* m : cls->methods) {
-                if (!m || m->owning_class != cls) continue;
+            for (Function* m : cv_cls->methods) {
+                if (!m || m->owning_class != cv_cls) continue;
                 if (!is_conversion_op(m) || m->is_const_method) continue;
                 if (!allow_explicit && m->is_explicit) continue;
                 if (yields(m)) return m;
@@ -4488,6 +4544,16 @@ private:
         };
         Function* op_fn = nullptr;
         if (is_scalar_kind(dst)) {
+            // #2160 — WHICH class's conversion functions are the
+            // candidates: the source class's own, or — when it declares
+            // none — those of the ONE base (transitively) that does
+            // ([over.match.conv]/1 takes the conversion functions of the
+            // class and its bases; a derived class declaring any keeps
+            // the pre-#2160 own-tier search). The emitted call keeps the
+            // DERIVED object as `this`, the shape `contextual_convert`
+            // builds for an inherited function (#1150 r2).
+            Class* ccls = scalar_conversion_owner(cls);
+            cv_cls = ccls;
             // #2124 r3 — [over.match.conv]/1 + [over.match.best]/2.2:
             // a conversion-function TEMPLATE contributes the
             // specialisation deduced for THIS destination
@@ -4503,13 +4569,13 @@ private:
             // not sign nor the fundamental type).
             const Node* dst_bt = declared_scalar_builtin(dst_decl, dst);
             op_fn = find_scalar_conversion_op(
-                cls, dst, allow_explicit, src_const,
+                ccls, dst, allow_explicit, src_const,
                 /*skip_template_instances=*/true);
             if (!op_fn || !conversion_yields_exactly(op_fn, dst, dst_bt)) {
                 // #783 — a conversion-operator TEMPLATE has no concrete
                 // method until it is instantiated for this target.
                 Function* spec = try_instantiate_conversion_template(
-                    cls, dst, src, dst_bt);
+                    ccls, dst, src, dst_bt);
                 // #1069 — a conversion-operator template is subject to
                 // the same candidate-set rule; the instance carries the
                 // `explicit` of the template it came from.
@@ -4525,8 +4591,62 @@ private:
                 // A target the template route cannot spell (a pointer)
                 // keeps the pre-r3 width-only match, filed
                 // specialisations included.
-                op_fn = find_scalar_conversion_op(cls, dst, allow_explicit,
+                op_fn = find_scalar_conversion_op(ccls, dst, allow_explicit,
                                                   src_const);
+            }
+            if (!op_fn && expr->kind != IrKind::BinaryOp
+                && expr->kind != IrKind::UnaryOp) {
+                // #2160 r2 — no function yields `dst` (or a filed
+                // template specialisation for it): ask the ONE pick the
+                // constructor scorer's viability asks too
+                // (`callable_select::pick_scalar_conversion`), so a
+                // constructor crowned through a conversion is a
+                // conversion this emitter runs — the class's AND its
+                // bases' functions (a derived one hides only its own
+                // destination), the best second standard conversion
+                // ([over.match.best]/2.2: `operator int` → `long` beats
+                // `operator double` → `long`? no — both conversions,
+                // ambiguous; `operator char` → `int` is a promotion and
+                // wins), a pointer result to `bool` ([conv.bool]).
+                // Ambiguous / none → the legacy steps below, unchanged.
+                const callable_select::ScalarConversionPick p =
+                    callable_select::pick_scalar_conversion(
+                        cls, dst, allow_explicit, src_const);
+                if (p.fn) op_fn = p.fn;
+            }
+            if (op_fn && !src_const && op_fn->is_const_method) {
+                // #2160 r3 — [over.match.best]/2 compares the implicit
+                // object FIRST: on a non-const source a non-const
+                // member (`S&`) binds better than a const one (`const
+                // S&`, [over.ics.rank]/3.2.6), so `operator int()`
+                // beats `operator long() const` at a `long` even though
+                // only the latter yields it exactly. The steps above
+                // look for an exact yield first; the one pick (the
+                // scorer's own) says whether a non-const function
+                // outranks the const one they found. Ambiguous / none
+                // / const → their answer stands.
+                const callable_select::ScalarConversionPick p =
+                    callable_select::pick_scalar_conversion(
+                        cls, dst, allow_explicit, /*src_const=*/false);
+                if (p.fn && !p.fn->is_const_method) op_fn = p.fn;
+            }
+            if (!op_fn && allow_explicit && is_arithmetic_kind(dst)
+                && expr->kind != IrKind::BinaryOp
+                && expr->kind != IrKind::UnaryOp) {
+                // #2160 — the DIRECT-init twin of the #1069 step below:
+                // no operator yields `dst` exactly, but a non-explicit
+                // one to ANOTHER arithmetic type followed by a standard
+                // conversion does ([over.match.conv]/1: an explicit one
+                // qualifies only when it yields `dst` itself). A
+                // mem-initializer `v(s)` of a `double` member with
+                // `operator int()` used to take no conversion at all.
+                // Ambiguity / none → unchanged (the pick returns null).
+                const TypePtr via = pick_builtin_operand_conversion(
+                    ccls, dst, /*allow_explicit=*/false, nullptr, src_const);
+                if (via && is_arithmetic_kind(via)) {
+                    op_fn = find_scalar_conversion_op(
+                        ccls, via, /*allow_explicit=*/false, src_const);
+                }
             }
             if (!op_fn && !allow_explicit) {
                 // #1069 — no NON-explicit operator produces `dst`
@@ -4575,15 +4695,15 @@ private:
                     || expr->kind == IrKind::UnaryOp;
                 const TypePtr via = from_failed_builtin_op
                     ? nullptr
-                    : pick_builtin_operand_conversion(cls, dst,
+                    : pick_builtin_operand_conversion(ccls, dst,
                                                       /*allow_explicit=*/false,
                                                       &blocked, src_const);
                 if (via) {
                     op_fn = (is_arithmetic_kind(dst) && is_arithmetic_kind(via))
-                        ? find_scalar_conversion_op(cls, via,
+                        ? find_scalar_conversion_op(ccls, via,
                                                     /*allow_explicit=*/false,
                                                     src_const)
-                        : find_scalar_conversion_op(cls, dst,
+                        : find_scalar_conversion_op(ccls, dst,
                                                     /*allow_explicit=*/true,
                                                     src_const);
                 }
@@ -4599,8 +4719,8 @@ private:
                     // review finding 1). So an "ambiguity" keeps the
                     // pre-#1069 selection — accepting direction only.
                     bool has_non_explicit_scalar_op = false;
-                    for (Function* m : cls->methods) {
-                        if (!m || m->owning_class != cls) continue;
+                    for (Function* m : ccls->methods) {
+                        if (!m || m->owning_class != ccls) continue;
                         if (!is_conversion_op(m)) continue;
                         if (!viable_on_object(m, src_const)) continue;
                         if (m->is_explicit) continue;
@@ -4609,7 +4729,7 @@ private:
                         break;
                     }
                     if (has_non_explicit_scalar_op) {
-                        op_fn = find_scalar_conversion_op(cls, dst,
+                        op_fn = find_scalar_conversion_op(ccls, dst,
                                                           /*allow_explicit=*/true,
                                                           src_const);
                         // No operator to `dst` itself: take the first
@@ -4618,8 +4738,8 @@ private:
                         // (clang's promotion pick for `char`/`long` → `int`)
                         // instead of the raw struct prefix left in the slot.
                         if (!op_fn && is_arithmetic_kind(dst)) {
-                            for (Function* m : cls->methods) {
-                                if (!m || m->owning_class != cls) continue;
+                            for (Function* m : ccls->methods) {
+                                if (!m || m->owning_class != ccls) continue;
                                 if (!is_conversion_op(m) || m->is_explicit) continue;
                                 if (!viable_on_object(m, src_const)) continue;
                                 if (!is_arithmetic_kind(m->return_type)) continue;
@@ -4632,7 +4752,7 @@ private:
                 if (!op_fn && !from_failed_builtin_op) {
                     if (Function* cvb = cv_blocked_where([&](Function* m) {
                             return is_scalar_kind(m->return_type); })) {
-                        report_cv_blocked_conversion(src, cls, cvb);
+                        report_cv_blocked_conversion(src, ccls, cvb);
                         return expr;
                     }
                 }
@@ -4643,7 +4763,7 @@ private:
                         std::string msg =
                             "no viable conversion in copy-initialisation: "
                             "the only conversion function of '";
-                        msg.append(cls->name.data(), cls->name.size());
+                        msg.append(ccls->name.data(), ccls->name.size());
                         msg += "' that matches is explicit: '";
                         msg.append(blocked->name.data(), blocked->name.size());
                         msg += "'";
@@ -4659,7 +4779,7 @@ private:
                 && expr->kind != IrKind::UnaryOp) {
                 if (Function* cvb = cv_blocked_where([&](Function* m) {
                         return is_scalar_kind(m->return_type); })) {
-                    report_cv_blocked_conversion(src, cls, cvb);
+                    report_cv_blocked_conversion(src, ccls, cvb);
                     return expr;
                 }
             }
@@ -4858,9 +4978,29 @@ private:
         const bool contextual =
             op == BinOp::LogicalAnd || op == BinOp::LogicalOr;
         auto conv = [&](IrNodePtr& side, const TypePtr& self,
-                        const TypePtr& other) {
+                        const TypePtr& other, std::size_t idx) {
             if (!self || self->kind != TypeKind::Struct
                 || !self->class_def) return;
+            if (contextual) {
+                // #2159 — each operand of `&&` / `||` is contextually
+                // converted to bool ([expr.log.and]/1), which is the
+                // ONE contextual routine `if` / `while` / `!` / `?:`
+                // call too: the same candidate set (a conversion
+                // template deduced against `bool`, the const source's
+                // viability) and the same ambiguity refusal. Read
+                // against the OPERAND's own AST for its constness.
+                const Node& opnd =
+                    (idx < src.children.size() && src.children[idx])
+                        ? *src.children[idx] : src;
+                side = contextual_convert(std::move(side),
+                                          BuiltinOperand::Bool,
+                                          op == BinOp::LogicalAnd
+                                              ? "operand of `&&`"
+                                              : "operand of `||`",
+                                          opnd);
+                const TypePtr after = peel(side);
+                if (!after || after->kind != TypeKind::Struct) return;
+            }
             const bool allow_explicit = contextual || !is_arithmetic_kind(other);
             Function* blocked = nullptr;
             TypePtr dst = pick_builtin_operand_conversion(
@@ -4885,8 +5025,8 @@ private:
             side = apply_user_conversion(std::move(side), dst, src,
                                          ConvInit::Direct);
         };
-        conv(lhs, lt, rt);
-        conv(rhs, rt, lt);
+        conv(lhs, lt, rt, 0);
+        conv(rhs, rt, lt, 1);
     }
 
     // Build a `Materialize(rvalue)` node backed by a freshly-

@@ -161,12 +161,73 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
     Class* cls = self->class_def;
 
     if (target == BuiltinOperand::Bool) {
-        // `operator bool()` by NAME first, because it is the one shape
-        // every `if (opt)` / `while (it)` in std/ already depends on:
-        // `contextual_to_bool` emits it and nothing else may move. It
-        // returns its input untouched — before any peel or
-        // materialise — when it does not fire, so the fall-through to
-        // the general search below is clean.
+        // #2160 r3 — [conv.general]/4: contextual conversion to bool IS
+        // the direct-initialisation `bool t(e);`, so WHICH conversion
+        // function runs is the one pick every other scalar destination
+        // asks (`callable_select::pick_scalar_conversion`, #1052):
+        // the class's and its bases' functions, an `explicit` one only
+        // when it yields `bool` itself, a const source's non-const
+        // functions out, the implicit object compared first (a
+        // non-const `operator int()` beats `operator bool() const` on a
+        // non-const object), then the second standard conversion
+        // (`operator long` beats `operator int*`, whose pointer->bool
+        // is ranked last, [over.ics.rank]/4.1). The tier walk below,
+        // which called that pair "ambiguous", now serves only the
+        // integral / pointer positions ([conv.general]/5's
+        // unique-destination rule).
+        const bool bsrc_const = ast_receiver_is_const(src);
+        const callable_select::ScalarConversionPick p =
+            callable_select::pick_scalar_conversion(
+                cls, module_->types.bool_t(), /*allow_explicit=*/true,
+                bsrc_const);
+        if (p.ambiguous) {
+            std::string msg = "ambiguous conversion of class `";
+            msg.append(cls->name.data(), cls->name.size());
+            msg += "` at ";
+            msg.append(what.data(), what.size());
+            msg += ": more than one conversion function applies "
+                   "([over.match.conv]) — #1150";
+            return placeholder(src, std::move(msg));
+        }
+        if (p.fn) {
+            const TypePtr rt = p.fn->return_type;
+            if (p.fn->owning_class == cls && rt
+                && rt->kind != TypeKind::Bool
+                && rt->kind != TypeKind::Reference) {
+                // Own tier, a non-bool destination: the established
+                // emitter, told the picked function's own return type
+                // (#2124 r3), which it finds again through the same
+                // pick. A reference-returning `operator const int&()`
+                // is no scalar destination to it: the direct call
+                // below, whose lvalue the caller's `decay` reads.
+                expr = peel_lvalue_to_rvalue(std::move(expr));
+                return apply_user_conversion(std::move(expr), rt, src,
+                                             ConvInit::Direct, nullptr,
+                                             p.fn->ret_type_ast);
+            }
+            // `operator bool` (the shape `contextual_to_bool` builds and
+            // every `if (opt)` in std/ depends on) or a BASE's function:
+            // the call on the DERIVED object, `this` stamped with it.
+            expr = peel_lvalue_to_rvalue(std::move(expr));
+            expr = materialize_if_class_prvalue(std::move(expr), src);
+            auto this_addr = make_node(IrKind::UnaryOp, src);
+            this_addr->un_op = UnOp::AddrOf;
+            this_addr->type =
+                module_->types.pointer_to(module_->types.struct_of(cls));
+            this_addr->children.push_back(std::move(expr));
+            auto call = make_node(IrKind::Call, src);
+            call->callee = p.fn;
+            call->type = rt;
+            call->children.push_back(std::move(this_addr));
+            return call;
+        }
+        // No ordinary conversion function: the pre-r3 by-name step (a
+        // filed specialisation the pick skips), then — #2159 — a
+        // conversion-function TEMPLATE (`template<class U> operator
+        // U()`), which owns no `Function` until something instantiates
+        // it: [temp.deduct.conv] deduces U = bool, the specialisation
+        // `apply_user_conversion` instantiates for a `bool` destination
+        // (it also owns the loud const-source refusal).
         expr = contextual_to_bool(std::move(expr), src);
         if (!expr || !expr->type) return expr;
         TypePtr after = expr->type;
@@ -174,6 +235,9 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
             after = after->pointee;
         }
         if (after->kind != TypeKind::Struct) return expr;   // it fired
+        return apply_user_conversion(std::move(expr),
+                                     module_->types.bool_t(), src,
+                                     ConvInit::Direct);
     }
 
     // Can a conversion function returning `rt` serve THIS position?
@@ -220,6 +284,14 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
         return target == BuiltinOperand::Bool && m->return_type
                && m->return_type->kind == TypeKind::Bool;
     };
+    // #2159 — the implicit object parameter of a conversion function
+    // is `cv S&` with the member's own cv ([over.match.funcs]/4-5), so
+    // a NON-const `operator long()` is no candidate for a const source
+    // — the same `viable_on_object` filter `apply_user_conversion`
+    // applies at every copy-init site. Read once, conservatively
+    // (unknown → non-const, never a rejection by mistake).
+    const bool src_const = ast_receiver_is_const(src);
+    Function* cv_blocked = nullptr;
 
     // [over.match.conv] considers the conversion functions of the class
     // AND of its base classes; [class.member.lookup] drops a base's
@@ -272,6 +344,10 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
                 tier_dests.push_back(m->return_type);
                 if (!usable(m->return_type)) continue;
                 if (!admissible(m)) continue;
+                if (!viable_on_object(m, src_const)) {
+                    if (!cv_blocked) cv_blocked = m;
+                    continue;
+                }
                 if (!only) {
                     only = m->return_type;
                     only_fn = m;
@@ -303,7 +379,14 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
         }
         tier = std::move(next);
     }
-    if (!only_fn) return expr;
+    if (!only_fn) {
+        // A const source whose only fitting conversion function is not
+        // const-qualified: ill-formed ([over.match.funcs]/5); calling
+        // it anyway, or reading the object bitwise, would be a silent
+        // wrong value. Loud, once per site.
+        if (cv_blocked) report_cv_blocked_conversion(src, cls, cv_blocked);
+        return expr;
+    }
 
     // The conversion applies to the EXPRESSION, not to a loaded copy of
     // it: the operator takes `this`, so peel the `LValueToRValue` a
@@ -559,6 +642,36 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
                                         + spell_ir_type_for_reason(at)
                                         + " to "
                                         + spell_ir_type_for_reason(pc));
+        }
+    }
+    // #2160 / #2139 — the other direction: a CLASS operand at a SCALAR
+    // parameter (`long`, or a reference to one, `const int&`) is that
+    // scalar only through the class's conversion function
+    // ([over.ics.user], [dcl.init.ref]/5.2: a `const int&` binds to the
+    // TEMPORARY the conversion produces). Some routes converted before
+    // calling here (`lower_call_args` at a by-value parameter), others
+    // never did — a constructor's parameter on every construction
+    // route, a `const scalar&` parameter, a user `operator=(const
+    // int&)` — and bound or loaded the raw class object as the scalar.
+    // The conversion runs HERE, in the one argument funnel, through
+    // the one copy-initialisation emitter `apply_user_conversion` (its
+    // candidate set: [over.match.conv]/1's explicit filter, the const
+    // source's viability, a conversion template deduced against the
+    // destination; a provably ill-formed source is reported there).
+    // A caller that already converted hands a scalar, so this is a
+    // no-op for it.
+    if (arg->kind != IrKind::Placeholder && arg->type && param_t) {
+        TypePtr dst = param_t;
+        if (dst->kind == TypeKind::Reference && dst->pointee) {
+            dst = dst->pointee;
+        }
+        TypePtr at = arg->type;
+        if (at->kind == TypeKind::Reference && at->pointee) at = at->pointee;
+        if (at->kind == TypeKind::Struct && at->class_def
+            && is_scalar_kind(dst)) {
+            arg = apply_user_conversion(std::move(arg), dst, src,
+                                        ConvInit::Copy);
+            if (!arg) return arg;
         }
     }
     if (param_t && param_t->kind == TypeKind::Reference) {
@@ -1827,6 +1940,20 @@ IrNodePtr Lowerer::own_converted_aggregate_element(IrNodePtr val,
         maybe_convert_arg_via_ctor(val, target, src,
                                    /*bind_reference=*/false,
                                    /*allow_class_arg=*/true);
+    } else if (val && val->kind != IrKind::Placeholder && val->type
+               && is_scalar_kind(target)) {
+        // #2160 / #1550 — the mirror direction: a CLASS element at a
+        // SCALAR slot (`long arr[2] = {s, s}`, `Agg{s}` with a `long`
+        // member) is copy-initialised ([dcl.init.aggr]/4.2) through the
+        // class's conversion function — the one copy-init emitter, as a
+        // scalar parameter (`pass_arg`) and a scalar variable are. The
+        // raw object used to be stored in the scalar slot.
+        TypePtr at = val->type;
+        if (at->kind == TypeKind::Reference && at->pointee) at = at->pointee;
+        if (at->kind == TypeKind::Struct && at->class_def) {
+            val = apply_user_conversion(std::move(val), target, src,
+                                        ConvInit::Copy);
+        }
     }
     return own_aggregate_element(std::move(val), target, src);
 }

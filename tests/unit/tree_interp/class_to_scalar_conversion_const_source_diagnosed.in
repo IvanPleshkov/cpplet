@@ -1,0 +1,14 @@
+// #2159 / #2160 — a CONST object whose only conversion function is
+// not const-qualified has NO viable conversion ([over.match.funcs]/5;
+// clang rejects both lines). Once `if (cs)` and `X x(cs)` started
+// running conversion functions they must not call the non-const one
+// on a const object: the program is refused, loudly. Before #2159 /
+// #2160 both read the raw object silently.
+struct S { operator long() { return 7; } };
+struct X { long m; X(long q) : m(q) {} };
+int main() {
+    const S cs{};
+    if (cs) return 50;
+    X x(cs);
+    return x.m == 7 ? 51 : 52;
+}

@@ -137,79 +137,6 @@ bool class_reaches_base(const Class* derived, const Class* base) {
 //     it, an array is a SUBAGGREGATE that elision recurses into rather
 //     than a slot this test describes, and an EMPTY base consumes zero
 //     elements, so the element is not really at this slot at all.
-// #1245 review — a conversion-function TEMPLATE (`template <class T>
-// operator T() const`) is never in `methods`: it lands there only once
-// an instance is materialised for a concrete target, which nothing at
-// a base slot has asked for yet. `try_instantiate_conversion_template`
-// (#783) reads it from the class's own AST (`ast_back`), so the
-// carve-out reads the same datum: any member template whose name is
-// an OperatorName, in the class or in a base, is a legal path the
-// lowerer has yet to apply — decline, never refuse. `explicit` on a
-// template is not read here (a declined refusal is the safe side).
-// A plain `explicit` on the template's modifier list ([over.match.copy]/1
-// keeps an explicit conversion function out of copy-initialisation, so
-// it is not a path). A conditional `explicit(cond)` is NOT read as
-// explicit here — declining is the safe side for a shape whose
-// condition this arm does not fold.
-bool template_has_plain_explicit(const Node& template_decl) {
-    for (const auto& ch : template_decl.children) {
-        if (!ch || ch->kind != NodeKind::DeclModifierList) continue;
-        const auto& mods = ch->children;
-        for (std::size_t i = 0; i < mods.size(); ++i) {
-            if (!mods[i] || mods[i]->kind != NodeKind::TokenKw
-                || mods[i]->keyword_id != KeywordId::Explicit) {
-                continue;
-            }
-            const Node* next = i + 1 < mods.size() ? mods[i + 1].get() : nullptr;
-            const bool plain = !next || next->kind == NodeKind::TokenKw
-                               || next->kind == NodeKind::FuncDef
-                               || next->kind == NodeKind::FuncDecl;
-            return plain;
-        }
-    }
-    return false;
-}
-
-bool class_declares_conversion_template(const Class* cls, int depth = 0) {
-    if (!cls || depth > 16) return false;
-    if (cls->ast_back) {
-        for (const auto& c : cls->ast_back->children) {
-            if (!c || c->kind != NodeKind::ClassBody) continue;
-            for (const auto& member : c->children) {
-                if (!member || member->kind != NodeKind::TemplateDecl) continue;
-                const Node* w = template_wrapped_decl(*member);
-                if (!w || (w->kind != NodeKind::FuncDef
-                           && w->kind != NodeKind::FuncDecl)
-                    || w->children.size() < 2 || !w->children[1]) {
-                    continue;
-                }
-                // A conversion-function-id is the OperatorName whose
-                // operand is a TYPE: the operator-name rule stamps
-                // `punct_id` for a punctuator / `()` / `[]` and
-                // `keyword_id` for `new` / `delete` / `co_await`, and
-                // leaves both clear for `operator T` — the same shape
-                // `try_instantiate_conversion_template` (#783) reads
-                // the target from. An `operator==` / `operator()`
-                // template is not a conversion and does not decline.
-                const Node& nm = *w->children[1];
-                if (nm.kind != NodeKind::OperatorName
-                    || nm.punct_id != PunctuatorId{}
-                    || nm.keyword_id == KeywordId::New
-                    || nm.keyword_id == KeywordId::Delete
-                    || nm.keyword_id == KeywordId::CoAwait) {
-                    continue;
-                }
-                if (template_has_plain_explicit(*member)) continue;
-                return true;
-            }
-        }
-    }
-    for (const Class* b : cls->bases) {
-        if (class_declares_conversion_template(b, depth + 1)) return true;
-    }
-    return false;
-}
-
 bool base_slot_element_cannot_elide(const IrNode& probe, TypePtr slot_type) {
     if (!probe.type || !slot_type || !slot_type->class_def) return false;
     if (probe.type->kind == TypeKind::Pointer) return false;
@@ -222,7 +149,9 @@ bool base_slot_element_cannot_elide(const IrNode& probe, TypePtr slot_type) {
             return false;
         }
     }
-    if (class_declares_conversion_template(co.cls)) return false;
+    if (callable_select::class_declares_conversion_template(co.cls)) {
+        return false;
+    }
     if (base_cls->aggregate_verdict != 1) return false;
     if (base_cls->fields.empty()) return false;
     TypePtr first = base_cls->fields[0].type;
@@ -1398,9 +1327,29 @@ Function* Lowerer::pick_constructor(Class* cls,
 }
 
 Function* Lowerer::pick_constructor_via_conversion(
-        Class* cls, const std::vector<TypePtr>& arg_types) {
-    return callable_select::pick_constructor_by_types(cls, arg_types,
-                                                      /*allow_udc=*/true);
+        Class* cls, const std::vector<TypePtr>& arg_types,
+        const std::vector<const Node*>* arg_asts) {
+    std::vector<bool> is_const;
+    if (arg_asts) is_const = arg_constness(*arg_asts);
+    return callable_select::pick_constructor_by_types(
+        cls, arg_types, /*allow_udc=*/true, /*allow_explicit=*/true,
+        /*arg_is_null=*/nullptr, /*arg_brace_elems=*/nullptr,
+        is_const.size() == arg_types.size() ? &is_const : nullptr);
+}
+
+// #2160 r3 — the per-argument constness the constructor scorer's UDC
+// tier asks `pick_scalar_conversion` with: the same
+// `ast_receiver_is_const` reading `apply_user_conversion` takes of the
+// operand it converts, so viability and emission ask ONE question.
+std::vector<bool> Lowerer::arg_constness(
+        const std::vector<const Node*>& arg_asts) {
+    std::vector<bool> out;
+    out.reserve(arg_asts.size());
+    for (const Node* a : arg_asts) {
+        out.push_back(a && a->kind != NodeKind::InitList
+                      && ast_receiver_is_const(*a));
+    }
+    return out;
 }
 
 // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
@@ -3917,6 +3866,17 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     const std::vector<std::size_t>* brace_elems =
         arg_brace_elems.size() == arg_types.size() ? &arg_brace_elems
                                                    : nullptr;
+    // #2160 r3 — each argument's constness, for the UDC tier below (the
+    // emitter's own `ast_receiver_is_const` reading); laid out like the
+    // brace counts, so a holder that does not line up passes none.
+    std::vector<const Node*> holder_args;
+    for (const auto& c : args_holder.children) {
+        if (c) holder_args.push_back(c.get());
+    }
+    const std::vector<bool> arg_const_bits = arg_constness(holder_args);
+    const std::vector<bool>* arg_is_const =
+        arg_const_bits.size() == arg_types.size() ? &arg_const_bits
+                                                  : nullptr;
     const bool allow_explicit = init_ctx == ConvInit::Direct;
     out.ctor = callable_select::pick_constructor_by_types(
         cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null, brace_elems);
@@ -4002,14 +3962,78 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // var-decl fell through to the bare-init path and the local held
     // the raw pointer where a struct belongs ("FieldAccess parent is
     // not a struct value" at the first member access).
-    if (!out.ctor) {
+    //
+    // #2160 r2 — [over.best.ics]/4: NOT in COPY-initialisation `X x =
+    // e;` from an expression of a class that is neither X nor derived
+    // from it. There the converting constructors are candidates by
+    // [over.match.copy] ("in all cases"), and the conversion at their
+    // parameter may not itself be user-defined: `S` → `long` → `X(long)`
+    // or `S` → `Y(const S&)` → `X(Y)` is TWO user-defined conversions,
+    // ill-formed (clang: "no viable conversion"). `init_ctx == Copy`
+    // reaches this selector only for `T t = e;` (the var-decl, the
+    // namespace-scope and the NSDMI copy-init routes — one argument, no
+    // braces; copy-LIST-init `X x = {s}` is [over.match.list], where
+    // the exclusion covers only a nested braced list, and keeps the
+    // leg). Direct-init `X x(s)`, `X(s)`, `new X(s)` and a
+    // mem-initializer keep it too. A source of no known type keeps the
+    // leg (one-sided).
+    bool copy_init_from_unrelated_class = false;
+    if (init_ctx == ConvInit::Copy && arg_types.size() == 1) {
+        TypePtr u = arg_types[0];
+        if (u && u->kind == TypeKind::Reference) u = u->pointee;
+        if (u && u->kind == TypeKind::Struct && u->class_def
+            && u->class_def != cls
+            && !callable_select::class_is_base_of(cls, u->class_def)) {
+            copy_init_from_unrelated_class = true;
+        }
+    }
+    if (!out.ctor && !copy_init_from_unrelated_class) {
         // #1071 — the explicit filter follows the candidate here too;
         // a user-defined conversion feeding an `explicit` ctor is no
         // more reachable from copy-initialisation than a direct match.
         out.ctor = callable_select::pick_constructor_by_types(
             cls, arg_types, /*allow_udc=*/true, allow_explicit,
-            &arg_is_null, brace_elems);
+            &arg_is_null, brace_elems, arg_is_const);
         out.needs_conversion = out.ctor != nullptr;
+    } else if (!out.ctor) {
+        // What the leg WOULD have crowned: the program's only route
+        // was the two-conversion one, so it is ill-formed — say so
+        // instead of letting the caller store the raw source object
+        // into an `X` (the prefix's run-time "FieldAccess index out of
+        // range" trap, or a silent value). A source whose class has a
+        // conversion function to a CLASS stays silent here: the
+        // [over.match.copy]/1.2 conversion-function route
+        // (`apply_user_conversion`'s class arm) is the caller's, and
+        // this selector cannot tell whether it yields X.
+        Function* two_udc = callable_select::pick_constructor_by_types(
+            cls, arg_types, /*allow_udc=*/true, allow_explicit,
+            &arg_is_null, brace_elems, arg_is_const);
+        TypePtr u = arg_types[0];
+        if (u->kind == TypeKind::Reference) u = u->pointee;
+        bool has_class_conversion = false;
+        for (const Function* m : u->class_def->methods) {
+            if (!m || !is_conversion_op(m) || !m->return_type) continue;
+            TypePtr rt = m->return_type;
+            if (rt->kind == TypeKind::Reference && rt->pointee) {
+                rt = rt->pointee;
+            }
+            if (rt->kind == TypeKind::Struct) has_class_conversion = true;
+        }
+        if (two_udc && !has_class_conversion
+            && !callable_select::class_declares_conversion_template(
+                   u->class_def)
+            && !deleted_call_reported_.count(NodeKey{&loc_src})) {
+            deleted_call_reported_.insert(NodeKey{&loc_src});
+            std::string msg = "no viable conversion from '";
+            msg.append(u->class_def->name.data(), u->class_def->name.size());
+            msg += "' to '";
+            msg.append(cls->name.data(), cls->name.size());
+            msg += "' in copy-initialisation: constructor '";
+            msg.append(two_udc->name.data(), two_udc->name.size());
+            msg += "' is reachable only through a second user-defined "
+                   "conversion ([over.best.ics]/4)";
+            report_lowering_error(diag_loc(loc_src), std::move(msg));
+        }
     }
     return out;
 }
@@ -4700,7 +4724,8 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     // for `second` avoids that fresh-instantiation bug entirely.
     bool ctor_needs_conversion = false;
     if (!ctor) {
-        ctor = pick_constructor_via_conversion(member_cls, arg_types);
+        ctor = pick_constructor_via_conversion(member_cls, arg_types,
+                                               &arg_asts);
         ctor_needs_conversion = ctor != nullptr;
     }
     if (!ctor && member_cls->ast_back) {

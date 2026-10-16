@@ -1,0 +1,26 @@
+// #2160 r2 — [over.best.ics]/4: in COPY-initialisation `X x = s;` of a
+// class X from an expression of an UNRELATED class S, X's converting
+// constructors are candidates by [over.match.copy] and the conversion
+// at their parameter may NOT itself be user-defined — `S` → `long`
+// (S::operator long) → `X(long)` is two user-defined conversions, and
+// the program is ill-formed (clang: "no viable conversion from 'S' to
+// 'X'"). Round 1 of #2160 accepted all four lines below silently; the
+// prefix stored the raw `S` and trapped at run time. Each line is now a
+// lowering error at its declaration. (Direct-init `X x(s)` and
+// copy-LIST-init `X x = {s}` stay valid: class_to_scalar_conversion_
+// every_destination, checks 61 and 88.)
+struct S { operator long() const { return 7; } };
+struct X { long m; X(long q) : m(q) {} };
+struct XR { long m; XR(const long& q) : m(q) {} };
+struct B { operator bool() const { return true; } };
+struct XI { int m; XI(int q) : m(q) {} };
+struct H { X x = S(); };
+int main() {
+    S s;
+    X x = s;
+    XR xr = s;
+    B b;
+    XI xi = b;
+    H h;
+    return x.m == 7 && xr.m == 7 && xi.m == 1 && h.x.m == 7 ? 42 : 50;
+}

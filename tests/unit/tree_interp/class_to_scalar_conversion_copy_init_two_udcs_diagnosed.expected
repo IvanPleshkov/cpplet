@@ -1,0 +1,4 @@
+<unknown>:20:5: error: no viable conversion from 'S' to 'X' in copy-initialisation: constructor 'X' is reachable only through a second user-defined conversion ([over.best.ics]/4)
+<unknown>:21:5: error: no viable conversion from 'S' to 'XR' in copy-initialisation: constructor 'XR' is reachable only through a second user-defined conversion ([over.best.ics]/4)
+<unknown>:23:5: error: no viable conversion from 'B' to 'XI' in copy-initialisation: constructor 'XI' is reachable only through a second user-defined conversion ([over.best.ics]/4)
+<unknown>:17:18: error: no viable conversion from 'S' to 'X' in copy-initialisation: constructor 'X' is reachable only through a second user-defined conversion ([over.best.ics]/4)

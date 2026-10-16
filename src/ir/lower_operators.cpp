@@ -2231,7 +2231,11 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     // class-typed operand. Wrap the operand here so the conversion
     // operator actually dispatches. CB-113.
     if (op == UnOp::LogicalNot && operand) {
-        operand = contextual_to_bool(std::move(operand), *n.children[0]);
+        // #2159 — the one contextual conversion ([expr.unary.op]/9),
+        // so `!s` with `operator long()` runs it too.
+        operand = contextual_convert(std::move(operand),
+                                     BuiltinOperand::Bool, "operand of `!`",
+                                     *n.children[0]);
     }
     // [expr.unary.op]/8, /10: the operand of unary `-` / `~` undergoes
     // integral promotion and the result has the PROMOTED type — `-c`

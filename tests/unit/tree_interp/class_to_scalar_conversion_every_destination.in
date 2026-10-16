@@ -1,0 +1,115 @@
+// #2159 + #2160 + #2139 (+ #1914's `new long(s)`, #1550's aggregate
+// element) — a CLASS operand at a SCALAR destination runs its
+// conversion function on EVERY route, not only on `long d(s)` / `f(s)`
+// / `long(s)` / `s && true`: the contextual-bool routes (`if`, `!`,
+// `?:`, `while`, `for`, `do`, `||`) through `contextual_convert`, every
+// argument (a constructor's parameter on each construction route, a
+// `const scalar&` parameter, a user `operator=(const int&)`) through
+// `pass_arg`, an aggregate / array element through
+// `own_converted_aggregate_element`, a mem-initializer, `new long(s)`
+// and a functional cast through an alias. Before, each of these read
+// the raw class object as the scalar (silently wrong).
+// 42 = ran to the end; a failing check returns its own number (50…).
+struct S { operator long() const { return 7; } };
+struct T { template<class U> operator U() const { return U(7); } };
+struct X { long m; X(long q) : m(q) {} };
+struct W { long v; W(const S& s) : v(s) {} };
+struct Conv { operator int() const { return 9; } };
+struct E { int v = 0; E& operator=(const int& x) { v = x; return *this; } };
+template<class U> struct V5 {
+    U v{};
+    V5& operator=(const U& x) { v = x; return *this; }
+    template<class P> V5& operator=(P*) { v = 1; return *this; }
+};
+struct B { operator long() const { return 7; } };
+struct D : B { int pad = 3; };
+template<class U> struct C { U v; operator U() const { return v; } };
+struct Agg { long a; long b; };
+struct Z { operator long() const { return 0; } };
+struct Cnt { int k = 0; operator long() { ++k; return 7; } };
+long f(long q) { return q; }
+int g(const int& x) { return x; }
+long gl(const long& x) { return x; }
+// #2160 r2 — the constructor's viability IS the emitter's pick
+// (`callable_select::pick_scalar_conversion`): ranked by the SECOND
+// standard conversion, a pointer result to `bool`, a base's function
+// beside a derived one to another type, a reference-returning one, a
+// conversion-function template.
+struct SI { operator int() const { return 7; } };
+struct X1 { int k; X1(long) : k(1) {} X1(int) : k(2) {} };
+struct SC { operator char() const { return 'a'; } };
+struct X2 { int k; X2(int) : k(1) {} X2(double) : k(2) {} };
+struct PC { char c = 1; operator char*() { return &c; } };
+struct YB { int k; YB(bool b) : k(b ? 2 : 3) {} };
+struct YP { int k; YP(int*) : k(1) {} YP(bool b) : k(b ? 2 : 3) {} };
+struct BL { operator long() const { return 7; } };
+struct DL : BL { operator const char*() const { return "x"; } };
+struct CR { int m = 6; operator const int&() const { return m; } };
+struct TT { template<class U> operator U() const { return U(7); } };
+// #2160 r3 — ONE pick for every question: the constructor scorer asks
+// with the source's REAL constness (a const source ranks only its const
+// functions), the contextual conversion to bool asks the same pick
+// (pointer->bool ranks last), and the implicit object is compared FIRST
+// (a non-const member beats a const one on a non-const object).
+struct OS { operator long() { return 1; } operator int() const { return 2; } };
+struct XO { int k; XO(long) : k(1) {} XO(int) : k(2) {} };
+struct PL { operator int*() const { return nullptr; } operator long() const { return 5; } };
+struct OI { operator long() const { return 8; } operator int() { return 9; } };
+struct OB { operator bool() const { return false; } operator int() { return 1; } };
+int main() {
+    S s; T t; Z z;
+    // #2159 — contextual conversion to bool
+    if (!(s && true)) return 50;
+    if (s) {} else return 51;
+    if (!s) return 52;
+    if (!(s ? true : false)) return 53;
+    int n = 0; while (s) { ++n; break; } if (n != 1) return 54;
+    if (t) {} else return 55;
+    if (z) return 56;
+    if (!z) {} else return 57;
+    if (z || false) return 58;
+    Cnt c;
+    for (; c; ) { break; }
+    do { } while (!c);
+    if (c.k != 2) return 59;
+    // #2160 — scalar constructor parameter & friends
+    long d(s); if (d != 7 || f(s) != 7 || long(s) != 7) return 60;
+    X x(s);           if (x.m != 7) return 61;
+    X y{s};           if (y.m != 7) return 62;
+    X* p = new X(s);  if (p->m != 7) return 63; delete p;
+    if (X(s).m != 7) return 64;
+    W w(s);           if (w.v != 7) return 65;
+    long arr[2] = {s, s}; if (arr[0] != 7 || arr[1] != 7) return 66;
+    using L = long;   if (L(s) != 7) return 67;
+    X xt(t);          if (xt.m != 7) return 68;
+    Agg ag{s, s};     if (ag.a != 7 || ag.b != 7) return 69;
+    long* pl = new long(s); if (*pl != 7) return 70; delete pl;
+    // #2139 — a `const scalar&` parameter binds the converted temporary
+    if (g(Conv{}) != 9) return 71;
+    E e; e = Conv{}; if (e.v != 9) return 72;
+    V5<int> v5; v5 = Conv{}; if (v5.v != 9) return 73;
+    if (gl(s) != 7) return 74;
+    // a base class's conversion function, a class template's
+    D dd; if (dd) {} else return 75;
+    X xd(dd); if (xd.m != 7 || gl(dd) != 7) return 76;
+    C<long> cl{7}; X xc(cl); if (xc.m != 7 || gl(cl) != 7) return 77;
+    if (cl) {} else return 78;
+    // #2160 r2 — the one pick (viability = what the emitter runs)
+    SI si; X1 x1(si); if (x1.k != 2) return 79;
+    X1 x1b{si}; if (x1b.k != 2) return 80;
+    SC sc; X2 x2(sc); if (x2.k != 1) return 81;
+    PC pc; YB yb(pc); if (yb.k != 2) return 82;
+    YP yp(pc); if (yp.k != 2) return 83;
+    DL dl; X xdl(dl); if (xdl.m != 7 || gl(dl) != 7) return 84;
+    long ldl(dl); if (ldl != 7) return 85;
+    CR cr; X xcr(cr); if (xcr.m != 6 || gl(cr) != 6) return 86;
+    TT tt; X xtt(tt); if (xtt.m != 7) return 87;
+    X xpl = {si}; if (xpl.m != 7) return 88;
+    const OS cos{}; XO xo(cos); if (xo.k != 2) return 89;
+    PL plo; if (!plo) return 90; if (!(plo ? true : false)) return 91;
+    OI oi; X xoi(oi); if (xoi.m != 9) return 92;
+    long loi(oi); if (loi != 9) return 93;
+    OB ob; if (!ob) return 94;
+    const OB cob{}; if (cob) return 95;
+    return 42;
+}

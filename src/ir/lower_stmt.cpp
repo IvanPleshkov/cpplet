@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "ir/callable_select.h"
+#include "semantics/aggregate.h"
 #include "parser/rule_helpers.h"
 #include "semantics/value_category.h"
 
@@ -686,8 +687,13 @@ void Lowerer::materialize_call_arms_into(IrNode& tern, Variable* slot,
 
 IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
     FullExprFrame frame(*this, FrameKind::FullExpr);
-    IrNodePtr cond = contextual_to_bool(to_rvalue(lower_expr(cond_ast)),
-                                         cond_ast);
+    // #2159 — [stmt.pre]/4: the condition is contextually converted to
+    // bool, through ANY conversion function of the class (`operator
+    // long`, a conversion template), not only `operator bool` by name:
+    // the one contextual-conversion routine.
+    IrNodePtr cond = contextual_convert(to_rvalue(lower_expr(cond_ast)),
+                                        BuiltinOperand::Bool, "condition",
+                                        cond_ast);
     // Every temp of the full-expression is the condition's own (see
     // above); a declared object keeps the enclosing frame's lifetime.
     std::vector<Variable*> temps = frame.close();
@@ -914,7 +920,9 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
         // Convert on the LVALUE, before `to_rvalue` — `operator bool`
         // needs the object's address, and an `LValueToRValue` over a
         // class value would copy the just-declared variable.
-        IrNodePtr test = to_rvalue(contextual_to_bool(std::move(vr), decl_ast));
+        IrNodePtr test = to_rvalue(contextual_convert(
+            std::move(vr), BuiltinOperand::Bool, "while condition",
+            decl_ast));
         auto neg = make_node(IrKind::UnaryOp, decl_ast);
         neg->un_op = UnOp::LogicalNot;
         neg->type = module_->types.bool_t();
@@ -4073,6 +4081,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 ++live;
                 only = c.get();
             }
+            const Class* converting_src = nullptr;
             if (live == 1 && only) {
                 IrNodePtr probe = lower_expr(*only);
                 TypePtr t = probe ? probe->type : nullptr;
@@ -4081,6 +4090,57 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     && t->class_def == v_ptr->type->class_def) {
                     return nullptr;
                 }
+                if (t && t->kind == TypeKind::Struct && t->class_def) {
+                    converting_src = t->class_def;
+                }
+            }
+            // #2160 r2 — P0960 is for an AGGREGATE only
+            // ([dcl.init.general]/16.6.2.2); the `new T(…)` and
+            // namespace-scope twins already gate on the class's own
+            // verdict. A class with a DECLARED constructor none of
+            // which was chosen (two equally good ones, or none viable)
+            // is a miss: storing the arguments into its fields ran no
+            // constructor at all (`X1 x(s)` with `X1(long)` + `X1(int)`
+            // tied → `Assign X1.k (Call operator int)`). Loud; a class
+            // the verdict pass never reached keeps the old route.
+            // One-sided: only for the family whose candidates the one
+            // pick decides — a single argument of a class that has a
+            // conversion function to a scalar (own, inherited, or a
+            // template). A ctor pick can also miss on a DECOY instance
+            // (`ns::RI<It>` with an unresolved `It` parameter,
+            // member_type_infer_alias_decoy_instance), where this
+            // route is what runs the program right today.
+            bool scalar_converting = false;
+            if (converting_src) {
+                {
+                    // Every scalar result converts to `bool` (a pointer
+                    // too), so asking the one pick for `bool` asks "is
+                    // there any scalar conversion function at all".
+                    const callable_select::ScalarConversionPick sp =
+                        callable_select::pick_scalar_conversion(
+                            converting_src, module_->types.bool_t(),
+                            /*allow_explicit=*/true, /*src_const=*/false);
+                    scalar_converting = sp.fn || sp.ambiguous
+                        || callable_select::class_declares_conversion_template(
+                               converting_src);
+                }
+            }
+            if (Class* vc = v_ptr->type->class_def;
+                scalar_converting
+                && vc->aggregate_verdict
+                    == static_cast<signed char>(
+                           semantics::AggregateVerdict::DeclaredCtor)) {
+                if (!deleted_call_reported_.count(NodeKey{&n})) {
+                    deleted_call_reported_.insert(NodeKey{&n});
+                    std::string msg =
+                        "no matching constructor for initialisation of '";
+                    msg.append(vc->name.data(), vc->name.size());
+                    msg += "': none is viable, or several are equally "
+                           "good, and a class with a declared constructor "
+                           "is not an aggregate";
+                    report_lowering_error(diag_loc(n), std::move(msg));
+                }
+                return nullptr;
             }
             return build_class_brace_init_block(n, v_ptr, args_holder);
         };

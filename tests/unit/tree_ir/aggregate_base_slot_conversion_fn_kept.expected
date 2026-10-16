@@ -59,8 +59,9 @@
               (FieldAccess Base.a
                 (FieldAccess D.Base
                   (VarRef d2)))
-              (LValueToRValue
-                (VarRef r))))
+              (Call operator int
+                (UnaryOp AddrOf
+                  (VarRef r)))))
           (ExprStmt
             (Assign
               (FieldAccess Base.b

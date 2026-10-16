@@ -423,6 +423,261 @@ static bool is_nullptr_t_type_ast(const Node* pty) {
 
 bool closure_matches_function_type(const Class* cls, const Type* fnt);
 
+// #2160 r2 — the ONE answer to "which conversion function converts an
+// object of class `cls` to the scalar type `dst`" (see the header).
+// Asked by BOTH the viability question (`ctor_param_score`'s UDC tier)
+// and the emitter (`Lowerer::apply_user_conversion`'s scalar arm), so
+// a constructor is never selected through a conversion the emitter
+// cannot run (#1052).
+static bool conversion_fn_name(std::string_view n) {
+    return n.size() > 9 && n.substr(0, 9) == "operator "
+           && n != "operator()" && n != "operator="
+           && n.rfind("operator new", 0) != 0
+           && n.rfind("operator delete", 0) != 0;
+}
+
+static bool scalar_type_kind(const TypePtr& t) {
+    return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+                 || t->kind == TypeKind::Float
+                 || t->kind == TypeKind::Pointer);
+}
+
+// Destination IDENTITY (interned types; `Int` by width AND sign, a
+// pointer by its pointee's identity) — `contextual_convert`'s
+// `same_destination`, plus pointers.
+static bool same_scalar_destination(const TypePtr& a, const TypePtr& b) {
+    if (a == b) return true;
+    if (!a || !b || a->kind != b->kind) return false;
+    if (a->kind == TypeKind::Int) {
+        return a->int_.bits == b->int_.bits && a->int_.sgn == b->int_.sgn;
+    }
+    if (a->kind == TypeKind::Float) return a->float_.bits == b->float_.bits;
+    if (a->kind == TypeKind::Bool) return true;
+    if (a->kind == TypeKind::Pointer) {
+        return a->pointee && b->pointee
+               && same_scalar_destination(a->pointee, b->pointee);
+    }
+    return false;
+}
+
+int second_standard_conversion_rank(const TypePtr& from, const TypePtr& to) {
+    if (!scalar_type_kind(from) || !scalar_type_kind(to)) return 0;
+    if (same_scalar_destination(from, to)) return kScalarConvExact;
+    const bool fa = from->kind != TypeKind::Pointer;
+    const bool ta = to->kind != TypeKind::Pointer;
+    if (fa && ta) {
+        // [conv.prom]: an integer type narrower than `int` (and `bool`)
+        // to `int`; [conv.fpprom]: `float` to `double`.
+        if (to->kind == TypeKind::Int && to->int_.bits == 32
+            && to->int_.sgn) {
+            if (from->kind == TypeKind::Bool) return kScalarConvPromotion;
+            if (from->kind == TypeKind::Int && from->int_.bits < 32) {
+                return kScalarConvPromotion;
+            }
+        }
+        if (from->kind == TypeKind::Float && to->kind == TypeKind::Float
+            && from->float_.bits == 32 && to->float_.bits == 64) {
+            return kScalarConvPromotion;
+        }
+        return kScalarConvConversion;
+    }
+    // [conv.bool] — a pointer to `bool`, ranked below every other
+    // conversion ([over.ics.rank]/4.1).
+    if (!fa && to->kind == TypeKind::Bool) return kScalarConvPointerToBool;
+    // A pointer to another pointer type ([conv.ptr]: `void*`, a base)
+    // or an arithmetic value to a pointer is not decided here: no
+    // conversion (one-sided — the pre-#2160 answer at a constructor).
+    return 0;
+}
+
+ScalarConversionPick pick_scalar_conversion(const Class* cls,
+                                            const TypePtr& dst,
+                                            bool allow_explicit,
+                                            bool src_const) {
+    ScalarConversionPick out;
+    if (!cls || !scalar_type_kind(dst)) return out;
+    // [over.match.conv]/1: the conversion functions of the class AND
+    // its bases that name lookup does not hide — nearest tier first; a
+    // nearer class's conversion function to the SAME destination hides
+    // a base's ([class.member.lookup]), the rule `contextual_convert`
+    // walks too. An `explicit` one is a candidate only for
+    // direct-initialisation and then only when it yields `dst` itself.
+    // A const source cannot bind a non-const member's implicit object
+    // ([over.match.funcs]/5).
+    std::vector<const Class*> tier{cls};
+    std::vector<const Class*> visited{cls};
+    std::vector<TypePtr> seen;
+    // r3 — two pools, by the implicit object's binding: on a
+    // non-const source a non-const member's `S&` is a BETTER binding
+    // than a const member's `const S&` ([over.ics.rank]/3.2.6), and
+    // [over.match.best]/2 compares that argument FIRST — so the
+    // non-const pool, when it holds any viable function, decides
+    // alone (`operator long() const` + `operator int()` on a non-const
+    // object at a `long`: `operator int`). On a const source only the
+    // const pool is viable. Within a pool the implicit objects are
+    // indistinguishable and the second standard conversion decides.
+    struct Pool {
+        std::vector<Function*> best;
+        int best_rank = 0;
+    };
+    // [0] non-const members, [1] const members. (A separate declaration:
+    // cpplet does not yet accept a block-scope class definition WITH a
+    // declarator — `struct P {…} ps[2];` — and this TU must stay
+    // self-interpretable; #2173.)
+    Pool pools[2];
+    for (int guard = 0; !tier.empty() && guard < 32; ++guard) {
+        std::vector<TypePtr> tier_dests;
+        for (const Class* c : tier) {
+            for (Function* m : c->methods) {
+                if (!m || m->owning_class != c || !m->return_type) continue;
+                if (!conversion_fn_name(m->name)) continue;
+                // #2124 r3 — a specialisation a conversion-function
+                // TEMPLATE filed for ANOTHER destination is no member
+                // of this candidate set (the template contributes the
+                // one deduced for `dst`, which the emitter makes).
+                if (m->is_template_instance) continue;
+                bool hidden = false;
+                for (const TypePtr& d : seen) {
+                    if (same_scalar_destination(d, m->return_type)) {
+                        hidden = true;
+                        break;
+                    }
+                }
+                if (hidden) continue;
+                tier_dests.push_back(m->return_type);
+                if (src_const && !m->is_const_method) continue;
+                // A reference-returning `operator const int&()` yields
+                // an lvalue of its referent ([over.match.conv]/1: "and
+                // those that yield lvalue reference to such types"):
+                // the standard conversion starts from the referent.
+                TypePtr yt = m->return_type;
+                if (yt->kind == TypeKind::Reference && yt->pointee) {
+                    yt = yt->pointee;
+                }
+                const int r = second_standard_conversion_rank(yt, dst);
+                if (r <= 0) continue;
+                if (m->is_explicit
+                    && !(allow_explicit && r == kScalarConvExact)) {
+                    continue;
+                }
+                Pool& pl = pools[m->is_const_method ? 1 : 0];
+                if (r > pl.best_rank) {
+                    pl.best_rank = r;
+                    pl.best.clear();
+                }
+                if (r == pl.best_rank) pl.best.push_back(m);
+            }
+        }
+        for (const TypePtr& d : tier_dests) seen.push_back(d);
+        std::vector<const Class*> next;
+        for (const Class* c : tier) {
+            for (const Class* b : c->bases) {
+                if (!b) continue;
+                if (std::find(visited.begin(), visited.end(), b)
+                    != visited.end()) {
+                    continue;
+                }
+                visited.push_back(b);
+                next.push_back(b);
+            }
+        }
+        tier = std::move(next);
+    }
+    // [over.match.best]/2: the implicit object first (the pool), then
+    // [over.match.best]/2.2 the best standard conversion from the
+    // return type (`best_rank`); two distinct functions still tied
+    // are AMBIGUOUS — never "the first one declared". A const source
+    // filled only pool [1] (the viability filter above).
+    const Pool& pl = !pools[0].best.empty() ? pools[0] : pools[1];
+    if (pl.best.empty()) return out;
+    if (pl.best.size() != 1) {
+        out.ambiguous = true;
+        return out;
+    }
+    out.fn = pl.best.front();
+    out.rank = pl.best_rank;
+    return out;
+}
+
+// #1245 review (moved here from lower_class_init.cpp by #2160 r2 — ONE
+// answer, asked by the base-slot carve-out and by the constructor
+// scorer's UDC tier) — a conversion-function TEMPLATE (`template <class T>
+// operator T() const`) is never in `methods`: it lands there only once
+// an instance is materialised for a concrete target, which nothing at
+// a base slot has asked for yet. `try_instantiate_conversion_template`
+// (#783) reads it from the class's own AST (`ast_back`), so the
+// carve-out reads the same datum: any member template whose name is
+// an OperatorName, in the class or in a base, is a legal path the
+// lowerer has yet to apply — decline, never refuse. `explicit` on a
+// template is not read here (a declined refusal is the safe side).
+// A plain `explicit` on the template's modifier list ([over.match.copy]/1
+// keeps an explicit conversion function out of copy-initialisation, so
+// it is not a path). A conditional `explicit(cond)` is NOT read as
+// explicit here — declining is the safe side for a shape whose
+// condition this arm does not fold.
+static bool template_has_plain_explicit(const Node& template_decl) {
+    for (const auto& ch : template_decl.children) {
+        if (!ch || ch->kind != NodeKind::DeclModifierList) continue;
+        const auto& mods = ch->children;
+        for (std::size_t i = 0; i < mods.size(); ++i) {
+            if (!mods[i] || mods[i]->kind != NodeKind::TokenKw
+                || mods[i]->keyword_id != KeywordId::Explicit) {
+                continue;
+            }
+            const Node* next = i + 1 < mods.size() ? mods[i + 1].get() : nullptr;
+            const bool plain = !next || next->kind == NodeKind::TokenKw
+                               || next->kind == NodeKind::FuncDef
+                               || next->kind == NodeKind::FuncDecl;
+            return plain;
+        }
+    }
+    return false;
+}
+
+bool class_declares_conversion_template(const Class* cls, int depth) {
+    if (!cls || depth > 16) return false;
+    if (cls->ast_back) {
+        for (const auto& c : cls->ast_back->children) {
+            if (!c || c->kind != NodeKind::ClassBody) continue;
+            for (const auto& member : c->children) {
+                if (!member || member->kind != NodeKind::TemplateDecl) continue;
+                const Node* w = template_wrapped_decl(*member);
+                if (!w || (w->kind != NodeKind::FuncDef
+                           && w->kind != NodeKind::FuncDecl)
+                    || w->children.size() < 2 || !w->children[1]) {
+                    continue;
+                }
+                // A conversion-function-id is the OperatorName whose
+                // operand is a TYPE: the operator-name rule stamps
+                // `punct_id` for a punctuator / `()` / `[]` and
+                // `keyword_id` for `new` / `delete` / `co_await`, and
+                // leaves both clear for `operator T` — the same shape
+                // `try_instantiate_conversion_template` (#783) reads
+                // the target from. An `operator==` / `operator()`
+                // template is not a conversion and does not decline.
+                const Node& nm = *w->children[1];
+                if (nm.kind != NodeKind::OperatorName
+                    || nm.punct_id != PunctuatorId{}
+                    || nm.keyword_id == KeywordId::New
+                    || nm.keyword_id == KeywordId::Delete
+                    || nm.keyword_id == KeywordId::CoAwait) {
+                    continue;
+                }
+                if (template_has_plain_explicit(*member)) continue;
+                return true;
+            }
+        }
+    }
+    for (const Class* b : cls->bases) {
+        if (class_declares_conversion_template(b, depth + 1)) return true;
+    }
+    return false;
+}
+
+bool class_is_base_of(const Class* base, const Class* derived) {
+    return class_has_base(derived, base);
+}
+
 // Per-arg compatibility score against a ctor's user param at
 // index `param_idx` (skipping the synth `this`). Higher = better.
 // Returns -1 to reject (param's type is known and incompatible).
@@ -431,7 +686,8 @@ int ctor_param_score(const Function& ctor,
                      std::size_t param_idx,
                      const TypePtr& arg_type,
                      bool allow_udc,
-                     bool arg_is_null_constant) {
+                     bool arg_is_null_constant,
+                     bool arg_is_const) {
     if (param_idx + 1 >= ctor.params.size()) return -1;
     const Variable& pv = *ctor.params[param_idx + 1];
     TypePtr pt = pv.type;
@@ -611,8 +867,43 @@ int ctor_param_score(const Function& ctor,
         && closure_matches_function_type(at->class_def, pt->pointee)) {
         return allow_udc ? 40 : -1;
     }
-    if (at->kind == TypeKind::Struct
+    // #2160 — a class argument at a SCALAR parameter (`X(long)` called
+    // with an `S` that has `operator long()`) is a user-defined
+    // conversion sequence through the class's conversion function
+    // ([over.ics.user]). Rejecting it here left `X x(s)` / `X{s}` /
+    // `new X(s)` / `X(s)` with no constructor, and the P0960
+    // paren-aggregate fallback stored the raw `S` into `X::m`. Scored
+    // at the user-defined tier, in the `allow_udc` retry only — below
+    // every standard match, like #544's arm above; the conversion
+    // itself runs in `pass_arg`, the one argument funnel.
+    if (at->kind == TypeKind::Struct && at->class_def
         && pt->kind != TypeKind::Struct) {
+        // r2 — VIABILITY IS THE PICK (#1052): the conversion function
+        // `pick_scalar_conversion` names is the one the emitter
+        // (`apply_user_conversion`, through `pass_arg`) runs, so no
+        // constructor is crowned through a conversion that cannot be
+        // run (a pointer result at another pointer type, a base's
+        // function a derived one hides, two equally good functions).
+        // Copy-initialisation of the PARAMETER: `explicit` ones are
+        // out. The score is the SECOND standard conversion's rank
+        // ([over.ics.rank]/3.3: `X(int)` beats `X(long)` from `operator
+        // int`), 0..3 — every one below the direct bands; two
+        // constructors reached by the same rank through DIFFERENT
+        // functions tie, and a tie is no pick. A conversion-function
+        // TEMPLATE is deduced by the emitter against `pt` (exact).
+        // r3 — asked with the argument's REAL constness, the one the
+        // emitter reads (`ast_receiver_is_const`): a const source
+        // whose only const conversion is `operator int` must rank
+        // `X(int)` above `X(long)`, never tie them on a non-const
+        // `operator long` the emitter cannot call.
+        if (!allow_udc) return -1;
+        const ScalarConversionPick p = pick_scalar_conversion(
+            at->class_def, pt, /*allow_explicit=*/false, arg_is_const);
+        if (p.fn) return p.rank - 1;
+        if (!p.ambiguous
+            && class_declares_conversion_template(at->class_def)) {
+            return kScalarConvExact - 1;
+        }
         return -1;
     }
     // [dcl.init.ref]/5 — a reference to a BASE binds directly to a
@@ -742,7 +1033,8 @@ Function* pick_constructor_by_types(Class* cls,
                             const std::vector<TypePtr>& arg_types,
                             bool allow_udc, bool allow_explicit,
                             const std::vector<bool>* arg_is_null,
-                            const std::vector<std::size_t>* arg_brace_elems) {
+                            const std::vector<std::size_t>* arg_brace_elems,
+                            const std::vector<bool>* arg_is_const) {
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;
@@ -800,8 +1092,10 @@ Function* pick_constructor_by_types(Class* cls,
                     reject = true; break;
                 }
             }
+            const bool is_const_arg =
+                arg_is_const && i < arg_is_const->size() && (*arg_is_const)[i];
             int s = ctor_param_score(*m, i, arg_types[i], allow_udc,
-                                     is_null_arg);
+                                     is_null_arg, is_const_arg);
             if (s < 0) { reject = true; break; }
             // CB-155 — when the candidate is a previously-
             // materialised template-ctor instance, require an
