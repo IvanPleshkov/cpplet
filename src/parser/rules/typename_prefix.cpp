@@ -149,6 +149,17 @@ public:
             // / `>>` closing an enclosing template-id (which would
             // indicate we are inside a NESTED template-arg-list of
             // a partial spec).
+            // #2153 — an unmatched `<` on the way is HOPPED, not a
+            // stand-down: it is either a relational operator inside the
+            // same initialiser (`static constexpr bool value = bits<D>::
+            // value < bits<typename src<S>::type>::value;` — a static
+            // member's initialiser in a ClassBody, where no other
+            // context below applies) or the opener of an enclosing
+            // template-arg list (`class C = X<Y<typename T::v>>`). The
+            // `=` that decides is still required at depth 0, and every
+            // stop below still applies — a partial-specialisation head
+            // reaches its `class` / `struct` / `union` keyword, a member
+            // declaration its `;` / `{` / `}`.
             int outer_depth = 0;
             for (long k = outer_lt - 1; k >= 0; --k) {
                 const Node* prev = peek(p, static_cast<std::size_t>(k));
@@ -156,7 +167,7 @@ public:
                 if (is_punct(prev, PunctuatorId::Greater)) ++outer_depth;
                 else if (is_punct(prev, PunctuatorId::RightShift)) outer_depth += 2;
                 else if (is_punct(prev, PunctuatorId::Less)) {
-                    if (outer_depth == 0) return false;
+                    if (outer_depth == 0) continue;
                     --outer_depth;
                 } else if (outer_depth == 0
                             && is_punct(prev, PunctuatorId::Assign)) {
@@ -212,15 +223,27 @@ public:
                 else if (is_punct(prev, PunctuatorId::RightShift)) outer_depth += 2;
                 else if (is_punct(prev, PunctuatorId::Less)) {
                     if (outer_depth == 0) {
-                        if (lt_hops++ > 0) return false;
-                        // Only a template-id opener is hoppable; a bare
-                        // relational `<` means this is not an arg list.
                         long j = k - 1;
                         while (j >= 0
                                 && !peek(p, static_cast<std::size_t>(j))) --j;
                         const Node* head = j < 0
                             ? nullptr
                             : peek(p, static_cast<std::size_t>(j));
+                        // #2153 — a `<` whose left operand is a folded
+                        // NON-name expression (`return 16 < bits<
+                        // typename …>::v;`, `(a) < …`) cannot open a
+                        // template-arg list: it is a relational
+                        // operator of the same expression, so the walk
+                        // goes on past it, uncounted.
+                        if (head && is_expr_kind(head->kind)
+                            && head->kind != NodeKind::NameRef
+                            && head->kind != NodeKind::QualifiedName
+                            && head->kind != NodeKind::TemplateId) {
+                            continue;
+                        }
+                        if (lt_hops++ > 0) return false;
+                        // Only a template-id opener is hoppable; a bare
+                        // relational `<` means this is not an arg list.
                         if (!head
                             || (head->kind != NodeKind::NameRef
                                 && head->kind != NodeKind::QualifiedName)) {

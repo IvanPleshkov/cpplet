@@ -1,0 +1,71 @@
+// #2153 + #2154 — two class-scope (and namespace-scope) initialiser shapes
+// the PARSER misread, dropping the static member ("qualified-name:
+// unresolved"): `bits<typename src<S>::type>::value` after a relational `<`
+// kept its `typename` (typename-prefix stood down at the unmatched `<`), and
+// `di && __is_integral(S)` was read as a `T&& f(S)` member declarator (the
+// CB-194 silhouette hopped the `&&` onto `di`). Controls: real `T&&` / `T*`
+// member functions, a concept body. clang 42.
+template<class T> struct bits { static constexpr int value = static_cast<int>(sizeof(T) * 8); };
+template<class S> struct src { using type = S; };
+template<class T, class U> struct pr { static constexpr int value = sizeof(T) + sizeof(U); };
+template<class D, class S> struct nar { static constexpr bool value = bits<D>::value < bits<typename src<S>::type>::value; };
+template<class D, class S> struct nar1 { static constexpr bool value = 16 < bits<typename src<S>::type>::value; };
+template<class D, class S> struct nar3 { static constexpr bool value = (bits<D>::value) < bits<typename src<S>::type>::value; };
+template<class D, class S> struct nar4 { static constexpr int value = pr<D, typename src<S>::type>::value; };
+template<class D, class S> struct nar5 { static constexpr bool value = bits<D>::value < pr<typename src<D>::type, typename src<S>::type>::value; };
+template<class D, class S> struct nar6 { static constexpr bool value = bits<D>::value <= bits<typename src<S>::type>::value; };
+template<class D, class S> constexpr bool narv = bits<D>::value < bits<typename src<S>::type>::value;
+template<class D, class S> struct nr {
+    static constexpr bool di = __is_integral(D);
+    static constexpr bool value = di && __is_integral(S);
+};
+template<class D, class S> struct nr2 {
+    static constexpr bool di = __is_integral(D);
+    static constexpr bool value = di || __is_class(S);
+    static constexpr bool v3 = !di && __is_same(D, S);
+    static constexpr bool v4 = di == __is_integral(S);
+};
+struct Cl {};
+template<class T> struct mem {
+    T v;
+    T&& take(T&& x) { return static_cast<T&&>(x); }
+    T* addr(T& x) { return &x; }
+    static constexpr bool c = __is_class(T);
+    const T& get() const { return v; }
+};
+// block-scope twins (a relational `<` whose left operand is not a name)
+template<class S> bool bf1() { bool v = 16 < bits<typename src<S>::type>::value; return v; }
+template<class S> bool bf2() { return 16 < bits<typename src<S>::type>::value; }
+template<class S> bool bf3() { if (16 < bits<typename src<S>::type>::value) return true; return false; }
+// a template parameter's default with a NESTED `typename` argument
+template<class T, class C = pr<char, typename src<typename src<T>::type>::type>> struct dflt {
+    static constexpr int v = C::value;
+};
+constexpr bool gflag = true;
+constexpr bool gv = gflag && __is_integral(long);
+template<class T> concept K = gflag && __is_integral(T);
+template<class T> int pick(T) requires K<T> { return 1; }
+template<class T> int pick(T) { return 2; }
+int main() {
+    if (!nar<int, long>::value || nar<long, int>::value) return 50;
+    if (!nar1<int, long>::value || nar1<int, char>::value) return 51;
+    if (!nar3<int, long>::value) return 52;
+    if (nar4<int, long>::value != 12) return 53;
+    if (!nar5<char, long>::value) return 54;
+    if (!nar6<int, int>::value) return 55;
+    if (!narv<int, long>) return 56;
+    if (!nr<int, long>::value || nr<int, double>::value) return 57;
+    if (!nr2<int, Cl>::value || nr2<double, int>::value) return 58;
+    if (nr2<int, int>::v3 || !nr2<double, double>::v3) return 59;
+    if (!nr2<int, int>::v4 || nr2<int, Cl>::v4) return 60;
+    mem<int> m{7};
+    int y = 3;
+    if (m.take(5) != 5 || *m.addr(y) != 3 || m.get() != 7 || mem<int>::c || !mem<Cl>::c) return 61;
+    if (!gv) return 62;
+    if (pick(1) != 1 || pick(1.0) != 2) return 63;
+    if (!bf1<long>() || bf1<char>()) return 64;
+    if (!bf2<long>() || bf2<char>()) return 65;
+    if (!bf3<long>() || bf3<char>()) return 66;
+    if (dflt<short>::v != 3) return 67;
+    return 42;
+}

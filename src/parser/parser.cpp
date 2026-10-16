@@ -717,8 +717,50 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                 const bool prev_is_name =
                     prev->kind == NodeKind::NameRef
                     || prev->kind == NodeKind::TokenId;
+                // #2154 — a HOPPED head (`T&& f(`, `T* f(`) is also
+                // an expression shape: `value = di && __is_integral(S);`
+                // in a class body hops the `&&` onto `di`, and the
+                // intrinsic's operand became a ParamList (the member
+                // was dropped). What can precede a return type's head
+                // is never an expression operator, so an operator
+                // there refuses the hopped reading; anything else (a
+                // boundary, a specifier, `::`, a name) keeps it.
+                bool hopped_head_in_expression = false;
+                if (hopped_ptr_ref && have_pre_prev && pre_prev
+                    && pre_prev == sibs[pre_prev_idx].get()) {
+                    for (std::size_t k = pre_prev_idx; k-- > 0;) {
+                        const Node* b = sibs[k].get();
+                        if (!b) continue;
+                        if (b->kind == NodeKind::TokenPunct) {
+                            switch (b->punct_id) {
+                                case PunctuatorId::Assign:
+                                case PunctuatorId::LogicalAnd:
+                                case PunctuatorId::LogicalOr:
+                                case PunctuatorId::LogicalNot:
+                                case PunctuatorId::Question:
+                                case PunctuatorId::Equal:
+                                case PunctuatorId::NotEqual:
+                                case PunctuatorId::Less:
+                                case PunctuatorId::LessEqual:
+                                case PunctuatorId::GreaterEqual:
+                                case PunctuatorId::Plus:
+                                case PunctuatorId::Minus:
+                                case PunctuatorId::Slash:
+                                case PunctuatorId::Percent:
+                                case PunctuatorId::Pipe:
+                                case PunctuatorId::Caret:
+                                    hopped_head_in_expression = true;
+                                    break;
+                                default:
+                                    break;
+                            }
+                        }
+                        break;
+                    }
+                }
                 if (decl_parent && prev_is_name
-                    && is_type_shape(pre_prev)) {
+                    && is_type_shape(pre_prev)
+                    && !hopped_head_in_expression) {
                     decl_context = true;
                 }
                 // w60 — a template-id return type BEHIND a `*` / `&`
