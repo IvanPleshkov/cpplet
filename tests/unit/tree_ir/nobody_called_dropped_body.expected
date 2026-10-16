@@ -6,6 +6,10 @@
     (Methods ~P<int>))
   (Class F
     (Methods g ~F))
+  (Class Q<int>
+    (Methods ~Q<int>))
+  (Class Q<int>::G<char>
+    (Methods g ~G<char>))
   (Function h no-body
     (Returns (Int 32 signed))
     (Param  (Int 32 signed)))
@@ -24,21 +28,38 @@
   (Function main
     (Returns (Int 32 signed))
     (Local pf (Struct F))
+    (Local qg (Struct Q<int>::G<char>))
     (Body
       (Block
         (VarDecl pf)
+        (VarDecl qg)
         (Return
-          (Call g
-            (UnaryOp AddrOf
-              (VarRef pf))))
+          (BinaryOp Add
+            (Call g
+              (UnaryOp AddrOf
+                (VarRef pf)))
+            (Call g
+              (UnaryOp AddrOf
+                (VarRef qg)))))
         (Cleanup
+          (ExprStmt
+            (Call ~G<char>
+              (UnaryOp AddrOf
+                (VarRef qg))))
           (ExprStmt
             (Call ~F
               (UnaryOp AddrOf
                 (VarRef pf))))))))
-  (Function F::g no-body-called
+  (Function F::g
     (Returns (Int 32 signed))
-    (Param this (Pointer (Struct F))))
+    (Param this (Pointer (Struct F)))
+    (Body
+      (Block
+        (Return
+          (IntConst 42)))))
+  (Function Q<int>::G<char>::g no-body-called
+    (Returns (Int 32 signed))
+    (Param this (Pointer (Struct Q<int>::G<char>))))
   (Function B::~B
     (Returns (Void))
     (Param this (Pointer (Struct B)))
@@ -52,6 +73,16 @@
   (Function F::~F
     (Returns (Void))
     (Param this (Pointer (Struct F)))
+    (Body
+      (Block)))
+  (Function Q<int>::~Q<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct Q<int>)))
+    (Body
+      (Block)))
+  (Function Q<int>::G<char>::~G<char>
+    (Returns (Void))
+    (Param this (Pointer (Struct Q<int>::G<char>)))
     (Body
       (Block)))
   (Entry main))

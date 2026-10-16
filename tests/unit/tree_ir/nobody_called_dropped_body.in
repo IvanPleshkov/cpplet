@@ -6,10 +6,15 @@
 // header line, and tools/placeholder-census.sh (`nobody=N`) and
 // tools/ladder-judge.py (view 1n) count it.
 //
-// The shape is #1874's: an out-of-line member of a class nested in a
-// class TEMPLATE, still dropped (clang: 42). The load-bearing line is
-// `(Function F::g no-body-called`. When #1874 is fixed, this golden
-// changes to a real body — re-bless it then, it is the point.
+// The shape was #1874's: an out-of-line member of a class nested in a
+// class TEMPLATE (`P<T>::F::g`), dropped until the merge pass's owner
+// walk learned nested owners — it now carries its body. The token is
+// pinned by the shape still dropped: a member of a member class
+// TEMPLATE of a class template, defined under TWO template heads
+// (`Q<T>::G<U>::g`, clang: 42). The load-bearing line is
+// `(Function Q<int>::G<char>::g no-body-called`. When that is fixed,
+// this golden changes to a real body — re-bless it then, it is the
+// point.
 //
 // The other two tokens are pinned beside it: `h` is declared, never
 // defined and never called (` no-body`), and the deleted / defaulted /
@@ -17,6 +22,8 @@
 
 template <class T> struct P { struct F { int g(); }; };
 template <class T> int P<T>::F::g() { return 42; }
+template <class T> struct Q { template <class U> struct G { int g(); }; };
+template <class T> template <class U> int Q<T>::G<U>::g() { return 42; }
 
 int h(int);
 
@@ -28,5 +35,6 @@ struct B {
 
 int main() {
     P<int>::F pf;
-    return pf.g();
+    Q<int>::G<char> qg;
+    return pf.g() + qg.g();
 }

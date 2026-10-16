@@ -1,0 +1,148 @@
+// #1934 #1933 #2142 #1874 — an out-of-line member definition is bound to
+// its owner class through ONE walk of its qualifier, at every depth:
+// namespaces, classes nested in a class template / a partial
+// specialisation / an explicit specialisation, the primary restated by
+// the head (packs too), a partial specialisation restated by the head,
+// and a `constexpr` / `inline` definition (a DeclModifierList-wrapped
+// one), a const / non-const overload pair, and a definition written in
+// a reopened namespace. The prefix bound none of these (`function 'g' has no body`, or a
+// silently dropped destructor body). No std headers. 42 = ran and passed.
+int dtor_hits = 0;
+
+// #1934 — a member of an explicit specialisation, and of a class nested
+// in one, defined inside the namespace and from the global scope.
+namespace n {
+template<class T> struct A { int f(); };
+template<> struct A<int> { int f(); struct N { int h(); struct M { int k() const; }; }; };
+int A<int>::f() { return 40; }
+int A<int>::N::h() { return 2; }
+}
+int n::A<int>::N::M::k() const { return 7; }
+
+// #1933 — `constexpr` / `inline` out-of-line members of an explicit
+// specialisation (std/complex's converting constructors).
+template<class T> struct C { T re; };
+template<> struct C<float> {
+    float re;
+    constexpr explicit C(int);
+    constexpr int f() const;
+    int g() const;
+    ~C();
+};
+constexpr C<float>::C(int z) : re((float)z) {}
+constexpr int C<float>::f() const { return (int)re; }
+inline int C<float>::g() const { return (int)re + 1; }
+C<float>::~C() { dtor_hits += 1; }
+
+// #2142 — members of partial specialisations (a pack, a pointer, an
+// NTTP, two partial specialisations, the primary beside one).
+template<class... Ts> struct sel;
+template<class H, class... T> struct sel<H, T...> { static int g(); };
+template<class H, class... T> int sel<H, T...>::g() { return int(sizeof...(T)) + 40; }
+template<class X> struct one { int g() { return 1; } };
+template<class X> struct one<X*> { X v; X g(); };
+template<class Y> Y one<Y*>::g() { return v + 1; }
+template<int N, class T> struct K { int g() { return 0; } };
+template<class T> struct K<0, T> { int g(); };
+template<class T> int K<0, T>::g() { return 42; }
+template<class T> struct S { int g(); };
+template<class T> struct S<T*> { int g(); };
+template<class T> int S<T>::g() { return 40; }
+template<class T> int S<T*>::g() { return 2; }
+template<class X> struct two;
+template<class X> struct two<X*> { struct In { int g(); }; };
+template<class X> int two<X*>::In::g() { return 5; }
+
+// #1874 — members of a class nested (twice) in a class template, with
+// the head spelled differently, a constructor, a destructor, an overload
+// pair, a default argument carried from the declaration, a namespace.
+template<class T> struct W {
+    struct In {
+        T x;
+        In(T);
+        ~In();
+        T get() const;
+        static T s(T);
+        int o(int) const;
+        int o(long) const;
+        int d(int a = 40) const;
+        struct D { T g(); };
+    };
+};
+template<class U> W<U>::In::In(U a) : x(a + U(2)) {}
+template<class U> W<U>::In::~In() { dtor_hits += 10; }
+template<class U> U W<U>::In::get() const { return x; }
+template<class U> U W<U>::In::s(U a) { return a; }
+template<class U> int W<U>::In::o(int) const { return 40; }
+template<class U> int W<U>::In::o(long) const { return 2; }
+template<class U> int W<U>::In::d(int a) const { return a + 2; }
+template<class U> U W<U>::In::D::g() { return U(42); }
+namespace q { template<class T> struct V { struct In { int g(); }; }; }
+template<class T> int q::V<T>::In::g() { return 42; }
+
+// A primary restated with a pack, `constexpr` under a template head, a
+// member class template of a plain class.
+template<class... T> struct P { int n(); constexpr int c() const; };
+template<class... T> int P<T...>::n() { return int(sizeof...(T)) + 40; }
+template<class... T> constexpr int P<T...>::c() const { return 42; }
+struct O { template<class T> struct In { T g(); }; };
+template<class T> T O::In<T>::g() { return T(42); }
+
+// A const / non-const pair told apart by the member's cv-qualifier, and
+// a definition in a REOPENED namespace.
+template<class T> struct R { struct In { int x = 1; int& g(); const int& g() const; }; };
+template<class T> int& R<T>::In::g() { return x; }
+template<class T> const int& R<T>::In::g() const { return x; }
+namespace z { template<class T> struct Z { int f(); }; }
+namespace z { template<class T> int Z<T>::f() { return 42; } }
+
+int main() {
+    n::A<int> a;
+    n::A<int>::N nn;
+    n::A<int>::N::M mm;
+    if (a.f() + nn.h() != 42) return 50;
+    if (mm.k() != 7) return 51;
+    {
+        C<float> c(42);
+        if (c.f() != 42) return 52;
+        if (c.g() != 43) return 53;
+    }
+    if (dtor_hits != 1) return 54;
+    if (sel<int, int>::g() != 41) return 55;
+    if (sel<int>::g() != 40) return 56;
+    one<int*> o1{41};
+    one<char> o2;
+    if (o1.g() != 42 || o2.g() != 1) return 57;
+    K<0, char> k0;
+    K<1, char> k1;
+    if (k0.g() != 42 || k1.g() != 0) return 58;
+    S<int> s1;
+    S<int*> s2;
+    if (s1.g() + s2.g() != 42) return 59;
+    two<int*>::In t2;
+    if (t2.g() != 5) return 60;
+    {
+        W<int>::In w(40);
+        if (w.get() != 42) return 61;
+        if (W<long>::In::s(3) != 3) return 62;
+        if (w.o(1) + w.o(1L) != 42) return 63;
+        if (w.d() != 42) return 64;
+        W<int>::In::D dd;
+        if (dd.g() != 42) return 65;
+    }
+    if (dtor_hits != 11) return 66;
+    q::V<int>::In qi;
+    if (qi.g() != 42) return 67;
+    P<int, char> p;
+    if (p.n() != 42 || p.c() != 42) return 68;
+    O::In<int> oi;
+    if (oi.g() != 42) return 69;
+    using RI = R<int>::In;
+    RI ri;
+    ri.g() = 40;
+    const RI& rc = ri;
+    if (rc.g() + 2 != 42) return 70;
+    z::Z<int> zz;
+    if (zz.f() != 42) return 71;
+    return 42;
+}
