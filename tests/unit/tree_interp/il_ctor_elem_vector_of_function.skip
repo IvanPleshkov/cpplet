@@ -1,3 +1,9 @@
+#1908 — calling the result of a user `operator[]` directly (`v[1]()`) is
+Placeholder "call callee shape not yet lowered"; that is what this test hits
+now. Re-pointed from #922 on 2026-10-17: #922's FieldAccess trap (a closure
+element reaching the element class through a ctor template) is fixed on
+63077d5d and the issue is closed. History below.
+
 #922 — a braced container initializer whose element is a CLOSURE reaching the
 element class through a ctor TEMPLATE traps with "FieldAccess index out of
 range". That is exactly this test's shape, and #922's five-line repro needs no

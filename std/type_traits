@@ -518,7 +518,7 @@ template<class T> using unwrap_reference_t = typename unwrap_reference<T>::type;
 // member alias reached through a class-template base has the wrong
 // identity in a template-argument position (#822) — restore the spec
 // spelling when that closes.
-// KNOWN GAP, blocked on #821: whichever way it is spelled, the
+// KNOWN GAP, blocked on #2152 / #822 (the remainder of #821): whichever way it is spelled, the
 // reference_wrapper peel never fires through `unwrap_ref_decay` — a
 // partial specialization is not matched against an argument that is
 // itself an alias instantiation (`decay_t<T>`) or a dependent member
