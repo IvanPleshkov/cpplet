@@ -3240,7 +3240,16 @@ void Lowerer::lower_global_initializers() {
     // pushing into module_->globals while range-iterating it would
     // invalidate the loop. Flushed below.
     std::vector<std::unique_ptr<GlobalVar>> pending_il_globals;
+    // L6 r3 — reset per iteration; read by the class-comparison
+    // diagnostic to tell a real namespace-scope variable from a static
+    // member / variable template instance ([temp.inst]/3: on use).
+    struct CmpGlobalReset {
+        GlobalVar*& g;
+        ~CmpGlobalReset() { g = nullptr; }
+    };
+    CmpGlobalReset cmp_global_reset{cmp_current_global_};
     for (auto& gv : module_->globals) {
+        cmp_current_global_ = gv.get();
         if (!gv || !gv->ast_back) continue;
         const Node& vd = *gv->ast_back;
         // initializer_list global (`constexpr auto a = {1, 2};`,
@@ -5662,6 +5671,9 @@ void Lowerer::lower_member_initializers() {
             Variable* saved_this = this_var_;
             current_fn_ = nullptr;
             current_class_ = origin;
+            // L6 r3 — the class-comparison diagnostic's owner for this
+            // site is the NSDMI (see `cmp_nsdmi_class_`).
+            cmp_nsdmi_class_ = cls.get();
             // #680 — an own initializer may name a sibling member
             // (`int b = a * 2;`); bind the synthesized receiver so
             // the NameRef path lowers it as `this->a` instead of
@@ -5906,6 +5918,7 @@ void Lowerer::lower_member_initializers() {
             }
             current_scope_ = saved;
             current_fn_ = saved_fn;
+            cmp_nsdmi_class_ = nullptr;
             current_class_ = saved_cls;
             this_var_ = saved_this;
             if (!ir) continue;

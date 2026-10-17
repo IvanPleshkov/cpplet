@@ -1,0 +1,8 @@
+<unknown>:27:9: error: invalid operands to binary expression ('S' and 'S'): no viable comparison operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:28:9: error: invalid operands to binary expression ('S' and 'S'): no viable comparison operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:29:9: error: invalid operands to binary expression ('S' and 'S'): no viable comparison operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:30:9: error: invalid operands to binary expression ('S' and 'S'): no viable comparison operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:31:9: error: invalid operands to binary expression ('S' and 'T'): no viable comparison operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:32:9: error: invalid operands to binary expression ('D' and 'D'): no viable comparison operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:33:9: error: invalid operands to binary expression ('Box<int>' and 'Box<int>'): no viable comparison operator and no conversion to a type with a built-in one ([over.match.oper]/3)
+<unknown>:34:9: error: invalid operands to binary expression ('S' and 'S'): no viable comparison operator and no conversion to a type with a built-in one ([over.match.oper]/3)

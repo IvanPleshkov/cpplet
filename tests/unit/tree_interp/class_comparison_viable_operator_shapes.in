@@ -1,0 +1,103 @@
+// L6 — the VALID neighbours of class_comparison_no_viable_operator_diagnosed:
+// every shape here has a viable comparison candidate (or a conversion to a
+// type with a built-in one), so the new "invalid operands" proof must stay
+// silent on each and the program must run to the end. No std/ headers.
+// Returns 42; check N fails with 50 + N.
+namespace N {
+struct A { int x; };
+bool operator==(const A& a, const A& b) { return a.x == b.x; }   // ADL
+}
+struct Mem { int x; bool operator==(const Mem& o) const { return x == o.x; } };
+struct Def { int x; bool operator==(const Def&) const = default; };
+struct Fr { int x; friend bool operator<(const Fr& a, const Fr& b) { return a.x < b.x; } };
+struct Cv { int x; operator int() const { return x; } };
+struct Base { int x; bool operator==(const Base& o) const { return x == o.x; } };
+struct Derived : Base { };
+template<class T> struct Box {
+    T v;
+    friend bool operator==(const Box& a, const Box& b) { return a.v == b.v; }
+};
+struct L { int x; };
+struct R { int y; };
+bool operator==(const L& l, const R& r) { return l.x == r.y; }  // reversed (C++20)
+template<class U> struct W { U u; };
+template<class U> bool operator==(const W<U>& a, const W<U>& b) { return a.u == b.u; }
+struct G { int x; };
+template<class T> bool operator<(const T& a, const T& b) { return a.x < b.x; }
+struct P { int x; };
+struct X { int v; X(const P& p) : v(p.x) {} };              // converting ctor
+bool operator!=(X a, X b) { return a.v != b.v; }
+struct O {
+    struct In { int x; };
+    friend bool operator==(const In& a, const In& b) { return a.x == b.x; }
+};
+struct NoOp { int x; };
+template<class T> struct Hold {                    // never instantiated: eq
+    T t;
+    bool eq(const Hold& o) const { return t == o.t; }
+};
+
+// Round 2 — bodies cpplet LOWERS but a conforming compiler never
+// instantiates / never uses: each holds a class comparison with no
+// candidate, and none may be diagnosed.
+struct Bare { int x; };
+template<class T> int pick(const T& a, const T& b) {
+    if constexpr (sizeof(T) == 1000) return (a == b) ? 1 : 2;   // discarded
+    else return 7;
+}
+struct DefEq { Bare m; bool operator==(const DefEq&) const = default; };   // deleted, unused
+struct DefSs { Bare m; auto operator<=>(const DefSs&) const = default; };  // deleted, unused
+struct DefFr { int k; Bare m; friend bool operator==(const DefFr&, const DefFr&) = default; };
+template<class T> struct Vec {                       // std/inplace_vector's shape
+    T e;
+    friend bool operator==(const Vec& a, const Vec& b) { return a.e == b.e; }
+};
+// Round 3 — owner-less sites of class-template instances ([temp.inst]/3).
+template<class T> struct Ni { T a{}, b{}; bool eq = (a == b); };       // only named
+template<class T> struct Nc { T a{}, b{}; bool eq = (a == b); Nc() : eq(true) {} };
+template<class T> struct Sm { static inline bool b = (T{} == T{}); static int k() { return 3; } };
+int main() {
+    N::A a1{1}, a2{1};
+    if (!(a1 == a2)) return 50;
+    Mem m1{1}, m2{2};
+    if (m1 == m2) return 51;
+    if (!(m1 != m2)) return 52;                    // rewritten from ==
+    Def d1{3}, d2{3};
+    if (!(d1 == d2)) return 53;
+    Fr f1{1}, f2{2};
+    if (!(f1 < f2)) return 54;
+    Cv c1{4}, c2{5};
+    if (c1 == c2) return 55;                       // built-in == via int
+    Derived e1{}, e2{};
+    e1.x = 7; e2.x = 7;
+    if (!(e1 == e2)) return 56;                    // base member operator
+    Box<int> b1{1}, b2{2};
+    if (b1 == b2) return 57;
+    L l{9}; R r{9};
+    if (!(r == l)) return 58;                      // reversed candidate
+    W<int> w1{1}, w2{1};
+    if (!(w1 == w2)) return 59;
+    G g1{1}, g2{2};
+    if (!(g1 < g2)) return 60;                     // generic template
+    P p1{1}, p2{2};
+    if (!(p1 != p2)) return 61;                    // via X(const P&)
+    O::In i1{3}, i2{3};
+    if (!(i1 == i2)) return 62;                    // enclosing-class friend
+    Hold<NoOp> h{{1}};
+    if (h.t.x != 1) return 63;
+    NoOp* q1 = &h.t;
+    NoOp* q2 = &h.t;
+    if (q1 != q2) return 64;                       // pointers: built-in
+    if (pick(Bare{1}, Bare{2}) != 7) return 65;
+    DefEq de{{1}};
+    DefSs ds{{2}};
+    DefFr df{3, {4}};
+    if (de.m.x + ds.m.x + df.k != 6) return 66;
+    Vec<Bare> v{{5}};                              // its `==` is never used
+    if (v.e.x != 5) return 67;
+    Ni<Bare>* np = nullptr;                        // NSDMI never used
+    Nc<Bare> nc;                                   // ctor overrides the NSDMI
+    if (np || !nc.eq) return 68;
+    if (Sm<Bare>::k() != 3) return 69;             // `b` never used
+    return 42;
+}

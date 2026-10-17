@@ -5045,6 +5045,37 @@ private:
     //     shapes keep the old permissive behaviour until the operator
     //     lookup they depend on is trustworthy. Silence is not
     //     validity — this closes the reported hole, not the family.
+    // L6 — [over.match.oper]/1-3 + [over.built]: `a == b` (and `!=`,
+    // `<`, `<=`, `>`, `>=`, `<=>`) on two CLASS operands with no user
+    // candidate is ill-formed unless a class converts to a type with a
+    // built-in comparison; the built-in fallback below compared the two
+    // struct Values payload-wise and answered `true` (silent). True ONLY
+    // when no candidate can exist, proven independently of the
+    // resolver (whose misses #1120 lists): neither class nor any base
+    // declares a comparison operator / conversion function / friend
+    // (the C++20 rewritten and reversed candidates included), and every
+    // non-member comparison operator in the TU is excluded by a
+    // parameter the operand can never reach. Anything else — unknown.
+    bool class_comparison_provably_has_no_candidate(const Class* lhs,
+                                                    const Class* rhs);
+    // Reports the error and returns true when the proof holds and the
+    // site is not a deferred (eagerly materialised instance) body.
+    bool diagnose_class_comparison_without_candidate(const IrNodePtr& lhs,
+                                                     const IrNodePtr& rhs,
+                                                     const Node& n);
+    std::vector<const Node*> cmp_nonmember_candidates_;
+    std::vector<std::string_view> cmp_candidate_friend_of_;
+    std::vector<std::string_view> cmp_nested_class_names_;
+    bool cmp_candidates_built_ = false;
+    bool cmp_candidates_unknown_ = false;
+    int constexpr_if_depth_ = 0;   // > 0 while lowering an `if constexpr`
+    // L6 r3 — the two owner-less sites ([temp.inst]/3 instantiates both
+    // only on use): an NSDMI being lowered (class + field), and the
+    // global whose initialiser `lower_global_initializers` is lowering.
+    Class* cmp_nsdmi_class_ = nullptr;
+    GlobalVar* cmp_current_global_ = nullptr;
+    std::unordered_map<const GlobalVar*, std::vector<std::pair<DiagnosticLocation, std::string>>>
+        cmp_global_diags_;
     void convert_class_operands_for_builtin(IrNodePtr& lhs, IrNodePtr& rhs,
                                             const Node& src, BinOp op) {
         auto peel = [](const IrNodePtr& e) -> TypePtr {
@@ -5367,7 +5398,9 @@ private:
     // census (`deferred-error`), so an under-reach would let a body
     // that runs escape both.
     void flush_deferred_deleted_diags() {
-        if (deferred_deleted_diags_.empty()) return;
+        if (deferred_deleted_diags_.empty() && cmp_global_diags_.empty()) {
+            return;
+        }
         ReachWalker walk(*module_);
         walk.root(module_->entry);
         for (const auto& g : module_->globals) {
@@ -5379,15 +5412,63 @@ private:
             walk.root_tree(sd.stmt.get());
         }
         walk.run();
-        // Module order keeps the output deterministic.
+        // Module order keeps the output deterministic. An identical report
+        // (same line:col, TU and text) is emitted once: the copies of one
+        // synthesised body (a defaulted comparison and its rewrites) each
+        // file the same site (L6 r2).
+        std::unordered_set<std::string> emitted;
         for (const auto& f : module_->functions) {
             if (!f || !walk.reached(f.get())) continue;
             auto it = deferred_deleted_diags_.find(f.get());
             if (it == deferred_deleted_diags_.end()) continue;
-            for (auto& d : it->second) diag_.error(d.loc, std::move(d.msg));
+            for (auto& d : it->second) {
+                std::string key = std::to_string(d.loc.line) + ":"
+                    + std::to_string(d.loc.column) + ":"
+                    + std::to_string(d.loc.tu_index) + ":" + d.loc.file
+                    + ":" + d.msg;
+                if (!emitted.insert(std::move(key)).second) continue;
+                diag_.error(d.loc, std::move(d.msg));
+            }
             // Emitted: what is left in the map afterwards is exactly the
             // PENDING set `has_pending_deferred_diag` reads (c8 r3).
             deferred_deleted_diags_.erase(it);
+        }
+        // L6 r3 — a static member / variable-template instance
+        // initialiser: reported when reached code names it.
+        if (!cmp_global_diags_.empty()) {
+            std::unordered_set<const GlobalVar*> used;
+            std::vector<const IrNode*> stack;
+            for (const auto& f : module_->functions) {
+                if (f && walk.reached(f.get()) && f->body) {
+                    stack.push_back(f->body.get());
+                }
+            }
+            for (const auto& g : module_->globals) {
+                if (g && g->init && !cmp_global_diags_.count(g.get())) {
+                    stack.push_back(g->init.get());
+                }
+            }
+            while (!stack.empty()) {
+                const IrNode* x = stack.back();
+                stack.pop_back();
+                if (!x) continue;
+                if (x->kind == IrKind::GlobalRef && x->global_ref) {
+                    used.insert(x->global_ref);
+                }
+                for (const auto& c : x->children) stack.push_back(c.get());
+                for (const auto& c : x->cleanup) stack.push_back(c.get());
+            }
+            for (auto& [g, list] : cmp_global_diags_) {
+                if (!used.count(g)) continue;
+                for (auto& d : list) {
+                    std::string key = std::to_string(d.first.line) + ":"
+                        + std::to_string(d.first.column) + ":"
+                        + std::to_string(d.first.tu_index) + ":" + d.second;
+                    if (!emitted.insert(std::move(key)).second) continue;
+                    diag_.error(d.first, std::move(d.second));
+                }
+            }
+            cmp_global_diags_.clear();
         }
     }
 

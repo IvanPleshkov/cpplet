@@ -1,0 +1,36 @@
+// L6 — a comparison of two CLASS operands with no viable operator and no
+// conversion to a type with a built-in one is ill-formed
+// ([over.match.oper]/3, [over.built]); clang: "invalid operands to binary
+// expression". cpplet lowered it to a payload-wise built-in compare of the
+// two struct values and answered `true` / a garbage ordering, silently —
+// which is what hid the missing `operator==` of the std/random engines.
+// Each comparison below must be reported, and the program must not run.
+// The valid neighbours: class_comparison_viable_operator_shapes.
+struct S { int x; };
+struct T { int y; };
+struct B { int x; };
+struct D : B { int z; };
+template<class U> struct Box { U v; };
+struct Other { int k; };
+bool operator==(const Other&, const Other&) { return true; }   // unrelated
+template<class U> struct Wrap { U u; };
+template<class U> bool operator<(const Wrap<U>&, const Wrap<U>&) { return true; }
+struct Ex { int v; explicit Ex(const S& s) : v(s.x) {} };
+bool operator>(const Ex&, const Ex&) { return true; }       // explicit: no
+
+int main() {
+    S a{1}, b{2};
+    T t{3};
+    D d1{}, d2{};
+    Box<int> x1{1}, x2{2};
+    int r = 0;
+    if (a == b) r = 50;
+    if (a != b) r = 51;
+    if (a < b) r = 52;
+    if (a >= b) r = 53;
+    if (a == t) r = 54;
+    if (d1 == d2) r = 55;
+    if (x1 <= x2) r = 56;
+    if (a > b) r = 57;
+    return r == 0 ? 42 : r;
+}

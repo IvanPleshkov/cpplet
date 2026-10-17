@@ -748,6 +748,603 @@ IrNodePtr Lowerer::refuse_deleted_assign(const Node& site,
     return hard_placeholder(site, msg);
 }
 
+// L6 — the proof behind `diagnose_class_comparison_without_candidate`.
+// Every helper answers ONE-SIDED: `true` only for a shape it can decide.
+namespace {
+
+bool is_comparison_operator_name(std::string_view t) {
+    return t == "operator==" || t == "operator!=" || t == "operator<"
+        || t == "operator>" || t == "operator<=" || t == "operator>="
+        || t == "operator<=>";
+}
+
+// Any comparison operator / conversion function named anywhere in the
+// subtree: an `OperatorName` with a comparison spelling, or the bare
+// `operator` of a conversion function (`operator long`, `operator T`).
+// Nested classes are walked too (over-approximation: blocks the proof).
+// An AST `OperatorName` keeps its identity in `punct_id` (the dump's
+// `operator==` spelling is synthesised, `text` is empty).
+bool is_comparison_punct(PunctuatorId p) {
+    switch (p) {
+        case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+        case PunctuatorId::Less: case PunctuatorId::LessEqual:
+        case PunctuatorId::Greater: case PunctuatorId::GreaterEqual:
+        case PunctuatorId::Spaceship:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// A conversion function's name: no operator punctuator, no `new` /
+// `delete` keyword, no literal suffix (`conv_target_of_operator_name`'s
+// own test, minus its target-shape filter — any such name counts).
+bool is_conversion_operator_name(const Node& op) {
+    return op.kind == NodeKind::OperatorName
+        && op.punct_id == PunctuatorId::Invalid
+        && op.keyword_id == KeywordId::Invalid && op.ud_suffix.empty();
+}
+
+bool subtree_names_comparison_or_conversion(const Node& n) {
+    if (n.kind == NodeKind::OperatorName
+        && (is_comparison_punct(n.punct_id)
+            || is_conversion_operator_name(n))) {
+        return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && subtree_names_comparison_or_conversion(*c)) return true;
+    }
+    return false;
+}
+
+const Node* peel_ref_cv(const Node* t) {
+    while (t && (t->kind == NodeKind::ReferenceType
+                 || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return t;
+}
+
+const Declaration* type_decl_of(const Node& t) {
+    if (t.resolved_decl) return t.resolved_decl;
+    if (t.kind == NodeKind::QualifiedName && !t.children.empty()
+        && t.children.back()) {
+        return t.children.back()->resolved_decl;
+    }
+    return nullptr;
+}
+
+bool subtree_has_template_param(const Node& n) {
+    if (n.kind == NodeKind::NameRef
+        && (n.is_dependent
+            || (n.resolved_decl
+                && n.resolved_decl->kind == DeclKind::TemplateParam))) {
+        return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && subtree_has_template_param(*c)) return true;
+    }
+    return false;
+}
+
+// `ns::Outer<int>::In<char>` -> `In`: the LAST `::` component outside
+// any template argument list, then that component's own head. (Round 1
+// cut at the first `<` first and read `Outer<int>::In` as `Outer`.)
+std::string_view leaf_head(std::string_view s) {
+    int depth = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char ch = s[i];
+        if (ch == '<') {
+            ++depth;
+        } else if (ch == '>') {
+            if (depth > 0) --depth;
+        } else if (depth == 0 && ch == ':' && i + 1 < s.size()
+                   && s[i + 1] == ':') {
+            start = i + 2;
+            ++i;
+        }
+    }
+    s = s.substr(start);
+    const auto lt = s.find('<');
+    if (lt != std::string_view::npos) s = s.substr(0, lt);
+    return s;
+}
+
+// A class `X` (its ClassDecl) that can only be initialised from an
+// unrelated class through a converting constructor: true when its body
+// declares no constructor other than the copy / move constructor and
+// inherits none (`using B::B`). A ctor TEMPLATE or any other parameter
+// list keeps the question open.
+bool class_has_no_converting_ctor(const Node& class_decl,
+        const std::vector<std::string_view>& operand_names) {
+    const Node* body = nullptr;
+    for (const auto& c : class_decl.children) {
+        if (c && c->kind == NodeKind::ClassBody) body = c.get();
+    }
+    if (!body) return false;   // incomplete here: unknown
+    for (const auto& m : body->children) {
+        if (!m) continue;
+        const Node* d = m.get();
+        if (d->kind == NodeKind::UsingDecl) return false;
+        if (d->kind == NodeKind::DeclModifierList && !d->children.empty()) {
+            // A plain `explicit` ctor never converts implicitly
+            // ([class.conv.ctor]/1). Only the bare keyword: every other
+            // child must be a keyword too (an `explicit(expr)` is not
+            // decided here).
+            bool is_explicit = false, plain = true;
+            for (std::size_t i = 0; i + 1 < d->children.size(); ++i) {
+                const Node* k = d->children[i].get();
+                if (!k || k->kind != NodeKind::TokenKw) {
+                    plain = false;
+                } else if (k->keyword_id == KeywordId::Explicit) {
+                    is_explicit = true;
+                }
+            }
+            d = d->children.back().get();
+            if (!d) continue;
+            if (is_explicit && plain
+                && (d->kind == NodeKind::CtorDecl
+                    || d->kind == NodeKind::CtorDef)) {
+                continue;
+            }
+        }
+        if (d->kind == NodeKind::TemplateDecl) {
+            for (const auto& tc : d->children) {
+                if (tc && (tc->kind == NodeKind::CtorDecl
+                           || tc->kind == NodeKind::CtorDef)) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if (d->kind != NodeKind::CtorDecl && d->kind != NodeKind::CtorDef) {
+            continue;
+        }
+        const Node* pl = nullptr;
+        for (const auto& cc : d->children) {
+            if (cc && cc->kind == NodeKind::ParamList) pl = cc.get();
+        }
+        if (!pl) return false;
+        std::size_t nparams = 0;
+        const Node* first = nullptr;
+        for (const auto& p : pl->children) {
+            if (!p) continue;
+            if (p->kind != NodeKind::ParamDecl) return false;   // `...`
+            if (!first) first = p.get();
+            ++nparams;
+        }
+        if (nparams == 0) continue;            // default ctor
+        if (first->children.empty()) return false;
+        // Can the operand reach the FIRST parameter in ONE standard
+        // conversion sequence ([over.best.ics]/4: a second user-defined
+        // conversion is never allowed here)? The operand has no
+        // conversion function, so only a parameter naming the operand's
+        // class or one of its bases can; a fundamental / pointer / enum
+        // / `nullptr_t` parameter, or another class, cannot. Anything
+        // else (a template parameter, an alias, an unresolved name) is
+        // unknown — the ctor counts as converting.
+        const Node* pt = peel_ref_cv(first->children[0].get());
+        if (!pt) return false;
+        if (subtree_has_template_param(*pt)) return false;
+        if (pt->kind == NodeKind::BuiltinType
+            || pt->kind == NodeKind::PointerType
+            || pt->kind == NodeKind::MemberPointerType) {
+            continue;
+        }
+        if (pt->kind != NodeKind::NameRef
+            && pt->kind != NodeKind::QualifiedName) {
+            return false;
+        }
+        const Node* last = pt->kind == NodeKind::QualifiedName
+                               && !pt->children.empty()
+                           ? pt->children.back().get() : pt;
+        if (last && last->kind == NodeKind::NameRef
+            && last->text == "nullptr_t") {
+            continue;
+        }
+        const Declaration* pd = type_decl_of(*pt);
+        if (!pd || pd->kind != DeclKind::Type || !pd->ast_node) return false;
+        if (pd->ast_node->kind == NodeKind::EnumDecl) continue;
+        if (pd->ast_node->kind != NodeKind::ClassDecl) return false;
+        for (auto nm : operand_names) {
+            if (nm == pd->name) return false;   // binds the operand
+        }
+    }
+    return true;
+}
+
+// Every namespace-scope or friend comparison operator under `n`.
+// `friend_of` = the innermost enclosing class's head name; a friend
+// declared there is a HIDDEN friend, visible only through ADL when that
+// class is associated with an operand ([basic.lookup.argdep]/4.3,
+// [namespace.memdef]/3). Empty when the class head is not a plain name —
+// then it is treated like a namespace-scope candidate (never skipped).
+// A plain recursive function, not a self-referencing `std::function`
+// lambda: cpplet's own self-interpretation must compile this TU.
+void gather_comparison_candidates(const Node& n, bool member_ctx,
+                                  std::string_view friend_of,
+                                  std::vector<const Node*>& out,
+                                  std::vector<std::string_view>& out_friend_of,
+                                  std::vector<std::string_view>& nested_names,
+                                  bool& unknown) {
+    const bool is_fn = n.kind == NodeKind::FuncDecl
+        || n.kind == NodeKind::FuncDef;
+    if (is_fn) {
+        for (const auto& c : n.children) {
+            if (c && c->kind == NodeKind::OperatorName
+                && is_comparison_punct(c->punct_id) && !member_ctx) {
+                out.push_back(&n);
+                out_friend_of.push_back(friend_of);
+            }
+        }
+        return;   // a body cannot declare an operator
+    }
+    if (n.kind == NodeKind::UsingDecl
+        && subtree_names_comparison_or_conversion(n)) {
+        unknown = true;   // `using N::operator==;`
+        return;
+    }
+    // A comparison `OperatorName`, or a raw `operator` keyword token, met
+    // OUTSIDE a folded FuncDecl / FuncDef head: a declaration the parser
+    // did not fold (e.g. a `typename id<T>::type` parameter left in a
+    // ParenGroup) — its candidate cannot be read, so nothing is proven.
+    if ((n.kind == NodeKind::OperatorName && is_comparison_punct(n.punct_id))
+        || (n.kind == NodeKind::TokenKw
+            && n.keyword_id == KeywordId::Operator)) {
+        unknown = true;
+        return;
+    }
+    std::string_view inner = friend_of;
+    // A class defined inside another class: its IR name does not carry
+    // the enclosing class, which is an ASSOCIATED class for ADL
+    // ([basic.lookup.argdep]/3.2) — remember its name so the hidden-friend
+    // skip below is never taken for it.
+    if (n.kind == NodeKind::ClassBody) {
+        for (const auto& c : n.children) {
+            const Node* d = c.get();
+            if (d && d->kind == NodeKind::TemplateDecl && d->children.size() >= 2) {
+                d = d->children.back().get();
+            }
+            if (d && d->kind == NodeKind::ClassDecl && !d->children.empty()
+                && d->children[0]) {
+                nested_names.push_back(d->children[0]->kind == NodeKind::NameRef
+                                           ? d->children[0]->text
+                                           : std::string_view{"<?>"});
+            }
+        }
+    }
+    if (n.kind == NodeKind::ClassDecl) {
+        inner = (!n.children.empty() && n.children[0]
+                 && n.children[0]->kind == NodeKind::NameRef)
+                    ? n.children[0]->text : std::string_view{};
+    } else if (n.kind == NodeKind::NamespaceBody
+               || n.kind == NodeKind::Root) {
+        inner = {};
+    }
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        bool m = false;
+        if (n.kind == NodeKind::ClassBody) {
+            m = true;
+        } else if (n.kind == NodeKind::TemplateDecl
+                   || n.kind == NodeKind::DeclModifierList) {
+            m = member_ctx;
+        }
+        if (n.kind == NodeKind::DeclModifierList) {
+            for (const auto& k : n.children) {
+                if (k && k->kind == NodeKind::TokenKw
+                    && k->keyword_id == KeywordId::Friend) {
+                    m = false;
+                }
+            }
+        }
+        gather_comparison_candidates(*c, m, inner, out, out_friend_of,
+                                     nested_names, unknown);
+    }
+}
+
+// Part (1) of the proof for one operand class `c` and, transitively,
+// its bases: nothing comparison-shaped may be declared. `names` collects
+// the class-name heads an argument of that operand can bind (itself and
+// every base, derived-to-base), `quals` every walked class's qualified
+// name (for the enclosing-class ADL association).
+bool walk_operand_class(const Class* c, std::vector<std::string_view>& names,
+                        std::vector<std::string_view>& quals, int depth) {
+    if (!c || depth > 64) return false;
+    if (c->name.find("__lambda") != std::string_view::npos) return false;
+    if (!c->ast_back || c->ast_back->kind != NodeKind::ClassDecl) {
+        return false;
+    }
+    if (subtree_names_comparison_or_conversion(*c->ast_back)) return false;
+    for (const Function* m : c->methods) {
+        if (!m) continue;
+        if (is_comparison_operator_name(m->name)) return false;
+        if (m->name.rfind("operator ", 0) == 0
+            && m->name.rfind("operator new", 0) != 0
+            && m->name.rfind("operator delete", 0) != 0) {
+            return false;                  // a conversion function
+        }
+    }
+    std::size_t ast_bases = 0;
+    for (const auto& ch : c->ast_back->children) {
+        if (ch && ch->kind == NodeKind::BaseSpec) ++ast_bases;
+    }
+    if (ast_bases != c->bases.size()) return false;
+    for (std::size_t i = 0; i < c->base_is_dependent.size(); ++i) {
+        if (c->base_is_dependent[i]) return false;
+    }
+    names.push_back(leaf_head(c->leaf.empty() ? c->name : c->leaf));
+    names.push_back(leaf_head(c->name));
+    quals.push_back(c->name);
+    for (const Class* b : c->bases) {
+        if (!walk_operand_class(b, names, quals, depth + 1)) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool Lowerer::class_comparison_provably_has_no_candidate(const Class* lhs,
+                                                         const Class* rhs) {
+    // (1) the member / hidden-friend / conversion half, per operand class
+    //     and every base (transitively): nothing comparison-shaped may be
+    //     declared at all. `names` collects the class-name heads an
+    //     argument of that operand can bind by derived-to-base.
+    std::vector<std::string_view> quals;   // every walked class, qualified
+    std::vector<std::string_view> lnames, rnames;
+    if (!walk_operand_class(lhs, lnames, quals, 0)) return false;
+    if (!walk_operand_class(rhs, rnames, quals, 0)) return false;
+
+    // (2) the non-member half: every namespace-scope or friend comparison
+    //     operator in the TU, gathered once.
+    if (!cmp_candidates_built_) {
+        cmp_candidates_built_ = true;
+        if (lower_root_) {
+            gather_comparison_candidates(*lower_root_, false, {},
+                                         cmp_nonmember_candidates_,
+                                         cmp_candidate_friend_of_,
+                                         cmp_nested_class_names_,
+                                         cmp_candidates_unknown_);
+        }
+        else {
+            cmp_candidates_unknown_ = true;
+        }
+    }
+    if (cmp_candidates_unknown_) return false;
+
+    // A parameter the operand of class `names` can provably never reach:
+    // a non-class type (the class has no conversion function — (1)), an
+    // enum, a class it is not / does not derive from and that has no
+    // converting constructor, or a DEDUCED class-template-id of a
+    // template it is not an instance of ([temp.deduct.call]/4).
+    auto param_excludes = [&](const Node* ptype,
+                              const std::vector<std::string_view>& names,
+                              bool is_template) -> bool {
+        const Node* t = peel_ref_cv(ptype);
+        if (!t) return false;
+        auto named = [&](std::string_view s) {
+            for (auto nm : names) {
+                if (nm == s) return true;
+            }
+            return false;
+        };
+        switch (t->kind) {
+            case NodeKind::BuiltinType:
+            case NodeKind::PointerType:
+            case NodeKind::MemberPointerType:
+                return !subtree_has_template_param(*t);
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName: {
+                if (subtree_has_template_param(*t)) return false;
+                const Declaration* d = type_decl_of(*t);
+                if (!d || d->kind != DeclKind::Type || !d->ast_node) {
+                    return false;
+                }
+                if (d->ast_node->kind == NodeKind::EnumDecl) return true;
+                if (d->ast_node->kind != NodeKind::ClassDecl) return false;
+                if (named(d->name)) return false;
+                return class_has_no_converting_ctor(*d->ast_node, names);
+            }
+            case NodeKind::TemplateId: {
+                if (!is_template || t->children.empty() || !t->children[0]) {
+                    return false;
+                }
+                if (!subtree_has_template_param(*t)) return false;
+                const Node& head = *t->children[0];
+                const Declaration* d = type_decl_of(head);
+                if (!d || d->kind != DeclKind::Type || !d->ast_node
+                    || d->ast_node->kind != NodeKind::ClassDecl) {
+                    return false;
+                }
+                return !named(d->name);
+            }
+            default:
+                return false;
+        }
+    };
+    // Hidden friends are skipped only when every associated class is
+    // known: no operand class (or base) is a template instance, whose
+    // template ARGUMENTS' classes are associated too.
+    bool assoc_closed = true;
+    for (auto nm : quals) {
+        if (nm.find('<') != std::string_view::npos) assoc_closed = false;
+    }
+    // Plain loops over named vectors (no braced lists of pointers): this
+    // TU is compiled by cpplet itself (self-interp), keep it to shapes it
+    // types.
+    std::vector<std::string_view> all_names(lnames);
+    all_names.insert(all_names.end(), rnames.begin(), rnames.end());
+    for (std::size_t i = 0; i < all_names.size(); ++i) {
+        if (all_names[i].empty()) assoc_closed = false;
+        for (std::size_t k = 0; k < cmp_nested_class_names_.size(); ++k) {
+            if (cmp_nested_class_names_[k] == all_names[i]
+                || cmp_nested_class_names_[k] == "<?>") {
+                assoc_closed = false;   // a nested class: enclosing unknown
+            }
+        }
+    }
+    for (std::size_t ci = 0; ci < cmp_nonmember_candidates_.size(); ++ci) {
+        const Node* fn = cmp_nonmember_candidates_[ci];
+        const std::string_view friend_of = cmp_candidate_friend_of_[ci];
+        if (assoc_closed && !friend_of.empty()) {
+            // The class of which an operand class (or base) is a MEMBER
+            // is associated too ([basic.lookup.argdep]/3.2): every
+            // `::`-component of the qualified names counts (a namespace
+            // component only over-approximates).
+            bool associated = false;
+            for (std::size_t i = 0; i < all_names.size(); ++i) {
+                if (all_names[i] == friend_of) associated = true;
+            }
+            for (std::size_t qi = 0; qi < quals.size(); ++qi) {
+                const std::string_view q = quals[qi];
+                std::size_t pos = 0;
+                while (pos <= q.size()) {
+                    std::size_t e = q.find("::", pos);
+                    if (e == std::string_view::npos) e = q.size();
+                    if (q.substr(pos, e - pos) == friend_of) {
+                        associated = true;
+                    }
+                    pos = e + 2;
+                }
+            }
+            if (!associated) continue;   // invisible hidden friend
+        }
+        const Node* pl = nullptr;
+        for (const auto& c : fn->children) {
+            if (c && c->kind == NodeKind::ParamList) pl = c.get();
+        }
+        if (!pl) return false;
+        std::vector<const Node*> params;
+        for (const auto& p : pl->children) {
+            if (!p) continue;
+            if (p->kind != NodeKind::ParamDecl || p->children.empty()) {
+                return false;
+            }
+            params.push_back(p->children[0].get());
+        }
+        if (params.size() != 2) {
+            if (params.size() == 1) continue;   // a unary operator
+            return false;
+        }
+        // Is `fn` a function template? Its parent chain is not kept, so
+        // ask the parameter types: a template parameter in either makes
+        // it one (a non-template friend of a class template names the
+        // template's own parameters too — treated alike, both deduce
+        // nothing from a non-instance).
+        const bool is_template = subtree_has_template_param(*params[0])
+            || subtree_has_template_param(*params[1]);
+        // Normal order (lhs, rhs) and the C++20 reversed / rewritten
+        // order (rhs, lhs) must BOTH be excluded.
+        const bool normal = param_excludes(params[0], lnames, is_template)
+            || param_excludes(params[1], rnames, is_template);
+        const bool reversed = param_excludes(params[0], rnames, is_template)
+            || param_excludes(params[1], lnames, is_template);
+        if (!normal || !reversed) return false;
+    }
+    return true;
+}
+
+bool Lowerer::diagnose_class_comparison_without_candidate(
+        const IrNodePtr& lhs, const IrNodePtr& rhs, const Node& n) {
+    if (n.resolved_decl || n.is_reversed_operands) return false;
+    // Inside either arm of an `if constexpr` (cpplet lowers both as a
+    // runtime `If`; the discarded one is never instantiated, [stmt.if]/2,
+    // and which one that is is not decided here).
+    if (constexpr_if_depth_ > 0) return false;
+    const Class* cls[2] = {nullptr, nullptr};
+    const IrNodePtr* sides[2] = {&lhs, &rhs};
+    for (int i = 0; i < 2; ++i) {
+        const IrNodePtr& e = *sides[i];
+        if (!e || e->kind == IrKind::Placeholder || !e->type) return false;
+        TypePtr t = e->type;
+        if (t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+        if (t->kind != TypeKind::Struct || !t->class_def) return false;
+        const ClassOf co = class_of_operand(*e);
+        if (co.answer != ClassAnswer::Yes || co.cls != t->class_def) {
+            return false;
+        }
+        cls[i] = t->class_def;
+    }
+    if (!class_comparison_provably_has_no_candidate(cls[0], cls[1])) {
+        return false;
+    }
+    std::string msg = "invalid operands to binary expression ('";
+    msg.append(cls[0]->name.data(), cls[0]->name.size());
+    msg += "' and '";
+    msg.append(cls[1]->name.data(), cls[1]->name.size());
+    msg += "'): no viable comparison operator and no conversion to a type "
+           "with a built-in one ([over.match.oper]/3)";
+    // An eagerly materialised instance body ([temp.inst]/3): the report
+    // is DEFERRED until the body is reached, and the IR keeps today's
+    // lowering (#1337's rule — no Placeholder in a body a conforming
+    // compiler may never instantiate).
+    //
+    // Round 2: "lowered" is not "instantiated / used". cpplet lowers bodies
+    // a conforming compiler never instantiates or never checks — a hidden
+    // friend of a class-template instance (std/inplace_vector's
+    // `operator==` for an element type without `==`), the synthesised
+    // body of a DEFAULTED comparison that [class.compare.default]/2 makes
+    // deleted, a member nothing calls. So the report is ALWAYS filed
+    // under the function that owns the site and emitted only when the
+    // ReachWalker reaches it from what the program runs
+    // (`flush_deferred_deleted_diags`); the IR keeps today's lowering.
+    // Only a site with no enclosing function (a namespace-scope
+    // initialiser, which always runs) reports at once.
+    //
+    // Round 3: a site with no enclosing function is one of three. An NSDMI
+    // (a non-template, non-nested class's: at once; any other: silent); a
+    // global's initialiser — a static member / variable-template INSTANCE
+    // ('<' in its name, owner: its use) or a real namespace-scope / non-
+    // template static member variable (always initialised: at once).
+    // Anything else is unknown and stays silent (one-sided).
+    // The NSDMI and global-initialiser contexts are asked FIRST: while
+    // `lower_global_initializers` runs, `current_fn_` is whatever function
+    // was lowered last (stale), not an owner.
+    if (deleted_call_reported_.count(NodeKey{&n})) return false;
+    deleted_call_reported_.insert(NodeKey{&n});
+    if (cmp_nsdmi_class_) {
+        // A nested class's IR name does not show an enclosing template
+        // instance; any class defined inside a class counts as on-use.
+        bool on_use = class_definition_on_use(cmp_nsdmi_class_);
+        const std::string_view head = leaf_head(cmp_nsdmi_class_->name);
+        for (std::size_t k = 0; k < cmp_nested_class_names_.size(); ++k) {
+            if (cmp_nested_class_names_[k] == head
+                || cmp_nested_class_names_[k] == "<?>") {
+                on_use = true;
+            }
+        }
+        if (!on_use) {
+            diag_.error(diag_loc(n), std::move(msg));   // always checked
+            return true;
+        }
+        // r4 — an NSDMI of a class-template instance or of a nested class
+        // is NEVER diagnosed: when [temp.inst]/3 instantiates it (a ctor
+        // that does not mem-initialise the member, aggregate init that
+        // omits it, …) is its own project; the prefix's silence is kept.
+        return false;
+    }
+    if (cmp_current_global_) {
+        if (cmp_current_global_->name.find('<') != std::string_view::npos) {
+            cmp_global_diags_[cmp_current_global_].emplace_back(
+                diag_loc(n), std::move(msg));
+            return false;
+        }
+        diag_.error(diag_loc(n), std::move(msg));
+        return true;
+    }
+    const Function* owner = eager_instance_owner(current_fn_);
+    if (!owner) owner = current_fn_;
+    if (owner) {
+        deferred_deleted_diags_[owner].push_back(
+            DeferredDiag{diag_loc(n), std::move(msg)});
+    }
+    return false;   // no context: unknown, silent (one-sided)
+}
+
+
+
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "binary-op missing parts");
     // Overload-resolved class operator (e.g. defaulted `<=>` derives
@@ -1624,6 +2221,11 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // operators' non-contextual policy). Before `to_rvalue`, which
         // would hide the struct lvalue from the conversion.
         convert_class_operands_for_builtin(lhs_lo, rhs_lo, n, BinOp::Lt);
+        // L6 — the same proof as the other comparisons, below.
+        if (diagnose_class_comparison_without_candidate(lhs_lo, rhs_lo, n)) {
+            return placeholder(n, "comparison of two class operands with no "
+                                  "viable operator");
+        }
         // #1684 — [expr.spaceship]/3: the lvalue-to-rvalue, array-to-
         // pointer and function-to-pointer conversions apply to the
         // operands BEFORE they are classified, so `arr <=> arr + 1` is
@@ -1884,6 +2486,16 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // its conversion function. Must run before `to_rvalue`, which would
     // otherwise wrap the struct lvalue and hide it from the conversion.
     convert_class_operands_for_builtin(lhs_lo, rhs_lo, n, op);
+    // L6 — two class operands still here at a comparison: loud when no
+    // candidate can exist (the proof is in
+    // `class_comparison_provably_has_no_candidate`); otherwise the
+    // parked #1120 arm below and today's lowering, unchanged.
+    if ((op == BinOp::Eq || op == BinOp::Ne || op == BinOp::Lt
+         || op == BinOp::Le || op == BinOp::Gt || op == BinOp::Ge)
+        && diagnose_class_comparison_without_candidate(lhs_lo, rhs_lo, n)) {
+        return placeholder(n, "comparison of two class operands with no "
+                              "viable operator");
+    }
     // #611 — `mp == nullptr` / `mp != nullptr` on a pointer to DATA
     // member. That carrier is an integer index biased so 0 is the null
     // one, and the interpreter's mixed pointer/non-pointer compare

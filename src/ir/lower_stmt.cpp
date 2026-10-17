@@ -771,6 +771,18 @@ IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
 
 IrNodePtr Lowerer::lower_if(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "if missing parts");
+    // L6 r2 — while lowering an `if constexpr`, the class-comparison
+    // diagnostic stays silent (one arm is a discarded statement).
+    struct ConstexprIfDepth {
+        int& d;
+        bool on;
+        ~ConstexprIfDepth() {
+            if (on) --d;
+        }
+    };
+    const bool cx_if = n.keyword_id == KeywordId::Constexpr;
+    if (cx_if) ++constexpr_if_depth_;
+    ConstexprIfDepth cx_guard{constexpr_if_depth_, cx_if};
     auto out = make_node(IrKind::If, n);
     // C++23 P1938 `if consteval` — the parser tags the IfStmt and
     // parks the RUNTIME answer in the condition slot as a BoolLit
