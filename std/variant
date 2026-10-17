@@ -182,6 +182,16 @@ public:
     constexpr variant(const variant& o) : __store_(o.__store_), __active_(nullptr) {
         __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
     }
+    // [variant.ctor]/9 — the move constructor moves the alternative
+    // (#2115: without it an rvalue variant bound the copy constructor).
+    // The resident layout moves every slot, as the copy copies every
+    // slot; only the active one is observable. Spelled `variant<Types...>&&`
+    // (the bare `variant && o` reads as a binary `&&`).
+    constexpr variant(variant<Types...>&& o)
+        : __store_(static_cast<__variant_detail::storage<Types...>&&>(o.__store_)),
+          __active_(nullptr) {
+        __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
+    }
     // By-value converting ctor: T must BE one of Types (exact match) —
     // see the subset note above. For such a source that IS the answer of
     // [variant.ctor]/14 (FUN(T) is the identity conversion, which no other
@@ -229,9 +239,17 @@ public:
     // UNQUALIFIED lookup and self-recursed. Fixed in the compiler
     // (lower_class_init.cpp drains AND resolves to a fixpoint), not
     // worked around here — no ctor/emplace restriction remains.
-    template<class T> constexpr variant(const T& v) : __active_(nullptr) {
-        T& slot = __variant_detail::tget<T, Types...>::at(__store_);
-        slot = v;
+    // Forwarding (#2115): an rvalue alternative is MOVED into its slot,
+    // as [variant.ctor]/14 forwards `std::forward<T>(t)`. Constrained off
+    // `variant` itself, so a variant argument stays on the copy / move
+    // constructors ([variant.ctor]/14's `is_same_v<remove_cvref_t<T>,
+    // variant>` exclusion).
+    template<class T>
+        requires (!is_same_v<remove_cvref_t<T>, variant>)
+    constexpr variant(T&& v) : __active_(nullptr) {
+        remove_cvref_t<T>& slot =
+            __variant_detail::tget<remove_cvref_t<T>, Types...>::at(__store_);
+        slot = static_cast<T&&>(v);
         __active_ = &slot;
     }
     template<class T, class... Args> constexpr explicit variant(in_place_type_t<T>, Args&&...) { throw 0; }
@@ -244,6 +262,16 @@ public:
     constexpr variant& operator=(const variant& o) {
         __store_ = o.__store_;
         __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
+        return *this;
+    }
+    // [variant.assign]/8 — the move assignment moves the alternative
+    // (#2115: without it `a = std::move(b)` bound the copy assignment and
+    // copied). Every slot is move-assigned, as the copy assignment copies
+    // every slot; the index is read before the move.
+    constexpr variant& operator=(variant<Types...>&& o) {
+        const size_t k = o.index();
+        __store_ = static_cast<__variant_detail::storage<Types...>&&>(o.__store_);
+        __active_ = __variant_detail::aslot<Types...>::run(__store_, k);
         return *this;
     }
     // Converting `operator=(T&&)` deliberately absent (CB-198, see the

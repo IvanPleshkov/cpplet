@@ -1,0 +1,57 @@
+// #2115 — [variant.assign]/8 and [variant.ctor]/9: `variant` has a move
+// assignment and a move constructor, so `a = std::move(b)` and
+// `variant c(std::move(a))` MOVE the alternative. Before the fix only the
+// copy members existed and an rvalue variant bound them, copying.
+// (Counts are taken relative to the source: the converting constructor
+// from an alternative is not part of this check.)
+// Returns 42 on success; a failing check returns its number (50+).
+
+#include <variant>
+#include <string>
+#include <utility>
+
+struct M {
+    int copies = 0, moves = 0;
+    M() {}
+    M(const M& o) : copies(o.copies + 1), moves(o.moves) {}
+    M(M&& o) noexcept : copies(o.copies), moves(o.moves + 1) {}
+    M& operator=(const M& o) { copies = o.copies + 1; moves = o.moves; return *this; }
+    M& operator=(M&& o) noexcept { copies = o.copies; moves = o.moves + 1; return *this; }
+};
+
+int main() {
+    std::variant<int, M> a{M{}}, b{M{}};
+    const int c0 = std::get<M>(b).copies, m0 = std::get<M>(b).moves;
+    a = std::move(b);
+    if (std::get<M>(a).copies != c0) return 50;    // moved, not copied
+    if (std::get<M>(a).moves != m0 + 1) return 51;
+    if (a.index() != 1) return 52;
+
+    std::variant<int, std::string> s1{std::string(40, 'x')}, s2{1};
+    s2 = std::move(s1);
+    if (s2.index() != 1) return 53;
+    if (std::get<std::string>(s2).size() != 40) return 54;
+
+    // the move constructor
+    std::variant<int, M> c(std::move(a));
+    if (c.index() != 1) return 55;
+    if (std::get<M>(c).copies != c0) return 56;
+
+    // switching the active alternative by move assignment
+    std::variant<int, M> i{7};
+    i = std::move(c);
+    if (i.index() != 1) return 57;
+    if (std::get<M>(i).copies != c0) return 58;
+    std::variant<int, M> j{9};
+    i = std::move(j);
+    if (i.index() != 0 || std::get<int>(i) != 9) return 59;
+
+    // copies still copy
+    std::variant<int, M> k{M{}};
+    const int k0 = std::get<M>(k).copies;
+    std::variant<int, M> l = k;
+    if (std::get<M>(l).copies != k0 + 1) return 60;
+    l = k;
+    if (std::get<M>(l).copies != k0 + 1) return 61;
+    return 42;
+}
