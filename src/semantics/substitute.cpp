@@ -670,9 +670,20 @@ NodePtr walk(const Node& subtree,
         // Route a function body through a throwaway `ok` so its
         // shape detectors can't SFINAE-prune the whole entity —
         // see `is_function_body_slot`.
+        // The initialiser of a static data member's out-of-line
+        // definition, spliced into its class by
+        // merge_out_of_line_template_members.cpp, gets the same
+        // throwaway: [temp.inst]/3 instantiates that definition only
+        // when the member is used, so an initialiser ill-formed for
+        // this instance (`T::value`, T = int) is no failure of the
+        // class (the out-of-line form never pruned it before the
+        // splice).
         bool body_ok = true;
-        bool& child_ok =
-            is_function_body_slot(subtree.kind, c.kind) ? body_ok : ok;
+        const bool deferred_slot =
+            is_function_body_slot(subtree.kind, c.kind)
+            || (subtree.kind == NodeKind::VarDecl
+                && subtree.is_out_of_line_static_def && i == 2);
+        bool& child_ok = deferred_slot ? body_ok : ok;
         out->children.push_back(walk(c, mapping, pack_mapping, injected,
                                       child_in_id_head,
                                       child_parent_is_type_shape,

@@ -38,8 +38,13 @@ namespace semantics {
 //   * the ClassBody holds exactly one bodiless FuncDecl of that name
 //     and parameter count.
 // Anything else is left untouched and keeps the old behaviour.
-// Constructors/destructors are out of scope: their out-of-line form
-// parses to CtorDef/OutOfLineDtorDef, not FuncDef.
+// (Stale since #1934's owner walk: partial / explicit specialisations,
+// nested owners, constructors and destructors are merged too — see the
+// .cpp.) The out-of-line DEFINITION of a static data member (`template
+// <class T> int X<T*>::n = 2;`, `int X<long>::n = 3;`) goes through the
+// same owner walk and replaces the in-class declaration, stamped
+// `is_out_of_line_static_def` (parser/ast.h) — only when the owner is the
+// class template itself, never a class nested in it (`O<T>::J::n`).
 void merge_out_of_line_template_members(Node& root);
 
 // An explicit specialization of ONE member of a class template, with no
@@ -61,9 +66,11 @@ void merge_out_of_line_template_members(Node& root);
 // may not appear at block or class scope). Each entry pairs the
 // qualifier `TemplateId` (`C<int>`, for canonical-name matching) with
 // the definition itself.
+// A specialized STATIC DATA MEMBER (`template <> int C<char>::n = 4;`,
+// [temp.expl.spec]/14) is collected the same way, its `def` the VarDecl.
 struct MemberSpecialization {
     const Node* qualifier = nullptr;   // the `C<int>` TemplateId
-    const Node* def = nullptr;         // the FuncDef holding the body
+    const Node* def = nullptr;         // the FuncDef / VarDecl
 };
 void collect_member_specializations(const Node& root,
                                     std::vector<MemberSpecialization>& out);

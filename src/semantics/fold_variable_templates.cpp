@@ -169,7 +169,9 @@ const Node* constant_static_data_member_decl(const Node& body,
         if (prev->keyword_id == KeywordId::Const) return vd;
     }
     const bool has_init = vd->children.size() >= 3 && vd->children[2];
-    if (has_init && !is_inline) return vd;   // [class.static.data]/4
+    // [class.static.data]/4 — unless the initialiser is an out-of-line
+    // definition the merge pass spliced into the class.
+    if (has_init && !is_inline && !vd->is_out_of_line_static_def) return vd;
     return nullptr;
 }
 
@@ -1658,8 +1660,16 @@ ClassScopeNames class_scope_names(const Node& cd, const Node* stop_init) {
             if (!member) continue;
             ++ordinal;
             if (const Node* sd = static_data_member_decl(*member)) {
+                // H11 r9 — not for an OUT-OF-LINE definition the merge
+                // pass spliced into the class: it is written after the
+                // class is complete, and its initialiser sees every
+                // member ([class.static.data]/2: looked up as in a
+                // member of the class) — `template<class T> const int
+                // R<T>::value = a + sizeof(U);` with `a` / `U` declared
+                // after `value`.
                 if (sd->children.size() >= 3
-                    && sd->children[2].get() == stop_init) {
+                    && sd->children[2].get() == stop_init
+                    && !sd->is_out_of_line_static_def) {
                     return out;
                 }
             }

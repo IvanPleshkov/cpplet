@@ -34,20 +34,8 @@
           (TokenKw static)
           (VarDecl
             (BuiltinType int)
-            (NameRef n))))))
-  (TemplateDecl
-    (TemplateParamList
-      (TemplateTypeParam class
-        (NameRef X dependent)))
-    (VarDecl
-      (BuiltinType int)
-      (QualifiedName
-        (TemplateId
-          (NameRef Counter -> Counter@9:20)
-          (TemplateArgList
-            (NameRef X dependent)))
-        (NameRef n))
-      (IntegerLit 0)))
+            (NameRef n)
+            (IntegerLit 0))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -90,7 +78,8 @@
       (TokenKw static)
       (VarDecl
         (BuiltinType int)
-        (NameRef n)))))
+        (NameRef n)
+        (IntegerLit 0)))))
 
 == Instance: A::Thing<int> ==
 (ClassDecl struct

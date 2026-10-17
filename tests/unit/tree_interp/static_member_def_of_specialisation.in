@@ -1,0 +1,112 @@
+// H11 root 1 — an out-of-line definition of a static data member is
+// bound to the class it names: the primary, a PARTIAL specialisation, an
+// EXPLICIT class specialisation, or ONE instance
+// through an explicit MEMBER specialisation ([temp.expl.spec]/14).
+// The prefix initialised every specialisation's storage from the first
+// definition spelled `X<…>::n` (the primary's), folded a dependent
+// initialiser against no substitution, and gave a definition without an
+// initialiser no storage at all.
+// Returns 42 when every check passes; 50+ names the failed check.
+struct C { int v; C(int x) : v(x * 10) {} };
+struct D { int v; D() : v(5) {} };
+
+template<class T> struct X {
+  static int n;
+  static C c;
+  static D d;
+  static int z;
+  static const int k;
+  static int get() { return n; }
+};
+template<class T> int X<T>::n = 1;
+template<class T> C X<T>::c(1);
+template<class T> D X<T>::d;
+template<class T> int X<T>::z;
+template<class T> const int X<T>::k = sizeof(T) * 2;
+
+template<class U> struct X<U*> {
+  static int n;
+  static C c;
+  static int get() { return n; }
+  int m() { return n + 100; }
+};
+template<class V> int X<V*>::n = 2;      // renamed parameter
+template<class V> C X<V*>::c(2);
+
+template<> struct X<long> { static int n; static C c; };
+int X<long>::n = 3;
+C X<long>::c(3);
+
+template<> int X<char>::n = 4;           // member specialisation
+template<> C X<char>::c(4);
+
+namespace ns {
+template<class A, class B> struct P { static int n; };
+template<class U> struct P<U, U> { static int n; };
+}
+template<class A, class B> int ns::P<A, B>::n = 1;
+namespace ns { template<class Q> int P<Q, Q>::n = 2; }
+
+struct Dv : X<int*> {};
+struct Dw : X<int> {};
+using A = X<int*>;
+using B = X<long>;
+
+// [temp.inst]/3: the definition is instantiated only when the member is
+// used — `Lz<int>` is a valid class although `int::value` is not.
+struct HasV { static const int value = 9; };
+template<class T> struct Lz { static int n; int f() { return 1; } };
+template<class T> int Lz<T>::n = T::value;
+
+template<class T> int read() { return X<T>::n; }
+template<class T> void write(int v) { X<T>::n = v; }
+
+int main() {
+  if (X<int>::n != 1) return 50;
+  if (X<int*>::n != 2) return 51;
+  if (X<long>::n != 3) return 52;
+  if (X<char>::n != 4) return 53;
+  X<int*>::n = 7;
+  if (X<int>::n != 1) return 54;
+  if (X<long*>::n != 2) return 55;
+  if (X<int*>::n != 7) return 56;
+  if (&X<int*>::n == &X<long*>::n) return 57;
+  if (&X<int*>::n == &X<int>::n) return 58;
+  X<long>::n = 9;
+  if (X<long>::n != 9 || X<int>::n != 1) return 59;
+  X<char>::n = 5;
+  if (X<char>::n != 5 || X<int>::n != 1) return 60;
+
+  if (X<int>::c.v != 10) return 61;
+  if (X<int*>::c.v != 20) return 62;
+  if (X<long>::c.v != 30) return 63;
+  if (X<char>::c.v != 40) return 64;
+  X<int*>::c.v = 77;
+  if (X<long*>::c.v != 20 || X<int*>::c.v != 77) return 65;
+
+  if (X<int>::get() != 1) return 66;
+  if (X<int*>::get() != 7) return 67;
+  X<int*> x;
+  if (x.m() != 107 || x.n != 7) return 68;
+
+  if (Dv::n != 7 || Dw::n != 1) return 69;
+  Dv::n = 8;
+  if (X<int*>::n != 8) return 70;
+  if (A::n != 8 || B::n != 9) return 71;
+  A::n = 20;
+  if (&A::n != &X<int*>::n || X<int*>::n != 20) return 72;
+  if (read<int*>() != 20 || read<long>() != 9) return 73;
+  write<long>(30);
+  if (B::n != 30) return 74;
+
+  if (X<int>::d.v != 5) return 75;
+  if (X<int>::z != 0) return 76;
+  X<int>::z = 4;
+  if (X<double>::z != 0 || X<int>::z != 4) return 77;
+  if (X<char>::k != 2 || X<double>::k != 16) return 78;
+  if (ns::P<int, long>::n != 1 || ns::P<int, int>::n != 2) return 81;
+  if (X<char>::d.v != 5 || X<char>::k != 2) return 82;
+  Lz<int> lz;
+  if (lz.f() != 1 || Lz<HasV>::n != 9) return 83;
+  return 42;
+}

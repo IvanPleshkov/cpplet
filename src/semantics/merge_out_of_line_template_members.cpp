@@ -822,6 +822,134 @@ NodePtr build_spliced_dtor_def(Node& def,
     return rep;
 }
 
+// The in-class declaration of the STATIC data member `name` in `body`:
+// a `VarDecl` behind a `DeclModifierList` chain that says `static`
+// somewhere (`static const int n;`, `static thread_local T t;`).
+// Reported as the VarDecl's own slot, so a splice keeps the modifiers.
+// `want_bare`: only a declaration without an initialiser — the merge
+// pass completes a declaration, and a second initialiser would be a
+// redefinition it must not paper over ([basic.def.odr]/1). The
+// instance-side member specialisation (`splice_member_specialization`)
+// replaces whatever the primary supplied, so it passes false.
+bool find_static_var_target(Node& body, std::string_view name,
+                            bool want_bare, Slot& out) {
+    Slot found;
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        ChildList* list = &body.children;
+        std::size_t idx = i;
+        Node* d = body.children[i].get();
+        bool has_static = false;
+        while (d && d->kind == NodeKind::DeclModifierList) {
+            ChildList* inner = &d->children;
+            Node* next = nullptr;
+            std::size_t next_idx = 0;
+            for (std::size_t k = 0; k < inner->size(); ++k) {
+                Node* c = (*inner)[k].get();
+                if (!c) continue;
+                if (c->kind == NodeKind::TokenKw) {
+                    if (c->keyword_id == KeywordId::Static) has_static = true;
+                    continue;
+                }
+                next = c;
+                next_idx = k;
+            }
+            list = inner;
+            idx = next_idx;
+            d = next;
+        }
+        if (!has_static || !d || d->kind != NodeKind::VarDecl) continue;
+        if (d->children.size() < 2 || !d->children[1]
+            || d->children[1]->kind != NodeKind::NameRef
+            || d->children[1]->text != name) {
+            continue;
+        }
+        if (++n > 1) return false;
+        found = Slot{list, idx};
+    }
+    if (n != 1) return false;
+    const Node* vd = found.node();
+    if (want_bare && vd->children.size() >= 3 && vd->children[2]) return false;
+    out = found;
+    return true;
+}
+
+// An out-of-line definition of a STATIC DATA MEMBER whose owner is a
+// class template — the primary (`template <class T> int X<T>::n = 1;`),
+// a partial specialisation (`template <class T> int X<T*>::n = 2;`) —
+// NOT a class nested in either (see the r6 note below) — or an explicit
+// class specialisation
+// (`int X<long>::n = 3;`, no head). The data-member twin of the
+// member-function splice below, through THE same owner walk: the
+// definition replaces the in-class declaration INSIDE the owner's
+// ClassBody, so every instance of THAT owner substitutes its own copy
+// of the initialiser, and an instance of a different specialisation
+// never sees it. Before this, lower_collect matched a definition by
+// the primary's NAME alone (`find_out_of_line_member_def`), so every
+// specialisation's storage was initialised from the first definition
+// spelled `X<…>::n` — the primary's — and a dependent initialiser
+// (`sizeof(T)`) lowered against no substitution at all.
+//
+// The definition's declarator type replaces the in-class one: it is the
+// same type ([basic.link]/11), and only the definition may complete an
+// array bound (`static int a[]; … int X<T>::a[3] = …;`).
+bool try_merge_static_member_def(const std::vector<ChildList*>& scope,
+                                 NodePtr& slot, const HeadParams* head) {
+    Node& def = *slot;
+    if (def.children.size() < 2 || !def.children[0] || !def.children[1]) {
+        return false;
+    }
+    Node& qn = *def.children[1];
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) return false;
+    const Node* member = qn.children.back().get();
+    if (!member || member->kind != NodeKind::NameRef) return false;
+    std::vector<QualComp> comps;
+    for (std::size_t k = 0; k + 1 < qn.children.size(); ++k) {
+        if (!qn.children[k] || !flatten_qualifier(*qn.children[k], comps)) {
+            return false;
+        }
+    }
+    // H11 r6 — only an owner that IS a class template (its primary, a
+    // partial or an explicit specialisation: the qualifier's LAST
+    // component is the template-id). A static of a class NESTED in one
+    // (`O<T>::J::n`) keeps the old route: splicing it would make every
+    // instance's J carry the primary's definition, and a member
+    // specialisation of it (`template <> int O<int>::J::n = 5;`, reached
+    // through a base or an alias as often as not) would then lose to it
+    // silently — five review rounds of that one edge.
+    if (comps.empty() || !comps.back().args) return false;
+    // H11 r8 — and only a TEMPLATED owner (a definition with a head). A
+    // static of an EXPLICIT class specialisation (`int X<long>::n =
+    // next();`, no head) is no templated entity: it is an ordinary
+    // namespace-scope definition, initialised in file order
+    // ([basic.start.dynamic]/2) — splicing it into the class ran its
+    // initialiser at the class's position. lower_collect.cpp
+    // `explicit_spec_static_member_of` binds its storage where it
+    // stands, as for a plain class's `int S::n = …;`.
+    if (!head) return false;
+    Owner owner;
+    if (!find_owner_body(scope, comps, head, true, owner)) return false;
+    Slot target;
+    if (!find_static_var_target(*owner.body, member->text, true, target)) {
+        return false;
+    }
+    NodePtr vd = std::move(slot);
+    NodePtr bare_name = std::move(qn.children.back());
+    vd->children[1] = std::move(bare_name);
+    vd->is_out_of_line_static_def = true;
+    if (owner.from != owner.to) {
+        for (std::size_t k = 0; k < vd->children.size(); ++k) {
+            if (k == 1 || !vd->children[k]) continue;
+            rename_template_params(*vd->children[k], owner.from, owner.to);
+        }
+    }
+    ChildList& list = *target.list;
+    auto pos =
+        list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.idx));
+    list.insert(pos, std::move(vd));
+    return true;
+}
+
 // An out-of-line member definition of an explicit CLASS specialization
 // (#555):
 //
@@ -870,7 +998,8 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
         for (auto& c : src->children) {
             if (!c) continue;
             if (c->kind == NodeKind::FuncDef || c->kind == NodeKind::CtorDef
-                || c->kind == NodeKind::OutOfLineDtorDef) {
+                || c->kind == NodeKind::OutOfLineDtorDef
+                || c->kind == NodeKind::VarDecl) {
                 if (slot) return false;
                 slot = &c;
             } else if (c->kind != NodeKind::TokenKw) {
@@ -901,6 +1030,10 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
             list.begin() + static_cast<std::ptrdiff_t>(target.idx));
         list.insert(pos, std::move(rep));
         return true;
+    }
+
+    if (def.kind == NodeKind::VarDecl) {
+        return try_merge_static_member_def(scope, *slot, head);
     }
 
     const bool is_ctor = def.kind == NodeKind::CtorDef;
@@ -1067,9 +1200,26 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     if (d.children[0]->kind != NodeKind::TemplateParamList) return false;
     if (!d.children[0]->children.empty()) return false;
     const Node& def = *d.children[1];
-    // Functions only: a specialized constructor names the class, not a
-    // member, and a specialized static data member is a VarDecl — both
-    // need a target the ClassBody splice below cannot address.
+    // A specialized STATIC DATA MEMBER ([temp.expl.spec]/14:
+    // `template <> int C<char>::n = 4;`) — the VarDecl twin, spliced
+    // over the instance's in-class declaration by
+    // `splice_member_specialization`.
+    if (def.kind == NodeKind::VarDecl) {
+        if (def.children.size() < 2 || !def.children[1]) return false;
+        const Node& vq = *def.children[1];
+        if (vq.kind != NodeKind::QualifiedName || vq.children.size() != 2) {
+            return false;
+        }
+        if (!vq.children[0] || !vq.children[1]) return false;
+        if (vq.children[0]->kind != NodeKind::TemplateId) return false;
+        if (vq.children[1]->kind != NodeKind::NameRef) return false;
+        out.qualifier = vq.children[0].get();
+        out.def = &def;
+        return true;
+    }
+    // Otherwise functions only: a specialized constructor names the
+    // class, not a member — a target the ClassBody splice below cannot
+    // address.
     if (def.kind != NodeKind::FuncDef) return false;
     if (def.children.size() < 4) return false;
     if (!def.children[1] || !def.children[3]) return false;
@@ -1118,6 +1268,34 @@ void collect_member_specializations(const Node& root,
 
 bool splice_member_specialization(Node& class_decl, const Node& def) {
     if (class_decl.kind != NodeKind::ClassDecl) return false;
+    if (def.kind == NodeKind::VarDecl) {
+        // The static-data-member specialization: replace the instance's
+        // substituted declaration (bare, or already carrying the
+        // primary's spliced definition) with a copy of this one.
+        if (def.children.size() < 2 || !def.children[1]) return false;
+        const Node& vq = *def.children[1];
+        if (vq.kind != NodeKind::QualifiedName || vq.children.size() != 2
+            || !vq.children[1] || vq.children[1]->kind != NodeKind::NameRef) {
+            return false;
+        }
+        Node* vbody = nullptr;
+        for (auto& c : class_decl.children) {
+            if (c && c->kind == NodeKind::ClassBody) vbody = c.get();
+        }
+        if (!vbody) return false;
+        Slot vt;
+        if (!find_static_var_target(*vbody, vq.children[1]->text, false, vt)) {
+            return false;
+        }
+        NodePtr vd = deep_copy(def);
+        vd->children[1] = deep_copy(*vq.children[1]);
+        vd->is_out_of_line_static_def = true;
+        ChildList& vlist = *vt.list;
+        auto vpos =
+            vlist.erase(vlist.begin() + static_cast<std::ptrdiff_t>(vt.idx));
+        vlist.insert(vpos, std::move(vd));
+        return true;
+    }
     if (def.kind != NodeKind::FuncDef || def.children.size() < 4) return false;
     if (!def.children[1]) return false;
     const Node& qn = *def.children[1];

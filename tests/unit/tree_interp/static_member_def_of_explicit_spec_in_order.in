@@ -1,0 +1,92 @@
+// H11 r8 — a static data member of an EXPLICIT class specialisation is
+// not a templated entity: its head-less definition (`int X<long>::n =
+// next();`) is an ordinary namespace-scope definition, dynamically
+// initialised in FILE ORDER among the other globals
+// ([basic.start.dynamic]/2) — as `int S::n = next();` of a plain class.
+// The prefix gave it no storage (trap) or, beside a primary definition,
+// the primary's; splicing it into the class (H11 r6) ran its initialiser
+// at the class's position. Every check is right on clang.
+int counter = 0;
+int next() { return ++counter; }
+
+// the review row f2: ordered among plain globals
+template<class T> struct X { static int n; };
+template<> struct X<long> { static int n; };
+int a = next();
+int X<long>::n = next();
+int b = next();
+
+// a class-typed one: constructed in file order
+struct C { int v; C() : v(++counter) {} };
+template<class T> struct Y { static C c; };
+template<> struct Y<long> { static C c; };
+C ca;
+C Y<long>::c;
+C cb;
+
+// primary + partial + explicit: three storages, the explicit one ordered
+template<class T> struct Z { static int n; };
+template<class T> int Z<T>::n = 100;
+template<class T> struct Z<T*> { static int n; };
+template<class T> int Z<T*>::n = 200;
+template<> struct Z<long> { static int n; };
+int za = next();
+int Z<long>::n = next() * 10;
+int zb = next();
+
+// a const one as a constant expression (array bound)
+template<class T> struct K { static const int n; };
+template<> struct K<long> { static const int n; };
+const int K<long>::n = 5;
+
+// in a namespace, read through member functions and a function template
+namespace ns {
+template<class T> struct W { static int n; int get() { return n; } };
+template<class T> int W<T>::n = 1;
+template<> struct W<long> { static int n; int get() { return n * 2; } };
+int W<long>::n = 7;
+template<class T> int rd() { return W<T>::n; }
+}
+
+// two explicit specialisations, one member name; a later global reads one
+template<class T> struct V { static int n; };
+template<> struct V<int> { static int n; };
+template<> struct V<char> { static int n; };
+int V<int>::n = 1;
+int V<char>::n = V<int>::n + 41;
+int after = V<char>::n;
+
+// no initialiser: zero-initialised, assignable, one address
+template<class T> struct U { static int z; };
+template<> struct U<long> { static int z; };
+int U<long>::z;
+int* pz() { return &U<long>::z; }
+
+int main() {
+    if (a != 1) return 50;
+    if (X<long>::n != 2) return 51;
+    if (b != 3) return 52;
+    if (ca.v != 4) return 53;
+    if (Y<long>::c.v != 5) return 54;
+    if (cb.v != 6) return 55;
+    if (za != 7 || zb != 9) return 56;
+    if (Z<long>::n != 80) return 57;
+    if (Z<int>::n != 100) return 58;
+    if (Z<int*>::n != 200) return 59;
+    int arr[K<long>::n];
+    if (sizeof(arr) != 5 * sizeof(int)) return 60;
+    ns::W<long> wl;
+    ns::W<int> wi;
+    if (wl.get() != 14) return 61;
+    if (ns::rd<long>() != 7) return 62;
+    if (wi.get() != 1) return 63;
+    ns::W<long>::n = 9;
+    if (ns::rd<long>() != 9 || ns::rd<int>() != 1) return 64;
+    if (V<int>::n != 1 || V<char>::n != 42 || after != 42) return 65;
+    V<int>::n = 5;
+    if (V<char>::n != 42) return 66;
+    if (U<long>::z != 0) return 67;
+    U<long>::z = 3;
+    if (*pz() != 3) return 68;
+    return 42;
+}

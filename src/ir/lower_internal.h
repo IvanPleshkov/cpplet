@@ -1107,6 +1107,13 @@ private:
     void collect_globals(const Node& n);
     void collect_globals_inner(const Node& n, Scope* parent_scope,
                                 bool is_thread_local = false);
+    // The in-class Declaration a HEAD-LESS out-of-line definition
+    // `int X<long>::n = …;` defines: the static data member `n` of the
+    // explicit class specialisation the qualifier names (lowered as a
+    // type — the same route `lower_qualified_name` walks for a use).
+    // Null for any other declarator.
+    Declaration* explicit_spec_static_member_of(const Node& qn,
+                                                Scope* parent_scope);
 
     // Static DATA members need namespace-style storage: they don't
     // occupy a field slot in the class layout, so `flatten_class_fields`

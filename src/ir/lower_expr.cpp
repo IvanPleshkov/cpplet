@@ -3377,17 +3377,15 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     // path below) and has no storage to find; walking it would reach a
     // decoy instance keyed on an unevaluated argument (corpus rows
     // v87_select2 / 3).
-    // Not for a template with user-written specialisations: the walk
-    // can reach a partial / explicit specialisation's instance, whose
-    // out-of-line static definitions are not bound yet (the written-out
-    // `X<int*>::n` reads wrong storage too) — there the pin stays and
-    // the read stays loud, as before.
+    // A template with user-written specialisations walks the same way:
+    // the walk reaches the partial / explicit specialisation's own
+    // instance, whose out-of-line static definitions the merge pass
+    // binds to that specialisation's class body (H11 root 1 — the
+    // decline that stood here only guarded the wrong storage).
     const Declaration* pinned_static = nullptr;
-    const Declaration* pinned_owner =
-        d && d->owning_scope ? d->owning_scope->owning_decl : nullptr;
     if (d && d->kind == DeclKind::Variable && d->is_static_member
         && !d->is_constexpr && !global_var_map_.count(d)
-        && pinned_owner && st_.specializations_of(pinned_owner).empty()
+        && d->owning_scope && d->owning_scope->owning_decl
         && n.children.size() >= 2 && n.children.back()
         && n.children.back()->kind == NodeKind::NameRef) {
         pinned_static = d;

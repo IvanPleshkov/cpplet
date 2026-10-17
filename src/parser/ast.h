@@ -1095,6 +1095,16 @@ struct NodePayload {
     // `trivial_bitwise` at 0 (a constructing `Assign`, ir.h), so the
     // interpreter adopts the source object instead of assigning in place.
     bool is_init_assign = false;
+    // Set on a static data member's `VarDecl` that
+    // merge_out_of_line_template_members.cpp moved INTO its class from an
+    // out-of-line DEFINITION (`template <class T> int X<T>::n = 1;`, the
+    // partial / explicit specialisation forms, `template <> int
+    // X<char>::n = 4;`). Its initialiser is the definition's, not an
+    // in-class one, so [class.static.data]/4's "an in-class initialiser
+    // on a non-inline static member implies const" does NOT apply — the
+    // member is an object (fold_variable_templates.cpp
+    // `constant_static_data_member_decl`).
+    bool is_out_of_line_static_def = false;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

@@ -1,0 +1,32 @@
+// H11 r9 — corpus row w88rv-u: the out-of-line definition of a class
+// template's static data member is written after the class is complete,
+// so its initialiser sees EVERY member ([class.static.data]/2: names are
+// looked up as in a member of the class), also those declared after the
+// member. Once the merge pass splices that definition into the class, the
+// constant fold of `R<char>::value` must not cut the class's names at the
+// member's in-class position (the cut belongs to an IN-CLASS initialiser,
+// [class.mem]/7). Every check is right on clang.
+template<class T> struct R { static const int value; static constexpr int a = 2; using U = T; };
+template<class T> const int R<T>::value = a + 39 + sizeof(U);
+
+template<class T> struct S { static const int value; static constexpr int a = 2; };
+template<class T> const int S<T>::value = a + 40;
+
+template<class T> struct V { static const int value; using U = T; };
+template<class T> const int V<T>::value = 41 + sizeof(U);
+
+template<class T> struct F { static const int value; static int f() { return 2; } };
+template<class T> const int F<T>::value = f() + 40;
+
+template<class T> struct M { static int value; static constexpr int a = 2; using U = T; };
+template<class T> int M<T>::value = a + 39 + sizeof(U);
+
+int main() {
+    if (R<char>::value != 42) return 50;
+    if (S<char>::value != 42) return 51;
+    if (V<char>::value != 42) return 52;
+    if (F<char>::value != 42) return 53;
+    if (M<char>::value != 42) return 54;
+    if (R<int>::value != 45) return 55;
+    return 42;
+}

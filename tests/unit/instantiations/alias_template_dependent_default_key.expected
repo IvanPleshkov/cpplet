@@ -38,7 +38,8 @@
           (TokenKw static)
           (VarDecl
             (BuiltinType int)
-            (NameRef n)))
+            (NameRef n)
+            (IntegerLit 0)))
         (DeclModifierList
           (TokenKw static)
           (FuncDef
@@ -48,20 +49,7 @@
             (Block
               (ReturnStmt
                 (UnaryOp ++
-                  (NameRef n -> n@12:12)))))))))
-  (TemplateDecl
-    (TemplateParamList
-      (TemplateTypeParam class
-        (NameRef X dependent)))
-    (VarDecl
-      (BuiltinType int)
-      (QualifiedName
-        (TemplateId
-          (NameRef Counter -> Counter@11:20)
-          (TemplateArgList
-            (NameRef X dependent)))
-        (NameRef n))
-      (IntegerLit 0)))
+                  (NameRef n -> n@15:20)))))))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)
@@ -101,7 +89,8 @@
       (TokenKw static)
       (VarDecl
         (BuiltinType int)
-        (NameRef n)))
+        (NameRef n)
+        (IntegerLit 0)))
     (DeclModifierList
       (TokenKw static)
       (FuncDef
@@ -111,5 +100,5 @@
         (Block
           (ReturnStmt
             (UnaryOp ++
-              (NameRef n -> n@12:12))))))))
+              (NameRef n -> n@15:20))))))))
 

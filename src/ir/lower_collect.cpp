@@ -2715,6 +2715,53 @@ void Lowerer::collect_globals(const Node& n) {
     collect_globals_inner(n, &st_.root());
 }
 
+// H11 — a static data member of an EXPLICIT class specialisation is
+// not a templated entity: its head-less definition (`int X<long>::n =
+// next();`) is an ordinary namespace-scope definition whose dynamic
+// initialisation is ordered by its position in the file
+// ([basic.start.dynamic]/2), exactly as `int S::n = next();` of a plain
+// class. The plain-class route finds its Declaration by a NameRef path
+// lookup; a TemplateId qualifier has no such path, so lower it as a
+// type (classes are collected by now) and read the member in the class
+// it names — when that class IS a user-written specialisation. (The
+// merge pass leaves this form alone for the same reason:
+// merge_out_of_line_template_members.cpp `try_merge_static_member_def`.)
+Declaration* Lowerer::explicit_spec_static_member_of(const Node& qn,
+                                                     Scope* parent_scope) {
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) {
+        return nullptr;
+    }
+    const Node* qual = qn.children[0].get();
+    const Node* leaf = qn.children[1].get();
+    if (!qual || qual->kind != NodeKind::TemplateId || !leaf
+        || leaf->kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    Scope* saved_scope = current_scope_;
+    current_scope_ = parent_scope;
+    TypePtr t = lower_type(*qual);
+    current_scope_ = saved_scope;
+    if (!t || t->kind != TypeKind::Struct || !t->class_def
+        || !t->class_def->ast_back) {
+        return nullptr;
+    }
+    Scope* cls_scope = st_.scope_for(t->class_def->ast_back);
+    if (!cls_scope || !cls_scope->owning_decl
+        || !cls_scope->owning_decl->specialization_of) {
+        return nullptr;
+    }
+    const auto* hit = cls_scope->find_direct(leaf->text);
+    if (!hit) return nullptr;
+    Declaration* found = nullptr;
+    for (Declaration* cand : *hit) {
+        if (!cand || cand->kind != DeclKind::Variable) continue;
+        if (!cand->is_static_member) return nullptr;
+        if (found) return nullptr;
+        found = cand;
+    }
+    return found;
+}
+
 void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
                                      bool is_thread_local) {
     switch (n.kind) {
@@ -2808,6 +2855,15 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
                             }
                         }
                     }
+                } else if (!ok) {
+                    d = explicit_spec_static_member_of(name_n,
+                                                       parent_scope);
+                    // The state the plain-class route reaches through
+                    // scope_builder's `register_var_decl` re-point: the
+                    // in-class Declaration names its DEFINITION, so a
+                    // read folds / initialises from it (`const int
+                    // X<long>::n = 5;` as an array bound).
+                    if (d && !global_var_map_.count(d)) d->ast_node = &n;
                 }
             }
             if (!d) return;
@@ -2880,6 +2936,14 @@ const Node* Lowerer::find_out_of_line_member_def(
             n = wrapped_decl(*n);
         }
         if (!n || n->kind != NodeKind::TemplateDecl) continue;
+        // `template <> int X<char>::n = 4;` defines the member of ONE
+        // instance; `apply_member_specializations` hands it to that
+        // instance, and it is no definition for any other.
+        if (!n->children.empty() && n->children[0]
+            && n->children[0]->kind == NodeKind::TemplateParamList
+            && n->children[0]->children.empty()) {
+            continue;
+        }
         const Node* vd = nullptr;
         for (const auto& c : n->children) {
             if (!c) continue;
@@ -2976,9 +3040,15 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 // out-of-line definition scope_builder already
                 // re-pointed `ast_node` at), or on a namespace-scope
                 // `template<class T> T C<T>::m = e;`.
+                // An out-of-line definition the merge pass spliced into
+                // the class (`is_out_of_line_static_def`) IS the
+                // definition even without an initialiser (`template
+                // <class T> int X<T>::z;` — zero-initialised static
+                // storage, [basic.start.static]/2).
                 const Node* def = d->ast_node;
                 if (!def || def->kind != NodeKind::VarDecl
-                    || def->children.size() < 3 || !def->children[2]) {
+                    || ((def->children.size() < 3 || !def->children[2])
+                        && !def->is_out_of_line_static_def)) {
                     def = find_out_of_line_member_def(root, base_name,
                                                        member_name);
                 }
