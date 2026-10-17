@@ -26,9 +26,9 @@ public:
     static constexpr result_type default_seed = 1;
 
     linear_congruential_engine() : state_(default_seed) {}
-    explicit linear_congruential_engine(result_type s) : state_(s == 0 && c == 0 ? default_seed : s) {}
+    explicit linear_congruential_engine(result_type s) : state_(((m == 0 ? c : c % m) == 0 && (m == 0 ? s : s % m) == 0) ? 1 : (m == 0 ? s : s % m)) {}
     template<class Sseq> explicit linear_congruential_engine(Sseq& q) : state_(default_seed) {}
-    void seed(result_type s = default_seed) { state_ = (s == 0 && c == 0) ? default_seed : s; }
+    void seed(result_type s = default_seed) { state_ = ((m == 0 ? c : c % m) == 0 && (m == 0 ? s : s % m) == 0) ? 1 : (m == 0 ? s : s % m); }
     template<class Sseq> void seed(Sseq&) { state_ = default_seed; }
     // The transition is `state = (a*state + c) mod m`. Computed in a
     // 64-bit intermediate so the `a*state` product cannot overflow when
@@ -50,6 +50,13 @@ public:
             p = p * state_ + c;
             state_ = p % m;
         }
+    }
+    // [rand.req.eng] `x == y`: the two engines will produce the same
+    // infinite sequence — for an LCG the whole state is the one word.
+    // `!=` is the C++20 rewritten form of this operator.
+    friend bool operator==(const linear_congruential_engine& x,
+                           const linear_congruential_engine& y) {
+        return x.state_ == y.state_;
     }
 private:
     result_type state_;
@@ -113,6 +120,18 @@ public:
             if (idx_ >= n) _twist();
             ++idx_;
         }
+    }
+    // [rand.req.eng] `x == y`: equal states. The state is the n-word
+    // buffer plus the read index (libstdc++ compares the same pair):
+    // seeding / drawing / `discard` keep the index in 1..n after a twist
+    // and at n before the first one, so two engines that will produce
+    // the same sequence by any of those routes hold the same pair.
+    friend bool operator==(const mersenne_twister_engine& x,
+                           const mersenne_twister_engine& y) {
+        if (x.idx_ != y.idx_) return false;
+        for (size_t i = 0; i < n; ++i)
+            if (x.state_[i] != y.state_[i]) return false;
+        return true;
     }
 
 private:
@@ -213,6 +232,18 @@ public:
             state_[idx_] = static_cast<result_type>(y) & wmask;
             idx_ = (idx_ + 1) % rl;
         }
+    }
+    // [rand.req.eng] `x == y`: equal states. The state is the r words
+    // read in ring order from the current index, plus the carry — two
+    // engines whose rings are rotated against each other but hold the
+    // same words from their own index on produce the same sequence.
+    friend bool operator==(const subtract_with_carry_engine& x,
+                           const subtract_with_carry_engine& y) {
+        if (x.carry_ != y.carry_) return false;
+        for (size_t i = 0; i < rl; ++i)
+            if (x.state_[(x.idx_ + i) % rl] != y.state_[(y.idx_ + i) % rl])
+                return false;
+        return true;
     }
 
 private:

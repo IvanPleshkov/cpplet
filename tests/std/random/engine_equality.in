@@ -1,0 +1,55 @@
+// #2190 — [rand.req.eng] requires `x == y` / `x != y` on every engine:
+// true iff the two engines' states are equal, so they will produce the
+// same infinite sequence. Before the fix the engines declared no
+// `operator==` and the comparison compared nothing (always true).
+// Returns 42 on success; a failing check returns its number (50+).
+
+#include <random>
+
+int main() {
+    std::mt19937 e, e2;
+    if (!(e == e2)) return 50;
+    e();
+    if (e == e2) return 51;              // states differ now
+    if (!(e != e2)) return 52;
+    e2();
+    if (!(e == e2)) return 53;           // same seed, same number of draws
+
+    std::minstd_rand m1, m2;
+    if (!(m1 == m2)) return 54;
+    m1();
+    if (m1 == m2) return 55;
+    m2.discard(1);
+    if (m1 != m2) return 56;
+
+    std::mt19937_64 f(1), f2(2);
+    if (f == f2) return 57;
+    f2.seed(1);
+    if (f != f2) return 58;
+
+    // discard and draws reach the same state; a copy compares equal
+    std::mt19937 a(7u), b(7u);
+    for (int i = 0; i < 700; ++i) a();   // crosses a twist
+    b.discard(700);
+    if (!(a == b)) return 59;
+    std::mt19937 c = a;
+    if (!(c == a)) return 60;
+    c();
+    if (c == a) return 61;
+
+    // subtract_with_carry_engine: ring buffer, index and carry
+    std::ranlux24_base r1, r2;
+    if (!(r1 == r2)) return 62;
+    r1();
+    if (r1 == r2) return 63;
+    r2();
+    if (r1 != r2) return 64;
+    for (int i = 0; i < 30; ++i) { r1(); r2(); }
+    if (!(r1 == r2)) return 65;
+    std::ranlux24_base r3(5u);
+    if (r3 == r1) return 66;
+
+    std::minstd_rand0 z1(3), z2(4);
+    if (z1 == z2) return 67;
+    return 42;
+}
