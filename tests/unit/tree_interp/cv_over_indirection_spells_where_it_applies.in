@@ -1,0 +1,63 @@
+// H4 — cv applied over a pointer / member pointer / reference / array
+// operand is spelled where it applies, so two different types never
+// share one registry key (and one static member).
+template<class T> struct Cn { static int c; };
+template<class T> int Cn<T>::c = 0;
+template<class T> struct Holder { using cval = const T; using vval = volatile T; };
+template<class T> struct add_c { using type = const T; };
+struct A { int x; };
+using P = int*;
+using CP = const P;
+using MP = int A::*;
+using R = int&;
+using CI = const int;
+using A3 = int[3];
+template<class T> int bump() { return ++Cn<const T>::c; }
+template<class T> int fk() { static int k = 0; return ++k; }
+int main() {
+    // 50–53: `const P` (P = int*) is `int* const`, not `const int*`
+    Cn<const P>::c = 7;
+    if (Cn<const int*>::c != 0) return 50;
+    if (Cn<int* const>::c != 7) return 51;
+    Cn<Holder<int*>::cval>::c += 1;
+    if (Cn<int* const>::c != 8) return 52;
+    if (Cn<const int*>::c != 0) return 53;
+    // 54–55: the written `int* const` and `const int*` are two keys
+    Cn<const int*>::c = 3;
+    if (Cn<int* const>::c != 8) return 54;
+    if (Cn<CP>::c != 8) return 55;
+    // 56–57: cv over cv merges (`const CP` = `int* const`)
+    if (Cn<const CP>::c != 8) return 56;
+    Cn<volatile CP>::c = 11;
+    if (Cn<int* const volatile>::c != 11) return 57;
+    if (Cn<int* volatile const>::c != 11) return 58;
+    // 59–60: member-pointer twin
+    Cn<const MP>::c = 5;
+    if (Cn<MP>::c != 0) return 59;
+    if (Cn<add_c<MP>::type>::c != 5) return 60;
+    // 61–62: cv over a reference is dropped ([dcl.ref]/1)
+    Cn<const R>::c = 9;
+    if (Cn<int&>::c != 9) return 61;
+    if (Cn<const int&>::c != 0) return 62;
+    // 63–64: cv over cv on a leaf merges; order does not matter
+    Cn<const CI>::c = 4;
+    if (Cn<const int>::c != 4) return 63;
+    Cn<volatile const int>::c = 6;
+    if (Cn<const volatile int>::c != 6) return 64;
+    // 65: cv over an array qualifies the element
+    Cn<const A3>::c = 12;
+    if (Cn<const int[3]>::c != 12) return 65;
+    // 66–68: `const T` with T = int* inside a function template
+    if (bump<int*>() != 9) return 66;
+    if (Cn<const int*>::c != 3) return 67;
+    if (bump<const int*>() != 1) return 68;
+    // 69–70: pointer to a const pointer
+    Cn<const P*>::c = 13;
+    if (Cn<const int**>::c != 0) return 69;
+    if (Cn<int* const*>::c != 13) return 70;
+    // 71–72: function-template instances (one static local each)
+    fk<const int*>();
+    if (fk<int* const>() != 1) return 71;
+    if (fk<const P>() != 2) return 72;
+    return 42;
+}

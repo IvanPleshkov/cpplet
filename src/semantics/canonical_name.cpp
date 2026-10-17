@@ -2077,6 +2077,142 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
     }
 }
 
+// H4 — cv-qualification applied OVER an already-spelled type. The
+// `QualifiedType` arm used to write the keyword in FRONT of whatever its
+// operand spelled, which is right only when the operand is a leaf
+// (`const int`, `const S`, `const B<int>`). Over an operand that spells
+// a declarator the result named a DIFFERENT type: `const P` (P = int*),
+// `const T` (T = int*, `add_const_t<int*>`) and the written `int* const`
+// (QualifiedType(const, PointerType(int))) all spelled `const int*`, the
+// spelling of POINTER-TO-CONST — two types, one key (`Cn<const P>` and
+// `Cn<const int*>` shared one instance and one static). So the rule is
+// read off the operand's own spelling, the way the ReferenceType arm's
+// [dcl.ref]/6 collapse is: every declarator arm of this engine ends its
+// spelling on its own token (`*` for PointerType and MemberPointerType's
+// `::*`, `&` / `&&` for ReferenceType, `]` for ArrayType, `)` for
+// FunctionType) and every leaf on an identifier, a keyword or `>`, so
+// the LAST token names the operand's outermost type constructor exactly.
+//   * pointer / member pointer: cv is the pointer's own, spelled TRAILING
+//     (`int* const`, `int A::* const`), merged with a cv this arm already
+//     put there (`const CP`, CP = const P) in the order const, volatile;
+//   * reference: dropped ([dcl.ref]/1 — `const R`, R = int&, is int&);
+//   * array: moved to the element ([basic.type.qualifier]/3 —
+//     `const PA`, PA = int*[3], is `int* const[3]`), recursively;
+//   * function type: ignored ([dcl.fct]/9);
+//   * leaf: leading, merged with the leaf's own leading cv (`const CI`,
+//     CI = const int, is `const int`, not `const const int`), in the
+//     order const, volatile (`volatile const int` = `const volatile int`).
+// It acts on the spelled string, so every contract (registry_key,
+// scope_walk_path, as_registered) gets it from the one engine whatever
+// its alias policy peeled: an operand spelled as a literal alias name
+// (`Alias::PeelNone`) is a leaf and keeps the leading form.
+struct CvSet {
+    bool c = false;
+    bool v = false;
+};
+
+bool strip_suffix_word(std::string& s, std::string_view word) {
+    // ` <word>` at the end of `s`.
+    if (s.size() < word.size() + 1) return false;
+    const std::size_t at = s.size() - word.size();
+    if (s.compare(at, word.size(), word.data(), word.size()) != 0) {
+        return false;
+    }
+    if (s[at - 1] != ' ') return false;
+    s.erase(at - 1);
+    return true;
+}
+
+bool strip_prefix_word(std::string& s, std::string_view word) {
+    // `<word> ` at the start of `s`.
+    if (s.size() < word.size() + 1) return false;
+    if (s.compare(0, word.size(), word.data(), word.size()) != 0) {
+        return false;
+    }
+    if (s[word.size()] != ' ') return false;
+    s.erase(0, word.size() + 1);
+    return true;
+}
+
+void append_cv_words(std::string& out, CvSet cv, bool trailing) {
+    if (cv.c) {
+        if (trailing) out += ' ';
+        out += "const";
+        if (!trailing) out += ' ';
+    }
+    if (cv.v) {
+        if (trailing) out += ' ';
+        out += "volatile";
+        if (!trailing) out += ' ';
+    }
+}
+
+// `inner` is a complete spelling; returns the spelling of `cv inner`.
+std::string apply_cv_to_spelling(std::string inner, CvSet add) {
+    if (inner.empty()) return inner;
+    // A cv this function already wrote trailing (a cv-qualified pointer)
+    // — or a member function type's own cv-qualifier-seq.
+    CvSet trail;
+    std::string base = inner;
+    for (;;) {
+        if (strip_suffix_word(base, "const")) { trail.c = true; continue; }
+        if (strip_suffix_word(base, "volatile")) { trail.v = true; continue; }
+        break;
+    }
+    const char last = base.empty() ? '\0' : base.back();
+    if (last == '*') {
+        CvSet cv;
+        cv.c = add.c || trail.c;
+        cv.v = add.v || trail.v;
+        append_cv_words(base, cv, /*trailing=*/true);
+        return base;
+    }
+    if (trail.c || trail.v) {
+        // A qualified member function type (`int() const`): cv applied
+        // over a function type is ignored ([dcl.fct]/9).
+        return inner;
+    }
+    if (last == '&' || last == ')') {
+        // Reference ([dcl.ref]/1) or function type ([dcl.fct]/9).
+        return inner;
+    }
+    if (last == ']') {
+        // Array: peel every trailing `[...]` bound, qualify the element.
+        std::size_t i = inner.size();
+        while (i > 0 && inner[i - 1] == ']') {
+            int depth = 0;
+            std::size_t j = i;
+            while (j > 0) {
+                --j;
+                if (inner[j] == ']') ++depth;
+                else if (inner[j] == '[') {
+                    --depth;
+                    if (depth == 0) break;
+                }
+            }
+            if (depth != 0) return inner;  // unbalanced — leave as is
+            i = j;
+        }
+        std::string elem = inner.substr(0, i);
+        std::string bounds = inner.substr(i);
+        std::string q = apply_cv_to_spelling(elem, add);
+        q += bounds;
+        return q;
+    }
+    // A leaf: leading cv, merged with the leaf's own.
+    CvSet lead = add;
+    std::string rest = inner;
+    for (;;) {
+        if (strip_prefix_word(rest, "const")) { lead.c = true; continue; }
+        if (strip_prefix_word(rest, "volatile")) { lead.v = true; continue; }
+        break;
+    }
+    std::string q;
+    append_cv_words(q, lead, /*trailing=*/false);
+    q += rest;
+    return q;
+}
+
 bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 Pos pos) {
     SpellEntry entry;  // mem2 — see `SpellEntry`
@@ -2837,10 +2973,23 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
         case NodeKind::QualifiedType: {
             // `const T` / `volatile T` etc. The keyword is the
             // qualifier; the type proper is in children[0].
-            out += keyword_spelling(n.keyword_id);
-            out += ' ';
-            if (n.children.empty()) return false;
-            return spell_impl(*n.children[0], out, c, pos);
+            if (n.children.empty() || !n.children[0]) return false;
+            if (n.keyword_id != KeywordId::Const
+                && n.keyword_id != KeywordId::Volatile) {
+                out += keyword_spelling(n.keyword_id);
+                out += ' ';
+                return spell_impl(*n.children[0], out, c, pos);
+            }
+            // H4 — where the cv goes depends on what the operand
+            // spells (`apply_cv_to_spelling`): `const P` with P = int*
+            // is `int* const`, never `const int*`.
+            std::string inner;
+            if (!spell_impl(*n.children[0], inner, c, pos)) return false;
+            CvSet add;
+            add.c = n.keyword_id == KeywordId::Const;
+            add.v = n.keyword_id == KeywordId::Volatile;
+            out += apply_cv_to_spelling(inner, add);
+            return true;
         }
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);
