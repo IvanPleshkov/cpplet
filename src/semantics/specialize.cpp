@@ -17,6 +17,7 @@
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -1130,7 +1131,13 @@ bool try_match_spec_list(SymbolTable& st,
     // `peel_alias_target` legs and `alias_reduce_hook`. Key and spec
     // pick previously disagreed, which is why a missed spec was
     // silent rather than a missing symbol.
+    // H3 root 1 — whether the last hop `reduce_arg_once` made was a TYPE
+    // reduction (the hook, `decltype`, the alias peel) rather than a
+    // value fold or the default strip; `match_at` keeps the end of the
+    // type-reduction chain for the deep retry below.
+    bool last_hop_typed = false;
     auto reduce_arg_once = [&](const Node& a) -> const Node* {
+        last_hop_typed = true;
         // c6f4 (#1496 family 4) — FIRST the reduction the registry
         // KEY applies at every argument position (`alias_reduce_hook`,
         // instantiate.cpp: an alias-template-id, a `decltype(expr)` of
@@ -1153,6 +1160,7 @@ bool try_match_spec_list(SymbolTable& st,
         }
         if (const Node* t = decltype_declared_type(a)) return t;
         if (const Node* t = peel_alias_once(a)) return t;
+        last_hop_typed = false;
         // A non-type argument written as a constant EXPRESSION.
         // Routed through the pipeline's own evaluator — the very
         // function `fold_template_arg_constants` applies to this same
@@ -1263,9 +1271,14 @@ bool try_match_spec_list(SymbolTable& st,
             }
         }
         if (spec_tp.empty()) {
-            // Explicit spec — literal equality.
+            // Explicit spec — the SAME type ([temp.type]/1): literal
+            // equality, one pinned declaration, or one canonical
+            // identity (H3 root 1 — `same_canonical_type`, the one
+            // predicate for "two spellings, one type": `S<const AI*>`
+            // is `S<const int*>` with `using AI = int;`).
             if (types_equal(pattern, arg)) return true;
-            return same_decl(pattern, arg);
+            if (same_decl(pattern, arg)) return true;
+            return same_canonical_type(pattern, arg);
         }
         // `deduce_pattern_public` writes into `out.spec_mapping` /
         // `out.spec_pack_mapping` as it goes, so a FAILED attempt can
@@ -1286,6 +1299,329 @@ bool try_match_spec_list(SymbolTable& st,
         out.spec_pack_mapping = std::move(saved_pack);
         return false;
     };
+    // H3 root 1 (#1614 #2152) — the reduction `reduce_arg_once` applies
+    // reaches only the TOP of an argument, but an alias is the type it
+    // names at EVERY position ([dcl.typedef]/2): `tr<BIP>` with `using
+    // BI = Box<int>; using BIP = BI*;` peels to `BI*` and then compared
+    // `Box<T>*` against a pointer to the NAME `BI` — deduction is
+    // structural and saw a NameRef where the pattern has a template-id,
+    // so `tr<Box<T>*>` missed (`Tag<BI>` against `Tag<Box<T>>`, `const
+    // BI` against `const Box<T>`, `BI&` against `Box<T>&` alike). The
+    // registry KEY spells all of these as the type they name; this
+    // rebuilds the argument the same way for the match: the type
+    // reductions of `reduce_arg_once` (the key's `alias_reduce_hook`,
+    // `decltype` of an id-expression, the alias peel — never the value
+    // fold or the default strip / fill, which are argument-LIST moves)
+    // applied at the top and then inside every type wrapper and every
+    // template-argument position. Null when nothing changed. A
+    // reduction that would introduce a DEPENDENT node into a
+    // non-dependent argument (an alias of an uninstantiated primary's
+    // body) is refused — it would bind a spec parameter to the
+    // primary's own `T`.
+    std::function<bool(const Node&)> any_dependent_node =
+        [&](const Node& t) -> bool {
+        if (t.is_dependent) return true;
+        for (const auto& c : t.children) {
+            if (c && any_dependent_node(*c)) return true;
+        }
+        return false;
+    };
+    auto reduce_type_once = [&](const Node& a) -> const Node* {
+        if (a.kind == NodeKind::BuiltinType || type_names_class_directly(a)) {
+            return nullptr;
+        }
+        if (NodePtr t = alias_reduce_hook(st)(a)) {
+            const Node* raw = t.get();
+            out.mapping_storage.push_back(std::move(t));
+            return raw;
+        }
+        if (const Node* t = decltype_declared_type(a)) return t;
+        return peel_alias_once(a);
+    };
+    std::function<NodePtr(const Node&, int)> reduce_deep =
+        [&](const Node& a, int depth) -> NodePtr {
+        if (depth > kArgReductionBackstop) {
+            note_arg_reduction_cut("reduce_deep");
+            return nullptr;
+        }
+        const Node* cur = &a;
+        for (int hop = 0;; ++hop) {
+            const Node* r = reduce_type_once(*cur);
+            if (!r || r == cur) break;
+            if (hop == kArgReductionBackstop) {
+                note_arg_reduction_cut("reduce_deep");
+                break;
+            }
+            cur = r;
+        }
+        // Positions that hold a TYPE (or a template argument): the
+        // wrappers' operands and a template-id's argument list.
+        std::vector<std::size_t> slots;
+        switch (cur->kind) {
+            case NodeKind::PointerType:
+            case NodeKind::ReferenceType:
+            case NodeKind::QualifiedType:
+            case NodeKind::ArrayType:
+                if (!cur->children.empty()) slots.push_back(0);
+                break;
+            case NodeKind::MemberPointerType:
+                for (std::size_t i = 0; i < cur->children.size() && i < 2;
+                     ++i) {
+                    slots.push_back(i);
+                }
+                break;
+            default:
+                break;
+        }
+        std::vector<NodePtr> repl(cur->children.size());
+        bool changed = cur != &a;
+        for (std::size_t i : slots) {
+            if (cur->children[i]) {
+                repl[i] = reduce_deep(*cur->children[i], depth + 1);
+                if (repl[i]) changed = true;
+            }
+        }
+        std::vector<NodePtr> arg_repl;
+        const Node* arg_list = nullptr;
+        if (cur->kind == NodeKind::TemplateId && cur->children.size() >= 2
+            && cur->children[1]
+            && cur->children[1]->kind == NodeKind::TemplateArgList) {
+            arg_list = cur->children[1].get();
+            arg_repl.resize(arg_list->children.size());
+            for (std::size_t i = 0; i < arg_list->children.size(); ++i) {
+                const Node* c = arg_list->children[i].get();
+                if (!c) continue;
+                arg_repl[i] = reduce_deep(*c, depth + 1);
+                if (arg_repl[i]) changed = true;
+            }
+        }
+        if (!changed) return nullptr;
+        NodePtr copy = deep_copy(*cur);
+        for (std::size_t i : slots) {
+            if (repl[i]) copy->children[i] = std::move(repl[i]);
+        }
+        if (arg_list) {
+            Node& al = *copy->children[1];
+            for (std::size_t i = 0; i < arg_repl.size(); ++i) {
+                if (arg_repl[i]) al.children[i] = std::move(arg_repl[i]);
+            }
+        }
+        return copy;
+    };
+    // `reduce_deep` GUIDED by the pattern: the argument is reduced only
+    // where the pattern needs a shape there — under a wrapper or a
+    // template-id the pattern spells — and kept as written where the
+    // pattern binds a spec parameter (`Box<T>` against `Box<size_t>`
+    // binds `T` to `size_t`; identity is asked of the binding later,
+    // through `same_canonical_type`). A position where the reduced
+    // argument cannot have the pattern's shape (another wrapper kind,
+    // another class template) sets `hopeless`: no rebuild can match,
+    // and none is made — the match is retried on the deep form only
+    // when it might succeed, so a failing spec costs no copies (in
+    // std, nearly every pattern a request is tried against fails).
+    auto structural_kind = [](NodeKind k) {
+        return k == NodeKind::TemplateId || k == NodeKind::PointerType
+               || k == NodeKind::ReferenceType
+               || k == NodeKind::QualifiedType || k == NodeKind::ArrayType
+               || k == NodeKind::MemberPointerType;
+    };
+    auto class_head_decl = [](const Node& tid) -> const Declaration* {
+        if (tid.kind != NodeKind::TemplateId || tid.children.empty()
+            || !tid.children[0]) {
+            return nullptr;
+        }
+        const Node& h = *tid.children[0];
+        const Declaration* d = h.resolved_decl;
+        if (!d && h.kind == NodeKind::QualifiedName && !h.children.empty()
+            && h.children.back()) {
+            d = h.children.back()->resolved_decl;
+        }
+        if (!d || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl) {
+            return nullptr;
+        }
+        return d;
+    };
+    // The CHEAP half, asked first: can a reduction change anything the
+    // pattern looks at? A plain walk of both trees, no reduction and no
+    // copy: true only where the pattern has a shape (or a concrete
+    // leaf) and the argument holds a name some reduction may rewrite —
+    // an alias, a member typedef, an alias-template-id, a `decltype` —
+    // not a class, a builtin or a wrapper the pattern cannot have.
+    auto reducible_name = [](const Node& n) -> bool {
+        switch (n.kind) {
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName:
+            case NodeKind::TemplateId:
+                return !type_names_class_directly(n);
+            case NodeKind::DecltypeExpr:
+                return true;
+            default:
+                return false;
+        }
+    };
+    std::function<bool(const Node&)> holds_reducible_name =
+        [&](const Node& n) -> bool {
+        if (reducible_name(n)) return true;
+        for (const auto& c : n.children) {
+            if (c && holds_reducible_name(*c)) return true;
+        }
+        return false;
+    };
+    std::function<bool(const Node&, const Node&, int)> deep_may_help =
+        [&](const Node& pat, const Node& a, int depth) -> bool {
+        if (depth > kArgReductionBackstop) return false;
+        if (pat.kind == NodeKind::NameRef && pat.is_dependent) return false;
+        if (!structural_kind(pat.kind)) return holds_reducible_name(a);
+        if (reducible_name(a)) return true;
+        if (a.kind != pat.kind) return false;
+        if (a.kind == NodeKind::TemplateId) {
+            const Declaration* hp = class_head_decl(pat);
+            const Declaration* ha = class_head_decl(a);
+            if (hp && ha && hp != ha && hp->ast_node != ha->ast_node) {
+                return false;
+            }
+            if (a.children.size() < 2 || pat.children.size() < 2
+                || !a.children[1] || !pat.children[1]) {
+                return false;
+            }
+            const Node& al = *a.children[1];
+            const Node& pl = *pat.children[1];
+            if (al.children.size() != pl.children.size()) {
+                return holds_reducible_name(al);
+            }
+            for (std::size_t i = 0; i < al.children.size(); ++i) {
+                if (al.children[i] && pl.children[i]
+                    && deep_may_help(*pl.children[i], *al.children[i],
+                                     depth + 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        const std::size_t n =
+            a.kind == NodeKind::MemberPointerType ? 2 : 1;
+        for (std::size_t i = 0;
+             i < n && i < a.children.size() && i < pat.children.size(); ++i) {
+            if (a.children[i] && pat.children[i]
+                && deep_may_help(*pat.children[i], *a.children[i],
+                                 depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    std::function<NodePtr(const Node&, const Node&, int, bool&, bool)>
+        reduce_guided = [&](const Node& pat, const Node& a, int depth,
+                            bool& hopeless, bool top_done) -> NodePtr {
+        if (depth > kArgReductionBackstop) {
+            note_arg_reduction_cut("reduce_deep");
+            return nullptr;
+        }
+        // A spec parameter binds whatever is written.
+        if (pat.kind == NodeKind::NameRef && pat.is_dependent) return nullptr;
+        // A concrete leaf of the pattern: the argument's whole type.
+        if (!structural_kind(pat.kind)) return reduce_deep(a, depth);
+        const Node* cur = &a;
+        for (int hop = 0; !top_done; ++hop) {
+            const Node* r = reduce_type_once(*cur);
+            if (!r || r == cur) break;
+            if (hop == kArgReductionBackstop) {
+                note_arg_reduction_cut("reduce_deep");
+                break;
+            }
+            cur = r;
+        }
+        if (cur->kind != pat.kind) {
+            hopeless = true;
+            return nullptr;
+        }
+        // Pairs of (pattern child, argument child) the shape lines up.
+        std::vector<std::pair<const Node*, std::size_t>> slots;
+        const Node* pat_args = nullptr;
+        const Node* cur_args = nullptr;
+        switch (cur->kind) {
+            case NodeKind::QualifiedType:
+            case NodeKind::ReferenceType:
+                // A different cv keyword / reference form is matched (or
+                // not) by the deducer itself — the unguided rebuild.
+                if (cur->keyword_id != pat.keyword_id
+                    || cur->punct_id != pat.punct_id) {
+                    return reduce_deep(a, depth);
+                }
+                [[fallthrough]];
+            case NodeKind::PointerType:
+            case NodeKind::ArrayType:
+                if (!cur->children.empty() && !pat.children.empty()
+                    && cur->children[0] && pat.children[0]) {
+                    slots.emplace_back(pat.children[0].get(), 0);
+                }
+                break;
+            case NodeKind::MemberPointerType:
+                for (std::size_t i = 0; i < 2 && i < cur->children.size()
+                                        && i < pat.children.size();
+                     ++i) {
+                    if (cur->children[i] && pat.children[i]) {
+                        slots.emplace_back(pat.children[i].get(), i);
+                    }
+                }
+                break;
+            case NodeKind::TemplateId: {
+                const Declaration* hp = class_head_decl(pat);
+                const Declaration* ha = class_head_decl(*cur);
+                if (hp && ha && hp != ha && hp->ast_node != ha->ast_node) {
+                    hopeless = true;
+                    return nullptr;
+                }
+                if (cur->children.size() >= 2 && pat.children.size() >= 2
+                    && cur->children[1] && pat.children[1]
+                    && cur->children[1]->kind == NodeKind::TemplateArgList
+                    && pat.children[1]->kind == NodeKind::TemplateArgList) {
+                    cur_args = cur->children[1].get();
+                    pat_args = pat.children[1].get();
+                    if (cur_args->children.size()
+                        != pat_args->children.size()) {
+                        return reduce_deep(a, depth);
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        bool changed = cur != &a;
+        std::vector<NodePtr> repl(cur->children.size());
+        for (const auto& [pc, i] : slots) {
+            repl[i] = reduce_guided(*pc, *cur->children[i], depth + 1,
+                                    hopeless, false);
+            if (hopeless) return nullptr;
+            if (repl[i]) changed = true;
+        }
+        std::vector<NodePtr> arg_repl;
+        if (cur_args) {
+            arg_repl.resize(cur_args->children.size());
+            for (std::size_t i = 0; i < cur_args->children.size(); ++i) {
+                const Node* c = cur_args->children[i].get();
+                const Node* pc = pat_args->children[i].get();
+                if (!c || !pc) continue;
+                arg_repl[i] = reduce_guided(*pc, *c, depth + 1, hopeless,
+                                            false);
+                if (hopeless) return nullptr;
+                if (arg_repl[i]) changed = true;
+            }
+        }
+        if (!changed) return nullptr;
+        NodePtr copy = deep_copy(*cur);
+        for (std::size_t i = 0; i < repl.size(); ++i) {
+            if (repl[i]) copy->children[i] = std::move(repl[i]);
+        }
+        if (cur_args) {
+            Node& al = *copy->children[1];
+            for (std::size_t i = 0; i < arg_repl.size(); ++i) {
+                if (arg_repl[i]) al.children[i] = std::move(arg_repl[i]);
+            }
+        }
+        return copy;
+    };
     auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
         if (match_once(pattern, arg)) return true;
         if (value_decided) return false;   // #2058 — see `value_decided`
@@ -1294,20 +1630,74 @@ bool try_match_spec_list(SymbolTable& st,
                          (int)pattern.kind, (int)arg.kind);
         }
         const Node* cur = &arg;
+        // The end of the TYPE-reduction chain from `arg` (and whether the
+        // chain ended there because nothing reduces any more).
+        const Node* type_top = &arg;
+        bool type_top_final = false;
+        bool typed_chain = true;
         for (int depth = 0;; ++depth) {
             const Node* reduced = reduce_arg_once(*cur);
-            if (!reduced || reduced == cur) break;
+            // The TYPE reductions of the chain's typed end were all tried
+            // here and none moved it (this hop was a value fold / default
+            // strip, or nothing reduced): the guided rebuild must not ask
+            // them again — that re-ask was the expensive half of a
+            // rebuild that then found the shape impossible.
+            if (cur == type_top
+                && (!reduced || reduced == cur || !last_hop_typed)) {
+                type_top_final = true;
+            }
+            if (!reduced || reduced == cur) {
+                if (typed_chain) type_top_final = true;
+                break;
+            }
             if (depth == kArgReductionBackstop) {
                 note_arg_reduction_cut("match_at");
                 break;
             }
             cur = reduced;
+            if (typed_chain && last_hop_typed) {
+                type_top = cur;
+            } else {
+                typed_chain = false;
+            }
             if (g_dbg_spec) {
                 std::fprintf(stderr, "spec-match: hop %d kind=%d '%s'\n",
                              depth, (int)cur->kind,
                              std::string(cur->text).c_str());
             }
             if (match_once(pattern, *cur)) return true;
+        }
+        // H3 root 1 — the argument reduced at EVERY position (see
+        // `reduce_deep`), tried once, after every top-level retry —
+        // and only against a STRUCTURAL pattern: a bare name (a spec
+        // parameter, or a concrete type an explicit spec spells) is
+        // answered by identity (`same_canonical_type`) at any depth of
+        // the argument already, so the rebuild could not change it.
+        const bool structural_pattern =
+            pattern.kind == NodeKind::TemplateId
+            || pattern.kind == NodeKind::PointerType
+            || pattern.kind == NodeKind::ReferenceType
+            || pattern.kind == NodeKind::QualifiedType
+            || pattern.kind == NodeKind::ArrayType
+            || pattern.kind == NodeKind::MemberPointerType;
+        bool hopeless = false;
+        if (structural_pattern && deep_may_help(pattern, *type_top, 0)) {
+            // The top was reduced (and tried) by the loop above; when its
+            // chain ran to the end there, only the positions INSIDE are
+            // new, and a rebuild that changes none of them is no retry.
+            NodePtr deep = reduce_guided(pattern, *type_top, 0, hopeless,
+                                         type_top_final);
+            if (deep && !hopeless) {
+                if (any_dependent_node(arg) || !any_dependent_node(*deep)) {
+                    const Node* raw = deep.get();
+                    out.mapping_storage.push_back(std::move(deep));
+                    if (g_dbg_spec) {
+                        std::fprintf(stderr, "spec-match: deep-reduced "
+                                     "arg kind=%d\n", (int)raw->kind);
+                    }
+                    if (match_once(pattern, *raw)) return true;
+                }
+            }
         }
         // c6f1p3 — a parameter deduced from TWO positions (`X<R, R>`)
         // must get the same TYPE from both ([temp.deduct.type]/2), not

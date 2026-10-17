@@ -1,0 +1,166 @@
+// H3 root 1 (#2152 #2041 #1614 #1597; also #1575 #1754 #822 through
+// `__is_same`) — a partial / explicit specialisation is matched against
+// the TYPE an argument names, not its spelling ([dcl.typedef]/2: an
+// alias, a member typedef of an instance, `signed` for `int` are the
+// type they denote, at ANY position of the argument). The matcher asked
+// identity (`same_canonical_type`) only of a NAMED shape, so a bound
+// `same<A, A>` parameter compared `src6<long>::type` against `long`,
+// `const A1` against `const S1`, `PA` against `S1*` structurally and
+// read the primary's `false`; and the alias reductions reached only the
+// TOP of an argument, so `tr<BIP>` (BIP = BI*, BI = Box<int>) compared
+// `Box<T>*` with a pointer to the NAME `BI` and missed. No std.
+// Identity is proven by STRUCTURE (aliases peeled at every level, cv
+// compared per level) and DECLARATION identity of the named leaves —
+// never by the canonical spelling, which collides for cv over an
+// indirection (`const P`) and for an in-namespace alias of a namespaced
+// member template (checks 100-114; review rounds 2 and 3).
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class S> struct src6 { using type = S; };
+struct S1 {}; struct S2 {};
+using A1 = S1; using A2 = S2; using AI = int; using AL = long; using PA = A1*;
+
+template<class T> struct Box {};
+template<class T> struct Tag {};
+using BI = Box<int>; using BL = Box<long>; using BIP = BI*; using PI = int*;
+using CBI = const BI; using BIR = BI&; using PPI = PI*;
+
+template<class T> struct tr { static int id() { return 1; } };
+template<class T> struct tr<Box<T>*> { static int id() { return 3; } };
+template<class T> struct tr<Tag<T*>> { static int id() { return 4; } };
+template<class T> struct tr<const Box<T>> { static int id() { return 5; } };
+template<class T> struct tr<Box<T>&> { static int id() { return 6; } };
+template<class T> struct tr<Tag<Box<T>>> { static int id() { return 7; } };
+template<class T> struct tr<T**> { static int id() { return 8; } };
+template<> struct tr<const long*> { static int id() { return 9; } };
+
+template<class T, T v> struct IC2 {};
+typedef long long imax;
+template<class G> struct RB { static constexpr int value = 1; };
+template<imax G> struct RB<IC2<imax, G>> { static constexpr int value = 2; };
+
+template<class P, class Q> struct CT { static constexpr int v = 1; };
+template<class P> struct CT<P, P> { static constexpr int v = 2; };
+
+template<class A> struct b0 { using type = A*; };
+template<class A> struct d0 : b0<A> {};
+
+// [dcl.ref]/1: cv applied to a reference through an alias / a template
+// parameter is ignored — `const T` with T = C& IS `C&`, not `const C&`.
+struct C { int v; };
+using IR = int&;
+// ... and a cv OVER a pointer / member pointer through an alias is a
+// const POINTER, never a pointer to const (`const PI` is `int* const`).
+struct MA { int m; };
+using MP = int MA::*;
+using CPI = const PI;
+template<class T> struct Holder { using cval = const T; };
+template<class T> const T get(C& c) { return c; }
+int pick(C&) { return 1; }
+int pick(const C&) { return 2; }
+
+// Identity is decided by STRUCTURE and DECLARATION, never by spelling:
+// an alias declared inside a namespace names the namespace's class, not
+// a global class of the same spelling.
+namespace ns { template<class T> struct Outer { template<class U> struct In { int v; }; }; }
+template<class T> struct Outer { template<class U> struct In { long v; }; };
+using GIn = Outer<int>::In<int>;
+namespace ns { using NUse = Outer<int>::In<int>; }
+namespace ns { template<class T> struct OT { struct In { int v; }; }; using OTI = OT<int>::In; }
+template<class T> struct OT { struct In { long v; }; };
+template<class T> struct K { static constexpr int v = 0; };
+template<> struct K<GIn*> { static constexpr int v = 1; };
+using P2 = int*;
+template<class T> struct Inj { using self = Inj; };
+namespace un { struct U { int a; }; }
+using un::U;
+struct Fw; using FwA = Fw; struct Fw { int v; };
+using FnP = int (*)(long);
+template<class T> struct deep { static constexpr int v = 1; };
+template<class T> struct deep<Tag<Box<T>*>> { static constexpr int v = 2; };
+
+int main() {
+    // A bound parameter compared by identity, through every wrapper.
+    if (!same<src6<long>::type, long>::v) return 50;          // #2152
+    if (!same<long, src6<long>::type>::v) return 51;
+    if (!same<const A1, const S1>::v) return 52;              // #2041
+    if (!same<const S1, const A1>::v) return 53;
+    if (!same<A1*, S1*>::v) return 54;
+    if (!same<PA, S1*>::v) return 55;
+    if (!same<A1&, S1&>::v) return 56;
+    if (!same<const AI*, const int*>::v) return 57;
+    if (!same<src6<long>::type[3], long[3]>::v) return 58;
+    if (!same<long S1::*, src6<long>::type A1::*>::v) return 59;
+    if (!same<src6<src6<int>::type>::type, int>::v) return 60;
+    // ... and never between two different types.
+    if (same<const A1, S1>::v) return 61;
+    if (same<A1*, const S1*>::v) return 62;
+    if (same<A1&, S1&&>::v) return 63;
+    if (same<A1[3], S1[4]>::v) return 64;
+    if (same<A1*, A2*>::v) return 65;
+    if (same<AI*, AL*>::v) return 66;
+    if (same<src6<long>::type, unsigned long>::v) return 67;
+    if (same<BI*, BL*>::v) return 68;
+    // An alias at a NESTED position of the argument.
+    if (tr<BIP>::id() != 3) return 69;                         // #1614
+    if (tr<BI*>::id() != 3) return 70;
+    if (tr<Tag<PI>>::id() != 4) return 71;
+    if (tr<CBI>::id() != 5) return 72;
+    if (tr<const BI>::id() != 5) return 73;
+    if (tr<BIR>::id() != 6) return 74;
+    if (tr<Tag<BI>>::id() != 7) return 75;
+    if (tr<PPI>::id() != 8) return 76;
+    if (tr<src6<BIP>::type>::id() != 3) return 77;
+    if (tr<const AL*>::id() != 9) return 78;                   // explicit spec
+    if (tr<const AI*>::id() != 1) return 79;
+    if (tr<Tag<AI>>::id() != 1) return 80;
+    if (tr<const volatile BI>::id() != 1) return 81;
+    if (deep<Tag<BIP>>::v != 2) return 82;
+    // A non-type pattern spelled through the alias (#1597).
+    if (RB<IC2<imax, 1>>::value != 2) return 83;
+    if (RB<IC2<long long, 1>>::value != 2) return 84;
+    // `CT<P, P>` (#1615's matrix) through an alias under a pointer.
+    if (CT<Box<signed>*, BI*>::v != 2) return 85;
+    if (CT<Box<unsigned>*, BI*>::v != 1) return 86;
+    // The SAME predicate answers `__is_same` (std::is_same's body;
+    // #1575 #1754 #822): an inherited member typedef of an instance.
+    if (!__is_same(d0<int>::type, int*)) return 87;
+    if (!__is_same(src6<long>::type, long)) return 88;
+    if (!__is_same(const A1, const S1)) return 89;
+    if (__is_same(const A1, S1)) return 90;
+    C c{4};
+    if (pick(get<C&>(c)) != 1) return 91;
+    if (same<const IR, const int&>::v) return 92;
+    if (same<const PI, const int*>::v) return 93;
+    if (same<CPI, const int*>::v) return 94;
+    if (__is_same(const PI, const int*)) return 95;
+    if (same<volatile PI, volatile int*>::v) return 96;
+    if (same<const PI*, const int**>::v) return 97;
+    if (same<const MP, const int MA::*>::v) return 98;
+    if (same<Holder<int*>::cval, const int*>::v) return 99;
+    if (same<ns::NUse*, GIn*>::v) return 100;
+    if (same<const ns::NUse*, const GIn*>::v) return 101;
+    if (same<ns::NUse&, GIn&>::v) return 102;
+    if (__is_same(ns::NUse*, GIn*)) return 103;
+    if (K<ns::NUse*>::v != 0) return 104;
+    if (same<ns::OTI*, OT<int>::In*>::v) return 105;
+    if (same<Outer<int>::In<int>*, Outer<long>::In<int>*>::v) return 106;
+    if (same<OT<int>::In*, OT<long>::In*>::v) return 107;
+    // ... and the TRUE identities those spellings hid: cv over a
+    // pointer through an alias is a const POINTER.
+    if (!same<const P2, int* const>::v) return 108;
+    if (!__is_same(const P2, int* const)) return 109;
+    if (!same<const P2*, int* const*>::v) return 110;
+    if (!same<Holder<int*>::cval, int* const>::v) return 111;
+    if (!same<ns::NUse*, ns::Outer<int>::In<int>*>::v) return 112;
+    if (!same<ns::OTI&, ns::OT<int>::In&>::v) return 113;
+    if (!same<GIn*, Outer<int>::In<int>*>::v) return 114;
+    // The injected-class-name of a class template names every instance:
+    // never an identity by declaration.
+    if (same<Inj<int>::self*, Inj<long>::self*>::v) return 115;
+    if (!same<U*, un::U*>::v) return 116;              // using-declaration
+    if (!same<FwA*, Fw*>::v) return 117;               // declared, then defined
+    if (!same<src6<FnP>::type, int (*)(long)>::v) return 118;
+    if (same<src6<FnP>::type, int (*)(int)>::v) return 119;
+    return 42;
+}

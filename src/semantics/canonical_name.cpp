@@ -1165,6 +1165,10 @@ MemberExpansionGuard::~MemberExpansionGuard() {
 // C-5a (#1193) — see canonical_name.h. Saves and restores, so a
 // nested pipeline (`--program`'s per-TU runs) cannot leave a dead
 // SymbolTable installed.
+namespace {
+std::uint64_t g_pass_generation = 1;
+}  // namespace
+
 InstanceLookupScope::InstanceLookupScope(MemberAliasReduceFn reduce,
                                          ArgAliasReduceFn reduce_arg,
                                          void* ctx) {
@@ -1179,6 +1183,7 @@ InstanceLookupScope::InstanceLookupScope(MemberAliasReduceFn reduce,
     s.ctx = ctx;
     s.owned = &owned_;
     s.spell_depth = 0;
+    ++g_pass_generation;
 }
 
 
@@ -1189,11 +1194,21 @@ InstanceLookupScope::~InstanceLookupScope() {
     s.ctx = prev_ctx_;
     s.owned = prev_owned_;
     s.spell_depth = prev_depth_;
+    ++g_pass_generation;
 }
 
 void release_instance_lookup_pass() {
+    ++g_pass_generation;
     InstanceLookupState& s = instance_lookup();
     if (s.owned && s.spell_depth == 0) s.owned->clear();
+}
+
+std::uint64_t instance_lookup_pass_generation() { return g_pass_generation; }
+
+NodePtr reduce_arg_in_environment(const Node& arg) {
+    InstanceLookupState& s = instance_lookup();
+    if (!s.reduce_arg) return nullptr;
+    return s.reduce_arg(s.ctx, arg);
 }
 
 namespace {
@@ -1438,8 +1453,11 @@ struct SpellMemo {
     std::unordered_map<std::uint64_t, std::pair<bool, std::string>> spelled;
     // A null entry is a remembered "no reduction".
     std::unordered_map<std::uint64_t, NodePtr> reduced;
+    // H3 root 1 — which ranking this is (`spell_memo_scope_id`).
+    std::uint64_t id = 0;
 };
 SpellMemo* g_spell_memo = nullptr;
+std::uint64_t g_spell_memo_ids = 0;
 
 bool spell_memo_verify() {
     static const bool v = [] {
@@ -1503,6 +1521,7 @@ const Node* reduce_arg_memo(InstanceLookupState& env, const Node& a) {
 SpellMemoScope::SpellMemoScope() {
     if (g_spell_memo) return;
     g_spell_memo = new SpellMemo();
+    g_spell_memo->id = ++g_spell_memo_ids;
     owner_ = true;
 }
 
@@ -1513,6 +1532,10 @@ SpellMemoScope::~SpellMemoScope() {
 }
 
 std::uint64_t spell_event_count() { return g_spell_events; }
+
+std::uint64_t spell_memo_scope_id() {
+    return g_spell_memo ? g_spell_memo->id : 0;
+}
 
 bool spell_state_quiescent() {
     return g_reductions_in_progress == 0

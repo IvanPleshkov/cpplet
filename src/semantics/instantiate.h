@@ -271,6 +271,12 @@ NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
 NodePtr try_reduce_alias_template_id_decided(const Node& tid,
                                              SymbolTable& st);
 
+// H3 root 1 — the count of undecided picks the walker above has made so
+// far (monotonic). A reader that must not take a guess for a verdict
+// reads it before and after a walk it does not drive itself (the
+// environment's alias reductions — overload.cpp `same_type_by_structure`).
+long undecided_alias_pick_count();
+
 // True when `tid` is a TemplateId whose head names an ALIAS TEMPLATE
 // (a `template<…> using X = …;`). Exported for #1846 (overload.cpp's
 // template-candidate ranker asks it before reducing a parameter type).

@@ -19,10 +19,13 @@
 #include "semantics/value_category.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -74,13 +77,817 @@
 // partial-spec matcher's and the deducer's) on a copy and both are
 // spelled again. The head test keeps the retry off every pair of
 // unrelated types.
+//
+// H3 root 1 (#2152 #2041 #1614 #1597; #1575 #1754 #822 through
+// `__is_same`) — and identity does not stop at the NAMED shapes.
+// `src6<long>::type` IS `long`, `const A1` IS `const S1`, `PA` (`using
+// PA = A1*`) IS `S1*`, `A1&` IS `S1&` ([dcl.typedef]/2: an alias names
+// the type it denotes, at any position). Those pairs are NOT asked of
+// the speller — its spellings collide where identity does not (cv over
+// an indirection: `const P` with P = int* spells like pointer-to-const;
+// an alias declared in a namespace whose target is a member of a
+// namespaced class template spells like the global one) — but decided
+// by STRUCTURE (`same_type_by_structure` below): aliases peeled by the
+// reductions the key applies, the wrapper skeleton compared node by
+// node with cv at each level, the named leaves by DECLARATION identity.
+// It only ever CONFIRMS: what it cannot prove keeps the answer the
+// named-shape spelling gave (false for every other shape).
+namespace {
+
+constexpr unsigned kStructCvConst = 1u;
+constexpr unsigned kStructCvVolatile = 2u;
+
+// The answer of `StructuralTypeIdentity::core` for one node (every
+// ranking asks the same argument and parameter nodes once per
+// candidate, and every ranking of a pass the same declarations). The core is OWNED by the
+// entry (a copy), so no borrow from the environment or from the asking
+// node outlives the question that made it; `undecided` carries
+// the #2172 mark of a walk through an undecided pick to every reader.
+struct StructuralCoreEntry {
+    // No reduction was made: the core is the asking node itself with
+    // its cv stripped, recomputed on every hit (never a copy of
+    // ANOTHER node with the same key).
+    bool unreduced = false;
+    const Node* core = nullptr;
+    NodePtr owned;
+    unsigned cv = 0;
+    bool undecided = false;
+};
+// The memo lives for one PIPELINE PASS of one compilation: it is
+// emptied whenever the environment's pass generation moves (a pass
+// boundary, an `InstanceLookupScope` installed or removed — #291: no
+// state leaks into the next compilation), and when it grows past a
+// bound, so a large TU pays memory for one pass's working set at most.
+// The memo key: a 128-bit digest of a node's CONTENT (see
+// `StructuralTypeIdentity::fingerprint`).
+struct StructuralKey {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    bool operator==(const StructuralKey& o) const {
+        return a == o.a && b == o.b;
+    }
+};
+struct StructuralKeyHash {
+    std::size_t operator()(const StructuralKey& k) const {
+        return static_cast<std::size_t>(k.a ^ (k.b * 0x9e3779b97f4a7c15ULL));
+    }
+};
+using StructuralMemo =
+    std::unordered_map<StructuralKey, StructuralCoreEntry, StructuralKeyHash>;
+StructuralMemo& structural_memo() {
+    static StructuralMemo memo;
+    static std::uint64_t generation = 0;
+    constexpr std::size_t kMaxEntries = std::size_t{1} << 17;
+    const std::uint64_t now = canonical::instance_lookup_pass_generation();
+    if (now != generation || memo.size() > kMaxEntries) {
+        memo.clear();
+        generation = now;
+    }
+    return memo;
+}
+
+// The content key of a node, by SERIAL, for one ranking (one outermost
+// `SpellMemoScope` — the time6 invariant: within a `pick_best` nothing
+// changes a node's content, which is what lets the speller remember
+// spellings and reductions by serial). `ok` false = the node is past
+// the key's size bound. Consulted only while the speller is quiescent,
+// as the speller's own memo is.
+struct SerialKeyEntry {
+    StructuralKey key;
+    bool ok = false;
+};
+std::unordered_map<std::uint64_t, SerialKeyEntry>* serial_key_memo() {
+    static std::unordered_map<std::uint64_t, SerialKeyEntry> memo;
+    static std::uint64_t scope = 0;
+    const std::uint64_t now = canonical::spell_memo_scope_id();
+    if (now == 0 || !canonical::spell_state_quiescent()) return nullptr;
+    if (now != scope) {
+        memo.clear();
+        scope = now;
+    }
+    return &memo;
+}
+
+class StructuralTypeIdentity {
+public:
+    bool same(const Node& a, const Node& b) {
+        return cmp(a, 0, b, 0, 0);
+    }
+    // A reduction this question used went through an undecided pick.
+    bool undecided() const { return undecided_; }
+    // The question ran out of its reduction budget (see `reduce_once`).
+    bool gave_up() const { return gave_up_; }
+    // Both nodes are TYPE shapes — the question is never asked of a
+    // value (an explicit spec's `Sp<1000>` against `Sp<Sp<0>::v>::v`).
+    static bool both_type_shapes(const Node& a, const Node& b) {
+        return type_shape(a) && type_shape(b);
+    }
+
+private:
+    // Trees handed over by the environment's reductions live for the
+    // question (and only for it).
+    std::vector<NodePtr> keep_;
+    bool undecided_ = false;
+    // A BUDGET, not a depth: one question performs at most this many
+    // environment reductions, then answers "not proven" (= the
+    // prefix's answer). A chain of NTTP members (`Sp<Sp<…>::v>::v`,
+    // 400-level `K<L<N - 1>::v>`) re-entered the instantiator's
+    // reductions at every level of every comparison; the key and the
+    // matcher already bound that work, and this reader adds none.
+    static constexpr int kReductionBudget = 64;
+    int reductions_ = 0;
+    bool gave_up_ = false;
+
+    static bool type_dependent(const Node& n) { return n.is_dependent; }
+
+    // One hop of the reductions the registry key applies to a type at
+    // any position: the environment's alias-template / `decltype` /
+    // alias-of-a-class-template-id reduction, then the alias peel (an
+    // alias, a member typedef of an instance — `peel_alias_target`'s
+    // C-5a leg). Null when nothing reduces.
+    const Node* reduce_once(const Node& n) {
+        switch (n.kind) {
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName:
+            case NodeKind::TemplateId:
+            case NodeKind::DecltypeExpr:
+                break;
+            default:
+                return nullptr;
+        }
+        if (type_names_class_directly(n)) return nullptr;
+        if (gave_up_ || ++reductions_ > kReductionBudget) {
+            gave_up_ = true;
+            return nullptr;
+        }
+        if (NodePtr r = canonical::reduce_arg_in_environment(n)) {
+            const Node* raw = r.get();
+            keep_.push_back(std::move(r));
+            return raw;
+        }
+        if (n.kind == NodeKind::NameRef
+            || n.kind == NodeKind::QualifiedName) {
+            bool cut = false;
+            const Node* t = canonical::peel_alias_target(n, &cut);
+            if (t && t != &n && !cut) return t;
+        }
+        return nullptr;
+    }
+
+    // Peel every alias at the TOP and gather the cv-qualifiers that sit
+    // over the core (a QualifiedType may itself be behind an alias:
+    // `const P` reads cv{const} over P's target `int*`, i.e. `int*
+    // const`). Null on a dependent node or a reduction chain that does
+    // not end.
+    // The memo key: the node's own content — kind, text, keyword,
+    // punctuator, modifiers, value, PIN, children — not its serial.
+    // Instantiation hands every comparison a fresh copy of the same
+    // written type (`range_value_t<vector<int>>` in each instance
+    // signature), and its reduction (an instance member walk) is the
+    // expensive part; two copies with the same content and the same
+    // pins reduce alike. Empty (= do not remember) past a size bound.
+    // The key is a 128-bit DIGEST of those fields (each fed as a token,
+    // children bracketed), not a text spelling of them: it is asked of
+    // every reducible node of every question, and a text key (one
+    // `to_string` per field, then a string hash and compare) was most of
+    // a question's cost. The size bound is still the text's: `len`
+    // counts the characters `kind:text:kw,punct,mods,value,pin` + flags +
+    // `%f` + `(children)` would take, checked at each node's entry.
+    struct KeyBuilder {
+        std::uint64_t a = 0x243f6a8885a308d3ULL;
+        std::uint64_t b = 0x13198a2e03707344ULL;
+        std::size_t len = 0;
+        static std::uint64_t fmix(std::uint64_t x) {
+            x ^= x >> 33;
+            x *= 0xff51afd7ed558ccdULL;
+            x ^= x >> 33;
+            x *= 0xc4ceb9fe1a85ec53ULL;
+            x ^= x >> 33;
+            return x;
+        }
+        void put(std::uint64_t v) {
+            a = fmix(a ^ v) + 0x9e3779b97f4a7c15ULL;
+            b = fmix(b + v * 0xbf58476d1ce4e5b9ULL + 0x94d049bb133111ebULL);
+        }
+        void put_text(std::string_view t) {
+            put(t.size());
+            std::uint64_t w = 0;
+            std::size_t filled = 0;
+            for (const char ch : t) {
+                w = (w << 8) | static_cast<unsigned char>(ch);
+                if (++filled == 8) {
+                    put(w);
+                    w = 0;
+                    filled = 0;
+                }
+            }
+            if (filled) put(w);
+        }
+    };
+    template <class Int>
+    static std::size_t decimal_len(Int v) {
+        char buf[32];
+        const auto r = std::to_chars(buf, buf + sizeof buf, v);
+        return static_cast<std::size_t>(r.ptr - buf);
+    }
+    static std::size_t double_len(double v) {
+        if (v == 0.0 && !std::signbit(v)) return 8;   // "0.000000"
+        return std::to_string(v).size();
+    }
+    static bool fingerprint(const Node& n, KeyBuilder& k) {
+        if (k.len > 2048) return false;
+        const auto kind = static_cast<int>(n.kind);
+        const auto kw = static_cast<int>(n.keyword_id);
+        const auto punct = static_cast<int>(n.punct_id);
+        const auto mods = static_cast<unsigned long long>(n.type_modifiers);
+        const auto ival = static_cast<long long>(n.int_value);
+        const auto pin = reinterpret_cast<std::uintptr_t>(n.resolved_decl);
+        // [dcl.fct]/13 — `noexcept` and a member function's `volatile`
+        // are part of a function type (`types_equal` reads both).
+        const unsigned flags = (n.is_dependent ? 1u : 0u)
+                               | (n.is_pack ? 2u : 0u)
+                               | (n.is_noexcept ? 4u : 0u)
+                               | (n.is_volatile_method ? 8u : 0u);
+        k.len += decimal_len(kind) + 1 + n.text.size() + 1 + decimal_len(kw)
+                 + 1 + decimal_len(punct) + 1 + decimal_len(mods) + 1
+                 + decimal_len(ival) + 1 + decimal_len(pin)
+                 + (n.is_dependent ? 1u : 0u) + (n.is_pack ? 1u : 0u)
+                 + (n.is_noexcept ? 1u : 0u) + (n.is_volatile_method ? 1u : 0u)
+                 + double_len(n.float_value) + 1;
+        k.put(static_cast<std::uint64_t>(kind));
+        k.put_text(n.text);
+        k.put(static_cast<std::uint64_t>(kw));
+        k.put(static_cast<std::uint64_t>(punct));
+        k.put(mods);
+        k.put(static_cast<std::uint64_t>(ival));
+        k.put(static_cast<std::uint64_t>(pin));
+        k.put(flags);
+        if (n.float_value == 0.0 && !std::signbit(n.float_value)) {
+            k.put(0);
+        } else {
+            k.put_text(std::to_string(n.float_value));
+        }
+        k.put(0x28);   // '('
+        for (const auto& c : n.children) {
+            if (!c) {
+                k.len += 1;
+                k.put(0x5f);   // '_'
+            } else if (!fingerprint(*c, k)) {
+                return false;
+            }
+            k.len += 1;
+            k.put(0x20);
+        }
+        k.len += 1;
+        k.put(0x29);   // ')'
+        return true;
+    }
+
+    const Node* core(const Node& n, unsigned& cv) {
+        // A node no reduction rewrites (a wrapper, a builtin, a name
+        // pinned to a class directly) is its own core: no memo, no key.
+        bool reducible = false;
+        unsigned top_cv = 0;
+        const Node* top = top_core(n, top_cv, reducible);
+        if (!top) return nullptr;
+        if (!reducible) {
+            cv |= top_cv;
+            return top;
+        }
+        SerialKeyEntry k;
+        std::unordered_map<std::uint64_t, SerialKeyEntry>* by_serial =
+            serial_key_memo();
+        bool known = false;
+        if (by_serial) {
+            auto f = by_serial->find(n.serial);
+            if (f != by_serial->end()) {
+                k = f->second;
+                known = true;
+            }
+        }
+        if (!known) {
+            KeyBuilder kb;
+            k.ok = fingerprint(n, kb);
+            k.key = StructuralKey{kb.a, kb.b};
+            if (by_serial) by_serial->emplace(n.serial, k);
+        }
+        if (!k.ok) return core_walk(n, cv);
+        const StructuralKey key = k.key;
+        StructuralMemo& memo = structural_memo();
+        auto it = memo.find(key);
+        if (it == memo.end()) {
+            StructuralCoreEntry e;
+            const long before = undecided_alias_pick_count();
+            const int reductions_before = reductions_;
+            const Node* c = core_walk(n, e.cv);
+            e.unreduced = reductions_ == reductions_before || !c;
+            e.undecided = undecided_alias_pick_count() != before;
+            // A walk cut by the budget is no answer to remember.
+            if (gave_up_) {
+                if (e.undecided) undecided_ = true;
+                cv |= e.cv;
+                return c;
+            }
+            // A reduced core is a copy: the entry outlives the node that
+            // made it.
+            if (c && !e.unreduced) {
+                e.owned = deep_copy(*c);
+                c = e.owned.get();
+            }
+            e.core = c;
+            it = memo.emplace(key, std::move(e)).first;
+        }
+        if (it->second.unreduced) {
+            if (it->second.undecided) undecided_ = true;
+            return it->second.core ? core_strip_cv(n, cv) : nullptr;
+        }
+        if (it->second.undecided) undecided_ = true;
+        cv |= it->second.cv;
+        return it->second.core;
+    }
+
+    // Whether `reduce_once` may rewrite `n` (asked of a node that is
+    // not a QualifiedType).
+    static bool may_reduce(const Node& n) {
+        switch (n.kind) {
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName:
+            case NodeKind::TemplateId:
+            case NodeKind::DecltypeExpr:
+                return !type_names_class_directly(n);
+            default:
+                return false;
+        }
+    }
+
+public:
+    // `core_walk` up to its FIRST reduction, with no reduction made and
+    // nothing remembered: the cv over the top and the node the walk
+    // would hand to `reduce_once`. `reducible` false = that node is the
+    // core itself (nothing rewrites it); null exactly where `core_walk`
+    // answers null before reducing anything.
+    static const Node* top_core(const Node& n, unsigned& cv,
+                                bool& reducible) {
+        reducible = false;
+        const Node* cur = &n;
+        for (int hop = 0; hop < 32; ++hop) {
+            if (type_dependent(*cur)) return nullptr;
+            if (cur->kind != NodeKind::QualifiedType) {
+                reducible = may_reduce(*cur);
+                return cur;
+            }
+            if (cur->children.size() != 1 || !cur->children[0]) {
+                return nullptr;
+            }
+            if (cur->keyword_id == KeywordId::Const) {
+                cv |= kStructCvConst;
+            } else if (cur->keyword_id == KeywordId::Volatile) {
+                cv |= kStructCvVolatile;
+            } else {
+                return nullptr;
+            }
+            cur = cur->children[0].get();
+        }
+        return nullptr;
+    }
+    static bool named_kind(const Node& n) {
+        return n.kind == NodeKind::NameRef
+               || n.kind == NodeKind::QualifiedName
+               || n.kind == NodeKind::TemplateId;
+    }
+
+private:
+    // The cv-stripping half of `core_walk`, no reduction.
+    const Node* core_strip_cv(const Node& n, unsigned& cv) {
+        const Node* cur = &n;
+        while (cur->kind == NodeKind::QualifiedType && cur->children.size() == 1
+               && cur->children[0]) {
+            if (cur->keyword_id == KeywordId::Const) {
+                cv |= kStructCvConst;
+            } else if (cur->keyword_id == KeywordId::Volatile) {
+                cv |= kStructCvVolatile;
+            } else {
+                return nullptr;
+            }
+            cur = cur->children[0].get();
+        }
+        return cur;
+    }
+
+    const Node* core_walk(const Node& n, unsigned& cv) {
+        const Node* cur = &n;
+        for (int hop = 0; hop < 32; ++hop) {
+            if (type_dependent(*cur)) return nullptr;
+            if (cur->kind == NodeKind::QualifiedType) {
+                if (cur->children.size() != 1 || !cur->children[0]) {
+                    return nullptr;
+                }
+                if (cur->keyword_id == KeywordId::Const) {
+                    cv |= kStructCvConst;
+                } else if (cur->keyword_id == KeywordId::Volatile) {
+                    cv |= kStructCvVolatile;
+                } else {
+                    return nullptr;
+                }
+                cur = cur->children[0].get();
+                continue;
+            }
+            const Node* r = reduce_once(*cur);
+            if (!r || r == cur) return cur;
+            cur = r;
+        }
+        return nullptr;
+    }
+
+    static const Declaration* leaf_decl(const Node& n) {
+        if (n.resolved_decl) return n.resolved_decl;
+        if (n.kind == NodeKind::QualifiedName && !n.children.empty()
+            && n.children.back()) {
+            return n.children.back()->resolved_decl;
+        }
+        return nullptr;
+    }
+
+    static bool one_decl(const Declaration* a, const Declaration* b) {
+        if (!a || !b) return false;
+        return a == b || (a->ast_node && a->ast_node == b->ast_node);
+    }
+
+    // A declaration whose identity is NOT one type: a member of a class
+    // TEMPLATE (`Outer<int>::In` and `Outer<long>::In` share the
+    // primary's member declaration) or anything under a template
+    // parameter list.
+    static bool decl_in_template(const Declaration& d) {
+        for (const Scope* s = d.owning_scope; s; s = s->parent) {
+            if (s->kind == ScopeKind::TemplateParams) return true;
+            if (s->kind == ScopeKind::Class && s->owning_decl
+                && (s->owning_decl->is_template
+                    || s->owning_decl->template_decl_node)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool class_or_enum(const Declaration& d) {
+        return d.ast_node && (d.ast_node->kind == NodeKind::ClassDecl
+                              || d.ast_node->kind == NodeKind::EnumDecl);
+    }
+
+    static bool type_shape(const Node& n) {
+        switch (n.kind) {
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName:
+            case NodeKind::TemplateId:
+            case NodeKind::BuiltinType:
+            case NodeKind::QualifiedType:
+            case NodeKind::PointerType:
+            case NodeKind::ReferenceType:
+            case NodeKind::ArrayType:
+            case NodeKind::MemberPointerType:
+            case NodeKind::FunctionType:
+            case NodeKind::DecltypeExpr:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // Two template argument lists, position by position: a type by
+    // structure, anything else (a value) only when written alike.
+    bool same_args(const Node& la, const Node& lb, int depth) {
+        if (la.children.size() != lb.children.size()) return false;
+        for (std::size_t i = 0; i < la.children.size(); ++i) {
+            const Node* x = la.children[i].get();
+            const Node* y = lb.children[i].get();
+            if (!x || !y) return false;
+            if (x->is_pack || y->is_pack || x->is_dependent
+                || y->is_dependent) {
+                return false;
+            }
+            if (types_equal(*x, *y)) continue;
+            if (type_shape(*x) && type_shape(*y)
+                && cmp(*x, 0, *y, 0, depth + 1)) {
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    // A class-template-id `H<args…>` whose head is pinned to a class
+    // template that is not itself a member of a class template.
+    bool same_class_template_id(const Node& a, const Node& b, int depth) {
+        if (a.children.size() < 2 || b.children.size() < 2
+            || !a.children[0] || !b.children[0] || !a.children[1]
+            || !b.children[1]
+            || a.children[1]->kind != NodeKind::TemplateArgList
+            || b.children[1]->kind != NodeKind::TemplateArgList) {
+            return false;
+        }
+        const Declaration* da = leaf_decl(*a.children[0]);
+        const Declaration* db = leaf_decl(*b.children[0]);
+        if (!one_decl(da, db) || !class_or_enum(*da) || !da->is_template
+            || decl_in_template(*da)) {
+            return false;
+        }
+        if (same_args(*a.children[1], *b.children[1], depth)) return true;
+        if (a.children[1]->children.size()
+            == b.children[1]->children.size()) {
+            return false;
+        }
+        // [temp.arg]/9 — `C<long>` IS `C<long, int>` for a defaulted
+        // second parameter: the ONE completer, on copies.
+        NodePtr ca = complete_defaulted_template_args(a);
+        NodePtr cb = complete_defaulted_template_args(b);
+        if (!ca && !cb) return false;
+        const Node& xa = ca ? *ca : a;
+        const Node& xb = cb ? *cb : b;
+        if (xa.children.size() < 2 || xb.children.size() < 2
+            || !xa.children[1] || !xb.children[1]) {
+            return false;
+        }
+        return same_args(*xa.children[1], *xb.children[1], depth);
+    }
+
+    // A member of a class-template INSTANCE, `Outer<int>::In` or
+    // `Outer<int>::In<long>` (the parser spells the latter as a
+    // TemplateId whose head is the QualifiedName): the instance it is
+    // qualified with (the template-id right before the member's name)
+    // and the member's own name — one name of one class names one
+    // entity of it, whatever that member is (a nested class, or an
+    // alias whose peel did not reduce it). Null `owner` otherwise.
+    struct MemberOfInstance {
+        const Node* owner = nullptr;
+        const Node* name = nullptr;   // the member's NameRef
+        const Node* args = nullptr;   // its TemplateArgList, if any
+    };
+    static MemberOfInstance member_of_instance(const Node& n) {
+        MemberOfInstance m;
+        const Node* q = &n;
+        const Node* args = nullptr;
+        if (n.kind == NodeKind::TemplateId) {
+            if (n.children.size() < 2 || !n.children[0] || !n.children[1]
+                || n.children[0]->kind != NodeKind::QualifiedName) {
+                return m;
+            }
+            q = n.children[0].get();
+            args = n.children[1].get();
+        }
+        if (q->kind != NodeKind::QualifiedName || q->children.size() < 2) {
+            return m;
+        }
+        const Node* last = q->children.back().get();
+        const Node* before = q->children[q->children.size() - 2].get();
+        if (!last || !before || before->kind != NodeKind::TemplateId) {
+            return m;
+        }
+        if (last->kind == NodeKind::TemplateId) {
+            if (args || last->children.size() < 2 || !last->children[0]
+                || !last->children[1]
+                || last->children[0]->kind != NodeKind::NameRef) {
+                return m;
+            }
+            args = last->children[1].get();
+            last = last->children[0].get();
+        }
+        if (last->kind != NodeKind::NameRef || last->text.empty()) return m;
+        m.owner = before;
+        m.name = last;
+        m.args = args;
+        return m;
+    }
+
+    // The named leaves: a class / enum by its pinned declaration; a
+    // class-template-id by its template and its arguments; a member of
+    // an instance by the instance and its name.
+    bool same_named(const Node& a, const Node& b, int depth) {
+        const MemberOfInstance ma = member_of_instance(a);
+        const MemberOfInstance mb = member_of_instance(b);
+        if (ma.owner || mb.owner) {
+            if (!ma.owner || !mb.owner) return false;
+            if (ma.name->text != mb.name->text) return false;
+            if (!ma.args != !mb.args) return false;
+            if (!same_class_template_id(*ma.owner, *mb.owner, depth)) {
+                return false;
+            }
+            if (ma.args
+                && (ma.args->kind != NodeKind::TemplateArgList
+                    || mb.args->kind != NodeKind::TemplateArgList
+                    || !same_args(*ma.args, *mb.args, depth))) {
+                return false;
+            }
+            return true;
+        }
+        // Anything else qualified THROUGH a template-id (`A<int>::B::C`)
+        // is not decided here.
+        auto through_tid = [](const Node& n) {
+            const Node* q = &n;
+            if (n.kind == NodeKind::TemplateId) {
+                if (n.children.empty() || !n.children[0]) return true;
+                q = n.children[0].get();
+            }
+            if (q->kind != NodeKind::QualifiedName) return false;
+            for (std::size_t i = 0; i + 1 < q->children.size(); ++i) {
+                if (!q->children[i]
+                    || q->children[i]->kind == NodeKind::TemplateId) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (through_tid(a) || through_tid(b)) return false;
+        if (a.kind == NodeKind::TemplateId || b.kind == NodeKind::TemplateId) {
+            if (a.kind != b.kind) return false;
+            return same_class_template_id(a, b, depth);
+        }
+        const Declaration* da = leaf_decl(a);
+        const Declaration* db = leaf_decl(b);
+        // A bare name pinned to a class TEMPLATE (or a partial
+        // specialisation) is its injected-class-name — one name for
+        // every instance — never an identity.
+        return one_decl(da, db) && class_or_enum(*da) && !da->is_template
+               && !da->template_decl_node && !decl_in_template(*da);
+    }
+
+    static int ref_form(const Node& r) {
+        if (r.punct_id == PunctuatorId::Amp) return 1;
+        if (r.punct_id == PunctuatorId::LogicalAnd) return 2;
+        return 0;   // unstamped: undefined (CLAUDE.md), never decided
+    }
+
+    // [dcl.ref]/6 — collapse a reference to a reference (`R&&` with
+    // R = int& is `int&`). Returns the referent and the form; null on
+    // an unstamped node.
+    const Node* collapse_ref(const Node& r, int& form) {
+        form = ref_form(r);
+        if (!form || r.children.empty() || !r.children[0]) return nullptr;
+        const Node* referent = r.children[0].get();
+        for (int hop = 0; hop < 8; ++hop) {
+            unsigned cv = 0;
+            const Node* c = core(*referent, cv);
+            if (!c) return nullptr;
+            if (c->kind != NodeKind::ReferenceType) return referent;
+            const int inner = ref_form(*c);
+            if (!inner || c->children.empty() || !c->children[0]) {
+                return nullptr;
+            }
+            if (inner == 1) form = 1;
+            referent = c->children[0].get();
+        }
+        return nullptr;
+    }
+
+    // `a` with the cv `cva` applied from outside (an array's element
+    // inherits the cv over the array, [dcl.array]/6) vs the same for b.
+    bool cmp(const Node& a, unsigned cva, const Node& b, unsigned cvb,
+             int depth) {
+        if (depth > 64) return false;
+        const Node* x = core(a, cva);
+        const Node* y = core(b, cvb);
+        if (!x || !y) return false;
+        // [dcl.ref]/1 — cv applied to a reference through an alias or a
+        // template parameter is ignored.
+        if (x->kind == NodeKind::ReferenceType) cva = 0;
+        if (y->kind == NodeKind::ReferenceType) cvb = 0;
+        auto named = [](const Node& n) {
+            return n.kind == NodeKind::NameRef
+                   || n.kind == NodeKind::QualifiedName
+                   || n.kind == NodeKind::TemplateId;
+        };
+        if (named(*x) && named(*y)) {
+            return cva == cvb && same_named(*x, *y, depth);
+        }
+        if (x->kind != y->kind) return false;
+        if (x->kind == NodeKind::ArrayType) {
+            if (x->children.empty() || y->children.empty()
+                || !x->children[0] || !y->children[0]) {
+                return false;
+            }
+            const Node* ea = x->children.size() >= 2 ? x->children[1].get()
+                                                     : nullptr;
+            const Node* eb = y->children.size() >= 2 ? y->children[1].get()
+                                                     : nullptr;
+            if (!ea != !eb) return false;
+            if (ea && (ea->is_dependent || eb->is_dependent
+                       || !types_equal(*ea, *eb))) {
+                return false;
+            }
+            return cmp(*x->children[0], cva, *y->children[0], cvb,
+                       depth + 1);
+        }
+        if (cva != cvb) return false;
+        switch (x->kind) {
+            case NodeKind::BuiltinType:
+                return types_equal(*x, *y);
+            case NodeKind::PointerType:
+                if (x->children.empty() || y->children.empty()
+                    || !x->children[0] || !y->children[0]) {
+                    return false;
+                }
+                return cmp(*x->children[0], 0, *y->children[0], 0,
+                           depth + 1);
+            case NodeKind::ReferenceType: {
+                int fa = 0;
+                int fb = 0;
+                const Node* ra = collapse_ref(*x, fa);
+                const Node* rb = collapse_ref(*y, fb);
+                if (!ra || !rb || fa != fb) return false;
+                return cmp(*ra, 0, *rb, 0, depth + 1);
+            }
+            case NodeKind::MemberPointerType:
+                if (x->children.size() < 2 || y->children.size() < 2
+                    || !x->children[0] || !y->children[0]
+                    || !x->children[1] || !y->children[1]) {
+                    return false;
+                }
+                return cmp(*x->children[0], 0, *y->children[0], 0,
+                           depth + 1)
+                       && cmp(*x->children[1], 0, *y->children[1], 0,
+                              depth + 1);
+            case NodeKind::FunctionType:
+                return types_equal(*x, *y);
+            default:
+                return false;
+        }
+    }
+};
+
+// Confirm-only: true when the two type nodes are PROVABLY one type by
+// structure and declaration identity, through specialisation picks
+// that were all decided (#2172: a pick over an argument that is not a
+// value yet reads the primary as a GUESS — `cond_t<sm<T>::value, long,
+// X>` "is" `long` for every T — and a guess never makes two types one).
+bool same_type_by_structure(const Node& a, const Node& b) {
+    if (!StructuralTypeIdentity::both_type_shapes(a, b)) return false;
+    // The O(1) half, no reduction and no memo: when NEITHER top can be
+    // rewritten by a reduction, the walk's first step compares these two
+    // nodes as they stand — a different kind (other than two names,
+    // which go to declaration identity) is "not proven" right here.
+    {
+        unsigned cva = 0;
+        unsigned cvb = 0;
+        bool ra = false;
+        bool rb = false;
+        const Node* x = StructuralTypeIdentity::top_core(a, cva, ra);
+        const Node* y = StructuralTypeIdentity::top_core(b, cvb, rb);
+        if (!ra && !rb) {
+            if (!x || !y) return false;
+            if (x->kind != y->kind
+                && !(StructuralTypeIdentity::named_kind(*x)
+                     && StructuralTypeIdentity::named_kind(*y))) {
+                return false;
+            }
+        }
+    }
+    const long undecided_before = undecided_alias_pick_count();
+    StructuralTypeIdentity id;
+    const bool same = id.same(a, b);
+    return same && !id.undecided() && !id.gave_up()
+           && undecided_alias_pick_count() == undecided_before;
+}
+
+
+bool same_named_spelling(const Node& a, const Node& b);
+
+}  // namespace
+
+bool type_names_class_directly(const Node& n) {
+    const Node* pinned = &n;
+    if (n.kind == NodeKind::TemplateId) {
+        if (n.children.empty() || !n.children[0]) return false;
+        pinned = n.children[0].get();
+    }
+    const Declaration* d = nullptr;
+    if (pinned->kind == NodeKind::NameRef) {
+        d = pinned->resolved_decl;
+    } else if (pinned->kind == NodeKind::QualifiedName) {
+        d = pinned->resolved_decl;
+        if (!d && !pinned->children.empty() && pinned->children.back()) {
+            d = pinned->children.back()->resolved_decl;
+        }
+    }
+    return d && d->ast_node
+           && (d->ast_node->kind == NodeKind::ClassDecl
+               || d->ast_node->kind == NodeKind::EnumDecl);
+}
+
 bool same_canonical_type(const Node& a, const Node& b) {
     auto named_type_shape = [](const Node& n) {
         return n.kind == NodeKind::NameRef
                || n.kind == NodeKind::QualifiedName
                || n.kind == NodeKind::TemplateId;
     };
-    if (!named_type_shape(a) || !named_type_shape(b)) return false;
+    if (named_type_shape(a) && named_type_shape(b)
+        && same_named_spelling(a, b)) {
+        return true;
+    }
+    return same_type_by_structure(a, b);
+}
+
+namespace {
+// The prefix's answer for two NAMED shapes (#1385 / #2128 above).
+bool same_named_spelling(const Node& a, const Node& b) {
     std::string sa;
     if (!canonical::spell(a, sa) || sa.empty()) return false;
     std::string sb;
@@ -107,6 +914,7 @@ bool same_canonical_type(const Node& a, const Node& b) {
     }
     return true;
 }
+}  // namespace
 
 namespace {
 

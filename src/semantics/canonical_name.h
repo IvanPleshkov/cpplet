@@ -691,6 +691,22 @@ private:
 // (it is a no-op there, and with no scope installed).
 void release_instance_lookup_pass();
 
+// H3 root 1 (r4) — the environment's alias-template reduction (the
+// `ArgAliasReduceFn` above) asked DIRECTLY, outside any spelling, by a
+// reader that compares type STRUCTURE rather than spellings
+// (overload.cpp `same_type_by_structure`). Not a spelling leg: nothing
+// is spelled, and the reduced tree is handed to the CALLER, who owns
+// it (it never enters the scope's storage). Null with no scope
+// installed or when the node is no alias-template-id / `decltype` /
+// alias of a class-template-id the environment reduces.
+NodePtr reduce_arg_in_environment(const Node& arg);
+
+// H3 root 1 (r4) — a counter that moves at every pass boundary
+// (`release_instance_lookup_pass`) and whenever an
+// `InstanceLookupScope` is installed or removed: the lifetime bound of a
+// reader's per-pass memo (overload.cpp `structural_memo`).
+std::uint64_t instance_lookup_pass_generation();
+
 // time6 — the RANKING memo. `pick_best` ranks every candidate against
 // the same argument types, and `conversion_rank`'s canonical-identity
 // questions (`same_canonical_type`, `provably_different_canonical_type`,
@@ -738,6 +754,13 @@ void note_spell_event();
 // deduce.h `OperandTypeMemoScope`) needs to know to store / consult.
 std::uint64_t spell_event_count();
 bool spell_state_quiescent();
+
+// H3 root 1 — a number naming the OUTERMOST live `SpellMemoScope` (one
+// ranking), 0 when none is alive; never reused. What a reader's
+// per-ranking memo keyed by node SERIAL (overload.cpp's structural
+// identity) checks to know the time6 invariant — nothing changes a
+// node's content within one ranking — still covers its entries.
+std::uint64_t spell_memo_scope_id();
 
 // time6 — RAII: a reduction (the alias-template hook, the member-alias
 // reduction) is running; the memo stays out of its way.

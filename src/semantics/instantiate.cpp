@@ -4619,6 +4619,8 @@ NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
     return try_reduce_alias_template_id_impl(tid, st, 0);
 }
 
+long undecided_alias_pick_count() { return g_undecided_alias_picks; }
+
 NodePtr try_reduce_alias_template_id_decided(const Node& tid,
                                              SymbolTable& st) {
     const long before = g_undecided_alias_picks;

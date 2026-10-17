@@ -149,7 +149,21 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // inside `namespace ir` and the `ir::K` the same entity is spelled as
 // elsewhere are ONE type here and two there. Hoisted to this header by
 // #1495 for `infer_type`'s conditional arm.
+//
+// H3 root 1 — widened past the named shapes by STRUCTURE (overload.cpp
+// `same_type_by_structure`): wrappers compared level by level, aliases
+// peeled at every position, named leaves by declaration identity. It
+// only ever confirms.
 bool same_canonical_type(const Node& a, const Node& b);
+
+// H3 root 1 — true when `n` names a class / enum, or a class-template-
+// id, DIRECTLY: its pin (the head's, for a template-id) is the class's
+// own declaration, so no alias, member typedef, alias template or
+// `decltype` reduction can rewrite it at the top. The cheap guard the
+// two at-any-position reducers (`same_type_by_structure`, specialize.cpp
+// `reduce_deep`) ask before handing a node to the environment's
+// reductions.
+bool type_names_class_directly(const Node& n);
 
 // c6f4b — [over.call.object]/1: the `operator()` a call THROUGH the
 // variable `var` (an object of class type: a lambda, a function
