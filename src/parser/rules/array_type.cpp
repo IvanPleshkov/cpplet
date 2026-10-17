@@ -202,8 +202,23 @@ public:
                 p.kind == NodeKind::ParenGroup && p.is_pack;
             if (!in_template_args && !decl_context_paren) anon = false;
         }
+        // The out-of-line DEFINITION of a static data member array,
+        // `int S::a[3] = {…};` / `template<class T> int X<T>::a[3];`:
+        // the declarator-id is a QualifiedName. Only a namespace-scope
+        // declaration can spell one (a namespace body is still a
+        // `Block` while it folds, see `prev_is_template_lt`), and in
+        // no expression does a type sit directly left of `ns::x[…]`.
+        // Unfolded, the definition stayed loose tokens: the member's
+        // storage never got its initializer, and every `S::a[i]` read
+        // an untyped subscript base.
+        const bool qualified_declarator =
+            !anon && nm && nm->kind == NodeKind::QualifiedName
+            && (p.kind == NodeKind::Root
+                || p.kind == NodeKind::NamespaceBody
+                || p.kind == NodeKind::Block);
         if (!anon) {
-            if (!nm || nm->kind != NodeKind::NameRef) return {};
+            if (!nm || (nm->kind != NodeKind::NameRef
+                        && !qualified_declarator)) return {};
             const Node* first_bg = peek(p, i, 2);
             if (!first_bg || first_bg->kind != NodeKind::BracketGroup) return {};
         }
@@ -269,6 +284,16 @@ public:
             term_ok = true;
         }
         if (!term_ok) return {};
+        // A definition ends in `;`, `=` or a brace initializer — not
+        // in the `,` / `)` / `>` a parameter or template argument
+        // allows.
+        if (qualified_declarator
+            && !(term->kind == NodeKind::Block
+                 || term->kind == NodeKind::InitList
+                 || is_punct(term, PunctuatorId::Semicolon)
+                 || is_punct(term, PunctuatorId::Assign))) {
+            return {};
+        }
 
         // Validate each BracketGroup's contents: empty (incomplete) or
         // a single Expr (size). Anything else is unsupported here.

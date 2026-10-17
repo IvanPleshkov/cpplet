@@ -71,6 +71,14 @@ bool is_decorated_named_type_spec(const Node& n, bool at_root) {
             if (!is_decorated_named_type_spec(*c, /*at_root=*/false)) return false;
             continue;
         }
+        // A pointer / reference to FUNCTION — `(int (*)(int))p`,
+        // `(void (*)())0`, `(R (*)(A...))p`. The FunctionType under the
+        // declarator is built only by the function-declarator rules
+        // (`func-pointer-type` & co.), never from an expression, so the
+        // group is as unambiguous a type-id as `(N*)`; unclaimed, the
+        // cast stayed `[ParenGroup{type}, operand]` and the statement
+        // around it never folded.
+        if (c->kind == NodeKind::FunctionType) continue;
         if (!is_type_spec_leaf(*c)) return false;
     }
     return true;

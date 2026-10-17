@@ -1,0 +1,144 @@
+(Root
+  (UsingAliasDecl
+    (NameRef RN)
+    (ReferenceType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))))))
+  (UsingAliasDecl
+    (NameRef RR)
+    (ReferenceType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))
+          (VariadicEllipsis)))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef g)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (VariadicEllipsis))))
+        (NameRef f))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef g2)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))
+              (VariadicEllipsis))))
+        (NameRef f)))
+    (Block
+      (ReturnStmt
+        (IntegerLit 0))))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw static)
+        (VarDecl
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 3))
+          (NameRef a)))))
+  (VarDecl
+    (ArrayType
+      (BuiltinType int)
+      (IntegerLit 3))
+    (QualifiedName
+      (NameRef S)
+      (NameRef a))
+    (InitList
+      (IntegerLit 1)
+      (IntegerLit 2)
+      (IntegerLit 3)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef X)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (VarDecl
+            (ArrayType
+              (BuiltinType int)
+              (IntegerLit 2))
+            (NameRef b))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (VarDecl
+      (ArrayType
+        (BuiltinType int)
+        (IntegerLit 2))
+      (QualifiedName
+        (TemplateId
+          (NameRef X)
+          (TemplateArgList
+            (NameRef T)))
+        (NameRef b))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef h)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType void))
+        (NameRef v)))
+    (Block
+      (UsingAliasDecl
+        (NameRef RV)
+        (ReferenceType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))))))
+      (ExprStmt
+        (BinaryOp =
+          (NameRef z)
+          (CastExpr
+            (PointerType
+              (FunctionType
+                (BuiltinType void)
+                (ParamList)))
+            (IntegerLit 0))))
+      (ExprStmt
+        (BinaryOp =
+          (NameRef q)
+          (CastExpr
+            (PointerType
+              (FunctionType
+                (BuiltinType int)
+                (ParamList
+                  (ParamDecl
+                    (BuiltinType int))
+                  (VariadicEllipsis))))
+            (NameRef v))))
+      (ExprStmt
+        (BinaryOp =
+          (NameRef r)
+          (CastExpr
+            (ReferenceType
+              (FunctionType
+                (BuiltinType int)
+                (ParamList
+                  (ParamDecl
+                    (BuiltinType int)))))
+            (UnaryOp *
+              (NameRef v))))))))

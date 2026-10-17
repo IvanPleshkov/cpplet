@@ -1,0 +1,23 @@
+// A parameter of function-REFERENCE type, `int (&f)(int)`, with and
+// without a C ellipsis. func-pointer-param matched only `(*f)`, so
+// builtin-functional-cast read `int (&f)` as the call `int(&f)` and
+// the whole function declaration was lost (its name undeclared).
+int h0(int a) { return a; }
+int hv(...) { return 41; }
+int hi(int a, ...) { return a; }
+
+int g0(int (&f)(int)) { return f(41) + 1; }
+int g1(int (&f)(...)) { return f() + 1; }
+int g2(int (&f)(int, ...)) { return f(41) + 1; }
+
+int pick(int (&)(int, ...)) { return 1; }
+int pick(int (&)(int)) { return 2; }
+
+int main() {
+    if (g0(h0) != 42) return 50;
+    if (g1(hv) != 42) return 51;
+    if (g2(hi) != 42) return 52;
+    if (pick(hi) != 1) return 53;
+    if (pick(h0) != 2) return 54;
+    return 42;
+}

@@ -1,0 +1,34 @@
+// The out-of-line definition of a static data member ARRAY:
+// `int S::a[3] = {…};`. array-type accepted only a NameRef
+// declarator-id, so the qualified definition stayed loose tokens —
+// for plain classes, namespaces and class templates alike.
+struct S { static int a[3]; };
+int S::a[3] = {40, 1, 1};
+
+struct U { static int b[]; };
+int U::b[] = {40, 2};
+
+struct Z { static int z[3]; };
+int Z::z[3];
+
+struct B { static int c[2]; };
+int B::c[2]{40, 2};
+
+namespace N {
+struct S { static const int a[2]; };
+const int S::a[2] = {40, 2};
+}
+
+template<class T> struct X { static int a[3]; };
+template<class T> int X<T>::a[3] = {40, 1, 1};
+
+int main() {
+    if (S::a[0] + S::a[1] + S::a[2] != 42) return 50;
+    if (U::b[0] + U::b[1] != 42) return 51;
+    Z::z[1] = 42;
+    if (Z::z[0] != 0 || Z::z[1] != 42) return 52;
+    if (B::c[0] + B::c[1] != 42) return 53;
+    if (N::S::a[0] + N::S::a[1] != 42) return 54;
+    if (X<int>::a[0] + X<int>::a[1] + X<int>::a[2] != 42) return 55;
+    return 42;
+}

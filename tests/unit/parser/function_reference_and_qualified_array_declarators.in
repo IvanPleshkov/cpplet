@@ -1,0 +1,18 @@
+// Function-REFERENCE declarators get the shape their pointer twins
+// get (ReferenceType(FunctionType) stamped `&` / `&&`), a cast to a
+// pointer/reference to function is a CastExpr, and an out-of-line
+// static member array definition is a VarDecl(ArrayType, QualifiedName).
+using RN = int (&)(int);
+using RR = int (&&)(int, ...);
+int g(int (&f)(...));
+int g2(int (&f)(int, ...)) { return 0; }
+struct S { static int a[3]; };
+int S::a[3] = {1, 2, 3};
+template<class T> struct X { static int b[2]; };
+template<class T> int X<T>::b[2];
+void h(void* v) {
+    using RV = int (&)(int);
+    z = (void(*)())0;
+    q = (int(*)(int, ...))v;
+    r = (int(&)(int))*v;
+}

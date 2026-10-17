@@ -268,7 +268,17 @@ public:
         const Node* star_pg = peek(p, i, 1);
         if (!star_pg || star_pg->kind != NodeKind::ParenGroup) return {};
         if (star_pg->children.size() != 1) return {};
-        if (!is_punct(star_pg->children[0].get(), PunctuatorId::Star)) return {};
+        // `(*)` — or the abstract REFERENCE declarator `(&)` / `(&&)`
+        // of a function-reference type (`using RV = int (&)(int);`,
+        // `(int (&)(int))f`, `S<void (&)()>`). Neither is a
+        // well-formed expression in any context either, so it is the
+        // same unambiguous slot; unfolded, the whole declaration that
+        // spelled it stayed loose tokens (`RV` undeclared).
+        const Node* decl_op = star_pg->children[0].get();
+        const bool is_ref = is_punct(decl_op, PunctuatorId::Amp)
+                         || is_punct(decl_op, PunctuatorId::LogicalAnd);
+        if (!is_ref && !is_punct(decl_op, PunctuatorId::Star)) return {};
+        const PunctuatorId ref_form = decl_op->punct_id;
         const Node* params_pg = peek(p, i, 2);
         // ParenGroup (raw params) OR ParenExpr — #1225. When every
         // element of the trailing `(...)` is expression-SHAPED as well
@@ -308,6 +318,14 @@ public:
                 consumed = after_spec - i;
             }
         }
+        if (is_ref) {
+            auto ref = fresh(NodeKind::ReferenceType, *fn_type, *fn_type);
+            // `&` vs `&&` lives only in `punct_id` — an unstamped
+            // ReferenceType is undefined (CLAUDE.md landmine).
+            ref->punct_id = ref_form;
+            ref->children.push_back(std::move(fn_type));
+            return {consumed, std::move(ref)};
+        }
         auto ptr = wrap_in_pointer(std::move(fn_type));
         return {consumed, std::move(ptr)};
     }
@@ -326,7 +344,11 @@ private:
 bool is_abstract_fn_ptr_declarator(const Node* g) {
     if (!g || g->kind != NodeKind::ParenGroup) return false;
     if (g->children.size() == 1) {
-        return is_punct(g->children[0].get(), PunctuatorId::Star);
+        // `(&)` / `(&&)` — the function-REFERENCE spelling that
+        // `func-pointer-type` folds as well (`int& (&)(int)`).
+        return is_punct(g->children[0].get(), PunctuatorId::Star)
+            || is_punct(g->children[0].get(), PunctuatorId::Amp)
+            || is_punct(g->children[0].get(), PunctuatorId::LogicalAnd);
     }
     // `(Cls::*)` — exactly `[Class, ::, *]`, the shape
     // `member-func-pointer-type` matches.
@@ -1742,23 +1764,49 @@ public:
         //   a) raw 2-child ParenGroup: `[TokenPunct(*), NameRef]`
         //   b) post-unary ParenGroup: `[UnaryOp(*, NameRef)]`
         //   c) post-paren-expr ParenExpr: `[UnaryOp(*, NameRef)]`
+        // The same three shapes spell a function REFERENCE parameter,
+        // `Type (&Name)(Params)`, with `&` in the `*` slot. Unclaimed,
+        // `builtin-functional-cast` read `int (&f)` as the call
+        // `int(&f)` and the whole function declaration stayed loose
+        // tokens (its name undeclared).
+        const auto is_decl_op = [](PunctuatorId id) {
+            return id == PunctuatorId::Star || id == PunctuatorId::Amp;
+        };
         const Node* name_node = nullptr;
+        PunctuatorId decl_op = PunctuatorId::Invalid;
         if (declarator->kind == NodeKind::ParenGroup
             && declarator->children.size() == 2
-            && is_punct(declarator->children[0].get(), PunctuatorId::Star)
+            && declarator->children[0]
+            && declarator->children[0]->kind == NodeKind::TokenPunct
+            && is_decl_op(declarator->children[0]->punct_id)
             && declarator->children[1]
             && declarator->children[1]->kind == NodeKind::NameRef) {
             name_node = declarator->children[1].get();
+            decl_op = declarator->children[0]->punct_id;
         } else if ((declarator->kind == NodeKind::ParenGroup
                      || declarator->kind == NodeKind::ParenExpr)
                     && declarator->children.size() == 1
                     && declarator->children[0]
                     && declarator->children[0]->kind == NodeKind::UnaryOp
-                    && declarator->children[0]->punct_id == PunctuatorId::Star
+                    && is_decl_op(declarator->children[0]->punct_id)
                     && declarator->children[0]->children.size() == 1
                     && declarator->children[0]->children[0]->kind == NodeKind::NameRef) {
             name_node = declarator->children[0]->children[0].get();
+            decl_op = declarator->children[0]->punct_id;
         } else {
+            return {};
+        }
+        // `h(&x)(y)` — a call through the result of a call — presents
+        // the same three slots inside an ARGUMENT list (`g(h(&x)(y))`),
+        // and `&x` is far commoner there than `*p`. Take the reference
+        // reading only where no call can sit: a parameter list the
+        // prefold silhouette marked (`is_pack`), or a builtin type
+        // keyword head (`int (&f)(int)` — a functional cast to `int`
+        // can never be called). Any OTHER head may name a callable:
+        // `decltype(&f)(&f)(41)` casts to a function pointer and calls
+        // it, and a class / alias name has the `h(&x)(y)` reading.
+        if (decl_op == PunctuatorId::Amp && !p.is_pack
+            && t->kind != NodeKind::BuiltinType) {
             return {};
         }
         const Node* params_pg = peek(p, i, 2);
@@ -1801,7 +1849,14 @@ public:
                 }
             }
         }
-        auto ptr = wrap_in_pointer(std::move(fn_type));
+        NodePtr ptr;
+        if (decl_op == PunctuatorId::Amp) {
+            ptr = fresh(NodeKind::ReferenceType, *fn_type, *fn_type);
+            ptr->punct_id = PunctuatorId::Amp;  // stamped: CLAUDE.md
+            ptr->children.push_back(std::move(fn_type));
+        } else {
+            ptr = wrap_in_pointer(std::move(fn_type));
+        }
 
         auto pd = fresh(NodeKind::ParamDecl, *ptr, *p.children[index_alive_offset(p, i, 2)]);
         pd->children.push_back(std::move(ptr));

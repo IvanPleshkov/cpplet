@@ -1,0 +1,25 @@
+// A C-style cast to a function-pointer type: `(int(*)(int))v`,
+// `(void(*)())0`, `(R(*)(A...))p` in a template. cast-builtin did not
+// accept a FunctionType under the pointer, so the cast stayed loose
+// tokens and the declaration holding it was dropped.
+int add1(int x) { return x + 1; }
+int add(int a, long b) { return a + (int)b; }
+int va(int a, ...) { return a; }
+
+template<class R, class... A>
+R call(void* p, A... a) {
+    return ((R(*)(A...))p)(a...);
+}
+
+int main() {
+    void* v = (void*)&add1;
+    int (*g)(int) = (int(*)(int))v;
+    if (g(41) != 42) return 50;
+    if (((int(*)(int))v)(1) != 2) return 51;
+    void (*z)() = (void(*)())0;
+    if (z != nullptr) return 52;
+    if (call<int, int, long>((void*)&add, 40, 2L) != 42) return 53;
+    int (*h)(int, ...) = (int(*)(int, ...))(void*)&va;
+    if (h(7) != 7) return 54;
+    return 42;
+}

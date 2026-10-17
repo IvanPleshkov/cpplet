@@ -1,0 +1,21 @@
+// `using RV = int (&)(int);` — the abstract function-REFERENCE
+// declarator `(&)` / `(&&)` was never composed (func-pointer-type
+// matched only `(*)`), so the alias stayed loose tokens at block and
+// namespace scope alike, and as a template argument / cast target.
+int f(int x) { return x + 1; }
+using NR = int (&)(int);
+template<class T> struct Id { using type = T; };
+
+int main() {
+    using RV = int (&)(int);
+    RV r = f;
+    if (r(41) != 42) return 50;
+    NR n = f;
+    if (n(1) != 2) return 51;
+    using RR = int (&&)(int);
+    RR rr = f;
+    if (rr(2) != 3) return 52;
+    Id<int (&)(int)>::type t = f;
+    if (t(3) != 4) return 53;
+    return 42;
+}
