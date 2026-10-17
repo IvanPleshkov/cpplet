@@ -484,47 +484,175 @@ int second_standard_conversion_rank(const TypePtr& from, const TypePtr& to) {
     // [conv.bool] — a pointer to `bool`, ranked below every other
     // conversion ([over.ics.rank]/4.1).
     if (!fa && to->kind == TypeKind::Bool) return kScalarConvPointerToBool;
-    // A pointer to another pointer type ([conv.ptr]: `void*`, a base)
-    // or an arithmetic value to a pointer is not decided here: no
-    // conversion (one-sided — the pre-#2160 answer at a constructor).
+    // H5 r1 — [conv.ptr]/2-3: an object pointer to `void*`, a pointer
+    // to a derived class to a pointer to its base. Any other pointer
+    // pair, or an arithmetic value to a pointer, is no conversion here.
+    if (!fa && !ta && from->pointee && to->pointee) {
+        const TypePtr& fp = from->pointee;
+        const TypePtr& tp = to->pointee;
+        if (tp->kind == TypeKind::Void && fp->kind != TypeKind::Function) {
+            return kScalarConvConversion;
+        }
+        if (fp->kind == TypeKind::Struct && tp->kind == TypeKind::Struct
+            && fp->class_def && tp->class_def
+            && class_has_base(fp->class_def, tp->class_def)) {
+            return kScalarConvConversion;
+        }
+    }
     return 0;
+}
+
+std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls) {
+    std::vector<Function*> out;
+    std::vector<const Class*> tier{cls};
+    std::vector<const Class*> visited{cls};
+    std::vector<TypePtr> seen;
+    for (int guard = 0; cls && !tier.empty() && guard < 32; ++guard) {
+        std::vector<const Class*> next;
+        std::vector<TypePtr> tier_dests;
+        for (const Class* c : tier) {
+            for (Function* m : c->methods) {
+                if (!m || m->owning_class != c || !m->return_type
+                    || !conversion_fn_name(m->name)) {
+                    continue;
+                }
+                bool hidden = false;
+                for (const TypePtr& d : seen) {
+                    if (d == m->return_type
+                        || same_scalar_destination(d, m->return_type)) {
+                        hidden = true;
+                        break;
+                    }
+                }
+                if (hidden) continue;
+                tier_dests.push_back(m->return_type);
+                out.push_back(m);
+            }
+            for (const Class* b : c->bases) {
+                if (!b) continue;
+                if (std::find(visited.begin(), visited.end(), b)
+                    != visited.end()) {
+                    continue;
+                }
+                visited.push_back(b);
+                next.push_back(b);
+            }
+        }
+        for (const TypePtr& d : tier_dests) seen.push_back(d);
+        tier = std::move(next);
+    }
+    return out;
 }
 
 ScalarConversionPick pick_scalar_conversion(const Class* cls,
                                             const TypePtr& dst,
                                             bool allow_explicit,
                                             bool src_const) {
+    ScalarConversionQuery q;
+    q.cls = cls;
+    q.dst = dst;
+    q.allow_explicit = allow_explicit;
+    q.src_const = src_const;
+    return pick_scalar_conversion(q);
+}
+
+// One viable candidate of `pick_scalar_conversion`.
+struct ScalarConvCand {
+    Function* fn = nullptr;
+    int rank = 0;
+    bool is_template = false;
+    TypePtr yields;
+};
+
+// [over.match.best]/2.1 on the IMPLICIT OBJECT argument alone: +1 when
+// `a` binds the source better than `b`, -1 worse, 0 indistinguishable.
+// [over.ics.rank]/3.2.3 first — only between two REF-QUALIFIED
+// functions, the one whose qualifier matches the source's category
+// (`&&` for an rvalue, `&` for an lvalue) — then /3.2.6: on a
+// non-const source the less cv-qualified binding (`S&` over `const
+// S&`).
+static int implicit_object_compare(const Function* a, const Function* b,
+                                   bool src_const, int src_category) {
+    using RQ = Function::RefQualifier;
+    // H5 r2 — an UNKNOWN category (0) decides nothing here: the pair
+    // stays a tie (`unproven` when both yield one type), never ranked
+    // as if the source were an lvalue.
+    if (src_category != 0 && a->ref_qualifier != RQ::None
+        && b->ref_qualifier != RQ::None
+        && a->ref_qualifier != b->ref_qualifier) {
+        const RQ want = src_category == 2 ? RQ::Rvalue : RQ::Lvalue;
+        if (a->ref_qualifier == want) return 1;
+        if (b->ref_qualifier == want) return -1;
+    }
+    if (!src_const && a->is_const_method != b->is_const_method) {
+        return a->is_const_method ? -1 : 1;
+    }
+    return 0;
+}
+
+static bool scalar_conv_better(const ScalarConvCand& a,
+                               const ScalarConvCand& b,
+                               const ScalarConversionQuery& q) {
+    const int o = implicit_object_compare(a.fn, b.fn, q.src_const,
+                                          q.src_category);
+    if (o != 0) return o > 0;
+    if (a.rank != b.rank) return a.rank > b.rank;
+    return !a.is_template && b.is_template;
+}
+
+ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
     ScalarConversionPick out;
+    const Class* cls = q.cls;
+    const TypePtr& dst = q.dst;
     if (!cls || !scalar_type_kind(dst)) return out;
+    using RQ = Function::RefQualifier;
     // [over.match.conv]/1: the conversion functions of the class AND
     // its bases that name lookup does not hide — nearest tier first; a
     // nearer class's conversion function to the SAME destination hides
     // a base's ([class.member.lookup]), the rule `contextual_convert`
     // walks too. An `explicit` one is a candidate only for
     // direct-initialisation and then only when it yields `dst` itself.
-    // A const source cannot bind a non-const member's implicit object
-    // ([over.match.funcs]/5).
+    std::vector<ScalarConvCand> cands;
+    auto consider = [&](Function* m, bool is_template) {
+        // [over.match.funcs]/4-5: the implicit object parameter is
+        // `cv S&` (no ref-qualifier or `&`) or `cv S&&` (`&&`). A const
+        // source binds no non-const one; an rvalue binds no non-const
+        // `&` one; an lvalue binds no `&&` one. A function declared
+        // without a ref-qualifier binds an rvalue too (/5).
+        if (q.src_const && !m->is_const_method) return;
+        if (m->ref_qualifier == RQ::Lvalue && !m->is_const_method
+            && q.src_category == 2) {
+            return;
+        }
+        if (m->ref_qualifier == RQ::Rvalue && q.src_category == 1) return;
+        // A reference-returning `operator const int&()` yields an
+        // lvalue of its referent ([over.match.conv]/1: "and those that
+        // yield lvalue reference to such types"): the standard
+        // conversion starts from the referent.
+        TypePtr yt = m->return_type;
+        if (yt->kind == TypeKind::Reference && yt->pointee) {
+            yt = yt->pointee;
+        }
+        int r = second_standard_conversion_rank(yt, dst);
+        if (r <= 0) return;
+        if (r == kScalarConvExact
+            && std::find(q.not_exact.begin(), q.not_exact.end(), m)
+                   != q.not_exact.end()) {
+            r = kScalarConvConversion;
+        }
+        if (m->is_explicit && !(q.allow_explicit && r == kScalarConvExact)) {
+            return;
+        }
+        ScalarConvCand c;
+        c.fn = m;
+        c.rank = r;
+        c.is_template = is_template;
+        c.yields = yt;
+        cands.push_back(c);
+    };
     std::vector<const Class*> tier{cls};
     std::vector<const Class*> visited{cls};
     std::vector<TypePtr> seen;
-    // r3 — two pools, by the implicit object's binding: on a
-    // non-const source a non-const member's `S&` is a BETTER binding
-    // than a const member's `const S&` ([over.ics.rank]/3.2.6), and
-    // [over.match.best]/2 compares that argument FIRST — so the
-    // non-const pool, when it holds any viable function, decides
-    // alone (`operator long() const` + `operator int()` on a non-const
-    // object at a `long`: `operator int`). On a const source only the
-    // const pool is viable. Within a pool the implicit objects are
-    // indistinguishable and the second standard conversion decides.
-    struct Pool {
-        std::vector<Function*> best;
-        int best_rank = 0;
-    };
-    // [0] non-const members, [1] const members. (A separate declaration:
-    // cpplet does not yet accept a block-scope class definition WITH a
-    // declarator — `struct P {…} ps[2];` — and this TU must stay
-    // self-interpretable; #2173.)
-    Pool pools[2];
     for (int guard = 0; !tier.empty() && guard < 32; ++guard) {
         std::vector<TypePtr> tier_dests;
         for (const Class* c : tier) {
@@ -534,7 +662,7 @@ ScalarConversionPick pick_scalar_conversion(const Class* cls,
                 // #2124 r3 — a specialisation a conversion-function
                 // TEMPLATE filed for ANOTHER destination is no member
                 // of this candidate set (the template contributes the
-                // one deduced for `dst`, which the emitter makes).
+                // one deduced for `dst`: `q.template_specs`).
                 if (m->is_template_instance) continue;
                 bool hidden = false;
                 for (const TypePtr& d : seen) {
@@ -545,27 +673,7 @@ ScalarConversionPick pick_scalar_conversion(const Class* cls,
                 }
                 if (hidden) continue;
                 tier_dests.push_back(m->return_type);
-                if (src_const && !m->is_const_method) continue;
-                // A reference-returning `operator const int&()` yields
-                // an lvalue of its referent ([over.match.conv]/1: "and
-                // those that yield lvalue reference to such types"):
-                // the standard conversion starts from the referent.
-                TypePtr yt = m->return_type;
-                if (yt->kind == TypeKind::Reference && yt->pointee) {
-                    yt = yt->pointee;
-                }
-                const int r = second_standard_conversion_rank(yt, dst);
-                if (r <= 0) continue;
-                if (m->is_explicit
-                    && !(allow_explicit && r == kScalarConvExact)) {
-                    continue;
-                }
-                Pool& pl = pools[m->is_const_method ? 1 : 0];
-                if (r > pl.best_rank) {
-                    pl.best_rank = r;
-                    pl.best.clear();
-                }
-                if (r == pl.best_rank) pl.best.push_back(m);
+                consider(m, /*is_template=*/false);
             }
         }
         for (const TypePtr& d : tier_dests) seen.push_back(d);
@@ -583,19 +691,66 @@ ScalarConversionPick pick_scalar_conversion(const Class* cls,
         }
         tier = std::move(next);
     }
-    // [over.match.best]/2: the implicit object first (the pool), then
-    // [over.match.best]/2.2 the best standard conversion from the
-    // return type (`best_rank`); two distinct functions still tied
-    // are AMBIGUOUS — never "the first one declared". A const source
-    // filled only pool [1] (the viability filter above).
-    const Pool& pl = !pools[0].best.empty() ? pools[0] : pools[1];
-    if (pl.best.empty()) return out;
-    if (pl.best.size() != 1) {
-        out.ambiguous = true;
+    for (Function* spec : q.template_specs) {
+        if (spec && spec->return_type) consider(spec, /*is_template=*/true);
+    }
+    if (cands.empty()) return out;
+    // [over.match.best]/2: the best viable function is better than
+    // EVERY other; none such = ambiguous — never "the first declared".
+    for (std::size_t i = 0; i < cands.size(); ++i) {
+        bool best = true;
+        for (std::size_t j = 0; j < cands.size() && best; ++j) {
+            if (i != j && !scalar_conv_better(cands[i], cands[j], q)) {
+                best = false;
+            }
+        }
+        if (best) {
+            out.fn = cands[i].fn;
+            out.rank = cands[i].rank;
+            return out;
+        }
+    }
+    out.ambiguous = true;
+    // The candidates no other one beats are the tie. When they all
+    // yield ONE IR type the tie is not proven (see the header).
+    std::vector<const ScalarConvCand*> tied;
+    for (std::size_t i = 0; i < cands.size(); ++i) {
+        bool beaten = false;
+        for (std::size_t j = 0; j < cands.size() && !beaten; ++j) {
+            if (i != j && scalar_conv_better(cands[j], cands[i], q)) {
+                beaten = true;
+            }
+        }
+        if (!beaten) tied.push_back(&cands[i]);
+    }
+    bool one_type = !tied.empty();
+    bool ref_quals_differ = false;
+    for (const ScalarConvCand* c : tied) {
+        if (!same_scalar_destination(c->yields, tied.front()->yields)) {
+            one_type = false;
+        }
+        if (c->fn->ref_qualifier != tied.front()->fn->ref_qualifier) {
+            ref_quals_differ = true;
+        }
+    }
+    // H5 r2 — the IR type can hide an identity only where it decides
+    // the rank: an EXACT tie (`long` + `long long` at a `long long`
+    // whose spelling the asker lacked), or an undecided category
+    // between a `&` and a `&&` function. Two functions of one IR type
+    // that both need a CONVERSION to `dst` (`long` + `long long` at
+    // `int`) are ambiguous whatever their spelling — loud.
+    // H5 r3 — an undecided `&` / `&&` pair is NOT such a tie: they are
+    // two different functions, and keeping the first declared ran the
+    // wrong body silently (`c ? a : S{1}` with `&` declared first). It
+    // stays AMBIGUOUS, flagged so the asker can say why (loud).
+    if (q.src_category == 0 && ref_quals_differ) {
+        out.category_undecided = true;
         return out;
     }
-    out.fn = pl.best.front();
-    out.rank = pl.best_rank;
+    if (one_type && tied.front()->rank == kScalarConvExact) {
+        out.unproven = true;
+        out.first = tied.front()->fn;
+    }
     return out;
 }
 

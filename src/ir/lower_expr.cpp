@@ -779,10 +779,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // `operator char*` and degraded to the no-op type-restamp
             // below — stuffing the struct payload into a pointer slot,
             // i.e. a silent null. `is_scalar_kind` already counts
-            // Pointer, and `find_scalar_conversion_op` /
-            // `same_scalar_type` already compare pointee kind and
-            // width, so delegating to the shared matcher both widens
-            // the gate and drops a hand-rolled duplicate of it.
+            // Pointer, and the shared pick (`pick_class_scalar_
+            // conversion` since H5 r1) compares pointee identity, so
+            // delegating to it both widens the gate and drops a
+            // hand-rolled duplicate of it.
             if (inner_struct_t
                 && inner_struct_t->kind == TypeKind::Struct
                 && inner_struct_t->class_def
@@ -797,10 +797,20 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // through `template<class T> operator T()` restamped
                 // the struct: 0, silently.
                 const Node* cast_tid = n.children[0].get();
-                if (find_scalar_conversion_op(cls, target_type)
-                    || try_instantiate_conversion_template(
-                           cls, target_type, n,
-                           declared_scalar_builtin(cast_tid, target_type))) {
+                // H5 r1 — the gate asks the ONE pick the emitter asks
+                // (`pick_class_scalar_conversion`): the class's AND its
+                // bases' functions (`(int)d` through `B::operator int`
+                // restamped the struct: 0, #1966), a conversion
+                // template, and an AMBIGUOUS set too — the emitter
+                // reports it instead of the silent restamp below.
+                const callable_select::ScalarConversionPick gate =
+                    pick_class_scalar_conversion(
+                        cls, target_type, /*allow_explicit=*/true,
+                        ast_receiver_is_const(*n.children[1]),
+                        conversion_source_category(inner.get(),
+                                                   *n.children[1]),
+                        cast_tid, n);
+                if (gate.fn || gate.ambiguous) {
                     // Re-lower the operand as an LVALUE (not the
                     // to_rvalue'd `inner`) so the receiver is the
                     // referent itself (the tree-interp auto-derefs a
@@ -1647,11 +1657,36 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 cls_t->class_def, sc_t,
                                 /*allow_explicit=*/false, nullptr,
                                 src_const);
+                            const int cls_cat = conversion_source_category(
+                                cls_arm.get(), cls_ast);
                             Function* conv_fn = via
-                                ? find_scalar_conversion_op(
+                                ? pick_class_scalar_conversion(
                                       cls_t->class_def, via,
-                                      /*allow_explicit=*/false, src_const)
+                                      /*allow_explicit=*/false, src_const,
+                                      cls_cat, nullptr, cls_ast).fn
                                 : nullptr;
+                            if (!via) {
+                                // H5 r1 — no non-template destination:
+                                // the one pick, which also sees a
+                                // conversion-function TEMPLATE deduced
+                                // for the other arm's type ([temp.
+                                // deduct.conv]; `c ? 7 : Q{}` with
+                                // `template<class T> operator T()`
+                                // stored the raw `Q`: 0, #2022).
+                                const callable_select::ScalarConversionPick
+                                    tp = pick_class_scalar_conversion(
+                                        cls_t->class_def, sc_t,
+                                        /*allow_explicit=*/false, src_const,
+                                        cls_cat, nullptr, cls_ast);
+                                if (tp.fn && tp.fn->return_type) {
+                                    conv_fn = tp.fn;
+                                    via = tp.fn->return_type;
+                                    if (via->kind == TypeKind::Reference
+                                        && via->pointee) {
+                                        via = via->pointee;
+                                    }
+                                }
+                            }
                             if (via) {
                                 conv_leg = standard_conversion_between(
                                     ast_type_scalar_category(

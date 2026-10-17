@@ -2067,34 +2067,30 @@ IrNodePtr Lowerer::read_scalar_referent(IrNodePtr inner, const Node& n) {
 TypePtr Lowerer::functional_cast_conversion_dst(TypePtr operand_t,
                                                 TypePtr target_type,
                                                 const Node& n,
-                                                const Node* fc_tid) {
+                                                const Node* fc_tid,
+                                                const Node* operand_ast) {
     if (!operand_t || !is_scalar_kind(target_type)) return nullptr;
     TypePtr ct = operand_t;
     if (ct->kind == TypeKind::Reference && ct->pointee) ct = ct->pointee;
     if (ct->kind != TypeKind::Struct || !ct->class_def) return nullptr;
-    // [over.match.conv]/1 splits the candidate set: an operator
-    // yielding EXACTLY `target_type` qualifies whether or not it is
-    // explicit, while one reached through a further standard
-    // conversion (`int(d)` via `operator double`) must be non-explicit
-    // — which is why g++ rejects `double(y)` when `operator int` is
-    // explicit. Ambiguity (two distinct non-explicit scalar targets)
-    // yields null and leaves the old restamp behaviour alone.
+    // H5 r1 — [over.match.conv]/1 for a direct-initialisation
+    // ([expr.type.conv]/2): the ONE pick the emitter asks
+    // (`pick_class_scalar_conversion` — the class's and its bases'
+    // functions, an `explicit` one only when it yields `target_type`
+    // itself, a conversion template deduced for it, the operand's
+    // constness and category from `operand_ast`). A viable OR an
+    // ambiguous set answers `target_type`: `apply_user_conversion`
+    // runs the conversion to it (and reports the ambiguity); none
+    // leaves the old restamp behaviour alone.
     Class* src_cls = ct->class_def;
-    // #2124 r3 — a conversion-function TEMPLATE's specialisation for
-    // the written type yields it exactly too (the static_cast gate's
-    // rule); T is deduced from the callee type node itself.
-    TypePtr dst =
-        (find_scalar_conversion_op(src_cls, target_type)
-         || try_instantiate_conversion_template(
-                src_cls, target_type, n,
-                declared_scalar_builtin(fc_tid, target_type)))
-            ? target_type
-            : pick_builtin_operand_conversion(src_cls, target_type,
-                                              /*allow_explicit=*/false);
-    // #1069 — a functional cast is direct-init ([expr.type.conv]/2):
-    // the caller runs `apply_user_conversion(…, dst, …, Direct, …)`,
-    // `dst` already vetted against [over.match.conv]/1 here.
-    return dst;
+    const Node& opnd = operand_ast ? *operand_ast : n;
+    const callable_select::ScalarConversionPick p =
+        pick_class_scalar_conversion(
+            src_cls, target_type, /*allow_explicit=*/true,
+            operand_ast ? ast_receiver_is_const(*operand_ast) : false,
+            operand_ast ? conversion_source_category(nullptr, opnd) : 0,
+            fc_tid, n);
+    return (p.fn || p.ambiguous) ? target_type : nullptr;
 }
 
 IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
@@ -2938,9 +2934,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         // restamp below used to relabel the object.
                         if (TypePtr dst = functional_cast_conversion_dst(
                                 inner ? inner->type : nullptr, alias_t, n,
-                                nullptr)) {
+                                &callee, args.children[0].get())) {
+                            // H5 r2 — the alias NAME is the declared
+                            // destination (`using LLT = long long;
+                            // LLT(s)`: `long long`, not `long`).
                             inner = apply_user_conversion(
-                                std::move(inner), dst, n, ConvInit::Direct);
+                                std::move(inner), dst, n, ConvInit::Direct,
+                                args.children[0].get(), &callee);
                         }
                         inner = to_rvalue(std::move(inner));
                         if (!inner) {
@@ -3735,15 +3735,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     const Node* fc_tid =
                         n.children.empty() ? nullptr : n.children[0].get();
                     if (TypePtr dst = functional_cast_conversion_dst(
-                            inner_class_t, target_type, n, fc_tid)) {
+                            inner_class_t, target_type, n, fc_tid,
+                            args.children[0].get())) {
                         IrNodePtr recv = lower_expr(*args.children[0]);
                         IrNodePtr conv = recv
                             ? apply_user_conversion(std::move(recv),
                                                     dst, n,
                                                     ConvInit::Direct,
-                                                    nullptr, fc_tid)
+                                                    args.children[0].get(),
+                                                    fc_tid)
                             : nullptr;
-                        if (conv && conv->kind == IrKind::Call) {
+                        if (conv && (conv->kind == IrKind::Call
+                                     || conv->kind == IrKind::VirtualCall)) {
                             inner = std::move(conv);
                         }
                     }

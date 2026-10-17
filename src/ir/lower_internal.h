@@ -3474,8 +3474,9 @@ private:
     // #1050 B8 park it lifts an INHERITED `operator int*()` found nothing
     // and `decay` refused a program the compiler used to run. A function
     // that belongs to a BASE is emitted here rather than through
-    // `apply_user_conversion` (whose `find_scalar_conversion_op` is
-    // own-tier), with the DERIVED object's address as `this` — the shape
+    // `apply_user_conversion` (whose pick was own-tier then; H5 r1
+    // made it the class-and-bases one), with the DERIVED object's
+    // address as `this` — the shape
     // `contextual_to_bool` has always built for an inherited `operator
     // bool()`, and it is right because cpplet's interpreter reaches a
     // base subobject by class identity, not by byte offset.
@@ -4380,7 +4381,8 @@ private:
     TypePtr functional_cast_conversion_dst(TypePtr operand_t,
                                            TypePtr target_type,
                                            const Node& n,
-                                           const Node* fc_tid);
+                                           const Node* fc_tid,
+                                           const Node* operand_ast = nullptr);
     // Step (1) of it, shared with lower_expr.cpp's `(T)x` /
     // `static_cast<T>(x)` arm: a Reference-typed to_rvalue'd operand
     // with a bool / int / floating / pointer referent becomes that
@@ -4388,72 +4390,11 @@ private:
     // returned unchanged.
     IrNodePtr read_scalar_referent(IrNodePtr inner, const Node& n);
 
-    // `cls`'s conversion operator producing exactly `dst`, or null.
-    // `allow_explicit == false` restricts the search to the candidate
-    // set of an IMPLICIT conversion ([over.match.conv]/1) — see #656.
-    // `src_const`: see `viable_on_object`.
-    // `skip_template_instances` (#2124 r3): leave out the
-    // specialisations the late route filed for a conversion-function
-    // template — each is a candidate only for its own destination.
-    // #2160 — the class whose conversion functions a class → scalar
-    // conversion of a `cls` object searches: `cls` itself when it
-    // declares any, else the ONE base that (transitively) does
-    // ([over.match.conv]/1: the conversion functions of the class and
-    // its bases). None, or several bases each declaring some, keeps
-    // `cls` — the pre-#2160 own-tier search, so an ambiguity is never
-    // resolved by picking one.
-    static bool declares_conversion_op(const Class* c) {
-        if (!c) return false;
-        for (const Function* m : c->methods) {
-            if (m && m->owning_class == c && is_conversion_op(m)) return true;
-        }
-        return false;
-    }
-    static bool declares_conversion_op_deep(const Class* c, int depth = 0) {
-        if (!c || depth > 16) return false;
-        if (declares_conversion_op(c)) return true;
-        for (const Class* b : c->bases) {
-            if (declares_conversion_op_deep(b, depth + 1)) return true;
-        }
-        return false;
-    }
-    static Class* scalar_conversion_owner(Class* cls) {
-        Class* c = cls;
-        for (int guard = 0; c && guard < 16; ++guard) {
-            if (declares_conversion_op(c)) return c;
-            Class* next = nullptr;
-            int n = 0;
-            for (Class* b : c->bases) {
-                if (b && declares_conversion_op_deep(b)) { next = b; ++n; }
-            }
-            if (n != 1) return cls;
-            c = next;
-        }
-        return cls;
-    }
-
-    static Function* find_scalar_conversion_op(Class* cls, TypePtr dst,
-                                               bool allow_explicit = true,
-                                               bool src_const = false,
-                                               bool skip_template_instances = false) {
-        if (!cls || !is_scalar_kind(dst)) return nullptr;
-        // Among viable members yielding `dst`, the implicit object
-        // decides as in `pick_by_implicit_object` ([over.ics.rank]/
-        // 3.2.6: a non-const source prefers the non-const member);
-        // declaration order breaks what is left.
-        Function* first = nullptr;
-        for (Function* m : cls->methods) {
-            if (!m || m->owning_class != cls) continue;
-            if (!is_conversion_op(m)) continue;
-            if (skip_template_instances && m->is_template_instance) continue;
-            if (!viable_on_object(m, src_const)) continue;
-            if (!allow_explicit && m->is_explicit) continue;
-            if (!same_scalar_type(m->return_type, dst)) continue;
-            if (m->is_const_method == src_const) return m;
-            if (!first) first = m;
-        }
-        return first;
-    }
+    // H5 r1 — `find_scalar_conversion_op` (the own-tier, width-only,
+    // declaration-order matcher) and `scalar_conversion_owner` (#2160's
+    // one-base walk) are gone: every scalar destination asks
+    // `pick_class_scalar_conversion` (#1052, one predicate per
+    // question).
 
     // #619 — [over.match.oper]/2: when a BUILT-IN operator gets a
     // class operand, the built-in candidates are reached through the
@@ -4485,15 +4426,22 @@ private:
         // #1685 — the rule is `builtin_operand_conversion::pick`, the
         // ONE implementation the type side (`infer_type`'s built-in
         // `<=>`) shares; this supplies the IR representation only.
+        // H5 r1 — the candidates are the conversion functions of the
+        // class AND its bases that lookup finds ([over.match.oper]/7 →
+        // [over.match.conv]/1): `d == 41` with `B::operator int` on a
+        // `D : B` read the raw object (#1966, the ledger's "base
+        // class's conversion function never used for a built-in ==").
+        const std::vector<Function*> visible =
+            callable_select::conversion_functions_in_hierarchy(cls);
         auto target_of = [&](Function* m) -> TypePtr {
-            if (!m || m->owning_class != cls) return nullptr;
+            if (!m) return nullptr;
             if (!is_conversion_op(m)) return nullptr;
             if (!viable_on_object(m, src_const)) return nullptr;
             return is_scalar_kind(m->return_type) ? m->return_type
                                                   : nullptr;
         };
         auto p = builtin_operand_conversion::pick<TypePtr, Function*>(
-            cls->methods, is_scalar_kind(other) ? other : TypePtr{},
+            visible, is_scalar_kind(other) ? other : TypePtr{},
             allow_explicit, target_of,
             [](Function* m) { return m->is_explicit; },
             [](const TypePtr& a, const TypePtr& b) {
@@ -4590,6 +4538,209 @@ private:
     // conversion-function TEMPLATE reads it (`declared_scalar_builtin`
     // above): the IR type `dst` cannot name `long long`, `signed char`,
     // `wchar_t` or `charN_t`, and T is deduced from the destination.
+    // H5 r1 — the SOURCE's value category for the implicit object of a
+    // conversion function (`ScalarConversionQuery::src_category`): 1 a
+    // provable lvalue (the shared [basic.lval] shape), 2 a provable
+    // rvalue (an xvalue — the IR type is an rvalue reference — or a
+    // prvalue call / construction), 0 can't tell.
+    static int conversion_source_category(const IrNode* expr,
+                                          const Node& ast) {
+        const Node* x = &ast;
+        while (x && x->kind == NodeKind::ParenExpr && !x->children.empty()
+               && x->children[0]) {
+            x = x->children[0].get();
+        }
+        // H5 r2 — an lvalue only when PROVEN: the shared predicate asked
+        // with `ObjectLValue` (its `Unknown` member-access arm answers
+        // the historical `true`, which is no proof — `W{}.s` is an
+        // xvalue, value_category.h `MemberProof`).
+        if (x && value_category::is_lvalue_expr_shape(
+                     *x, value_category::MemberProof::ObjectLValue)) {
+            return 1;
+        }
+        // A cast that is not to an lvalue reference is an xvalue (`&&`)
+        // or a prvalue ([expr.static.cast]/1, [expr.cast]/1) — the
+        // shared predicate already answered the `T&` target above.
+        if (x && (x->kind == NodeKind::NamedCast
+                  || x->kind == NodeKind::CastExpr)
+            && !x->children.empty() && x->children[0]) {
+            return 2;
+        }
+        return ir_value_category(expr, 0);
+    }
+    // The category the LOWERED expression proves (0: it proves none):
+    // a member of an rvalue is an xvalue ([expr.ref]/6.2), of an lvalue
+    // an lvalue; a call / construction / materialised temporary is a
+    // prvalue unless it returns a reference; a conditional is what both
+    // arms are.
+    static int ir_value_category(const IrNode* e, int depth) {
+        while (e && e->kind == IrKind::LValueToRValue
+               && !e->children.empty() && e->children[0]) {
+            e = e->children[0].get();
+        }
+        if (!e || depth > 32) return 0;
+        switch (e->kind) {
+            case IrKind::VarRef: case IrKind::GlobalRef:
+            case IrKind::Subscript:
+            // H5 r3 — an assignment (built-in, or a class's trivial one
+            // stored as `Assign`) is an lvalue of its left operand
+            // ([expr.ass]/1): `int v = (a = b);`.
+            case IrKind::Assign:
+                return 1;
+            case IrKind::UnaryOp:
+                if (e->un_op == UnOp::Deref) return 1;
+                break;
+            case IrKind::FieldAccess:
+            // H5 r4 — [expr.mptr.oper]/6: `.*` to a data member has its
+            // OBJECT operand's category (an xvalue for an rvalue object:
+            // `H{}.*pm`); `p->*pm`'s object is `*p`, an lvalue.
+            case IrKind::MemberPtrAccess:
+                return e->children.empty()
+                    ? 0 : ir_value_category(e->children[0].get(), depth + 1);
+            case IrKind::Materialize:
+                return 2;
+            case IrKind::Call: case IrKind::VirtualCall:
+            case IrKind::Construct:
+                if (e->type && e->type->kind == TypeKind::Reference) {
+                    return e->type->ref_is_rvalue ? 2 : 1;
+                }
+                return 2;
+            case IrKind::Ternary: {
+                if (e->children.size() < 3) return 0;
+                const int t = ir_value_category(e->children[1].get(),
+                                                depth + 1);
+                const int f = ir_value_category(e->children[2].get(),
+                                                depth + 1);
+                if (t == f) return t;
+                // H5 r3 — [expr.cond]/7: class arms of DIFFERENT known
+                // categories (`c ? a : S{1}`) yield a materialised
+                // temporary, a prvalue.
+                if (t != 0 && f != 0 && e->type
+                    && e->type->kind == TypeKind::Struct) {
+                    return 2;
+                }
+                return 0;
+            }
+            case IrKind::ExprBlock:
+                // H5 r3 — the built-in comma (`(0, S{0})`) lowers to an
+                // ExprBlock whose last child is the value: its category
+                // is the RIGHT operand's ([expr.comma]/1).
+                return e->children.empty()
+                    ? 0 : ir_value_category(e->children.back().get(),
+                                            depth + 1);
+            default:
+                break;
+        }
+        if (e->type && e->type->kind == TypeKind::Reference) {
+            return e->type->ref_is_rvalue ? 2 : 1;
+        }
+        return 0;
+    }
+
+    // H5 r2 — the declared type of an operand expression (`infer_type`,
+    // kept alive with the module), for a conversion whose destination
+    // is that operand's type (`x = s`, `x += s`); null when unknown.
+    const Node* declared_operand_type(const Node& operand_ast) {
+        NodePtr t = infer_type(operand_ast, st_, current_scope_, &reg_);
+        if (!t) return nullptr;
+        const Node* out = t.get();
+        module_->synth_ast_nodes.push_back(std::move(t));
+        return out;
+    }
+
+    // H5 r1 — THE answer to "which conversion function converts this
+    // `cls` object to scalar `dst`" at every lowering site (#1052): the
+    // one pick (`callable_select::pick_scalar_conversion`) asked with
+    // the full question — the source's constness AND value category
+    // (ref-qualifiers), the declared destination's identity (`dst_decl`
+    // peeled by `declared_scalar_builtin`: `long` vs `long long`, an
+    // enum vs `int`), and the specialisation of a conversion-function
+    // TEMPLATE of the class or a base deduced for `dst` ([temp.deduct.
+    // conv]), instantiated only when no non-template function yields
+    // `dst` exactly (the one shape where a template can still win).
+    callable_select::ScalarConversionPick pick_class_scalar_conversion(
+            Class* cls, const TypePtr& dst, bool allow_explicit,
+            bool src_const, int src_category, const Node* dst_decl,
+            const Node& src) {
+        callable_select::ScalarConversionQuery q;
+        q.cls = cls;
+        q.dst = dst;
+        q.allow_explicit = allow_explicit;
+        q.src_const = src_const;
+        q.src_category = src_category;
+        const Node* dst_bt = declared_scalar_builtin(dst_decl, dst);
+        if (dst_bt) {
+            for (Function* m :
+                 callable_select::conversion_functions_in_hierarchy(cls)) {
+                if (m->return_type->kind == TypeKind::Reference) continue;
+                if (callable_select::second_standard_conversion_rank(
+                        m->return_type, dst)
+                        == callable_select::kScalarConvExact
+                    && !conversion_yields_exactly(m, dst, dst_bt)) {
+                    q.not_exact.push_back(m);
+                }
+            }
+        }
+        callable_select::ScalarConversionPick p =
+            callable_select::pick_scalar_conversion(q);
+        if (p.fn && p.rank == callable_select::kScalarConvExact) return p;
+        // A template specialisation yields `dst` exactly: ask for it,
+        // nearest class first ([over.match.conv]/1 — a base's template
+        // too), and re-pick with it in the set.
+        std::vector<Class*> tier{cls};
+        std::vector<Class*> visited{cls};
+        Function* spec = nullptr;
+        for (int guard = 0; !spec && !tier.empty() && guard < 16; ++guard) {
+            std::vector<Class*> next;
+            for (Class* c : tier) {
+                if (!spec) {
+                    spec = try_instantiate_conversion_template(c, dst, src,
+                                                               dst_bt);
+                }
+                for (Class* b : c->bases) {
+                    if (!b || std::find(visited.begin(), visited.end(), b)
+                                  != visited.end()) {
+                        continue;
+                    }
+                    visited.push_back(b);
+                    next.push_back(b);
+                }
+            }
+            tier = std::move(next);
+        }
+        if (!spec) return p;
+        q.template_specs.push_back(spec);
+        return callable_select::pick_scalar_conversion(q);
+    }
+
+    // H5 r1 — the call of conversion function `fn` on the object whose
+    // address is `this_addr`: a VIRTUAL one dispatches on the dynamic
+    // class ([class.virtual]/2 — `int x = b;` through a `const B&` to a
+    // `D` runs `D::operator int`), in the vtable slot of the static
+    // class `cls`, the shape `lower_method_call` builds.
+    IrNodePtr make_conversion_call(Function* fn, Class* cls,
+                                   IrNodePtr this_addr, const Node& src) {
+        const IrKind k = fn->is_virtual ? IrKind::VirtualCall : IrKind::Call;
+        auto call = make_node(k, src);
+        call->callee = fn;
+        call->type = fn->return_type;
+        if (k == IrKind::VirtualCall) {
+            int slot = -1;
+            for (std::size_t i = 0; cls && i < cls->vtable.size(); ++i) {
+                if (matches_override(cls->vtable[i], fn)) {
+                    slot = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (slot < 0) slot = fn->vtable_slot;
+            if (slot >= 0) {
+                call->field_index = static_cast<std::uint32_t>(slot);
+            }
+        }
+        call->children.push_back(std::move(this_addr));
+        return call;
+    }
+
     IrNodePtr apply_user_conversion(IrNodePtr expr, TypePtr dst,
                                     const Node& src,
                                     ConvInit init_ctx = ConvInit::Copy,
@@ -4612,6 +4763,22 @@ private:
         // ONCE here for every candidate set below (`viable_on_object`).
         const bool src_const =
             ast_receiver_is_const(operand ? *operand : src);
+        // H5 r2 — the source's value category, read ONCE for every
+        // candidate set below: a ref-qualified conversion function is
+        // viable only on its category ([over.match.funcs]/4-5), at a
+        // CLASS / reference destination too (`Agg c(s);` with `operator
+        // Agg() &&` on an lvalue `s` is P0960 aggregate init, not that
+        // function — the r1 parser fold made it reachable here).
+        const int src_category =
+            conversion_source_category(expr.get(), operand ? *operand : src);
+        auto ref_viable = [&](const Function* m) {
+            using RQ = Function::RefQualifier;
+            if (m->ref_qualifier == RQ::Lvalue && !m->is_const_method
+                && src_category == 2) {
+                return false;
+            }
+            return !(m->ref_qualifier == RQ::Rvalue && src_category == 1);
+        };
         // The first conversion function skipped ONLY for constness —
         // what `report_cv_blocked_conversion` names.
         Class* cv_cls = cls;
@@ -4627,244 +4794,139 @@ private:
         };
         Function* op_fn = nullptr;
         if (is_scalar_kind(dst)) {
-            // #2160 — WHICH class's conversion functions are the
-            // candidates: the source class's own, or — when it declares
-            // none — those of the ONE base (transitively) that does
-            // ([over.match.conv]/1 takes the conversion functions of the
-            // class and its bases; a derived class declaring any keeps
-            // the pre-#2160 own-tier search). The emitted call keeps the
-            // DERIVED object as `this`, the shape `contextual_convert`
-            // builds for an inherited function (#1150 r2).
-            Class* ccls = scalar_conversion_owner(cls);
-            cv_cls = ccls;
-            // #2124 r3 — [over.match.conv]/1 + [over.match.best]/2.2:
-            // a conversion-function TEMPLATE contributes the
-            // specialisation deduced for THIS destination
-            // ([temp.deduct.conv]), which yields it exactly. So a
-            // non-template operator wins only when it too yields `dst`
-            // exactly (the /2.4 tie-break); one that needs a standard
-            // conversion after it (`operator long()` for an `unsigned
-            // long` or a `long long` destination) loses to the
-            // template. A specialisation already filed for ANOTHER
-            // destination is no member of this candidate set: before
-            // this, `long a = s; unsigned long b = s;` ran
-            // `operator T<long>` for `b` (the matcher compares width,
-            // not sign nor the fundamental type).
-            const Node* dst_bt = declared_scalar_builtin(dst_decl, dst);
-            op_fn = find_scalar_conversion_op(
-                ccls, dst, allow_explicit, src_const,
-                /*skip_template_instances=*/true);
-            if (!op_fn || !conversion_yields_exactly(op_fn, dst, dst_bt)) {
-                // #783 — a conversion-operator TEMPLATE has no concrete
-                // method until it is instantiated for this target.
-                Function* spec = try_instantiate_conversion_template(
-                    ccls, dst, src, dst_bt);
-                // #1069 — a conversion-operator template is subject to
-                // the same candidate-set rule; the instance carries the
-                // `explicit` of the template it came from.
-                if (spec && !allow_explicit && spec->is_explicit) {
-                    spec = nullptr;
-                }
-                if (spec && !viable_on_object(spec, src_const)) {
-                    spec = nullptr;
-                }
-                if (spec) op_fn = spec;
+            // H5 r1 — ONE pick (#1052): `pick_class_scalar_conversion`
+            // answers which conversion function of the class or a base
+            // ([over.match.conv]/1) converts the source — its constness
+            // and value category against each candidate's implicit
+            // object (cv and ref-qualifier, [over.match.funcs]/4-5,
+            // [over.ics.rank]/3.2.3 + 3.2.6), then the second standard
+            // conversion ([over.match.best]/2.2, the declared
+            // destination's identity included), then non-template over
+            // template (/2.4). It replaces the stacked steps that were
+            // here (#2124 r3's exact-yield search by width, #2160's
+            // owner-of-one-base walk, #1069's "via" destinations and
+            // first-arithmetic fallback), each a partial answer to the
+            // same question. The emitted call keeps the DERIVED object
+            // as `this` (#1150 r2) and dispatches a virtual function.
+            // Anti-cascade: a class-typed built-in `BinaryOp` /
+            // `UnaryOp` may say its own lowering already failed and
+            // `convert_class_operands_for_builtin` reported it (`int a =
+            // o + 1;` with `explicit operator int` is ONE ill-formed
+            // line, and clang reports it once): such an operand is
+            // still converted when the pick finds a function (`*p`, a
+            // comma), but never refused a second time.
+            const bool from_failed_builtin_op =
+                expr->kind == IrKind::BinaryOp
+                || expr->kind == IrKind::UnaryOp;
+            // H5 r2 — but a class-typed built-in `-d` / `~d` / `a + b`
+            // is NOT an object to run a conversion function on (its
+            // value is a failed arithmetic on the raw struct: the call
+            // trapped "FieldAccess parent is not a struct value"); only
+            // `*p` and the reference-typed `AddrOf` a `static_cast<S&&>`
+            // lowers to (#847) name one.
+            if (from_failed_builtin_op
+                && !(expr->kind == IrKind::UnaryOp
+                     && (expr->un_op == UnOp::Deref
+                         || (expr->un_op == UnOp::AddrOf
+                             && expr->type->kind
+                                    == TypeKind::Reference)))) {
+                return expr;
             }
-            if (!op_fn) {
-                // A target the template route cannot spell (a pointer)
-                // keeps the pre-r3 width-only match, filed
-                // specialisations included.
-                op_fn = find_scalar_conversion_op(ccls, dst, allow_explicit,
-                                                  src_const);
-            }
-            if (!op_fn && expr->kind != IrKind::BinaryOp
-                && expr->kind != IrKind::UnaryOp) {
-                // #2160 r2 — no function yields `dst` (or a filed
-                // template specialisation for it): ask the ONE pick the
-                // constructor scorer's viability asks too
-                // (`callable_select::pick_scalar_conversion`), so a
-                // constructor crowned through a conversion is a
-                // conversion this emitter runs — the class's AND its
-                // bases' functions (a derived one hides only its own
-                // destination), the best second standard conversion
-                // ([over.match.best]/2.2: `operator int` → `long` beats
-                // `operator double` → `long`? no — both conversions,
-                // ambiguous; `operator char` → `int` is a promotion and
-                // wins), a pointer result to `bool` ([conv.bool]).
-                // Ambiguous / none → the legacy steps below, unchanged.
-                const callable_select::ScalarConversionPick p =
-                    callable_select::pick_scalar_conversion(
-                        cls, dst, allow_explicit, src_const);
-                if (p.fn) op_fn = p.fn;
-            }
-            if (op_fn && !src_const && op_fn->is_const_method) {
-                // #2160 r3 — [over.match.best]/2 compares the implicit
-                // object FIRST: on a non-const source a non-const
-                // member (`S&`) binds better than a const one (`const
-                // S&`, [over.ics.rank]/3.2.6), so `operator int()`
-                // beats `operator long() const` at a `long` even though
-                // only the latter yields it exactly. The steps above
-                // look for an exact yield first; the one pick (the
-                // scorer's own) says whether a non-const function
-                // outranks the const one they found. Ambiguous / none
-                // / const → their answer stands.
-                const callable_select::ScalarConversionPick p =
-                    callable_select::pick_scalar_conversion(
-                        cls, dst, allow_explicit, /*src_const=*/false);
-                if (p.fn && !p.fn->is_const_method) op_fn = p.fn;
-            }
-            if (!op_fn && allow_explicit && is_arithmetic_kind(dst)
-                && expr->kind != IrKind::BinaryOp
-                && expr->kind != IrKind::UnaryOp) {
-                // #2160 — the DIRECT-init twin of the #1069 step below:
-                // no operator yields `dst` exactly, but a non-explicit
-                // one to ANOTHER arithmetic type followed by a standard
-                // conversion does ([over.match.conv]/1: an explicit one
-                // qualifies only when it yields `dst` itself). A
-                // mem-initializer `v(s)` of a `double` member with
-                // `operator int()` used to take no conversion at all.
-                // Ambiguity / none → unchanged (the pick returns null).
-                const TypePtr via = pick_builtin_operand_conversion(
-                    ccls, dst, /*allow_explicit=*/false, nullptr, src_const);
-                if (via && is_arithmetic_kind(via)) {
-                    op_fn = find_scalar_conversion_op(
-                        ccls, via, /*allow_explicit=*/false, src_const);
+            const callable_select::ScalarConversionPick p =
+                pick_class_scalar_conversion(cls, dst, allow_explicit,
+                                             src_const, src_category,
+                                             dst_decl, src);
+            if (p.fn) {
+                op_fn = p.fn;
+            } else if (p.unproven) {
+                // A tie the IR type may have made (one IR return type):
+                // the pre-H5 answer, accepting side.
+                op_fn = p.first;
+            } else if (from_failed_builtin_op) {
+                return expr;
+            } else if (p.ambiguous) {
+                std::string msg = "ambiguous conversion from '";
+                msg.append(cls->name.data(), cls->name.size());
+                msg += p.category_undecided
+                    ? "' to a scalar type: a '&'- and a '&&'-qualified "
+                      "conversion function apply and cpplet cannot prove "
+                      "the source's value category"
+                    : "' to a scalar type: more than one conversion "
+                      "function is equally good ([over.match.best])";
+                if (!deleted_call_reported_.count(NodeKey{&src})) {
+                    deleted_call_reported_.insert(NodeKey{&src});
+                    report_lowering_error(diag_loc(src), msg);
                 }
-            }
-            if (!op_fn && !allow_explicit) {
-                // #1069 — no NON-explicit operator produces `dst`
-                // EXACTLY. That is not yet a rejection: the class may
-                // still have a non-explicit operator to ANOTHER scalar
-                // that a standard conversion then takes to `dst`
-                // ([over.ics.user] — one user-defined conversion plus a
-                // standard conversion sequence). `pick_builtin_operand_
-                // conversion` with `allow_explicit=false` answers both
-                // questions in one call: it returns that unique
-                // non-explicit destination when there is one, and
-                // otherwise null with `*blocked` naming the explicit
-                // operator whose suppression is then provably the sole
-                // reason no conversion was found.
-                //
-                // So when it returns a destination, LOWER THROUGH IT
-                // and let the scalar conversion follow — the shape
-                // `contextual_to_integral` already builds. `struct X {
-                // explicit operator bool(); operator int(); }; bool b =
-                // x;` is VALID and must run through `operator int`;
-                // returning `expr` untouched here (round 1 of this fix)
-                // dropped a raw struct into a scalar slot, a silent
-                // wrong value on a valid program. The arithmetic guard
-                // keeps that to conversions the standard actually has:
-                // `long` -> `int` / `bool` yes, `long` -> a POINTER
-                // `dst` no, and there the pre-#1069 selection stands
-                // (one-sided in the ACCEPTING direction — no worse than
-                // before, and never a garbage value).
-                //
-                // With no non-explicit operator at all the program is
-                // rejected. `dst` being scalar also means no converting
-                // CONSTRUCTOR can rescue the operand at the caller, so
-                // nothing later will make it valid again.
-                //
-                // Anti-cascade: a class-typed `BinaryOp` / `UnaryOp` is
-                // not a legitimate operand at all — a BUILT-IN operator
-                // never yields a class, so its type says its own
-                // lowering already failed, and
-                // `convert_class_operands_for_builtin` has already
-                // reported that failure at the operator itself. `int a
-                // = o + 1;` with `explicit operator int` is ONE
-                // ill-formed line, and clang reports it once.
-                Function* blocked = nullptr;
-                const bool from_failed_builtin_op =
-                    expr->kind == IrKind::BinaryOp
-                    || expr->kind == IrKind::UnaryOp;
-                const TypePtr via = from_failed_builtin_op
-                    ? nullptr
-                    : pick_builtin_operand_conversion(ccls, dst,
-                                                      /*allow_explicit=*/false,
-                                                      &blocked, src_const);
-                if (via) {
-                    op_fn = (is_arithmetic_kind(dst) && is_arithmetic_kind(via))
-                        ? find_scalar_conversion_op(ccls, via,
-                                                    /*allow_explicit=*/false,
-                                                    src_const)
-                        : find_scalar_conversion_op(ccls, dst,
-                                                    /*allow_explicit=*/true,
-                                                    src_const);
-                }
-                if (!op_fn) {
-                    // `pick_builtin_operand_conversion` returns null with
-                    // `*blocked` set for TWO reasons: the class has no
-                    // non-explicit scalar conversion at all (explicitness
-                    // IS the reason — provable, reported below), or it has
-                    // two with DISTINCT destinations. The second is NOT
-                    // provably ill-formed: cpplet ranks no standard
-                    // conversions, and clang accepts `operator char` +
-                    // `operator long` → `int` by promotion rank (#1069 r2
-                    // review finding 1). So an "ambiguity" keeps the
-                    // pre-#1069 selection — accepting direction only.
-                    bool has_non_explicit_scalar_op = false;
-                    for (Function* m : ccls->methods) {
-                        if (!m || m->owning_class != ccls) continue;
-                        if (!is_conversion_op(m)) continue;
-                        if (!viable_on_object(m, src_const)) continue;
-                        if (m->is_explicit) continue;
-                        if (!is_scalar_kind(m->return_type)) continue;
-                        has_non_explicit_scalar_op = true;
-                        break;
-                    }
-                    if (has_non_explicit_scalar_op) {
-                        op_fn = find_scalar_conversion_op(ccls, dst,
-                                                          /*allow_explicit=*/true,
-                                                          src_const);
-                        // No operator to `dst` itself: take the first
-                        // non-explicit ARITHMETIC operator and let the
-                        // standard conversion follow — a plausible value
-                        // (clang's promotion pick for `char`/`long` → `int`)
-                        // instead of the raw struct prefix left in the slot.
-                        if (!op_fn && is_arithmetic_kind(dst)) {
-                            for (Function* m : ccls->methods) {
-                                if (!m || m->owning_class != ccls) continue;
-                                if (!is_conversion_op(m) || m->is_explicit) continue;
-                                if (!viable_on_object(m, src_const)) continue;
-                                if (!is_arithmetic_kind(m->return_type)) continue;
-                                op_fn = m;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (!op_fn && !from_failed_builtin_op) {
-                    if (Function* cvb = cv_blocked_where([&](Function* m) {
-                            return is_scalar_kind(m->return_type); })) {
-                        report_cv_blocked_conversion(src, ccls, cvb);
+                // The refused operand does not travel on as the class
+                // object: an enclosing conversion site (`int d =
+                // static_cast<int>(am);`) would refuse it a second time.
+                return placeholder(src, std::move(msg));
+            } else {
+                // No candidate. Two provable reasons are reported (no
+                // constructor can rescue a scalar destination): the
+                // source is const and only non-const functions apply
+                // ([over.match.funcs]/5), or — copy-initialisation —
+                // only an `explicit` one does ([over.match.conv]/1).
+                if (src_const) {
+                    const callable_select::ScalarConversionPick pc =
+                        pick_class_scalar_conversion(cls, dst,
+                                                     allow_explicit,
+                                                     /*src_const=*/false,
+                                                     src_category,
+                                                     dst_decl, src);
+                    if (Function* cvb = pc.fn ? pc.fn : pc.first) {
+                        report_cv_blocked_conversion(src, cls, cvb);
                         return expr;
                     }
                 }
-                if (!op_fn) {
-                    if (!from_failed_builtin_op && blocked
+                // A PROVEN category the only candidates' ref-qualifier
+                // refuses ([over.match.funcs]/5: `operator int() &` on
+                // an rvalue, `operator int() &&` on an lvalue).
+                if (src_category != 0) {
+                    const callable_select::ScalarConversionPick pr =
+                        pick_class_scalar_conversion(cls, dst,
+                                                     allow_explicit,
+                                                     src_const,
+                                                     3 - src_category,
+                                                     dst_decl, src);
+                    Function* rb = pr.fn ? pr.fn : pr.first;
+                    if (rb && rb->ref_qualifier != Function::RefQualifier::None
+                        && !deleted_call_reported_.count(NodeKey{&src})) {
+                        deleted_call_reported_.insert(NodeKey{&src});
+                        std::string msg = "no viable conversion from ";
+                        msg += src_category == 2 ? "an rvalue" : "an lvalue";
+                        msg += " of type '";
+                        msg.append(cls->name.data(), cls->name.size());
+                        msg += "': conversion function '";
+                        msg.append(rb->name.data(), rb->name.size());
+                        msg += src_category == 2 ? "' is '&'-qualified"
+                                                 : "' is '&&'-qualified";
+                        report_lowering_error(diag_loc(src), std::move(msg));
+                        return expr;
+                    }
+                }
+                if (!allow_explicit) {
+                    const callable_select::ScalarConversionPick pe =
+                        pick_class_scalar_conversion(cls, dst,
+                                                     /*allow_explicit=*/true,
+                                                     src_const, src_category,
+                                                     dst_decl, src);
+                    Function* blocked = pe.fn ? pe.fn : pe.first;
+                    if (blocked && blocked->is_explicit
                         && !deleted_call_reported_.count(NodeKey{&src})) {
                         deleted_call_reported_.insert(NodeKey{&src});
                         std::string msg =
                             "no viable conversion in copy-initialisation: "
                             "the only conversion function of '";
-                        msg.append(ccls->name.data(), ccls->name.size());
+                        msg.append(cls->name.data(), cls->name.size());
                         msg += "' that matches is explicit: '";
-                        msg.append(blocked->name.data(), blocked->name.size());
+                        msg.append(blocked->name.data(),
+                                   blocked->name.size());
                         msg += "'";
                         report_lowering_error(diag_loc(src), std::move(msg));
                     }
-                    return expr;
                 }
-            }
-            // The DIRECT-init half of the loud cv refusal above (a
-            // named / functional cast, a contextual conversion): no
-            // constructor can rescue a scalar destination either.
-            if (!op_fn && expr->kind != IrKind::BinaryOp
-                && expr->kind != IrKind::UnaryOp) {
-                if (Function* cvb = cv_blocked_where([&](Function* m) {
-                        return is_scalar_kind(m->return_type); })) {
-                    report_cv_blocked_conversion(src, ccls, cvb);
-                    return expr;
-                }
+                return expr;
             }
         } else if (dst->kind == TypeKind::Struct && dst->class_def
                    && dst->class_def != cls) {
@@ -4914,6 +4976,7 @@ private:
                 // once `Str::operator Agg()` is out), and that path
                 // owns the diagnosis.
                 if (!viable_on_object(m, src_const)) continue;
+                if (!ref_viable(m)) continue;
                 yielding.push_back(m);
             }
             op_fn = pick_by_implicit_object(yielding, src_const);
@@ -4948,6 +5011,7 @@ private:
                 if (!rt || rt->kind != TypeKind::Reference
                     || !returns_class_or_ref_to(rt, dst_cls)) continue;
                 if (!viable_on_object(m, src_const)) continue;
+                if (!ref_viable(m)) continue;
                 // cv is not part of the IR type, so a `W&` destination
                 // cannot tell `operator const W&` from `operator W&`:
                 // one-sided in the ACCEPTING direction (only an
@@ -4984,10 +5048,8 @@ private:
         this_addr->type = module_->types.pointer_to(
             module_->types.struct_of(cls));
         this_addr->children.push_back(std::move(expr));
-        auto call = make_node(IrKind::Call, src);
-        call->callee = op_fn;
-        call->type = op_fn->return_type;
-        call->children.push_back(std::move(this_addr));
+        IrNodePtr call =
+            make_conversion_call(op_fn, cls, std::move(this_addr), src);
         // #1223 r2 — a class VALUE destination reached through a
         // reference-returning conversion function: the conversion's
         // result is a GLVALUE of `dst`, and the destination object is

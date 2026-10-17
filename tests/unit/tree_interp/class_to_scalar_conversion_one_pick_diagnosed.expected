@@ -1,0 +1,4 @@
+<unknown>:10:5: error: no viable conversion in copy-initialisation: the only conversion function of 'CV' that matches is explicit: 'operator T<int>'
+<unknown>:11:5: error: no viable conversion from an rvalue of type 'LR': conversion function 'operator int' is '&'-qualified
+<unknown>:13:5: error: ambiguous conversion from 'AM' to a scalar type: more than one conversion function is equally good ([over.match.best])
+<unknown>:14:13: error: ambiguous conversion from 'AM' to a scalar type: more than one conversion function is equally good ([over.match.best])

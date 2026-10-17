@@ -3020,12 +3020,30 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
                     default: return nullptr;
                 }
                 break;
+            case TypeKind::Void: target->keyword_id = KeywordId::Void; break;
             default: return nullptr;
         }
         return target;
     };
+    // H5 r1 — a POINTER destination `U*` deduces against a template
+    // whose conversion-type-id is `P*` ([temp.deduct.conv]/1: P = `T*`,
+    // A = `U*`, so T = U): `int* p = s;` through `template<class T>
+    // operator T*()` (the ledger's "refused"). The pointee is what T
+    // names — a fundamental type or `void`; a class pointee has no
+    // node built here and stays unanswered.
+    bool want_ptr = false;
+    if (dst->kind == TypeKind::Pointer && dst->pointee
+        && (dst->pointee->kind == TypeKind::Bool
+            || dst->pointee->kind == TypeKind::Int
+            || dst->pointee->kind == TypeKind::Float
+            || dst->pointee->kind == TypeKind::Void)) {
+        want_ptr = true;
+        dst = dst->pointee;
+        dst_bt = nullptr;
+    }
     switch (dst->kind) {
         case TypeKind::Bool: case TypeKind::Int: case TypeKind::Float: break;
+        case TypeKind::Void: if (want_ptr) break; return nullptr;
         default: return nullptr;
     }
     const Node* class_body = nullptr;
@@ -3058,12 +3076,22 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         // text the flat encoding used to carry.
         const Node* conv_child =
             nm.children.empty() ? nullptr : nm.children[0].get();
+        int ptr_wraps = 0;
         while (conv_child
                && (conv_child->kind == NodeKind::ReferenceType
                    || conv_child->kind == NodeKind::PointerType)
                && conv_child->children.size() == 1) {
+            if (conv_child->kind == NodeKind::PointerType) ++ptr_wraps;
             conv_child = conv_child->children[0].get();
         }
+        // H5 r1 — the declarator must match the destination's: one `*`
+        // for a pointer destination deduces T = the pointee, none
+        // deduces T = the whole pointer type (H5 r2: `void* vp = c;`
+        // through `template<class T> operator T()` is T = `void*`, an
+        // exact match that beats `operator const char*()`'s pointer
+        // conversion); an arithmetic destination takes no `*` (`T*`
+        // deduced against `int` would yield `int*` — no conversion).
+        if (want_ptr ? ptr_wraps > 1 : ptr_wraps != 0) continue;
         if (conv_child && conv_child->kind == NodeKind::NameRef) {
             conv_target = conv_child->text;
         } else if (w->children[0]
@@ -3088,6 +3116,14 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         if (conv_target != tparam) continue;
         NodePtr target = make_target();
         if (!target) return nullptr;
+        if (want_ptr && ptr_wraps == 0) {
+            NodePtr pt = std::make_unique<Node>();
+            pt->kind = NodeKind::PointerType;
+            pt->start_loc = loc_src.start_loc;
+            pt->end_loc = loc_src.end_loc;
+            pt->children.push_back(std::move(target));
+            target = std::move(pt);
+        }
         mark_dependent_names(st_, const_cast<Node&>(*member));
         SubstitutionMap mapping;
         mapping[tparam] = target.get();
@@ -3095,7 +3131,20 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
         Function* f = instantiate_member_template_late(
                 *member, mapping, pack_mapping, cls, outer_inst, loc_src);
         if (dbg) std::fprintf(stderr, "[conv-tmpl]   instantiated -> %p\n", (const void*)f);
-        if (f) return f;
+        if (f) {
+            // H5 r1 — `template<class T> explicit operator T()`: the
+            // `explicit` rides the TemplateDecl's modifier list, which
+            // the late instance's collection never reads, so the
+            // specialisation entered COPY-initialisation as a candidate
+            // ([over.match.conv]/1; `int b = cv;` ran, #2025).
+            for (const auto& ch : member->children) {
+                if (ch && ch->kind == NodeKind::DeclModifierList
+                    && collect_mods(*ch).is_explicit) {
+                    f->is_explicit = true;
+                }
+            }
+            return f;
+        }
     }
     return nullptr;
 }

@@ -1820,6 +1820,36 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 return call;
             }
         }
+        // H5 r1 — a SCALAR left operand with a class right operand:
+        // [over.match.oper]/3.3 leaves the built-in `L& operator=(L&,
+        // R)` candidates, which the class reaches only through its
+        // conversion function — the one pick every scalar destination
+        // asks (`int x; x = s;` stored the raw `S`: 0). Asked against
+        // the LHS type (one-sided: [over.built]/19 ranks every
+        // arithmetic R, which only an ill-formed tie can tell apart).
+        if (!assign_cls && rhs && rhs->type && out->children[0]
+            && out->children[0]->type) {
+            TypePtr lt = out->children[0]->type;
+            while (lt && lt->kind == TypeKind::Reference && lt->pointee) {
+                lt = lt->pointee;
+            }
+            TypePtr rt = rhs->type;
+            if (rt->kind == TypeKind::Reference && rt->pointee) {
+                rt = rt->pointee;
+            }
+            if (lt && is_scalar_kind(lt) && rt->kind == TypeKind::Struct
+                && rt->class_def && n.children[1]) {
+                // H5 r2 — the DECLARED type of the left operand is the
+                // destination's identity (`long long` vs `long`, an
+                // enum vs `int`), as copy-init / return / argument
+                // pass theirs; the IR type alone ties them.
+                rhs = apply_user_conversion(std::move(rhs), lt,
+                                            *n.children[1], ConvInit::Copy,
+                                            n.children[1].get(),
+                                            declared_operand_type(
+                                                *n.children[0]));
+            }
+        }
         IrNodePtr rhs_rv = to_rvalue(std::move(rhs));
         // Empty brace-init RHS (`n = {};`) lowered to nullptr by the
         // InitList handler. Replace with a value-init equivalent of
@@ -1977,6 +2007,34 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         auto rhs    = to_rvalue(lower_expr(*n.children[1]));
         if (!lhs_lv || !lhs_lv->type || !rhs) {
             return placeholder(n, "compound-assign: child didn't lower");
+        }
+        // H5 r1 — [over.built]/20: `VQ L& operator@=(VQ L&, R)` over
+        // promoted arithmetic R; a CLASS right operand reaches R only
+        // through its conversion function, picked by the rule every
+        // built-in operator's class operand uses (#619's
+        // `pick_builtin_operand_conversion`, the class and its bases),
+        // and run by the one emitter. `x += s` read the raw `S`.
+        if (rhs->type && n.children[1]) {
+            TypePtr rt = rhs->type;
+            if (rt->kind == TypeKind::Reference && rt->pointee) {
+                rt = rt->pointee;
+            }
+            TypePtr lt = lhs_lv->type;
+            if (lt->kind == TypeKind::Reference && lt->pointee) {
+                lt = lt->pointee;
+            }
+            if (rt->kind == TypeKind::Struct && rt->class_def
+                && is_arithmetic_kind(lt)) {
+                if (TypePtr via = pick_builtin_operand_conversion(
+                        rt->class_def, lt, /*allow_explicit=*/false,
+                        nullptr, ast_receiver_is_const(*n.children[1]))) {
+                    rhs = to_rvalue(apply_user_conversion(
+                        peel_lvalue_to_rvalue(std::move(rhs)), via,
+                        *n.children[1], ConvInit::Copy,
+                        n.children[1].get(),
+                        declared_operand_type(*n.children[0])));
+                }
+            }
         }
         // C5 of #1051 — the same rule as the built-in binary operator
         // below, one shape over. Reaching here means no `operator@=`
@@ -2863,6 +2921,31 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         operand = contextual_convert(std::move(operand),
                                      BuiltinOperand::Bool, "operand of `!`",
                                      *n.children[0]);
+    }
+    // H5 r5 — [over.match.oper]/3.3 + [over.built]/9, /11: a CLASS
+    // operand of the built-in unary `-` / `~` (no user operator was
+    // pinned) reaches the promoted arithmetic / integral candidates only
+    // through its conversion function — the #619 rule every built-in
+    // operand uses (class and bases), run by the one emitter. `-d`
+    // negated the raw struct (silent) or trapped inside `operator int`.
+    if ((op == UnOp::Neg || op == UnOp::BitNot) && operand && operand->type
+        && n.children[0]) {
+        TypePtr ct = operand->type;
+        if (ct->kind == TypeKind::Reference && ct->pointee) ct = ct->pointee;
+        if (ct->kind == TypeKind::Struct && ct->class_def) {
+            TypePtr via = pick_builtin_operand_conversion(
+                ct->class_def, nullptr, /*allow_explicit=*/false, nullptr,
+                ast_receiver_is_const(*n.children[0]));
+            const bool fits = via
+                && (op == UnOp::Neg ? is_arithmetic_kind(via)
+                                    : (via->kind == TypeKind::Int
+                                       || via->kind == TypeKind::Bool));
+            if (fits) {
+                operand = to_rvalue(apply_user_conversion(
+                    peel_lvalue_to_rvalue(std::move(operand)), via,
+                    *n.children[0], ConvInit::Copy, n.children[0].get()));
+            }
+        }
     }
     // [expr.unary.op]/8, /10: the operand of unary `-` / `~` undergoes
     // integral promotion and the result has the PROMOTED type — `-c`

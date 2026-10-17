@@ -1,0 +1,16 @@
+// H5 r1 — the one pick's refusals stay LOUD (clang rejects each line):
+// an explicit conversion-function TEMPLATE in copy-initialisation
+// (#2025), an `&`-qualified conversion function on an rvalue, and two
+// conversion functions equally good for the destination.
+struct CV { int v = 7; template<class T> explicit operator T() const { return T(v); } };
+struct LR { operator int() & { return 1; } };
+struct AM { operator long() const { return 1; } operator double() const { return 2; } };
+int main() {
+    CV cv;
+    int a = cv;
+    int b = LR{};
+    AM am;
+    int c = am;
+    int d = static_cast<int>(am);
+    return a + b + c + d;
+}

@@ -440,15 +440,16 @@ IrNodePtr Lowerer::contextual_to_integral(IrNodePtr subj, const Node& src) {
     if (st->kind == TypeKind::Reference && st->pointee) st = st->pointee;
     if (st->kind != TypeKind::Struct || !st->class_def) return subj;
     Class* cls = st->class_def;
-    // Own tier only, matching `find_scalar_conversion_op`, which is
-    // what emits the call below: a conversion operator INHERITED from a
-    // base needs the `this` argument adjusted to the base subobject,
-    // which that emitter doesn't do. Such a subject keeps the
-    // pre-existing behaviour rather than getting a call with a
-    // mistyped receiver.
+    // H5 r1 — the conversion functions of the class AND its bases that
+    // lookup finds ([over.match.conv]/1): the emitter
+    // (`apply_user_conversion`) asks the one pick, which runs an
+    // inherited function on the derived object as every other scalar
+    // destination does (`switch (d)` with `B::operator int` on `D : B`
+    // took `default:`).
     TypePtr only = nullptr;
-    for (Function* m : cls->methods) {
-        if (!m || m->owning_class != cls) continue;
+    for (Function* m :
+         callable_select::conversion_functions_in_hierarchy(cls)) {
+        if (!m) continue;
         if (!is_conversion_op(m)) continue;
         if (m->is_explicit) continue;
         const TypePtr rt = m->return_type;
@@ -456,7 +457,23 @@ IrNodePtr Lowerer::contextual_to_integral(IrNodePtr subj, const Node& src) {
             continue;
         }
         if (!only) { only = rt; continue; }
-        if (!same_scalar_type(only, rt)) return subj;
+        if (!same_scalar_type(only, rt)
+            || (only->kind == TypeKind::Int
+                && only->int_.sgn != rt->int_.sgn)) {
+            // H5 r2 — [conv]/5: two DISTINCT integral destinations
+            // (now that a base's functions are candidates too: a
+            // derived `operator int` beside a base `operator long`) is
+            // the ambiguity the standard rejects; leaving the subject
+            // alone dispatched the raw object to `default:`.
+            if (deleted_call_reported_.insert(NodeKey{&src}).second) {
+                std::string msg = "ambiguous conversion of class '";
+                msg.append(cls->name.data(), cls->name.size());
+                msg += "' to an integral type: more than one conversion "
+                       "function applies ([conv]/5)";
+                report_lowering_error(diag_loc(src), std::move(msg));
+            }
+            return subj;
+        }
     }
     if (!only) return subj;
     // #1069 — `only` was picked from the NON-explicit operators just

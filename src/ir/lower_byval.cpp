@@ -175,12 +175,18 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
         // which called that pair "ambiguous", now serves only the
         // integral / pointer positions ([conv.general]/5's
         // unique-destination rule).
+        // H5 r1 — asked with the full question (the source's value
+        // category for a ref-qualified function, a conversion
+        // template deduced for `bool`), the one every scalar
+        // destination asks.
         const bool bsrc_const = ast_receiver_is_const(src);
-        const callable_select::ScalarConversionPick p =
-            callable_select::pick_scalar_conversion(
+        callable_select::ScalarConversionPick p =
+            pick_class_scalar_conversion(
                 cls, module_->types.bool_t(), /*allow_explicit=*/true,
-                bsrc_const);
-        if (p.ambiguous) {
+                bsrc_const, conversion_source_category(expr.get(), src),
+                nullptr, src);
+        if (p.unproven) p.fn = p.first;
+        if (p.ambiguous && !p.fn) {
             std::string msg = "ambiguous conversion of class `";
             msg.append(cls->name.data(), cls->name.size());
             msg += "` at ";
@@ -215,11 +221,8 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
             this_addr->type =
                 module_->types.pointer_to(module_->types.struct_of(cls));
             this_addr->children.push_back(std::move(expr));
-            auto call = make_node(IrKind::Call, src);
-            call->callee = p.fn;
-            call->type = rt;
-            call->children.push_back(std::move(this_addr));
-            return call;
+            return make_conversion_call(p.fn, cls, std::move(this_addr),
+                                        src);
         }
         // No ordinary conversion function: the pre-r3 by-name step (a
         // filed specialisation the pick skips), then — #2159 — a
@@ -408,14 +411,12 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
                                      ConvInit::Direct, nullptr,
                                      only_fn->ret_type_ast);
     }
-    // The function lives on a BASE. `apply_user_conversion` cannot emit
-    // it — its `find_scalar_conversion_op` (lower_internal.h:3303) skips
-    // `m->owning_class != cls`, so a base member is invisible to it —
-    // so build the call here. LEDGER: this second emission path exists
-    // ONLY for that reason, and the two collapse into one the day
-    // `apply_user_conversion` takes the chosen `Function*` instead of a
-    // destination `TypePtr`; that unification is deliberately not part
-    // of #1150.
+    // The function lives on a BASE. LEDGER (H5 r1): this second
+    // emission path predates `apply_user_conversion`'s one pick, which
+    // now sees the bases too (`pick_class_scalar_conversion`); it stays
+    // for a reference-returning base function, which that emitter's
+    // scalar arm does not take, and shares the call builder
+    // (`make_conversion_call`, virtual dispatch included).
     // Built in exactly the shape `contextual_to_bool` builds for an
     // INHERITED `operator bool()`: the receiver stays the DERIVED
     // object and `this` is stamped with the derived class. That is the
@@ -429,11 +430,7 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
     this_addr->un_op = UnOp::AddrOf;
     this_addr->type = module_->types.pointer_to(module_->types.struct_of(cls));
     this_addr->children.push_back(std::move(expr));
-    auto call = make_node(IrKind::Call, src);
-    call->callee = only_fn;
-    call->type = only_fn->return_type;
-    call->children.push_back(std::move(this_addr));
-    return call;
+    return make_conversion_call(only_fn, cls, std::move(this_addr), src);
 }
 
 IrNodePtr Lowerer::decay(IrNodePtr expr, std::string_view what,

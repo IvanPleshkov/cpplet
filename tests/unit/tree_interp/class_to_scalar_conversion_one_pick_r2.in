@@ -1,0 +1,65 @@
+// H5 r2 — the corpus / review rows of the one scalar pick: a template
+// `operator T()` deduces T = `void*` and beats `operator const char*()`
+// (a pointer conversion); a ref-qualified conversion to a CLASS is not
+// viable on the other category (P0960 aggregate init instead); `x = s`
+// knows its declared destination (`long long` vs `long`, enum vs int);
+// a member of an rvalue is an xvalue, a conditional of two prvalues a
+// prvalue. Returns 42; check N fails with N.
+struct C { operator const char*() const { return "c"; }
+           template<class T> operator T() const { return T(nullptr); } };
+struct Agg;
+struct Str { int n; operator Agg() &&; };
+struct Agg { Str x; int tag; };
+Str::operator Agg() && { return Agg{Str{n + 100}, 7}; }
+struct Agg2;
+struct Str2 { int n; operator Agg2() &; };
+struct Agg2 { Str2 x; int tag; };
+Str2::operator Agg2() & { return Agg2{Str2{n + 100}, 7}; }
+Str2 mk2(int k) { return Str2{k}; }
+struct LL { operator long() const { return 1; } operator long long() const { return 42; } };
+enum E { EA = 42 };
+struct SE { operator int() const { return 1; } operator E() const { return EA; } };
+struct SI { operator E() const { return EA; } operator int() const { return 42; } };
+struct R { int v; operator int() & { return 1; } operator int() && { return 42; } };
+struct RR { int v; operator int() && { return 42; } };
+struct W { R r{0}; RR rr{0}; };
+W mkw() { return W{}; }
+using LLT = long long;
+int main(int argc, char**) {
+    C c;
+    void* vp = c;
+    const char* p = c;
+    if (vp != nullptr || !p || p[0] != 'c') return 50;
+    Str s{3};
+    Agg a(s);
+    if (a.x.n != 3 || a.tag != 0) return 51;
+    Agg b(Str{4});
+    if (b.x.n != 104 || b.tag != 7) return 52;
+    Agg2 h(mk2(3));
+    if (h.x.n != 3 || h.tag != 0) return 53;
+    LL ll;
+    long long x = 0;
+    x = ll;
+    if (x != 42) return 54;
+    SE se;
+    E e = EA;
+    e = se;
+    if (e != EA) return 55;
+    SI si;
+    int y = 0;
+    y = si;
+    if (y != 42) return 56;
+    int v1 = W{}.r;
+    int v2 = mkw().rr;
+    int v3 = (argc > 5 ? R{0} : R{1});
+    if (v1 != 42 || v2 != 42 || v3 != 42) return 57;
+    if ((int)LLT(ll) != 42) return 58;
+    // r3: `?:` of an lvalue and a prvalue class is a prvalue; a comma is
+    // its right operand; an assignment is an lvalue.
+    R ra{0}, rb{1};
+    int v4 = (argc > 5 ? ra : R{1});
+    int v5 = (0, R{0});
+    int v6 = (ra = rb);
+    if (v4 != 42 || v5 != 42 || v6 != 1) return 59;
+    return 42;
+}

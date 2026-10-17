@@ -1,0 +1,85 @@
+// H5 r1 — ONE pick for "which conversion function converts a class
+// object to a scalar": the class's AND its bases' functions, the
+// implicit object's cv and ref-qualifier, the declared destination's
+// identity, a conversion-function template deduced for it, a virtual
+// one dispatched — on every route (copy-init, casts, functional cast,
+// built-in operands, ?:, assignment). Returns 42; check N fails with N.
+// #1966 #1894 #1883 #1540 #1554 #2022 #1841 (type side) + ledger rows.
+struct B1 { operator int() const { return 42; } };
+struct D1 : B1 {};
+
+struct RQ { int v; operator int() && { return v + 1; } operator int() & { return v; } };
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+struct RC { int v; operator int() const & { return v; } operator int() && { return v + 1; } };
+
+struct VB { virtual operator int() const { return 1; } virtual ~VB() {} };
+struct VD : VB { operator int() const override { return 2; } };
+
+struct UL { operator unsigned long() const { return 1; } operator long long() const { return 9; } };
+struct UI { operator unsigned() const { return 1; } operator int() const { return 9; } };
+struct LL { operator long() const { return 1; } operator long long() const { return 9; } };
+
+struct CN { operator int() { return 1; } operator long() const { return 9L; } };
+
+struct QT { template<class T> operator T() const { return T(9); } };
+struct TB { template<class T> operator T() const { return T(9); } };
+struct TD : TB {};
+struct TP { int k = 9; template<class U> operator U*() { return (U*)&k; } };
+
+enum E { EA = 1 };
+struct EI { operator E() const { return EA; } operator int() const { return 9; } };
+
+int main(int argc, char**) {
+    D1 d;
+    if ((int)d != 42) return 50;
+    if (static_cast<int>(d) != 42) return 51;
+    if (d + 1 != 43) return 52;
+    if (!(d == 42 && 42 == d)) return 53;
+
+    RQ m{41};
+    int r1 = mv(m);
+    int r2 = m;
+    int r3 = RQ{41};
+    if (r1 != 42 || r2 != 41 || r3 != 42) return 54;
+    RC c{8};
+    int r4 = c;
+    int r5 = RC{8};
+    if (r4 != 8 || r5 != 9) return 55;
+
+    VD vd;
+    const VB& vb = vd;
+    int x = vb;
+    if (x != 2) return 56;
+    if (static_cast<int>(vb) != 2) return 57;
+
+    UL ul;
+    long long a = ul;
+    UI ui;
+    int b = ui;
+    LL ll;
+    long long e = ll;
+    if (a != 9 || b != 9 || e != 9) return 58;
+
+    const CN cn;
+    if (static_cast<int>(cn) != 9 || int(cn) != 9 || (int)cn != 9) return 59;
+
+    int t = argc > 5 ? 7 : QT{};
+    if (t != 9) return 60;
+    TD td;
+    int u = td;
+    if (u != 9) return 61;
+    TP tp;
+    int* p = tp;
+    if (*p != 9) return 62;
+
+    EI ei;
+    int w = ei;
+    if (w != 9) return 63;
+
+    int y = 0;
+    y = d;
+    if (y != 42) return 64;
+    y += d;
+    if (y != 84) return 65;
+    return 42;
+}

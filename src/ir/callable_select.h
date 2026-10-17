@@ -371,9 +371,13 @@ int ctor_param_score(const Function& ctor, std::size_t param_idx,
 // viable non-const function beats every const one whatever its
 // return type; among the survivors the best SECOND standard
 // conversion wins (`rank`: exact > promotion > conversion >
-// pointer-to-bool; a pointer to another pointer type is no conversion
-// here); still several → `ambiguous`, no `fn`. Conversion-function TEMPLATES are not seen (they own no
-// `Function` until instantiated) — see
+// pointer-to-bool; a pointer to `void*` or to a base is a
+// conversion, to any other pointer type none); then a non-template
+// beats a template; still several → `ambiguous`, no `fn`. The
+// four-argument form asks with an lvalue source and no template
+// specialisations (see `ScalarConversionQuery` for the full one, which
+// `Lowerer::apply_user_conversion` asks); conversion-function
+// TEMPLATES own no `Function` until instantiated — see
 // `class_declares_conversion_template`.
 constexpr int kScalarConvPointerToBool = 1;
 constexpr int kScalarConvConversion = 2;
@@ -383,12 +387,53 @@ struct ScalarConversionPick {
     Function* fn = nullptr;
     int rank = 0;
     bool ambiguous = false;
+    // H5 r1 — `ambiguous` and every tied candidate yields ONE IR type
+    // (`operator long` + `operator long long` at a destination whose
+    // declared spelling the asker could not supply): the tie may be an
+    // artifact of the identity the IR type cannot carry, so it is not a
+    // PROVEN ambiguity. `first` is the tied candidate declared first —
+    // the pre-H5 answer, kept on the accepting side.
+    bool unproven = false;
+    Function* first = nullptr;
+    // H5 r3 — `ambiguous` because a `&`- and a `&&`-qualified function
+    // tie and the source's value category could not be proven: never
+    // resolved by declaration order.
+    bool category_undecided = false;
+};
+// H5 r1 — the full question. `src_category` is the SOURCE expression's
+// value category (1 lvalue, 2 rvalue, 0 unknown — read as an lvalue,
+// the historical preference): a `&`-qualified non-const conversion
+// function is no candidate for an rvalue, a `&&`-qualified one none for
+// an lvalue ([over.match.funcs]/4-5), and between two ref-qualified
+// functions the one whose qualifier matches the category binds better
+// ([over.ics.rank]/3.2.3). `template_specs` are the specialisations of
+// conversion-function TEMPLATES deduced for `dst` ([temp.deduct.conv];
+// the filed ones in `methods` are skipped) — a non-template beats one
+// on an otherwise indistinguishable pair ([over.match.best]/2.4).
+// `not_exact` lists conversion functions whose return type lowers to
+// `dst` exactly but whose DECLARED type is another fundamental type or
+// an enum (`long` vs `long long`, `E` vs `int`): ranked as a
+// conversion, never as exact.
+struct ScalarConversionQuery {
+    const Class* cls = nullptr;
+    TypePtr dst;
+    bool allow_explicit = false;
+    bool src_const = false;
+    int src_category = 0;
+    std::vector<Function*> template_specs;
+    std::vector<const Function*> not_exact;
 };
 int second_standard_conversion_rank(const TypePtr& from, const TypePtr& to);
+ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q);
 ScalarConversionPick pick_scalar_conversion(const Class* cls,
                                             const TypePtr& dst,
                                             bool allow_explicit,
                                             bool src_const);
+// H5 r1 — the conversion functions of `cls` and its bases that name
+// lookup finds ([over.match.conv]/1, [class.member.lookup]): nearest
+// class first, a base's function hidden by a nearer one to the same
+// destination type (`pick_scalar_conversion`'s hiding rule).
+std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls);
 bool class_declares_conversion_template(const Class* cls, int depth = 0);
 // Is `base` a (direct or indirect) base class of `derived`?
 bool class_is_base_of(const Class* base, const Class* derived);

@@ -3067,19 +3067,64 @@ static void builtin_operand_class_conversion(
     if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope) return;
     const Scope* cs = cls->introduced_scope;
     std::vector<const Declaration*> cands;
-    for (const auto& [name, decls] : cs->by_name) {
-        if (name.substr(0, 9) != "operator ") continue;
-        for (const Declaration* d : decls) {
-            if (d && d->kind == DeclKind::Function && d->ast_node) {
-                cands.push_back(d);
+    // H5 r1 — [over.match.conv]/1: the conversion functions of the class
+    // AND its bases that lookup finds — a nearer class's function of the
+    // same name (the same conversion-type-id) hides a base's — each with
+    // the scope its target type is looked up in. The IR side's
+    // `pick_builtin_operand_conversion` walks the same hierarchy
+    // (`conversion_functions_in_hierarchy`), so `d <=> 4` with
+    // `B::operator int` on `D : B` has a type here too (#1841).
+    std::vector<std::pair<const Declaration*, const Scope*>> cand_scope;
+    {
+        std::vector<const Declaration*> tier{cls};
+        std::vector<const Declaration*> visited{cls};
+        std::vector<std::string_view> seen_names;
+        for (int guard = 0; !tier.empty() && guard < 16; ++guard) {
+            std::vector<const Declaration*> next;
+            std::vector<std::string_view> tier_names;
+            for (const Declaration* c : tier) {
+                const Scope* s = c ? c->introduced_scope : nullptr;
+                if (!s) continue;
+                for (const auto& [name, decls] : s->by_name) {
+                    if (name.substr(0, 9) != "operator ") continue;
+                    if (std::find(seen_names.begin(), seen_names.end(), name)
+                        != seen_names.end()) {
+                        continue;
+                    }
+                    tier_names.push_back(name);
+                    for (const Declaration* d : decls) {
+                        if (d && d->kind == DeclKind::Function
+                            && d->ast_node) {
+                            cands.push_back(d);
+                            cand_scope.emplace_back(d, s);
+                        }
+                    }
+                }
+                for (const Declaration* b : c->bases) {
+                    if (!b || std::find(visited.begin(), visited.end(), b)
+                                  != visited.end()) {
+                        continue;
+                    }
+                    visited.push_back(b);
+                    next.push_back(b);
+                }
             }
+            for (std::string_view nm : tier_names) seen_names.push_back(nm);
+            tier = std::move(next);
         }
     }
+    auto scope_of = [&](const Declaration* d) -> const Scope* {
+        for (const auto& [cd, s] : cand_scope) {
+            if (cd == d) return s;
+        }
+        return cs;
+    };
     auto target_of = [&](const Declaration* d) -> const Node* {
         for (const auto& c : d->ast_node->children) {
             if (c && c->kind == NodeKind::OperatorName) {
                 const Node* tgt = conv_target_of_operator_name(*c);
-                return tgt ? builtin_scalar_target(tgt, st, cs, registry)
+                return tgt ? builtin_scalar_target(tgt, st, scope_of(d),
+                                                   registry)
                            : nullptr;
             }
         }
