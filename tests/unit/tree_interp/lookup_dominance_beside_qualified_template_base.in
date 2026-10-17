@@ -1,0 +1,21 @@
+// H6 r2 (review row ba) — a base written as a qualified name through a
+// template-id (`W<int>::V`) got NO slot in Declaration::bases, so the
+// BaseSpec list and `bases` fell out of line, every virtual flag of the
+// class was lost and the virtual X under R was no longer dominated by
+// L::f: a valid program rejected as "found in multiple base classes".
+template<class T> struct W { struct V { int g() { return 0; } }; };
+struct X { int f() { return 1; } };
+struct L : virtual X { int f() { return 42; } };
+struct R : virtual W<int>::V, virtual X {};
+struct D : L, R { int h() { return f(); } };
+// the same with the bases swapped (review row cb)
+struct R2 : virtual X, virtual W<int>::V {};
+struct D2 : L, R2 {};
+int main() {
+    D d;
+    if (d.f() != 42) return 50;
+    if (d.h() != 42) return 51;
+    D2 d2;
+    if (d2.f() != 42) return 52;
+    return 42;
+}

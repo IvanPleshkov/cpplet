@@ -1,0 +1,8 @@
+// #2158 — two instances of ONE class template are two different bases:
+// `nsz` is found in B<char> and in B<long>, different declarations, so
+// the lookup is ambiguous (clang rejects). The base walk deduplicated
+// bases by the PRIMARY's Declaration, visited B<char> only and ran its
+// `nsz` silently (exit 50).
+template<class T> struct B { long nsz() const { return long(sizeof(T)); } };
+struct D : B<char>, B<long> {};
+int main() { D d; return d.nsz() == 8 ? 42 : 50; }

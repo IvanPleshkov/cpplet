@@ -1,0 +1,21 @@
+struct B1 { long acc = 1; long a1 = 10; };
+struct B2 { long acc = 2; long a2 = 20; };
+struct X : B1, B2 { long x = 3; };
+struct D : X {};
+X& getx(D& d) { return d; }
+int main() {
+    D d;
+    if (static_cast<B2&>(static_cast<X&>(d)).acc != 2) return 50;
+    if (static_cast<B1&>(static_cast<X&>(d)).acc != 1) return 51;
+    if (static_cast<B2&>(getx(d)).acc != 2) return 52;
+    if (static_cast<B2&>(getx(d)).a2 != 20) return 53;
+    static_cast<B2&>(static_cast<X&>(d)).acc = 7;
+    if (d.B2::acc != 7 || d.B1::acc != 1) return 54;
+    B2& b = static_cast<B2&>(getx(d));
+    if (b.acc != 7) return 55;
+    X& back = static_cast<X&>(static_cast<B2&>(static_cast<X&>(d)));
+    if (back.x != 3) return 56;
+    const X& cx = d;
+    if (static_cast<const B2&>(static_cast<const X&>(cx)).a2 != 20) return 57;
+    return 42;
+}

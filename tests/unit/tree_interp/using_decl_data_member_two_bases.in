@@ -1,0 +1,25 @@
+// #1849 — a using-declaration names ONE of two bases' same-named data
+// members: the lookup in D stops at D and finds exactly B1::x
+// ([namespace.udecl]/1, [class.member.lookup]/3). The lowering used to
+// re-search the layout by NAME, find both base copies and report the
+// pinned member as ambiguous ("x (1 candidate)").
+struct B1 { int x = 1; };
+struct B2 { int x = 2; };
+struct D : B1, B2 {
+    using B1::x;
+    int g() { return x; }
+    void set(int v) { x = v; }
+};
+struct E : B1, B2 {
+    using B2::x;
+    int g() { return x; }
+};
+int main() {
+    D d;
+    if (d.g() != 1) return 50;
+    d.set(7);
+    if (d.B1::x != 7 || d.B2::x != 2) return 51;
+    E e;
+    if (e.g() != 2) return 52;
+    return 42;
+}

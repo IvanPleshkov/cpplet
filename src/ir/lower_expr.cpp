@@ -640,6 +640,35 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                            != target_type->ref_is_rvalue) {
                     ref->type = target_type;
                 }
+                // #2157 — a base / derived reference cast over an operand
+                // that is ALREADY a reference-valued rvalue (the inner
+                // cast of `static_cast<B2&>(static_cast<X&>(d))`, a call
+                // returning `X&`) passed through `bind_ref` unchanged and
+                // kept the OPERAND's class: the member access on it then
+                // looked `acc` up in `X` (both bases declare it) instead
+                // of in `B2`. The result of the cast is an lvalue of the
+                // TARGET class ([expr.static.cast]/2) — the type the
+                // named-lvalue arm (`AddrOf`, stamped `ref_type`) already
+                // gives it — so restamp when the two classes are related
+                // by one unambiguous derivation path.
+                if (ref && ref->type
+                    && ref->type->kind == TypeKind::Reference
+                    && ref->type->pointee && target_type->pointee
+                    && ref->type->pointee != target_type->pointee
+                    && ref->type->pointee->kind == TypeKind::Struct
+                    && target_type->pointee->kind == TypeKind::Struct
+                    && ref->type->pointee->class_def
+                    && target_type->pointee->class_def) {
+                    Class* from = ref->type->pointee->class_def;
+                    Class* to = target_type->pointee->class_def;
+                    std::vector<std::size_t> path;
+                    bool ambig = false;
+                    if (path_to_subobject(from, to, path, ambig)
+                        || (!ambig
+                            && path_to_subobject(to, from, path, ambig))) {
+                        ref->type = target_type;
+                    }
+                }
                 return ref;
             }
             IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
@@ -2917,7 +2946,8 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
                 && d->owning_scope->kind == ScopeKind::Class) {
                 std::vector<std::size_t> path;
                 bool ambiguous = false;
-                if (find_field(current_class_, n.text, path, ambiguous)) {
+                if (find_field(current_class_, n.text, path, ambiguous,
+                               d)) {
                     return synthesize_this_field_access(n, path);
                 }
             }

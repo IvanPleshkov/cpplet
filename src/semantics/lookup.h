@@ -94,10 +94,16 @@ void class_own_member_set(const Scope* class_scope, std::string_view name,
 //
 // A class's OWN members hide inherited ones, so this is a fallback:
 // call it only after `class_scope->find_direct(name)` has missed.
+//
+// `undecided` (H6 r2), when given, is set when the walk met a base it
+// cannot read (a null `bases` slot, a spec list out of line with
+// `bases`): an `ambiguous` verdict is then NOT proven — a reader may
+// give up on it but must not diagnose it.
 void collect_class_base_members(const Declaration* cls,
                                 std::string_view name,
                                 std::vector<Declaration*>& out,
-                                bool& ambiguous);
+                                bool& ambiguous,
+                                bool* undecided = nullptr);
 
 // #2127 — the Class scopes of EVERY registered instance of the class
 // template `base` among `derived`'s direct bases (`struct D : TB<int>`

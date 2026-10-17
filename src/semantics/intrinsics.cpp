@@ -770,6 +770,12 @@ void collect_bases(const Declaration* d, int depth,
                    std::vector<const Declaration*>& out) {
     if (!d || depth > 16) return;
     for (const Declaration* base : d->bases) {
+        // H6 r3 — a null slot is an UNKNOWN base (scope_builder keeps
+        // one slot per BaseSpec, so `W<int>::V, W<long>::V` is two
+        // nulls). Listing it would make two unknowns read as the same
+        // base twice in the 3.5 check below; it is skipped, the
+        // permissive answer the trait gives any class it cannot see.
+        if (!base) continue;
         out.push_back(base);
         collect_bases(base, depth + 1, out);
     }

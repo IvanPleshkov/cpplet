@@ -8781,6 +8781,17 @@ void resolve_member_call(SymbolTable& st,
             for (const auto& c : n.children) {
                 if (c && c->kind == NodeKind::NameRef) {
                     class_path.push_back(c->text);
+                } else if (c) {
+                    // H6 residue (a) — a component that is not a plain
+                    // name (`W<int>::In`'s TemplateId) cannot be walked
+                    // by name. Dropping it looked the LEAF up alone,
+                    // from the call site: `W<int>::In i; i.g()` pinned
+                    // a namespace-scope `::In::g` ([basic.lookup.qual]
+                    // looks `In` up in `W<int>`, never outside it).
+                    // Leave the receiver unresolved instead; the IR
+                    // types it through the instance.
+                    class_path.clear();
+                    return;
                 }
             }
         }

@@ -3003,14 +3003,91 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
 // indices key into the base/vbase slot's own nv_fields layout
 // (subobj mode — vbases of the recursive class are skipped, so
 // diamonds resolve to the single most-derived vbase copy).
+//
+// [class.member.lookup]/6 on the layout (H6): a hit inside a VIRTUAL
+// base subobject V (complete mode keeps every vbase at the top level,
+// so that is a hit whose first slot is a vbase slot) is DOMINATED by a
+// hit in a class that has V as a virtual base — `D : L, R` over `L :
+// virtual V { int x; }`, `R : virtual V`, `V { int x; }` names L::x
+// (#1790). And when name lookup already pinned the member (`want`, a
+// using-declaration's target among them — `using B1::x;` over `B1, B2`
+// both declaring `x`, #1849), only the subobjects of the class that
+// declares it are the member's: the walk here is by NAME and would
+// otherwise also find the hidden twin. Two hits left are two
+// subobjects of one member ([expr.ref]): ambiguous, as before.
 bool Lowerer::find_field(Class* cls, std::string_view name,
                 std::vector<std::size_t>& out_path,
-                bool& out_ambiguous) {
+                bool& out_ambiguous, const Declaration* want) {
     out_ambiguous = false;
     out_path.clear();
     std::vector<std::vector<std::size_t>> hits;
-    find_field_collect(cls, name, /*mode=*/Mode::Complete, {}, hits);
+    std::vector<Class*> hit_classes;
+    find_field_collect(cls, name, /*mode=*/Mode::Complete, {}, hits,
+                       &hit_classes);
     if (hits.empty()) return false;
+    if (hits.size() > 1 && hit_classes.size() == hits.size()) {
+        auto anchor_of = [&](std::size_t h) -> Class* {
+            if (hits[h].empty() || !is_vbase_slot(cls, hits[h][0])) {
+                return nullptr;
+            }
+            return cls->field_origin[hits[h][0]];
+        };
+        std::vector<bool> drop(hits.size(), false);
+        for (std::size_t h = 0; h < hits.size(); ++h) {
+            Class* v = anchor_of(h);
+            if (!v) continue;
+            for (std::size_t g = 0; g < hits.size(); ++g) {
+                if (g == h || !hit_classes[g] || anchor_of(g) == v) continue;
+                const auto& vs = hit_classes[g]->virtual_subobjects;
+                if (std::find(vs.begin(), vs.end(), v) != vs.end()) {
+                    drop[h] = true;
+                    break;
+                }
+            }
+        }
+        // Only a member the class's OWN scope holds — a
+        // using-declaration re-registers its target there — is a
+        // lookup that stopped in `cls` and so names one member by
+        // construction ([class.member.lookup]/3). A pin that reached
+        // a base member some other way is not trusted to pick among
+        // the subobjects: in a body instantiated for the wrong owner
+        // it names one of two equally-found members (#2127's
+        // `_deeper` shape must stay loud).
+        const Node* want_owner = nullptr;
+        const Scope* own_scope =
+            cls->ast_back ? st_.scope_for(cls->ast_back) : nullptr;
+        const auto* own_bucket =
+            own_scope ? own_scope->find_direct(name) : nullptr;
+        if (want && own_bucket
+            && std::find(own_bucket->begin(), own_bucket->end(), want)
+                   != own_bucket->end()
+            && want->owning_scope && want->owning_scope != own_scope
+            && want->owning_scope->owning_decl) {
+            want_owner = want->owning_scope->owning_decl->ast_node;
+        }
+        if (want_owner) {
+            bool any_owner = false;
+            for (std::size_t h = 0; h < hits.size(); ++h) {
+                if (!drop[h] && hit_classes[h]
+                    && hit_classes[h]->ast_back == want_owner) {
+                    any_owner = true;
+                }
+            }
+            if (any_owner) {
+                for (std::size_t h = 0; h < hits.size(); ++h) {
+                    if (!hit_classes[h]
+                        || hit_classes[h]->ast_back != want_owner) {
+                        drop[h] = true;
+                    }
+                }
+            }
+        }
+        std::vector<std::vector<std::size_t>> kept;
+        for (std::size_t h = 0; h < hits.size(); ++h) {
+            if (!drop[h]) kept.push_back(std::move(hits[h]));
+        }
+        hits = std::move(kept);
+    }
     if (hits.size() > 1) { out_ambiguous = true; return false; }
     out_path = std::move(hits.front());
     return true;
@@ -3058,7 +3135,8 @@ void Lowerer::path_to_subobject_collect(Class* cls, Class* target, Lowerer::Mode
 void Lowerer::find_field_collect(Class* cls, std::string_view name,
                         Lowerer::Mode mode,
                         std::vector<std::size_t> path_so_far,
-                        std::vector<std::vector<std::size_t>>& hits) {
+                        std::vector<std::vector<std::size_t>>& hits,
+                        std::vector<Class*>* hit_classes) {
     if (!cls) return;
     // We always traverse `cls->fields` (complete layout) — that's
     // also the storage shape `default_subobject_value` builds, so
@@ -3075,6 +3153,7 @@ void Lowerer::find_field_collect(Class* cls, std::string_view name,
             auto p = path_so_far;
             p.push_back(i);
             hits.push_back(std::move(p));
+            if (hit_classes) hit_classes->push_back(cls);
         }
     }
     if (hits.size() > hits_at_entry) return;
@@ -3090,7 +3169,8 @@ void Lowerer::find_field_collect(Class* cls, std::string_view name,
         if (!sub) continue;
         auto p = path_so_far;
         p.push_back(i);
-        find_field_collect(sub, name, Mode::Subobj, std::move(p), hits);
+        find_field_collect(sub, name, Mode::Subobj, std::move(p), hits,
+                           hit_classes);
     }
 }
 

@@ -2793,7 +2793,7 @@ private:
     // indices key into the base/vbase slot's own nv_fields layout
     // (subobj mode — vbases of the recursive class are skipped, so
     // diamonds resolve to the single most-derived vbase copy).
-    bool find_field(Class* cls, std::string_view name, std::vector<std::size_t>& out_path, bool& out_ambiguous);
+    bool find_field(Class* cls, std::string_view name, std::vector<std::size_t>& out_path, bool& out_ambiguous, const Declaration* want = nullptr);
 
     enum class Mode { Complete, Subobj };
 
@@ -2806,7 +2806,7 @@ private:
 
     void path_to_subobject_collect(Class* cls, Class* target, Mode mode, std::vector<std::size_t> path_so_far, std::vector<std::vector<std::size_t>>& hits);
 
-    void find_field_collect(Class* cls, std::string_view name, Mode mode, std::vector<std::size_t> path_so_far, std::vector<std::vector<std::size_t>>& hits);
+    void find_field_collect(Class* cls, std::string_view name, Mode mode, std::vector<std::size_t> path_so_far, std::vector<std::vector<std::size_t>>& hits, std::vector<Class*>* hit_classes = nullptr);
 
     // #627 — `Qual::member` against a receiver of class `recv_cls`
     // (`d.B1::x`, or the implicit-`this` spelling `B1::x` inside a

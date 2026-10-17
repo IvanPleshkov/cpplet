@@ -1,0 +1,15 @@
+// H6 r2 (review row ce) — the dependent twin of
+// lookup_dominance_beside_qualified_template_base: the base list
+// `W<T>::V, virtual X` of an INSTANTIATED class template keeps one slot
+// per BaseSpec, so X stays virtual and L::f dominates X::f.
+template<class T> struct W { struct V { int g() { return 0; } }; };
+struct X { int f() { return 1; } };
+struct L : virtual X { int f() { return 42; } };
+template<class T> struct R : W<T>::V, virtual X {};
+struct D : L, R<int> { int h() { return f(); } };
+int main() {
+    D d;
+    if (d.f() != 42) return 50;
+    if (d.h() != 42) return 51;
+    return 42;
+}

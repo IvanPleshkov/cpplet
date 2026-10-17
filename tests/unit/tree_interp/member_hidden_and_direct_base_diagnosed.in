@@ -1,0 +1,9 @@
+// [class.member.lookup]/6 — `L : A` hides A::x with its own x, but D
+// also has a DIRECT non-virtual A base: that A subobject is not a base
+// subobject of L, so the merge of {L::x} and {A::x} is ambiguous
+// (clang rejects). Dominance must not swallow it: only a set reached
+// through a SHARED (virtual) subobject is dominated.
+struct A { int x = 1; };
+struct L : A { int x = 42; };
+struct D : L, A { int g() { return x; } };
+int main() { D d; return d.g(); }

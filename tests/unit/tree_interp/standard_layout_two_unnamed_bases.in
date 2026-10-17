@@ -1,0 +1,14 @@
+// H6 r3 (review row gp) — scope_builder keeps one `bases` slot per
+// BaseSpec, so two bases it cannot name (`W<int>::V`, `W<long>::V`) are
+// two null slots. The [class.prop]/3.5 "same base twice" check of
+// `class_is_standard_layout` compared them as equal (nullptr ==
+// nullptr) and answered false for a standard-layout class.
+#include <type_traits>
+template<class T> struct W { struct V {}; };
+struct D : W<int>::V, W<long>::V { int y; };
+struct E : W<int>::V { int y; };
+int main() {
+    if (!std::is_standard_layout<D>::value) return 50;
+    if (!std::is_standard_layout<E>::value) return 51;
+    return 42;
+}

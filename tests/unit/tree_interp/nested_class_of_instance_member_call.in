@@ -1,0 +1,23 @@
+// H6 residue (a) — the receiver type `W<int>::In` names the nested
+// class of an INSTANCE. The member-call resolver collected the name
+// path by plain-name components only, dropped the `W<int>` TemplateId
+// and looked the leaf `In` up from the call site, where a
+// namespace-scope `struct In` answered: `i.g()` ran `::In::g`
+// ([basic.lookup.qual] looks `In` up in `W<int>` only).
+struct In { int g() { return 50; } int v = 50; };
+template<class T> struct W {
+    struct In { int g() { return 42; } T v = 41; };
+};
+namespace ns { struct In { int g() { return 51; } }; }
+int main() {
+    W<int>::In i;
+    if (i.g() != 42) return 52;
+    if (i.v != 41) return 53;
+    W<long>::In* p = new W<long>::In;
+    int r = p->g();
+    delete p;
+    if (r != 42) return 54;
+    ::In o;
+    if (o.g() != 50) return 55;
+    return 42;
+}

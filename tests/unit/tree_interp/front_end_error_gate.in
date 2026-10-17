@@ -14,8 +14,14 @@
 
 struct W { int w; };
 
-struct A { int x; };
-struct B { int x; };
+// A genuine diamond (one `x`, two `X` subobjects): a VALID lookup set
+// ([class.member.lookup]/6.4) whose object conversion is ambiguous —
+// the IR member picker's verdict, not a front-end one. (Two DIFFERENT
+// `x`s in A and B would be an invalid lookup set, which the front end
+// diagnoses itself since H6.)
+struct X { int x; };
+struct A : X {};
+struct B : X {};
 struct D : A, B {};
 
 int main() {

@@ -1,0 +1,9 @@
+// #1848 — [class.member.lookup]/6: `f` reaches D from two bases as two
+// different declaration sets, so the lookup is ambiguous BEFORE
+// overload resolution (clang: "member 'f' found in multiple base
+// classes of different types"). The member-call path used to merge both
+// bases' `f` and let arity pick B1::f.
+struct B1 { int f() { return 1; } };
+struct B2 { int f(int) { return 2; } };
+struct D : B1, B2 {};
+int main() { D d; return d.f(); }

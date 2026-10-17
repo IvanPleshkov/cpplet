@@ -955,9 +955,20 @@ bool is_covariant_return(TypePtr base_ret, TypePtr derived_ret) {
 // name, take the same param-type sequence (excluding the
 // implicit `this`, which is `Base*` vs `Derived*`), and have
 // return types that are either identical or COVARIANT (#759).
-// `const` qualifiers are still ignored — the IR carries no cv bit.
+// [class.virtual]/2 also requires the SAME cv-qualification and
+// ref-qualifier of the implicit object parameter (H6 residue (b)):
+// `virtual g()` and `virtual g() const` are two slots, and a derived
+// `g()` overrides only the first — before, it took the first slot
+// whose name and parameters matched, so with both overridden the
+// const one replaced the non-const slot and `d.g()` / `cb.g()` ran the
+// wrong body.
 bool Lowerer::matches_override(Function* base, Function* derived) {
     if (!base || !derived) return false;
+    if (!base->is_destructor
+        && (base->is_const_method != derived->is_const_method
+            || base->ref_qualifier != derived->ref_qualifier)) {
+        return false;
+    }
     // Destructors override across differing names — `~Base` and
     // `~Derived` are spelled per the owning class but represent
     // the same override slot per [class.virtual].

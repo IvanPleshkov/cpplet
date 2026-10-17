@@ -1,3 +1,2 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "compound-assign: child didn't lower" (at 10:9)
-  #0 operator<int> (owner=DT<long int>) called from 16:17
-  #1 main called from <entry>
+cpplet: cps-interp: expression kind not yet supported: Placeholder "method not found" (at 16:17)
+  #0 main called from <entry>

@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/lookup.h"
 #include "semantics/object_class.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -79,6 +80,42 @@ struct Checker {
         return cls;
     }
 
+    // H6 (#1848, #2158) — [class.member.lookup]/6 for a member ACCESS
+    // `obj.f` / `p->f`: the receiver class declares nothing of that name
+    // and its bases' lookup set is INVALID (two different declaration
+    // sets that neither dominates — `D : B1, B2` with `B1::f()` and
+    // `B2::f(int)`, or `D : B<char>, B<long>`), so the program is
+    // ill-formed before overload resolution. The verdict is the ONE
+    // member-lookup model's (lookup.cpp `collect_from_bases`); before,
+    // the member-call path merged both bases' `f` and let arity pick.
+    // One-sided: a receiver class that is a template pattern (or a
+    // body inside one) is not judged — a dependent base may still
+    // supply or hide the name per instance.
+    bool report_ambiguous_member(const Node& obj, const Node& member,
+                                 Scope* s, bool arrow) const {
+        if (s && scope_inside_template(s)) return false;
+        const Declaration* cls = ::object_class(st, obj, s, arrow);
+        if (!cls || cls->is_template || cls->bases.empty()) return false;
+        if (!cls->introduced_scope
+            || scope_inside_template(cls->introduced_scope)) {
+            return false;
+        }
+        if (cls->name == member.text) return false;
+        if (const auto* own = cls->introduced_scope->find_direct(member.text)) {
+            if (!own->empty()) return false;
+        }
+        std::vector<Declaration*> found;
+        bool ambiguous = false;
+        bool undecided = false;   // H6 r2 — an unknown base: not proven
+        collect_class_base_members(cls, member.text, found, ambiguous,
+                                   &undecided);
+        if (!ambiguous || undecided || found.size() < 2) return false;
+        diag.error(loc_of(member), "member '" + std::string(member.text)
+                                       + "' found in multiple base classes"
+                                         " of different types");
+        return true;
+    }
+
     void check(const Node& access, Scope* s) const {
         const bool arrow = access.punct_id == PunctuatorId::Arrow;
         if (!arrow && access.punct_id != PunctuatorId::Dot) return;
@@ -87,6 +124,7 @@ struct Checker {
         if (!obj || !member) return;
         if (member->kind != NodeKind::NameRef || member->text.empty()) return;
 
+        if (report_ambiguous_member(*obj, *member, s, arrow)) return;
         const Declaration* cls = access_checkable_class(*obj, s, arrow);
         if (!cls) return;
         const auto* found = cls->introduced_scope->find_direct(member->text);

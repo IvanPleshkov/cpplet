@@ -1,0 +1,45 @@
+// [class.member.lookup]/6 — the lookup set of a name in a class with
+// several bases is the MERGE of the bases' sets, where a set whose
+// subobjects are all base-class subobjects of the other's is DOMINATED
+// (#1790). Each check below is a valid program (clang: 42); before the
+// merge model the class walk unioned by name and reported the
+// virtual-base member beside the hiding one ("x (2 candidates)").
+struct V { int x = 1; int f() { return 1; } };
+struct L : virtual V { int x = 42; int f() { return 42; } };
+struct R : virtual V {};
+struct D : L, R { int g() { return x; } int h() { return f(); } };
+// the dominating set second in base order
+struct D2 : R, L { int g() { return x; } };
+// the hiding class two levels below the virtual edge
+struct W : virtual V {};
+struct L3 : W { int f() { return 42; } };
+struct D3 : L3, R {};
+// a member of a virtual base reached along two paths is ONE subobject
+struct S : virtual V {};
+struct D4 : S, R { int g() { return x + f(); } };
+// a static member / enumerator / type reached along two NON-virtual
+// paths is not ambiguous ([class.member.lookup]/6.4, note)
+struct A { static int s; enum E { k = 40 }; using T = int; static int sf() { return 1; } };
+int A::s = 1;
+struct P : A {}; struct Q : A {};
+struct D5 : P, Q { int g() { T t = k; return t + s + sf(); } };
+int main() {
+    D d;
+    if (d.g() != 42) return 50;
+    if (d.x != 42) return 51;
+    if (d.h() != 42) return 52;
+    if (d.f() != 42) return 53;
+    D2 d2;
+    if (d2.g() != 42) return 54;
+    if (d2.x != 42) return 55;
+    D3 d3;
+    D3* p3 = &d3;
+    if (p3->f() != 42) return 56;
+    D4 d4;
+    if (d4.g() != 2) return 57;
+    if (d4.x != 1) return 58;
+    D5 d5;
+    if (d5.g() != 42) return 59;
+    if (D5::k != 40 || D5::s + D5::sf() != 2) return 60;
+    return 42;
+}

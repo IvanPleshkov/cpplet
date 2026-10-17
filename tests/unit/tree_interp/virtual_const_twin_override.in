@@ -1,0 +1,42 @@
+// H6 residue (b) — [class.virtual]/2: an override must have the SAME
+// cv-qualification (and ref-qualifier) as the virtual it overrides.
+// `virtual g()` and `virtual g() const` are two vtable slots; the
+// override matcher ignored the implicit object parameter's const and
+// put a derived `g()` / `g() const` into whichever slot came first.
+struct B {
+    virtual int g() { return 1; }
+    virtual int g() const { return 2; }
+    virtual ~B() {}
+};
+// only the non-const twin overridden
+struct D1 : B { int g() override { return 3; } };
+// both overridden, const one declared first
+struct D2 : B {
+    int g() const override { return 4; }
+    int g() override { return 3; }
+};
+struct R {
+    virtual int h() & { return 1; }
+    virtual int h() && { return 2; }
+    virtual ~R() {}
+};
+struct DR : R { int h() && override { return 5; } };
+int main() {
+    D1 d1;
+    const B& cb1 = d1;
+    B& b1 = d1;
+    if (cb1.g() != 2) return 50;
+    if (b1.g() != 3) return 51;
+    D2 d2;
+    const D2& cd2 = d2;
+    const B& cb2 = d2;
+    B& b2 = d2;
+    if (d2.g() != 3) return 52;
+    if (cd2.g() != 4) return 53;
+    if (cb2.g() != 4) return 54;
+    if (b2.g() != 3) return 55;
+    DR dr;
+    R& rr = dr;
+    if (rr.h() != 1) return 56;
+    return 42;
+}

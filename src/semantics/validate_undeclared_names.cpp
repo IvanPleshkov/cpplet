@@ -74,18 +74,12 @@ struct Checker {
     //     plain, non-template class;
     //   - every candidate a data member or a member function, from at
     //     least two distinct classes;
-    //   - no candidate's class is a base of another's: that is the
-    //     dominance shape of [class.member.lookup]/6 (a virtual base's
-    //     member hidden by a derived one along every path, #1790),
-    //     which the walk does not model yet, so it stays silent.
-    static bool derives_from(const Declaration* d, const Declaration* b,
-                             int depth = 0) {
-        if (!d || depth > 64) return false;
-        for (const Declaration* x : d->bases) {
-            if (x == b || derives_from(x, b, depth + 1)) return true;
-        }
-        return false;
-    }
+    //   - (H6) the dominance shape of [class.member.lookup]/6 — a
+    //     virtual base's member hidden by a derived one along every
+    //     path, #1790 — is modelled by the walk now: a dominated set
+    //     never reaches the verdict, so a candidate class that is a
+    //     base of another's needs no guard (`D : L, A` with `L : A`
+    //     hiding `A::x` IS ambiguous: two A subobjects).
 
     static const Declaration* member_owner(const Declaration* d) {
         if (!d || !d->owning_scope) return nullptr;
@@ -131,10 +125,19 @@ struct Checker {
             if (!seen) owners.push_back(o);
         }
         if (owners.size() < 2) return;
-        for (const Declaration* a : owners) {
-            for (const Declaration* b : owners) {
-                if (a != b && derives_from(a, b)) return;
+        // H6 r2 — the verdict must be PROVEN: a class on the chain
+        // whose base walk met an unknown base (a null `bases` slot —
+        // `W<int>::V`, a decltype base) is undecided, and stays silent.
+        for (const Scope* c = s; c; c = c->parent) {
+            if (!scope_pred::is_class(c) || !c->owning_decl
+                || c->owning_decl->bases.empty()) {
+                continue;
             }
+            std::vector<Declaration*> probe;
+            bool amb = false, undecided = false;
+            collect_class_base_members(c->owning_decl, n.text, probe, amb,
+                                       &undecided);
+            if (undecided) return;
         }
         diag.error(loc_of(n), "member '" + std::string(n.text)
                                   + "' found in multiple base classes"

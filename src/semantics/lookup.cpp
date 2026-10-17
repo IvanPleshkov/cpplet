@@ -675,7 +675,7 @@ void collect_from_bases(const Declaration* cls,
                         std::string_view name,
                         std::vector<Declaration*>& out,
                         std::unordered_set<const Declaration*>& seen,
-                        bool& ambiguous);
+                        bool& ambiguous, bool* undecided = nullptr);
 // A class body that is a pattern of `primary`'s template: the
 // primary's own body, or the body of one of its explicit / partial
 // specialisations (scope_builder gives a specialisation's class scope
@@ -930,150 +930,302 @@ void append_class_own_entries(const Scope* s, const Declaration* owner,
     }
 }
 
-// Walk the (transitive) public bases of a Class scope's `owning_decl`,
-// collecting any direct hits for `name` from each base's class scope.
-// `out` is appended in declaration order. `seen` guards against
-// revisiting a class through a diamond — a virtual base reached twice
-// contributes the same Declarations both times and we'd double-count
-// without it. Sets `ambiguous` when two different base paths produce
-// distinct Declarations for the same name (the standard's
-// [class.member.lookup] ambiguity rule, narrowed to non-static names
-// here since static / type-name members would unify across paths).
+// [class.member.lookup]/3-7 — THE member-name lookup in a class's
+// bases, the one model every class walk asks (walk_chain's class arm,
+// the qualified step `D::x`, overload.cpp's member-call resolver and
+// the remaining `collect_class_base_members` readers).
+//
+// The standard's lookup set S(f, C) is a DECLARATION set plus a
+// SUBOBJECT set. If C declares f, S is C's own declarations (a
+// using-declaration contributes the members it designates) with the
+// one subobject C; otherwise S is the MERGE of S(f, Bi) over C's
+// direct bases, in order: a set whose subobjects are all base-class
+// subobjects of the accumulated set's adds nothing (DOMINANCE, /6.1),
+// the reverse replaces the accumulator (/6.2), different declaration
+// sets make the merge INVALID (ambiguous, /6.3), and equal ones union
+// their subobjects (/6.4 — so a static member, a type or an enumerator
+// reached along two paths is NOT ambiguous, [class.member.lookup]/9
+// note).
+//
+// A subobject is identified the way [class.mi] lays them out: a
+// non-virtual chain from the complete class is its path of base
+// indices; anything below a VIRTUAL edge is anchored at that virtual
+// base's class (one shared subobject), plus its non-virtual path below
+// it. X is a base-class subobject of Y when both share an anchor and
+// Y's path is a prefix of X's, or when X sits below a virtual base V
+// and Y's class has V as a virtual base.
+//
+// Each base contributes through ITS OWN BaseSpec: two instances of one
+// class template (`D : B<char>, B<long>`) are two bases, where the old
+// `seen` guard keyed on the PRIMARY's Declaration visited only the
+// first (#2158). `out` receives the result's declarations (appended,
+// deduplicated); `ambiguous` is set for an invalid set. `seen` is no
+// longer used for pruning (a virtual base reached twice is the SAME
+// subobject by the identity above, which is what it approximated).
+//
+// What is NOT decided here: a non-static member found in two
+// subobjects of the SAME class (a non-virtual diamond) is a VALID
+// lookup set ([class.member.lookup]/6.4); the error is the ambiguous
+// object conversion of [expr.ref], which the IR's member lookup counts
+// subobjects for (#528 [P5c]).
+namespace member_lookup {
+
+struct SubobjectId {
+    const Declaration* anchor = nullptr;  // null = the complete class
+    std::vector<std::uint32_t> path;      // base indices below the anchor
+    const Declaration* cls = nullptr;     // the subobject's class
+};
+
+struct BaseEdge {
+    Declaration* base = nullptr;          // as recorded in `bases`
+    Scope* scope = nullptr;               // the scope its members live in
+    const Declaration* cls = nullptr;     // the class that scope is
+    bool primary_scope = false;           // an UNINSTANTIATED primary body
+    bool is_virtual = false;
+};
+
+struct LookupSet {
+    std::vector<Declaration*> decls;
+    std::vector<SubobjectId> subobjects;
+    bool invalid = false;
+    // H6 r2 — some base below was UNKNOWN (a null `bases` slot: a base
+    // scope_builder could not name or resolve; or a spec list that does
+    // not line up with `bases`). Its members may hide, dominate or
+    // join the set, so an invalid verdict is not provable: readers that
+    // only give up keep doing so, but no diagnostic may be built on it.
+    bool undecided = false;
+    bool empty() const { return subobjects.empty(); }
+};
+
+// C's direct bases, each through its own BaseSpec when the spec list
+// lines up with `bases` (scope_builder pushes one slot per named spec).
+// False when the BaseSpec list does not line up with `bases` (the
+// virtual flags and per-spec instances are then unknown).
+bool direct_bases(const Declaration* cls, std::vector<BaseEdge>& out) {
+    if (!cls) return true;
+    std::vector<const Node*> specs;
+    base_specs_of(cls, specs);
+    const bool aligned = specs.size() == cls->bases.size();
+    for (std::size_t i = 0; i < cls->bases.size(); ++i) {
+        Declaration* base = cls->bases[i];
+        BaseEdge e;
+        e.base = base;
+        if (base) {
+            e.scope = base->introduced_scope;
+            e.cls = base;
+            if (aligned && specs[i]) {
+                e.is_virtual = specs[i]->int_value == 1;
+            }
+            // A class-template base (`struct TD : TBase<int>`) is
+            // recorded as the PRIMARY template's Declaration
+            // (scope_builder's CB-211 base lambda), whose
+            // `introduced_scope` is the TemplateParams wrapper. Once
+            // the instance exists, its members are substituted and
+            // every DeclKind is safe to inherit (#572); before, the
+            // primary's body is read for FUNCTIONS only (#543 — a
+            // data member's dependent initialiser would Placeholder,
+            // tree_interp/static_member_from_template_base).
+            if (e.scope && scope_pred::is_template_params(e.scope)) {
+                Scope* inst = nullptr;
+                if (aligned && specs[i]) {
+                    inst = base_spec_instance_scope(*specs[i], base);
+                }
+                if (!inst) inst = instantiated_base_scope(cls, base);
+                if (inst) {
+                    e.scope = inst;
+                } else if (Scope* body =
+                               scope_pred::class_body_of_template_params(
+                                   e.scope)) {
+                    e.scope = body;
+                    e.primary_scope = true;
+                } else {
+                    e.scope = nullptr;
+                }
+            }
+            if (e.scope && e.scope->owning_decl) e.cls = e.scope->owning_decl;
+        }
+        out.push_back(e);
+    }
+    return aligned;
+}
+
+bool has_virtual_base(const Declaration* cls, const Declaration* v,
+                      int depth) {
+    if (!cls || depth > 64) return false;
+    std::vector<BaseEdge> edges;
+    direct_bases(cls, edges);
+    for (const BaseEdge& e : edges) {
+        if (!e.cls) continue;
+        if (e.is_virtual && e.cls == v) return true;
+        if (has_virtual_base(e.cls, v, depth + 1)) return true;
+    }
+    return false;
+}
+
+// Is X a base-class subobject of (or the same subobject as) Y?
+bool is_base_subobject_of(const SubobjectId& x, const SubobjectId& y) {
+    if (x.anchor == y.anchor && y.path.size() <= x.path.size()
+        && std::equal(y.path.begin(), y.path.end(), x.path.begin())) {
+        return true;
+    }
+    return x.anchor && has_virtual_base(y.cls, x.anchor, 0);
+}
+
+bool all_based_in(const std::vector<SubobjectId>& xs,
+                  const std::vector<SubobjectId>& ys) {
+    for (const SubobjectId& x : xs) {
+        bool found = false;
+        for (const SubobjectId& y : ys) {
+            if (is_base_subobject_of(x, y)) { found = true; break; }
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
+bool same_decls(const std::vector<Declaration*>& a,
+                const std::vector<Declaration*>& b) {
+    if (a.size() != b.size()) return false;
+    for (Declaration* d : a) {
+        if (std::find(b.begin(), b.end(), d) == b.end()) return false;
+    }
+    return true;
+}
+
+void append_unique(std::vector<Declaration*>& to,
+                   const std::vector<Declaration*>& from) {
+    for (Declaration* d : from) {
+        if (std::find(to.begin(), to.end(), d) == to.end()) to.push_back(d);
+    }
+}
+
+// [class.member.lookup]/6.
+void merge(LookupSet& s, LookupSet&& si) {
+    const bool undecided = s.undecided || si.undecided;
+    if (si.empty()) { s.undecided = undecided; return; }
+    if (s.empty()) { s = std::move(si); s.undecided = undecided; return; }
+    if (all_based_in(si.subobjects, s.subobjects)) {
+        s.undecided = undecided;
+        return;
+    }
+    if (all_based_in(s.subobjects, si.subobjects)) {
+        s = std::move(si);
+        s.undecided = undecided;
+        return;
+    }
+    if (s.invalid || si.invalid || !same_decls(s.decls, si.decls)) {
+        s.invalid = true;
+        append_unique(s.decls, si.decls);
+    }
+    for (SubobjectId& o : si.subobjects) s.subobjects.push_back(std::move(o));
+    s.undecided = undecided;
+}
+
+LookupSet lookup_in_bases(const Declaration* cls, std::string_view name,
+                          const SubobjectId& self, int depth);
+
+// S(f, C) for a base subobject `self` of class `e.cls`.
+LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
+                         const SubobjectId& self, int depth) {
+    LookupSet s;
+    // Whether the base declares `name` itself (#1757): read before any
+    // filter — a data member of a class-template PRIMARY is not
+    // contributed but still hides; a ctor / dtor entry is not a name;
+    // the injected-class-name is ([class.pre]/2) and is not in
+    // `by_name`, so the base's own name counts.
+    bool declares = e.base && e.base->name == name;
+    if (e.scope) {
+        if (const auto* hit = e.scope->find_direct(name)) {
+            for (const Declaration* d : *hit) {
+                if (d && !is_invisible_dtor_entry(d)
+                    && !is_inherited_invisible_ctor_entry(d)) {
+                    declares = true;
+                    break;
+                }
+            }
+            // The base's own set by the ONE rule (w10,
+            // append_class_own_entries: own declarations ahead of the
+            // using-introduced functions, each entry as the entity it
+            // denotes); the owner is the class whose scope this is —
+            // the instance once it exists.
+            std::vector<Declaration*> denoted;
+            const Declaration* owner =
+                e.scope->owning_decl ? e.scope->owning_decl : e.base;
+            if (e.primary_scope) {
+                std::vector<Declaration*> fns;
+                for (Declaration* d : *hit) {
+                    if (d && d->kind == DeclKind::Function) fns.push_back(d);
+                }
+                append_class_own_entries(e.scope, owner, fns, denoted);
+            } else {
+                append_class_own_entries(e.scope, owner, *hit, denoted);
+            }
+            for (Declaration* d : denoted) {
+                // #1192 — a base's constructors are not inherited names.
+                if (is_inherited_invisible_ctor_entry(d)) continue;
+                if (std::find(s.decls.begin(), s.decls.end(), d)
+                    == s.decls.end()) {
+                    s.decls.push_back(d);
+                }
+            }
+        }
+    }
+    if (declares) {
+        // A declaring class whose set contributes nothing (a primary's
+        // data member, the injected-class-name) hides its bases and
+        // adds no member: an EMPTY set, as before.
+        if (!s.decls.empty()) s.subobjects.push_back(self);
+        return s;
+    }
+    return lookup_in_bases(e.cls, name, self, depth + 1);
+}
+
+LookupSet lookup_in_bases(const Declaration* cls, std::string_view name,
+                          const SubobjectId& self, int depth) {
+    LookupSet s;
+    if (!cls || depth > 64) return s;
+    std::vector<BaseEdge> edges;
+    if (!direct_bases(cls, edges)) s.undecided = true;
+    for (std::uint32_t i = 0; i < edges.size(); ++i) {
+        const BaseEdge& e = edges[i];
+        // An unknown base (null slot) or one whose members cannot be
+        // read: the merge below is decided without it — UNDECIDED.
+        if (!e.base || !e.scope) {
+            s.undecided = true;
+            continue;
+        }
+        SubobjectId child;
+        child.cls = e.cls;
+        if (e.is_virtual) {
+            child.anchor = e.cls;
+        } else {
+            child.anchor = self.anchor;
+            child.path = self.path;
+            child.path.push_back(i);
+        }
+        merge(s, lookup_in_base(e, name, child, depth));
+    }
+    return s;
+}
+
+}  // namespace member_lookup
+
 void collect_from_bases(const Declaration* cls,
                         std::string_view name,
                         std::vector<Declaration*>& out,
                         std::unordered_set<const Declaration*>& seen,
-                        bool& ambiguous) {
+                        bool& ambiguous, bool* undecided) {
+    (void)seen;
     if (!cls) return;
-    for (Declaration* base : cls->bases) {
-        if (!base) continue;
-        if (!seen.insert(base).second) continue;
-        // Everything this single base contributes is ONE overload set
-        // reached through ONE path, so only a *prior* path having
-        // already contributed makes the name ambiguous. Snapshot the
-        // accumulator before the base is visited: testing `out` inside
-        // the loop instead would flag the second member of a plain
-        // inherited overload set exactly like a diamond conflict (#386).
-        const bool prior_path_hit = !out.empty();
-        // Whether `base` itself declares `name` (#1757, used below).
-        bool base_declares = base->name == name;
-        if (Scope* base_scope = base->introduced_scope) {
-            // A class-template base (`struct TD : TBase<int>`) is
-            // recorded as the PRIMARY template's Declaration
-            // (scope_builder's CB-211 base lambda), whose
-            // `introduced_scope` is the TemplateParams wrapper — the
-            // members live one level down, in its Class child. Without
-            // this descent an unqualified use of an inherited member
-            // resolves to nothing and the call lowers to a Placeholder
-            // ("call target unresolved"), which is what blocked every
-            // `struct M : std::vector<int>` snippet that calls a base
-            // member without `this->` (#543).
-            //
-            // FUNCTIONS ONLY. What the primary's scope holds is the
-            // UNSUBSTITUTED member; for a method that is harmless
-            // because the IR re-pins the call onto the instantiated
-            // method through the derived class's flattened method
-            // list. A data member has no such remap: pinning
-            // `S::value` to `IC<T, v>::value` hands the lowerer a
-            // dependent initialiser that Placeholders, and it also
-            // shadows the CB-222 instance-side fallback in
-            // `lower_qualified_name`, which fires only on an
-            // unresolved name (regression test
-            // tree_interp/static_member_from_template_base).
-            //
-            // Once the instance exists, prefer it: its members are
-            // substituted, so every DeclKind is safe to inherit —
-            // static member functions get a real IR body to pin
-            // (`DT::tv()` used to Placeholder), nested types get a
-            // usable definition (`DT::N`), and a static data member
-            // resolves to the instance's own initialiser rather than
-            // the dependent one (#572).
-            bool primary_scope = false;
-            if (scope_pred::is_template_params(base_scope)) {
-                if (Scope* inst = instantiated_base_scope(cls, base)) {
-                    base_scope = inst;
-                } else if (Scope* body =
-                               scope_pred::class_body_of_template_params(
-                                   base_scope)) {
-                    base_scope = body;
-                    primary_scope = true;
-                }
-            }
-            if (const auto* hit = base_scope->find_direct(name)) {
-                for (const Declaration* d : *hit) {
-                    if (d && !is_invisible_dtor_entry(d)
-                        && !is_inherited_invisible_ctor_entry(d)) {
-                        base_declares = true;
-                        break;
-                    }
-                }
-                // c3-r3 — each entry as the entity it denotes
-                // (append_denoted_entries, the rule the direct union
-                // applies too); the owner is the class whose scope
-                // this is — the instance once it exists.
-                // w10 — the base's own set by the ONE rule
-                // (append_class_own_entries: own declarations ahead of
-                // the using-introduced functions, each entry as the
-                // entity it denotes, a class-template base's using-
-                // declared functions as its instance's overload set);
-                // the descent below is cut now that this base declares
-                // the name.
-                std::vector<Declaration*> denoted;
-                const Declaration* owner = base_scope->owning_decl
-                                               ? base_scope->owning_decl
-                                               : base;
-                if (primary_scope) {
-                    std::vector<Declaration*> fns;
-                    for (Declaration* d : *hit) {
-                        if (d && d->kind == DeclKind::Function) {
-                            fns.push_back(d);
-                        }
-                    }
-                    append_class_own_entries(base_scope, owner, fns,
-                                             denoted);
-                } else {
-                    append_class_own_entries(base_scope, owner, *hit,
-                                             denoted);
-                }
-                for (Declaration* d : denoted) {
-                    // #1192 — the base's own constructors are not
-                    // inherited names (see the predicate above). The
-                    // base's INJECTED-CLASS-NAME is inherited and does
-                    // denote the base type, but it is not in `by_name`;
-                    // dropping the ctors lets the walk continue outward
-                    // to the class's real Type declaration, which is
-                    // the same entity.
-                    if (is_inherited_invisible_ctor_entry(d)) continue;
-                    bool dup = false;
-                    for (Declaration* e : out) {
-                        if (e == d) { dup = true; break; }
-                    }
-                    if (dup) continue;
-                    // Same name reaching us from two unrelated paths
-                    // is ambiguous unless the Declaration is shared
-                    // (e.g. a static member or a virtual-base member).
-                    // We approximate "shared" by Declaration identity:
-                    // if `out` already had a *different* Declaration
-                    // with this name, mark ambiguous.
-                    if (prior_path_hit) ambiguous = true;
-                    out.push_back(d);
-                }
-            }
-        }
-        // #1757 — [class.member.lookup]/5, one level down: a base that
-        // declares the name itself hides its OWN bases' members of that
-        // name, exactly as the start class does in `walk_chain`. Before,
-        // `struct C : B` with `B::x` hiding `A::x` collected BOTH, and
-        // the snapshot rule above (a prior path HAD contributed — B's
-        // own `x`) flagged the pair ambiguous. "Declares" is read
-        // before any filter: a data member of a class-template PRIMARY
-        // is not contributed (see above) but still hides; a ctor / dtor
-        // entry is not a name; the injected-class-name is ([class.pre]
-        // /2) and is not in `by_name`, so the base's own name counts.
-        if (!base_declares) {
-            collect_from_bases(base, name, out, seen, ambiguous);
-        }
-    }
+    member_lookup::SubobjectId root;
+    root.cls = cls;
+    member_lookup::LookupSet s =
+        member_lookup::lookup_in_bases(cls, name, root, 0);
+    // An invalid set is "give up" for every reader (as before); only a
+    // DIAGNOSTIC needs it proven, which an undecided walk is not.
+    if (s.invalid) ambiguous = true;
+    if (undecided && s.undecided) *undecided = true;
+    member_lookup::append_unique(out, s.decls);
 }
 
 // [namespace.qual]: qualified lookup of `N::name` searches N's own
@@ -1597,9 +1749,9 @@ bool LambdaEdgeWalk::pin_declared_after(const Scope* from,
 void collect_class_base_members(const Declaration* cls,
                                 std::string_view name,
                                 std::vector<Declaration*>& out,
-                                bool& ambiguous) {
+                                bool& ambiguous, bool* undecided) {
     std::unordered_set<const Declaration*> seen;
-    collect_from_bases(cls, name, out, seen, ambiguous);
+    collect_from_bases(cls, name, out, seen, ambiguous, undecided);
 }
 
 void class_template_base_instance_scopes(const Declaration* derived,

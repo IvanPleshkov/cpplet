@@ -1112,12 +1112,22 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
     // Declarations so `is_derived_from` can walk the graph for B5
     // catch matching and overload-resolution derived-to-base
     // conversions. Unresolvable bases (forward decls, dependent
-    // templates) leave a null slot — callers must skip them.
+    // templates, names this walk cannot spell) leave a null slot —
+    // callers must skip them; there is exactly one slot per BaseSpec.
     for (const auto& c : sd.children) {
         if (c->kind != NodeKind::BaseSpec
             && c->kind != NodeKind::BaseSpecList) continue;
         auto handle = [&](const Node& bs) {
-            if (bs.children.empty()) return;
+            // H6 r2 — ONE slot per BaseSpec, by construction: a base
+            // this walk cannot name (a qualified name through a
+            // template-id, `W<int>::V`; a decltype; an empty spec)
+            // takes the same null slot as an unresolvable one, so
+            // `bases[i]` stays the i-th BaseSpec and every reader that
+            // zips the two (member lookup's virtual flags, reflection's
+            // access / virtual bits) keeps them. A reader treats a null
+            // slot as UNKNOWN, never as absent.
+            auto unnamed = [&] { decl->bases.push_back(nullptr); };
+            if (bs.children.empty()) { unnamed(); return; }
             const Node& name = *bs.children[0];
             std::vector<std::string_view> path;
             if (name.kind == NodeKind::NameRef) {
@@ -1150,9 +1160,10 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
                     }
                 }
             } else {
+                unnamed();
                 return;
             }
-            if (path.empty()) return;
+            if (path.empty()) { unnamed(); return; }
             LookupRequest req;
             req.path = std::move(path);
             req.from_scope = parent;
