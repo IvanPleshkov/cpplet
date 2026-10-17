@@ -908,6 +908,13 @@ struct NodePayload {
     // attached to a `BuiltinType`. See `kTypeMod*` constants below.
     // Zero means "plain" (e.g. `int` with no modifier).
     std::uint8_t type_modifiers = 0;               // BuiltinType
+    // #1911 — ClassDecl (and the class-head `class`/`struct` TokenKw the
+    // alignas-spec rule re-emits): the class carries an alignment
+    // specifier (`struct alignas(8) E {}`). Semantics does not model
+    // alignment; the flag only lets a consumer that reasons about the
+    // class's SIZE (constraint.cpp `sizeof_of_empty_class`) decline
+    // instead of answering 1 for a class whose size it does not know.
+    bool has_alignment_spec = false;
     // Slice-2 marker: set on a `NameRef` (or other simple leaf) when the
     // resolver determines it refers to a template parameter — i.e. its
     // meaning depends on later substitution. Future substitution pass

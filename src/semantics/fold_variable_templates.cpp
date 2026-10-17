@@ -2133,12 +2133,24 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
         // tree-interp fails on the unbound pack reference.
         // CB-204 (P1/tree-interp-placeholder).
         mapping = std::move(spec_match.spec_mapping);
-        // The spec-deduce path doesn't surface a pack_map; rebuild
-        // from the primary template using the request head to pick
-        // up tail-arg → pack bindings.
-        SubstitutionMap throwaway;
-        build_mapping(*primary_tdecl, head, throwaway, &pack_map,
-                      &owned_defaults);
+        if (!spec_match.spec_pack_mapping.empty()) {
+            // #2137 — the spec's OWN pack binding (CB-218's rule in
+            // `try_inline_class_member`, which this arm had missed):
+            // the primary's trailing pack absorbs ALL tail arguments,
+            // so for `is_alt<T, U, Ts...>` matched by `is_alt<short,
+            // int, long>` a primary rebuild bound `Ts = {int, long}`
+            // instead of `{long}` and the recursive `is_alt<T,
+            // Ts...>::value` substituted back to the request itself —
+            // the fold never made progress.
+            pack_map = std::move(spec_match.spec_pack_mapping);
+        } else {
+            // The spec-deduce path surfaced no pack_map; rebuild
+            // from the primary template using the request head to
+            // pick up tail-arg → pack bindings.
+            SubstitutionMap throwaway;
+            build_mapping(*primary_tdecl, head, throwaway, &pack_map,
+                          &owned_defaults);
+        }
     } else {
         if (!build_mapping(*primary_tdecl, head, mapping, &pack_map,
                            &owned_defaults)) {

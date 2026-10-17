@@ -66,6 +66,9 @@ public:
                 && maybe_arg
                 && (maybe_arg->kind == NodeKind::ParenGroup
                     || maybe_arg->kind == NodeKind::ParenExpr)) {
+                // #1911 — the class-decl rule copies this onto the
+                // ClassDecl it builds from the tag keyword.
+                p.children[i]->has_alignment_spec = true;
                 return {index_alive_offset(p, i, 2) + 1 - i, std::move(p.children[i])};
             }
             return {};
@@ -78,6 +81,7 @@ public:
         if (!arg || (arg->kind != NodeKind::ParenGroup
                       && arg->kind != NodeKind::ParenExpr)) return {};
         if (!dec || !is_decl_kind_for_alignas(dec->kind)) return {};
+        p.children[index_alive_offset(p, i, 2)]->has_alignment_spec = true;
         return {index_alive_offset(p, i, 2) + 1 - i, std::move(p.children[index_alive_offset(p, i, 2)])};
     }
 };

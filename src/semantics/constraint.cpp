@@ -562,11 +562,11 @@ ConstraintResult eval_concept_id(const Node& tid,
                                    const SubstitutionMap& mapping,
                                    const SubstitutionPackMap& pack_mapping,
                                    SymbolTable& st, const Scope* scope) {
-    if (tid.children.size() < 2) return {true, nullptr};
+    if (tid.children.size() < 2) return {true, nullptr, true};
     const Declaration* cd = lookup_concept(*tid.children[0], scope);
-    if (!cd) return {true, nullptr};
+    if (!cd) return {true, nullptr, true};
     const Node* ce = live_concept_body(*cd);
-    if (!ce) return {true, nullptr};
+    if (!ce) return {true, nullptr, true};
 
     SubstitutionMap inner_mapping;
     SubstitutionPackMap inner_packs;
@@ -754,7 +754,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                                       SymbolTable& st, const Scope* scope) {
     if (re.children.empty()) return {true, nullptr};
     const Node& body = *re.children.back();
-    if (body.kind != NodeKind::Block) return {true, nullptr};
+    if (body.kind != NodeKind::Block) return {true, nullptr, true};
 
     // Synthesise a scope binding the requires-expr's parameters to
     // their substituted types. `infer_type` runs against this scope
@@ -804,6 +804,15 @@ ConstraintResult eval_requires_expr(const Node& re,
         return {};
     };
 
+    // #1152 — set when the walker took a PERMISSIVE exit because it
+    // could not see an operand (no type, a type name it cannot resolve
+    // to a class): its `true` there is "not checked", and the whole
+    // requires-expression is then UNDECIDED unless a requirement fails
+    // outright. A permissive exit over a shape the walker DID see (a
+    // builtin operand, a class with a member / hidden friend / visible
+    // free operator) stays a decided `true` — that is this walker's
+    // established one-sided rule, not an unknown operand.
+    bool req_undecided = false;
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
         // CPO-style dispatcher: `obj(arg)` where `obj` is a
@@ -1189,19 +1198,135 @@ ConstraintResult eval_requires_expr(const Node& re,
                     }
                     return false;
                 };
+                // #1152 — both operands BUILTIN: the built-in operator
+                // is the only candidate ([over.match.oper]/1 — no
+                // class or enum operand, no user operator considered),
+                // so its operand rules decide the requirement
+                // ([expr.mul]/2-4, [expr.add]/1-2, [expr.bit.and] …):
+                // `* /` want two arithmetic operands, `% & | ^` two
+                // integral ones; `+` takes two arithmetic operands or
+                // an object pointer and an integer, `-` also two
+                // object pointers. Anything else this does not model
+                // (an enum, `nullptr_t`, `void*`, a function pointer)
+                // keeps the walker's permissive default.
+                {
+                    enum Cat { kUnknown, kIntegral, kFloating, kObjPtr };
+                    auto cat_of = [&](const Node* t) -> Cat {
+                        const Node* b = peel_ref_cv(t);
+                        if (b && (b->kind == NodeKind::NameRef
+                                  || b->kind == NodeKind::QualifiedName)) {
+                            b = peel_ref_cv(peel_type_alias_chain(
+                                b, st, eval_scope, nullptr));
+                        }
+                        if (!b) return kUnknown;
+                        if (b->kind == NodeKind::PointerType) {
+                            const Node* pe = b->children.empty()
+                                ? nullptr : peel_ref_cv(b->children[0].get());
+                            if (!pe) return kUnknown;
+                            if (pe->kind == NodeKind::BuiltinType
+                                && semantics::sizeof_of_type_ast(*pe) <= 0) {
+                                return kUnknown;            // void*
+                            }
+                            if (pe->kind == NodeKind::FunctionType) {
+                                return kUnknown;
+                            }
+                            return kObjPtr;
+                        }
+                        if (b->kind != NodeKind::BuiltinType) return kUnknown;
+                        switch (b->keyword_id) {
+                            case KeywordId::Float: case KeywordId::Double:
+                            case KeywordId::Float16: case KeywordId::BFloat16:
+                            case KeywordId::Float32: case KeywordId::Float64:
+                            case KeywordId::Float128:
+                                return kFloating;
+                            default:
+                                break;
+                        }
+                        return semantics::sizeof_of_type_ast(*b) > 0 ? kIntegral : kUnknown;
+                    };
+                    NodePtr lt = infer_type(*e.children[0], st, eval_scope);
+                    NodePtr rt = lt ? infer_type(*e.children[1], st, eval_scope)
+                                    : nullptr;
+                    const Cat lc = lt ? cat_of(lt.get()) : kUnknown;
+                    const Cat rc = rt ? cat_of(rt.get()) : kUnknown;
+                    if (lc != kUnknown && rc != kUnknown) {
+                        const bool la = lc != kObjPtr, ra = rc != kObjPtr;
+                        bool ok = false;
+                        switch (e.punct_id) {
+                            case PunctuatorId::Plus:
+                                ok = (la && ra) || (lc == kObjPtr && rc == kIntegral)
+                                     || (lc == kIntegral && rc == kObjPtr);
+                                break;
+                            case PunctuatorId::Minus:
+                                ok = (la && ra) || (lc == kObjPtr && rc == kIntegral)
+                                     || (lc == kObjPtr && rc == kObjPtr);
+                                break;
+                            case PunctuatorId::Star:
+                            case PunctuatorId::Slash:
+                                ok = la && ra;
+                                break;
+                            default:                 // % & | ^
+                                ok = lc == kIntegral && rc == kIntegral;
+                                break;
+                        }
+                        if (!ok) return false;
+                        return true;
+                    }
+                }
+                // #1520 — type each operand ONCE and peel it through
+                // its alias chain (`requires(type t) { t + t; }` with
+                // `using type = T;` in a class-template instance names
+                // the class only after the chain is followed); every
+                // question below — the operand's own class, the hidden
+                // friends of EITHER operand's class, the namespaces ADL
+                // searches — reads the same peeled type (r2: the
+                // hidden-friend loop re-typed the UNPEELED alias name
+                // and found no friend).
+                NodePtr op_ty[2];
+                const Node* op_base[2] = {nullptr, nullptr};
+                const Declaration* op_cls[2] = {nullptr, nullptr};
                 for (int side = 0; side < 2; ++side) {
-                    NodePtr ty = infer_type(*e.children[side], st, eval_scope);
-                    if (!ty) continue;                       // can't type — permissive
-                    const Node* base = peel_ref_cv(ty.get());
+                    op_ty[side] = infer_type(*e.children[side], st, eval_scope);
+                    if (!op_ty[side]) continue;
+                    const Node* b = peel_ref_cv(op_ty[side].get());
+                    if (b && (b->kind == NodeKind::NameRef
+                              || b->kind == NodeKind::QualifiedName)) {
+                        if (const Node* pe = peel_type_alias_chain(
+                                b, st, eval_scope, nullptr)) {
+                            b = peel_ref_cv(pe);
+                        }
+                    }
+                    op_base[side] = b;
+                    if (b && (b->kind == NodeKind::NameRef
+                              || b->kind == NodeKind::QualifiedName
+                              || b->kind == NodeKind::TemplateId)) {
+                        op_cls[side] =
+                            resolve_class_decl_for_concept(*b, st, eval_scope);
+                    }
+                }
+                for (int side = 0; side < 2; ++side) {
+                    if (!op_ty[side]) {                      // can't type — permissive
+                        req_undecided = true;
+                        continue;
+                    }
+                    const Node* base = op_base[side];
                     if (!base || (base->kind != NodeKind::NameRef
                                   && base->kind != NodeKind::QualifiedName)) {
                         continue;                            // builtin / template / unknown
                     }
-                    const Declaration* cls =
-                        resolve_class_decl_for_concept(*base, st, eval_scope);
+                    const Declaration* cls = op_cls[side];
                     if (!cls || cls->kind != DeclKind::Type || cls->is_template
                         || !cls->introduced_scope
                         || cls->introduced_scope->kind != ScopeKind::Class) {
+                        // A name that resolves to no class body at all
+                        // (an unresolved name, an alias the peel could
+                        // not follow) is an operand the walker cannot
+                        // see; an enum / class template is a shape it
+                        // deliberately does not model — both pass, only
+                        // the first is unknown.
+                        if (!cls || cls->kind == DeclKind::TypeAlias) {
+                            req_undecided = true;
+                        }
                         continue;
                     }
                     const Scope* cs = cls->introduced_scope;
@@ -1214,14 +1339,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                     // ADL finds them through EITHER operand's class.
                     bool hidden = false;
                     for (int other = 0; other < 2 && !hidden; ++other) {
-                        NodePtr oty = infer_type(*e.children[other], st, eval_scope);
-                        const Node* ob = oty ? peel_ref_cv(oty.get()) : nullptr;
-                        if (!ob || (ob->kind != NodeKind::NameRef
-                                    && ob->kind != NodeKind::QualifiedName)) {
-                            continue;
-                        }
-                        const Declaration* oc =
-                            resolve_class_decl_for_concept(*ob, st, eval_scope);
+                        const Declaration* oc = op_cls[other];
                         if (!oc) continue;
                         for (const Declaration* hf : oc->hidden_friends) {
                             if (hf && hf->name == key) { hidden = true; break; }
@@ -1230,10 +1348,31 @@ ConstraintResult eval_requires_expr(const Node& re,
                     if (hidden) continue;
                     if (free_operator_may_accept(eval_scope, cls)) continue;
                     if (free_operator_may_accept(cls->owning_scope, cls)) continue;
+                    // r2 — ADL also searches the namespaces associated
+                    // with the OTHER operand ([basic.lookup.argdep]/2):
+                    // `nb::operator-(na::A, nb::B)` is found for
+                    // `a - b` through `b`. An other operand whose class
+                    // cannot be resolved leaves the set unproven.
+                    bool other_may = false;
+                    const int other_side = 1 - side;
+                    if (op_base[other_side]
+                        && op_base[other_side]->kind != NodeKind::BuiltinType
+                        && op_base[other_side]->kind != NodeKind::PointerType) {
+                        const Declaration* oc = op_cls[other_side];
+                        if (!oc) {
+                            other_may = true;
+                            req_undecided = true;
+                        } else if (oc != cls
+                                   && free_operator_may_accept(oc->owning_scope,
+                                                               cls)) {
+                            other_may = true;
+                        }
+                    }
+                    if (other_may) continue;
                     if (std::getenv("CPPLET_DBG_SFINAE")) {
                         std::fprintf(stderr, "requires-op: REJECT %s on class %s (side %d) at %u:%u\n",
                                      key.c_str(), std::string(cls->name).c_str(), side,
-                                     e.start_loc.line, e.start_loc.column);
+                                     (unsigned)e.start_loc.line, (unsigned)e.start_loc.column);
                     }
                     return false;                            // provably no candidate
                 }
@@ -1279,7 +1418,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                 && e.children[0]->children[0]) {
                 recv_ty = deep_copy(*e.children[0]->children[0]);
             }
-            if (!recv_ty) return true;  // can't infer — permissive
+            if (!recv_ty) {             // can't infer — permissive
+                req_undecided = true;
+                return true;
+            }
             const Node* base = peel_ref_cv(recv_ty.get());
             if (e.punct_id == PunctuatorId::Arrow
                 && base && base->kind == NodeKind::PointerType
@@ -1294,7 +1436,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                 && base->children[0]) {
                 base = base->children[0].get();
             }
-            if (!base) return true;  // couldn't infer — permissive
+            if (!base) {             // couldn't infer — permissive
+                req_undecided = true;
+                return true;
+            }
             // Reject member access on a non-class base — `int.begin()`,
             // `int*.x`, `(int[3]).begin()` (without `.` going through
             // array decay) are all ill-formed. The well_formed verdict
@@ -1399,10 +1544,12 @@ ConstraintResult eval_requires_expr(const Node& re,
                     && sub.tree->children.back()->kind == NodeKind::NameRef) {
                     const Node* base = sub.tree->children[0].get();
                     const Node* leaf = sub.tree->children.back().get();
+                    bool peeled_template_id = false;
                     if (base && base->kind == NodeKind::TemplateId
                         && !base->children.empty()
                         && base->children[0]) {
                         base = base->children[0].get();
+                        peeled_template_id = true;
                     }
                     if (base
                         && (base->kind == NodeKind::NameRef
@@ -1425,10 +1572,22 @@ ConstraintResult eval_requires_expr(const Node& re,
                             }
                             const auto* hit =
                                 member_scope->find_direct(leaf->text);
+                            // #1693 — for a class-template-id the check
+                            // reads the PRIMARY's body, not the class
+                            // the arguments select: with partial /
+                            // explicit specialisations (or a base the
+                            // member may come from) that is not the
+                            // answer for these arguments — UNDECIDED,
+                            // keeping today's value (`common_type<int,
+                            // long, short>::type` reads false here).
+                            const bool primary_only =
+                                peeled_template_id
+                                && !st.specializations_of(cls).empty();
                             if (!hit || hit->empty()) {
                                 if (!bases_may_hide_member(member_scope)) {
-                                    return {false, next};
+                                    return {false, next, primary_only};
                                 }
+                                if (peeled_template_id) req_undecided = true;
                             } else {
                             // Confirm the hit is a type-introducing
                             // declaration (typedef / using / nested
@@ -1463,7 +1622,8 @@ ConstraintResult eval_requires_expr(const Node& re,
             if (next->kind == NodeKind::ExprStmt && !next->children.empty()) {
                 ConstraintResult cr = evaluate_constraint(
                     *next->children[0], mapping, pack_mapping, st, scope);
-                if (!cr.satisfied) return {false, next};
+                if (!cr.satisfied) return {false, next, cr.undecided};
+                if (cr.undecided) req_undecided = true;
             }
             ++i;
             continue;
@@ -1521,13 +1681,89 @@ ConstraintResult eval_requires_expr(const Node& re,
         }
         ++i;
     }
-    return {true, nullptr};
+    return {true, nullptr, req_undecided};
 }
 
 // Byte size of a type-shape AST node — see
 // `semantics::sizeof_of_type_ast` (fold_constants.h), which is the
 // single definition shared with the canonical-name NTTP folder.
 using semantics::sizeof_of_type_ast;
+
+// #1911 — `sizeof` of an EMPTY class: a class with no base, no
+// virtual member and no non-static data member has size 1
+// ([class]/7 + [expr.sizeof]/2 make it non-zero; every ABI cpplet
+// mirrors — and the interpreter's own `sizeof` — says 1). That is the
+// shape of a capture-less closure (`requires (sizeof(F) > 1000)` with
+// `F` a lambda's type) and of every tag / policy class. Anything the
+// member walk does not recognise — a data member, a base, `virtual`, a
+// declaration kind not listed — answers -1 (unknown), never a guess.
+std::int64_t sizeof_of_empty_class(const Node& t) {
+    if (t.kind != NodeKind::NameRef || !t.resolved_decl) return -1;
+    const Declaration* d = canonical_class_decl(t.resolved_decl);
+    if (!d || d->kind != DeclKind::Type || d->is_template
+        || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl
+        || d->ast_node->has_alignment_spec) {          // r2: alignas(N)
+        return -1;
+    }
+    const Node* body = nullptr;
+    for (const auto& c : d->ast_node->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec
+            || c->kind == NodeKind::BaseSpecList) {
+            return -1;
+        }
+        if (c->kind == NodeKind::ClassBody) body = c.get();
+    }
+    if (!body) return -1;
+    for (const auto& m : body->children) {
+        if (!m) continue;
+        switch (m->kind) {
+            case NodeKind::FuncDef: case NodeKind::FuncDecl:
+            case NodeKind::CtorDecl: case NodeKind::CtorDef:
+            case NodeKind::DtorDecl: case NodeKind::DtorDef:
+            case NodeKind::UsingAliasDecl: case NodeKind::TypedefDecl:
+            case NodeKind::AccessSpec: case NodeKind::StaticAssertDecl:
+            case NodeKind::EnumDecl:
+                continue;
+            case NodeKind::ClassDecl: {
+                // A NAMED nested class is a member type; an ANONYMOUS
+                // union / struct member is a data member (r2: `struct
+                // AU { union { int a; long b; }; }` is not empty).
+                bool named = false;
+                for (const auto& ch : m->children) {
+                    if (ch && ch->kind == NodeKind::NameRef
+                        && !ch->text.empty()
+                        && ch->text.rfind("__anon", 0) != 0) {
+                        named = true;
+                    }
+                }
+                if (!named || m->has_alignment_spec) return -1;
+                continue;
+            }
+            case NodeKind::DeclModifierList: {
+                bool is_static = false;
+                for (const auto& k : m->children) {
+                    if (!k || k->kind != NodeKind::TokenKw) continue;
+                    if (k->keyword_id == KeywordId::Virtual) return -1;
+                    if (k->keyword_id == KeywordId::Static) is_static = true;
+                }
+                if (is_static) continue;
+                const Node* last = m->children.empty()
+                    ? nullptr : m->children.back().get();
+                if (last && (last->kind == NodeKind::FuncDef
+                             || last->kind == NodeKind::FuncDecl
+                             || last->kind == NodeKind::CtorDecl
+                             || last->kind == NodeKind::CtorDef)) {
+                    continue;          // inline / constexpr / explicit …
+                }
+                return -1;
+            }
+            default:
+                return -1;
+        }
+    }
+    return 1;
+}
 
 // Rewrite every `sizeof(<builtin-type-shape>)` inside an already
 // substituted atom into its IntegerLit value, in place. `sizeof(T)`
@@ -1545,7 +1781,8 @@ void fold_sizeof_in_place(Node& n) {
         return;
     }
     if (n.children.size() != 1 || !n.children[0]) return;
-    const std::int64_t sz = sizeof_of_type_ast(*n.children[0]);
+    std::int64_t sz = sizeof_of_type_ast(*n.children[0]);
+    if (sz < 0) sz = sizeof_of_empty_class(*n.children[0]);
     if (sz < 0) return;
     n.children.clear();
     n.kind = NodeKind::IntegerLit;
@@ -1638,10 +1875,27 @@ bool fold_atom_verdict(const Node& expr,
     // this recursion the chain reached `eval_concept_id`'s
     // default-satisfied fallthrough and the constraint silently
     // passed for any T.
+    // #2137 — a RECURSIVE trait (`is_alt<T, U, Ts...>::value =
+    // is_alt<T, Ts...>::value`) folds one step to ANOTHER
+    // `Trait<args>::value`. The chain used to stop there (the
+    // QualifiedName branch passes `chain_qname = false` so a fold that
+    // makes no progress cannot re-enter itself), leaving the atom
+    // unfolded — and the fail-open default answered "satisfied" for
+    // `is_alt<short, int, long>`. Progress is now the test instead of
+    // the hop count: a folded QualifiedName that differs from the atom
+    // it came from is evaluated again, under a depth bound
+    // (`kMaxTraitChain` — far beyond any real trait recursion; past it
+    // the atom stays UNDECIDED, never a guessed value).
+    static thread_local int trait_chain_depth = 0;
+    constexpr int kMaxTraitChain = 256;
+    const bool qname_progress =
+        folded_root->kind == NodeKind::QualifiedName
+        && trait_chain_depth < kMaxTraitChain
+        && (chain_qname || !nodes_equivalent(*folded_root, expr));
     if (folded_root->kind == NodeKind::BinaryOp
         || folded_root->kind == NodeKind::UnaryOp
         || folded_root->kind == NodeKind::ParenExpr
-        || (chain_qname && folded_root->kind == NodeKind::QualifiedName)) {
+        || qname_progress) {
         // The folded body's leaf NameRefs already had the
         // outer-template-param substitution applied (it ran BEFORE
         // fold_variable_templates), so pass empty mappings here —
@@ -1649,10 +1903,12 @@ bool fold_atom_verdict(const Node& expr,
         // mapping would resolve.
         SubstitutionMap empty;
         SubstitutionPackMap empty_packs;
+        ++trait_chain_depth;
         ConstraintResult cr =
             evaluate_constraint(*folded_root, empty, empty_packs, st, scope);
-        out = cr.satisfied ? ConstraintResult{true, nullptr}
-                            : ConstraintResult{false, &expr};
+        --trait_chain_depth;
+        out = cr.satisfied ? ConstraintResult{true, nullptr, cr.undecided}
+                            : ConstraintResult{false, &expr, cr.undecided};
         return true;
     }
     return false;
@@ -1818,20 +2074,30 @@ ConstraintResult evaluate_constraint(const Node& expr,
         return evaluate_constraint(*expr.children[0], mapping, pack_mapping,
                                      st, scope);
     }
+    // #1152 — `&&` / `||` keep their historical fail-open `satisfied`
+    // (short-circuit on the first operand's `satisfied`) and add the
+    // Kleene `undecided` bit: a DECIDED false conjunct / true disjunct
+    // decides the whole whichever side it is on; otherwise any
+    // undecided operand leaves the whole undecided. The right operand
+    // is evaluated past the short-circuit only when the left one is
+    // undecided — there is nothing else it can change.
     if (expr.kind == NodeKind::BinaryOp && expr.children.size() == 2) {
-        if (expr.punct_id == PunctuatorId::LogicalAnd) {
+        const bool is_and = expr.punct_id == PunctuatorId::LogicalAnd;
+        const bool is_or = expr.punct_id == PunctuatorId::LogicalOr;
+        if (is_and || is_or) {
             auto l = evaluate_constraint(*expr.children[0], mapping,
                                            pack_mapping, st, scope);
-            if (!l.satisfied) return l;
-            return evaluate_constraint(*expr.children[1], mapping,
-                                         pack_mapping, st, scope);
-        }
-        if (expr.punct_id == PunctuatorId::LogicalOr) {
-            auto l = evaluate_constraint(*expr.children[0], mapping,
+            const bool decisive = is_and ? false : true;
+            if (!l.undecided && l.satisfied == decisive) return l;
+            auto r = evaluate_constraint(*expr.children[1], mapping,
                                            pack_mapping, st, scope);
-            if (l.satisfied) return l;
-            return evaluate_constraint(*expr.children[1], mapping,
-                                         pack_mapping, st, scope);
+            if (!l.undecided) return r;            // l is the neutral value
+            if (!r.undecided && r.satisfied == decisive) return r;
+            // l undecided, r neutral or undecided: the historical
+            // `satisfied` (short-circuit on l's fail-open value).
+            ConstraintResult out = (l.satisfied == decisive) ? l : r;
+            out.undecided = true;
+            return out;
         }
     }
     if (expr.kind == NodeKind::UnaryOp
@@ -1839,7 +2105,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         && expr.children.size() == 1) {
         auto r = evaluate_constraint(*expr.children[0], mapping,
                                        pack_mapping, st, scope);
-        return {!r.satisfied, r.failed_at};
+        return {!r.satisfied, r.failed_at, r.undecided};
     }
     if (expr.kind == NodeKind::TemplateId) {
         // First try the concept path. Concepts produce a real
@@ -1923,27 +2189,42 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // builtin type shapes into literals, and hand the result to the
     // shared constant folder; anything it can't fold still falls
     // through to the fail-open default.
-    if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp) {
+    // #1152 — a bare non-type parameter (`template<bool B> requires B`)
+    // is the same kind of atom once substituted.
+    if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp
+        || expr.kind == NodeKind::NameRef) {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
         if (sub.ok && sub.tree) {
             fold_sizeof_in_place(*sub.tree);
             NodePtr folded = semantics::try_fold_constant(*sub.tree);
+            if (!folded && (sub.tree->kind == NodeKind::BoolLit
+                            || sub.tree->kind == NodeKind::IntegerLit)) {
+                folded = deep_copy(*sub.tree);
+            }
             if (folded) {
                 bool v = false;
                 bool decided = false;
                 if (folded->kind == NodeKind::BoolLit) {
                     v = (folded->keyword_id == KeywordId::True);
                     decided = true;
-                } else if (folded->kind == NodeKind::IntegerLit) {
+                } else if (folded->kind == NodeKind::IntegerLit
+                           && expr.kind != NodeKind::NameRef) {
                     v = (folded->int_value != 0);
                     decided = true;
                 }
+                // A bare NameRef decides only as a BOOL (`requires B`,
+                // `bool B`): the same evaluator also reads a template
+                // ARGUMENT as an enable_if-style selector
+                // (`qualified_member_provably_missing` leg 1), where an
+                // integer index (`tuple_element<I, …>` with I = 0) is
+                // no `false` at all.
                 if (decided) return {v, v ? nullptr : &expr};
             }
         }
     }
-    // Unrecognised shape — default to satisfied. Tier 4+ will turn
-    // compound / nested requirements and arbitrary trait-call shapes
-    // on.
-    return {true, nullptr};
+    // Unrecognised shape, or an atom no folder could compute — the
+    // historical fail-open `satisfied`, now marked UNDECIDED (#1152):
+    // the value is unknown, not true. Each consumer decides what that
+    // means for it (constraint.h).
+    return {true, nullptr, true};
 }

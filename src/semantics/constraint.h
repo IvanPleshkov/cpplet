@@ -11,9 +11,42 @@ struct Scope;
 // means the candidate is admissible; `false` means the picker must
 // drop it. `failed_at` points to the sub-expression that flipped the
 // result to `false` — diagnostics-only, no semantic load.
+//
+// #1152 / #1521 — the answer is THREE-valued. `undecided == true`
+// means the evaluator could not compute the value: an atom it does
+// not model, a fold that made no progress, a name it cannot resolve,
+// a requires-expression operand it cannot type. `satisfied` then
+// carries the historical FAIL-OPEN value (true for a bare unknown
+// atom, `!true` under a negation) so a consumer that reads only
+// `satisfied` behaves exactly as before; a consumer that must not
+// GUESS reads `undecided` and decides what it means for itself
+// ([temp.constr.atomic]/3: a constraint that is not a constant
+// expression is not satisfied — but cpplet's "cannot compute" is a
+// limitation, not that rule, so no consumer may read it as `false`
+// either). Logical operators propagate it Kleene-style: a DECIDED
+// `false` conjunct (or `true` disjunct) decides the whole, an
+// undecided operand otherwise leaves it undecided. When `undecided`
+// is false, `satisfied` is the real value.
+//
+// What each consumer does with UNDECIDED (one policy, stated once):
+// every consumer keeps the historical fail-open reading of
+// `satisfied` — the viability arms (`rank_template_candidate`, the
+// #1124 non-template arm, the #569 member collect step, the #1128 ctor
+// selector) and the [temp.constr.order] tie-breaks alike. Measured on
+// the review probes: refusing to crown an undecided clause turned a
+// valid `requires Sized<Big>` pick (sizeof of a class, which the
+// evaluator cannot fold) into a SILENT pick of the unconstrained
+// sibling, because an unresolved call falls back by name downstream —
+// so "refuse" is not "loud" there, and a valid program that the
+// fail-open answer gets right must keep running. No consumer acts on
+// the bit yet; what changed is that more clauses are DECIDED.
+// `CPPLET_DBG_CONSTRAINT=1` prints one `[constraint] undecided …`
+// line per undecided clause at the template / member consumers of
+// overload.cpp — the census of what is still guessed.
 struct ConstraintResult {
     bool satisfied = true;
     const Node* failed_at = nullptr;
+    bool undecided = false;
 };
 
 // Evaluate a constraint expression against a candidate's template-
@@ -41,8 +74,9 @@ struct ConstraintResult {
 //
 // One-sided, like the validators: every shape the walker cannot
 // introspect (and every lookup that comes back empty) falls open to
-// `satisfied = true`. A `true` answer therefore only means "no
-// provable failure", never "checked and valid".
+// `satisfied = true` AND sets `undecided` (#1152). A `true` answer
+// with `undecided == false` means the walker computed it; with
+// `undecided == true` it only means "no provable failure".
 ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,

@@ -4210,6 +4210,11 @@ int rank_template_candidate(const Declaration& cand,
                                                     out_mapping,
                                                     out_pack_mapping,
                                                     st, scope);
+        if (cr.undecided && std::getenv("CPPLET_DBG_CONSTRAINT")) {
+            std::fprintf(stderr, "[constraint] undecided template clause at %u:%u sat=%d\n",
+                         cand.constraint_expr->start_loc.line,
+                         cand.constraint_expr->start_loc.column, (int)cr.satisfied);
+        }
         if (!cr.satisfied) return kRankIncompat;
     }
     // #2150 — a USED default template argument that is provably
@@ -5019,6 +5024,11 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                 ConstraintResult cr =
                     evaluate_constraint(*d->constraint_expr, {}, {}, st,
                                         scope);
+                if (cr.undecided && std::getenv("CPPLET_DBG_CONSTRAINT")) {
+                    std::fprintf(stderr, "[constraint] undecided member clause at %u:%u sat=%d\n",
+                                 d->constraint_expr->start_loc.line,
+                                 d->constraint_expr->start_loc.column, (int)cr.satisfied);
+                }
                 if (!cr.satisfied) continue;
             }
             std::vector<int> ranks;

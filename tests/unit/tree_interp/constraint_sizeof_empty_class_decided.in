@@ -1,0 +1,47 @@
+// #1911 — `requires (sizeof(F) > 1000)` over a capture-less closure /
+// an empty tag class is DECIDED false (sizeof of an empty class is 1):
+// the constrained ctor template drops out and `X(int (*)(int))` runs on
+// every init route. A class with a data member stays undecided (the
+// historical fail-open), which is right here (`Big` is 2000 bytes).
+struct X {
+    int k;
+    X(int (*)(int)) : k(1) {}
+    template <class F> requires (sizeof(F) > 1000) X(F) : k(2) {}
+};
+struct Tag { int f() const { return 1; } static int s; using t = int; };
+template <class T> int pick(T) { return 1; }
+template <class T> requires (sizeof(T) == 1) int pick(T) { return 2; }
+template <class T> requires (sizeof(T) > 1) int big(T) { return 1; }
+int big(...) { return 2; }
+struct Big { char b[2000]; };
+// r2: NOT empty, so never folded to 1 — an alignment specifier and an
+// anonymous union member (the historical fail-open picks the right arm)
+struct alignas(8) E8 {};
+struct AU { union { int a; long b; }; };
+template <class T> requires (sizeof(T) == 8) int eight(T*) { return 1; }
+template <class T> int eight(T*) { return 2; }
+template <class T> requires (sizeof(T) > 1) int bigp(T*) { return 1; }
+template <class T> int bigp(T*) { return 2; }
+struct Y { int k; Y() : k(0) {} };
+struct Holder { X x; Holder() : x([](int v) { return v; }) {} };
+int main() {
+    auto l = [](int v) { return v; };
+    X a(l);
+    if (a.k != 1) return 50;
+    X b{[](int v) { return v + 1; }};
+    if (b.k != 1) return 51;
+    X* p = new X([](int v) { return v; });
+    if (p->k != 1) return 52;
+    delete p;
+    Holder h;
+    if (h.x.k != 1) return 53;
+    X c(Big{});
+    if (c.k != 2) return 54;
+    if (pick(Tag{}) != 2) return 55;
+    if (pick(l) != 2) return 56;
+    if (big(Tag{}) != 2) return 57;
+    if (big(Y{}) != 1) return 58;
+    if (eight((E8*)nullptr) != 1) return 59;
+    if (bigp((AU*)nullptr) != 1) return 60;
+    return 42;
+}

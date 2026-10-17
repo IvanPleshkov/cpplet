@@ -342,6 +342,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     auto rep = fresh(NodeKind::ClassDecl, *k, declarator_form ? *b : *s);
     rep->keyword_id = k->keyword_id;
     rep->is_final = class_is_final;
+    rep->has_alignment_spec = k->has_alignment_spec;   // #1911
     NodePtr type_ref;
     if (declarator_form) {
         const std::string_view nm = (name_idx != SIZE_MAX)
