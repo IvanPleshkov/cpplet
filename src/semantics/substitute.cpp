@@ -586,6 +586,71 @@ NodePtr walk(const Node& subtree,
             continue;
         }
         const Node& c = *subtree.children[i];
+        // The parameter list of a function TYPE (`R(*)(As...)`,
+        // `R(*)(As..., ...)`): a parameter whose type is a pack
+        // pattern expands into ONE ParamDecl per pack element
+        // ([temp.variadic]/5), wherever the `...` sits. The parser
+        // spells it two ways — `ParamDecl(PackExpansion(P))` and,
+        // when the list also carries a C-style `...`, param-list's
+        // `ParamDecl{is_pack}(P)` — and the generic arm below
+        // expanded only a PackExpansion CHILD of the list, so the
+        // first shape became ONE ParamDecl holding every element
+        // (`int(*)(int, long)` read as `int(*)(int)`) and the second
+        // was never expanded at all (the trailing `VariadicEllipsis`
+        // is copied as is).
+        if (subtree.kind == NodeKind::FunctionType
+            && c.kind == NodeKind::ParamList) {
+            auto pl = std::make_unique<Node>();
+            copy_node_payload(*pl, c, CopyResolvedDecl::No);
+            for (const auto& pc : c.children) {
+                if (!pc) continue;
+                const Node* pattern = nullptr;
+                if (pc->kind == NodeKind::ParamDecl
+                    && !pc->children.empty() && pc->children[0]) {
+                    const Node& t0 = *pc->children[0];
+                    if (t0.kind == NodeKind::PackExpansion
+                        && !t0.children.empty() && t0.children[0]) {
+                        pattern = t0.children[0].get();
+                    } else if (pc->is_pack) {
+                        pattern = &t0;
+                    }
+                }
+                std::vector<std::string_view> names;
+                if (pattern) {
+                    collect_pack_names_in_pattern(*pattern, pack_mapping,
+                                                  names);
+                }
+                if (names.empty()) {
+                    pl->children.push_back(walk(*pc, mapping, pack_mapping,
+                                                injected, false, false, ok));
+                    continue;
+                }
+                Node expansion;
+                expansion.kind = NodeKind::PackExpansion;
+                expansion.start_loc = pc->start_loc;
+                expansion.end_loc = pc->end_loc;
+                expansion.children.push_back(deep_copy(*pattern));
+                for (auto& e : expand_pack(expansion, mapping, pack_mapping,
+                                           injected, ok)) {
+                    if (e && e->kind == NodeKind::PackExpansion) {
+                        // Unequal pack lengths — keep the pattern
+                        // shape for the lowerer to report.
+                        pl->children.push_back(walk(*pc, mapping,
+                                                    pack_mapping, injected,
+                                                    false, false, ok));
+                        break;
+                    }
+                    auto pd = std::make_unique<Node>();
+                    pd->kind = NodeKind::ParamDecl;
+                    pd->start_loc = pc->start_loc;
+                    pd->end_loc = pc->end_loc;
+                    pd->children.push_back(std::move(e));
+                    pl->children.push_back(std::move(pd));
+                }
+            }
+            out->children.push_back(std::move(pl));
+            continue;
+        }
         // PackExpansion children expand in place: replace one
         // PackExpansion slot with N substituted pattern copies.
         if (c.kind == NodeKind::PackExpansion) {

@@ -1,0 +1,99 @@
+// An ABSTRACT function declarator keeps its C-style `...`
+// ([dcl.fct]/3: the ellipsis is part of the parameter-type-list):
+// `int(*)(...)` is not `int(*)()`, `int(*)(int, ...)` is not
+// `int(*)(int)` — for type identity (partial specialisation), the
+// instance key (one static per type), overload ranking, [over.over]
+// target matching and deduction. The named declarator `int (*f)(...)`
+// always kept it; the abstract one lost it in the parser.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> struct K { static constexpr int v = 0; };
+template<> struct K<int(*)()> { static constexpr int v = 1; };
+template<class T> struct S { static constexpr int v = 0; };
+template<class R> struct S<R(*)()> { static constexpr int v = 1; };
+template<class R> struct S<R(*)(...)> { static constexpr int v = 2; };
+template<class T> struct Box { static int count; };
+template<class T> int Box<T>::count = 0;
+template<class T> int id() { static int n = 0; return ++n; }
+template<class T> struct isv { static constexpr int v = 0; };
+template<class R, class... A> struct isv<R(*)(A..., ...)> { static constexpr int v = 2; };
+
+using V0 = int(*)(...);
+using E0 = int(*)();
+using V1 = int(*)(int, ...);
+using E1 = int(*)(int);
+
+int vf(...) { return 7; }
+int ef() { return 8; }
+int vg(int a, ...) { return a; }
+int eg(int a) { return a + 1; }
+int k(int (*)()) { return 1; }
+int k(int (*)(...)) { return 2; }
+int h(int (*)(int)) { return 1; }
+int h(int (*)(int, ...)) { return 2; }
+int z(int (*)()) { return 1; }
+int z(...) { return 2; }
+template<class F> int arity(F) { return 0; }
+template<class R> int arity(R(*)(...)) { return 9; }
+template<class R> int arity(R(*)()) { return 10; }
+template<class T> int tv(T x, ...) { return (int)x; }
+// A PACK before the C-style `...`: substitution expands it into one
+// parameter per element and keeps the ellipsis after them.
+template<class... As> using fpv_t = int (*)(As..., ...);
+template<class... As> using fpn_t = int (*)(As...);
+template<class... As> int callp(int (*p)(As..., ...), int a) { return p(a, 1); }
+template<class... As> struct HP {
+    using fp = int (*)(As..., ...);
+    static int run(fp p) { return p(42, 2); }
+};
+int add2(int a, long b) { return a + (int)b; }
+template<class T> int tv(T x) { return (int)x + 1; }
+
+int main() {
+    if (same<V0, int(*)()>::value) return 50;
+    if (!same<V0, int(*)(...)>::value) return 51;
+    if (same<V1, int(*)(int)>::value) return 52;
+    if (__is_same(V0, int(*)())) return 53;
+    if (K<V0>::v != 0) return 54;
+    if (K<E0>::v != 1) return 55;
+    if (S<V0>::v != 2) return 56;
+    if (S<E0>::v != 1) return 57;
+    Box<V0>::count = 5;
+    if (Box<E0>::count != 0) return 58;
+    Box<V1>::count = 3;
+    if (Box<E1>::count != 0) return 59;
+    id<V0>();
+    if (id<E0>() != 1) return 60;
+    V0 p = vf;
+    if (p(1, 2.0) != 7) return 61;
+    V1 q = vg;
+    if (q(9, 1) != 9) return 62;
+    if (k(vf) != 2) return 63;
+    if (k(ef) != 1) return 64;
+    if (h(vg) != 2) return 65;
+    if (h(eg) != 1) return 66;
+    if (k(p) != 2) return 67;
+    if (z(p) != 2) return 68;
+    if (arity(vf) != 9) return 69;
+    if (arity(ef) != 10) return 70;
+    if (arity(p) != 9) return 71;
+    if (isv<int(*)(int, ...)>::v != 2) return 73;
+    if (isv<int(*)(int)>::v != 0) return 74;
+    // A BLOCK-scope named declarator lost the `...` the same way.
+    int (*pt)(int, ...) = tv;
+    if (pt(3, 4) != 3) return 75;
+    int (*pe)(int) = tv;
+    if (pe(5) != 6) return 76;
+    using T1 = decltype(pt);
+    if (same<T1, int(*)(int)>::value) return 77;
+    fpv_t<int> pv = vg;
+    if (pv(8, 3) != 8) return 78;
+    if (callp<int>(vg, 9) != 9) return 79;
+    if (HP<int>::run(vg) != 42) return 80;
+    if (!same<fpv_t<int>, int(*)(int, ...)>::value) return 81;
+    if (same<fpv_t<int>, int(*)(int)>::value) return 82;
+    fpn_t<int, long> pn = add2;
+    if (pn(40, 2) != 42) return 83;
+    if (!same<fpn_t<int, long>, int(*)(int, long)>::value) return 84;
+    return 42;
+}

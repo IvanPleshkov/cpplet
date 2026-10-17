@@ -7921,8 +7921,28 @@ bool deduce_pattern(const Node& pattern,
         const Node& a_params = *arg.children[1];
         if (p_params.kind != NodeKind::ParamList
             || a_params.kind != NodeKind::ParamList) return false;
-        const std::size_t pn = p_params.children.size();
-        const std::size_t an = a_params.children.size();
+        // [dcl.fct]/3 — a trailing C-style `...` is part of the
+        // parameter-type-list, and nothing deduces it
+        // ([temp.deduct.type]/8): `R(*)(...)` matches only a variadic
+        // function type, `R(*)()` / `R(*)(A...)` only a non-variadic
+        // one. The marker is a `VariadicEllipsis` sibling of the
+        // ParamDecls, so it is compared here and left out of the
+        // positional walks below (they read ParamDecls only).
+        std::vector<const Node*> p_list;
+        std::vector<const Node*> a_list;
+        bool p_ellipsis = false;
+        bool a_ellipsis = false;
+        for (const auto& c : p_params.children) {
+            if (c && c->kind == NodeKind::VariadicEllipsis) p_ellipsis = true;
+            else p_list.push_back(c.get());
+        }
+        for (const auto& c : a_params.children) {
+            if (c && c->kind == NodeKind::VariadicEllipsis) a_ellipsis = true;
+            else a_list.push_back(c.get());
+        }
+        if (p_ellipsis != a_ellipsis) return false;
+        const std::size_t pn = p_list.size();
+        const std::size_t an = a_list.size();
         // Helper: the pack name if a ParamDecl's type is a trailing
         // `PackExpansion(NameRef PackName)` (`Args...`); empty otherwise.
         auto param_pack_name = [](const Node* pd) -> std::string_view {
@@ -7934,6 +7954,10 @@ bool deduce_pattern(const Node& pattern,
                 && t->children[0]->kind == NodeKind::NameRef) {
                 return t->children[0]->text;
             }
+            // `param-list`'s CB-104 shape: the PackExpansion unwrapped,
+            // the ParamDecl marked `is_pack` — what a list that ALSO
+            // carries a C-style `...` folds to (`R(*)(A..., ...)`).
+            if (pd->is_pack && t->kind == NodeKind::NameRef) return t->text;
             return {};
         };
         // Trailing function-parameter pack: `R(Head..., Pack...)`. The
@@ -7945,12 +7969,12 @@ bool deduce_pattern(const Node& pattern,
         // `types_equal`, so the variadic spec never matched and the
         // instantiator fell back to the (empty) primary.
         const std::string_view tail_pack =
-            pn > 0 ? param_pack_name(p_params.children[pn - 1].get())
+            pn > 0 ? param_pack_name(p_list[pn - 1])
                    : std::string_view{};
         if (!tail_pack.empty() && pack_mapping && pn - 1 <= an) {
             for (std::size_t k = 0; k + 1 < pn; ++k) {
-                const Node* pp = p_params.children[k].get();
-                const Node* ap = a_params.children[k].get();
+                const Node* pp = p_list[k];
+                const Node* ap = a_list[k];
                 if (!pp || !ap || pp->kind != NodeKind::ParamDecl
                     || ap->kind != NodeKind::ParamDecl
                     || pp->children.empty() || ap->children.empty()) {
@@ -7966,7 +7990,7 @@ bool deduce_pattern(const Node& pattern,
             }
             auto& slot = (*pack_mapping)[tail_pack];
             for (std::size_t k = pn - 1; k < an; ++k) {
-                const Node* ap = a_params.children[k].get();
+                const Node* ap = a_list[k];
                 if (!ap || ap->kind != NodeKind::ParamDecl
                     || ap->children.empty() || !ap->children[0]) return false;
                 owned_storage.push_back(deep_copy(*ap->children[0]));
@@ -7976,8 +8000,8 @@ bool deduce_pattern(const Node& pattern,
         }
         if (pn != an) return false;
         for (std::size_t k = 0; k < pn; ++k) {
-            const Node* pp = p_params.children[k].get();
-            const Node* ap = a_params.children[k].get();
+            const Node* pp = p_list[k];
+            const Node* ap = a_list[k];
             if (!pp || !ap) return false;
             if (pp->kind != NodeKind::ParamDecl
                 || ap->kind != NodeKind::ParamDecl) return false;

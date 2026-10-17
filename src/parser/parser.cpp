@@ -1125,6 +1125,60 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
             if (!decl_context && paren_opens_lambda_declarator(sibs)) {
                 decl_context = true;
             }
+            // The parameter parens of an ABSTRACT function declarator:
+            // the group to the left is exactly `(*)`, `(&)`, `(&&)` or
+            // `(… :: *)` — none of which is an expression in any
+            // context, so the parens after it are a parameter list
+            // wherever they appear (a type-id, a template argument, a
+            // cast, a parameter). Unmarked, `param-list` refused the
+            // single-unnamed `(int, ...)` as a possible cast operand
+            // and `func-pointer-type` then read only the group's first
+            // child: `int (*)(int, ...)` became `int (*)(int)` — the
+            // named `int (*f)(int, ...)` at namespace scope was always
+            // marked (a block-scope one was not, see below).
+            //
+            // Only a list that ENDS in the C-style `, ...` is marked:
+            // that is the one shape the unmarked reading loses, and
+            // marking every abstract declarator's parens would also
+            // re-route `R(*)(A...)` from the `PackExpansion` parameter
+            // the named declarator builds to `param-list`'s pack slot
+            // — two shapes for one type.
+            auto punct = [](const Node* n, PunctuatorId id) {
+                return n && n->kind == NodeKind::TokenPunct
+                    && n->punct_id == id;
+            };
+            std::vector<const Node*> own;
+            for (const auto& c : group->children) {
+                if (c) own.push_back(c.get());
+            }
+            const bool ends_in_c_ellipsis = own.size() >= 3
+                && punct(own.back(), PunctuatorId::Ellipsis)
+                && punct(own[own.size() - 2], PunctuatorId::Comma);
+            if (!decl_context && ends_in_c_ellipsis
+                && prev->kind == NodeKind::ParenGroup) {
+                std::vector<const Node*> in;
+                for (const auto& c : prev->children) {
+                    if (c) in.push_back(c.get());
+                }
+                // A NAMED declarator `(*fp)` / `(&rf)` / `(C::*pm)`:
+                // the same reading — at block scope no decl-scope
+                // silhouette marks it, and a call through `(*fp)`
+                // never has an argument list ending in `, ...`.
+                if (in.size() >= 2 && in.back()->kind == NodeKind::TokenId) {
+                    in.pop_back();
+                }
+                if (in.size() == 1
+                    && (punct(in[0], PunctuatorId::Star)
+                        || punct(in[0], PunctuatorId::Amp)
+                        || punct(in[0], PunctuatorId::LogicalAnd))) {
+                    decl_context = true;
+                } else if (in.size() >= 3
+                           && punct(in.back(), PunctuatorId::Star)
+                           && punct(in[in.size() - 2],
+                                    PunctuatorId::ScopeResolution)) {
+                    decl_context = true;
+                }
+            }
         }
         if (decl_context) group->is_pack = true;
     }

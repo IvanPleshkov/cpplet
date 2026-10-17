@@ -2865,8 +2865,13 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     return true;
                 }
                 bool first = true;
+                bool variadic = false;
                 for (const auto& pc : params.children) {
                     if (!pc) continue;
+                    if (pc->kind == NodeKind::VariadicEllipsis) {
+                        variadic = true;
+                        continue;
+                    }
                     if (pc->kind != NodeKind::ParamDecl) continue;
                     if (pc->children.empty() || !pc->children[0]) continue;
                     if (!first) out += ", ";
@@ -2875,6 +2880,12 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                         return false;
                     }
                 }
+                // [dcl.fct]/3 — the C-style ellipsis is part of the
+                // parameter-type-list: `int(*)(...)` and `int(*)()`
+                // are two types, two keys (they used to share one
+                // instance, one body, one set of statics). Spelled
+                // the way clang prints it.
+                if (variadic) out += first ? "..." : ", ...";
             }
             close_params();
             return true;

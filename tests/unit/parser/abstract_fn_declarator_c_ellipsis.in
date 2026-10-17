@@ -1,0 +1,15 @@
+// The abstract function declarator keeps its C-style `...` in the
+// same shape the named one builds: ParamList{[ParamDecl…,] VariadicEllipsis}.
+struct A;
+using V0 = int (*)(...);
+using V1 = int (*)(int, ...);
+using V2 = int (*)(int, long, ...);
+using M0 = int (A::*)(...);
+using M1 = int (A::*)(int, ...);
+using N0 = int (*)(...) noexcept;
+int (*named0)(...);
+int (*named1)(int, ...);
+void params(int (*)(...), int (*)(int, ...));
+template<class T> struct tr { using type = T; };
+tr<int (*)(...)>::type t0;
+void blk() { int (*bp)(int, ...) = 0; (*bp)(1, 2); }

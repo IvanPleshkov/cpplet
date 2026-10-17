@@ -1,0 +1,134 @@
+(Root
+  (ClassDecl struct
+    (NameRef A))
+  (UsingAliasDecl
+    (NameRef V0)
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (VariadicEllipsis)))))
+  (UsingAliasDecl
+    (NameRef V1)
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))
+          (VariadicEllipsis)))))
+  (UsingAliasDecl
+    (NameRef V2)
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))
+          (ParamDecl
+            (BuiltinType long int))
+          (VariadicEllipsis)))))
+  (UsingAliasDecl
+    (NameRef M0)
+    (MemberPointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (VariadicEllipsis)))
+      (NameRef A)))
+  (UsingAliasDecl
+    (NameRef M1)
+    (MemberPointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))
+          (VariadicEllipsis)))
+      (NameRef A)))
+  (UsingAliasDecl
+    (NameRef N0)
+    (PointerType
+      (FunctionType noexcept
+        (BuiltinType int)
+        (ParamList
+          (VariadicEllipsis)))))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (VariadicEllipsis))))
+    (NameRef named0))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))
+          (VariadicEllipsis))))
+    (NameRef named1))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef params)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (VariadicEllipsis)))))
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))
+              (VariadicEllipsis)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef tr)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type)
+          (NameRef T)))))
+  (VarDecl
+    (QualifiedName
+      (TemplateId
+        (NameRef tr)
+        (TemplateArgList
+          (PointerType
+            (FunctionType
+              (BuiltinType int)
+              (ParamList
+                (VariadicEllipsis))))))
+      (NameRef type))
+    (NameRef t0))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef blk)
+    (ParamList)
+    (Block
+      (VarDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))
+              (VariadicEllipsis))))
+        (NameRef bp)
+        (IntegerLit 0))
+      (ExprStmt
+        (CallExpr
+          (ParenExpr
+            (UnaryOp *
+              (NameRef bp)))
+          (ArgList
+            (IntegerLit 1)
+            (IntegerLit 2)))))))

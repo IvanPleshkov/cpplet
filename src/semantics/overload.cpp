@@ -10856,6 +10856,22 @@ const Node* target_function_type(const Node* t, SymbolTable& st,
     return nullptr;
 }
 
+// [dcl.fct]/3 — does the parameter list of a FunctionType
+// (`children[1]`) or of a FuncDef / FuncDecl (`children[2]`) carry
+// the C-style `...`? It is part of the function's type, so `int
+// vf(...)` is never the target `int (*)()` and `int ef()` never
+// `int (*)(...)`. The parser files it as a `VariadicEllipsis`
+// sibling of the ParamDecls, which the two splitters below skip.
+bool has_c_ellipsis(const Node& fn, std::size_t pl_idx) {
+    if (fn.children.size() <= pl_idx || !fn.children[pl_idx]) return false;
+    const Node& pl = *fn.children[pl_idx];
+    if (pl.kind != NodeKind::ParamList) return false;
+    for (const auto& c : pl.children) {
+        if (c && c->kind == NodeKind::VariadicEllipsis) return true;
+    }
+    return false;
+}
+
 // FunctionType = (ret, ParamList(ParamDecl(type)…)).
 bool split_function_type(const Node& ft, const Node*& ret,
                          std::vector<const Node*>& params) {
@@ -10973,6 +10989,7 @@ bool signature_is(const Node& fd, const Node& target_ft, SymbolTable& st) {
     if (!split_function_decl(fd, fr, fp, nullptr)) return false;
     if (!split_function_type(target_ft, tr, tp)) return false;
     if (fp.size() != tp.size()) return false;
+    if (has_c_ellipsis(fd, 2) != has_c_ellipsis(target_ft, 1)) return false;
     // [over.over]/1 + [conv.fctptr]: a `noexcept` function converts to
     // a pointer to a potentially-throwing one, never the reverse.
     if (target_ft.is_noexcept && !fd.is_noexcept) return false;
@@ -11013,6 +11030,9 @@ const Declaration* deduce_from_target(const Declaration& cand,
     std::vector<const Node*> tp;
     if (target_ft) {
         if (!split_function_type(*target_ft, tr, tp)) return nullptr;
+        if (has_c_ellipsis(*wrapped, 2) != has_c_ellipsis(*target_ft, 1)) {
+            return nullptr;
+        }
         if (tp.size() < fp.size()) return nullptr;
         if (!pack_pattern && tp.size() != fp.size()) return nullptr;
     } else if (pack_pattern && !allow_deducible_pack) {

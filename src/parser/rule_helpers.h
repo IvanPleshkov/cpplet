@@ -1832,6 +1832,23 @@ inline NodePtr take_param_list_from(Node& pg_node) {
     if (pg_node.children.empty()) return pl;
     auto& only = pg_node.children[0];
     if (only->kind == NodeKind::ParamList) return std::move(only);
+    // A bare `(...)` the `param-list` rule has not folded yet — the
+    // SKELETON composer runs the abstract function-declarator rules
+    // before any `param-list` pass. Build the SAME shape `param-list`
+    // builds for it (ParamList{VariadicEllipsis}); dropping the
+    // punctuator made `int (*)(...)` the zero-parameter
+    // `int (*)()`, while the named `int (*f)(...)` kept it.
+    if (is_punct(only.get(), PunctuatorId::Ellipsis)) {
+        bool alone = true;
+        for (std::size_t k = 1; k < pg_node.children.size(); ++k) {
+            if (pg_node.children[k]) { alone = false; break; }
+        }
+        if (alone) {
+            pl->children.push_back(
+                fresh(NodeKind::VariadicEllipsis, *only, *only));
+            return pl;
+        }
+    }
     // #519 — an all-unnamed param list whose FIRST type is a bare
     // NameRef (`int (*F)(MyC, int)`) folds into an ArgList, not a
     // ParamList: `arg-list` accepts type-shaped elements too and wins
