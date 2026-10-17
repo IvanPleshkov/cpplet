@@ -66,7 +66,12 @@ inline constexpr bool __chrono_duration_converts_v =
 // ToPeriod>` in lowest terms.
 template<class ToRep, class ToPeriod, class Rep, class Period>
 constexpr ToRep __chrono_convert_count(const duration<Rep, Period>& d) {
-    using CR = common_type_t<ToRep, Rep, intmax_t>;
+    // Spelled as the pairwise fold [meta.trans.other]/3.4 defines the
+    // three-argument form by: the same type, but the direct three-argument
+    // spelling reached through `typename ToDuration::rep` costs ~6x more
+    // overload-resolution work per round in cpplet today (a compiler cost,
+    // not a header bug — measured on the chrono-heavy corpus programs).
+    using CR = common_type_t<common_type_t<ToRep, Rep>, intmax_t>;
     intmax_t num = Period::num * ToPeriod::den;
     intmax_t den = Period::den * ToPeriod::num;
     intmax_t a = num;
@@ -241,8 +246,36 @@ template<class Clock, class Duration>
 constexpr bool operator!=(const time_point<Clock, Duration>& a, const time_point<Clock, Duration>& b) {
     return a.time_since_epoch() != b.time_since_epoch();
 }
-// Cross-`Duration` overloads (different periods), [time.point.nonmember]:
-// defined after `class time_point` below, in the common duration.
+// Cross-`Duration` comparisons, [time.point.comparisons] (#1631): the
+// two `time_since_epoch()` durations compared by the cross-period
+// duration operators below, i.e. in their common duration. The
+// same-`Duration` overloads above stay the more specialised match.
+template<class Clock, class Duration1, class Duration2>
+constexpr bool operator==(const time_point<Clock, Duration1>& a, const time_point<Clock, Duration2>& b) {
+    return a.time_since_epoch() == b.time_since_epoch();
+}
+template<class Clock, class Duration1, class Duration2>
+constexpr bool operator!=(const time_point<Clock, Duration1>& a, const time_point<Clock, Duration2>& b) {
+    return !(a == b);
+}
+template<class Clock, class Duration1, class Duration2>
+constexpr bool operator<(const time_point<Clock, Duration1>& a, const time_point<Clock, Duration2>& b) {
+    return a.time_since_epoch() < b.time_since_epoch();
+}
+template<class Clock, class Duration1, class Duration2>
+constexpr bool operator>(const time_point<Clock, Duration1>& a, const time_point<Clock, Duration2>& b) {
+    return b < a;
+}
+template<class Clock, class Duration1, class Duration2>
+constexpr bool operator<=(const time_point<Clock, Duration1>& a, const time_point<Clock, Duration2>& b) {
+    return !(b < a);
+}
+template<class Clock, class Duration1, class Duration2>
+constexpr bool operator>=(const time_point<Clock, Duration1>& a, const time_point<Clock, Duration2>& b) {
+    return !(a < b);
+}
+// `<=>` needs the duration `<=>` ([time.duration.comparisons]), which is
+// not declared yet; kept as the stub.
 template<class Clock, class Duration1, class Duration2>
 constexpr auto operator<=>(const time_point<Clock, Duration1>&, const time_point<Clock, Duration2>&) { throw 0; }
 
@@ -429,74 +462,47 @@ constexpr bool operator>=(const duration<Rep1, Period1>& a, const duration<Rep2,
     return !(a < b);
 }
 
+// [time.duration.cast]/2 — the count in `ToDuration`'s ticks, computed
+// in common_type_t<ToRep, Rep, intmax_t> by the one conversion helper the
+// converting constructor uses (#2052: a floating `ToRep` keeps the
+// fraction, a floating `Rep` is not truncated before the scaling).
 template<class ToDuration, class Rep, class Period>
 constexpr ToDuration duration_cast(const duration<Rep, Period>& d) {
-    using ToRep = typename ToDuration::rep;
-    using ToPeriod = typename ToDuration::period;
-    // ratio = Period::num * ToPeriod::den / (Period::den * ToPeriod::num)
-    long long num = Period::num * ToPeriod::den;
-    long long den = Period::den * ToPeriod::num;
-    long long g = __chrono_gcd(num, den);
-    num = num / g;
-    den = den / g;
-    long long c = d.count();
-    ToRep r = (c * num) / den;
-    return ToDuration(r);
+    return ToDuration(__chrono_convert_count<typename ToDuration::rep,
+                                             typename ToDuration::period>(d));
 }
-// `floor` rounds toward negative infinity. #348: computed on counts
-// in the scaled source domain — the previous `t > d` comparison ran
-// through the same-`Period`-only relational operators, which compare
-// RAW counts across periods (2000ms "> " 2s), knocking exact
-// conversions off by one (floor<milliseconds>(seconds(2)) == 1999ms).
+// [time.duration.alg] `floor` / `ceil` / `round` — defined, as the
+// standard does, through `duration_cast` and the duration comparisons
+// (cross-period ones compare in the common duration, #348), so a
+// floating source count rounds by its real value. They are for an
+// integral `ToDuration::rep` ([time.duration.alg]/1).
+// `floor` rounds toward negative infinity.
 template<class ToDuration, class Rep, class Period>
 constexpr ToDuration floor(const duration<Rep, Period>& d) {
-    using ToRep = typename ToDuration::rep;
-    using ToPeriod = typename ToDuration::period;
-    long long num = Period::num * ToPeriod::den;
-    long long den = Period::den * ToPeriod::num;
-    long long g = __chrono_gcd(num, den);
-    num = num / g;
-    den = den / g;
-    long long p = d.count() * num;
-    long long q = p / den;
-    if (p % den != 0 && p < 0) q = q - 1;
-    return ToDuration((ToRep)q);
+    ToDuration t = duration_cast<ToDuration>(d);
+    if (t > d) return t - ToDuration(1);
+    return t;
 }
 // `ceil` rounds toward positive infinity.
 template<class ToDuration, class Rep, class Period>
 constexpr ToDuration ceil(const duration<Rep, Period>& d) {
-    using ToRep = typename ToDuration::rep;
-    using ToPeriod = typename ToDuration::period;
-    long long num = Period::num * ToPeriod::den;
-    long long den = Period::den * ToPeriod::num;
-    long long g = __chrono_gcd(num, den);
-    num = num / g;
-    den = den / g;
-    long long p = d.count() * num;
-    long long q = p / den;
-    if (p % den != 0 && p > 0) q = q + 1;
-    return ToDuration((ToRep)q);
+    ToDuration t = duration_cast<ToDuration>(d);
+    if (t < d) return t + ToDuration(1);
+    return t;
 }
-// `round` rounds to nearest, half to even, per [time.duration.alg]/5.
-// Distances are compared in the scaled source domain (`p` vs the two
-// candidates at q*den and (q+1)*den), never across periods.
+// `round` rounds to nearest, half to even ([time.duration.alg]/5).
 template<class ToDuration, class Rep, class Period>
 constexpr ToDuration round(const duration<Rep, Period>& d) {
-    using ToRep = typename ToDuration::rep;
-    using ToPeriod = typename ToDuration::period;
-    long long num = Period::num * ToPeriod::den;
-    long long den = Period::den * ToPeriod::num;
-    long long g = __chrono_gcd(num, den);
-    num = num / g;
-    den = den / g;
-    long long p = d.count() * num;
-    long long q = p / den;
-    if (p % den != 0 && p < 0) q = q - 1;   // floor
-    long long diff0 = p - q * den;
-    long long diff1 = (q + 1) * den - p;
-    if (diff1 < diff0) q = q + 1;
-    else if (diff0 == diff1 && q % 2 != 0) q = q + 1;  // half -> even
-    return ToDuration((ToRep)q);
+    ToDuration t0 = floor<ToDuration>(d);
+    ToDuration t1 = t0 + ToDuration(1);
+    auto diff0 = d - t0;
+    auto diff1 = t1 - d;
+    if (diff0 == diff1) {
+        if (t0.count() % 2 != 0) return t1;
+        return t0;
+    }
+    if (diff0 < diff1) return t0;
+    return t1;
 }
 template<class Rep, class Period>
 constexpr duration<Rep, Period> abs(duration<Rep, Period> d) {
@@ -516,7 +522,16 @@ public:
     using period = typename Duration::period;
     constexpr time_point() : d_() {}
     constexpr explicit time_point(const Duration& d) : d_(d) {}
-    template<class Duration2> constexpr time_point(const time_point<Clock, Duration2>&) { throw 0; }
+    // [time.point.cons]/3: constrained on `is_convertible_v<Duration2,
+    // duration>` — for two durations exactly the constraint of
+    // duration's converting constructor, asked directly (#1947: the
+    // is_convertible trait does not see constructor templates yet).
+    template<class Duration2>
+        requires __chrono_duration_converts_v<rep, period,
+                                              typename Duration2::rep,
+                                              typename Duration2::period>
+    constexpr time_point(const time_point<Clock, Duration2>& t)
+        : d_(t.time_since_epoch()) {}
     constexpr Duration time_since_epoch() const { return d_; }
     constexpr time_point& operator+=(const Duration& d) { d_ += d; return *this; }
     constexpr time_point& operator-=(const Duration& d) { d_ -= d; return *this; }

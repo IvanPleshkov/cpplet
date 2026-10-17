@@ -1,0 +1,66 @@
+// #2052 — [time.duration.cast]/2: `duration_cast` computes in
+// common_type_t<ToRep, Rep, intmax_t>, so a floating target keeps the
+// fraction (1500ms → 1.5s, not 1); [time.duration.alg] `floor` / `ceil` /
+// `round` are defined through it and the duration comparisons, so a
+// floating SOURCE count rounds by its real value; [time.point.cons]/3
+// the converting constructor of time_point.
+// #1631 — [time.point.comparisons]: `==` / `<` … over two DIFFERENT
+// Durations compare in the common duration (10s != 10250ms); before the
+// fix the same-Duration `==` was taken through a truncating conversion.
+// Returns 42 on success; a failing check returns its number (50+).
+
+#include <chrono>
+
+using namespace std::chrono;
+
+int main() {
+    // duration_cast to a floating rep
+    auto d = duration_cast<duration<double>>(milliseconds(1500));
+    if (d.count() != 1.5) return 50;
+    auto m = duration_cast<duration<double, std::milli>>(microseconds(2500));
+    if (m.count() != 2.5) return 51;
+    // ...from a floating rep: truncation toward zero
+    if (duration_cast<seconds>(duration<double>(2.75)).count() != 2) return 52;
+    if (duration_cast<seconds>(duration<double>(-2.75)).count() != -2) return 53;
+    if (duration_cast<milliseconds>(duration<double>(0.25)).count() != 250) return 54;
+    // integral casts are unchanged
+    if (duration_cast<seconds>(milliseconds(-1500)).count() != -1) return 55;
+    if (duration_cast<milliseconds>(seconds(3)).count() != 3000) return 56;
+
+    // floor / ceil / round of a floating source count
+    if (floor<seconds>(duration<double>(-1.5)).count() != -2) return 57;
+    if (ceil<seconds>(duration<double>(1.25)).count() != 2) return 58;
+    if (ceil<seconds>(duration<double>(-1.25)).count() != -1) return 59;
+    if (round<seconds>(duration<double>(2.5)).count() != 2) return 60;
+    if (round<seconds>(duration<double>(3.5)).count() != 4) return 61;
+    if (round<seconds>(duration<double>(-2.6)).count() != -3) return 62;
+    // ...and of integral ones (the #348 cases)
+    if (floor<milliseconds>(seconds(2)).count() != 2000) return 63;
+    if (floor<seconds>(milliseconds(-1500)).count() != -2) return 64;
+    if (ceil<seconds>(milliseconds(1001)).count() != 2) return 65;
+    if (round<seconds>(milliseconds(1500)).count() != 2) return 66;
+    if (round<seconds>(milliseconds(2500)).count() != 2) return 67;
+    if (round<seconds>(milliseconds(-1700)).count() != -2) return 68;
+
+    // cross-Duration time_point comparisons
+    time_point<system_clock, seconds> tp(seconds(10));
+    time_point<system_clock, milliseconds> t2(milliseconds(10250));
+    if (tp == t2) return 69;
+    if (!(tp != t2)) return 70;
+    if (!(tp < t2)) return 71;
+    if (!(t2 > tp)) return 72;
+    if (!(tp <= t2)) return 73;
+    if (t2 <= tp) return 74;
+    if (!(t2 >= tp)) return 75;
+    time_point<system_clock, milliseconds> t3(milliseconds(10000));
+    if (!(tp == t3)) return 76;
+    if (tp != t3) return 77;
+    if (!(tp <= t3 && tp >= t3)) return 78;
+
+    // time_point's converting constructor (seconds → milliseconds)
+    time_point<system_clock, milliseconds> t4 = tp;
+    if (t4.time_since_epoch().count() != 10000) return 79;
+    time_point<system_clock, milliseconds> t5(tp);
+    if (!(t5 == tp)) return 80;
+    return 42;
+}
