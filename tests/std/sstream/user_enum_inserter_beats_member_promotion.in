@@ -1,0 +1,25 @@
+// H6 r3 (review R1) — the standard enum-printing idiom: a user
+// `operator<<(std::ostream&, Color)` beats `basic_ostream::operator<<(int)`
+// on every stream, including a DERIVED one (ostringstream / stringstream),
+// where `std::ostream` is a typedef of the member's class template. A
+// fixed-underlying-type enum promotes to its underlying `unsigned char` first ([over.ics.rank]/4.2), so it prints as a character.
+#include <sstream>
+#include <string>
+enum Color { red = 3 };
+enum : unsigned char { P = 'A' };
+std::ostream& operator<<(std::ostream& os, Color) { return os << "RED"; }
+int main() {
+    std::ostringstream s;
+    s << red;
+    if (s.str() != "RED") return 50;
+    std::stringstream ss;
+    ss << red << ' ' << red;
+    if (ss.str() != "RED RED") return 51;
+    std::ostream& o = s;
+    o << red;
+    if (s.str() != "REDRED") return 52;
+    std::ostringstream t;
+    t << P;
+    if (t.str() != "A") return 53;   // to unsigned char: a character
+    return 42;
+}

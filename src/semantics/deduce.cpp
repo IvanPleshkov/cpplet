@@ -4874,6 +4874,22 @@ NodePtr infer_type(const Node& expr,
                 // lowered to a Placeholder. Binary `i + 0` on the same
                 // variable always worked, which is what kept this
                 // hidden.
+                //
+                // H6 (#1659 #1996) — [expr.unary.op]/7-/10: the operand
+                // of unary `+` / `-` / `~` undergoes the integral
+                // promotions, and for an UNSCOPED-enum operand that is
+                // [conv.prom]/3-4 — the SAME promotion the BinaryOp arm
+                // asks (`promote_unscoped_enum_operand`), so `-A` / `~A`
+                // / `+A` is the enum's promoted type instead of untyped
+                // (`arith_rank_of` knows BuiltinTypes only). A scoped
+                // enum keeps the null (its unary arithmetic is
+                // ill-formed); a user `operator-(E)` pinned on this
+                // node was answered above.
+                if (expr.punct_id == PunctuatorId::Plus
+                    || expr.punct_id == PunctuatorId::Minus
+                    || expr.punct_id == PunctuatorId::Tilde) {
+                    promote_unscoped_enum_operand(o, *expr.children[0], expr);
+                }
                 peel_arith_operand_type(o, expr);
                 int r = arith_rank_of(*o);
                 if (r < 0) return nullptr;

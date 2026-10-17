@@ -1750,6 +1750,14 @@ enum class RefBinding {
     Unrelated,           // not similar: the binding needs a temporary
 };
 
+// Defined with the operator-candidate helpers below: the enumeration a
+// TYPE node names (through cv, aliases and — when `peel_refs` —
+// references), or null.
+static const Declaration* enum_decl_of_type_node(const Node* probe,
+                                                 bool peel_refs,
+                                                 SymbolTable& st,
+                                                 const Scope* scope);
+
 RefBinding classify_reference_binding(const Node& arg_type,
                                       const Node& referent,
                                       SymbolTable& st,
@@ -1807,6 +1815,24 @@ RefBinding classify_reference_binding(const Node& arg_type,
         return RefBinding::Unknown;
     }
     if (level == 1) {
+        // H6 — an ENUMERATION and a fundamental type are never
+        // reference-related ([dcl.init.ref]/4: neither is the same as,
+        // nor a base of, the other): `int&`
+        // cannot bind an enumerator or an enum lvalue — only a
+        // `const int&` binds the promoted temporary (/5.4). Read now
+        // that an unscoped enum ranks through its promotion
+        // (`conversion_rank`'s enum arm), which would otherwise make
+        // the referent conversion look viable for any reference.
+        const Declaration* ex =
+            enum_decl_of_type_node(x, false, st, scope);
+        const Declaration* ey =
+            enum_decl_of_type_node(y, false, st,
+                                   param_scope ? param_scope : scope);
+        // (Two enumerations are not compared: a primary's EnumDecl and
+        // its instance copy are two nodes for one type.)
+        if ((ex && y_builtin) || (ey && x_builtin)) {
+            return RefBinding::Unrelated;
+        }
         // No pointer at all: only two fundamental types are read; a
         // class referent binds by derived → base / conversion function.
         if (!x_builtin || !y_builtin) return RefBinding::Unknown;
@@ -2804,6 +2830,41 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     if (const Node* rp = reduce_structural_alias(param_type)) {
         return conversion_rank(arg_type, *rp, st, scope, param_scope,
                                 allow_udc, arg_is_lvalue);
+    }
+    // H6 (corpus c5rv-b) — a `decltype(e)` type-specifier denotes the
+    // type the ONE decltype authority answers ([dcl.type.decltype]/1),
+    // and is ranked as that type. No arm read it: `f(decltype(K0))`
+    // (and `f(decltype(i0))` with `int i0`) was never viable, and the
+    // by-name fallback happened to pick it only while every sibling was
+    // non-viable too — so once an enum argument ranked through its
+    // promotion, `f(int)` won over the exact-match `f(decltype(K0))`.
+    // Only a TOP-LEVEL DecltypeExpr whose answer is a value
+    // (`decltype_answer_not_yet_a_value`: a type-dependent operand
+    // answers nothing, an early unpinned-call answer declines); the
+    // `sizeof` / `nullptr` terminators of `alias_target_type` are
+    // reached first by their own arms below and answer the same type.
+    {
+        auto reduce_decltype = [&](const Node& t,
+                                   const Scope* sc) -> NodePtr {
+            if (t.kind != NodeKind::DecltypeExpr || t.is_dependent) {
+                return nullptr;
+            }
+            NodePtr r = infer_decltype_type(t, st, sc);
+            if (!r || r->kind == NodeKind::DecltypeExpr
+                || decltype_answer_not_yet_a_value(t, r.get())) {
+                return nullptr;
+            }
+            return r;
+        };
+        if (NodePtr ra = reduce_decltype(arg_type, scope)) {
+            return conversion_rank(*ra, param_type, st, scope, param_scope,
+                                    allow_udc, arg_is_lvalue);
+        }
+        if (NodePtr rp = reduce_decltype(param_type,
+                                         param_scope ? param_scope : scope)) {
+            return conversion_rank(arg_type, *rp, st, scope, param_scope,
+                                    allow_udc, arg_is_lvalue);
+        }
     }
     const Node& a = strip_const(arg_type);
     const Node& p = strip_const(param_type);
@@ -4021,6 +4082,50 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     if (a.kind == NodeKind::ReferenceType && !a.children.empty()) {
         return conversion_rank(*a.children[0], param_type,
                                 st, scope, param_scope, allow_udc);
+    }
+    // H6 (#2123 #1739) — an argument of UNSCOPED enumeration type
+    // against a non-enumeration parameter: [conv.prom]/3-4 + [conv.integral]
+    // / [conv.fpint] / [conv.bool]. The enum converts exactly as its
+    // underlying type does, with the identity step read as a PROMOTION:
+    //  * no fixed underlying type — `enum_underlying_type` answers the
+    //    first of int / unsigned / long holding every value, which IS
+    //    the [conv.prom]/3 promoted type: to it a promotion, to any
+    //    other arithmetic type what that type's own conversion is;
+    //  * a fixed underlying type U (/4) — to U a promotion, to U's own
+    //    promoted type (`unsigned char` → `int`) a promotion one tick
+    //    worse ([over.ics.rank]/4.2: the conversion to U is better),
+    //    otherwise U's conversion.
+    // Before this no arm read an enum argument at an arithmetic
+    // parameter at all: `F(c)` with `F(int)` / `F(...)` took the
+    // ellipsis, and `f(UC)` with `f(int)` / `f(long)` had no viable
+    // candidate. A SCOPED enum has no implicit conversion ([conv.prom]
+    // names unscoped ones only) and keeps the arms below. Only a
+    // STANDARD conversion of U is taken (the user-defined leg stays the
+    // enum's own, below), and an enum whose values do not fold has no
+    // answer (no guessed `int`). The enum is read through cv and
+    // aliases by the same reader the operator candidates use.
+    if (const Declaration* ed = enum_decl_of_type_node(&a, false, st, scope);
+        ed && ed->ast_node && ed->ast_node->kind == NodeKind::EnumDecl
+        && ed->ast_node->keyword_id != KeywordId::Class
+        && ed->ast_node->keyword_id != KeywordId::Struct
+        && !enum_decl_of_type_node(&p, false, st,
+                                   param_scope ? param_scope : scope)) {
+        NodePtr storage;
+        const Node* u = semantics::enum_underlying_type(*ed->ast_node, storage);
+        if (u) {
+            const bool fixed =
+                ast_helpers::enum_decl_parts(*ed->ast_node).base != nullptr;
+            const Scope* u_scope = ed->owning_scope ? ed->owning_scope : scope;
+            const int r = conversion_rank(*u, param_type, st, u_scope,
+                                          param_scope, /*allow_udc=*/false);
+            if (r != kRankIncompat && r < kRankUserConversion) {
+                if (r < kRankPromotion) return kRankPromotion;
+                if (r < kRankConversion) {
+                    return fixed ? kRankPromotion + 1 : r;
+                }
+                return r;
+            }
+        }
     }
     if (is_numeric_builtin(a) && is_numeric_builtin(p)) {
         if (is_integral_promotion(a, p) || is_floating_promotion(a, p)) {
@@ -10138,22 +10243,40 @@ const Declaration* try_member_operator(SymbolTable& st,
 // Deliberately conservative in two more places: unary operators (no
 // explicit argument to differ on) and template members keep the member
 // pick. A free operator TEMPLATE competes since #1515.
-// w59-r2 — see the receiver-slot rule in `better_free_operator`. True
-// when `member` is INHERITED by the receiver `recv` (the receiver's own
-// class is not the member's class, nor a specialization of the
-// member's class template) and the free candidate's first parameter
-// type `p0` names the member's class — or, for a class-template
-// member, a specialization of that same template. The member is the
-// declaration `try_member_operator` pinned, which for a class template
-// is the PRIMARY's; the free parameter is compared by its template.
-static bool free_param_names_inherited_member_class(
+// H6 r4 — the RECEIVER slot of the merged candidate set, compared by
+// rank like every other argument slot ([over.match.oper]/3,
+// [over.match.funcs]/5, [over.ics.rank]/4.4) instead of by "does the
+// free parameter name the member's own class". The member's implicit
+// object parameter binds the receiver exactly when the receiver's class
+// IS the member's class (or an instance of its template), and through a
+// derived-to-base conversion when the member is INHERITED. The free
+// operator's first parameter is not worse there when
+//   * it is no worse than a cv / reference adjustment, or
+//   * the member is inherited and the free parameter is a derived-to-
+//     base binding too, to a class that is NOT a proper base of the
+//     member's class: two conversions to unrelated bases (`struct D :
+//     B, Other`), or to the same class, are indistinguishable; only a
+//     conversion to a base of the member's class is worse (/4.4.2).
+// `Unknown` when the receiver's or the free parameter's class cannot be
+// read (the caller then keeps the member unless the member won only
+// through an enum promotion, which then stays loud). The free
+// parameter's class is read through the WHOLE alias chain (the one
+// alias peel, `peel_type_alias_chain`, qualified names included).
+enum class ReceiverSlot { NotWorse, Worse, Unknown };
+
+static ReceiverSlot free_receiver_slot(
         const Declaration& member, const Node* p0, const Node& recv,
-        SymbolTable& st, const Scope* scope) {
+        int free_rank0, SymbolTable& st, const Scope* scope,
+        int* reach = nullptr) {
+    if (reach) *reach = -1;
+    if (free_rank0 != kRankIncompat && free_rank0 <= kRankCvAdjust) {
+        return ReceiverSlot::NotWorse;
+    }
     const Declaration* mcls =
         member.owning_scope && member.owning_scope->kind == ScopeKind::Class
             ? member.owning_scope->owning_decl
             : nullptr;
-    if (!mcls || !p0) return false;
+    if (!mcls || !p0) return ReceiverSlot::Unknown;
     auto peel = [](const Node* n) {
         while (n && (n->kind == NodeKind::ReferenceType
                      || n->kind == NodeKind::QualifiedType)
@@ -10162,21 +10285,32 @@ static bool free_param_names_inherited_member_class(
         }
         return n;
     };
-    // The class (template) a type node names: a TemplateId's primary,
-    // or a class name's own declaration.
-    auto class_of = [](const Node* t) -> const Declaration* {
-        if (!t) return nullptr;
-        if (t->kind == NodeKind::TemplateId && !t->children.empty()
-            && t->children[0]) {
-            return class_template_primary(*t->children[0]);
-        }
-        if (t->kind == NodeKind::NameRef
-            || t->kind == NodeKind::QualifiedName) {
+    // The class (template) a type node names, through its whole alias
+    // chain: a TemplateId's primary, or a class name's own declaration.
+    auto class_of = [&](const Node* t) -> const Declaration* {
+        for (int hop = 0; t && hop < kArgReductionBackstop; ++hop) {
+            t = peel(t);
+            if (!t) return nullptr;
+            if (t->kind == NodeKind::TemplateId && !t->children.empty()
+                && t->children[0]) {
+                return class_template_primary(*t->children[0]);
+            }
+            if (t->kind != NodeKind::NameRef
+                && t->kind != NodeKind::QualifiedName) {
+                return nullptr;
+            }
+            const Node* u = peel_type_alias_chain(t, st, scope, nullptr);
+            if (u && u != t) { t = u; continue; }
             const Node* leaf = t;
             if (t->kind == NodeKind::QualifiedName && !t->children.empty()) {
                 leaf = t->children.back().get();
             }
-            return leaf ? leaf->resolved_decl : nullptr;
+            const Declaration* d = leaf ? leaf->resolved_decl : nullptr;
+            if (!d) d = t->resolved_decl;
+            if (!d || d->kind != DeclKind::Type || !d->ast_node) return nullptr;
+            // Still an alias the peel could not follow: undecided.
+            if (ast_helpers::alias_target_of(*d->ast_node)) return nullptr;
+            return d;
         }
         return nullptr;
     };
@@ -10199,37 +10333,67 @@ static bool free_param_names_inherited_member_class(
         if (colons != std::string_view::npos) n = n.substr(colons + 2);
         return n == tmpl->name;
     };
-    const Declaration* fcls = class_of(peel(p0));
-    if (!fcls
-        || !(same_class_or_instance(mcls, fcls)
-             || same_class_or_instance(fcls, mcls))) {
-        return false;
-    }
     NodePtr rt = infer_type(recv, st, scope);
-    if (!rt) return false;
+    if (!rt) return ReceiverSlot::Unknown;
     // The receiver's own class: its instance through the one type ->
     // class resolver (alias pins, instance keys), else what its
     // peeled spelling names.
     const Declaration* rcls = nullptr;
     if (const Node* rp = peel(rt.get())) {
         rcls = class_decl_for_type(*rp, st, scope, nullptr);
-        if (!rcls) {
-            rcls = class_of(
-                peel(peel_type_alias_chain(rp, st, scope, nullptr)));
-        }
+        if (!rcls) rcls = class_of(rp);
     }
-    // Unknown receiver class, or the member's own class: not inherited.
-    if (!rcls) return false;
-    return !(rcls == mcls || same_class_or_instance(mcls, rcls));
+    if (!rcls) return ReceiverSlot::Unknown;
+    if (reach) {
+        // Probe mode (the undecided-enum check of `better_free_operator`):
+        // can the receiver's class provably (not) bind the free first
+        // parameter's class — itself or one of its transitive bases?
+        const Declaration* fcls = class_of(p0);
+        if (!fcls) return ReceiverSlot::Unknown;
+        std::vector<const Declaration*> stack{rcls};
+        std::unordered_set<const Declaration*> seen;
+        while (!stack.empty()) {
+            const Declaration* b = stack.back();
+            stack.pop_back();
+            if (!b || !seen.insert(b).second) continue;
+            if (b == fcls || same_class_or_instance(b, fcls)
+                || same_class_or_instance(fcls, b)) {
+                *reach = 1;
+                return ReceiverSlot::Unknown;
+            }
+            for (const Declaration* bb : b->bases) stack.push_back(bb);
+        }
+        *reach = 0;
+        return ReceiverSlot::Unknown;
+    }
+    // The member's own class: its implicit object binds exactly, and a
+    // free parameter needing more than a cv adjustment is worse.
+    if (rcls == mcls || same_class_or_instance(mcls, rcls)
+        || same_class_or_instance(rcls, mcls)) {
+        return ReceiverSlot::Worse;
+    }
+    // Inherited member: the free parameter must be a derived-to-base
+    // binding itself (never a user-defined conversion).
+    if (free_rank0 == kRankIncompat || free_rank0 >= kRankUserConversion
+        || free_rank0 < kRankConversion) {
+        return ReceiverSlot::Worse;
+    }
+    const Declaration* fcls = class_of(p0);
+    if (!fcls) return ReceiverSlot::Unknown;
+    if (same_class_or_instance(mcls, fcls) || same_class_or_instance(fcls, mcls)) {
+        return ReceiverSlot::NotWorse;
+    }
+    // A proper base of the member's class is a worse conversion target
+    // ([over.ics.rank]/4.4.2) — read on the concrete member class.
+    if (is_derived_from(mcls, fcls)) return ReceiverSlot::Worse;
+    return ReceiverSlot::NotWorse;
 }
 
-const Declaration* better_free_operator(SymbolTable& st,
-                                         const Declaration& member,
-                                         const std::vector<const Node*>& args,
-                                         const Scope* scope,
-                                         std::string_view name,
-                                         InstanceRegistry& registry,
-                                         Diagnostics& diagnostics) {
+static const Declaration* better_free_operator_ranked(
+        SymbolTable& st, const Declaration& member,
+        const std::vector<const Node*>& args, const Scope* scope,
+        std::string_view name, InstanceRegistry& registry,
+        Diagnostics& diagnostics) {
     if (args.size() < 2) return nullptr;
     if (member.is_template) return nullptr;
 
@@ -10350,12 +10514,10 @@ const Declaration* better_free_operator(SymbolTable& st,
     // `operator<<(basic_ostream<char, Tr>&, const char*)` over the
     // inherited member `operator<<(const void*)`, as it does through a
     // `basic_ostream&`.
-    if (free_ranks[0] > kRankCvAdjust
-        && !(free_ranks[0] <= kRankConversion
-             && free_param_names_inherited_member_class(
-                    member, p0, *args[0], st, scope))) {
-        return nullptr;
-    }
+    const ReceiverSlot slot = free_receiver_slot(
+        member, p0, *args[0], free_ranks[0], st, scope);
+    if (slot == ReceiverSlot::Worse) return nullptr;
+    if (slot == ReceiverSlot::Unknown) return nullptr;
     bool strictly_better = false;
     for (std::size_t i = 1; i < free_ranks.size(); ++i) {
         if (free_ranks[i] > member_ranks[i - 1]) return nullptr;
@@ -10366,6 +10528,97 @@ const Declaration* better_free_operator(SymbolTable& st,
     const Declaration* instance = materialise_pick(pick, st, registry, diagnostics);
     operand_type_memo_invalidate();
     return instance;
+}
+
+// H6 r4 — the member pick stands when no free operator is proven the
+// better function — EXCEPT when the member is viable only through an
+// UNSCOPED-ENUM argument's promotion / conversion (ranked since H6; the
+// prefix found such a member non-viable) while a free / ADL operator
+// takes that very ENUMERATION at the same position: that free candidate
+// is the user's inserter for the enum (`operator<<(std::ostream&,
+// Color)`), and when the receiver slot could not be proven not worse
+// (an alias spelling the ranker cannot see through, an unreadable
+// class) a silent member pick would print the number. `*undecided` then
+// asks the caller to leave the operator unresolved — loud, as before.
+const Declaration* better_free_operator(SymbolTable& st,
+                                         const Declaration& member,
+                                         const std::vector<const Node*>& args,
+                                         const Scope* scope,
+                                         std::string_view name,
+                                         InstanceRegistry& registry,
+                                         Diagnostics& diagnostics,
+                                         bool* undecided = nullptr) {
+    const Declaration* r = better_free_operator_ranked(
+        st, member, args, scope, name, registry, diagnostics);
+    if (r || !undecided || args.size() < 2 || member.is_template) return r;
+    std::vector<const Node*> explicit_args(args.begin() + 1, args.end());
+    std::vector<int> member_ranks;
+    if (rank_args_vec(member, explicit_args, st, scope, &member_ranks)
+            == kRankIncompat
+        || member_ranks.size() != explicit_args.size()) {
+        return nullptr;
+    }
+    std::vector<std::pair<std::size_t, const Node*>> enum_slots;
+    for (std::size_t i = 0; i < explicit_args.size(); ++i) {
+        if (!explicit_args[i] || member_ranks[i] < kRankPromotion) continue;
+        NodePtr hold;
+        const Node* t = infer_type_memo(*explicit_args[i], st, scope,
+                                        &registry, hold);
+        const Declaration* ed =
+            t ? enum_decl_of_type_node(t, true, st, scope) : nullptr;
+        if (ed && ed->ast_node
+            && ed->ast_node->keyword_id != KeywordId::Class
+            && ed->ast_node->keyword_id != KeywordId::Struct) {
+            enum_slots.emplace_back(i + 1, ed->ast_node);
+        }
+        operand_type_memo_invalidate();
+    }
+    if (enum_slots.empty()) return nullptr;
+    LookupRequest req;
+    req.path = {name};
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    auto functions = filter_functions(res);
+    if (adl_allowed(res)) {
+        auto assoc = associated_entities(args, st, scope, &registry);
+        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
+        if (!adl.empty()) functions = dedupe_by_ast_node(functions, adl);
+    }
+    for (const Declaration* f : functions) {
+        if (!f || !f->ast_node || f->is_template) continue;
+        if (f->owning_scope && f->owning_scope->kind == ScopeKind::Class) {
+            continue;
+        }
+        const Node& fd = *f->ast_node;
+        if (fd.children.size() < 3 || !fd.children[2]
+            || fd.children[2]->kind != NodeKind::ParamList) {
+            continue;
+        }
+        std::vector<const Node*> ptypes;
+        for (const auto& pd : fd.children[2]->children) {
+            if (pd && pd->kind == NodeKind::ParamDecl && !pd->children.empty()) {
+                ptypes.push_back(pd->children[0].get());
+            }
+        }
+        if (ptypes.size() != args.size()) continue;
+        // A free operator whose first parameter provably names a class the
+        // receiver is not (nor derives from) is no candidate at all.
+        int reach = -1;
+        (void)free_receiver_slot(member, ptypes[0], *args[0], kRankIncompat,
+                                 st, scope, &reach);
+        if (reach == 0) continue;
+        for (const auto& [pos, en] : enum_slots) {
+            const Declaration* pe = enum_decl_of_type_node(
+                ptypes[pos], true, st,
+                f->owning_scope ? f->owning_scope : scope);
+            if (pe && pe->ast_node == en) {
+                *undecided = true;
+                return nullptr;
+            }
+        }
+    }
+    return nullptr;
 }
 
 // Resolve an operator-shaped node (BinaryOp / UnaryOp /
@@ -10392,9 +10645,14 @@ void resolve_operator(SymbolTable& st,
                                                &registry, &diagnostics);
     operand_type_memo_invalidate();
     if (m) {
+        bool undecided = false;
         const Declaration* freer =
             better_free_operator(st, *m, args, scope, name, registry,
-                                 diagnostics);
+                                 diagnostics, &undecided);
+        // H6 r4 — see `free_receiver_slot`: an undecidable receiver slot
+        // where the member is viable only through an enum promotion is
+        // left unresolved (the built-in-on-a-class Placeholder, loud).
+        if (undecided) return;
         op_node.resolved_decl = freer ? freer : m;
         // An in-order candidate beats any reversed one; clear a mark a
         // previous resolve round may have left behind (#404).

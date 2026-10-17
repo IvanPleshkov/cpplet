@@ -593,7 +593,22 @@ inline bool is_lvalue_expr_shape(const Node& e,
     }
     switch (e.kind) {
         case NodeKind::NameRef:
-        case NodeKind::QualifiedName:
+        case NodeKind::QualifiedName: {
+            // H6 r3 — an ENUMERATOR is a PRVALUE ([expr.prim.id.unqual]/3:
+            // only a function, variable, structured binding, data member
+            // or template parameter object names an lvalue). Read off the
+            // name's pin (a QualifiedName's leaf when the node itself is
+            // unpinned); an unpinned name keeps the historical lvalue.
+            // Before this `g(Color&&)` refused `g(red)` and `rr(int)` won
+            // over `rr(Color&&)`.
+            const Declaration* d = e.resolved_decl;
+            if (!d && e.kind == NodeKind::QualifiedName
+                && !e.children.empty() && e.children.back()) {
+                d = e.children.back()->resolved_decl;
+            }
+            if (d && d->kind == DeclKind::Enumerator) return false;
+            return true;
+        }
         case NodeKind::SubscriptExpr:
             return true;
         case NodeKind::ThisExpr:

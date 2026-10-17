@@ -1,0 +1,21 @@
+// H6 r4 — an ENUMERATOR is a prvalue ([expr.prim.id.unqual]/3): an rvalue
+// reference to its enum binds it, a non-const lvalue reference does not.
+// clang 42; the prefix read every name as an lvalue (50).
+enum Color { red = 3, green = 4 };
+namespace ns { enum K { k1 = 1 }; }
+struct S { enum M { m1 = 7 }; };
+int g(Color&&) { return 1; }   int g(...) { return 0; }
+int h(Color&) { return 0; }    int h(Color&&) { return 1; }
+int q(ns::K&&) { return 1; }   int q(...) { return 0; }
+int w(S::M&&) { return 1; }    int w(const S::M&) { return 0; }
+int v(Color&) { return 1; }    int v(Color&&) { return 0; }
+int main() {
+    if (g(red) != 1) return 50;
+    if (h(green) != 1) return 51;
+    if (q(ns::k1) != 1) return 52;
+    if (w(S::m1) != 1) return 53;
+    Color c = red;
+    if (v(c) != 1) return 54;          // a variable stays an lvalue
+    if (g(static_cast<Color>(3)) != 1) return 55;
+    return 42;
+}

@@ -1,0 +1,130 @@
+// H6 (#2123 #1739 #1996 #1659) — an argument of UNSCOPED enumeration
+// type converts as its promoted / underlying type does ([conv.prom]/3-4,
+// [over.ics.rank]/4.2); a scoped enum does not promote; an `int&` never
+// binds an enum. Unary `+ - ~` promote an enum operand ([expr.unary.op]).
+// clang 42; the prefix took `F(...)` (50) / had no viable `f` (trap).
+enum Color { red = 3, green = 4 };              // promotes to int
+enum Neg { nlo = -5, nhi = 3 };                 // int
+enum Big { b0 = 0, bhi = 0x80000000u };         // unsigned int
+enum Wide { w0 = -1, whi = 0x80000000LL };      // long
+enum UC : unsigned char { uc3 = 3 };            // fixed unsigned char
+enum SH : short { sh1 = 1 };                    // fixed short
+enum LL : long long { ll1 = 1 };                // fixed long long
+enum FB : bool { ft = true };                   // fixed bool
+enum class Sc { a = 1 };                        // scoped: no promotion
+enum { anon_k = 5 };
+namespace n { enum NE { na = 1 }; int f(int) { return 1; } int f(...) { return 0; } }
+
+struct T { static int F(int) { return 1; } static int F(...) { return 0; } };
+int F(int) { return 1; }
+int F(...) { return 0; }
+
+int il(int) { return 1; }  int il(long) { return 2; }  int il(unsigned) { return 3; }
+int iu(int) { return 1; }  int iu(unsigned) { return 3; } int iu(long) { return 2; }
+int lw(int) { return 1; }  int lw(unsigned) { return 3; } int lw(long) { return 2; }
+int fu(int) { return 1; }  int fu(unsigned char) { return 4; }
+int fs(int) { return 1; }  int fs(short) { return 5; }
+int fl(int) { return 1; }  int fl(long long) { return 6; } int fl(long) { return 2; }
+int fb(int) { return 1; }  int fb(bool) { return 7; }
+int bd(bool) { return 7; } int bd(double) { return 8; } int bd(int) { return 1; }
+int d(double) { return 8; } int d(...) { return 0; }
+int sc(int) { return 1; }  int sc(...) { return 0; }
+int el(long) { return 2; } int el(...) { return 0; }
+int rf(int&) { return 9; } int rf(long) { return 2; }
+int cr(const int&) { return 1; } int cr(...) { return 0; }
+
+// corpus c5rv-b: a `decltype(e)` parameter is the type it denotes; the
+// exact match beats the promotion (the prefix never ranked it at all).
+enum { dk0, dk1 };
+int i0 = 0;
+int dt(decltype(dk0)) { return 1; } int dt(int) { return 2; }
+int dv(long) { return 3; } int dv(decltype(i0)) { return 1; }
+int de(decltype(dk0)) { return 1; } int de(...) { return 0; }
+
+// review r2 — R2: an enumerator is a PRVALUE, so `Color&&` binds it
+// exactly (and beats the promotion to `int`); R1: a free operator whose
+// first parameter is a TYPEDEF of the inherited member's class template
+// (`std::ostream`'s shape) still beats the member through a derived
+// receiver once the member is viable through the enum's promotion.
+int rr(Color&&) { return 1; } int rr(int) { return 2; }
+int g2(Color&&) { return 1; } int g2(...) { return 0; }
+template <class C> struct Bs { int last = 0; Bs& operator<<(int) { last = 1; return *this; } };
+typedef Bs<char> os_t;
+struct Ds : os_t {};
+struct D1 : Bs<char> {};
+enum Sh { sh = 1 };
+os_t& operator<<(os_t& o, Color) { o.last = 2; return o; }
+os_t& operator<<(os_t& o, short) { o.last = 4; return o; }
+Bs<char>& operator<<(Bs<char>& o, Sh) { o.last = 3; return o; }
+
+// review r3 N1 — the receiver slot is ranked: D→MB (the member's implicit
+// object) and D→Oth (the free operator's) are derived-to-base conversions
+// to unrelated bases, indistinguishable, so Exact beats Promotion on arg 2.
+struct MB { int last = 0; MB& operator<<(int) { last = 1; return *this; } };
+struct Oth { int last = 0; };
+struct D2 : MB, Oth {};
+Oth& operator<<(Oth& o, Color) { o.last = 2; return o; }
+Oth& operator<<(Oth& o, short) { o.last = 3; return o; }
+
+struct X { int v; X(int x) : v(x) {} };
+int ux(X x) { return x.v; } int ux(...) { return 0; }
+
+struct O { int v = 0; O& operator<<(int x) { v += x; return *this; } };
+
+template <class U> struct Box { int f(int) { return 1; } int f(...) { return 0; } };
+
+int main() {
+    Color c = green;
+    if (T::F(c) != 1) return 50;               // #2123 static member
+    if (F(c) != 1) return 51;                  // #2123 free
+    if (il(nlo) != 1) return 52;               // negative values: int
+    if (iu(bhi) != 3) return 53;               // beyond int: unsigned
+    if (lw(whi) != 2) return 54;               // beyond unsigned: long
+    UC u = uc3;
+    if (fu(u) != 4) return 55;                 // fixed: to U is better
+    if (il(uc3) != 1) return 56;               // #1739: U's promotion
+    if (fs(sh1) != 5) return 57;
+    if (il(sh1) != 1) return 58;
+    if (fl(ll1) != 6) return 59;
+    if (fb(ft) != 7) return 60;
+    if (bd(red) != 1) return 61;               // promotion beats bool / double
+    if (d(red) != 8) return 62;                // floating-integral conversion
+    if (sc(Sc::a) != 0) return 63;             // scoped: not to int
+    if (el(red) != 2) return 64;               // conversion beats ellipsis
+    if (rf(c) != 2) return 65;                 // int& cannot bind an enum
+    if (cr(c) != 1) return 66;                 // const int& binds the temporary
+    if (il(anon_k) != 1) return 67;
+    if (n::f(n::na) != 1) return 68;
+    if (ux(c) != 4) return 69;                 // promotion, then X(int)
+    const Color cc = red;
+    if (il(cc) != 1) return 70;
+    Box<Color> bx;
+    if (bx.f(red) != 1) return 71;
+    O o;
+    o << green;                                // #1996
+    o << +green;
+    o << c;
+    if (o.v != 12) return 72;
+    auto x = -red;                             // #1659
+    auto y = ~red;
+    auto z = +uc3;
+    if (il(x) != 1 || il(y) != 1 || il(z) != 1) return 73;
+    if (x != -3 || y != -4 || z != 3) return 74;
+    if (dt(dk1) != 1 || dt(1) != 2) return 75;
+    if (dv(1) != 1 || de(dk1) != 1) return 76;
+    if (rr(red) != 1 || g2(red) != 1) return 77;
+    Ds ds; ds << red;
+    if (ds.last != 2) return 78;
+    D1 d1; d1 << red;
+    if (d1.last != 2) return 79;
+    Ds ds2; ds2 << sh;
+    if (ds2.last != 3) return 80;
+    short sv = 3;
+    Ds ds3; ds3 << sv;
+    if (ds3.last != 4) return 81;
+    D2 dx1; dx1 << red;
+    if (static_cast<Oth&>(dx1).last != 2 || static_cast<MB&>(dx1).last != 0) return 82;
+    D2 dx2; short sv2 = 1; dx2 << sv2;
+    if (static_cast<Oth&>(dx2).last != 3) return 83;
+    return 42;
+}
