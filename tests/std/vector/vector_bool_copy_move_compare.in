@@ -1,0 +1,71 @@
+// #1906 — [vector.bool]: the specialisation owns its storage, so a copy
+// is an independent vector (before the fix the implicit member-wise copy
+// shared `_data` and the destructor freed it twice); it also has move
+// construction / assignment, `at` (throwing out_of_range), member
+// `swap`, the iterator-range constructor and the container `==` / `<=>`.
+// Returns 42 on success; a failing check returns its number (50+).
+
+#include <vector>
+#include <stdexcept>
+#include <utility>
+
+int main() {
+    std::vector<bool> v(2);
+    v.flip();
+    auto w = v;                       // copy construction
+    v.flip();
+    if (!w[0] || !w[1]) return 50;    // w is not an alias of v
+    if (v[0] || v[1]) return 51;
+
+    std::vector<bool> a;
+    a = w;                            // copy assignment
+    w[0] = false;
+    if (!a[0]) return 52;
+    if (!(a == std::vector<bool>{true, true})) return 53;
+    if (a == w) return 54;
+    if (!(a != w)) return 55;
+    a = a;                            // self-assignment keeps the value
+    if (a.size() != 2 || !a[1]) return 56;
+
+    // at(): bounds-checked
+    if (!a.at(1)) return 57;
+    a.at(0) = false;
+    if (a[0]) return 58;
+    const std::vector<bool>& ca = a;
+    if (ca.at(0)) return 59;
+    bool threw = false;
+    try { (void)a.at(2); } catch (const std::out_of_range&) { threw = true; }
+    if (!threw) return 60;
+
+    // move construction / assignment leave the source empty
+    std::vector<bool> m(std::move(a));
+    if (m.size() != 2 || m[0] || !m[1]) return 61;
+    if (!a.empty()) return 62;
+    std::vector<bool> n{true};
+    n = std::move(m);
+    if (n.size() != 2 || n[0] || !n[1]) return 63;
+    if (!m.empty()) return 64;
+
+    // member and free swap
+    std::vector<bool> s1{true, false, true}, s2{false};
+    s1.swap(s2);
+    if (s1.size() != 1 || s1[0]) return 65;
+    if (s2.size() != 3 || !s2[2]) return 66;
+    std::swap(s1, s2);
+    if (s1.size() != 3 || s2.size() != 1) return 67;
+
+    // iterator-range constructor; (n, value) is not an iterator range
+    bool raw[3] = {false, true, true};
+    std::vector<bool> r(raw, raw + 3);
+    if (r.size() != 3 || r[0] || !r[1] || !r[2]) return 68;
+    std::vector<bool> f(3, true);
+    if (f.size() != 3 || !f[0] || !f[2]) return 69;
+
+    // three-way comparison: lexicographic
+    std::vector<bool> l1{false, true}, l2{true};
+    if (!(l1 < l2)) return 70;
+    if (!(l2 > l1)) return 71;
+    std::vector<bool> l3{false, true, false};
+    if (!(l1 < l3)) return 72;
+    return 42;
+}

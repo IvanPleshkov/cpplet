@@ -879,7 +879,63 @@ public:
             _size = n;
         }
     }
-    template<class InputIt> constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator()) { throw 0; }
+    // The same `!is_integral_v` guard the iterator-pair `assign` below
+    // carries, so `vector<bool>(3, true)` is never an iterator range.
+    template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+    constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator())
+        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        while (first != last) {
+            push_back(*first);
+            ++first;
+        }
+    }
+    // #1906 — the specialisation owns `_data`: a copy is a deep copy and
+    // a move transfers the buffer, leaving the source empty (the
+    // implicit member-wise copy shared the pointer and the destructor
+    // freed it twice).
+    constexpr vector(const vector& x)
+        : _data(nullptr), _size(0), _cap(0),
+          _alloc(allocator_traits<Allocator>::
+                 select_on_container_copy_construction(x._alloc)) {
+        if (x._size > 0) {
+            _data = new bool[x._size];
+            _cap = x._size;
+            for (size_type i = 0; i < x._size; ++i) _data[i] = x._data[i];
+            _size = x._size;
+        }
+    }
+    // Spelled `vector<bool, Allocator>&&`, as the primary spells its move
+    // constructor (the bare `vector && x` reads as a binary `&&`).
+    constexpr vector(vector<bool, Allocator>&& x) noexcept
+        : _data(x._data), _size(x._size), _cap(x._cap), _alloc(x._alloc) {
+        x._data = nullptr;
+        x._size = 0;
+        x._cap = 0;
+    }
+    constexpr vector& operator=(const vector& x) {
+        if (this == &x) return *this;
+        if (x._size > _cap) {
+            bool* nd = new bool[x._size];
+            if (_data) delete[] _data;
+            _data = nd;
+            _cap = x._size;
+        }
+        for (size_type i = 0; i < x._size; ++i) _data[i] = x._data[i];
+        _size = x._size;
+        return *this;
+    }
+    constexpr vector& operator=(vector<bool, Allocator>&& x) noexcept {
+        if (this == &x) return *this;
+        if (_data) delete[] _data;
+        _data = x._data;
+        _size = x._size;
+        _cap = x._cap;
+        x._data = nullptr;
+        x._size = 0;
+        x._cap = 0;
+        return *this;
+    }
     constexpr vector(initializer_list<bool> il, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         const size_type n = il.size();
@@ -893,6 +949,11 @@ public:
     }
     constexpr ~vector() { if (_data) delete[] _data; }
 
+    constexpr void swap(vector& x) noexcept {
+        bool* td = _data;  _data = x._data;  x._data = td;
+        size_t ts = _size; _size = x._size;  x._size = ts;
+        size_t tc = _cap;  _cap = x._cap;    x._cap = tc;
+    }
     static constexpr void swap(reference x, reference y) noexcept {
         bool t = *x.p_; *x.p_ = *y.p_; *y.p_ = t;
     }
@@ -906,6 +967,15 @@ public:
     constexpr bool empty() const noexcept { return _size == 0; }
     constexpr reference operator[](size_type i) { return reference(_data + i); }
     constexpr const_reference operator[](size_type i) const { return _data[i]; }
+    // [vector.bool] `at`: bounds-checked like the primary's.
+    constexpr reference at(size_type i) {
+        if (i >= _size) throw out_of_range("vector<bool>::at");
+        return reference(_data + i);
+    }
+    constexpr const_reference at(size_type i) const {
+        if (i >= _size) throw out_of_range("vector<bool>::at");
+        return _data[i];
+    }
     constexpr reference front() { return reference(_data); }
     constexpr const_reference front() const { return _data[0]; }
     constexpr reference back() { return reference(_data + _size - 1); }
@@ -974,6 +1044,18 @@ public:
         if (n > _cap) _grow(n);
     }
 };
+
+// [vector.bool] has no `data()`, which the primary's `operator==` reads:
+// compare element-wise through the const `operator[]`. More specialised
+// than the primary's template, so it is the one taken for vector<bool>.
+template<class Allocator>
+constexpr bool operator==(const vector<bool, Allocator>& x, const vector<bool, Allocator>& y) {
+    if (x.size() != y.size()) return false;
+    for (size_t i = 0; i < x.size(); ++i) {
+        if (x[i] != y[i]) return false;
+    }
+    return true;
+}
 
 template<class T, class Allocator>
 struct hash;
