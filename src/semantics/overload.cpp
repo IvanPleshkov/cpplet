@@ -11632,10 +11632,17 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     // UDL templates aren't materialised on demand here; concrete-only.
     functions = drop_templates(functions);
     if (functions.empty()) return;
-    // Synthetic argument: the literal itself. The UDL operator's
+    // Synthetic argument: the underlying literal. The UDL operator's
     // single parameter is normally the closest builtin type for the
     // literal kind (unsigned long long, long double, const char*).
-    std::vector<const Node*> args = {&lit};
+    // A previous resolution pass may already have pinned an operator;
+    // infer_type then reports its return type. Rank the raw literal on
+    // every pass so an operator returning a different type cannot change
+    // the next overload selection (#2203).
+    NodePtr raw_literal = deep_copy(lit);
+    raw_literal->ud_suffix = {};
+    raw_literal->resolved_decl = nullptr;
+    std::vector<const Node*> args = {raw_literal.get()};
     // A STRING literal's operator takes TWO parameters — the
     // `(const charT*, size_t)` form of [lex.ext]/5 — so ranking it
     // against the literal alone always came back arity-incompatible

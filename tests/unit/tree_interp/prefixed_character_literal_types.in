@@ -1,0 +1,35 @@
+// #2203: encoding prefixes select distinct character types before lowering.
+int pick(char) { return 1; }
+int pick(char8_t) { return 2; }
+int pick(char16_t) { return 3; }
+int pick(char32_t) { return 4; }
+int pick(wchar_t) { return 5; }
+int operator""_tag(char) { return 11; }
+int operator""_tag(char8_t) { return 12; }
+int operator""_tag(char16_t) { return 13; }
+int operator""_tag(char32_t) { return 14; }
+int operator""_tag(wchar_t) { return 15; }
+// Repeated resolution must rank the operand type, not the result type.
+long operator""_cross(char) { return 21; }
+char operator""_cross(char8_t) { return 22; }
+char8_t operator""_cross(char16_t) { return 23; }
+char16_t operator""_cross(char32_t) { return 24; }
+char32_t operator""_cross(wchar_t) { return 25; }
+int crosspick(long) { return 1; }
+int crosspick(char) { return 2; }
+int crosspick(char8_t) { return 3; }
+int crosspick(char16_t) { return 4; }
+int crosspick(char32_t) { return 5; }
+template<class T> int deduced(T v) { return pick(v); }
+int main() {
+    if (pick('A') != 1 || pick(u8'A') != 2) return 50;
+    if (pick(u'A') != 3 || pick(U'A') != 4 || pick(L'A') != 5) return 51;
+    if (deduced(u8'A') != 2 || deduced(u'A') != 3) return 52;
+    if (deduced(U'A') != 4 || deduced(L'A') != 5) return 53;
+    if ('A'_tag != 11 || u8'A'_tag != 12) return 54;
+    if (u'A'_tag != 13 || U'A'_tag != 14 || L'A'_tag != 15) return 55;
+    if (crosspick('A'_cross) != 1 || crosspick(u8'A'_cross) != 2
+        || crosspick(u'A'_cross) != 3 || crosspick(U'A'_cross) != 4
+        || crosspick(L'A'_cross) != 5) return 56;
+    return 42;
+}

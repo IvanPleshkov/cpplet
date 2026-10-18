@@ -3399,7 +3399,17 @@ NodePtr infer_type(const Node& expr,
             // member ranks as a standard conversion.
             return make_builtin(KeywordId::Nullptr, expr);
         case NodeKind::CharLit:
-            return make_builtin(KeywordId::Char, expr);
+            // #2203 — the encoding prefix is part of the literal's type,
+            // not only its representation in IR ([lex.ccon]).
+            switch (expr.keyword_id) {
+                case KeywordId::Char8T:
+                case KeywordId::Char16T:
+                case KeywordId::Char32T:
+                case KeywordId::WCharT:
+                    return make_builtin(expr.keyword_id, expr);
+                default:
+                    return make_builtin(KeywordId::Char, expr);
+            }
         case NodeKind::SizeofExpr:
         case NodeKind::SizeofType:
         case NodeKind::SizeofPack:
