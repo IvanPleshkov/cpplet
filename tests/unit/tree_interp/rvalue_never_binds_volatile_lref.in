@@ -1,0 +1,28 @@
+// #1443 — [dcl.init.ref]/5.3: an rvalue binds an lvalue reference only
+// to a const NON-volatile type, so `f(const volatile int&)` is not viable
+// for `3` and `f(long)` wins (in either declaration order, member or
+// free). A `const volatile` LVALUE still binds it (#1443). Returns 42 on
+// success, 50+ names the failing check.
+struct B { int v = 1; };
+struct D : B {};
+int f(const volatile int&) { return 1; }
+int f(long) { return 2; }
+int g(long) { return 2; }
+int g(const volatile int&) { return 1; }
+template<class T> struct S {
+    static int h(long) { return 2; }
+    static int h(const volatile int&) { return 1; }
+};
+int k(const volatile B&) { return 1; }
+int k(...) { return 2; }
+int main() {
+    if (f(3) != 2) return 50;
+    if (g(3) != 2) return 51;
+    if (S<int>::h(3) != 2) return 52;
+    const volatile int cvi = 4;
+    if (f(cvi) != 1) return 53;
+    const volatile D cvd;
+    if (k(cvd) != 1) return 54;
+    if (k(D{}) != 2) return 55;
+    return 42;
+}

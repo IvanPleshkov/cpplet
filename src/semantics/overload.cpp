@@ -1361,9 +1361,15 @@ bool callable_with_one_arg(const Declaration& decl) {
 // firings). The arity helpers were already ctor-aware, which is why
 // the ctors looked viable to the rescue but ranked as incompatible
 // here.
+// The same read off a function NODE — `pick_best`'s [over.ics.rank]
+// /3.2.3 arm asks it of a template's wrapped declaration, which is not
+// the Declaration's `ast_node`.
+static const Node* param_type_at_node(const Node& d, int i);
 const Node* param_type_at(const Declaration& decl, int i) {
     if (!decl.ast_node) return nullptr;
-    const Node& d = *decl.ast_node;
+    return param_type_at_node(*decl.ast_node, i);
+}
+static const Node* param_type_at_node(const Node& d, int i) {
     const std::size_t pl_idx =
         (d.kind == NodeKind::CtorDef || d.kind == NodeKind::CtorDecl) ? 1 : 2;
     if (d.children.size() <= pl_idx) return nullptr;
@@ -1722,6 +1728,48 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                      const Scope* param_scope,
                      bool allow_udc,
                      bool arg_is_lvalue = false);
+
+// #1818 — a BY-VALUE parameter is copy-initialised from the argument:
+// the lvalue-to-rvalue conversion drops the argument's top-level cv
+// ([conv.lval]/1 for a non-class type; for a class, [over.best.ics]/6:
+// "any difference in top-level cv-qualification is subsumed by the
+// initialization itself and does not constitute a conversion"), and the
+// parameter's own top-level cv is not part of the function type
+// ([dcl.fct]/5). `conversion_rank`'s symmetric cv-strip arm charged the
+// pair kRankCvAdjust, so `f(X)` lost to `template<class C> f(C&)`
+// (`C = const X`, Exact) for a `const X` lvalue. Called at the TOP of an
+// argument's ranking only — the reference and pointer arms recurse with
+// referents, where the cv difference IS the question. Only when the
+// parameter is PROVABLY not a reference (`type_provably_non_reference`:
+// a dependent spelling or an alias to `E&` answers false and keeps the
+// historical path), and never through an array (cv on an array is the
+// element's, and the decayed pointer keeps it).
+static void by_value_param_views(const Node*& arg, const Node*& param) {
+    if (!value_category::type_provably_non_reference(param)) return;
+    auto peel_cv = [](const Node* x) {
+        while (x && x->kind == NodeKind::QualifiedType && !x->children.empty()
+               && x->children[0]
+               && (x->keyword_id == KeywordId::Const
+                   || x->keyword_id == KeywordId::Volatile)) {
+            x = x->children[0].get();
+        }
+        return x;
+    };
+    const Node* a = arg;
+    if (a->kind == NodeKind::ReferenceType && !a->children.empty()
+        && a->children[0]) {
+        a = a->children[0].get();
+    }
+    const Node* a2 = peel_cv(a);
+    const Node* p2 = peel_cv(param);
+    if (!a2 || !p2 || a2->kind == NodeKind::ArrayType
+        || p2->kind == NodeKind::ArrayType
+        || a2->kind == NodeKind::FunctionType) {
+        return;
+    }
+    arg = a2;
+    param = p2;
+}
 
 // #2172 — reference compatibility ([dcl.init.ref]/4), as a TEST, not
 // as a rank band. The reference arm of `conversion_rank` (and every
@@ -2866,8 +2914,27 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                                     allow_udc, arg_is_lvalue);
         }
     }
-    const Node& a = strip_const(arg_type);
-    const Node& p = strip_const(param_type);
+    // #1443 — ALL top-level cv, `volatile` included and in any nesting
+    // (`const volatile D` is `QualifiedType const (QualifiedType
+    // volatile D)`): `strip_const` peels one `const` only, so a
+    // `volatile` class operand reached no class arm below at all and
+    // `g(volatile B&)` / `g(const volatile B&)` were BOTH non-viable
+    // for a `const volatile D` — the call stayed unpinned and the
+    // by-name rescue took the first, cv-dropping, declaration. The
+    // qualification DIRECTION is still the reference branch's
+    // [dcl.init.ref]/5 guard, which reads both bits (`top_cv_quals`).
+    auto strip_top_cv_all = [](const Node& t) -> const Node& {
+        const Node* x = &t;
+        while (x->kind == NodeKind::QualifiedType && !x->children.empty()
+               && x->children[0]
+               && (x->keyword_id == KeywordId::Const
+                   || x->keyword_id == KeywordId::Volatile)) {
+            x = x->children[0].get();
+        }
+        return *x;
+    };
+    const Node& a = strip_top_cv_all(arg_type);
+    const Node& p = strip_top_cv_all(param_type);
     if ((&a != &arg_type || &p != &param_type)
         && ((types_equal(a, p)
               && structural_equality_is_type_identity(a, p))   // #1454
@@ -3713,6 +3780,16 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         const Node& a_pointee = strip_const(*a.children[0]);
         const Node& p_pointee = strip_const(*p.children[0]);
         if (is_void_builtin(p_pointee) && !is_void_builtin(a_pointee)) {
+            // #885 — [conv.ptr]/2 converts "pointer to cv T" to
+            // "pointer to cv void" with the SAME cv: the stripping above
+            // is for the identity test only, and a `const S*` reaching
+            // `void*` drops a qualifier, which no standard conversion
+            // does ([conv.qual] only ADDS). Read as written; an alias
+            // pointee answers 0 bits and keeps the conversion.
+            if ((top_cv_quals(*a.children[0]) & ~top_cv_quals(*p.children[0]))
+                != 0) {
+                return kRankIncompat;
+            }
             return kRankConversion + kSubConvPointerToVoid;
         }
         // Function-pointer compare: `R(*)(Args) [noexcept]` requires
@@ -3853,6 +3930,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         const Node& a_pointee = strip_const(*a.children[0]);
         const Node& p_pointee = strip_const(*p.children[0]);
         if (is_void_builtin(p_pointee) && !is_void_builtin(a_pointee)) {
+            // #885 — the element's cv must survive, as above.
+            if ((top_cv_quals(*a.children[0]) & ~top_cv_quals(*p.children[0]))
+                != 0) {
+                return kRankIncompat;
+            }
             return kRankConversion + kSubConvPointerToVoid;
         }
         return conversion_rank(*a.children[0], *p.children[0],
@@ -3954,6 +4036,21 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             !param_is_rvalue_ref
             && const_probe->kind == NodeKind::QualifiedType
             && const_probe->keyword_id == KeywordId::Const;
+        // #1443 — [dcl.init.ref]/5.3-5.4: an rvalue (and a temporary
+        // a conversion makes) binds an lvalue reference only to a const
+        // NON-volatile type. `f(const volatile int&)` is not viable for
+        // `3` — before #1443's all-cv strip the referent comparison
+        // happened to refuse it (`volatile int` vs `int`), after it the
+        // pair ranked a cv-adjust and beat `f(long)`. Not-an-lvalue is
+        // the ranker's one category input here; a VOLATILE argument
+        // keeps the historical penalty path (it is the shape the old
+        // comparison let through), so nothing the prefix accepted is
+        // refused on an undecided category.
+        if (!param_is_rvalue_ref && !arg_is_lvalue
+            && (top_cv_quals(*const_probe) & kCvVolatile) != 0
+            && (top_cv_quals(arg_type) & kCvVolatile) == 0) {
+            return kRankIncompat;
+        }
         int penalty = 0;
         if (param_is_rvalue_ref && arg_is_lvalue) {
             // `T&&` doesn't bind to lvalue args ([dcl.init.ref]/5).
@@ -4267,7 +4364,10 @@ int rank_args_vec(const Declaration& cand,
             inferred_view = inferred_local.get();
         }
         const bool lv = value_category::is_lvalue_expr_shape(*args[i]);
-        int r = conversion_rank(*inferred_view, *param_type, st, scope,
+        const Node* rank_arg = inferred_view;
+        const Node* rank_param = param_type;
+        by_value_param_views(rank_arg, rank_param);   // #1818
+        int r = conversion_rank(*rank_arg, *rank_param, st, scope,
                                   param_scope,
                                   /*allow_udc=*/true, lv);
         if (r == kRankIncompat) return kRankIncompat;
@@ -5442,7 +5542,10 @@ int rank_template_candidate(const Declaration& cand,
         int r = 0;
         if (inferred) {
             const bool lv = value_category::is_lvalue_expr_shape(*args[arg_i]);
-            r = conversion_rank(*inferred, *sub.tree, st, scope, param_scope,
+            const Node* rank_arg = inferred.get();
+            const Node* rank_param = sub.tree.get();
+            by_value_param_views(rank_arg, rank_param);   // #1818
+            r = conversion_rank(*rank_arg, *rank_param, st, scope, param_scope,
                                  /*allow_udc=*/true, lv);
             // Trait-member-typed param fallback: substituting
             // `typename C<T>::member` doesn't reduce the
@@ -6016,6 +6119,88 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     // is a different diagnosis and not this one's business.
     if (probe) probe->viable = static_cast<int>(survivors.size());
     if (survivors.empty()) return none;
+
+    // #994 #1958 — [over.ics.rank]/3.2.3: of two reference
+    // bindings of an RVALUE argument, the one binding an rvalue
+    // reference is the better conversion sequence. The integer ranks
+    // cannot carry it — the rule compares two REFERENCE bindings only,
+    // and a tick on `const T&` would also make it lose to a by-value
+    // `T` or to a template, where the standard sees two identities —
+    // so it is applied here, as a refinement of rank EQUALITY: a
+    // candidate whose per-argument ranks equal another's everywhere and
+    // which loses this test at some argument while winning it at none
+    // is not the best function and leaves the set. Before this
+    // `f(const S&)` and `f(const S&&)` tied for a const xvalue and the
+    // first declared won; between the two TEMPLATES `cc(const T&)` /
+    // `cc(const T&&)` partial ordering ([temp.deduct.partial]/9) then
+    // picked the lvalue one, which only runs when the sequences are
+    // indistinguishable. Only PROVABLE rvalues
+    // (`is_rvalue_expr_shape_proven`) and only parameters whose
+    // reference kind deduction's own reader names
+    // (`reference_param_kind`) take part; a forwarding reference under
+    // explicit template arguments, a pack, an alias it cannot read and
+    // every other shape keep the historical tie.
+    if (survivors.size() > 1) {
+        std::vector<char> rvalue_arg(args.size(), 0);
+        bool any_rvalue = false;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (args[i] && value_category::is_rvalue_expr_shape_proven(*args[i])) {
+                rvalue_arg[i] = 1;
+                any_rvalue = true;
+            }
+        }
+        if (any_rvalue) {
+            const std::size_t off = object ? 1 : 0;
+            // +1 rvalue reference, -1 lvalue reference, 0 not read.
+            std::vector<std::vector<int>> binds(survivors.size());
+            for (std::size_t k = 0; k < survivors.size(); ++k) {
+                const Candidate& c = survivors[k];
+                if (c.ranks.size() != args.size() + off) continue;
+                const Node* td = c.is_template ? c.decl->template_decl_node
+                                               : nullptr;
+                const Node* fn = td ? template_wrapped_decl(*td)
+                                    : c.decl->ast_node;
+                if (!fn || pack_position(*c.decl) != SIZE_MAX) continue;
+                std::vector<int>& b = binds[k];
+                b.assign(args.size(), 0);
+                for (std::size_t i = 0; i < args.size(); ++i) {
+                    if (!rvalue_arg[i]) continue;
+                    const Node* pt = param_type_at_node(*fn, static_cast<int>(i));
+                    if (!pt) continue;
+                    switch (reference_param_kind(td, *pt)) {
+                        case ReferenceParamKind::LValue:     b[i] = -1; break;
+                        case ReferenceParamKind::RValue:     b[i] = 1;  break;
+                        case ReferenceParamKind::Forwarding:
+                            b[i] = explicit_template_args ? 0 : 1;
+                            break;
+                        default: break;
+                    }
+                }
+            }
+            std::vector<char> drop(survivors.size(), 0);
+            for (std::size_t bk = 0; bk < survivors.size(); ++bk) {
+                if (binds[bk].empty()) continue;
+                for (std::size_t ak = 0; ak < survivors.size(); ++ak) {
+                    if (ak == bk || binds[ak].empty() || drop[ak]) continue;
+                    if (survivors[ak].ranks != survivors[bk].ranks) continue;
+                    bool better = false, worse = false;
+                    for (std::size_t i = 0; i < args.size(); ++i) {
+                        const int x = binds[ak][i], y = binds[bk][i];
+                        if (!x || !y) continue;
+                        if (x > y) better = true;
+                        if (x < y) worse = true;
+                    }
+                    if (better && !worse) { drop[bk] = 1; break; }
+                }
+            }
+            std::vector<Candidate> kept;
+            kept.reserve(survivors.size());
+            for (std::size_t k = 0; k < survivors.size(); ++k) {
+                if (!drop[k]) kept.push_back(std::move(survivors[k]));
+            }
+            survivors = std::move(kept);
+        }
+    }
 
     // [over.match.best]: the selected function must be a *better
     // function* than every other viable candidate — its implicit

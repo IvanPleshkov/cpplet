@@ -527,6 +527,20 @@ inline OpCallCategory return_type_category(const Node* rt) {
                 return OpCallCategory::LValue;
             }
             if (rt->punct_id == PunctuatorId::LogicalAnd) {
+                // #994 — a cv-free `auto&&` / `Concept auto&&` slot
+                // not yet DEDUCED is a forwarding reference: an lvalue
+                // operand makes it `A&` ([dcl.spec.auto.deduct]/4), so
+                // the written `&&` proves nothing. Once deduced the
+                // slot holds the collapsed type (resolve_auto.cpp
+                // `resolve_func_def`) and is read like any other.
+                // `auto&` stays LValue — every deduction of it is one.
+                const Node* c = rt->children.empty() ? nullptr
+                                                     : rt->children[0].get();
+                if (c && ((c->kind == NodeKind::BuiltinType
+                           && c->keyword_id == KeywordId::Auto)
+                          || c->kind == NodeKind::ConstrainedAutoType)) {
+                    return OpCallCategory::Builtin;
+                }
                 return OpCallCategory::XValue;
             }
             return OpCallCategory::Builtin;  // unstamped: undefined
@@ -772,6 +786,135 @@ inline bool decltype_names_lvalue_ref(const Node* slot) {
             // and `Unknown`'s historical lvalue answer would have named
             // it `int&`.
             return is_lvalue_expr_shape(op, MemberProof::ObjectLValue);
+    }
+}
+
+// #1818 — true iff the TYPE node `t` provably denotes a NON-reference
+// type: a fundamental type other than a placeholder (`auto`,
+// `decltype(auto)`), a pointer or pointer-to-member, or a concrete
+// class / enumeration — through cv and through PINNED non-template
+// aliases (`alias_hop_through_pin`; `using ER = E&` is a reference). A
+// class-template specialisation counts when its head pins to a class
+// template (an ALIAS template does not: its target decides). Anything
+// dependent, unpinned or unreadable answers false — "not known", never
+// a guess. Two readers: `is_rvalue_expr_shape_proven` (a call / cast
+// to such a type is a prvalue) and overload.cpp's by-value parameter
+// arm ([dcl.fct]/5: a by-value parameter's top-level cv is not part of
+// the conversion).
+inline bool type_provably_non_reference(const Node* t) {
+    for (int guard = 0; t && guard < 16; ++guard) {
+        switch (t->kind) {
+            case NodeKind::QualifiedType:
+                if (t->children.empty()) return false;
+                t = t->children[0].get();
+                continue;
+            case NodeKind::ReferenceType:
+                return false;
+            case NodeKind::PointerType:
+            case NodeKind::MemberPointerType:
+                return true;
+            case NodeKind::BuiltinType:
+                return t->keyword_id != KeywordId::Auto
+                    && t->keyword_id != KeywordId::Decltype;
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName: {
+                if (t->is_dependent) return false;
+                if (const Node* next = alias_hop_through_pin(t)) {
+                    t = next;
+                    continue;
+                }
+                const Declaration* d = t->resolved_decl;
+                if (!d || d->kind != DeclKind::Type || !d->ast_node) {
+                    return false;
+                }
+                return d->ast_node->kind == NodeKind::ClassDecl
+                    || d->ast_node->kind == NodeKind::EnumDecl;
+            }
+            case NodeKind::TemplateId: {
+                if (t->is_dependent || t->children.empty()
+                    || !t->children[0]) {
+                    return false;
+                }
+                const Node* h = t->children[0].get();
+                if (h->kind == NodeKind::QualifiedName && !h->children.empty()) {
+                    h = h->children.back().get();
+                }
+                const Declaration* hd = h ? h->resolved_decl : nullptr;
+                if (!hd || !hd->ast_node) return false;
+                const Node* dn = hd->ast_node;
+                if (dn->kind == NodeKind::TemplateDecl) {
+                    dn = template_wrapped_decl(*dn);
+                }
+                return dn && dn->kind == NodeKind::ClassDecl;
+            }
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
+// #994 — the OTHER half of the category question, for [over.ics.rank]
+// /3.2.3 (an rvalue reference binding an rvalue beats an lvalue
+// reference binding it): true iff `e` is PROVABLY an rvalue (prvalue or
+// xvalue). `is_lvalue_expr_shape` answering false is NOT that proof — an
+// unresolved call, a `->` member and every shape it does not model read
+// "not an lvalue" there. This one is one-sided the other way: a literal
+// other than a string literal, an enumerator, `this`, a cast or a
+// pinned call whose (return / target) type is `T&&` or provably not a
+// reference, a user-defined operator whose return type says so, and a
+// parenthesised one of those. Everything else answers false, and a
+// caller asking it never prunes on false.
+inline bool is_rvalue_expr_shape_proven(const Node& e) {
+    switch (operator_call_result_category(e)) {
+        case OpCallCategory::XValue:
+        case OpCallCategory::PRValue: return true;
+        case OpCallCategory::LValue:  return false;
+        case OpCallCategory::Builtin: break;
+    }
+    // #994 — a call's / a cast's category is its (return / target)
+    // type's, asked of THE one reader, `return_type_category`: `Builtin`
+    // (not provable — an undeduced `auto&&`, a TemplateId, decltype) is
+    // not a proof.
+    auto rvalue_type = [](const Node* t) {
+        const OpCallCategory c = return_type_category(t);
+        return c == OpCallCategory::XValue || c == OpCallCategory::PRValue;
+    };
+    switch (e.kind) {
+        case NodeKind::IntegerLit:
+        case NodeKind::CharLit:
+        case NodeKind::BoolLit:
+        case NodeKind::NullPtrLit:
+        case NodeKind::FloatLit:
+        case NodeKind::ThisExpr:
+            return true;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            const Declaration* d = e.resolved_decl;
+            if (!d && e.kind == NodeKind::QualifiedName
+                && !e.children.empty() && e.children.back()) {
+                d = e.children.back()->resolved_decl;
+            }
+            return d && d->kind == DeclKind::Enumerator;
+        }
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && e.children[0]
+                && is_rvalue_expr_shape_proven(*e.children[0]);
+        case NodeKind::CallExpr: {
+            const Declaration* d = e.resolved_decl;
+            if (!d && !e.children.empty() && e.children[0]) {
+                d = e.children[0]->resolved_decl;
+            }
+            if (!d || d->kind != DeclKind::Function || !d->ast_node) {
+                return false;
+            }
+            return rvalue_type(func_return_slot(*d->ast_node));
+        }
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr:
+            return !e.children.empty() && rvalue_type(e.children[0].get());
+        default:
+            return false;
     }
 }
 

@@ -1,0 +1,35 @@
+// #1818 — a by-value parameter's top-level cv, and the argument's, are
+// not a conversion ([over.best.ics]/6, [dcl.fct]/5). Before the fix a
+// `const X` lvalue was charged a cv-adjustment against `f(X)`, so
+// `template<class C> f(C&)` (C = const X, identity) won over the
+// non-template. Returns 42 on success, 50+ names the failing check.
+struct X { int v; };
+struct B { int b = 1; };
+struct D : B { int d = 2; };
+template<class C> int f(C&) { return 1; }
+int f(X) { return 2; }
+template<class T> int h(T&) { return 1; }
+int h(int) { return 2; }
+int k(int) { return 1; }
+int k(long) { return 2; }
+int s(B) { return 1; }
+int s(...) { return 2; }
+int m(const X) { return 1; }
+template<class C> int m(C&) { return 2; }
+int pp(const int*) { return 1; }
+int pp(bool) { return 2; }
+int main() {
+    const X c{1};
+    if (f(c) != 2) return 50;
+    const int ci = 3;
+    if (h(ci) != 2) return 51;
+    volatile int vi = 4;
+    if (k(vi) != 1) return 52;
+    const D cd;
+    if (s(cd) != 1) return 53;
+    X x{2};
+    if (m(x) != 1) return 54;
+    int* const ip = nullptr;
+    if (pp(ip) != 1) return 55;
+    return 42;
+}

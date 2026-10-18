@@ -1279,6 +1279,27 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
             DecltypeCategoryContext{&st, returns[ref].scope, reg});
     } else if (wrapper_chain_has_reference(type)) {
         inferred = strip_top_reference(std::move(inferred));
+        // #994 — a cv-free `auto&&` return is a FORWARDING reference
+        // ([dcl.spec.auto.deduct]/4 → [temp.deduct.call]/3): an LVALUE
+        // operand deduces `auto = A&` and the slot collapses to `A&`
+        // ([dcl.ref]/6). The splice below kept the written `&&`, so
+        // `auto&& get() { return (gs); }` read as returning `const
+        // S&&` — an xvalue — and `f(get())` bound `f(const S&&)`
+        // (review t03), and the [over.ics.rank]/3.2.3 arm then trusted
+        // it (r01 / s02 / t02). Asked of the one category reader this
+        // file's `decltype(auto)` leg uses (`is_lvalue_expr`); an
+        // operand it cannot prove an lvalue keeps the written `&&`
+        // exactly as before. `this` is a prvalue ([expr.prim.this]).
+        const Node& r = *returns[ref].expr;
+        if (type.kind == NodeKind::ReferenceType
+            && type.punct_id == PunctuatorId::LogicalAnd
+            && !type.children.empty() && type.children[0]
+            && is_auto_builtin(*type.children[0])
+            && r.kind != NodeKind::ThisExpr
+            && is_lvalue_expr(r, DecltypeCategoryContext{
+                   &st, returns[ref].scope, reg})) {
+            type.punct_id = PunctuatorId::Amp;
+        }
     } else {
         inferred = decay_auto_inference(std::move(inferred));
     }

@@ -1,0 +1,43 @@
+// #994 #1958 — [over.ics.rank]/3.2.3: of two reference bindings of an
+// rvalue, binding an rvalue reference is the better sequence. Before
+// the fix `f(const S&)` and `f(const S&&)` tied for a const xvalue /
+// const prvalue (first declared won), and between the two templates
+// `cc(const T&)` / `cc(const T&&)` partial ordering picked the lvalue
+// one. A lvalue still takes `const S&`; a by-value / template pair is
+// untouched. Returns 42 on success, 50+ names the failing check.
+struct S { int v; };
+const S mk() { return S{1}; }
+S mkn() { return S{2}; }
+int f(S&)        { return 1; }
+int f(const S&)  { return 2; }
+int f(S&&)       { return 3; }
+int f(const S&&) { return 4; }
+template<class T> int cc(const T&) { return 1; }
+template<class T> int cc(const T&&) { return 2; }
+template<class T> int g(T&&) { return 1; }
+int g(const S&) { return 2; }
+struct A {
+    int m(const S&) { return 1; }
+    int m(const S&&) { return 2; }
+};
+int h(const int&) { return 1; }
+int h(const int&&) { return 2; }
+int main() {
+    const S cs{1};
+    S s{3};
+    if (f(static_cast<const S&&>(cs)) != 4) return 50;
+    if (f(mk()) != 4) return 51;
+    if (f(cs) != 2) return 52;
+    if (f(s) != 1) return 53;
+    if (f(mkn()) != 3) return 54;
+    if (cc(static_cast<const S&&>(s)) != 2) return 55;
+    if (cc(s) != 1) return 56;
+    if (g(mk()) != 1) return 57;     // T = const S: const S&& beats const S&
+    A a;
+    if (a.m(static_cast<const S&&>(cs)) != 2) return 58;
+    if (a.m(cs) != 1) return 59;
+    if (h(1) != 2) return 60;
+    int i = 0;
+    if (h(i) != 1) return 61;
+    return 42;
+}

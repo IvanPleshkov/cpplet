@@ -665,7 +665,19 @@ struct Checker {
                 }
                 if (c->kind != NodeKind::ParamDecl) return false;
                 if (c->is_pack) return false;
-                if (!spell_type(child_at(*c, 0), out)) return false;
+                // [dcl.fct]/5: a parameter's TOP-LEVEL cv is
+                // not part of the function type, so `h(const int)` and
+                // `h(int)` define ONE function twice. Spelled with the
+                // qualifier, the two keys differed and the second body
+                // silently became an overload the ranker then picked by
+                // declaration order (run/local/1052rv-f.in).
+                const Node* pt = child_at(*c, 0);
+                while (pt && pt->kind == NodeKind::QualifiedType
+                       && (pt->keyword_id == KeywordId::Const
+                           || pt->keyword_id == KeywordId::Volatile)) {
+                    pt = child_at(*pt, 0);
+                }
+                if (!spell_type(pt, out)) return false;
                 out += ",";
             }
         }

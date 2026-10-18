@@ -1,0 +1,30 @@
+// #994 — a cv-free `auto&&` return is a forwarding reference: an
+// lvalue operand deduces `A&` ([dcl.spec.auto.deduct]/4, [dcl.ref]/6).
+// The deduced slot used to keep the written `&&`, so `get()` read as an
+// xvalue: `f(get())` bound `f(const S&&)`, and the [over.ics.rank]/3.2.3
+// tiebreak would drop `g(const S&)` for the forwarding `g(T&&)` (plain
+// function, lambda `-> auto&&`, `auto&& operator*`). A prvalue / xvalue
+// operand keeps `&&`. Returns 42 on success, 50+ names the failing check.
+struct S { int v; };
+const S gs{1};
+S ms{2};
+auto&& get() { return (gs); }
+auto&& mv() { return static_cast<S&&>(ms); }
+int f(const S&&) { return 1; }
+int f(const S&) { return 2; }
+template<class T> int g(T&&) { return 1; }
+int g(const S&) { return 2; }
+struct It { auto&& operator*() const { return (gs); } };
+int h(S&&) { return 1; }
+int h(const S&) { return 2; }
+int main() {
+    if (f(get()) != 2) return 50;
+    if (g(get()) != 2) return 51;
+    const S cs{3};
+    auto l = [&]() -> auto&& { return (cs); };
+    if (g(l()) != 2) return 52;
+    It it;
+    if (g(*it) != 2) return 53;
+    if (h(mv()) != 1) return 54;
+    return 42;
+}

@@ -1,0 +1,38 @@
+// #885 — `const S*` -> `void*` drops a qualifier: no standard
+// conversion, so `f(bool)` is the only viable candidate (the plain and
+// the substituted-prvalue forms agree). #1443 — a `volatile` class
+// operand reached no class arm of the ranker (only one `const` was
+// peeled), so `const volatile D` bound `volatile B&`. Returns 42 on
+// success, 50+ names the failing check.
+struct S { int x; };
+struct B { int tag = 1; };
+struct D : B { int y = 2; };
+int f(void*) { return 1; }
+int f(bool) { return 2; }
+int g(const void*) { return 1; }
+int g(bool) { return 2; }
+int v(void*) { return 1; }
+int v(bool) { return 2; }
+template <class T> int pick() { return f(T()); }
+int r(volatile B&) { return 1; }
+int r(const volatile B&) { return 2; }
+int w(const B&) { return 1; }
+int w(const volatile B&) { return 2; }
+int main() {
+    const S* p = nullptr;
+    if (f(p) != 2) return 50;
+    if (pick<const S*>() != 2) return 51;
+    if (g(p) != 1) return 52;
+    volatile S* q = nullptr;
+    if (v(q) != 2) return 53;
+    S* m = nullptr;
+    if (f(m) != 1) return 54;
+    volatile D vd;
+    if (r(vd) != 1) return 55;
+    const volatile D cvd;
+    if (r(cvd) != 2) return 56;
+    if (w(vd) != 2) return 57;
+    D d;
+    if (w(d) != 1) return 58;
+    return 42;
+}
