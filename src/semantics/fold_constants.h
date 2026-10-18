@@ -76,12 +76,16 @@ struct NttpLiteralType {
 };
 std::optional<NttpLiteralType> nttp_literal_type(const Node& arg);
 
+// #2204 — normalize fixed-type NTTP values before any specialization
+// pick: nonliteral arguments of an int-or-wider fixed integral parameter
+// use fold_nttp_argument_as_type, shared with instantiation. Reference,
+// placeholder and unresolved parameter types retain their argument AST.
 // #2058 (round 2, N1) — in every class-template-id under `n`: a BoolLit
 // argument for a parameter of a fixed non-bool integral type becomes the
 // IntegerLit 0 / 1, an IntegerLit 0 / 1 for a `bool` parameter the
 // BoolLit — so `K<false>` and `K<0>` spell ONE registry key. Also done
 // by `fold_template_arg_constants` for each template-id it visits.
-void convert_bool_int_nttp_args_in(Node& n);
+void normalize_fixed_nttp_args_in(Node& n);
 
 // The ONE rewrite every site that REPLACES a template-argument node
 // with its folded value goes through: null for an argument that is

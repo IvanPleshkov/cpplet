@@ -1,0 +1,28 @@
+// #2204: nested fixed-type NTTP identity is normalized before a trait pick.
+template<int N> struct Key {};
+template<long N> struct LongKey {};
+template<bool N> struct BoolKey {};
+template<const int& N> struct RefKey {};
+template<const int* N> struct PtrKey {};
+template<class A, class B> struct Same { static constexpr bool value = false; };
+template<class A> struct Same<A, A> { static constexpr bool value = true; };
+constexpr int value = 65;
+constexpr int other = 65;
+constexpr long long_value = 65;
+namespace named { constexpr int value = 65; }
+using Alias = Key<value>;
+int main() {
+    if (!Same<Key<65>, Key<value>>::value) return 50;
+    if (!Same<Key<value>, Key<65>>::value) return 51;
+    if (!Same<Key<value>, Key<other>>::value) return 52;
+    if (!Same<Key<65>, Key<named::value>>::value) return 53;
+    if (!Same<Key<67>, Key<(value + 2)>>::value) return 54;
+    if (!Same<LongKey<65>, LongKey<long_value>>::value) return 55;
+    if (!Same<Alias, Key<65>>::value) return 56;
+    if (Same<Key<65>, Key<(value + 1)>>::value) return 57;
+    if (!Same<BoolKey<true>, BoolKey<1>>::value) return 58;
+    // Reference/pointer NTTPs identify objects, not their equal stored values.
+    if (Same<RefKey<value>, RefKey<other>>::value) return 59;
+    if (Same<PtrKey<&value>, PtrKey<&other>>::value) return 60;
+    return 42;
+}

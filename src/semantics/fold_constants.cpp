@@ -1770,6 +1770,11 @@ void fold_noexcept_operator(Node& n) {
 }
 
 namespace {
+// #2204 — parameter-aware normalization is also needed before a trait
+// specialization pick, not only before instance registration. An argument
+// such as the constexpr name `v` in `K<v>` has the same fixed-type value
+// as `K<65>`; the shared typed evaluator folds it without treating an
+// object-identity parameter (`const int&`) as an integer value.
 // #2058 (round 2, N1) — [temp.arg.nontype]/2 + [temp.type]/1.3: a
 // non-type argument IS the value of the parameter's type it converts
 // to, so `K<false>` and `K<0>` name ONE specialisation of `template<int
@@ -1786,7 +1791,7 @@ namespace {
 // typedef / alias peeled — `nttp_param_builtin`), only positions before
 // any pack; an `auto` parameter keeps `true` and `1` apart (they are
 // different arguments there).
-void convert_bool_int_nttp_args(Node& tid) {
+void normalize_fixed_nttp_args(Node& tid) {
     if (tid.children.size() < 2 || !tid.children[0] || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) {
         return;
@@ -1821,6 +1826,18 @@ void convert_bool_int_nttp_args(Node& tid) {
         const Node* t = nttp_param_builtin(*p->children[0]);
         if (!t) continue;
         Node& a = *args.children[i];
+        // #2204 — a fixed-type argument has value identity even before
+        // the general template-argument fold runs. Nested type arguments
+        // such as K<v> must compare with K<65> during an earlier trait
+        // specialization pick. Use the same parameter-typed evaluator as
+        // instantiation; never fold a reference / auto argument this way.
+        // Literal arguments retain the existing conversion rules below.
+        if (!is_template_arg_literal(a)) {
+            if (NodePtr folded = fold_nttp_argument_as_type(a, *p->children[0])) {
+                args.children[i] = std::move(folded);
+                continue;
+            }
+        }
         if (t->keyword_id == KeywordId::Bool) {
             if (a.kind == NodeKind::IntegerLit && a.ud_suffix.empty()
                 && (a.int_value == 0 || a.int_value == 1)) {
@@ -1852,10 +1869,10 @@ void convert_bool_int_nttp_args(Node& tid) {
 }
 }  // namespace
 
-void convert_bool_int_nttp_args_in(Node& n) {
-    if (n.kind == NodeKind::TemplateId) convert_bool_int_nttp_args(n);
+void normalize_fixed_nttp_args_in(Node& n) {
+    if (n.kind == NodeKind::TemplateId) normalize_fixed_nttp_args(n);
     for (auto& c : n.children) {
-        if (c) convert_bool_int_nttp_args_in(*c);
+        if (c) normalize_fixed_nttp_args_in(*c);
     }
 }
 
@@ -1875,7 +1892,7 @@ void fold_template_arg_constants(Node& n) {
     // folds to `Raw<true>` above and is converted to `Raw<1>` here, in the
     // same pass, so no request ever sees the intermediate spelling (a
     // request filed between two passes would key a second instance).
-    if (n.kind == NodeKind::TemplateId) convert_bool_int_nttp_args(n);
+    if (n.kind == NodeKind::TemplateId) normalize_fixed_nttp_args(n);
 }
 
 namespace {

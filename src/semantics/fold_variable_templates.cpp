@@ -3299,7 +3299,7 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     // #2058 (round 2, N1) — before any pick compares two template-ids
     // (`same<K<false>, K<0>>`), each spells its non-type arguments as the
     // parameter's type does.
-    convert_bool_int_nttp_args_in(root);
+    normalize_fixed_nttp_args_in(root);
     rewrite(root, maps);
 }
 
@@ -3340,7 +3340,7 @@ void fold_variable_templates_in(Node& subtree,
     TargetMaps maps;
     maps.st = st;
     if (!collect_maps_from(decl_sources, maps)) return;
-    convert_bool_int_nttp_args_in(subtree);   // #2058 N1 — see above
+    normalize_fixed_nttp_args_in(subtree);   // #2058 N1 — see above
     rewrite(subtree, maps);
 }
 
@@ -3419,7 +3419,7 @@ bool pick_specialization_evaluating_args(
             for (const Node* r : requested) {
                 holder.children.push_back(deep_copy(*r));
             }
-            convert_bool_int_nttp_args_in(holder);   // #2058 N1
+            normalize_fixed_nttp_args_in(holder);   // #2058 N1
             SpecMatch m;
             std::vector<NodePtr> pad;
             bool decided = false;
@@ -3522,7 +3522,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
             for (const Node* r : requested) {
                 holder.children.push_back(deep_copy(*r));
             }
-            convert_bool_int_nttp_args_in(holder);   // #2058 N1
+            normalize_fixed_nttp_args_in(holder);   // #2058 N1
             const long untrusted_before = maps.untrusted_reads;
             const long cut_picks_before = maps.cut_picks;
             evaluate_arg_copies(
@@ -3556,7 +3556,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
         args.children[i] = deep_copy(*it->second[i]);
         changed = true;
     }
-    if (changed) convert_bool_int_nttp_args_in(tid);
+    if (changed) normalize_fixed_nttp_args_in(tid);
     return changed;
 }
 
