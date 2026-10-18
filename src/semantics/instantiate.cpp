@@ -8952,6 +8952,40 @@ Instance* materialize_one(const Node& template_decl,
         inst->decl->is_explicit = true;
     }
 
+    // [dcl.constexpr]/1, [temp.spec.general] — likewise a specialisation
+    // of a `constexpr` / `consteval` function template is itself
+    // constexpr / consteval. Same peel as above: the keyword sits on the
+    // pattern's `DeclModifierList`, which `inst->tree` no longer carries
+    // (constructor templates included: `template<class U> constexpr
+    // duration(const duration<U, P>&)`),
+    // so read it off the TemplateDecl (and off the primary's Declaration
+    // when the scope builder hoisted it there). The lowerer stamps
+    // `Function::is_constexpr` from this (`collect_one_function`).
+    if (inst->decl && inst->tree
+        && (inst->tree->kind == NodeKind::FuncDef
+            || inst->tree->kind == NodeKind::FuncDecl
+            || inst->tree->kind == NodeKind::CtorDef
+            || inst->tree->kind == NodeKind::CtorDecl)) {
+        bool cx = inst->decl->specialization_of
+                  && inst->decl->specialization_of->is_constexpr;
+        bool ce = inst->decl->specialization_of
+                  && inst->decl->specialization_of->is_consteval;
+        for (const auto& tc : template_decl.children) {
+            for (const Node* m = tc.get();
+                 m && m->kind == NodeKind::DeclModifierList;
+                 m = m->children.empty() ? nullptr
+                                         : m->children.back().get()) {
+                for (const auto& kw : m->children) {
+                    if (!kw || kw->kind != NodeKind::TokenKw) continue;
+                    if (kw->keyword_id == KeywordId::Constexpr) cx = true;
+                    if (kw->keyword_id == KeywordId::Consteval) ce = true;
+                }
+            }
+        }
+        if (cx) inst->decl->is_constexpr = true;
+        if (ce) inst->decl->is_consteval = true;
+    }
+
     // #1940 — [temp.dep]/3: record, per instance BaseSpec, that the
     // pattern's base-specifier was DEPENDENT (see
     // `record_dependent_base_specs`). The pattern is the body actually

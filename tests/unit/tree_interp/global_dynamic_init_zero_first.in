@@ -1,0 +1,58 @@
+// [basic.start.static]/2 + [basic.start.dynamic]/2 — every namespace-
+// scope variable is zero-initialised before ANY dynamic initialisation,
+// and the ordered dynamic initialisations run in definition order. So
+// an initialiser that reads a variable defined LATER sees zero when
+// that variable's own initialiser is dynamic, and sees the value when
+// it is a constant initialiser. The interpreter's first-read route
+// used to initialise the later variable on the spot, out of order —
+// for plain globals, plain-class static data members and namespace
+// members alike.
+int counter = 0;
+int next() { return ++counter; }
+constexpr int sq(int x) { return x * x; }
+
+struct C { int v; C(int x) : v(x) {} };
+struct S { static int n; static int k; static C c; };
+namespace ns { struct T { static int m; }; extern int e; }
+extern int later;
+extern int folded;
+
+int peek() { return S::n; }
+struct Reg { int seen; Reg() : seen(S::n) {} };
+
+int r_n = S::n;          // dynamic later: 0
+int r_k = S::k;          // constant later: 5
+int r_c = S::c.v;        // dynamic (non-constexpr ctor) later: 0
+int r_m = ns::T::m;      // 0
+int r_e = ns::e;         // 0
+int r_l = later;         // 0
+int r_f = folded;        // constant (constexpr call): 16
+int r_p = peek();        // a function reading a later dynamic one: 0
+Reg reg;                 // a constructor reading it: 0
+
+int S::n = next();       // 1
+int S::k = 5;
+C S::c(3);
+int ns::T::m = next();   // 2
+int ns::e = next();      // 3
+int later = next();      // 4
+int folded = sq(4);
+int after = S::n + ns::e;   // initialised in order: 4
+
+int main() {
+    if (r_n != 0) return 50;
+    if (r_k != 5) return 51;
+    if (r_c != 0) return 52;
+    if (r_m != 0) return 53;
+    if (r_e != 0) return 54;
+    if (r_l != 0) return 55;
+    if (r_f != 16) return 56;
+    if (r_p != 0) return 57;
+    if (reg.seen != 0) return 58;
+    // The deferred variables were initialised exactly once, at their turn.
+    if (S::n != 1 || ns::T::m != 2 || ns::e != 3 || later != 4) return 59;
+    if (counter != 4) return 60;
+    if (S::c.v != 3) return 61;
+    if (after != 4) return 62;
+    return 42;
+}

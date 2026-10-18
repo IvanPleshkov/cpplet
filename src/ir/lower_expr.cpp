@@ -2018,7 +2018,22 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // arbitrary cv-qual / packed configurations).
             if (n.children.empty()) return placeholder(n, "sizeof: empty");
             TypePtr operand_type = nullptr;
-            if (n.kind == NodeKind::SizeofType) {
+            // The mirror ambiguity: `sizeof(S::name)` folds into
+            // SizeofType because a parenthesised QualifiedName reads as
+            // a type-id, yet the name resolves to a VARIABLE (an
+            // out-of-line `const char S::name[6]`). `lower_type` has no
+            // answer for a variable — measure it as the expression it is.
+            const Node* sz_op = n.children[0].get();
+            const Declaration* sz_decl = sz_op ? sz_op->resolved_decl : nullptr;
+            if (!sz_decl && sz_op && sz_op->kind == NodeKind::QualifiedName
+                && !sz_op->children.empty() && sz_op->children.back()) {
+                sz_decl = sz_op->children.back()->resolved_decl;
+            }
+            const bool type_names_variable =
+                sz_op && (sz_op->kind == NodeKind::NameRef
+                          || sz_op->kind == NodeKind::QualifiedName)
+                && sz_decl && sz_decl->kind == DeclKind::Variable;
+            if (n.kind == NodeKind::SizeofType && !type_names_variable) {
                 operand_type = lower_type(*n.children[0]);
             } else {
                 // Parser ambiguity: `sizeof(Empty)` produces
@@ -2628,6 +2643,13 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             const Node& leaf = *expr.children.back();
             const Declaration* d = leaf.resolved_decl
                 ? leaf.resolved_decl : expr.resolved_decl;
+            // A static data member of an explicit specialisation the
+            // resolver left unpinned (`ns::X<long>::k`, the TemplateId
+            // head itself qualified): the same route that bound its
+            // out-of-line definition (`collect_globals_inner`) finds it.
+            if (!d && current_scope_) {
+                d = explicit_spec_static_member_of(expr, current_scope_);
+            }
             if (!d) return std::nullopt;
             // CB-87: `E::A` where E is an enum class. The value is
             // the one enumerator fold's (n1).

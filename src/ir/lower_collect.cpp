@@ -1,6 +1,7 @@
 #include "ir/lower_internal.h"
 #include "ir/callable_select.h"
 #include "semantics/aggregate.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
@@ -10,6 +11,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <optional>
 #include <unordered_set>
 
 // Phase A/B collection + post-collection setup.
@@ -2047,6 +2049,13 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     fn->ret_type_ast = fn_ast.children[0].get();
     fn->is_constexpr = mods.is_constexpr;
     fn->is_consteval = mods.is_consteval;
+    // A specialisation of a `constexpr` / `consteval` function template
+    // (the instantiator stamps its Declaration; the tree carries no
+    // modifier list, so `mods` is empty for it).
+    if (const Declaration* inst_d = instance_decl_of(fn_ast)) {
+        if (inst_d->is_constexpr) fn->is_constexpr = true;
+        if (inst_d->is_consteval) fn->is_consteval = true;
+    }
     fn->is_inline    = mods.is_inline;
     fn->is_virtual   = mods.is_virtual;
     fn->is_explicit  = mods.is_explicit;
@@ -2160,6 +2169,13 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
     fn->return_type = module_->types.void_t();
     fn->is_constexpr = mods.is_constexpr;
     fn->is_consteval = mods.is_consteval;
+    // A specialisation of a `constexpr` constructor TEMPLATE: same
+    // route as `collect_one_function` (the instance tree carries no
+    // modifier list; the instantiator stamped its Declaration).
+    if (const Declaration* inst_d = instance_decl_of(ctor_ast)) {
+        if (inst_d->is_constexpr) fn->is_constexpr = true;
+        if (inst_d->is_consteval) fn->is_consteval = true;
+    }
     fn->is_inline    = mods.is_inline;
     fn->is_noexcept  = ctor_ast.is_noexcept;
     fn->is_explicit  = mods.is_explicit;
@@ -2763,12 +2779,15 @@ Declaration* Lowerer::explicit_spec_static_member_of(const Node& qn,
 }
 
 void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
-                                     bool is_thread_local) {
+                                     bool is_thread_local, bool is_inline) {
     switch (n.kind) {
         case NodeKind::Root:
         case NodeKind::NamespaceBody:
             for (const auto& c : n.children) {
-                if (c) collect_globals_inner(*c, parent_scope, is_thread_local);
+                if (c) {
+                    collect_globals_inner(*c, parent_scope, is_thread_local,
+                                          is_inline);
+                }
             }
             return;
         case NodeKind::NamespaceDecl: {
@@ -2780,7 +2799,8 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             if (Scope* s = st_.scope_for(&n)) inner_scope = s;
             for (const auto& c : n.children) {
                 if (c && c->kind == NodeKind::NamespaceBody) {
-                    collect_globals_inner(*c, inner_scope, is_thread_local);
+                    collect_globals_inner(*c, inner_scope, is_thread_local,
+                                          is_inline);
                 }
             }
             return;
@@ -2790,19 +2810,27 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             // VarDecl sits as the last non-keyword child. Also scan
             // for `thread_local` so the inner VarDecl handler can
             // tag the resulting `GlobalVar::is_thread_local`.
+            // `inline` likewise: an inline variable's dynamic
+            // initialisation is only PARTIALLY ordered
+            // ([basic.start.dynamic]/1), so it keeps the
+            // initialise-on-first-read route (`ordered_dynamic_init`).
             bool tl = is_thread_local;
+            bool inl = is_inline;
             for (const auto& c : n.children) {
                 if (c && c->kind == NodeKind::TokenKw
                     && c->keyword_id == KeywordId::ThreadLocal) {
                     tl = true;
-                    break;
+                }
+                if (c && c->kind == NodeKind::TokenKw
+                    && c->keyword_id == KeywordId::Inline) {
+                    inl = true;
                 }
             }
             for (std::size_t k = n.children.size(); k > 0; --k) {
                 const Node* c = n.children[k - 1].get();
                 if (!c) continue;
                 if (c->kind == NodeKind::TokenKw) continue;
-                collect_globals_inner(*c, parent_scope, tl);
+                collect_globals_inner(*c, parent_scope, tl, inl);
                 break;
             }
             return;
@@ -2863,7 +2891,18 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
                     // in-class Declaration names its DEFINITION, so a
                     // read folds / initialises from it (`const int
                     // X<long>::n = 5;` as an array bound).
-                    if (d && !global_var_map_.count(d)) d->ast_node = &n;
+                    // An initializer-less definition of a member whose
+                    // in-class declaration holds the initializer adds
+                    // storage only: the in-class node stays, and
+                    // `collect_static_data_members` files the storage
+                    // from it (same merge rule as the plain route).
+                    if (d && !global_var_map_.count(d)) {
+                        if (!ast_helpers::static_member_def_supersedes(
+                                d->ast_node, n)) {
+                            return;
+                        }
+                        d->ast_node = &n;
+                    }
                 }
             }
             if (!d) return;
@@ -2911,6 +2950,14 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             // #691 — a `constexpr` global's initializer is manifestly
             // constant-evaluated ([expr.const]/20).
             gv->is_constexpr = d->is_constexpr;
+            // A namespace-scope DEFINITION reached by this walk — a plain
+            // global, an out-of-line static data member of a plain class
+            // or of an explicit specialisation — is ordered by its
+            // position; `stamp_ordered_dynamic_init` decides whether its
+            // initialiser is dynamic at all. An `inline` variable is
+            // partially ordered and a templated one (never reached here)
+            // unordered: both keep the first-read route.
+            gv->init_ordered = !is_inline && !d->is_constexpr;
             global_var_map_[d] = gv.get();
             module_->globals.push_back(std::move(gv));
             return;
@@ -3625,6 +3672,169 @@ void Lowerer::lower_global_initializers() {
     }
     for (auto& p : pending_il_globals) {
         module_->globals.push_back(std::move(p));
+    }
+}
+
+// [basic.start.static]/2 + [basic.start.dynamic]/2 — a namespace-scope
+// variable whose initialiser is NOT a constant expression is
+// zero-initialised first and dynamically initialised in definition
+// order, so an EARLIER global's initialiser reading it sees zero
+// (`int g = S::n; int S::n = next();` — g == 0). The backend's
+// first-read route answers "already initialised" for every global,
+// which is right for a constant-initialised one (static init happens
+// before any dynamic init) and wrong for a dynamic one. This decides
+// which is which — ONE-SIDED, like the validators: only an initialiser
+// that PROVABLY is not a constant expression is stamped, i.e. one that
+// directly calls a user-provided function or constructor declared
+// neither `constexpr` nor `consteval` ([expr.const]/5.2). Implicit and
+// defaulted special members and closure call operators are implicitly
+// constexpr when eligible, intrinsics are the library's own, and
+// anything else unproven keeps today's route.
+namespace {
+bool class_is_closure(const Class* c);   // defined below
+
+// The truth value of a condition this walk can decide without
+// evaluating anything: a literal, a `!` / conversion of one, or a
+// `&&` / `||` whose deciding operand is one. Undecided -> nullopt.
+std::optional<bool> ir_constant_truth(const IrNode& n) {
+    switch (n.kind) {
+        case IrKind::BoolConst: return n.bool_value;
+        case IrKind::IntConst:  return n.int_value != 0;
+        case IrKind::Convert:
+            if (n.children.size() == 1 && n.children[0]) {
+                return ir_constant_truth(*n.children[0]);
+            }
+            return std::nullopt;
+        case IrKind::UnaryOp:
+            if (n.un_op == UnOp::LogicalNot && n.children.size() == 1
+                && n.children[0]) {
+                if (auto v = ir_constant_truth(*n.children[0])) return !*v;
+            }
+            return std::nullopt;
+        case IrKind::BinaryOp: {
+            if (n.children.size() != 2 || !n.children[0] || !n.children[1]) {
+                return std::nullopt;
+            }
+            if (n.bin_op != BinOp::LogicalAnd && n.bin_op != BinOp::LogicalOr) {
+                return std::nullopt;
+            }
+            const bool is_and = n.bin_op == BinOp::LogicalAnd;
+            auto l = ir_constant_truth(*n.children[0]);
+            if (!l) return std::nullopt;
+            if (*l != is_and) return *l;          // short-circuited
+            return ir_constant_truth(*n.children[1]);
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
+// `dynamic` holds every global already proven dynamically initialised
+// (any ordering): READING one is not a constant expression either
+// ([expr.const]/5.9 — its lifetime began outside the evaluation and it
+// is not usable in constant expressions), so the reader is dynamic too.
+// Only what is EVALUATED counts: the untaken arm of a decided `?:` and
+// the short-circuited operand of a decided `&&` / `||` never run; an
+// undecided condition keeps only the condition itself in the verdict
+// (one-sided — an unproven arm never stamps).
+// A callee PROVEN not constexpr: a function the program declared
+// itself, whose own declaration we read and found neither `constexpr`
+// nor `consteval` ([expr.const]/5.2 — then no call to it is a constant
+// expression). One-sided BY CALLEE KIND: `Function::is_constexpr` is
+// only as complete as its producers, so every kind whose constexpr-ness
+// is implicit or read off a pattern is UNDECIDED, never "dynamic":
+// implicitly-declared / `= default` special members ([class.default.
+// ctor]/4, [class.copy.ctor]/12), closure call operators
+// ([expr.prim.lambda.closure]/5), synthesised members such as
+// inheriting constructors (their `ast_back` is the class, not a
+// declarator), and every TEMPLATE specialisation (`instance_roots`:
+// function, constructor, conversion and operator templates alike — the
+// specialisation's tree has no modifier list of its own), intrinsics.
+bool callee_proven_non_constexpr(
+        const Function& f,
+        const std::unordered_set<const Node*>& instance_roots) {
+    if (f.is_constexpr || f.is_consteval || f.is_intrinsic_stub) return false;
+    if (f.implicitly_declared || f.defaulted_out_of_line) return false;
+    if (f.owning_class && class_is_closure(f.owning_class)) return false;
+    const Node* a = f.ast_back;
+    if (!a || a->is_defaulted) return false;
+    if (a->kind != NodeKind::FuncDef && a->kind != NodeKind::FuncDecl
+        && a->kind != NodeKind::CtorDef && a->kind != NodeKind::CtorDecl) {
+        return false;
+    }
+    if (instance_roots.count(a)) return false;
+    return true;
+}
+
+bool init_is_provably_dynamic(
+        const IrNode& n,
+        const std::unordered_set<const GlobalVar*>& dynamic,
+        const std::unordered_set<const Node*>& instance_roots,
+        bool under_addr_of = false) {
+    if ((n.kind == IrKind::Call || n.kind == IrKind::Construct)
+        && n.callee && callee_proven_non_constexpr(*n.callee, instance_roots)) {
+        return true;
+    }
+    if (n.kind == IrKind::GlobalRef) {
+        return !under_addr_of && n.global_ref && dynamic.count(n.global_ref);
+    }
+    if (n.kind == IrKind::Ternary && n.children.size() == 3
+        && n.children[0]) {
+        if (init_is_provably_dynamic(*n.children[0], dynamic, instance_roots)) return true;
+        auto t = ir_constant_truth(*n.children[0]);
+        if (!t) return false;
+        const IrNode* arm = n.children[*t ? 1 : 2].get();
+        return arm && init_is_provably_dynamic(*arm, dynamic, instance_roots);
+    }
+    if (n.kind == IrKind::BinaryOp
+        && (n.bin_op == BinOp::LogicalAnd || n.bin_op == BinOp::LogicalOr)
+        && n.children.size() == 2 && n.children[0]) {
+        if (init_is_provably_dynamic(*n.children[0], dynamic, instance_roots)) return true;
+        auto l = ir_constant_truth(*n.children[0]);
+        const bool is_and = n.bin_op == BinOp::LogicalAnd;
+        if (!l || *l != is_and) return false;     // undecided / skipped
+        return n.children[1]
+            && init_is_provably_dynamic(*n.children[1], dynamic,
+                                        instance_roots);
+    }
+    const bool addr = n.kind == IrKind::UnaryOp && n.un_op == UnOp::AddrOf;
+    for (const auto& c : n.children) {
+        if (c && init_is_provably_dynamic(*c, dynamic, instance_roots, addr)) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+void Lowerer::stamp_ordered_dynamic_init() {
+    // Fixpoint: a global's verdict can depend on a LATER one it reads.
+    std::unordered_set<const GlobalVar*> dynamic;
+    std::unordered_set<const Node*> instance_roots;
+    for (const auto& inst : reg_.entries()) {
+        if (inst && inst->tree) instance_roots.insert(inst->tree.get());
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto& gv : module_->globals) {
+            if (!gv || !gv->init || gv->is_thread_local || gv->is_constexpr
+                || dynamic.count(gv.get())) {
+                continue;
+            }
+            // `int& r = g;` binds an address — a constant initialiser.
+            if (gv->type && gv->type->kind == TypeKind::Reference
+                && gv->init->kind == IrKind::GlobalRef) {
+                continue;
+            }
+            if (init_is_provably_dynamic(*gv->init, dynamic, instance_roots)) {
+                dynamic.insert(gv.get());
+                changed = true;
+            }
+        }
+    }
+    for (auto& gv : module_->globals) {
+        if (!gv) continue;
+        gv->ordered_dynamic_init = gv->init_ordered && dynamic.count(gv.get());
     }
 }
 

@@ -1,0 +1,40 @@
+// [basic.start.static]/2 — a later global initialised through a
+// constexpr CONSTRUCTOR TEMPLATE (in a plain class, in a class
+// template, and the converting `pair<long,long>(pair<int,int>)` shape)
+// is constant-initialised, so an earlier initialiser reading it sees
+// the value. The ctor-template specialisation's Function used to miss
+// `is_constexpr`, and the dynamic-init classifier then zeroed the
+// read. A template specialisation is never taken as proof of a dynamic
+// initialiser now (its constexpr-ness is read off a pattern).
+struct V { int v; template <class U> constexpr V(U x) : v(x + 1) {} };
+
+template <class T> struct W {
+    T v;
+    constexpr W(T x) : v(x) {}
+    template <class U> constexpr W(const W<U>& o) : v(o.v * 2) {}
+};
+
+template <class A, class B> struct Pair {
+    A first; B second;
+    constexpr Pair(A a, B b) : first(a), second(b) {}
+    template <class U1, class U2>
+    constexpr Pair(const Pair<U1, U2>& o) : first(o.first), second(o.second) {}
+};
+
+extern V v;
+extern W<long> w;
+extern Pair<long, long> p;
+int rv = v.v;
+long rw = w.v;
+long rp = p.second;
+V v(3);
+W<long> w = W<int>(3);
+Pair<long, long> p = Pair<int, int>(1, 2);
+
+int main() {
+    if (rv != 4) return 50;
+    if (rw != 6) return 51;
+    if (rp != 2) return 52;
+    if (v.v != 4 || w.v != 6 || p.first != 1) return 53;
+    return 42;
+}

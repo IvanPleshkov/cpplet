@@ -1495,7 +1495,18 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
         // The IR lowerer reads `Declaration::ast_node->children[2]`
         // to find the init; before this, the in-class ast_node was
         // a no-init `static const T name;` shape.
-        in_class->ast_node = &vd;
+        // The two declarations MERGE ([class.static.data]/4): an
+        // initializer-less definition (`const int S::k;`) of a member
+        // whose IN-CLASS declaration carries the initializer (`static
+        // const int k = 4;`) adds storage only, so the in-class node —
+        // the one with the value every constant read folds from — stays
+        // the Declaration's node; the lowerer gives it storage from
+        // there (`collect_static_data_members`). Re-pointing it at the
+        // bare definition made `S::k * 10` read 0.
+        if (ast_helpers::static_member_def_supersedes(in_class->ast_node,
+                                                      vd)) {
+            in_class->ast_node = &vd;
+        }
         // Hoist the DEFINITION's own `inline` / `constexpr`
         // modifiers onto the in-class Decl. The generic
         // `DeclModifierList` flag-hoisting pass (see that case in

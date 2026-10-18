@@ -19,6 +19,23 @@
 // local copy keeps winning unqualified lookup in its own file.
 namespace ast_helpers {
 
+// [class.static.data]/4 — an out-of-line DEFINITION of a static data
+// member and its in-class declaration are one entity, and the one node
+// its Declaration keeps must be the one carrying the initializer: the
+// definition's (`int S::n = next();`, `int S::a[3] = {…};`), unless the
+// definition has none and the in-class declaration does (`static const
+// int k = 4;` + `const int S::k;`, which adds storage only). Shared by
+// scope_builder's `register_var_decl` and the lowerer's explicit-
+// specialisation route (`collect_globals_inner`).
+inline bool static_member_def_supersedes(const Node* in_class,
+                                         const Node& def) {
+    const bool def_has_init = def.children.size() >= 3 && def.children[2];
+    const bool prev_has_init =
+        in_class && in_class->kind == NodeKind::VarDecl
+        && in_class->children.size() >= 3 && in_class->children[2];
+    return def_has_init || !prev_has_init;
+}
+
 // Child `i`, or null when the node does not have that many. The bounds
 // check is the point: several node kinds are built with fewer children
 // than their canonical shape while the parser fixpoint is still running.

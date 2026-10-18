@@ -781,6 +781,7 @@ public:
                                                // AFTER bodies so an init
                                                // that calls a function
                                                // resolves cleanly.
+        stamp_ordered_dynamic_init();          // reads the lowered inits
         lower_member_initializers();           // lowers `int x = 5;` /
                                                // `int z{42};` member
                                                // defaults captured at
@@ -1106,7 +1107,11 @@ private:
     // VarDecls inside `namespace ns { … }` look up correctly.
     void collect_globals(const Node& n);
     void collect_globals_inner(const Node& n, Scope* parent_scope,
-                                bool is_thread_local = false);
+                                bool is_thread_local = false,
+                                bool is_inline = false);
+    // [basic.start.dynamic]/2 — stamp `GlobalVar::ordered_dynamic_init`
+    // once every initialiser is lowered (`lower_global_initializers`).
+    void stamp_ordered_dynamic_init();
     // The in-class Declaration a HEAD-LESS out-of-line definition
     // `int X<long>::n = …;` defines: the static data member `n` of the
     // explicit class specialisation the qualifier names (lowered as a
@@ -5561,6 +5566,24 @@ private:
     SymbolTable& st_;
     Diagnostics& diag_;
     InstanceRegistry& reg_;
+    // The registry Declaration of an instance tree (FuncDef / FuncDecl),
+    // built on first use by `instance_decl_of`: how a function
+    // template's specialisation reaches its `constexpr` / `consteval`
+    // (the instance tree has no DeclModifierList of its own).
+    std::unordered_map<const Node*, const Declaration*> inst_decl_by_tree_;
+    bool inst_decl_by_tree_built_ = false;
+    const Declaration* instance_decl_of(const Node& tree) {
+        if (!inst_decl_by_tree_built_) {
+            inst_decl_by_tree_built_ = true;
+            for (const auto& inst : reg_.entries()) {
+                if (inst && inst->tree && inst->decl) {
+                    inst_decl_by_tree_[inst->tree.get()] = inst->decl;
+                }
+            }
+        }
+        auto it = inst_decl_by_tree_.find(&tree);
+        return it == inst_decl_by_tree_.end() ? nullptr : it->second;
+    }
     // #2124 — the TU path the pipeline's `fold_intrinsics` passes fold
     // `__builtin_FILE()` against; the late-instantiation funnel folds
     // the instances it births against the same one.

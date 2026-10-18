@@ -1,0 +1,18 @@
+// A const static data member of an EXPLICIT specialisation declared in
+// a namespace and defined out of line (`const int ns::X<long>::k = 3;`)
+// is a constant usable as an array bound. The resolver leaves the
+// namespace-qualified TemplateId's member unpinned; the bound used to
+// fold to 0.
+namespace ns {
+template<class T> struct X { };
+template<> struct X<long> { static const int k; static constexpr int c = 7; };
+}
+const int ns::X<long>::k = 3;
+int a2[ns::X<long>::k];
+int arr[ns::X<long>::k + ns::X<long>::c];
+int main() {
+    if (sizeof(a2) != 3 * sizeof(int)) return 50;
+    if (sizeof(arr) != 10 * sizeof(int)) return 51;
+    if (ns::X<long>::k != 3) return 52;
+    return 42;
+}

@@ -1,0 +1,44 @@
+// [basic.start.static]/2 — which LATER globals an earlier initialiser
+// sees initialised. A constant initialiser is applied before any
+// dynamic one, so it is visible; a dynamic one is not (zero). The
+// classifier (`stamp_ordered_dynamic_init`) must not call these
+// dynamic: a specialisation of a constexpr function TEMPLATE (its
+// Function used to miss `is_constexpr`), a call in the untaken arm of a
+// decided `?:` or in the short-circuited side of `&&` / `||`. And a
+// non-call initialiser that READS a dynamically initialised global is
+// itself dynamic (it used to read that global's zero cell early and
+// keep it).
+int counter = 0;
+int next() { return ++counter; }
+template <class T> constexpr T sq(T v) { return v * v; }
+namespace lib {
+template <class T> constexpr const T& max(const T& a, const T& b) { return a < b ? b : a; }
+template <class T> constexpr const T& min(const T& a, const T& b) { return b < a ? b : a; }
+}
+
+extern int t1, t2, t3, t4, t5, t6, t7, b;
+int r1 = t1, r2 = t2, r3 = t3, r4 = t4, r5 = t5, r6 = t6, r7 = t7;
+int ra = b;                       // b is dynamic: 0
+int t1 = sq(3);                   // 9
+int t2 = sq<int>(4);              // 16
+int t3 = lib::max(3, 9);          // 9
+int t4 = lib::min(10, 20);        // 10
+int t5 = true ? 7 : next();       // 7
+int t6 = true || next();          // 1
+int t7 = (false && next()) ? 1 : 3;   // 3
+int c = next();                   // 1 — the only call that runs
+int b = c;                        // dynamic (reads c): 1 at its turn
+
+int main() {
+    if (r1 != 9) return 50;
+    if (r2 != 16) return 51;
+    if (r3 != 9) return 52;
+    if (r4 != 10) return 53;
+    if (r5 != 7) return 54;
+    if (r6 != 1) return 55;
+    if (r7 != 3) return 56;
+    if (ra != 0) return 57;
+    if (b != 1 || c != 1) return 58;
+    if (counter != 1) return 59;
+    return 42;
+}

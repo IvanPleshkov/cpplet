@@ -1333,6 +1333,16 @@ struct GlobalVar {
     // constant-evaluated, so the sub-Machine that computes it runs in
     // constant-evaluation mode.
     bool is_constexpr = false;
+    // [basic.start.dynamic]/2 — a non-inline, non-templated namespace-
+    // scope definition (`Lowerer::collect_globals_inner`): its dynamic
+    // initialisation, if any, is ORDERED by definition position.
+    bool init_ordered = false;
+    // …and its initialiser is provably NOT a constant expression
+    // (`Lowerer::stamp_ordered_dynamic_init`): the variable is
+    // zero-initialised first and initialised at its own turn, so an
+    // earlier global's initialiser reading it sees zero. The backend's
+    // startup loop (`init_globals_eagerly`) is the one reader.
+    bool ordered_dynamic_init = false;
 };
 
 struct Function {

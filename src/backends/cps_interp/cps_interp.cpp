@@ -597,6 +597,14 @@ struct Unwind {
 // heap, and string pool as the top-level run.
 struct Shared {
     std::unordered_map<const GlobalVar*, std::unique_ptr<Value>> globals;
+    // [basic.start.dynamic]/2 — the startup loop's state
+    // (`init_globals_eagerly`): while it runs, `init_turn` is the global
+    // whose turn it is, and a LATER `ordered_dynamic_init` global an
+    // initialiser reads gets a zero-initialised cell filed in
+    // `deferred_dynamic` instead of being initialised out of order.
+    bool ordered_init_active = false;
+    const GlobalVar* init_turn = nullptr;
+    std::unordered_set<const GlobalVar*> deferred_dynamic;
     std::vector<std::unique_ptr<std::vector<Value>>> heap;
     std::unordered_map<Value*, std::size_t> heap_array_count;
     // Issue #451 — `delete` recycles its block instead of leaking it.
@@ -1081,12 +1089,27 @@ public:
     // slot here fixes both; the lazy path stays as-is and simply finds
     // the cell already present. `thread_local` globals are deliberately
     // skipped — their dynamic init is per-thread on first use.
+    //
+    // [basic.start.static]/2 — zero-initialisation precedes every
+    // dynamic one: an initialiser that reads a LATER global whose own
+    // initialiser is dynamic (`GlobalVar::ordered_dynamic_init`) sees
+    // its zero-initialised cell, and that global is initialised over
+    // the SAME cell when its turn comes (`global_slot`).
     void init_globals_eagerly() {
         if (!module_) return;
+        shared_->ordered_init_active = true;
         for (const auto& g : module_->globals) {
             if (!g || g->is_thread_local) continue;
-            global_slot(g.get());
+            shared_->init_turn = g.get();
+            if (shared_->deferred_dynamic.erase(g.get())) {
+                run_global_init(g.get(), shared_->globals.at(g.get()).get());
+            } else {
+                global_slot(g.get());
+            }
         }
+        shared_->ordered_init_active = false;
+        shared_->init_turn = nullptr;
+        shared_->deferred_dynamic.clear();
     }
 
     // Read a lowered once-flag without materialising its cell: a guard
@@ -1291,6 +1314,18 @@ private:
         if (g && g->is_thread_local) return thread_local_global_slot(g);
         auto it = shared_->globals.find(g);
         if (it != shared_->globals.end()) return it->second.get();
+        // [basic.start.dynamic]/2 — read before its turn by an earlier
+        // global's initialiser: zero-initialised storage only
+        // (`NsdmiMode::None` evaluates no member initialiser), the
+        // dynamic initialisation waits for `init_globals_eagerly`.
+        if (g && g->init && g->ordered_dynamic_init
+            && shared_->ordered_init_active && g != shared_->init_turn) {
+            auto [pos, _] = shared_->globals.emplace(
+                g, std::make_unique<Value>(
+                       default_value_m(g->type, NsdmiMode::None)));
+            shared_->deferred_dynamic.insert(g);
+            return pos->second.get();
+        }
         // #704 — an initialised global's payload is replaced wholesale
         // below, so the fresh cell's sibling-reading NSDMI evaluations
         // are dead — skip them or their side effects fire on top of
@@ -1300,6 +1335,13 @@ private:
                    default_value(g ? g->type : nullptr,
                                  g && g->init != nullptr)));
         Value* cell = pos->second.get();
+        run_global_init(g, cell);
+        return cell;
+    }
+
+    // The initialiser of a namespace-scope global, stored into its
+    // (already materialised) cell.
+    void run_global_init(const GlobalVar* g, Value* cell) {
         if (g && g->init) {
             Machine sub(*this, Nested{});
             // [expr.const]/20 + [basic.start.static] (#691) — a
@@ -1322,7 +1364,6 @@ private:
             cell->copy_ptr_meta_from(v);      // #645 — same reason
             cell->payload = std::move(v.payload);
         }
-        return cell;
     }
 
     // Per-thread slot for a `thread_local` global. Each thread runs
