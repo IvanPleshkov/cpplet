@@ -805,8 +805,44 @@ private:
                            depth + 1)
                        && cmp(*x->children[1], 0, *y->children[1], 0,
                               depth + 1);
-            case NodeKind::FunctionType:
-                return types_equal(*x, *y);
+            case NodeKind::FunctionType: {
+                // #2168: a parameter spelled by an alias is the same
+                // type as its target. Recurse through the type slots,
+                // retaining the function's qualifiers and arity.
+                if (x->keyword_id != y->keyword_id
+                    || x->punct_id != y->punct_id
+                    || x->type_modifiers != y->type_modifiers
+                    || x->is_noexcept != y->is_noexcept
+                    || x->is_volatile_method != y->is_volatile_method
+                    || x->children.size() != 2 || y->children.size() != 2
+                    || !x->children[0] || !y->children[0]
+                    || !x->children[1] || !y->children[1]
+                    || x->children[1]->kind != NodeKind::ParamList
+                    || y->children[1]->kind != NodeKind::ParamList) {
+                    return false;
+                }
+                if (!cmp(*x->children[0], 0, *y->children[0], 0, depth + 1)) {
+                    return false;
+                }
+                const auto& px = x->children[1]->children;
+                const auto& py = y->children[1]->children;
+                if (px.size() != py.size()) return false;
+                for (std::size_t i = 0; i < px.size(); ++i) {
+                    if (!px[i] || !py[i] || px[i]->kind != py[i]->kind) {
+                        return false;
+                    }
+                    if (px[i]->kind == NodeKind::VariadicEllipsis) continue;
+                    if (px[i]->kind != NodeKind::ParamDecl
+                        || px[i]->is_pack != py[i]->is_pack
+                        || px[i]->children.empty() || py[i]->children.empty()
+                        || !px[i]->children[0] || !py[i]->children[0]
+                        || !cmp(*px[i]->children[0], 0,
+                                *py[i]->children[0], 0, depth + 1)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
             default:
                 return false;
         }

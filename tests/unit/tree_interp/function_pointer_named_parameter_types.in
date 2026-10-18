@@ -1,0 +1,41 @@
+// #2168: only the type slot of a parameter belongs to a function type.
+template<class A, class B> struct Same { static constexpr bool value = false; };
+template<class A> struct Same<A, A> { static constexpr bool value = true; };
+using I64 = long long;
+long long named(I64 x) { return x; }
+long long unnamed(I64) { return 42; }
+long long defaulted(I64 x = 7) { return x; }
+namespace ns { using Alias = long long; long long qualified(Alias x) { return x; } }
+struct Value { int n; };
+int object(Value x) { return x.n; }
+enum E { answer = 42 };
+int enumeration(E x) { return int(x); }
+template<class T> struct Tag { static constexpr int value = 0; };
+template<> struct Tag<long long> { static constexpr int value = 2; };
+struct Convert { template<class T> operator T() const { return T(Tag<T>::value); } };
+int main() {
+    auto p = &named;
+    auto u = &unnamed;
+    auto d = &defaulted;
+    auto q = &ns::qualified;
+    bool check50 = Same<decltype(p), long long (*)(long long)>::value;
+    if (!check50) return 50;
+    bool check51 = Same<decltype(u), decltype(p) >::value;
+    if (!check51) return 51;
+    bool check52 = Same<decltype(d), decltype(p) >::value;
+    if (!check52) return 52;
+    bool check53 = Same<decltype(q), decltype(p) >::value;
+    if (!check53) return 53;
+    if (p(42) != 42 || u(0) != 42 || d(42) != 42 || q(42) != 42) return 54;
+    Convert c;
+    if (p(c) != 2) return 55;
+    auto o = &object;
+    auto e = &enumeration;
+    bool check56 = Same<decltype(o), int (*)(Value)>::value;
+    if (!check56) return 56;
+    bool check57 = Same<decltype(e), int (*)(E)>::value;
+    if (!check57) return 57;
+    Value v{42};
+    if (o(v) != 42 || e(answer) != 42) return 58;
+    return 42;
+}

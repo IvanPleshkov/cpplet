@@ -2225,21 +2225,14 @@ NodePtr synth_function_type(const Declaration& d, const Node& expr) {
     // needed for [conv.fctptr] ranking in the overload picker.
     fnt->is_noexcept = d.ast_node->is_noexcept;
     fnt->children.push_back(deep_copy(*d.ast_node->children[0]));
-    // Strip parameter names from the cloned ParamList: names are not
-    // part of the function's type and including them breaks
-    // structural type-identity comparisons in the overload picker.
+    // Parameter names and default arguments are not part of a function
+    // type. Preserve the type slot even when it is itself a NameRef
+    // (an alias, class or enum name), rather than filtering by node kind.
     NodePtr pl = deep_copy(*d.ast_node->children[2]);
     for (auto& pd : pl->children) {
         if (pd && pd->kind == NodeKind::ParamDecl) {
-            // ParamDecl shape: [Type, NameRef?, Init?]. Drop the
-            // NameRef child so only the type (plus any default-init)
-            // remains.
-            for (std::size_t k = pd->children.size(); k > 0; --k) {
-                if (pd->children[k - 1]
-                    && pd->children[k - 1]->kind == NodeKind::NameRef) {
-                    pd->children.erase(pd->children.begin() + (k - 1));
-                }
-            }
+            // ParamDecl shape: [Type, NameRef?, Init?]. #2168.
+            while (pd->children.size() > 1) pd->children.pop_back();
         }
     }
     fnt->children.push_back(std::move(pl));
