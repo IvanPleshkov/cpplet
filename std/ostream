@@ -41,13 +41,15 @@ public:
     };
 
     // [ostream.cons]/1 — assigns initial values by calling
-    // `basic_ios::init(sb)`; here that is the virtual base's
-    // stream-buffer constructor. Per [class.base.init]/13 this only
-    // takes effect when a `basic_ostream` is the most-derived
-    // object; a further-derived stream initialises the virtual
-    // `basic_ios` itself (std/sstream's `basic_ostringstream` does).
+    // `basic_ios::init(sb)`, and it must be the CALL: the virtual
+    // base's mem-initializer below takes effect only when a
+    // `basic_ostream` is the most-derived object ([class.base.init]/7).
+    // A user class derived from a stream (`struct S : ostringstream
+    // {}`) default-constructs the virtual `basic_ios` itself, and only
+    // this body still reaches it — without the call such a stream has
+    // no buffer and is `bad`, dropping every insertion.
     explicit basic_ostream(basic_streambuf<CharT, Traits>* sb)
-        : basic_ios<CharT, Traits>(sb) {}
+        : basic_ios<CharT, Traits>(sb) { this->init(sb); }
     basic_ostream(const basic_ostream&) = delete;
     basic_ostream& operator=(const basic_ostream&) = delete;
     virtual ~basic_ostream() = default;

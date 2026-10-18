@@ -1,0 +1,57 @@
+// [class.mi]/4 + [class.base.init]/7 — a constructor that runs as a
+// BASE SUBOBJECT (its virtual-base mem-initializer ignored) still
+// reaches the ONE shared virtual base of the complete object, through
+// its body and through a member of the virtual base it calls on
+// `this`. cpplet wrote into a dead per-path copy of the virtual base,
+// so the complete object never saw those writes, and a `this` that
+// escaped the base ctor kept naming that copy afterwards (the
+// `struct S : std::ostringstream {}` lost-insertion bug).
+template<class C> struct Ios {
+  virtual ~Ios() {}
+  int* sb_;
+  int bad() const { return sb_ == nullptr; }
+protected:
+  Ios() { init(nullptr); }
+  explicit Ios(int* p) { init(p); }
+  void init(int* p) { sb_ = p; }
+};
+template<class C> struct Os : virtual Ios<C> {
+  explicit Os(int* p) : Ios<C>(p) { this->init(p); }
+  void put() { if (this->sb_) ++*this->sb_; }
+};
+struct Plain { int* sb = nullptr; };
+struct POs : virtual Plain { explicit POs(int* p) { sb = p; } };
+struct PMid : POs { int buf = 0; PMid() : POs(&buf) {} };
+struct PTop : PMid {};
+struct V { int v = 0; };
+struct A;
+A* reg = nullptr;
+struct A : virtual V {
+  A() { reg = this; v = 7; }   // `this` escapes the base ctor
+  virtual int who() const { return 1; }
+  int seen_in_ctor = who();    // [class.cdtor]/4: A's override
+  int get() const { return v; }
+};
+struct B2 : A { int who() const override { return 2; } };
+struct Out : Os<char> { int b = 0; Out() : Os<char>(&b) {} };
+struct Out2 : Out {};
+int main() {
+  Out o;                       // most-derived default-constructs Ios
+  if (o.bad()) return 50;
+  o.put();
+  if (o.b != 1) return 51;
+  Out2 o2;                     // two levels below the vbase
+  if (o2.bad()) return 52;
+  o2.put(); o2.put();
+  if (o2.b != 2) return 53;
+  PMid m;
+  if (m.sb != &m.buf) return 54;
+  PTop t;
+  if (t.sb != &t.buf) return 55;
+  B2 b;                        // the escaped pointer stays the object
+  if (reg->get() != 7 || b.v != 7) return 56;
+  if (reg != static_cast<A*>(&b)) return 57;
+  if (static_cast<V*>(reg) != static_cast<V*>(&b)) return 58;
+  if (b.seen_in_ctor != 1 || b.who() != 2) return 59;
+  return 42;
+}

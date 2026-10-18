@@ -1,0 +1,36 @@
+// [class.copy.ctor]/14 — an implicit (or defaulted) copy/move ctor of a
+// class with virtual bases copy-/move-constructs each virtual base ONCE,
+// from the most-derived object. cpplet only replicated its bytes (the
+// virtual base's own copy ctor never ran), and refused the copy outright
+// for a class with nothing else to copy ("no callable copy constructor").
+int copies = 0, moves = 0;
+struct V {
+  int v = 0;
+  V() = default;
+  V(const V& o) : v(o.v * 10) { ++copies; }
+  V(V&& o) : v(o.v + 5) { ++moves; }
+};
+struct A : virtual V { int a = 1; };
+struct B : virtual V { int b = 2; };
+struct D : A, B {};                 // V shared by both paths
+struct E : D {};
+struct F : virtual V { F() = default; F(const F&) = default; };
+struct G : virtual V {};            // nothing but the virtual base
+int main() {
+  D d; d.v = 3;
+  D d2(d);
+  if (d2.v != 30 || copies != 1) return 50;
+  E e; e.v = 4;
+  E e2(e);
+  if (e2.v != 40 || copies != 2) return 51;
+  E e3(static_cast<E&&>(e2));
+  if (e3.v != 45 || moves != 1) return 52;
+  F f; f.v = 7;
+  F f2(f);
+  if (f2.v != 70 || copies != 3) return 53;
+  if (d2.a != 1 || d2.b != 2 || e3.a != 1) return 54;
+  G g; g.v = 2;
+  G g2(g);
+  if (g2.v != 20 || copies != 4) return 55;
+  return 42;
+}

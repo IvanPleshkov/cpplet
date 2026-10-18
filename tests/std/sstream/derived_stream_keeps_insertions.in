@@ -1,0 +1,48 @@
+// A user class derived from a string stream is a stream: [ostream.cons]/1
+// makes `basic_ostream(sb)` CALL `basic_ios::init(sb)`, which is what
+// reaches the virtual `basic_ios` when the most-derived class (here the
+// user's) default-constructs it. cpplet lost every insertion: the
+// header relied on the virtual base's mem-initializer only, and the
+// interpreter routed the base-subobject ctor's writes into a dead
+// per-path copy of the virtual base.
+// NOT covered here: `<< 'x'` / `<< "s"` / `>> std::string` on such a
+// class — the free inserter templates are not picked for a class two
+// derivations below `basic_ostream` (separate overload bug).
+#include <sstream>
+#include <string>
+enum Plain { p = 7 };
+struct MyOs : std::ostringstream {};
+struct MySs : std::stringstream {};
+struct Deep : MyOs {};
+struct Out : std::ostream {
+  std::stringbuf buf;
+  Out() : std::ostream(&buf) {}
+};
+int main() {
+  MyOs m;
+  if (!m.good() || m.rdbuf() == nullptr) return 50;
+  m << 5 << true << p << -3L << 2.5;
+  if (m.str() != "517-32.5") return 51;
+  if (!m.good()) return 52;
+  m.write("ab", 2);
+  m.put('c');
+  if (m.str() != "517-32.5abc") return 53;
+  m.str("q");
+  if (m.str() != "q") return 54;
+  MySs ss;
+  ss << 40 << ' ' << 2;
+  int a = 0, b = 0;
+  ss >> a >> b;
+  if (a != 40 || b != 2) return 55;
+  Deep d;
+  d << 1 << 2;
+  if (d.str() != "12") return 56;
+  Out o;
+  if (!o.good()) return 57;
+  o << 4;
+  if (o.buf.str() != "4") return 58;
+  std::ostringstream plain;
+  plain << 9;
+  if (plain.str() != "9") return 59;
+  return 42;
+}

@@ -502,6 +502,16 @@ struct Env {
     // progress; a Block clears its own cleanup's slots on entry so a
     // loop starts each iteration from "nothing constructed".
     std::set<std::pair<const Variable*, int>> constructed;
+    // A CONSTRUCTOR or DESTRUCTOR of a class with virtual bases: the
+    // `this` argument it runs on (after the whole-object rewrite in
+    // `enter_function`) and the class it constructs/destroys. Null for
+    // every other activation. Read by the next base-subobject ctor/dtor
+    // call (its caller's `this`) and by virtual dispatch
+    // ([class.cdtor]/4 — while this frame runs, `this_cls` IS the
+    // dynamic type of `*this_ptr`).
+    Value this_ptr;
+    Value* this_obj = nullptr;
+    const Class* this_cls = nullptr;
 };
 
 // #1149/#1155 — THE exception object. [except.throw]/4 gives its
@@ -2590,6 +2600,75 @@ private:
         out.push_back(std::move(term));
     }
 
+    // [class.mi]/4 — a class with virtual bases has ONE shared copy of
+    // each, owned by the complete object; a base SUBOBJECT cell only
+    // carries a dead per-path copy. Everywhere else a pointer to such a
+    // base is the WHOLE object with the static class on the access
+    // (`Os& r = m` is `&m`), and `enter_field_slot` remaps by that pair.
+    // A base-subobject ctor/dtor used to be the exception: its prologue
+    // passes `&this->Base`, the narrowed cell, so every virtual-base
+    // access in it — and through any `this` it handed out, for the
+    // object's whole lifetime — reached the dead copy
+    // (`struct S : std::ostringstream {}` lost every insertion).
+    //
+    // So a ctor/dtor of a vbase-bearing class entered on a base
+    // subobject of its CALLER's object runs on the caller's `this`
+    // instead, exactly when the caller's class reaches that subobject
+    // by a UNIQUE base path that lands on that very cell: the static
+    // class (`fn.owning_class`) then selects it as it does for any
+    // other base pointer. The caller is the derived ctor/dtor (its
+    // frame is live by construction); the pointer the callee gets — and
+    // any copy of it that escapes — is the ordinary whole-object
+    // pointer, valid as long as the object is. A non-virtual diamond
+    // (`D : L, R` with both `: Os`) is ambiguous by name from `D`, so
+    // there the narrowed cell is kept, as before.
+    void whole_object_this(const Class* cls, Value& this_val) const {
+        if (envs_.empty()) return;
+        const Env& caller = envs_.back();
+        Value* t = caller.this_obj;
+        auto* np = std::get_if<Value*>(&this_val.payload);
+        Value* n = np ? *np : nullptr;
+        if (!t || !n || t == n || !n->type
+            || n->type->kind != TypeKind::Struct
+            || n->type->class_def != cls || !t->type
+            || t->type->kind != TypeKind::Struct)
+            return;
+        std::vector<std::size_t> path;
+        if (!find_subobject_path(t->type->class_def,
+                                 const_cast<Class*>(cls), path)
+            || path.empty())
+            return;
+        Value* cur = t;
+        for (std::size_t step : path) {
+            auto* f = get_list_if(&cur->payload);
+            if (!f || step >= f->size()) return;
+            cur = &(*f)[step];
+        }
+        if (cur != n) return;   // the caller's path names another cell
+        TypePtr ty = this_val.type;
+        this_val = caller.this_ptr;
+        this_val.type = ty;
+    }
+    // [class.cdtor]/4 — while a constructor or destructor of class C runs
+    // on an object, a virtual call on that object resolves as if C were
+    // its most-derived class. With the whole-object `this` above the
+    // cell's own type names the complete class, so the innermost live
+    // ctor/dtor frame on the same object decides.
+    //
+    // THE one answer to "what is the dynamic class of this object" —
+    // virtual dispatch, the member-pointer call's re-resolve,
+    // `typeid` ([class.cdtor]/5) and `dynamic_cast` ([class.cdtor]/6)
+    // all ask it (#1052: one predicate per question). Null when `obj`
+    // is not a class object.
+    Class* dynamic_class_of(Value* obj) const {
+        if (!obj || !obj->type || obj->type->kind != TypeKind::Struct)
+            return nullptr;
+        for (auto it = envs_.rbegin(); it != envs_.rend(); ++it)
+            if (it->this_obj == obj && it->this_cls)
+                return const_cast<Class*>(it->this_cls);
+        return obj->type->class_def;
+    }
+
     // `most_derived` mirrors the callsite's `IrNode::ctor_subobject_call`
     // (inverted): a ctor entered to initialise a BASE subobject binds its
     // `__most_derived` guard to `false`, which is what makes the Phase-1
@@ -2639,6 +2718,17 @@ private:
             Value md; md.type = fn.most_derived_local->type;
             md.payload = most_derived;
             e.vars[fn.most_derived_local] = std::move(md);
+        }
+        if ((fn.is_constructor || fn.is_destructor) && fn.owning_class
+            && !fn.owning_class->virtual_subobjects.empty()
+            && !fn.params.empty() && fn.params[0]) {
+            Value& tv = e.vars[fn.params[0].get()];
+            whole_object_this(fn.owning_class, tv);
+            if (auto* t = std::get_if<Value*>(&tv.payload); t && *t) {
+                e.this_ptr = tv;
+                e.this_obj = *t;
+                e.this_cls = fn.owning_class;
+            }
         }
         envs_.push_back(std::move(e));
         Ctrl act = mk(Ctrl::FActivation);
@@ -3604,9 +3694,7 @@ private:
                     Value* ptr = pp ? *pp : nullptr;
                     bool ok = false;
                     if (ptr) {
-                        Class* dyn = (ptr->type
-                                       && ptr->type->kind == TypeKind::Struct)
-                                         ? ptr->type->class_def : nullptr;
+                        Class* dyn = dynamic_class_of(ptr);
                         Class* tgt = dn.class_ref;
                         ok = dyn && (!tgt || tgt == dyn
                                       || is_public_base_of(tgt, dyn));
@@ -3664,9 +3752,7 @@ private:
                     auto* pp = std::get_if<Value*>(&reg_.payload);
                     Value* ptr = pp ? *pp : nullptr;
                     if (!ptr) boom("typeid of null glvalue (std::bad_typeid)");
-                    Class* dyn = (ptr->type
-                                   && ptr->type->kind == TypeKind::Struct)
-                                     ? ptr->type->class_def : nullptr;
+                    Class* dyn = dynamic_class_of(ptr);
                     if (!dyn) boom("typeid: receiver isn't a class object");
                     Value v; v.type = dn.type;
                     v.payload = typeinfo_cell(dyn->name, dn);
@@ -4214,7 +4300,7 @@ private:
                         boom("virtual-call: receiver isn't a struct, it is "
                              + render_type_or_unknown(recv->type)
                              + vcall_target(vn));
-                    Class* dyn = recv->type->class_def;
+                    Class* dyn = dynamic_class_of(recv);
                     Function* actual = nullptr;
                     const std::uint32_t slot = vn.field_index;
                     if (dyn && slot < dyn->vtable.size() && dyn->vtable[slot]
@@ -4385,6 +4471,80 @@ private:
                     unwinding_ = true;
                     break;
                 case Ctrl::KThrow:
+                    // [except.throw]/3 — the exception object is copy-
+                    // initialised from the operand with its STATIC type:
+                    // `throw r` on an `A&` bound to an `E` (or `throw
+                    // *this` in A's ctor, whose `this` is the whole
+                    // object) throws an A, never the E image the glvalue
+                    // read produced. It is a COPY-INITIALISATION, so it
+                    // runs the static class's copy constructor on the
+                    // operand (whose virtual bases live in the complete
+                    // object, not in the subobject's dead per-path
+                    // copy). Only a class with no copy-ctor body — a
+                    // trivially copyable one, never one with a virtual
+                    // base (`synthesize_implicit_constructors` always
+                    // gives that one a body) — is copied as its bits.
+                    if (c.type && c.type->kind == TypeKind::Struct
+                        && c.type->class_def && reg_.type
+                        && reg_.type->kind == TypeKind::Struct
+                        && reg_.type->class_def != c.type->class_def) {
+                        Class* sc = c.type->class_def;
+                        const Function* cc = nullptr;
+                        for (const Function* m : sc->methods) {
+                            if (!m || m->owning_class != sc
+                                || !m->is_constructor || !m->body
+                                || m->params.size() != 2 || !m->params[1])
+                                continue;
+                            TypePtr pt = m->params[1]->type;
+                            if (pt && pt->kind == TypeKind::Reference
+                                && !pt->ref_is_rvalue && pt->pointee
+                                && pt->pointee->kind == TypeKind::Struct
+                                && pt->pointee->class_def == sc) {
+                                cc = m;
+                                break;
+                            }
+                        }
+                        if (cc) {
+                            Value src = std::move(reg_);
+                            Value obj = default_value(c.type);
+                            std::vector<Value> args;
+                            args.push_back(ptr_val(cc->params[0]->type, &obj));
+                            args.push_back(ptr_val(cc->params[1]->type, &src));
+                            Machine sub(*this, Nested{});
+                            sub.run_entry(*cc, std::move(args));
+                            reg_ = std::move(obj);
+                        } else if (Value* sub = subobject_slot(&reg_, sc)) {
+                            // No copy-ctor body: every subobject copies
+                            // trivially ([class.copy.ctor]/14 memberwise),
+                            // so build the object from where each part
+                            // REALLY lives — the class's own subobject,
+                            // and each virtual base from the operand's
+                            // complete object (the subobject only carries
+                            // a dead per-path copy of it).
+                            Value obj = *sub;
+                            Class* srcc = reg_.type->class_def;
+                            for (Class* vb : sc->virtual_subobjects) {
+                                std::vector<std::size_t> dp, sp;
+                                if (!vb || !find_subobject_path(sc, vb, dp)
+                                    || !find_subobject_path(srcc, vb, sp))
+                                    continue;
+                                Value* d = &obj;
+                                Value* s = &reg_;
+                                for (std::size_t i : dp) {
+                                    auto* f = get_list_if(&d->payload);
+                                    d = (f && i < f->size()) ? &(*f)[i] : nullptr;
+                                    if (!d) break;
+                                }
+                                for (std::size_t i : sp) {
+                                    auto* f = s ? get_list_if(&s->payload) : nullptr;
+                                    s = (f && i < f->size()) ? &(*f)[i] : nullptr;
+                                    if (!s) break;
+                                }
+                                if (d && s) *d = *s;
+                            }
+                            reg_ = std::move(obj);
+                        }
+                    }
                     uw_ = Unwind{Unwind::Throw, reg_, {}, c.type};
                     unwinding_ = true;
                     ++uncaught_count_;
@@ -4948,7 +5108,7 @@ private:
             if (pp && *pp && (*pp)->type
                 && (*pp)->type->kind == TypeKind::Struct) {
                 if (Function* dyn = dynamic_method_lookup(
-                        (*pp)->type->class_def, c.callee)) {
+                        dynamic_class_of(*pp), c.callee)) {
                     actual = dyn;
                 }
             }
@@ -5316,7 +5476,12 @@ private:
                 auto* objp = thisv ? std::get_if<Value*>(&thisv->payload)
                                    : nullptr;
                 if (!objp || !*objp) boom("NsdmiInit: null object");
-                Value& obj = **objp;
+                // A ctor of a class with virtual bases may run on the
+                // WHOLE object (`whole_object_this`); `field_index` is
+                // `c`'s own layout, so index `c`'s subobject — the same
+                // static-class narrowing every class store does (#642).
+                Value* objc = subobject_slot(*objp, c);
+                Value& obj = objc ? *objc : **objp;
                 auto* slots = get_list_if(&obj.payload);
                 if (!slots || fi >= slots->size()) {
                     boom("NsdmiInit: object is not a struct value");

@@ -55,11 +55,13 @@ public:
     };
 
     // [istream.cons]/1 — mirrors `basic_ostream`'s: the initial
-    // values come from the virtual `basic_ios` base's stream-buffer
-    // constructor, which per [class.base.init]/13 only fires when a
-    // `basic_istream` is the most-derived object. `gcount() == 0`.
+    // values come from CALLING `basic_ios::init(sb)`. The virtual
+    // base's mem-initializer only fires when a `basic_istream` is the
+    // most-derived object ([class.base.init]/7); a user class derived
+    // from a stream default-constructs `basic_ios` and is reached only
+    // by this body. `gcount() == 0`.
     explicit basic_istream(basic_streambuf<CharT, Traits>* sb)
-        : basic_ios<CharT, Traits>(sb), gcount_(0) {}
+        : basic_ios<CharT, Traits>(sb), gcount_(0) { this->init(sb); }
     basic_istream(const basic_istream&) = delete;
     basic_istream& operator=(const basic_istream&) = delete;
     virtual ~basic_istream() = default;

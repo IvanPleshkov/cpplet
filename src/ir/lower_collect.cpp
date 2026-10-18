@@ -4795,12 +4795,14 @@ void Lowerer::synthesize_implicit_constructors() {
                 }
                 return true;
             };
-            // Virtual bases — default ctor only, most-derived-object
-            // guard mirrors `build_ctor_mem_init_prologue` Phase 1.
-            // For copy/move the blanket Assign already replicated
-            // the vb slots bitwise (status quo).
-            if (kind == 0 && !c->virtual_subobjects.empty()
-                && most_derived) {
+            // Virtual bases, most-derived-object guard mirroring
+            // `build_ctor_mem_init_prologue` Phase 1. A copy/move
+            // ([class.copy.ctor]/14) constructs each virtual base from
+            // the source's — the blanket Assign above only replicated
+            // its bytes, so a virtual base's own copy/move ctor never
+            // ran (`V(const V& o) : v(o.v * 10)` reached through an
+            // implicit `D(const D&)` copied `v` unchanged).
+            if (!c->virtual_subobjects.empty() && most_derived) {
                 auto vb_block = make_node(IrKind::Block, *anchor);
                 for (Class* vb : c->virtual_subobjects) {
                     if (!vb) continue;
@@ -4815,15 +4817,17 @@ void Lowerer::synthesize_implicit_constructors() {
                         vb_block->children.push_back((*inh_call)(islot));
                         continue;
                     }
-                    Function* vc = pick_effective(vb, nullptr);
+                    Function* vc = pick_effective(vb, probe_for(vb));
                     if (!vc) continue;
                     std::size_t slot = base_slot_of(c, vb);
                     if (slot == SIZE_MAX) continue;
+                    TypePtr vbt = module_->types.struct_of(vb);
+                    IrNodePtr vsrc = (kind == 0)
+                        ? nullptr
+                        : slot_addr(other_v, c, slot, vbt, *anchor);
                     vb_block->children.push_back(call_stmt(
-                        vc,
-                        slot_addr(this_v, c, slot,
-                                  module_->types.struct_of(vb), *anchor),
-                        nullptr, /*subobject=*/true, *anchor));
+                        vc, slot_addr(this_v, c, slot, vbt, *anchor),
+                        std::move(vsrc), /*subobject=*/true, *anchor));
                 }
                 if (!vb_block->children.empty()) {
                     auto cond = make_node(IrKind::VarRef, *anchor);
@@ -4992,6 +4996,13 @@ void Lowerer::synthesize_implicit_constructors() {
             fn->locals.push_back(std::move(md));
             return fn->most_derived_local;
         };
+        // The guard a synthesized copy/move ctor needs for its virtual
+        // bases' copy/move calls; none when the class has no virtual
+        // base (the body then never reads it).
+        auto vbase_guard = [&](Function* fn) -> Variable* {
+            return c->virtual_subobjects.empty() ? nullptr
+                                                 : add_most_derived(fn);
+        };
 
         // ---- default ctor ------------------------------------------
         if (fill_default) {
@@ -5086,7 +5097,8 @@ void Lowerer::synthesize_implicit_constructors() {
             } else if (fillable(fill_copy)) {
                 fill_copy->body = build_body(
                     fill_copy, 1, fill_copy->params[0].get(),
-                    fill_copy->params[1].get(), nullptr);
+                    fill_copy->params[1].get(),
+                    fill_copy->most_derived_local);
             }
         } else if (!has_copy && !has_move) {
             Function* fn = new_ctor_fn(true, false);
@@ -5094,7 +5106,8 @@ void Lowerer::synthesize_implicit_constructors() {
                 mark_deleted(fn, del_copy_ctor);          // #1337
             } else {
                 fn->body = build_body(fn, 1, fn->params[0].get(),
-                                      fn->params[1].get(), nullptr);
+                                      fn->params[1].get(),
+                                      vbase_guard(fn));
                 if (!fn->body) discard_last_fn();
             }
         }
@@ -5110,7 +5123,8 @@ void Lowerer::synthesize_implicit_constructors() {
             } else if (fillable(fill_move)) {
                 fill_move->body = build_body(
                     fill_move, 2, fill_move->params[0].get(),
-                    fill_move->params[1].get(), nullptr, nullptr, nullptr,
+                    fill_move->params[1].get(),
+                    fill_move->most_derived_local, nullptr, nullptr,
                     keep_trivial_move);                   // #1384
             }
         } else if (!has_move && !has_copy && !has_own_dtor) {
@@ -5126,8 +5140,9 @@ void Lowerer::synthesize_implicit_constructors() {
                 discard_last_fn();
             } else {
                 fn->body = build_body(fn, 2, fn->params[0].get(),
-                                      fn->params[1].get(), nullptr, nullptr,
-                                      nullptr, keep_trivial_move);  // #1384
+                                      fn->params[1].get(), vbase_guard(fn),
+                                      nullptr, nullptr,
+                                      keep_trivial_move);  // #1384
                 if (!fn->body) discard_last_fn();
             }
         }

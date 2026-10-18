@@ -1,0 +1,51 @@
+// [class.cdtor]/4-6 — while A's ctor/dtor runs, A IS the dynamic type of
+// the object, for virtual calls, typeid and dynamic_cast alike; and
+// [except.throw]/3 — `throw x` throws an object of x's STATIC type. A
+// base ctor of a class with virtual bases runs on the WHOLE object in
+// cpplet (its `this` is the complete object with A as the static
+// class), so each of these must ask the one cdtor-aware dynamic class
+// rather than the cell's own type.
+#include <typeinfo>
+struct V { virtual ~V() {} int v = 0; };
+int bad = 0;
+void* seen_void = nullptr;
+struct A : virtual V {
+  A();
+  ~A() override { if (typeid(*this) != typeid(A)) bad |= 8; }
+};
+struct E : A { int e = 5; };
+A::A() {
+  if (typeid(*this) != typeid(A)) bad |= 1;
+  if (dynamic_cast<E*>(static_cast<V*>(this)) != nullptr) bad |= 2;
+  seen_void = dynamic_cast<void*>(this);
+  try { throw *this; } catch (const A& a) { if (typeid(a) != typeid(A)) bad |= 4; }
+}
+struct P { virtual ~P() {} int p = 2; };
+struct Q : P { int q = 3; };
+int main() {
+  {
+    E e;
+    if (typeid(e) != typeid(E)) bad |= 16;
+    if (seen_void != dynamic_cast<void*>(static_cast<A*>(&e))) bad |= 32;
+    if (dynamic_cast<E*>(static_cast<V*>(&e)) != &e) bad |= 64;
+    A& r = e;
+    e.v = 9;                   // lives in E's ONE shared V
+    try { throw r; } catch (E&) { bad |= 128; } catch (A& x) { if (typeid(x) != typeid(A) || x.v != 9) bad |= 256; }
+  }
+  Q q; P& pr = q;
+  try { throw pr; } catch (Q&) { bad |= 512; } catch (P& x) { if (typeid(x) != typeid(P) || x.p != 2) bad |= 1024; }
+  V* p = new E;
+  delete p;
+  if (bad & 1) return 50;
+  if (bad & 2) return 51;
+  if (bad & 4) return 52;
+  if (bad & 8) return 53;
+  if (bad & 16) return 54;
+  if (bad & 32) return 55;
+  if (bad & 64) return 56;
+  if (bad & 128) return 57;
+  if (bad & 256) return 58;
+  if (bad & 512) return 59;
+  if (bad & 1024) return 60;
+  return 42;
+}
