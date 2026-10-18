@@ -1,0 +1,30 @@
+// #2108 — `ei->name` where `ei`'s type is a member alias chain ending in
+// a concrete `Alloc<E>::value_type*` (std::vector's `iterator = pointer =
+// allocator_traits<A>::pointer`) is the class `Str<…>`, exactly as
+// `(*ei).name` is, so `ei->name != "ab"` takes the user `operator!=`
+// rather than a built-in Ne on the class value.
+template<class C, class T, class A> struct Str { C v; };
+template<class C, class T, class A>
+bool operator!=(const Str<C, T, A>& a, const C* b) { return a.v != b[0]; }
+using string = Str<char, int, long>;
+struct E { string name; int n; };
+template<class A> struct Traits { using pointer = typename A::value_type*; };
+template<class T> struct Alloc { using value_type = T; };
+template<class T, class A = Alloc<T>> struct Vec {
+  using pointer = typename Traits<A>::pointer;
+  using iterator = pointer;
+  T* d;
+  iterator begin() { return d; }
+};
+int main() {
+  E e{{'a'}, 7};
+  E* p = &e;
+  Vec<E> v{&e};
+  auto ei = v.begin();
+  if ((*ei).name != "ab") return 50;
+  if (p->name != "ab") return 51;
+  if (ei->name != "ab") return 52;
+  if (!(ei->name != "zz")) return 53;
+  if (ei->n != 7) return 54;
+  return 42;
+}

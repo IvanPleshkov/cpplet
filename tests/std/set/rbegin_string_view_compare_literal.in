@@ -1,0 +1,20 @@
+// #2049 — `*s.rbegin() != "zz"` on a std::set<std::string_view>: the
+// element reached through reverse_iterator::operator* (declared
+// `reference` = `iterator_traits<It>::reference`) deduces string_view's
+// `operator==`, as a named copy of it does; it used to be a silent
+// built-in Ne on the class value.
+#include <string_view>
+#include <set>
+int main() {
+  std::set<int> a = {3, 1, 2};
+  if (*a.rbegin() != 3) return 50;
+  std::set<std::string_view> s = {"zz", "ab"};
+  std::string_view last = *s.rbegin();
+  if (last.size() != 2) return 51;
+  if (last != "zz") return 52;
+  if (*s.rbegin() != std::string_view("zz")) return 53;
+  if (*s.rbegin() != "zz") return 54;
+  if (*s.rbegin() == "ab") return 55;
+  if (!(*s.begin() == "ab")) return 56;
+  return 42;
+}

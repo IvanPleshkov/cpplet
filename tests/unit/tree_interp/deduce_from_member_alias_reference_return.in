@@ -1,0 +1,37 @@
+// #2049 — deducing `bsv<C, T>` from `*r`, whose `operator*` is declared
+// `reference` = `typename itraits<I>::reference` (std::reverse_iterator's
+// shape), reads the type that member alias denotes (`const sv&`), so
+// `*r == "zz"` finds the `operator==(bsv<C, T>, tid_t<bsv<C, T>>)` that
+// the named copy `last == "zz"` finds.
+namespace ns {
+template<class T> struct tid { using type = T; };
+template<class T> using tid_t = typename tid<T>::type;
+template<class C> struct traits {};
+template<class C, class T = traits<C>> struct bsv {
+  const C* p;
+  bsv(const C* q) : p(q) {}
+};
+template<class C, class T>
+bool operator==(bsv<C, T> a, tid_t<bsv<C, T>> b) { return a.p[0] == b.p[0]; }
+template<class I> struct itraits;
+template<class T> struct itraits<T*> { using reference = T&; };
+template<class I> struct RI {
+  using reference = typename itraits<I>::reference;
+  I cur;
+  reference operator*() const { return *cur; }
+};
+using sv = bsv<char>;
+}
+template<class T> int pick(T&) { return 1; }
+template<class T> int pick(const T&) { return 2; }
+int main() {
+  ns::sv a("zz");
+  ns::RI<const ns::sv*> r{&a};
+  ns::sv last = *r;
+  if (!(last == "zz")) return 50;
+  if (!(*r == "zz")) return 51;
+  if (*r == "ab") return 52;
+  if (!(*r != "ab")) return 53;
+  if (pick(*r) != 2) return 54;
+  return 42;
+}

@@ -3268,6 +3268,39 @@ const Declaration* member_access_field_decl(const Node& member_access,
     return found;
 }
 
+// L7 (#1776) — does the class an operand of type `t` names declare a
+// unary member `operator&` (no parameter, [over.oper.unary]) directly in
+// its own scope? One-sided: a non-class or unresolvable type, an
+// inherited or a non-member `operator&` answer false (the built-in
+// reading stays, as before).
+static bool class_declares_unary_member_amp(const Node* t, SymbolTable& st,
+                                            const Scope* scope,
+                                            const InstanceRegistry* registry) {
+    const Declaration* cls =
+        resolve_class_decl_for_type(t, st, scope, registry);
+    if (!cls || !cls->introduced_scope) return false;
+    auto it = cls->introduced_scope->by_name.find("operator&");
+    if (it == cls->introduced_scope->by_name.end()) return false;
+    for (const Declaration* d : it->second) {
+        if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
+        const Node& fn = *d->ast_node;
+        if ((fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl)
+            || fn.children.size() < 3 || !fn.children[2]
+            || fn.children[2]->kind != NodeKind::ParamList) {
+            continue;
+        }
+        bool has_param = false;
+        for (const auto& c : fn.children[2]->children) {
+            if (c && c->kind == NodeKind::ParamDecl) {
+                has_param = true;
+                break;
+            }
+        }
+        if (!has_param) return true;
+    }
+    return false;
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
@@ -3682,9 +3715,21 @@ NodePtr infer_type(const Node& expr,
             // the FunctionType via the operand's NameRef path and
             // wrap it in PointerType — gives the overload picker
             // the canonical `R(*)(Args) [noexcept]` arg type.
+            // L7 (#1776) — a `&` the resolver PINNED to a user
+            // `operator&` is that call ([over.match.oper]/2: the
+            // operator notation is `operator&(c)` / `c.operator&()`),
+            // and its type is the selected function's return type —
+            // the pinned-call block below. Read as the built-in
+            // address-of, `&c` typed `C*` while it IS an `It`, and
+            // the enclosing `&c + 1` found no `operator+(It, int)`
+            // candidate and fell to a built-in add on the struct.
+            const bool amp_is_user_operator =
+                expr.resolved_decl
+                && expr.resolved_decl->kind == DeclKind::Function;
             if (expr.kind == NodeKind::UnaryOp
                 && expr.punct_id == PunctuatorId::Amp
-                && expr.children.size() == 1) {
+                && expr.children.size() == 1
+                && !amp_is_user_operator) {
                 // #828 — [expr.unary.op]/4: when the operand is a
                 // qualified-id naming a NON-STATIC member, `&C::m` is
                 // a POINTER TO MEMBER, not an ordinary pointer.
@@ -3697,6 +3742,19 @@ NodePtr infer_type(const Node& expr,
                 const Declaration* member =
                     addressed_member_decl(*expr.children[0]);
                 NodePtr inner_ty = infer_type(*expr.children[0], st, scope, registry);
+                // L7 (#1776) — an UNPINNED `&x` whose operand's class
+                // declares a unary member `operator&` is not provably
+                // the built-in address-of ([over.match.oper]/3: that
+                // member is a candidate, and it wins over the built-in
+                // for an exact-match operand). Answering `X*` before the
+                // resolver pins it committed `auto a = &c;` to `C*` for
+                // good; undecided answers nothing, and the pinned call
+                // above answers once the pin lands.
+                if (inner_ty && !member && !expr.resolved_decl
+                    && class_declares_unary_member_amp(inner_ty.get(), st,
+                                                       scope, registry)) {
+                    return nullptr;
+                }
                 if (!inner_ty && member) {
                     // A member FUNCTION has no type slot, and the
                     // QualifiedName leg only knows how to read one —
@@ -5766,6 +5824,9 @@ NodePtr infer_type(const Node& expr,
             // The rounds let an alias-to-pointer whose POINTEE is
             // itself an alias (`using VecPtr = Vec*;` with `using Vec
             // = vector<int>;`) reach the TemplateId arm afterwards.
+            // L7 (#2108) — the class the LAST round's alias chase
+            // landed on, by its pin (see the QualifiedName arm below).
+            const Declaration* chased_class = nullptr;
             for (int round = 0; round < 4; ++round) {
                 if (base->kind != NodeKind::NameRef
                     && base->kind != NodeKind::QualifiedName) {
@@ -5794,6 +5855,23 @@ NodePtr infer_type(const Node& expr,
                     if (!next || next == probe) break;
                     probe = next;
                 }
+                chased_class =
+                    (probe && probe->kind == NodeKind::NameRef
+                     && probe->resolved_decl
+                     && probe->resolved_decl->kind == DeclKind::Type
+                     && probe->resolved_decl->ast_node
+                     && probe->resolved_decl->ast_node->kind
+                            == NodeKind::ClassDecl
+                     // never a class nested in a template PRIMARY: its
+                     // members are spelled in the primary's parameters
+                     && !(probe->resolved_decl->owning_scope
+                          && probe->resolved_decl->owning_scope->kind
+                                 == ScopeKind::Class
+                          && probe->resolved_decl->owning_scope->owning_decl
+                          && probe->resolved_decl->owning_scope
+                                 ->owning_decl->is_template))
+                        ? probe->resolved_decl
+                        : nullptr;
                 if (probe && probe->kind == NodeKind::TemplateId) {
                     base = probe;
                     break;
@@ -5877,6 +5955,22 @@ NodePtr infer_type(const Node& expr,
                 if (qualified_path.empty()) {
                     nested_in_instance = instance_nested_class_decl(
                         *base, st, scope, registry);
+                    // L7 (#2108) — a MEMBER ALIAS of a specialization
+                    // (`allocator<E>::value_type`, which std::vector's
+                    // `iterator = pointer` reaches through
+                    // `allocator_traits<A>::pointer` = `value_type*`)
+                    // names no nested class, but the alias chase above
+                    // already followed it to the class it denotes, and
+                    // that NameRef is PINNED to the class's
+                    // Declaration ([dcl.typedef]/2: the alias IS that
+                    // type). The pin is the identity, so no spelling
+                    // is substituted. Without it `ei->name` was
+                    // untyped while `(*ei).name` was a `std::string`,
+                    // and `ei->name != "ab"` lost its `operator!=` to
+                    // a built-in Ne on the class value.
+                    if (!nested_in_instance) {
+                        nested_in_instance = chased_class;
+                    }
                     if (!nested_in_instance) return nullptr;
                 }
             } else if (base->kind != NodeKind::NameRef) {
@@ -9317,7 +9411,19 @@ bool deduce_template_args(const Node& template_decl,
             }
         }
 
-        NodePtr inferred = infer_type(*call_args.children[i], st, scope);
+        // L7 (#2049) — the argument's type for deduction is the ONE
+        // operand typing (`infer_operand_type`), the same answer the
+        // operator's class-operand check and the post-deduction
+        // ranker read: a call through a member alias of a
+        // specialization (`reverse_iterator<const string_view*>::
+        // operator*`, declared `reference` = `typename
+        // iterator_traits<It>::reference`) is typed by the type that
+        // alias denotes (`const string_view&`, [dcl.typedef]/2), not
+        // by its unreduced `iterator_traits<…>::reference` spelling —
+        // against which `basic_string_view<C, T>` deduced nothing, so
+        // `*s.rbegin() != "zz"` lost its `operator==` and lowered to a
+        // built-in Ne on the class value.
+        NodePtr inferred = infer_operand_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
         if (arg_type_is_void(inferred.get())) return false;
         const bool arg_is_lvalue =
@@ -9349,7 +9455,7 @@ bool deduce_template_args(const Node& template_decl,
             if (ignore_non_deduced_params && !mentions_deducible(param_type)) continue;
 
             NodePtr inferred =
-                infer_type(*call_args.children[tail_arg_base + k], st, scope);
+                infer_operand_type(*call_args.children[tail_arg_base + k], st, scope);
             if (!inferred) return false;
             if (arg_type_is_void(inferred.get())) return false;
             inferred = adjust_arg_for_param(
@@ -9422,7 +9528,7 @@ bool deduce_template_args(const Node& template_decl,
             call_args.children.size() - tail_count;
         for (std::size_t i = head_count; i < pack_end; ++i) {
             const Node& call_arg = *call_args.children[i];
-            NodePtr inferred = infer_type(call_arg, st, scope);
+            NodePtr inferred = infer_operand_type(call_arg, st, scope);
             if (!inferred) return false;
             if (arg_type_is_void(inferred.get())) return false;
             const bool elem_is_lvalue =

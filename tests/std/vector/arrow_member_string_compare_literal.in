@@ -1,0 +1,22 @@
+// #2108 — a std::string member reached through a vector iterator's `->`
+// compares with the string's own `operator!=` / `operator==`, as it does
+// through `(*it).`; it used to be a silent built-in Ne on the class value.
+#include <vector>
+#include <string>
+struct E { std::string name; int n = 0; };
+int main() {
+  std::vector<E> es(2);
+  es[0].name = "ab";
+  es[1].name = "cd";
+  auto ei = es.begin();
+  if (ei->name.size() != 2) return 50;
+  if ((*ei).name != "ab") return 51;
+  if (ei->name != "ab") return 52;
+  if (!(ei->name == "ab")) return 53;
+  ++ei;
+  if (ei->name != "cd") return 54;
+  if (ei->name == "ab") return 55;
+  std::vector<E>::const_iterator ci = es.cbegin();
+  if (ci->name != "ab") return 56;
+  return 42;
+}

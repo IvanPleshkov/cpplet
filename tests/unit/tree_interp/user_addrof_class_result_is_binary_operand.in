@@ -1,0 +1,25 @@
+// #1776 — a `&c` pinned to a user `operator&` is that call: its type is
+// the operator's return type (`It`), so the enclosing `+` finds the user
+// `operator+(It, int)` / `operator+(int, It)` instead of a built-in add on
+// the struct.
+struct It { int k; };
+int operator+(It i, int n) { return 500 + i.k + n; }
+int operator+(int n, It i) { return 700 + i.k + n; }
+struct C { int k; It operator&() { return It{k}; } };
+struct P { int k; };
+int main() {
+    C c{1};
+    if ((&c + 1) != 502) return 50;
+    if (((&c) + 1) != 502) return 51;
+    if ((1 + &c) != 702) return 52;
+    It x = &c;
+    if ((x + 1) != 502) return 53;
+    // the built-in address-of is untouched where no `operator&` exists
+    P ps[2] = {{3}, {4}};
+    if ((&ps[0] + 1)->k != 4) return 54;
+    // `auto` deduced from the unary `&` waits for its pin: `It`, not `C*`
+    auto a = &c;
+    if (a.k != 1) return 55;
+    if ((a + 2) != 503) return 56;
+    return 42;
+}
