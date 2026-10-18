@@ -2055,6 +2055,14 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     if (const Declaration* inst_d = instance_decl_of(fn_ast)) {
         if (inst_d->is_constexpr) fn->is_constexpr = true;
         if (inst_d->is_consteval) fn->is_consteval = true;
+        // #2129: the instance tree also loses the source `static`
+        // modifier. Keep this property even when collection leaves
+        // the function free-shaped, so an object-form call does not
+        // prepend a receiver to its written arguments.
+        if (inst_d->specialization_of
+            && inst_d->specialization_of->is_static_member) {
+            mods.is_static = true;
+        }
     }
     fn->is_inline    = mods.is_inline;
     fn->is_virtual   = mods.is_virtual;

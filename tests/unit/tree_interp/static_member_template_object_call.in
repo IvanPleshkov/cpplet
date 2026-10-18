@@ -1,0 +1,38 @@
+// #2129: static member template instances never receive an implicit object.
+int evaluations = 0;
+template<class T> struct V {
+    template<class U> static long f(U t) { return long(t) + long(sizeof(T)); }
+    template<class U> static long sum(U x, U y) { return long(x) + long(y); }
+    template<class U> long member(U x) { return long(x) + 10; }
+};
+V<char> global;
+V<char>& receiver() { ++evaluations; return global; }
+V<char>* pointer() { ++evaluations; return &global; }
+V<char> temporary() { ++evaluations; return V<char>{}; }
+struct Plain { template<class U> static int f(U x) { return int(x) + 1; } };
+struct Derived : V<char> {};
+// The converting constructor instantiates its static call during lowering.
+template<class T> struct Late {
+    template<class U> static int f(U x) { return int(x) + 1; }
+};
+struct Holder {
+    int value;
+    template<class U> Holder(U x) { Late<char> v; value = v.f(x); }
+};
+int read(Holder h) { return h.value; }
+int main() {
+    if (V<char>::f(2) != 3) return 50;
+    V<char> v;
+    if (v.f(2) != 3 || v.f<long>(4) != 5) return 51;
+    if (receiver().f(2) != 3 || evaluations != 1) return 52;
+    if (pointer()->f(3) != 4 || evaluations != 2) return 53;
+    if (temporary().f(4) != 5 || evaluations != 3) return 54;
+    if (v.sum(20, 22) != 42) return 55;
+    if (v.member(5) != 15) return 56;
+    Plain p;
+    if (p.f(6) != 7) return 57;
+    Derived d;
+    if (d.f(7) != 8) return 58;
+    if (read(41) != 42) return 59;
+    return 42;
+}

@@ -5567,18 +5567,21 @@ private:
     Diagnostics& diag_;
     InstanceRegistry& reg_;
     // The registry Declaration of an instance tree (FuncDef / FuncDecl),
-    // built on first use by `instance_decl_of`: how a function
-    // template's specialisation reaches its `constexpr` / `consteval`
+    // extended by `instance_decl_of`: how a function template's
+    // specialisation reaches its `static` / `constexpr` / `consteval`
     // (the instance tree has no DeclModifierList of its own).
     std::unordered_map<const Node*, const Declaration*> inst_decl_by_tree_;
-    bool inst_decl_by_tree_built_ = false;
+    std::size_t inst_decl_entries_indexed_ = 0;
     const Declaration* instance_decl_of(const Node& tree) {
-        if (!inst_decl_by_tree_built_) {
-            inst_decl_by_tree_built_ = true;
-            for (const auto& inst : reg_.entries()) {
-                if (inst && inst->tree && inst->decl) {
-                    inst_decl_by_tree_[inst->tree.get()] = inst->decl;
-                }
+        // Late constructor/conversion instantiation appends functions
+        // while bodies are lowered. Index that tail before every lookup
+        // so those functions retain the same modifiers as eager ones.
+        const auto& entries = reg_.entries();
+        for (; inst_decl_entries_indexed_ < entries.size();
+             ++inst_decl_entries_indexed_) {
+            const auto& inst = entries[inst_decl_entries_indexed_];
+            if (inst && inst->tree && inst->decl) {
+                inst_decl_by_tree_[inst->tree.get()] = inst->decl;
             }
         }
         auto it = inst_decl_by_tree_.find(&tree);
