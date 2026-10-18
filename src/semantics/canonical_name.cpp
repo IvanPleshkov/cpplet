@@ -1,4 +1,5 @@
 #include "semantics/canonical_name.h"
+#include "parser/literal_value.h"
 
 #include "semantics/key_id.h"
 
@@ -3028,23 +3029,15 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);
             return true;
-        case NodeKind::CharLit:
-            // #1228 — a `char` NTTP argument (`char_nttp<'A'>`).
-            // Spelled as the VALUE, not as `'A'`, for two reasons:
-            // [temp.type]/1 makes `X<'A'>` and `X<65>` the SAME
-            // entity, and the IR lowers a CharLit to exactly this
-            // number (lower_expr.cpp, `IrKind::IntConst` over the
-            // first decoded byte) — so key and runtime agree, the
-            // rule the `sizeof` leg of `eval_const_nttp` follows.
-            // Before this the speller declined and the caller filled
-            // the position with the bare `<expr>` placeholder shared
-            // by every unspellable argument in the TU.
-            out += std::to_string(n.text.empty()
-                                      ? 0
-                                      : static_cast<int>(
-                                            static_cast<unsigned char>(
-                                                n.text[0])));
+        case NodeKind::CharLit: {
+            if (!n.ud_suffix.empty()) return false;
+            // #1228 / #2098: identity uses the same complete code-unit
+            // value as constant evaluation and runtime lowering.
+            const auto value = ast_literals::character_value(n);
+            if (!value) return false;
+            out += std::to_string(*value);
             return true;
+        }
         case NodeKind::FloatLit: {
             // #1228 — a floating NTTP argument (`double_nttp<2.5>`,
             // C++20 [temp.param]/6). `%.17g` is the shortest form that

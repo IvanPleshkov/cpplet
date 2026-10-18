@@ -1,4 +1,5 @@
 #include "semantics/fold_constants.h"
+#include "parser/literal_value.h"
 
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
@@ -25,6 +26,7 @@
 #include <vector>
 
 namespace semantics {
+
 
 namespace {
 
@@ -379,39 +381,16 @@ FoldedValue eval_unary(const Node& expr, const FoldedValue& o) {
 
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx);
 
-// n1-r3 — the value of a character literal ([lex.ccon]). The lexer has
-// already decoded the escape sequences (`'\n'`, `'\0'`, `'\x41'`,
-// `'\''`, octal …) into `text`, which holds the code unit's bytes
-// (`'\0'`: empty or one NUL byte — both read 0); a prefixed literal
-// (`u8` / `u` / `U` / `L`, on `keyword_id`) keeps an ASCII unit as the
-// first byte, any further bytes zero. Folded: a
-// SINGLE code unit in the basic range 0..0x7F, where every prefix, the
-// signedness of plain `char` and the IR's own reading (lower_expr.cpp,
-// `IntConst` over the first byte) all give the same number. Anything
-// else — a unit >= 0x80 (whose value depends on the signedness of
-// plain `char` and on the UTF-8 / code-unit decode), a multicharacter
-// literal (`'ab'`, conditionally-supported, implementation-defined
-// value, [lex.ccon]/5), a user-defined literal (`'a'_x`, a call) — is
-// refused: no value, the reader stays loud.
+// Use the same code-unit value as runtime lowering and registry keys.
 FoldedValue eval_char_literal(const Node& lit) {
     if (!lit.ud_suffix.empty()) return {};
-    const std::string_view t = lit.text;
-    // #1839 — `char32_t` promotes to `unsigned int`, every other
-    // character type of this target to `int` ([conv.prom]/2).
+    const auto value = ast_literals::character_value(lit);
+    if (!value) return {};
+    // [conv.prom]/2 on this target: char32_t promotes to unsigned int,
+    // every other character type to int.
     const IntTy ct = lit.keyword_id == KeywordId::Char32T ? IntTy::U32
-                                                          : IntTy::I32;
-    if (t.empty()) return int_of(0, ct);
-    const unsigned char unit = static_cast<unsigned char>(t[0]);
-    if (unit >= 0x80) return {};
-    for (std::size_t i = 1; i < t.size(); ++i) {
-        if (t[i] != '\0') return {};
-    }
-    if (t.size() > 1 && (lit.keyword_id == KeywordId::Invalid
-                         || lit.keyword_id == KeywordId::Char
-                         || lit.keyword_id == KeywordId::Char8T)) {
-        return {};   // a one-byte unit cannot carry more bytes
-    }
-    return int_of(static_cast<std::int64_t>(unit), ct);
+                                                        : IntTy::I32;
+    return int_of(*value, ct);
 }
 
 const Node* enumerator_init(const Node& e) {

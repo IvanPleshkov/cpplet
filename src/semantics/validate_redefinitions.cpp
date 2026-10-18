@@ -1,4 +1,5 @@
 #include "semantics/validate_redefinitions.h"
+#include "parser/literal_value.h"
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
@@ -244,14 +245,12 @@ struct Checker {
                 r.value = e->int_value;
                 r.known = true;
                 return r;
-            // `text` holds the decoded bytes; the first one is the value
-            // for every literal the interpreter can represent (same decode
-            // as `lower_expr`'s CharLit case).
             case NodeKind::CharLit:
-                if (e->text.empty()) return r;
-                r.value = static_cast<std::int64_t>(
-                    static_cast<unsigned char>(e->text[0]));
-                r.known = true;
+                if (!e->ud_suffix.empty()) return r;
+                if (const auto value = ast_literals::character_value(*e)) {
+                    r.value = *value;
+                    r.known = true;
+                }
                 return r;
             case NodeKind::BoolLit:
                 r.value = e->int_value != 0 ? 1 : 0;

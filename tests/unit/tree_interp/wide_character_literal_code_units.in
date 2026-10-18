@@ -1,0 +1,26 @@
+// #2098: phase 5 supplies little-endian code units, not a first byte.
+struct Constants {
+    static constexpr char32_t face = U'\U0001F600';
+    static constexpr char16_t euro = u'\u20AC';
+};
+char32_t identity(char32_t x) { return x; }
+constexpr int operator""_code(char c) { return c + 1; }
+int main() {
+    char32_t face = U'\U0001F600';
+    char16_t euro = u'\u20AC';
+    if (face != 0x1F600) return 50;
+    if (euro != 0x20AC) return 51;
+    if (identity(U'\U00010000') != 0x10000) return 52;
+    if (U'😀' != face || u'€' != euro) return 53;
+    if (L'\u20AC' != 0x20AC) return 54;
+    if (U'\x1F600' != face || u'\x20AC' != euro) return 55;
+    if (Constants::face != face || Constants::euro != euro) return 56;
+    constexpr char32_t local = U'\U0001F642';
+    if (local != 0x1F642) return 57;
+    if (u'\0' != 0 || U'\0' != 0 || L'\0' != 0) return 58;
+    if ('a' != 97 || u8'a' != 97 || u'a' != 97 || U'a' != 97) return 59;
+    switch (face) { case U'\U0001F600': break; default: return 60; }
+    if ('A'_code != 66) return 61;
+    if (!'ab') return 62; // preserve the ordinary multicharacter policy
+    return 42;
+}

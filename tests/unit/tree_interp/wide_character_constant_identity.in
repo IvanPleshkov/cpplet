@@ -1,0 +1,31 @@
+// #2098 / #1665: folding, enum values and template keys share the runtime decoder.
+struct Constants {
+    static constexpr char32_t face = U'\U0001F600';
+    static constexpr char16_t euro = u'\u20AC';
+    static constexpr char negative = '\x80';
+};
+enum Values { Wide = L'é', Negative = '\x80', Euro = u'\u20AC' };
+static_assert(Constants::face + Constants::euro == 0x216AC);
+static_assert(Negative == -128);
+template<unsigned N> struct Box { int value; };
+struct Convertible {
+    operator Box<U'\u20AC'>() { return Box<U'\u20AC'>{42}; }
+};
+int converted(Box<8364> x) { return x.value; }
+template<char32_t C> int count() { static int calls = 0; return ++calls; }
+int main() {
+    if (Wide != 233 || Negative != -128 || Euro != 8364) return 50;
+    if (Constants::negative != -128) return 51;
+    if (count<U'\u0100'>() != 1) return 52;
+    if (count<U'\u0200'>() != 1) return 53;
+    if (count<256>() != 2) return 54;
+    if (count<512>() != 2) return 55;
+    Convertible object;
+    if (converted(object) != 42) return 56;
+    switch (256) {
+        case U'\u0100': break;
+        case U'\u0200': return 57;
+        default: return 58;
+    }
+    return 42;
+}

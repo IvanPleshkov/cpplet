@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include "parser/literal_value.h"
 #include "semantics/fold_constants.h"
 #include "semantics/ast_helpers.h"
 
@@ -228,22 +229,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             return out;
         }
         case NodeKind::CharLit: {
-            // Character literal — `text` holds the decoded UTF-8
-            // bytes (single code unit for ASCII, multi-byte for
-            // higher Unicode that we treat as the byte sequence's
-            // first cell). Plain `'a'` is `char`, NOT `int`
-            // ([lex.ccon]/2 — C++ differs from C here), so
-            // `sizeof('a') == 1` (#607); the prefixed forms take
-            // their element type from the same `keyword_id` slot
-            // the string-literal rule uses. Arithmetic still
-            // behaves like `int` because the usual arithmetic
-            // conversions promote anything narrower than `int`
-            // first (arith_conv.h).
+            // Phase 5 stores an entire code unit in little-endian bytes.
+            // Share its value with constant evaluation and key spelling.
+            const auto value = ast_literals::character_value(n);
+            if (!value) return placeholder(n, "unsupported character literal");
             auto out = make_node(IrKind::IntConst, n);
-            out->int_value = n.text.empty()
-                              ? 0
-                              : static_cast<std::int64_t>(
-                                    static_cast<std::uint8_t>(n.text[0]));
+            out->int_value = *value;
             int lit_bits = 8;
             bool lit_signed = true;
             char_lit_element_shape(n, lit_bits, lit_signed);
@@ -2428,15 +2419,8 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
         case NodeKind::IntegerLit:
             return static_cast<std::int64_t>(expr.int_value);
         case NodeKind::CharLit:
-            // Same decode as the CharLit case in `lower_expr` —
-            // `text` holds the decoded bytes, first cell unsigned.
-            // Keep the two in step: a mismatch here would make
-            // `S::sep == '\xff'` fold one side to 255 and lower the
-            // other to -1.
-            return expr.text.empty()
-                ? std::int64_t{0}
-                : static_cast<std::int64_t>(
-                      static_cast<std::uint8_t>(expr.text[0]));
+            if (!expr.ud_suffix.empty()) return std::nullopt;
+            return ast_literals::character_value(expr);
         case NodeKind::BoolLit:
             return expr.keyword_id == KeywordId::True
                 ? std::int64_t{1} : std::int64_t{0};
@@ -2807,14 +2791,15 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
         return out;
     }
     if (init.kind == NodeKind::CharLit) {
-        // `static constexpr char sep = '/';` — decode exactly as
-        // the CharLit case in `lower_expr` does. CB-231.
+        if (!init.ud_suffix.empty()) return nullptr;
+        const auto value = ast_literals::character_value(init);
+        if (!value) return nullptr;
         auto out = make_node(IrKind::IntConst, loc_src);
-        out->int_value = init.text.empty()
-                             ? 0
-                             : static_cast<std::int64_t>(
-                                   static_cast<std::uint8_t>(init.text[0]));
-        out->type = module_->types.int_t(32, true);
+        out->int_value = *value;
+        int bits = 8;
+        bool sgn = true;
+        char_lit_element_shape(init, bits, sgn);
+        out->type = module_->types.int_t(static_cast<std::uint8_t>(bits), sgn);
         return out;
     }
     if (init.kind == NodeKind::BoolLit) {

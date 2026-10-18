@@ -1,4 +1,5 @@
 #include "parser/ast.h"
+#include "parser/literal_value.h"
 
 #include "semantics/declaration.h"
 #include "text_format.h"
@@ -889,7 +890,7 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     // parser's `spellable_conversion_target` probe declined the whole
     // conversion. Spell the VALUE, the way the canonical engine spells
     // these literals in an argument position (canonical_name.cpp:
-    // `IntegerLit` → `int_value`, `CharLit` → its first byte's value,
+    // `IntegerLit` → `int_value`, `CharLit` → its code-unit value,
     // `BoolLit` → `true` / `false`), so `W<3>` / `W<'A'>` / `W<true>`
     // read the same here as in a registry key.
     if (t->kind == NodeKind::IntegerLit) {
@@ -897,11 +898,10 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         return true;
     }
     if (t->kind == NodeKind::CharLit) {
-        out += std::to_string(t->text.empty()
-                                  ? 0
-                                  : static_cast<int>(
-                                        static_cast<unsigned char>(
-                                            t->text[0])));
+        if (!t->ud_suffix.empty()) return false;
+        const auto value = ast_literals::character_value(*t);
+        if (!value) return false;
+        out += std::to_string(*value);
         return true;
     }
     if (t->kind == NodeKind::BoolLit) {
